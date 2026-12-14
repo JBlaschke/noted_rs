@@ -26,8 +26,9 @@ WP-60 for the review format).
 2. **Stay inside "Owns".** A WP changes only its own files, plus `Cargo.toml` entries it needs.
    If another crate's interface is missing something, stop and report; do not edit it.
 3. **The contract is `DESIGN.md`.** If the WP cannot be done as specified, or the specification
-   is ambiguous, an **H** WP proposes the change to `DESIGN.md` in the same change; an **M** or
-   **L** WP stops and reports the question instead of choosing.
+   is ambiguous, an **H** WP changes `DESIGN.md` in the same change; an **M** or **L** WP
+   chooses only where the question is small and local to its own files (and reports the
+   choice), and otherwise stops and reports the question.
 4. **Use `noted_core::ops` for every mutation** from a front end (D20), and the constants in
    `noted_core::limits` for every bound (D22).
 5. **Tests come with the code.** `cargo test --workspace` must pass without network or terminal.
@@ -39,14 +40,9 @@ WP-60 for the review format).
 7. **No new dependency** without a line in the dependency table of `DESIGN.md` §3.
 8. **Report** at the end: what was built, what was verified and how, and anything left open.
 
-### Prompt template for dispatching a WP
-
-```
-You are implementing work package WP-NN of the `noted` project in <repo path>.
-Read AGENTS.md, docs/DESIGN.md (§2, §3 and <sections>) and the WP-NN entry in docs/PLAN.md.
-Follow "Rules for every work package" in docs/PLAN.md §2.
-Change only the files listed under "Owns". Finish when every "Accept" item holds, then report.
-```
+The same rules, written for the agent that carries out a WP, are in [`../AGENTS.md`](../AGENTS.md).
+Which model gets which tier, the dispatch prompt, the order of the waves and the state of every
+WP are in [`work/BOARD.md`](work/BOARD.md).
 
 ---------------------------------------------------------------------------------------------------
 
@@ -95,19 +91,19 @@ M7  optional: WP-70 … WP-74
 ### M0 — foundations
 
 **WP-00 — Workspace skeleton and contract freeze** · Tier **H** · After: nothing
-* Owns: `Cargo.toml`, `rustfmt.toml`, `.gitignore`, `AGENTS.md`, `.github/workflows/ci.yml`,
+* Owns: `Cargo.toml`, `Cargo.lock`, `rustfmt.toml`, `.gitignore`, `.github/workflows/ci.yml`,
   every `crates/*/Cargo.toml`, every `lib.rs`/`main.rs`, stub modules for all files in §3,
   `tests/fixtures/`.
 * Do:
-  * Create the workspace of §3 with `[workspace.dependencies]` pinned to the table in §3.
+  * Create the workspace of §3 with `[workspace.dependencies]` pinned to the table in §3. Each
+    crate already lists every dependency its later WPs will use, so that `Cargo.lock` does not
+    change again. `[profile.dev]` uses `debug = "line-tables-only"` to keep `target/` small.
   * Declare every public type and function of §5 with the real signatures and `todo!()` bodies,
     so that later WPs compile against each other from the first day. Add `limits.rs` (D22).
   * Write the clap definition of §6 in `crates/noted/src/cli.rs`; every command prints "not
     implemented" and exits 1.
   * Write the two fixture stores of §11 by hand, following §4 exactly.
-  * `AGENTS.md`: the code style guide (see Q7 in §12; ask the owner before copying it from the
-    Ticket Tracker), plus the rules of §2 of this plan.
-  * CI as in §11.
+  * CI as in §11. (`AGENTS.md` already exists; it is the orchestrator's.)
   * Update `DESIGN.md` §5 wherever a signature had to change, and remove the "Status" note that
     says signatures may still move.
 * Accept: `cargo build --workspace`, clippy and fmt are clean; `cargo doc` has no warnings;

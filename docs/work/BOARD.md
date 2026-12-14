@@ -1,0 +1,127 @@
+# noted — work board
+
+The work items are the work packages of [`../PLAN.md`](../PLAN.md). This board records who gets
+each one, in which order, and where it stands. Only the orchestrator edits this file.
+
+## Models
+
+| Tier | Model and effort | Used for |
+|---|---|---|
+| **H+** | `sllm/claude/claude-fable-5-2#xhigh` | The three WPs where a subtle mistake loses data: store (WP-12), merge (WP-40), sync engine (WP-42) |
+| **H** | `sllm/claude/claude-fable-5-2#high` | Other tier-H WPs: skeleton, item format, TUI and server architecture, archiver, end-to-end tests |
+| **M** | `sllm/claude/claude-sonnet-5-5#medium` | Tier-M WPs: views, pages, ops, commands, styles |
+| **L** | `sllm/claude/claude-haiku-5-5#medium` | Tier-L WPs: small parsers, plumbing, documentation |
+| **R** | `sllm/claude/claude-opus-5-5#high` | Reviews (WP-60) and the second look at H+ WPs: a different model from the one that wrote the code |
+
+Escalation: a WP that comes back PARTIAL or BLOCKED for a reason other than a missing
+dependency or a contract question is sent again one tier higher, with the first report attached.
+A WP is never sent to a lower tier than listed.
+
+## Procedure
+
+For each WP whose dependencies are merged:
+
+1. **Prepare.** `git worktree add -b wp/NN <worktrees>/wp-NN main`.
+2. **Dispatch** a `general` sub-agent with the model of the WP's tier and the prompt below.
+3. **Check** when it reports: read the report; in the worktree run the three gates of
+   `AGENTS.md` again; look at `git diff --stat main...wp/NN` for files outside "Owns"; read the
+   diff of anything that touches formats, the store, merge, sync or auth. For H+ WPs, dispatch a
+   tier-R reviewer on the branch before merging.
+4. **Merge** with `git merge --no-ff wp/NN` into `main`, run the gates on `main`, update this
+   board, remove the worktree (the branch stays).
+5. **Send back** instead of merging when a gate fails or an "Accept" item is not shown: same
+   session, with the exact failure.
+
+At most four WPs run at once (each worktree has its own `target/`). Nothing is pushed.
+
+### Dispatch prompt
+
+```
+You are implementing work package WP-NN (<title>) of the `noted` project.
+
+Worktree directory: <absolute path>      (work only here)
+Branch: wp/NN                            (already checked out there; commit only on it)
+Tier: <H+|H|M|L>
+
+Read first, in the worktree: AGENTS.md; docs/DESIGN.md §2, §3 and <sections>; the WP-NN entry
+in docs/PLAN.md. Then follow AGENTS.md exactly.
+
+Already merged and usable: <WPs>. Still stubs (`todo!()`), not yours to fill: <modules>.
+<notes specific to this WP, if any>
+
+Finish when every "Accept" item of WP-NN holds and the three gates pass, commit, and end with
+the report in the form AGENTS.md gives.
+```
+
+## Waves
+
+Each wave starts when the WPs it needs are merged. WPs on one line run in parallel.
+
+| Wave | WPs | Needs |
+|---|---|---|
+| 0 | WP-00 | |
+| 1 | WP-10 | WP-00 |
+| 2 | WP-11, WP-14, WP-15 | WP-10 |
+| 3 | WP-12, WP-40 | WP-11 (WP-40 also WP-15) |
+| 4 | WP-13, WP-51 | WP-12 |
+| 5 | WP-16, WP-31 | WP-13 (WP-16 also WP-14, WP-15) |
+| 6 | WP-17, WP-20, WP-30 | WP-16 |
+| 7 | WP-21, WP-22, WP-23, WP-24 | WP-20 |
+| 8 | WP-32, WP-33, WP-34, WP-35 | WP-30 (WP-32 also WP-31) |
+| 9 | WP-41, WP-50 | WP-30 |
+| 10 | WP-42 | WP-40, WP-41 |
+| 11 | WP-43, WP-44, WP-45 | WP-42 |
+| 12 | WP-46, WP-52 | WP-43; WP-50, WP-51, WP-23, WP-32 |
+| 13 | WP-60 (four reviews), WP-62, WP-63 | wave 12 |
+| 14 | WP-61 | WP-60 |
+
+Waves 7, 8 and 9 overlap in time; the limit of four running WPs decides the order. The optional
+WPs (WP-70 … WP-74) are not scheduled; the owner decides after wave 14.
+
+## Status
+
+States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
+
+| WP | Title | Tier | Sections to read | State | Notes |
+|---|---|---|---|---|---|
+| WP-00 | Workspace skeleton and contract freeze | H | all of §3–§6, §11 | todo | |
+| WP-10 | Ids, position keys, hashes, paths | M | §4.1, §5.1 | todo | |
+| WP-11 | Item format | H | §4.2, §4.3, §5.2 | todo | |
+| WP-12 | Store | H+ | §4.1, §4.6, §5.3 | todo | |
+| WP-13 | Index | M | §5.4, §4.2, §4.3 | todo | |
+| WP-14 | Workflows and configuration | L | §4.4, §4.5 | todo | |
+| WP-15 | Event log | L | §4.6 | todo | |
+| WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | todo | |
+| WP-17 | Local commands | M | §6, §9 (glyphs) | todo | |
+| WP-20 | TUI architecture | H | §5.6, §9 | todo | |
+| WP-21 | Tree view | M | §9 | todo | |
+| WP-22 | Todos view | M | §9 | todo | |
+| WP-23 | Item view | M | §9 | todo | |
+| WP-24 | Search and help | L | §9 | todo | |
+| WP-30 | Server skeleton and security | H | §5.6, §10 | todo | |
+| WP-31 | Markdown rendering | M | §10.2 | todo | |
+| WP-32 | Tree and item pages | M | §10.2, §10.3 | todo | |
+| WP-33 | Todos and workflows pages | M | §10.2, §10.3, §4.4 | todo | |
+| WP-34 | Styles and client script | M | §10.3 | todo | |
+| WP-35 | Search page, manifest, icon | L | §10.2, §10.3 | todo | |
+| WP-40 | Three-way merge | H+ | §7.3, §4.2–§4.6, §11 | todo | |
+| WP-41 | Sync API | M | §7.1, §5.3 | todo | |
+| WP-42 | Sync engine | H+ | §5.5, §7 | todo | |
+| WP-43 | Sync commands | M | §6, §7 | todo | |
+| WP-44 | Sync in the TUI | M | §9, §5.5 | todo | |
+| WP-45 | Sync page | L | §10.2, §5.5 | todo | |
+| WP-46 | End-to-end scenarios | H | §6, §7 | todo | |
+| WP-50 | Blob serving | L | §8 | todo | |
+| WP-51 | Archiver | H | §8, §5.6 | todo | |
+| WP-52 | Archive in the front ends | M | §8, §6, §9, §10.2 | todo | |
+| WP-60 | Review | R | all | todo | |
+| WP-61 | Fix wave | M or H | per finding | todo | |
+| WP-62 | User documentation | L | §6, §10.1 | todo | |
+| WP-63 | Deployment and releases | M | §10.1 | todo | |
+
+## Decisions taken while orchestrating
+
+| Date | Decision |
+|---|---|
+| 2026-12-14 | The owner asked for implementation without answering Q1–Q8 of `DESIGN.md` §12, so the defaults stated there are used. Q1 (stages are checklist steps) is the costly one to change later. |
+| 2026-12-14 | Q7: the Ticket Tracker's `AGENTS.md` is in a private repository and was not copied. `AGENTS.md` here was written for this project by the orchestrator, so WP-00 does not own it. |

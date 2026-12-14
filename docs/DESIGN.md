@@ -108,7 +108,7 @@ is why this is a new tool and not an integration.
 
 ```
 Cargo.toml                    workspace; [workspace.dependencies] pins every shared crate
-AGENTS.md                     code style for implementers (WP-00)
+AGENTS.md                     rules and code style for the agents that implement the WPs
 crates/noted-core/            model, formats, store, index, merge, ops. No network, no async.
     src/id.rs                 ItemId (ULID), short ids for stages and resources
     src/position.rs           PosKey (fractional keys)
@@ -138,7 +138,7 @@ crates/noted-tui/             app.rs (State, Msg, update), term.rs, keymap.rs, t
                               views/{tree,todos,item,search,sync,help}.rs, widgets/{progress,prompt}.rs
 crates/noted/                 the binary: main.rs, cli.rs (clap), cmd/*.rs
 tests/fixtures/               committed sample stores (§11)
-docs/                         DESIGN.md, PLAN.md
+docs/                         DESIGN.md, PLAN.md, work/BOARD.md (state of the WPs)
 julia/Noted.jl/               optional (WP-72)
 ```
 
@@ -856,5 +856,5 @@ Each has a default so that work is not blocked. Changing one later costs most wh
 | Q4 | Flat `items/<id>.md`, or directories that mirror the tree? | flat (D3), plus an export command | high: store, sync, links |
 | Q5 | Is losing comments inside front matter on rewrite acceptable? | yes (D4) | low |
 | Q6 | Should the TUI edit bodies itself, or is `$EDITOR` enough? | `$EDITOR` | low: add a text-area widget |
-| Q7 | Should the Ticket Tracker's `AGENTS.md` style guide be copied into this public repository? | yes, in WP-00, once confirmed | none |
+| Q7 | Should the Ticket Tracker's `AGENTS.md` style guide be copied into this public repository? | not copied (it is in a private repository); `AGENTS.md` here was written for this project | none: replace the "Code style" section |
 | Q8 | Is a Julia package wanted at all? | optional, last (WP-72) | none |
