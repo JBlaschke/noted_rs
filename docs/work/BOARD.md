@@ -21,7 +21,7 @@ A WP is never sent to a lower tier than listed.
 
 For each WP whose dependencies are merged:
 
-1. **Prepare.** `git worktree add -b wp/NN <worktrees>/wp-NN main`.
+1. **Prepare.** `git worktree add -b wp/NN .worktrees/wp-NN main` (`.worktrees/` is ignored).
 2. **Dispatch** a `general` sub-agent with the model of the WP's tier and the prompt below.
 3. **Check** when it reports: read the report; in the worktree run the three gates of
    `AGENTS.md` again; look at `git diff --stat main...wp/NN` for files outside "Owns"; read the
@@ -84,7 +84,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | WP | Title | Tier | Sections to read | State | Notes |
 |---|---|---|---|---|---|
-| WP-00 | Workspace skeleton and contract freeze | H | all of §3–§6, §11 | todo | |
+| WP-00 | Workspace skeleton and contract freeze | H | all | running | dispatched 2026-12-14 |
 | WP-10 | Ids, position keys, hashes, paths | M | §4.1, §5.1 | todo | |
 | WP-11 | Item format | H | §4.2, §4.3, §5.2 | todo | |
 | WP-12 | Store | H+ | §4.1, §4.6, §5.3 | todo | |
