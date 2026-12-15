@@ -131,10 +131,10 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
                     @if !simple { (status_form) }
                     form.stage-status method="post" action=(&url) {
                         (fields)
-                        @if simple {
-                            @let checked = stage.status == StageStatus::Done;
-                            button role="checkbox" aria-checked=(checked) aria-label="Done" name="status" value=(if checked { "not_started" } else { "done" }) { "Done" }
-                        } @else { button name="status" value="done" { "Done" } }
+                        @let checked = simple && stage.status == StageStatus::Done;
+                        button name="status" value=(if checked { "not_started" } else { "done" })
+                            role=[simple.then_some("checkbox")] aria-checked=[simple.then_some(checked)]
+                            aria-label=[simple.then_some("Done")] { "Done" }
                     }
                     details {
                         @if simple {
