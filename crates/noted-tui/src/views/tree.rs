@@ -11,7 +11,6 @@ use noted_core::{Expect, Index, ItemId, Kind, StageStatus, TodoState};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::Style,
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -448,6 +447,20 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let mut lines = Vec::new();
     let mut cursor = 0;
     let selected = selection(state);
+    let width = usize::from(list.width);
+    let glyph_columns = if theme.ascii { 3 } else { 1 };
+    let mut widest = 0;
+    let mut cap = width.saturating_sub(2);
+    for (id, depth) in &visible {
+        if let Some(entry) = shared.index.get(id) {
+            let indent = (depth * 2).min(width / 3);
+            widest =
+                widest.max(indent + 3 + glyph_columns + Line::from(entry.title.as_str()).width());
+            cap =
+                cap.min(width.saturating_sub(2 + Line::from(progress_text(state, entry)).width()));
+        }
+    }
+    let bar_column = widest.min(cap);
     for (id, depth) in visible {
         if shared.index.lost().first() == Some(&id) {
             lines.push(theme.heading("Lost and found", None, false));
@@ -455,7 +468,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         if selected == Some(id) {
             cursor = lines.len();
         }
-        if let Some(line) = tree_line(state, id, depth, list.width.into(), selected == Some(id)) {
+        if let Some(line) = tree_line(state, id, depth, width, bar_column, selected == Some(id)) {
             lines.push(line);
         }
     }
@@ -470,6 +483,7 @@ fn tree_line(
     id: ItemId,
     depth: usize,
     width: usize,
+    bar_column: usize,
     selected: bool,
 ) -> Option<Line<'_>> {
     let index = &state.shared.index;
@@ -479,16 +493,44 @@ fn tree_line(
     let mut line = Line::from(vec![
         Span::raw(" ".repeat((depth * 2).min(width / 3))),
         Span::styled(theme.fold(expanded), theme.dim()),
-        Span::raw(format!(" {} ", theme.kind(e.kind))),
+        Span::raw(" "),
+        theme.glyph(e),
+        Span::raw(if theme.ascii && e.todo.is_none() {
+            "   "
+        } else {
+            " "
+        }),
     ]);
-    if let Some(t) = &e.todo {
-        line.push_span(Span::styled(
-            theme.todo(t.state, t.active, t.blocked),
-            todo_style(theme, t),
-        ));
-        line.push_span(" ");
+    let counts = progress_text(state, e);
+    let space = width.saturating_sub(2 + line.width() + Line::from(counts.as_str()).width());
+    line.push_span(theme.truncate(&e.title, space.min(bar_column.saturating_sub(line.width()))));
+    if !counts.is_empty() {
+        line.push_span(" ".repeat(bar_column.saturating_sub(line.width())));
+        line.push_span(Span::styled(counts, theme.dim()));
     }
-    let total = index.rollup(&id);
+    if let Some(date) = e.todo.as_ref().and_then(|t| t.due)
+        && width >= line.width() + 14
+    {
+        line.push_span(Span::styled(
+            format!("  {date}"),
+            theme.due(date < state.shared.today()),
+        ));
+    }
+    if !e.tags.is_empty() && width > line.width() + 6 {
+        line.push_span(Span::styled(
+            theme.truncate(
+                &format!("  #{}", e.tags.join(" #")),
+                width - line.width() - 2,
+            ),
+            theme.dim(),
+        ));
+    }
+    Some(theme.row(selected, line))
+}
+
+fn progress_text(state: &State, e: &noted_core::Entry) -> String {
+    let theme = &state.shared.theme;
+    let total = state.shared.index.rollup(&e.id);
     let own = if e.todo.is_some() { e.progress } else { total };
     let mut counts = String::new();
     if !own.is_empty() {
@@ -505,35 +547,5 @@ fn tree_line(
             progress::label(total)
         ));
     }
-    let space = width.saturating_sub(2 + line.width() + Line::from(counts.as_str()).width());
-    line.push_span(theme.truncate(&e.title, space));
-    line.push_span(Span::styled(counts, theme.dim()));
-    if let Some(date) = e.todo.as_ref().and_then(|t| t.due)
-        && width >= line.width() + 14
-    {
-        line.push_span(Span::styled(
-            format!("  {date}"),
-            theme.due(date < jiff::tz::TimeZone::UTC.to_datetime(state.shared.now).date()),
-        ));
-    }
-    if !e.tags.is_empty() && width > line.width() + 6 {
-        line.push_span(Span::styled(
-            theme.truncate(
-                &format!("  #{}", e.tags.join(" #")),
-                width - line.width() - 2,
-            ),
-            theme.dim(),
-        ));
-    }
-    Some(theme.row(selected, line))
-}
-
-pub(super) fn todo_style(theme: &crate::theme::Theme, t: &noted_core::index::TodoSummary) -> Style {
-    theme.status(match t.state {
-        TodoState::Done => StageStatus::Done,
-        TodoState::Cancelled => StageStatus::Skipped,
-        TodoState::Open if t.active => StageStatus::InProgress,
-        TodoState::Open if t.blocked => StageStatus::Blocked,
-        TodoState::Open => StageStatus::NotStarted,
-    })
+    counts
 }

@@ -4,7 +4,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
 noted  Cluster notes  Todos · Open
 Active · Blocked · Open · Done · All  sort: due
-    Title                            Bar   Done
+    Title                            Progress
 › ◐ Onboard new user: A. Lovelace    ▰▱▱▱▱ 1/4
   ◐ Maintenance window in January    ▰▱▱▱▱ 1/3
   ⊘ Onboard new user: G. Hopper      ▰▰▱▱▱ 2/4
@@ -34,10 +34,8 @@ e edit · space tick · tab next tab · ? help
 2:2..4 Reset/Reset NONE ""
 2:4..9 Reset/Reset DIM "Title"
 2:9..37 Reset/Reset NONE ""
-2:37..40 Reset/Reset DIM "Bar"
-2:40..43 Reset/Reset NONE ""
-2:43..47 Reset/Reset DIM "Done"
-2:47..50 Reset/Reset NONE ""
+2:37..45 Reset/Reset DIM "Progress"
+2:45..50 Reset/Reset NONE ""
 3:0..2 Cyan/Reset BOLD "›"
 3:2..3 Blue/Reset BOLD "◐"
 3:3..37 Reset/Reset BOLD " Onboard new user: A. Lovelace"

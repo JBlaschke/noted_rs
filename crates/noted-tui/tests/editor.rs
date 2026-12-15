@@ -139,6 +139,20 @@ fn save_changes_only_body_and_updated_then_noops_on_the_new_hash() {
 }
 
 #[test]
+fn terminal_paste_preserves_lines_as_one_edit() {
+    for (paste, expected) in [
+        ("a\rb\r\n\t界\n".to_owned(), "a\nb\n\t界\n".to_owned()),
+        ("row\r".repeat(2000), "row\n".repeat(2000)),
+    ] {
+        let mut s = Session::open("Cluster operations", Some(""));
+        s.send([Msg::Paste(paste), ctrl('s')]);
+        assert_eq!(s.body(), expected);
+        s.send([ctrl('u'), ctrl('s')]);
+        assert_eq!(s.body(), "");
+    }
+}
+
+#[test]
 fn newline_styles_and_trailing_empty_lines_survive_edit_undo_and_paste() {
     for (body, eol) in [
         ("a\r\n\tb\r\n\r\n", "\r\n"),
@@ -334,4 +348,40 @@ fn composer_and_preview_frames() {
     s.ui.shared.theme.ascii = true;
     s.ui.shared.theme.no_color = true;
     assert!(s.frame().is_ascii());
+}
+
+#[test]
+fn preview_uses_heading_text_and_fills_long_addresses() {
+    let (s, _, _dir) = common::fixture("store-basic");
+    let lines = noted_tui::widgets::markdown::render(
+        "# First\n\ntext\n## Next\n\n<https://long.example/path>",
+        &s.shared.index,
+        &s.shared.theme,
+        10,
+    );
+    assert_eq!(
+        lines.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [
+            "First",
+            "",
+            "text",
+            "",
+            "Next",
+            "",
+            "https://lo",
+            "ng.example",
+            "/path"
+        ]
+    );
+    for i in [0, 4] {
+        assert!(
+            lines[i]
+                .styled_graphemes(ratatui::style::Style::default())
+                .all(|g| {
+                    g.style
+                        .add_modifier
+                        .contains(ratatui::style::Modifier::BOLD)
+                })
+        );
+    }
 }

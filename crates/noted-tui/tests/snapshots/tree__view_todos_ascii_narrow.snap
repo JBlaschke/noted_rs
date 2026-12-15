@@ -1,0 +1,91 @@
+---
+source: crates/noted-tui/tests/tree.rs
+expression: "format!(\"{text}\\n\\n{styles}\")"
+---
+noted  Cluster notes  Todos | Open
+Active | Blocked | Open | Done | All  sort: due
+      Title                          Progress
+> [~] Onboard new user: A. Lovelace  #.... 1/4
+  [~] Maintenance window in January  #.... 1/3
+  [!] Onboard new user: G. Hopper    ##... 2/4
+  [ ] Read the "Slurm accounting" c~ ..... 0/1
+  `- Stage: Provision Slurm account
+  `- Due: 2026-12-20
+  `- Tags: hpc, onboarding
+
+
+
+
+
+
+
+
+
+e edit | space tick | tab next tab | ? help
+
+0:0..5 Cyan/Reset BOLD "noted"
+0:5..20 Reset/Reset DIM "  Cluster notes"
+0:20..50 Reset/Reset NONE "  Todos | Open"
+1:0..19 Reset/Reset DIM "Active | Blocked |"
+1:19..23 Cyan/Reset BOLD "Open"
+1:23..47 Reset/Reset DIM " | Done | All  sort: due"
+1:47..50 Reset/Reset NONE ""
+2:0..2 Cyan/Reset NONE ""
+2:2..6 Reset/Reset NONE ""
+2:6..11 Reset/Reset DIM "Title"
+2:11..37 Reset/Reset NONE ""
+2:37..45 Reset/Reset DIM "Progress"
+2:45..50 Reset/Reset NONE ""
+3:0..2 Cyan/Reset BOLD ">"
+3:2..5 Blue/Reset BOLD "[~]"
+3:5..37 Reset/Reset BOLD " Onboard new user: A. Lovelace"
+3:37..42 Reset/Reset BOLD | DIM "#...."
+3:42..43 Reset/Reset BOLD ""
+3:43..46 Reset/Reset BOLD | DIM "1/4"
+3:46..50 Reset/Reset BOLD ""
+4:0..2 Cyan/Reset NONE ""
+4:2..5 Blue/Reset NONE "[~]"
+4:5..37 Reset/Reset NONE " Maintenance window in January"
+4:37..42 Reset/Reset DIM "#...."
+4:42..43 Reset/Reset NONE ""
+4:43..46 Reset/Reset DIM "1/3"
+4:46..50 Reset/Reset NONE ""
+5:0..2 Cyan/Reset NONE ""
+5:2..5 Red/Reset NONE "[!]"
+5:5..37 Reset/Reset NONE " Onboard new user: G. Hopper"
+5:37..42 Reset/Reset DIM "##..."
+5:42..43 Reset/Reset NONE ""
+5:43..46 Reset/Reset DIM "2/4"
+5:46..50 Reset/Reset NONE ""
+6:0..2 Cyan/Reset NONE ""
+6:2..5 Reset/Reset DIM "[ ]"
+6:5..37 Reset/Reset NONE " Read the \"Slurm accounting\" c~"
+6:37..42 Reset/Reset DIM "....."
+6:42..43 Reset/Reset NONE ""
+6:43..46 Reset/Reset DIM "0/1"
+6:46..50 Reset/Reset NONE ""
+7:0..35 Reset/Reset DIM "  `- Stage: Provision Slurm account"
+7:35..50 Reset/Reset NONE ""
+8:0..5 Reset/Reset DIM "  `-"
+8:5..20 Red/Reset NONE "Due: 2026-12-20"
+8:20..50 Reset/Reset NONE ""
+9:0..26 Reset/Reset DIM "  `- Tags: hpc, onboarding"
+9:26..50 Reset/Reset NONE ""
+10:0..50 Reset/Reset NONE ""
+11:0..50 Reset/Reset NONE ""
+12:0..50 Reset/Reset NONE ""
+13:0..50 Reset/Reset NONE ""
+14:0..50 Reset/Reset NONE ""
+15:0..50 Reset/Reset NONE ""
+16:0..50 Reset/Reset NONE ""
+17:0..50 Reset/Reset NONE ""
+18:0..50 Reset/Reset NONE ""
+19:0..1 Reset/Reset NONE "e"
+19:1..9 Reset/Reset DIM " edit |"
+19:9..14 Reset/Reset NONE "space"
+19:14..22 Reset/Reset DIM " tick |"
+19:22..25 Reset/Reset NONE "tab"
+19:25..37 Reset/Reset DIM " next tab |"
+19:37..38 Reset/Reset NONE "?"
+19:38..43 Reset/Reset DIM " help"
+19:43..50 Reset/Reset NONE ""

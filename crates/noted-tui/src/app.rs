@@ -126,7 +126,7 @@ pub struct State {
 }
 
 /// The part of the state that belongs to no view. Views read it; they write only `message`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Shared {
     /// The name of the store, for the status line.
     pub store_name: String,
@@ -146,6 +146,8 @@ pub struct Shared {
     pub size: (u16, u16),
     /// The time of the last `Msg::Tick`; `update` never reads a clock.
     pub now: jiff::Timestamp,
+    /// Civil time zone for displayed dates.
+    pub zone: jiff::tz::TimeZone,
     /// The sync part of the status line.
     pub sync: SyncIndicator,
     /// Automatic sync cadence for the Sync view; `None` still permits manual sync.
@@ -941,6 +943,7 @@ fn header(state: &State, frame: &mut Frame, area: Rect) {
         SyncIndicator::Synced => format!("{} synced", if theme.ascii { "+" } else { "✓" }),
         SyncIndicator::Pending(n) => format!("{} {n} pending", if theme.ascii { "^" } else { "↑" }),
         SyncIndicator::Offline => format!("{} offline", if theme.ascii { "o" } else { "○" }),
+        SyncIndicator::Conflicts(1) => "! 1 conflict".into(),
         SyncIndicator::Conflicts(n) => format!("! {n} conflicts"),
         SyncIndicator::NoRemote | SyncIndicator::Unknown => String::new(),
     };
@@ -1099,6 +1102,7 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
     let local = noted_core::config::LocalConfig::load(store.dir())?;
     let changes = store.subscribe();
     let mut state = State::with_options(&opts, local.remote.is_some());
+    state.shared.zone = jiff::tz::TimeZone::system();
     state.shared.auto_sync_interval = local
         .remote
         .as_ref()
@@ -1397,6 +1401,33 @@ fn edit_draft(
             DraftChoice::Cancel => return Err(error),
             DraftChoice::Quit => return Ok(Msg::Quit),
         }
+    }
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            store_name: Default::default(),
+            index: Default::default(),
+            workflows: Default::default(),
+            default_workflow: Default::default(),
+            seq: Default::default(),
+            actor: Default::default(),
+            theme: Default::default(),
+            size: Default::default(),
+            now: Default::default(),
+            zone: jiff::tz::TimeZone::UTC,
+            sync: Default::default(),
+            auto_sync_interval: Default::default(),
+            message: Default::default(),
+        }
+    }
+}
+
+impl Shared {
+    /// Today at the last tick in the display zone.
+    pub fn today(&self) -> jiff::civil::Date {
+        noted_core::todo::date_in_zone(self.now, &self.zone)
     }
 }
 

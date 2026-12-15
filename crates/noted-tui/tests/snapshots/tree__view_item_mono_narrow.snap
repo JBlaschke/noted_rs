@@ -1,0 +1,80 @@
+---
+source: crates/noted-tui/tests/tree.rs
+expression: "format!(\"{text}\\n\\n{styles}\")"
+---
+noted  Cluster notes  Item · Onboarding
+Onboarding
+Cluster operations · #hpc #onboarding
+2026-11-05 18:10
+
+Body
+› Every new user gets a todo from the workflow
+  new-user-account.
+
+  Accounts follow the → Slurm account policy.
+
+Children 3
+  ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4
+  ⊘ Onboard new user: G. Hopper ▰▰▱▱▱ 2/4
+  ● Onboard new user: K. Johnson ▰▰▰▰▰ 4/4
+
+Links 3
+  • Slurm account policy
+  from • Cluster operations ▰▰▱▱▱ 8/15
+e edit · tab region · o open · esc back · ? help
+
+0:0..5 Reset/Reset BOLD "noted"
+0:5..20 Reset/Reset DIM "  Cluster notes"
+0:20..50 Reset/Reset NONE "  Item · Onboarding"
+1:0..10 Reset/Reset BOLD "Onboarding"
+1:10..50 Reset/Reset NONE ""
+2:0..37 Reset/Reset DIM "Cluster operations · #hpc #onboarding"
+2:37..50 Reset/Reset NONE ""
+3:0..16 Reset/Reset DIM "2026-11-05 18:10"
+3:16..50 Reset/Reset NONE ""
+4:0..50 Reset/Reset NONE ""
+5:0..4 Reset/Reset BOLD "Body"
+5:4..50 Reset/Reset NONE ""
+6:0..46 Reset/Reset BOLD "› Every new user gets a todo from the workflow"
+6:46..50 Reset/Reset NONE ""
+7:0..2 Reset/Reset NONE ""
+7:2..18 Reset/Reset DIM "new-user-account"
+7:18..50 Reset/Reset NONE "."
+8:0..50 Reset/Reset NONE ""
+9:0..22 Reset/Reset NONE "  Accounts follow the"
+9:22..44 Reset/Reset UNDERLINED "→ Slurm account policy"
+9:44..50 Reset/Reset NONE "."
+10:0..50 Reset/Reset NONE ""
+11:0..8 Reset/Reset BOLD | DIM "Children"
+11:8..10 Reset/Reset DIM " 3"
+11:10..50 Reset/Reset NONE ""
+12:0..33 Reset/Reset NONE "  ◐ Onboard new user: A. Lovelace"
+12:33..43 Reset/Reset DIM " ▰▱▱▱▱ 1/4"
+12:43..50 Reset/Reset NONE ""
+13:0..31 Reset/Reset NONE "  ⊘ Onboard new user: G. Hopper"
+13:31..41 Reset/Reset DIM " ▰▰▱▱▱ 2/4"
+13:41..50 Reset/Reset NONE ""
+14:0..32 Reset/Reset NONE "  ● Onboard new user: K. Johnson"
+14:32..42 Reset/Reset DIM " ▰▰▰▰▰ 4/4"
+14:42..50 Reset/Reset NONE ""
+15:0..50 Reset/Reset NONE ""
+16:0..5 Reset/Reset BOLD | DIM "Links"
+16:5..7 Reset/Reset DIM " 3"
+16:7..50 Reset/Reset NONE ""
+17:0..50 Reset/Reset NONE "  • Slurm account policy"
+18:0..2 Reset/Reset NONE ""
+18:2..7 Reset/Reset DIM "from"
+18:7..27 Reset/Reset NONE "• Cluster operations"
+18:27..38 Reset/Reset DIM " ▰▰▱▱▱ 8/15"
+18:38..50 Reset/Reset NONE ""
+19:0..1 Reset/Reset NONE "e"
+19:1..9 Reset/Reset DIM " edit ·"
+19:9..12 Reset/Reset NONE "tab"
+19:12..22 Reset/Reset DIM " region ·"
+19:22..23 Reset/Reset NONE "o"
+19:23..31 Reset/Reset DIM " open ·"
+19:31..34 Reset/Reset NONE "esc"
+19:34..42 Reset/Reset DIM " back ·"
+19:42..43 Reset/Reset NONE "?"
+19:43..48 Reset/Reset DIM " help"
+19:48..50 Reset/Reset NONE ""

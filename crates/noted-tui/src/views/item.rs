@@ -538,14 +538,26 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
     let path = lost
         .into_iter()
         .chain(ancestors.iter().map(title))
-        .chain([item.title.clone()])
         .collect::<Vec<_>>()
         .join(" / ");
     let mut metadata = Vec::new();
-    if let Some(t) = &item.todo {
-        metadata.push(t.derived_state().to_string());
+    let mut line = Line::default();
+    if let Some(entry) = index.get(&item.id)
+        && let Some(status) = noted_core::board_state(entry)
+    {
+        line.push_span(theme.todo(status));
+        let label = match status {
+            noted_core::BoardState::NotStarted => "not started",
+            noted_core::BoardState::InProgress => "in progress",
+            noted_core::BoardState::Blocked => "blocked",
+            noted_core::BoardState::Done => "done",
+            noted_core::BoardState::Cancelled => "cancelled",
+        };
+        line.push_span(format!(" {label}"));
     }
-    metadata.push(path);
+    if !path.is_empty() {
+        metadata.push(path);
+    }
     if let Some(d) = item.todo.as_ref().and_then(|t| t.due) {
         metadata.push(d.to_string());
     }
@@ -555,15 +567,38 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
     if let Some(w) = item.todo.as_ref().and_then(|t| t.workflow.as_ref()) {
         metadata.push(w.clone());
     }
-    metadata.push(item.updated.to_string());
-    push(
-        "header",
-        None,
-        Line::styled(
-            theme.truncate(&metadata.join(theme.separator()), width.into()),
-            theme.dim(),
-        ),
+    metadata.push(
+        state
+            .shared
+            .zone
+            .to_datetime(item.updated)
+            .strftime("%Y-%m-%d %H:%M")
+            .to_string(),
     );
+    for part in metadata {
+        if line.width() > 0 {
+            if line.width()
+                + Line::from(theme.separator()).width()
+                + Line::from(part.as_str()).width()
+                > usize::from(width)
+            {
+                push("header", None, line.style(theme.dim()));
+                line = Line::default();
+            } else {
+                line.push_span(theme.separator());
+            }
+        }
+        let mut wrapped = crate::theme::wrap(&Line::from(part), width)
+            .into_iter()
+            .peekable();
+        while let Some(part) = wrapped.next() {
+            line.spans.extend(part.spans);
+            if wrapped.peek().is_some() {
+                push("header", None, std::mem::take(&mut line).style(theme.dim()));
+            }
+        }
+    }
+    push("header", None, line.style(theme.dim()));
     if let Some(todo) = &item.todo {
         let p = todo.progress();
         push(
@@ -584,7 +619,7 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
                         "{} {}  {}",
                         theme.stage(stage.status),
                         stage.name,
-                        stage.status
+                        stage.status.to_string().replace('_', " ")
                     ),
                     theme.status(stage.status),
                 ),
@@ -600,6 +635,66 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
         {
             push("Body", Some(Target::Body(n)), line);
         }
+    }
+    let related_row = |id: &ItemId, backlink: bool| {
+        if let Some(entry) = index.get(id) {
+            let mut line = Line::default();
+            if backlink {
+                line.push_span(Span::styled("from ", theme.dim()));
+            }
+            line.push_span(theme.glyph(entry));
+            let progress = if entry.todo.is_some() {
+                entry.progress
+            } else {
+                index.rollup(id)
+            };
+            let count = if progress.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " {} {}",
+                    progress::bar(progress, progress::CELLS, theme),
+                    progress::label(progress)
+                )
+            };
+            let room = usize::from(width)
+                .saturating_sub(3 + line.width() + Line::from(count.as_str()).width());
+            line.push_span(Span::styled(
+                format!(" {}", theme.truncate(&entry.title, room)),
+                theme.accent(),
+            ));
+            line.push_span(Span::styled(count, theme.dim()));
+            line
+        } else {
+            Line::from(title(id))
+        }
+    };
+    let children = index.children(&item.id);
+    if !children.is_empty() {
+        push("Children", None, Line::from("Children"));
+        for id in children {
+            push("Children", Some(Target::Item(*id)), related_row(id, false));
+        }
+    }
+    let links = links::extract(&item.body);
+    if !links.items.is_empty() || !links.urls.is_empty() || !index.backlinks(&item.id).is_empty() {
+        push("Links", None, Line::from("Links"));
+    }
+    for url in links.urls {
+        push(
+            "Links",
+            Some(Target::Url(url.clone())),
+            Line::styled(
+                theme.truncate(&url, width.saturating_sub(2).into()),
+                theme.accent(),
+            ),
+        );
+    }
+    for id in &links.items {
+        push("Links", Some(Target::Item(*id)), related_row(id, false));
+    }
+    for id in index.backlinks(&item.id) {
+        push("Links", Some(Target::Backlink(*id)), related_row(id, true));
     }
     if !item.resources.is_empty() {
         push("Resources", None, Line::from("Resources"));
@@ -622,74 +717,6 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
                 Some(Target::Copy(resource.id.clone(), hash)),
                 theme.detail("archived copy"),
             );
-        }
-    }
-    let links = links::extract(&item.body);
-    if !links.items.is_empty() || !links.urls.is_empty() || !index.backlinks(&item.id).is_empty() {
-        push("Links", None, Line::from("Links"));
-    }
-    for url in links.urls {
-        push(
-            "Links",
-            Some(Target::Url(url.clone())),
-            Line::styled(
-                theme.truncate(&url, width.saturating_sub(2).into()),
-                theme.accent(),
-            ),
-        );
-    }
-    for (section, ids) in [
-        ("Links", links.items.as_slice()),
-        ("Backlinks", index.backlinks(&item.id)),
-        ("Children", index.children(&item.id)),
-    ] {
-        if section == "Children" && !ids.is_empty() {
-            push(section, None, Line::from(section));
-        }
-        for id in ids {
-            let line = if let Some(entry) = index.get(id) {
-                let mut line = Line::default();
-                if section == "Backlinks" {
-                    line.push_span(Span::styled("from ", theme.dim()));
-                }
-                if let Some(t) = &entry.todo {
-                    line.push_span(Span::styled(
-                        theme.todo(t.state, t.active, t.blocked),
-                        super::tree::todo_style(theme, t),
-                    ));
-                } else {
-                    line.push_span(theme.kind(entry.kind));
-                }
-                let progress = if entry.todo.is_some() {
-                    entry.progress
-                } else {
-                    index.rollup(id)
-                };
-                let count = if progress.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " {} {}",
-                        progress::bar(progress, progress::CELLS, theme),
-                        progress::label(progress)
-                    )
-                };
-                let room = usize::from(width)
-                    .saturating_sub(3 + line.width() + Line::from(count.as_str()).width());
-                line.push_span(Span::styled(
-                    format!(" {}", theme.truncate(&entry.title, room)),
-                    theme.accent(),
-                ));
-                line.push_span(Span::styled(count, theme.dim()));
-                line
-            } else {
-                Line::from(title(id))
-            };
-            if section == "Backlinks" {
-                push("Links", Some(Target::Backlink(*id)), line);
-            } else {
-                push(section, Some(Target::Item(*id)), line);
-            }
         }
     }
     rows

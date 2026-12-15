@@ -4,9 +4,9 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
  noted  Cluster notes  Tree                                         ↑ 3 pending
  Tree 3                                      │Cluster operations
- › ▸ • Cluster operations ▰▰▱▱▱ 8/15  #hpc   │  Everything about running the
+ › ▸ • Cluster operations          ▰▰▱▱▱ 8/15│  Everything about running the
    ▸ • Reading list                          │  cluster.
-     ○ ○ Read the "Slurm accountin… ▱▱▱▱▱ 0/1│
+     ○ Read the "Slurm accounting… ▱▱▱▱▱ 0/1 │
                                              │  - → Onboarding of new users
                                              │  - the next → Maintenance window
                                              │    in January
@@ -41,9 +41,8 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 2:0..1 Reset/Reset NONE ""
 2:1..3 Reset/Reset BOLD "›"
 2:3..4 Reset/Reset BOLD | DIM "▸"
-2:4..25 Reset/Reset BOLD " • Cluster operations"
-2:25..42 Reset/Reset BOLD | DIM " ▰▰▱▱▱ 8/15  #hpc"
-2:42..45 Reset/Reset NONE ""
+2:4..34 Reset/Reset BOLD " • Cluster operations"
+2:34..45 Reset/Reset BOLD | DIM " ▰▰▱▱▱ 8/15"
 2:45..46 Reset/Reset DIM "│"
 2:46..80 Reset/Reset NONE "  Everything about running the"
 3:0..3 Reset/Reset NONE ""
@@ -53,10 +52,12 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 3:46..80 Reset/Reset NONE "  cluster."
 4:0..3 Reset/Reset NONE ""
 4:3..4 Reset/Reset DIM ""
-4:4..7 Reset/Reset NONE " ○"
-4:7..8 Reset/Reset DIM "○"
-4:8..35 Reset/Reset NONE " Read the \"Slurm accountin…"
-4:35..46 Reset/Reset DIM " ▱▱▱▱▱ 0/1│"
+4:4..5 Reset/Reset NONE ""
+4:5..6 Reset/Reset DIM "○"
+4:6..34 Reset/Reset NONE " Read the \"Slurm accounting…"
+4:34..44 Reset/Reset DIM " ▱▱▱▱▱ 0/1"
+4:44..45 Reset/Reset NONE ""
+4:45..46 Reset/Reset DIM "│"
 4:46..80 Reset/Reset NONE ""
 5:0..45 Reset/Reset NONE ""
 5:45..46 Reset/Reset DIM "│"

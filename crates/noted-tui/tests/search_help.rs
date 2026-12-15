@@ -36,7 +36,11 @@ fn fixture_search_results_and_item_round_trip() {
     assert!(results.len() > 1);
     keys(&mut state, &store, [KeyCode::End]);
     let last = state.shared.index.get(&results.last().unwrap().id).unwrap();
-    assert!(render_to_string(&state, 80, 3).contains(&format!("› {}", last.title)));
+    assert!(render_to_string(&state, 80, 3).contains(&format!(
+        "› {} {}",
+        state.shared.theme.glyph(last),
+        last.title
+    )));
     keys(&mut state, &store, [KeyCode::Home, KeyCode::Down]);
     assert_eq!(state.view, ViewId::Search);
     let frame = render_to_string(&state, 80, 10);
@@ -122,7 +126,7 @@ fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
     .unwrap();
     reload(&mut state, &store);
     type_text(&mut state, &store, "/waypoint");
-    assert!(render_to_string(&state, 60, 6).contains("› Original result"));
+    assert!(render_to_string(&state, 60, 6).contains("› • Original result"));
 
     ops::create_item(
         &store,
@@ -136,7 +140,7 @@ fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
     .unwrap();
     reload(&mut state, &store);
     let frame = render_to_string(&state, 60, 6);
-    assert!(frame.find("Waypoint\n").unwrap() < frame.find("› Original result").unwrap());
+    assert!(frame.find("Waypoint\n").unwrap() < frame.find("› • Original result").unwrap());
     keys(&mut state, &store, [KeyCode::Enter]);
     assert_eq!(state.view, ViewId::Item);
     assert!(render_to_string(&state, 60, 6).contains("Original result"));
@@ -155,7 +159,7 @@ fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
     let frame = render_to_string(&state, 60, 6);
     assert!(frame.contains("Waypoint"));
     assert!(!frame.contains("Original result"));
-    assert!(!frame.contains("› Waypoint"));
+    assert!(!frame.contains("› • Waypoint"));
     keys(&mut state, &store, [KeyCode::Up, KeyCode::Enter]);
     assert_eq!(state.view, ViewId::Item);
     assert!(render_to_string(&state, 60, 6).contains("Waypoint"));
@@ -178,6 +182,7 @@ fn generated_help_snapshots_cover_every_binding() {
         } else {
             drive(&mut state, &store, [Msg::Go(origin)]);
         }
+        state.shared.sync = noted_tui::app::SyncIndicator::Synced;
         if origin == ViewId::Search {
             keys(&mut state, &store, [KeyCode::F(1)]);
         } else {
@@ -295,5 +300,20 @@ fn fuzzy_marks_stay_on_the_visible_characters_after_truncation() {
             .collect();
         assert_eq!(marks.len(), 1, "{styled}");
         assert!(marks[0].ends_with("\"X\""), "{styled}");
+    }
+}
+
+#[test]
+fn help_omits_manual_sync_without_a_remote_in_every_view() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    for origin in [ViewId::Tree, ViewId::Todos, ViewId::Item, ViewId::Sync] {
+        drive(&mut state, &store, [Msg::Go(origin)]);
+        type_text(&mut state, &store, "?");
+        let frame = render_to_string(&state, 100, 70);
+        assert!(
+            frame.contains("Global keys") && !frame.contains("u: sync now"),
+            "{frame}"
+        );
+        keys(&mut state, &store, [KeyCode::Esc]);
     }
 }

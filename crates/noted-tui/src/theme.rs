@@ -1,6 +1,6 @@
 //! Glyphs and styles, in the Unicode and the ASCII form (§9).
 
-use noted_core::{Kind, StageStatus, TodoState};
+use noted_core::{BoardState, Entry, Kind, StageStatus};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
@@ -37,11 +37,20 @@ pub(crate) fn wrap_indented(line: &Line<'_>, width: u16, indent: usize) -> Vec<L
             cells = indent;
             first = word;
         }
+        let address = glyphs[word..i]
+            .windows(3)
+            .any(|s| s[0].symbol == ":" && s[1].symbol == "/" && s[2].symbol == "/");
         for (offset, g) in glyphs[first..i].iter().enumerate() {
             let w = g.symbol.width();
             // A recovery path can be much longer than the terminal. Prefer to keep each
             // component readable, including the filename the user will need to recover.
-            let keep_together = if long_word && first + offset > word && g.symbol == "/" {
+            let keep_together = if g.symbol == ":"
+                && glyphs
+                    .get(first + offset + 1..first + offset + 3)
+                    .is_some_and(|s| s.iter().all(|g| g.symbol == "/"))
+            {
+                3
+            } else if !address && long_word && first + offset > word && g.symbol == "/" {
                 w + glyphs[first + offset + 1..i]
                     .iter()
                     .take_while(|g| g.symbol != "/")
@@ -217,16 +226,22 @@ impl Theme {
         if self.ascii { ascii } else { unicode }
     }
 
-    /// The glyph of a todo row: that of its first open stage, or of its state when it is done
-    /// or cancelled.
-    pub fn todo(&self, state: TodoState, active: bool, blocked: bool) -> &'static str {
-        self.stage(match state {
-            TodoState::Done => StageStatus::Done,
-            TodoState::Cancelled => StageStatus::Skipped,
-            TodoState::Open if blocked => StageStatus::Blocked,
-            TodoState::Open if active => StageStatus::InProgress,
-            TodoState::Open => StageStatus::NotStarted,
-        })
+    /// The state glyph and colour used wherever a board todo appears.
+    pub fn todo(&self, state: BoardState) -> Span<'static> {
+        let status = match state {
+            BoardState::Done => StageStatus::Done,
+            BoardState::Cancelled => StageStatus::Skipped,
+            BoardState::Blocked => StageStatus::Blocked,
+            BoardState::InProgress => StageStatus::InProgress,
+            BoardState::NotStarted => StageStatus::NotStarted,
+        };
+        Span::styled(self.stage(status), self.status(status))
+    }
+
+    /// The single identifying glyph of an indexed item.
+    pub fn glyph(&self, entry: &Entry) -> Span<'static> {
+        noted_core::board_state(entry)
+            .map_or_else(|| Span::raw(self.kind(entry.kind)), |s| self.todo(s))
     }
 
     /// The glyph of an item kind in the tree.
@@ -234,7 +249,7 @@ impl Theme {
         match kind {
             Kind::Note if self.ascii => "*",
             Kind::Note => "•",
-            Kind::Todo => self.stage(StageStatus::NotStarted),
+            Kind::Todo => "",
         }
     }
 

@@ -156,7 +156,7 @@ fn wide_titles_and_progress_align_in_both_themes() {
             let header = lines.next().unwrap();
             let row = lines.next().unwrap();
             assert!(row.contains(ellipsis));
-            let col = header.split_once("Bar").unwrap().0.width();
+            let col = header.split_once("Progress").unwrap().0.width();
             assert_eq!(row.split_once(bar).unwrap().0.width(), col);
             assert!(row.width() <= usize::from(width));
         }
@@ -390,4 +390,29 @@ fn due_today_becomes_overdue_on_the_next_tick() {
         let run = styles.lines().find(|s| s.contains("2026-12-20")).unwrap();
         assert!(run.contains(style), "{run}");
     }
+}
+
+#[test]
+fn overdue_depends_on_the_display_zone_at_the_same_tick() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    keys(&mut state, &store, "2");
+    state.shared.theme.no_color = false;
+    drive(
+        &mut state,
+        &store,
+        [Msg::Tick("2026-12-21T01:00:00Z".parse().unwrap())],
+    );
+    let due = jiff::civil::date(2026, 12, 20);
+    let due_style = |state: &State| {
+        noted_tui::app::render_styled(state, 100, 30)
+            .lines()
+            .find(|l| l.contains("2026-12-20"))
+            .unwrap()
+            .to_owned()
+    };
+    assert!(due < state.shared.today());
+    assert!(due_style(&state).contains("Red/Reset"));
+    state.shared.zone = jiff::tz::TimeZone::get("America/Los_Angeles").unwrap();
+    assert_eq!(due, state.shared.today());
+    assert!(due_style(&state).contains("Reset/Reset"));
 }

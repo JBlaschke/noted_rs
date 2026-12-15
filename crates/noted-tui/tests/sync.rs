@@ -405,3 +405,16 @@ fn store_jobs_show_restore_and_drop_without_a_server() {
     send(&mut state, tick(100));
     assert_eq!(update(&mut state, ch('u')), [Effect::Job(Job::Sync)]);
 }
+
+#[test]
+fn sync_hints_and_conflict_count_follow_store_state() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    drive(&mut state, &store, [Msg::Go(ViewId::Sync)]);
+    assert!(!render_to_string(&state, 100, 30).contains("u sync"));
+    for (count, label) in [(1, "! 1 conflict"), (2, "! 2 conflicts")] {
+        state.shared.sync = SyncIndicator::Conflicts(count);
+        let screen = render_to_string(&state, 100, 30);
+        assert!(screen.lines().next().unwrap().ends_with(label));
+        assert!(screen.contains("u sync"));
+    }
+}

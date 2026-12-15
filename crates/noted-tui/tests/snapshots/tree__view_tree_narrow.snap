@@ -4,14 +4,14 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
 noted  Cluster notes  Tree
 Tree 8
-  ▾ • Cluster operations ▰▰▱▱▱ 8/15  #hpc
-    ▾ • Onboarding ▰▰▱▱▱ 7/12  #hpc #onboarding
-›     ▸ ○ ◐ Onboard new user: A. Lovela… ▰▱▱▱▱ 1/4
-        ○ ⊘ Onboard new user: G. Hopper ▰▰▱▱▱ 2/4
-        ○ ● Onboard new user: K. Johnson ▰▰▰▰▰ 4/4
-    ▸ ○ ◐ Maintenance window in January ▰▱▱▱▱ 1/3
+  ▾ • Cluster operations                ▰▰▱▱▱ 8/15
+    ▾ • Onboarding                      ▰▰▱▱▱ 7/12
+›     ▸ ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4
+        ⊘ Onboard new user: G. Hopper   ▰▰▱▱▱ 2/4
+        ● Onboard new user: K. Johnson  ▰▰▰▰▰ 4/4
+    ▸ ◐ Maintenance window in January   ▰▱▱▱▱ 1/3
   ▸ • Reading list
-    ○ ○ Read the "Slurm accounting" cha… ▱▱▱▱▱ 0/1
+    ○ Read the "Slurm accounting" chap… ▱▱▱▱▱ 0/1
 
 
 
@@ -31,43 +31,43 @@ a add · t todo · e edit · space tick · ? help
 1:6..50 Reset/Reset NONE ""
 2:0..2 Cyan/Reset NONE ""
 2:2..3 Reset/Reset DIM "▾"
-2:3..24 Reset/Reset NONE " • Cluster operations"
-2:24..41 Reset/Reset DIM " ▰▰▱▱▱ 8/15  #hpc"
-2:41..50 Reset/Reset NONE ""
+2:3..39 Reset/Reset NONE " • Cluster operations"
+2:39..50 Reset/Reset DIM " ▰▰▱▱▱ 8/15"
 3:0..2 Cyan/Reset NONE ""
 3:2..4 Reset/Reset NONE ""
 3:4..5 Reset/Reset DIM "▾"
-3:5..18 Reset/Reset NONE " • Onboarding"
-3:18..47 Reset/Reset DIM " ▰▰▱▱▱ 7/12  #hpc #onboarding"
-3:47..50 Reset/Reset NONE ""
+3:5..39 Reset/Reset NONE " • Onboarding"
+3:39..50 Reset/Reset DIM " ▰▰▱▱▱ 7/12"
 4:0..2 Cyan/Reset BOLD "›"
 4:2..6 Reset/Reset BOLD ""
 4:6..7 Reset/Reset BOLD | DIM "▸"
-4:7..10 Reset/Reset BOLD " ○"
-4:10..11 Blue/Reset BOLD "◐"
-4:11..40 Reset/Reset BOLD " Onboard new user: A. Lovela…"
-4:40..50 Reset/Reset BOLD | DIM " ▰▱▱▱▱ 1/4"
+4:7..8 Reset/Reset BOLD ""
+4:8..9 Blue/Reset BOLD "◐"
+4:9..39 Reset/Reset BOLD " Onboard new user: A. Lovelace"
+4:39..49 Reset/Reset BOLD | DIM " ▰▱▱▱▱ 1/4"
+4:49..50 Reset/Reset NONE ""
 5:0..2 Cyan/Reset NONE ""
 5:2..6 Reset/Reset NONE ""
 5:6..7 Reset/Reset DIM ""
-5:7..10 Reset/Reset NONE " ○"
-5:10..11 Red/Reset NONE "⊘"
-5:11..39 Reset/Reset NONE " Onboard new user: G. Hopper"
+5:7..8 Reset/Reset NONE ""
+5:8..9 Red/Reset NONE "⊘"
+5:9..39 Reset/Reset NONE " Onboard new user: G. Hopper"
 5:39..49 Reset/Reset DIM " ▰▰▱▱▱ 2/4"
 5:49..50 Reset/Reset NONE ""
 6:0..2 Cyan/Reset NONE ""
 6:2..6 Reset/Reset NONE ""
 6:6..7 Reset/Reset DIM ""
-6:7..10 Reset/Reset NONE " ○"
-6:10..11 Green/Reset NONE "●"
-6:11..40 Reset/Reset NONE " Onboard new user: K. Johnson"
-6:40..50 Reset/Reset DIM " ▰▰▰▰▰ 4/4"
+6:7..8 Reset/Reset NONE ""
+6:8..9 Green/Reset NONE "●"
+6:9..39 Reset/Reset NONE " Onboard new user: K. Johnson"
+6:39..49 Reset/Reset DIM " ▰▰▰▰▰ 4/4"
+6:49..50 Reset/Reset NONE ""
 7:0..2 Cyan/Reset NONE ""
 7:2..4 Reset/Reset NONE ""
 7:4..5 Reset/Reset DIM "▸"
-7:5..8 Reset/Reset NONE " ○"
-7:8..9 Blue/Reset NONE "◐"
-7:9..39 Reset/Reset NONE " Maintenance window in January"
+7:5..6 Reset/Reset NONE ""
+7:6..7 Blue/Reset NONE "◐"
+7:7..39 Reset/Reset NONE " Maintenance window in January"
 7:39..49 Reset/Reset DIM " ▰▱▱▱▱ 1/3"
 7:49..50 Reset/Reset NONE ""
 8:0..2 Cyan/Reset NONE ""
@@ -75,10 +75,11 @@ a add · t todo · e edit · space tick · ? help
 8:3..50 Reset/Reset NONE " • Reading list"
 9:0..2 Cyan/Reset NONE ""
 9:2..3 Reset/Reset DIM ""
-9:3..6 Reset/Reset NONE " ○"
-9:6..7 Reset/Reset DIM "○"
-9:7..40 Reset/Reset NONE " Read the \"Slurm accounting\" cha…"
-9:40..50 Reset/Reset DIM " ▱▱▱▱▱ 0/1"
+9:3..4 Reset/Reset NONE ""
+9:4..5 Reset/Reset DIM "○"
+9:5..39 Reset/Reset NONE " Read the \"Slurm accounting\" chap…"
+9:39..49 Reset/Reset DIM " ▱▱▱▱▱ 0/1"
+9:49..50 Reset/Reset NONE ""
 10:0..50 Reset/Reset NONE ""
 11:0..50 Reset/Reset NONE ""
 12:0..50 Reset/Reset NONE ""

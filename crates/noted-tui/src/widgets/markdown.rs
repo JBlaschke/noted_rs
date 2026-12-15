@@ -74,6 +74,14 @@ pub fn render(body: &str, index: &Index, theme: &Theme, width: u16) -> Vec<Line<
     let mut events = Vec::new();
     while let Some(event) = parsed.next() {
         match event {
+            Event::Start(Tag::Heading { .. }) => {
+                events.push(Event::Start(Tag::Paragraph));
+                events.push(Event::Start(Tag::Strong));
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                events.push(Event::End(TagEnd::Strong));
+                events.push(Event::End(TagEnd::Paragraph));
+            }
             Event::Start(Tag::Link {
                 ref dest_url,
                 link_type,

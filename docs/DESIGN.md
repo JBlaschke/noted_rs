@@ -1588,6 +1588,7 @@ pub struct Shared {                       // Default; views read it and write on
     pub store_name: String, pub index: Arc<Index>,
     pub workflows: Vec<(String, Workflow)>, pub default_workflow: String,
     pub seq: u64, pub actor: String, pub theme: Theme, pub size: (u16, u16),
+    pub zone: jiff::tz::TimeZone,        // system zone in run, UTC in test helpers
     pub now: jiff::Timestamp,             // the time of the last Msg::Tick; update reads no clock
     pub sync: SyncIndicator, pub message: Option<Message>, pub auto_sync_interval: Option<Duration>,
 }
@@ -1718,7 +1719,7 @@ pub fn run_editor(path: &Path) -> io::Result<()>;
 pub struct Theme { pub ascii: bool, pub no_color: bool }      // Copy, Default
 impl Theme {
     pub fn stage(&self, status: StageStatus) -> &'static str;            // ○ ◐ ⊘ ● ⊖   or   [ ] [~] [!] [x] [-]
-    pub fn todo(&self, state: TodoState, active: bool, blocked: bool) -> &'static str;
+    pub fn todo(&self, state: BoardState) -> Span<'static>;
     pub fn kind(&self, kind: Kind) -> &'static str;
     pub fn fold(&self, expanded: Option<bool>) -> &'static str;          // None = no children
     pub fn bar_cells(&self) -> (&'static str, &'static str);             // ▰ ▱   or   # .
@@ -2259,7 +2260,7 @@ says; this is how it is drawn.
   detail that belongs to the row above it starts with a dim `└` (`` `- `` with `ui.ascii`).
 * **Rows.** The selected row has `›` in the accent colour in its first column and its title in
   bold (`>` with `ui.ascii`); every other row has a space there. A tree row is built from
-  styled parts: selection mark, fold marker, kind glyph, for a todo its state glyph, title,
+  styled parts: selection mark, fold marker, for a note the kind glyph, for a todo its state glyph in its place, title,
   progress bar with `3/5`, and as far as the width allows the due date and the tags, both
   dim. The Todos table has a dim header row, and its tabs are one line of words separated by
   ` · `, the current one bold in the accent colour.
@@ -2274,7 +2275,7 @@ says; this is how it is drawn.
   colour alone: the glyph or the text says it too, and every snapshot has to be readable
   without styles. A due date is overdue when it is before today in the laptop’s time zone.
 * **Text.** Text is wrapped between words by display width; a word longer than the line is
-  cut at a grapheme boundary. In a rendered body headings are bold, code is dim, and the
+  cut at a grapheme boundary. In a rendered body headings are bold without `#` markers and have an empty row before them unless first; code is dim, and the
   continuation lines of a list item or a quote keep their indent. A `noted:` link shows as
   `→` and the title of its target (`->` with `ui.ascii`; `missing` and the id when there is no
   such item), an autolink shows its address once, any other link as `text (address)`.

@@ -421,6 +421,17 @@ pub fn bindings_for(view: ViewId) -> Vec<&'static Binding> {
 
 /// Bindings with an executable key after the current text field takes its input.
 pub fn available(state: &crate::State) -> Vec<(&'static Binding, &'static str)> {
+    executable(state)
+        .into_iter()
+        .filter(|(binding, _)| state.view != ViewId::Sync || visible_in_help(state, binding))
+        .collect()
+}
+
+pub(crate) fn visible_in_help(state: &crate::State, binding: &Binding) -> bool {
+    !(binding.action == Action::SyncNow && state.shared.sync == crate::app::SyncIndicator::NoRemote)
+}
+
+pub(crate) fn executable(state: &crate::State) -> Vec<(&'static Binding, &'static str)> {
     bindings_for(state.view)
         .into_iter()
         .filter_map(|binding| {

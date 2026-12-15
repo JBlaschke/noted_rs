@@ -359,7 +359,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         10,
         width,
     ];
-    let format_row = |cells: [&str; 7], styles: [Style; 7]| {
+    let format_row = |cells: [&str; 7], styles: [Style; 7], widths: [usize; 7]| {
         let mut remaining = width;
         let mut parts = vec![];
         for ((cell, w), style) in
@@ -384,11 +384,15 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         }
         Line::from(parts)
     };
+    let mut headings = widths;
+    headings[2] += 3;
+    headings[3] -= 3;
     lines.push(theme.row(
         false,
         format_row(
-            ["", "Title", "Bar", "Done", "Stage", "Due", "Tags"],
+            ["", "Title", "Progress", "", "Stage", "Due", "Tags"],
             [theme.dim(); 7],
+            headings,
         ),
     ));
     let rows = state.shared.index.todos(&table.filter);
@@ -428,12 +432,11 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             continue;
         };
         let Some(t) = &e.todo else { continue };
-        let overdue = t
-            .due
-            .is_some_and(|d| d < jiff::tz::TimeZone::UTC.to_datetime(state.shared.now).date());
+        let overdue = t.due.is_some_and(|d| d < state.shared.today());
+        let glyph = theme.glyph(e);
         let text = format_row(
             [
-                theme.todo(t.state, t.active, t.blocked),
+                glyph.content.as_ref(),
                 &e.title,
                 &progress::bar(e.progress, progress::CELLS, theme),
                 &progress::label(e.progress),
@@ -442,7 +445,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
                 &e.tags.join(", "),
             ],
             [
-                super::tree::todo_style(theme, t),
+                glyph.style,
                 Style::default(),
                 theme.dim(),
                 theme.dim(),
@@ -450,6 +453,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
                 theme.due(overdue),
                 theme.dim(),
             ],
+            widths,
         );
         lines.push(theme.row(i == pos, text));
     }
@@ -464,10 +468,8 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             ),
             format!("Tags: {}", entry.tags.join(", ")),
         ] {
-            let overdue = field.starts_with("Due:")
-                && todo.due.is_some_and(|d| {
-                    d < jiff::tz::TimeZone::UTC.to_datetime(state.shared.now).date()
-                });
+            let overdue =
+                field.starts_with("Due:") && todo.due.is_some_and(|d| d < state.shared.today());
             lines.push(theme.detail(Span::styled(
                 theme.truncate(&field, width.saturating_sub(3)),
                 theme.due(overdue),

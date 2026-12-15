@@ -4,9 +4,9 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
 noted  Cluster notes  Search
 / slurm
-› Slurm account policy
-  Read the "Slurm accounting" chapter
-  Onboard new user: A. Lovelace - Create the acco…
+› • Slurm account policy
+  ○ Read the "Slurm accounting" chapter
+  ◐ Onboard new user: A. Lovelace - Create the ac…
 
 
 
@@ -29,15 +29,18 @@ enter open · esc back · F1 help
 1:0..2 Cyan/Reset NONE "/"
 1:2..50 Reset/Reset NONE "slurm"
 2:0..2 Cyan/Reset BOLD "›"
-2:2..7 Cyan/Reset BOLD | UNDERLINED "Slurm"
-2:7..50 Reset/Reset BOLD " account policy"
+2:2..4 Reset/Reset BOLD "•"
+2:4..9 Cyan/Reset BOLD | UNDERLINED "Slurm"
+2:9..50 Reset/Reset BOLD " account policy"
 3:0..2 Cyan/Reset NONE ""
-3:2..12 Reset/Reset NONE "Read the \""
-3:12..17 Cyan/Reset UNDERLINED "Slurm"
-3:17..50 Reset/Reset NONE " accounting\" chapter"
+3:2..3 Reset/Reset DIM "○"
+3:3..14 Reset/Reset NONE " Read the \""
+3:14..19 Cyan/Reset UNDERLINED "Slurm"
+3:19..50 Reset/Reset NONE " accounting\" chapter"
 4:0..2 Cyan/Reset NONE ""
-4:2..34 Reset/Reset NONE "Onboard new user: A. Lovelace -"
-4:34..50 Reset/Reset DIM "Create the acco…"
+4:2..3 Blue/Reset NONE "◐"
+4:3..36 Reset/Reset NONE " Onboard new user: A. Lovelace -"
+4:36..50 Reset/Reset DIM "Create the ac…"
 5:0..50 Reset/Reset NONE ""
 6:0..50 Reset/Reset NONE ""
 7:0..50 Reset/Reset NONE ""
