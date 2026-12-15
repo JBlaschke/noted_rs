@@ -95,6 +95,13 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
 * **rustdoc.** Text such as `<store>` in a doc comment or in clap help is read as an HTML tag
   and fails `cargo doc -D warnings`; write `STORE` or use backticks. A link to the type `Hash`
   is ``[`struct@Hash`]``.
+* **Rework (M8, WP-80 … WP-89).** `docs/PLAN.md` §4 "M8" has three more rules: looks change
+  and behaviour does not; look at what you built before you report; use the shared vocabulary.
+  WP-80 and WP-85 add the modules and stylesheet files of the rework as stubs. On the server
+  each page WP edits only its own file under `assets/css/`, takes components from `base.css`
+  and helpers from `pages/layout.rs`, gets the index from `AppState` (no `Index::build` in a
+  page) and marks what `app.js` enhances with the `data-` attributes of `DESIGN.md` §10.3. In
+  the TUI, panels, colours and wrapped text come from `theme.rs` and `widgets/`.
 * **Server.** Fill in handler bodies in your page module. Form structs do not declare `csrf`
   (`CsrfForm<T>` checks it). A stale save (409) or invalid input (422) renders the form again
   and is not a `PageError`. Store, sync and archive calls go inside `AppState::blocking`. Use

@@ -66,10 +66,15 @@ M5  WP-30 → WP-50
     WP-50 + WP-51 + WP-23 + WP-32 → WP-52
 M6  M4 → WP-60 → WP-61
     M4 → WP-62 | WP-63
-M7  optional: WP-70 … WP-74
+M7  optional: WP-70 … WP-74, WP-90
+M8  WP-61 → WP-80 → WP-81 | WP-82 | WP-83 → WP-84
+    WP-61 → WP-85 → WP-86 | WP-87
+    WP-84 + WP-86 + WP-87 → WP-88 → WP-89
 ```
 
 * M2 (TUI) and M3 (web) are independent of each other and can run at the same time.
+* M8 reworks both front ends after the v1 release. Its dashboard line (WP-80 … WP-84) and its
+  TUI line (WP-85 … WP-87) are independent of each other.
 * WP-40 (merge) needs only WP-11 and WP-15 and can start as soon as the item format exists.
 * The first usable tool is the end of M1 (CLI on a local store). The first tool that meets the
   three steps of requirement R5 is the end of M4.
@@ -83,6 +88,7 @@ M7  optional: WP-70 … WP-74
 | M4 | `noted clone` from a server, edits on two offline clones, `noted sync` on both: all three stores are byte-identical and a deliberate conflict is parked. |
 | M5 | `noted archive` stores a web page; it opens from the TUI and the dashboard without network. |
 | M6 | The review findings are fixed; a release binary runs behind a reverse proxy from the README alone. |
+| M8 | `noted serve` opens on a board of cards in four columns; a tap on a card's button moves it; an item page shows its parent, child items and linked items as such, in the look of the Ticket Tracker. `noted tui` has a header, panels and colour, and `e` edits a body without leaving it. |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -425,7 +431,191 @@ M7  optional: WP-70 … WP-74
 | WP-71 | L | `noted export DIR`: a read-only directory tree that mirrors the item tree, and a single-file HTML export | WP-13 |
 | WP-72 | M | `julia/Noted.jl`: read a store (TOML and JSON from the standard library and JSON.jl), query todos and events, talk to the sync API; a conformance test compares its summary of the fixture store with `noted tree --json` | WP-17 |
 | WP-73 | H | Offline use in the phone browser: a service worker that caches pages and queues stage changes, replayed with hash preconditions | WP-41 |
-| WP-74 | M | Editing bodies inside the TUI with `ratatui-textarea` | WP-23 |
+| WP-74 | M | Editing bodies inside the TUI with `ratatui-textarea`. **Scheduled** as WP-85 and WP-86 of M8 | WP-23 |
+| WP-90 | H | Board by workflow: one column per stage of one workflow, and moving a card to any column. Needs stage ids in workflow templates (§4.4) and in `Entry` (the index knows the current stage by name only), and a new operation in `ops` that sets several stages at once (D24) | WP-81 |
+
+### M8 — front-end rework (v1.1)
+
+The reasons are the findings `UX-1` … `UX-25` of [`review/ui-rework.md`](review/ui-rework.md); the
+contract is D23–D26 and the "**Changed (v1.1)**" parts of §3, §9, §10.2, §10.3 and §11. Three
+rules hold for every WP of this milestone, besides those of §2:
+
+* **Looks change, behaviour does not.** Routes, form fields, status codes, stored bytes, hashes
+  and events stay as they are unless the contract names a change. A test is changed only where
+  it asserts markup, class names or a rendered frame that the WP redesigns; its other
+  assertions stay, and no test is deleted. The report lists every changed test with the reason.
+* **Look at it.** A report says DONE only after its author has looked at the result: the pages
+  in a browser at 390 and 1280 px in light and dark (with `noted-server/tests/shots.mjs` of
+  WP-80, on a copy of the fixture store), the frames in a real terminal or as rendered
+  snapshots. The report names the screenshot or snapshot files.
+* **One vocabulary.** A page uses the components and helpers of `pages/layout.rs` and
+  `css/base.css`, and a view those of `theme.rs` and `widgets/`; a WP that misses one says so in
+  its report and does not make a private copy.
+
+**WP-80 — Dashboard frame, design system and index** · Tier **H** · After: WP-61
+* Owns: `noted-server/src/{lib,app,assets}.rs`, `noted-server/src/pages/layout.rs`,
+  `noted-server/assets/css/base.css`, `noted-server/assets/app.js`,
+  `noted-server/tests/shots.mjs` (new); it creates
+  `pages/board.rs` and `assets/css/{board,item,tree,pages}.css` and removes `assets/app.css`.
+  In the other page modules and in the server tests: only the lines that the new frame, a
+  changed helper, a renamed class or a `data-` attribute forces.
+* Do:
+  * §10.3 "the frame" and "the look": the stylesheet as the five files, joined by `assets.rs`
+    into the one `/static/app.css`. `base.css` has the tokens, the frame, every component and
+    the form controls, and D26. Move the v1 rules that the present pages still need into the
+    file of the WP that will replace them, so that every page stays usable until then.
+  * `layout.rs`: the frame (header, navigation, "More", tab bar); the helpers every page uses
+    (item reference, state and stage badges with their words, kind glyph, progress, tags, due
+    date with "overdue", card, filter pills); its module comment lists the classes and the
+    `data-` attributes.
+  * Routes: `/board` and `POST /items/{id}/advance` wired to stubs (`board::board`,
+    `todos::advance`) that call `layout::not_implemented`; `/` redirects to `/board`.
+  * §10.2 "Index": handlers get from `AppState` an index that holds every change the store had
+    accepted when the request arrived, without a full rebuild when nothing or little changed
+    (`Index::apply`). Replace no page's own `Index::build`; the page WPs do that.
+  * `app.js` on the `data-` attributes of §10.3; add the attributes to the present pages.
+  * `tests/shots.mjs`, the tool with which the page WPs look at their pages: given the URL of a
+    running `noted serve`, an output directory and arguments of the form
+    `name|/path|width|height[|dark][|touch]`, it writes one PNG each. It drives Chrome over the
+    DevTools pipe as `browser.mjs` does (Chrome's own `--screenshot` flag hangs on the
+    orchestrator's machine).
+  * Update §5.6 where a signature changed.
+* Accept: the server tests pass under the first M8 rule; `/static/app.css` holds the five
+  files in order under one ETag; router tests for the navigation (the current entry on each
+  page, no Sync without a remote, the tab bar); fifty rounds of "create an item, follow the
+  redirect" each show the new item; two requests without a change between them get the same
+  index (`Arc::ptr_eq`), and a write through a second `Store` handle shows on the next request;
+  no class of the stylesheets occurs in `app.js`, and `app.js` passes `node --check`; the opt-in
+  browser test, with its selectors updated, passes at 320, 390, 768 and 1280 px in light and
+  dark: no horizontal scroll, with touch emulation every control at least 44 × 44 px, without
+  it at least 24 × 24 px, no stretched checkbox.
+
+**WP-81 — Board, todo list and stage checklist** · Tier **M** · After: WP-80
+* Owns: `noted-server/src/pages/{board,todos}.rs`, `noted-server/assets/css/board.css`,
+  `noted-server/tests/board.rs` (new), the todo tests of `tests/todos_workflows.rs`
+* Do: §10.2 "Board", "`POST /items/{id}/advance`" and "Todos"; the stage line of §10.3 in
+  `stage_controls`, whose signature stays because the item page calls it. The board and the
+  list are drawn from the index alone: no todo file is read to list it.
+* Accept: router tests on the fixture: every todo that is not cancelled is on exactly one
+  column, the one the rule of §10.2 gives, and each header count equals its cards; a table
+  test of the column rule with one case per line of it; a card shows parent, current stage,
+  progress, child count, due date and tags; each filter alone and two together; the `<select>`s
+  offer exactly the values in use; "advance" on a todo that is not started moves it to In
+  progress and on its last open stage to Done, with one stage event each; a stale advance
+  answers 409 and changes nothing; `next` to another site is refused; the Done column stops at
+  20 and links to the rest; a four-stage todo is one row on `/todos` and the page holds no
+  stage `<select>`; every stage action of v1 still works from the new line, with and without
+  `Accept: application/json`; closes UX-1 … UX-4.
+
+**WP-82 — Item page, tree and forms** · Tier **M** · After: WP-80
+* Owns: `noted-server/src/pages/{item,tree}.rs`, `noted-server/assets/css/{item,tree}.css`,
+  `noted-server/tests/tree_items.rs`
+* Do: §10.2 "Item page", "Forms" and "Tree". The stale-save, deleted-item and delete
+  confirmation behaviour of v1 (UI-1, UI-2, §5.4) is kept as it is; this WP moves where things
+  are drawn. Take the index from `AppState`.
+* Accept: router tests: the item page of a todo with a parent, two children and a backlink
+  shows each as an item reference with state and progress, and the body precedes them in the
+  document; the child form creates a child and returns to the same page; no ULID occurs in the
+  text of any page of this WP; "Archive" is absent for an archived link; "Preview" answers 200
+  with the rendered body and the unchanged `hash` and writes nothing; the new-item form has a
+  workflow `<select>` for a todo and none for a note; the due date is a date input and a
+  malformed date still answers 422 with the input kept; the activity lists the events of the
+  item, newest first; `/tree` rows carry kind, state, due date and tags; the v1 tests for 409
+  and 422 pass; closes UX-5 … UX-12 (UX-4 with WP-81).
+
+**WP-83 — Workflows, search, sync and sign-in pages** · Tier **L** · After: WP-80
+* Owns: `noted-server/src/pages/{workflows,search,sync,login}.rs`,
+  `noted-server/assets/css/pages.css`, the workflow tests of `tests/todos_workflows.rs`,
+  `tests/{search,sync_page}.rs`
+* Do: §10.2 "Workflows"; search hits as item references with the matching text; the Sync page
+  and the sign-in form as cards. Take the index from `AppState`.
+* Accept: router tests: a workflow card shows its stages in order and the number of todos made
+  from it; a new workflow is created from a name and gets the slug the page showed; editing a
+  workflow still leaves existing todos unchanged (D8); a search hit links to its item and shows
+  its state; the v1 tests of these pages pass; closes UX-13.
+
+**WP-84 — Dashboard browser test** · Tier **M** · After: WP-81, WP-82, WP-83
+* Owns: `noted-server/tests/{browser.rs,browser.mjs}`
+* Do: rewrite the opt-in browser test for the new pages, selecting by role, label and `data-`
+  attribute. Remove from the stylesheets the v1 rules that no page uses any more (the one
+  exception to "Owns": deletions only, listed in the report).
+* Accept: the test passes at 320, 390, 768 and 1280 px in light and dark, with and without
+  touch emulation, and with JavaScript off for every action: no horizontal scroll; the sizes of
+  D26; the board has four columns side by side from 900 px and stacked `<details>` below; a tap
+  on a card's button moves the card without a page load, and a second tab shows it; an open
+  edit form is not replaced by a change elsewhere; a stale stage post shows the comparison
+  (UI-1). It writes screenshots of the board, an item, the todo list, the tree and the edit form
+  at 390 and 1280 px, light and dark, to `target/dashboard-screenshots/`; closes UX-17.
+
+**WP-85 — TUI frame, theme and Markdown** · Tier **H** · After: WP-61
+* Owns: `Cargo.toml`, `Cargo.lock`, `crates/noted-tui/Cargo.toml`,
+  `noted-tui/src/{lib,app,term,keymap,theme}.rs`, `noted-tui/src/widgets/`,
+  `noted-tui/tests/{architecture.rs,common/}`, every file under `noted-tui/tests/snapshots/`;
+  it creates `views/editor.rs` (a stub) and `widgets/markdown.rs`. In the other views: only
+  the lines that a changed helper or the `e`/`E` keys force.
+* Do:
+  * §9 "Frame", "Panels" (the helper that draws one; the views use it in WP-87), "Colour" and
+    "Text": the header, the key row from the keymap, the message row, the palette with
+    `NO_COLOR`, word wrapping, and `widgets::markdown` in the place of the two direct
+    `tui_markdown` calls.
+  * The editor's place in the architecture, so that WP-86 touches only `views/editor.rs`:
+    `ratatui-textarea` in the workspace (§3); `ViewId::Editor`; `e` opens it and `E` keeps the
+    v1 external editor, in the keymap and in the three views; the editor gets every key while
+    it is open; bracketed paste reaches the editor and an open prompt; the event loop asks the
+    editor for unsaved text on Ctrl-C and SIGINT and writes the draft (§9).
+  * A test helper that renders a frame with its styles (§11), beside `render_to_string`.
+  * Update §5.6 for `ViewId`, `Msg` and `Effect`.
+* Accept: text and styled snapshots of the frame at 120×40, 80×24 and 40×12, also with
+  `ui.ascii` and with `NO_COLOR`; at 32×7 the archive preview of SEC-5 still reaches its last
+  row; the key row of every view names only keys that the keymap binds in that view, and a
+  message does not remove it; Markdown tests: a `noted:` link shows the target's title, a
+  missing target shows `missing`, an autolink appears once, no line is cut inside a word that
+  fits a line, a list item's continuation is indented; every v1 `Msg` script passes;
+  `Cargo.lock` gains exactly `ratatui-textarea`, and the Rust 1.88 build of the board's
+  procedure passes; closes UX-21, UX-24, UX-25.
+
+**WP-86 — Body editor** · Tier **H** · After: WP-85
+* Owns: `noted-tui/src/views/editor.rs`, `noted-tui/tests/editor.rs` (new) and its snapshots
+* Do: §9 "Editor" in full.
+* Accept: `Msg` scripts on a copy of the fixture: typing and `Ctrl-S` leave a file whose body
+  is the text and whose front matter is byte for byte the old one but for `updated`, with one
+  event; a save without a change writes nothing; a body with CR LF endings and one without a
+  final newline keep them; a stage ticked elsewhere while editing: the save succeeds and both
+  changes are in the file; a body changed elsewhere: nothing is written, the text is still in
+  the editor, and `Ctrl-O` writes a draft whose bytes are the text; `Esc` with unsaved text
+  asks and each of the three answers does what it says; a text over the doc bound is refused
+  with the text kept; `q`, `1` and `/` are typed, not obeyed; pasted text with line breaks
+  arrives whole; unsaved text is in a draft file after SIGINT; snapshots at 100×30 with the
+  preview and at 50×20 without; in a real terminal, edit and save a body of 2,000 lines without
+  visible lag; closes UX-20.
+
+**WP-87 — Views in the new look** · Tier **M** · After: WP-85
+* Owns: `noted-tui/src/views/{tree,todos,item,search,sync,help}.rs`,
+  `noted-tui/tests/{tree,todos,item,search_help,sync}.rs` and their snapshots
+* Do: §9 "Panels" and "Rows" in every view: the tree rows from styled parts, the preview
+  panel, the Todos header row and colours, the Item header and its five panels with `Tab`,
+  children and linked items with state and progress, Search with the matched characters
+  marked, Help grouped by where a key applies. What each view shows and does stays (§9 table).
+* Accept: text and styled snapshots of each view at 100×30 and 50×20; an ASCII frame of each
+  view holds no character outside ASCII; the `NO_COLOR` snapshot of each view still tells
+  every state apart; an overdue date is styled as one and a date of today is not; every v1
+  `Msg` script of these views passes; closes UX-22, UX-23.
+
+**WP-88 — Front-end review** · Tier **H** · After: WP-84, WP-86, WP-87
+* Owns: `docs/review/ui-2.md` (findings only; no code changes)
+* Do: one independent run, in the form of WP-60 (d): both front ends against D23–D26 and the
+  v1.1 parts of §9 and §10 in a real browser at phone and desktop width and in a real
+  terminal, and each of `UX-1` … `UX-25` checked as closed or not. Also what the rework could
+  have broken: the stale-save paths, use without JavaScript, the laptop and phone scenario of
+  §11.
+* Accept: the findings file exists; every finding is reproducible from its text.
+
+**WP-89 — Fix wave and documentation** · Tier **M** · After: WP-88
+* Owns: whatever a finding names; `README.md` (the dashboard and TUI sections, the key list).
+* Do: one change per finding with a regression test, as in WP-61; bring the README up to the
+  new pages, the board and the editor.
+* Accept: every finding is closed or explicitly deferred with a reason; the README test of
+  WP-62 passes.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -439,4 +629,6 @@ M7  optional: WP-70 … WP-74
 | The server is exposed without protection | It refuses a non-loopback bind without users (D18); Host check; extractors that make the checks hard to forget (WP-30); review (b) of WP-60. |
 | The archiver is used to reach internal addresses | Address rules on every request, redirect and asset (WP-51). |
 | A dependency moves under the plan | Versions pinned in `[workspace.dependencies]`; `Cargo.lock` committed; MSRV built in CI. |
+| The rework (M8) breaks behaviour that v1 and its fix wave established | The first M8 rule (tests keep their behavioural assertions); the data path is untouched (no WP of M8 owns a file of `noted-core` or `noted-sync`); WP-84 repeats the browser checks of v1 and WP-88 the stale-save and laptop-and-phone paths. |
+| Several WPs restyle at once and the result is uneven | WP-80 and WP-85 fix the vocabulary first (the third M8 rule); each page WP owns its own stylesheet file, so branches do not collide; WP-88 looks at the whole. |
 | The reading of "stages" or of phone offline use is wrong | Q1 and Q2 in `DESIGN.md` §12; answer Q1 before WP-11 starts, because it changes the item format. |

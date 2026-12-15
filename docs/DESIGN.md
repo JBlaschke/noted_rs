@@ -94,7 +94,7 @@ is why this is a new tool and not an integration.
 | D11 | **Sync is state-based with a three-way merge**, driven by the client: pull changes since the last sequence number, merge with the saved base copy, push with hash preconditions, repeat on a stale push. Rejected: git as transport (needs git on every client, cannot serve the web UI, merges front matter by lines); CRDT libraries such as automerge or loro (the stored form would no longer be plain files); last-writer-wins (silently loses edits). |
 | D12 | **Server wins, nothing is lost.** Changes to different fields, stages or text regions merge. When both sides changed the same thing, the server's value is used and the whole local version is *parked* under `.noted/conflicts/` for the user to inspect, restore or drop. |
 | D13 | **Local-first clients.** The laptop TUI works on a local store, including offline. The phone uses the authoritative server's dashboard online; a form save updates that store immediately. One sync on the laptop (`u` in the TUI or `noted sync`) pulls server edits, merges, and pushes pending local edits. No sync action on the phone is required. |
-| D14 | **Web UI is server-rendered** (maud templates, forms, POST-redirect-GET) and works without JavaScript. One small `app.js` adds live refresh over SSE, ticking a stage without a page load and remembered tree state. One hand-written `app.css`, mobile-first, light and dark. No JS framework, no build step, assets embedded with `include_bytes!`. |
+| D14 | **Web UI is server-rendered** (maud templates, forms, POST-redirect-GET) and works without JavaScript. One small `app.js` adds live refresh over SSE, ticking a stage without a page load and remembered tree state. One hand-written `app.css`, mobile-first, light and dark. No JS framework, no build step, assets embedded with `include_bytes!`. **Changed (v1.1):** the stylesheet is written as several files under `assets/css/` and still served as the one `app.css` (§10.3, D23). |
 | D15 | **One Markdown parser**: `pulldown-cmark` for link extraction (core), HTML (web, sanitized with `ammonia`) and the TUI preview (`tui-markdown`). Rejected for v1: depending on `md-render` for GitHub-exact output (it is unpublished and brings the style bundle); it can be added later behind a feature. |
 | D16 | **Archives are blobs**: `blobs/<aa>/<sha256>` plus a small JSON description. HTML pages are stored as one self-contained file with scripts removed. Rejected: the `monolith` crate as a library (it pins every dependency with `=`, which would dictate versions for the whole workspace). An external command can be configured instead (§8). |
 | D17 | **Single tenant.** One server serves one store. Several users and devices may sign in; all of them see the whole store. The actor name is recorded in the journal and the event logs. |
@@ -103,6 +103,10 @@ is why this is a new tool and not an integration.
 | D20 | **One mutation path.** CLI, TUI and web call the functions in `noted_core::ops` (create, move, set stage status, …). No front end edits an `Item` and saves it on its own. Each op loads, changes, normalizes, saves with `Expect::Hash` and appends an event. |
 | D21 | **Tolerant reading, strict writing.** A store that was edited by hand or merged may contain a missing parent, a cycle or a stale derived field. Reading never fails for these: such items are shown under "Lost and found" and `noted doctor` reports them. Writers always normalize. |
 | D22 | **Resource bounds**, each with a message: doc 1 MiB, blob 64 MiB, change page 1000 entries, request body = the matching bound, archive fetch 50 MiB and 30 s, at most 5 redirects, at most 5 sync rounds. All are constants in one module and configurable where §4 says so. |
+| D23 | **Front-end look and structure (v1.1).** The dashboard takes its visual language from the Ticket Tracker (the colour tokens, cards, pill badges, pill filters, button variants, a top header with the navigation) and its structure from GitLab's boards and issue pages (a board of cards; an item page with the body in the main column and the attributes in a sidebar; a child-items widget; linked items). D14 still holds: server-rendered, no framework, no build step, usable without JavaScript. The TUI gets a header with the views, bordered panels, colour and key hints for the current view (§9). The findings behind this are in [`review/ui-rework.md`](review/ui-rework.md). |
+| D24 | **The board is a query, not a model.** Its columns are Not started, In progress, Blocked and Done, each derived from the stages of the todo (§10.2). Stages stay checklist steps of one todo (D6–D8, Q1); a card changes column because its stages changed, and no board position is stored or synced. Rejected for now: one column per workflow stage with drag and drop, which needs stage ids in workflow templates and a new operation (WP-90). |
+| D25 | **The TUI edits bodies itself** in a multi-line editor built on `ratatui-textarea` (§9). It saves only the body, through `ops::update_item` with the hash it loaded. `$VISUAL`/`$EDITOR` stays available for the whole file. This answers Q6. |
+| D26 | **Touch sizes follow the pointer.** Controls are at least 44 × 44 CSS px where the primary pointer is coarse (`@media (pointer: coarse)`), and at least 24 × 24 CSS px elsewhere, so that the desktop layout can be dense (§10.3). |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -137,10 +141,12 @@ crates/noted-sync/            remote.rs (Remote trait, HttpRemote), state.rs, en
 crates/noted-archive/         fetch.rs, guard.rs (address rules), inline.rs, lib.rs (archive_url)
 crates/noted-server/          config.rs, app.rs (state, router), auth.rs, guard.rs (host, CSRF,
                               headers), api.rs (/api/v1), events.rs (SSE), render.rs (Markdown),
-                              assets.rs, pages/{layout,tree,item,todos,workflows,search,sync,login,blobs}.rs
-    assets/                   app.css, app.js, manifest.webmanifest, icon.svg
+                              assets.rs, pages/{layout,board,tree,item,todos,workflows,search,sync,login,blobs}.rs
+    assets/                   css/{base,board,item,tree,pages}.css (served as one app.css, §10.3),
+                              app.js, manifest.webmanifest, icon.svg
 crates/noted-tui/             app.rs (State, Msg, update), term.rs, keymap.rs, theme.rs, worker.rs,
-                              views/{tree,todos,item,search,sync,help}.rs, widgets/{archive,progress,prompt}.rs
+                              views/{tree,todos,item,editor,search,sync,help}.rs,
+                              widgets/{archive,markdown,progress,prompt}.rs
 crates/noted/                 the binary: main.rs, cli.rs (clap),
                               cmd/{init,items,todo,workflow,doctor,sync,archive,tui,serve,server_admin}.rs
 tests/fixtures/               committed sample stores and their README (§11)
@@ -156,12 +162,17 @@ tests live under `crates/noted-sync/tests/`, never in a `#[cfg(test)]` module of
 Every crate has a `lib.rs` (or `main.rs`) that declares all modules of this layout and
 re-exports the items of §5. These files were written by WP-00; a later work package adds no
 module and so never needs to edit one that it does not own.
+**Changed (v1.1):** WP-80 adds `pages/board.rs` and the `assets/css/` files, WP-85 adds
+`views/editor.rs` and `widgets/markdown.rs`, each as a declared stub for the work package that
+fills it in.
 
 ### Dependencies
 
 Versions are the newest stable releases on crates.io on 2026-12-14 that build with Rust 1.88.
 The three TUI helper crates were checked to build on `ratatui-core 0.1`, the core of
-`ratatui 0.30`.
+`ratatui 0.30`. **Changed (v1.1, D25):** `ratatui-textarea 0.9.5` was added on 2026-12-15. It
+declares Rust 1.86, builds on `ratatui-core 0.1` and `ratatui-crossterm 0.1`, and adds no
+package to `Cargo.lock` besides itself.
 
 | Purpose | Crates |
 |---|---|
@@ -171,7 +182,7 @@ The three TUI helper crates were checked to build on `ratatui-core 0.1`, the cor
 | native OS operations | `rustix 1.1` (exact file names for store lookups; `process` for archive helper groups on macOS and Linux) |
 | Unix signals | `signal-hook 0.3` (already used by crossterm; safely flag process-directed SIGINT so the TUI can restore the terminal outside the handler) |
 | merge, search | `diffy 0.5` (three-way text merge), `nucleo-matcher 0.3` (fuzzy match) |
-| TUI | `ratatui 0.30`, `crossterm 0.29` (feature `osc52`), `tui-markdown 0.3` (no default features: its code highlighting needs the C library `onig`), `tui-input 0.15`, `unicode-width 0.2` (column widths) |
+| TUI | `ratatui 0.30`, `crossterm 0.29` (feature `osc52`), `tui-markdown 0.3` (no default features: its code highlighting needs the C library `onig`), `tui-input 0.15`, `ratatui-textarea 0.9` (no default features, feature `crossterm`: the body editor, D25), `unicode-width 0.2` (column widths) |
 | server | `axum 0.8` (feature `macros`), `tokio 1`, `tokio-stream 0.1` and `futures-util 0.3` (SSE streams), `tokio-util 0.7` (streaming blob bodies), `tower 0.5` (`ServiceExt::oneshot` in tests), `tower-http 0.7`, `maud 0.28` (feature `axum`), `ammonia 4`, `argon2 0.6`, `subtle 2`, `serde_html_form 0.4` (forms with repeated fields, as the workflow editor's) |
 | client, archiver | `ureq 3` (features `rustls-no-provider`, `platform-verifier`, `gzip`; no charset conversion of archive or sync payloads), `encoding_rs 0.8` (decode HTML and stylesheets for rewriting), `rustls 0.23` (features `ring`, `std`, `tls12`, `logging`), `url 2`, `dom_query 0.30` (the DOM of the archiver; also parses HTML in server tests), `cssparser 0.38` (tokenize stylesheet references and decode CSS escapes), `regex 1` (MIME parameters; tests) |
 | CLI, errors, logs | `clap 4.6` (features `derive`, `env`), `anyhow 1`, `thiserror 2`, `tracing 0.1`, `tracing-subscriber 0.3`, `open 5`, `rpassword 7` (reads a password or token without echo), `whoami 2` (OS user and host name for the actor) |
@@ -184,6 +195,8 @@ The three TUI helper crates were checked to build on `ratatui-core 0.1`, the cor
   every dependency that its work packages use. Cargo would warn about the ones not used yet, so
   the root manifest has `[workspace.lints.cargo] unused_dependencies = "allow"` and every crate
   `[lints] workspace = true`. Do not remove a dependency to silence a warning.
+  **Changed (v1.1):** WP-85 adds `ratatui-textarea` to the workspace and to `noted-tui`; that
+  is the only change to `Cargo.lock` in M8.
 * A new dependency needs a line in this table.
 
 ---------------------------------------------------------------------------------------------------
@@ -2137,6 +2150,7 @@ outcome alongside an existing error without replacing its recovery path.
 | **Tree** (`1`) | left: the item tree with a kind glyph, title and, for todos and for notes with todos below, a progress bar and `3/5`; right: preview of the selected item (stages, then rendered body) |
 | **Todos** (`2`) | table: status glyph, title, progress bar, `done/total`, current stage name, due date, tags; tabs Active, Blocked, Open, Done, All; sort by due date, updated or tree order |
 | **Item** (`Enter`) | title, path in the tree, tags; stages with status; body; resources with archive state; backlinks; children |
+| **Editor** (`e`) | the body of one item in a multi-line editor (v1.1, see "Editor" below) |
 | **Search** (`/`) | fuzzy match over titles, then tags and body text; `Enter` opens |
 | **Sync** (`S`) | remote, last sync, pending docs, parked conflicts with show, restore and drop, and retained recovery paths |
 | **Help** (`?`) | key list for the current view |
@@ -2160,8 +2174,67 @@ recovery report in this session. Long paths wrap and scroll with the arrow or pa
 Refreshing status or running an idle sync keeps the list. The paths are read-only; show,
 restore and drop apply only to parked conflicts.
 
+**Changed (v1.1, D23):** the frame and the look. The content of each view stays as the table
+says; this is how it is drawn.
+
+* **Frame.** The first row is a header: the views as tabs (`1 Tree  2 Todos  / Search  S Sync
+  ? Help`) with the current one marked, and right-aligned the store name and the sync state.
+  The last row lists the keys of the current view, taken from the keymap, the most useful
+  first, cut at the width; `?` is always the last entry. A message has its own row above the
+  key row, so a message never hides the keys. The header and the key row are dropped, in that
+  order, when the body would otherwise have fewer than five rows; the rules for the archive
+  preview and for wrapped errors (SEC-5) hold on what remains.
+* **Panels.** A region of a view has a border with its name in it: rounded corners, and `+`,
+  `-`, `|` with `ui.ascii`. The panel that has the keys has an accented border and a bold
+  name. Below 60 columns a panel has only its top rule, so no column is lost to side borders.
+  Tree: "Tree" and the preview panel named after the selected item. Item: a header (title in
+  bold, the state, the path in the tree, then one line with tags, due date, workflow and last
+  change) and the panels Stages, Body, Children, Links and Resources; `Tab` moves between
+  them. A child or linked item is shown with its state glyph, title and progress.
+* **Rows.** A tree row is built from styled parts: fold marker, kind glyph, for a todo its
+  state glyph, title, progress bar with `3/5`, and as far as the width allows the due date and
+  the tags. The Todos table has a header row.
+* **Colour.** Only the sixteen named terminal colours, so that the terminal's own palette
+  decides the shades: in progress blue, blocked red, done green, skipped and cancelled dim, an
+  overdue date red, the accent (current tab, focused border, links) cyan. With a non-empty
+  `NO_COLOR` no colour is sent, only bold, dim, underline and reverse. Nothing is told by
+  colour alone: the glyph or the text says it too, and every snapshot has to be readable
+  without styles.
+* **Text.** Text is wrapped between words by display width; a word longer than the line is
+  cut at a grapheme boundary. In a rendered body headings are bold, code is dim, and the
+  continuation lines of a list item or a quote keep their indent. A `noted:` link shows as
+  `→` and the title of its target (`->` with `ui.ascii`; `missing` and the id when there is no
+  such item), an autolink shows its address once, any other link as `text (address)`.
+
+**Changed (v1.1, D25): Editor.** `e` on an item (Tree, Todos, Item) opens its body in the
+editor view. `E` opens the whole file, front matter included, in `$VISUAL`, `$EDITOR` or `vi`
+as `e` did in v1 (the TUI suspends).
+
+* The editor is multi-line with soft word wrap, undo and redo, selection, bracketed paste and
+  the movement and deletion keys of `ratatui-textarea`. While it is open it gets every key, so
+  `q`, `1`, `/` and the other global keys are text. Its header shows the item title, a mark
+  when the text differs from the stored body, and the line and column.
+* `Ctrl-S` saves and stays. `Esc` leaves; with unsaved text it first asks: save, discard or
+  keep editing. `F2` shows the rendered body beside the text from 100 columns and in its place
+  below that.
+* A save changes only the body: `ops::update_item` with `ItemPatch::body` and `Expect::Hash`
+  of the version the editor loaded. After a save the editor continues on the new version.
+  Saving text that equals the stored body writes nothing. Line endings and the presence or
+  absence of the final newline are kept as they were loaded (D4).
+* A stale save: the item is read again. When its stored body is still the one the editor
+  started from (a stage was ticked or a tag changed elsewhere), the save is repeated once on
+  the new version and the other change is kept. When the body changed elsewhere too, nothing
+  is written; the text stays in the editor, the message says so, and `Ctrl-O` writes the text
+  to a draft file in the draft directory and shows its path. A rejected save (the doc would
+  exceed its bound) leaves the text in the editor with the reason.
+* A change of the item elsewhere while the editor is open never replaces the text; the header
+  shows `changed elsewhere`.
+* Unsaved text is never dropped without a word: on Ctrl-C and on SIGINT it is written to a
+  draft file and the path is printed after the terminal is restored.
+
 Keys: `j`/`k` and arrows move; `h`/`l` collapse and expand; `g`/`G` first and last; `a` add
-sibling, `A` add child, `t` add todo (asks for a workflow); `r` rename; `e` open in `$EDITOR`
+sibling, `A` add child, `t` add todo (asks for a workflow); `r` rename; `e` edit the body
+(v1: open in `$EDITOR`), `E` open the whole file in `$EDITOR`
 (the TUI suspends); `space` tick the selected stage or, on a todo row, its next open stage; `s`
 choose a stage status; `m` move (pick a new parent), `J`/`K` reorder among siblings; `d` delete
 (confirm); `o` open a resource or link; `y` copy a `noted:` link; `u` run sync now; `q` quit.
@@ -2181,7 +2254,7 @@ choose a stage status; `m` move (pick a new parent), `J`/`K` reorder among sibli
   change. With `remote.auto_sync = false` in the laptop's `.noted/local.toml`, `u` still runs
   the full pull, merge and push. A failed sync shows `offline` and never blocks editing.
 * The body is not edited inside the TUI in v1; one-line prompts cover titles, tags and stage
-  names.
+  names. **Changed (v1.1, D25):** the body is edited in the editor view described above.
   **Changed:** (CONF-2) In Item, `#` edits the item's space-separated tags; an empty line clears
   them. The save uses the version displayed when the prompt opened. In Todos, `#` filters rows.
 
@@ -2261,9 +2334,11 @@ allow_private = false
 
 | Method and path | Purpose |
 |---|---|
-| `GET /` | redirect to `/tree` |
+| `GET /` | redirect to `/board` (v1: `/tree`) |
+| `GET /board?tag=&workflow=&q=&parent=` | v1.1: the board, todos as cards in the columns Not started, In progress, Blocked, Done (D24) |
 | `GET /tree`, `GET /tree/{id}` | tree browser; the second form shows the subtree of one item |
 | `GET /items/{id}` | item page: breadcrumb, stages, rendered body, resources, backlinks, children |
+| `POST /items/{id}/advance` | v1.1: mark the first open stage done (the one-tap action of a card or list row) |
 | `GET /items/new?parent=&kind=` , `POST /items` | create |
 | `GET /items/{id}/edit`, `POST /items/{id}` | edit title, tags, due date, body |
 | `POST /items/{id}/move`, `POST /items/{id}/delete` | move, reorder, delete |
@@ -2296,17 +2371,125 @@ allow_private = false
   rewritten to `/items/{id}` (class `broken` when unknown); raw HTML passed through `ammonia`
   with its default allowlist; links to archived resources get an "archived copy" link.
 
+**Changed (v1.1, D23, D24):** what the pages show. The routes, the form fields and the 409 and
+422 behaviour above are unchanged unless a line here says otherwise.
+
+* **Item reference.** Wherever a page names another item (a parent, a child, a link, a
+  backlink, a card, a search hit) it shows the same element: the kind glyph, for a todo its
+  state as a badge, the title as a link, and the progress when the item or its subtree has
+  stages. No page shows an item id as text.
+* **Board** (`/board`). The column of a todo follows from its index entry (`TodoSummary` and
+  `Entry::progress`, §5.4), by the first line that holds:
+  1. **Done**: its derived state is done;
+  2. **Blocked**: it is blocked (a blocked stage and none in progress);
+  3. **In progress**: it is active (a stage in progress), or at least one of its stages is
+     done or skipped, so that ticking the first stage of a todo moves its card;
+  4. **Not started**: every other open todo.
+
+  A cancelled todo is on no column; `/todos?view=cancelled` lists them. The rule is one pure
+  function of the entry. A column header has the name and the number of cards. Not started,
+  In progress and Blocked are ordered by due date (none last), then tree order. Done shows the
+  20 most recently changed, then a link to `/todos?view=done` with the full number.
+  * A card: the title, the parent as an item reference when there is one, the name of the
+    current stage, the progress of its own stages, the number of children with their roll-up
+    when it has any, the due date (with the word "overdue" when it is past) and the tags.
+  * A card that is not done has one button, labelled with the current stage, that posts to
+    `/items/{id}/advance`. There is no drag and drop and no stored position (D24).
+  * The filters are a tag and a workflow (each a `<select>` of the values in use) and a text;
+    `parent` limits the board to the subtree of one item, which the page names with a link
+    that clears it.
+  * From 900 px the columns are side by side. Below, they are stacked, each a `<details>`
+    with its count in the summary; Done is closed at first.
+* **`POST /items/{id}/advance`** carries the item's `hash`, sets the first stage that is
+  neither done nor skipped to done with `ops::set_stage`, and redirects to the page it was
+  sent from (`next`, checked to be a local path as on sign-in, so that the filters of the
+  board survive). A stale post answers 409 and shows the todo as it is now
+  with a fresh button. A todo without an open stage answers 422.
+* **Todos** (`/todos`). One row per todo: state badge, title, parent, current stage, progress,
+  due date, tags and the advance button. No stage editor is on this page. The views are pill
+  links with their counts; tag and workflow are `<select>`s of the values in use; the sort
+  order is a `<select>` with words ("Due date", "Last change", "Tree order").
+* **Item page.** A header with the breadcrumb, the title, the kind, the state badge and
+  "Edit". From 900 px two columns, below that one column in this order:
+  1. *stages* (todo only): a compact checklist, see §10.3, headed by "This todo 2/4";
+  2. *body*, rendered;
+  3. *child items*: the number of children and the roll-up of the subtree ("This subtree"),
+     one item reference per child with its due date, a form that adds a child (title, note or
+     todo, workflow) without leaving the page, and a link to the board of this subtree when
+     there are todos below;
+  4. *linked items*: the items this body links to and the items that link here, each an item
+     reference, the two groups named;
+  5. *resources*, with "Archive" offered only for a link that has no archived copy;
+  6. *activity*: the item's event log (who, when, what), newest first, in a closed
+     `<details>`;
+  7. *attributes*: parent (an item reference, and "Move" in a `<details>`), due date, tags as
+     pill links to `/todos?tag=`, workflow, created, last change, cancel or reopen, delete.
+
+  From 900 px the stages and the attributes form the right column (a sidebar) and the rest the
+  main column. The tree is no longer drawn beside the item: the breadcrumb, the parent and the
+  child items are the way around.
+* **Forms.** The workflow is a `<select>` of the store's workflows and is offered only for a
+  todo. The due date is `<input type="date">`. A parent is chosen from the items in tree
+  order, indented, by title. The body field is at least 16 lines high in a monospace font.
+  "Preview" is a second submit button of the edit and the new-item form: it saves nothing and
+  shows the form again with the rendered body under it. Every form has "Cancel", a link back.
+* **Tree** (`/tree`). A row has the fold marker, the item reference, the due date, the tags
+  and a link that adds a child.
+* **Workflows.** One card per workflow: name, description, its stages in order and the number
+  of todos made from it. A new workflow is created from a name; the page derives the slug.
+* **Index.** A page handler takes the index from `AppState` and never builds one. The index a
+  handler gets contains every change the store had accepted when the request arrived, so the
+  page after a redirect shows the write that caused it.
+
 ### 10.3 Layout and mobile rules
 
 * Mobile-first CSS. Below 900 px: one column, a top bar with the page title and a bottom tab bar
   (Tree, Todos, Search, Sync or Workflows, Add). From 900 px: the tree in a sidebar, the item
   beside it.
+  **Changed (v1.1, D23):** the frame. A header carries the name "noted" with the store name
+  and, from 900 px, the navigation (Board, Todos, Tree, Search, Workflows, and Sync when the
+  store has a remote) with the current entry marked, a "New item" button, the user name and
+  "Sign out". Below 900 px the navigation is the bottom tab bar (Board, Todos, Tree, Search,
+  New) and the header keeps Workflows, Sync and "Sign out" in a "More" `<details>`. The page
+  title is the `<h1>` of the content. The content is at most 1100 px wide and centred; the
+  board may use the full width. From 900 px the item page has two columns (§10.2); no page
+  draws the tree in a sidebar.
+* **Changed (v1.1, D23):** the look is the Ticket Tracker's.
+  * The tokens `--bg`, `--fg`, `--muted`, `--card`, `--line`, `--accent`, `--accent-fg`,
+    `--ok`, `--warn`, `--bad`, `--info` and `--radius` (8 px), with its light and dark values
+    (the table below). The text is `system-ui` at 15 px with a line height of 1.5.
+
+    | Token | Light | Dark | Token | Light | Dark |
+    |---|---|---|---|---|---|
+    | `--bg` | `#f6f7f9` | `#14171c` | `--accent-fg` | `#fff` | `#0b1526` |
+    | `--fg` | `#1d2330` | `#e8ebf0` | `--ok` | `#1d7a46` | `#5ad38a` |
+    | `--muted` | `#5d6675` | `#a3abb8` | `--warn` | `#9a5b00` | `#f0b35a` |
+    | `--card` | `#fff` | `#1d2129` | `--bad` | `#b3261e` | `#ff7b72` |
+    | `--line` | `#dfe3ea` | `#2f3540` | `--info` | `#2a5d9f` | `#8ab4f8` |
+    | `--accent` | `#1f5fbf` | `#6ea8ff` | | | |
+
+  * The components, each one class that every page uses: `card` (a bordered, rounded block on
+    `--card`), `badge` (a pill with a glyph and a word), `btn` with `secondary`, `danger` and
+    `small`, `filters` (pill links, the current one marked), `values` (a `<dl>` of attribute
+    names and values), `msgbox`, `errors` and `flash`, tables with a muted header row, and the
+    progress bar (a styled `<progress>`, 8 px high, filled with `--ok`).
+  * A status is shown as a badge with its glyph and its words, never as the stored
+    identifier: `○ Not started`, `◐ In progress`, `⊘ Blocked`, `● Done`, `⊖ Skipped`; for a
+    todo `Not started`, `In progress`, `Blocked`, `Done`, `Cancelled`, by the rule of the
+    board (§10.2). The colour (`--muted`,
+    `--info`, `--bad`, `--ok`, `--warn`) repeats what the glyph and the words say.
+  * The stylesheet is written as `assets/css/base.css` (tokens, frame, components, forms),
+    `board.css`, `item.css`, `tree.css` and `pages.css`, and served as the one
+    `/static/app.css`, the files joined in this order.
 * `<meta name="viewport" content="width=device-width, initial-scale=1">`. No horizontal scroll
   at 320 px width. Touch targets at least 44 × 44 CSS px. No action is reachable only by hover.
   Inputs use a font size of at least 16 px (so iOS does not zoom).
   **Changed:** At 320 px, a wide Markdown table may scroll sideways inside its own keyboard-
   focusable region. A visible hint explains how to reach later columns; the surrounding prose
   and page fit the viewport, and links keep their touch targets (UI-3).
+  **Changed (v1.1, D26):** the 44 × 44 px minimum and the 16 px input font apply where
+  `@media (pointer: coarse)` matches. With a fine pointer a control is at least 24 × 24 px.
+  A native checkbox or radio button is never stretched: its label carries the target size.
 * A stage is a row with a native `<select>` for the status and a one-tap "Done" button. Progress
   is a `<progress>` element with the text `3/5` beside it.
   **Changed:** For D6’s single "Done" stage, one native submit button drawn and announced as a
@@ -2314,11 +2497,24 @@ allow_private = false
   exact status and opens the full selector and stage editor without JavaScript (CONF-3).
   **Changed:** Label the item rollup “This subtree” and its own stage progress “This todo”,
   including after an enhanced stage update (UI-10).
+  **Changed (v1.1, D23):** a stage is one line: a submit button drawn and announced as a
+  checkbox (it marks the stage done, or returns a done stage to `not_started`), the stage
+  name, and the status badge when the status is neither `not_started` nor `done`. "Options",
+  a `<details>` on the same line, holds the status `<select>` with "Set status", rename, move
+  up and down, and remove. "Add stage" follows the last line. The line fits a 280 px column.
+  The single "Done" stage of D6 is this same line (CONF-3).
 * Colours come from CSS custom properties; `prefers-color-scheme` selects light or dark. Status
   is never shown by colour alone (glyph or text too).
 * Without JavaScript every action is a form post and a page load. With it: `/events` refreshes
   the visible lists and shows "changed elsewhere" on an open edit form instead of replacing it;
   stage changes use `fetch` and update the row; tree expand state is kept in `localStorage`.
+  **Changed (v1.1):** `app.js` finds what it enhances by `data-` attributes, never by a class
+  that the stylesheet uses: `data-live` (a region that is fetched again and replaced after a
+  change elsewhere), `data-draft` (a form whose content is never replaced), `data-stage-form`
+  and `data-advance-form` (posted with `fetch`; the live regions of the page are then fetched
+  again, so a card changes its column without a page load) and `data-autosubmit` (a filter
+  `<select>` that submits its form on change; the form keeps its button for use without
+  JavaScript). `pages/layout.rs` lists the attributes in its module comment.
 * A web manifest and icon allow "Add to Home Screen". There is no service worker in v1.
 
 ---------------------------------------------------------------------------------------------------
@@ -2350,6 +2546,13 @@ allow_private = false
   before exercising enhanced controls (UI-11).
 * TUI tests feed `Msg` sequences to `update` and snapshot `view` on ratatui's `TestBackend` with
   `insta`.
+  **Changed (v1.1):** besides the text snapshot there is a styled one, which records the
+  colour and the modifiers of each run of cells, so that a lost colour fails a test. Every
+  view also has a test that its ASCII frame holds no character outside ASCII.
+* **Changed (v1.1):** a redesign changes what a page or a frame looks like, not what it does.
+  A test may be changed where it asserts markup, class names or a rendered frame; what it
+  asserts about status codes, stored bytes, hashes and events stays. The opt-in browser test
+  checks the sizes of D26 with touch emulation on and off.
 * CLI tests use `assert_cmd` on a temporary store.
 * Fixtures: `tests/fixtures/store-basic/` (a dozen items, two workflows, one archive) and
   `store-damaged/` (missing parent, cycle, bad front matter, stale `state`).
@@ -2373,11 +2576,11 @@ Each has a default so that work is not blocked. Changing one later costs most wh
 
 | # | Question | Default used | Cost of changing later |
 |---|---|---|---|
-| Q1 | Are stages checklist steps of a todo, or kanban columns an item moves through? | checklist steps (D6, D7) | high: model, both UIs |
+| Q1 | Are stages checklist steps of a todo, or kanban columns an item moves through? | checklist steps (D6, D7). **Answered 2026-12-15:** still checklist steps; the board's columns are the todo states (D24), and stage columns are a later package (WP-90) | high: model, both UIs |
 | Q2 | Must the phone work offline, or is online use of the server's dashboard enough? | online only; offline is WP-73 | medium: adds a service worker and a browser-side store |
 | Q3 | One shared store per server, or separate stores per user? | one store, several sign-ins (D17) | medium: routing and auth |
 | Q4 | Flat `items/<id>.md`, or directories that mirror the tree? | flat (D3), plus an export command | high: store, sync, links |
 | Q5 | Is losing comments inside front matter on rewrite acceptable? | yes (D4) | low |
-| Q6 | Should the TUI edit bodies itself, or is `$EDITOR` enough? | `$EDITOR` | low: add a text-area widget |
+| Q6 | Should the TUI edit bodies itself, or is `$EDITOR` enough? | `$EDITOR`. **Answered 2026-12-15:** the TUI edits bodies itself and keeps `$EDITOR` (D25) | low: add a text-area widget |
 | Q7 | Should the Ticket Tracker's `AGENTS.md` style guide be copied into this public repository? | not copied (it is in a private repository); `AGENTS.md` here was written for this project | none: replace the "Code style" section |
 | Q8 | Is a Julia package wanted at all? | optional, last (WP-72) | none |

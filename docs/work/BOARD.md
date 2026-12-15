@@ -79,9 +79,24 @@ Each wave starts when the WPs it needs are merged. WPs on one line run in parall
 | 12 | WP-46, WP-52 | WP-43; WP-50, WP-51, WP-23, WP-32 |
 | 13 | WP-60 (four reviews), WP-62, WP-63 | wave 12 |
 | 14 | WP-61 | WP-60 |
+| 15 | WP-80, WP-85 | WP-61 |
+| 16 | WP-81, WP-82, WP-83; WP-86, WP-87 | WP-80; WP-85 |
+| 17 | WP-84 | WP-81, WP-82, WP-83 |
+| 18 | WP-88 | WP-84, WP-86, WP-87 |
+| 19 | WP-89 | WP-88 |
 
 Waves 7, 8 and 9 overlap in time; the limit of four running WPs decides the order. The optional
-WPs (WP-70 … WP-74) are not scheduled; the owner decides after wave 14.
+WPs (WP-70 … WP-73, WP-90) are not scheduled. Waves 15 to 19 are M8, the front-end rework the
+owner asked for after wave 14; WP-74 became WP-85 and WP-86. In wave 16 the limit of four puts
+WP-83 behind the first of the others to finish.
+
+Notes for M8 dispatch prompts:
+
+* Every prompt quotes the three M8 rules of `PLAN.md` §4 and names `docs/review/ui-rework.md`
+  with the finding ids the WP closes.
+* The Ticket Tracker is the model for the look but is a private repository: a prompt describes
+  what to take from it (§10.3 has the tokens and the components) and gives no path to it.
+* A WP that reports DONE without having named its screenshots or snapshots is sent back.
 
 ## Status
 
@@ -94,6 +109,9 @@ platform. The Chromium dashboard test passed separately. Format, locked Clippy, 
 warnings denied and pinned Rust 1.88 builds for macOS and Linux/musl passed. The README source
 install also succeeded with the lockfile and no network. The four local packages and `SHA256SUMS` are in
 `target/release-verification/4ac0b1fc5d96/`. No tag or release was published.
+
+M8 (WP-80 … WP-89) is planned and not started: the owner reviewed the v1 front ends on
+2026-12-15 and asked for a rework. Findings: [`../review/ui-rework.md`](../review/ui-rework.md).
 
 States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
@@ -133,6 +151,16 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-61 | Fix wave | M or H | per finding | merged | `4ac0b1f` merges `fdfe648`. All four packages built from the merge passed checksums, architecture and linkage checks. On clean UBI 9.9 the packaged README walkthrough combined the offline rename and the phone’s Done at 1/1 after one laptop `u`. Caddy and nginx each passed HTTPS sign-in, edits, sync, events and a range read. The three-stage trial kept existing stage IDs at 1/3 and used the edited template for a new todo at 0/3. |
 | WP-62 | User documentation | L | §6, §10.1 | merged | `1c0c191`. The unmodified guide ran as a nonroot administrator on clean UBI 9.9: the authenticated phone's ordinary **Done** and the offline TUI rename **Book train → Book night train** converged at **1/1** with one laptop `u`. All public bytes matched, the note survived restart, and token revocation and replacement worked. Source install and both macOS release selections passed. Integrated: 480 tests passed on macOS and arm64 Linux (three ignored each), fmt, locked Clippy, rustdoc and pinned Rust 1.88 builds for macOS and Linux/musl. |
 | WP-63 | Deployment and releases | M | §10.1 | merged | `89d2645`. All four archives passed checksum and single-executable validation, including a fresh build from the merge. Both macOS packages ran and linked only Apple OS libraries; both Linux builds were static. The x86_64 Linux binary synced under QEMU. On UBI 9.9 the unit started, restarted and stopped. Each proxy passed HTTPS sign-in, a native stage POST, one sync, live events, blob transfer and a range read. The owner's 64 MiB upload passed on both. Integrated: 479 tests passed on macOS and arm64 Linux; fmt, Clippy, docs and Rust 1.88 passed. No tag or hosted workflow has run. |
+| WP-80 | Dashboard frame, design system and index | H | §10, §5.6, D23, D26 | todo | |
+| WP-81 | Board, todo list and stage checklist | M | §10.2, §10.3, §4.3, D24 | todo | |
+| WP-82 | Item page, tree and forms | M | §10.2, §10.3 | todo | |
+| WP-83 | Workflows, search, sync and sign-in pages | L | §10.2, §10.3, §4.4 | todo | |
+| WP-84 | Dashboard browser test | M | §10.2, §10.3, §11 | todo | |
+| WP-85 | TUI frame, theme and Markdown | H | §9, §5.6, §11, D23, D25 | todo | |
+| WP-86 | Body editor | H | §9, §5.4 (`update_item`), D25 | todo | |
+| WP-87 | Views in the new look | M | §9, §11 | todo | |
+| WP-88 | Front-end review | R | §9, §10, §11, D23–D26 | todo | |
+| WP-89 | Fix wave and documentation | M | per finding | todo | |
 
 ## Open risks
 
@@ -157,4 +185,6 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | 2026-12-14 | The owner asked for implementation without answering Q1–Q8 of `DESIGN.md` §12, so the defaults stated there are used. Q1 (stages are checklist steps) is the costly one to change later. |
 | 2026-12-14 | Q7: the Ticket Tracker's `AGENTS.md` is in a private repository and was not copied. `AGENTS.md` here was written for this project by the orchestrator, so WP-00 does not own it. |
 | 2026-12-15 | At the owner's request, use the OpenAI models above for resumed and future WPs and reviews. WP-00, WP-10 and WP-15 had already merged under the previous assignments. |
+| 2026-12-15 | After the local v1 release the owner asked for a rework of both front ends: the dashboard in the look of the Ticket Tracker with GitLab's board and issue pages as the model, and an editor in the TUI. The owner chose a status board first (D24), a text-area dependency for the editor (D25) and the 44 px rule for touch only (D26). `ratatui-textarea 0.9.5` was checked in a scratch crate against `ratatui 0.30` and `crossterm 0.29`: it builds, renders and takes keys, and adds only itself to the lockfile. |
+| 2026-12-15 | The board's "In progress" column also holds an open todo with a finished stage and none in progress, unlike the Active view of v1: otherwise ticking the first stage would leave the card in the first column. The first column is named "Not started" so that it is not taken for the Open view, which lists every open todo. |
 | 2026-12-15 | Event logs are copied and merged as bounded bytes: opaque lines and unknown fields/types survive replication and appends. Newly authored events use the typed writer (§4.6). For other rejected docs, §7.2 requires an error with the path, keeping bytes and sync state available for retry. |
