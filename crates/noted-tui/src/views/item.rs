@@ -538,14 +538,26 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
     let path = lost
         .into_iter()
         .chain(ancestors.iter().map(title))
-        .chain([item.title.clone()])
         .collect::<Vec<_>>()
         .join(" / ");
     let mut metadata = Vec::new();
-    if let Some(t) = &item.todo {
-        metadata.push(t.derived_state().to_string());
+    let mut line = Line::default();
+    if let Some(entry) = index.get(&item.id)
+        && let Some(status) = noted_core::board_state(entry)
+    {
+        line.push_span(theme.todo(status));
+        let label = match status {
+            noted_core::BoardState::NotStarted => "not started",
+            noted_core::BoardState::InProgress => "in progress",
+            noted_core::BoardState::Blocked => "blocked",
+            noted_core::BoardState::Done => "done",
+            noted_core::BoardState::Cancelled => "cancelled",
+        };
+        line.push_span(format!(" {label}"));
     }
-    metadata.push(path);
+    if !path.is_empty() {
+        metadata.push(path);
+    }
     if let Some(d) = item.todo.as_ref().and_then(|t| t.due) {
         metadata.push(d.to_string());
     }
@@ -555,15 +567,19 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
     if let Some(w) = item.todo.as_ref().and_then(|t| t.workflow.as_ref()) {
         metadata.push(w.clone());
     }
-    metadata.push(item.updated.to_string());
-    push(
-        "header",
-        None,
-        Line::styled(
-            theme.truncate(&metadata.join(theme.separator()), width.into()),
-            theme.dim(),
-        ),
-    );
+    metadata.push(state.shared.zone.to_datetime(item.updated).strftime("%Y-%m-%d %H:%M").to_string());
+    for part in metadata {
+        if line.width() > 0 {
+            if line.width() + Line::from(theme.separator()).width() + Line::from(part.as_str()).width() > usize::from(width) {
+                push("header", None, line.style(theme.dim()));
+                line = Line::default();
+            } else {
+                line.push_span(theme.separator());
+            }
+        }
+        line.push_span(part);
+    }
+    push("header", None, line.style(theme.dim()));
     if let Some(todo) = &item.todo {
         let p = todo.progress();
         push(
@@ -584,7 +600,7 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
                         "{} {}  {}",
                         theme.stage(stage.status),
                         stage.name,
-                        stage.status
+                        stage.status.to_string().replace('_', " ")
                     ),
                     theme.status(stage.status),
                 ),
@@ -652,14 +668,7 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
                 if section == "Backlinks" {
                     line.push_span(Span::styled("from ", theme.dim()));
                 }
-                if let Some(t) = &entry.todo {
-                    line.push_span(Span::styled(
-                        theme.todo(t.state, t.active, t.blocked),
-                        super::tree::todo_style(theme, t),
-                    ));
-                } else {
-                    line.push_span(theme.kind(entry.kind));
-                }
+                line.push_span(theme.glyph(entry));
                 let progress = if entry.todo.is_some() {
                     entry.progress
                 } else {

@@ -1,6 +1,6 @@
 //! Glyphs and styles, in the Unicode and the ASCII form (§9).
 
-use noted_core::{Kind, StageStatus, TodoState};
+use noted_core::{BoardState, Entry, Kind, StageStatus};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
@@ -217,16 +217,21 @@ impl Theme {
         if self.ascii { ascii } else { unicode }
     }
 
-    /// The glyph of a todo row: that of its first open stage, or of its state when it is done
-    /// or cancelled.
-    pub fn todo(&self, state: TodoState, active: bool, blocked: bool) -> &'static str {
-        self.stage(match state {
-            TodoState::Done => StageStatus::Done,
-            TodoState::Cancelled => StageStatus::Skipped,
-            TodoState::Open if blocked => StageStatus::Blocked,
-            TodoState::Open if active => StageStatus::InProgress,
-            TodoState::Open => StageStatus::NotStarted,
-        })
+    /// The state glyph and colour used wherever a board todo appears.
+    pub fn todo(&self, state: BoardState) -> Span<'static> {
+        let status = match state {
+            BoardState::Done => StageStatus::Done,
+            BoardState::Cancelled => StageStatus::Skipped,
+            BoardState::Blocked => StageStatus::Blocked,
+            BoardState::InProgress => StageStatus::InProgress,
+            BoardState::NotStarted => StageStatus::NotStarted,
+        };
+        Span::styled(self.stage(status), self.status(status))
+    }
+
+    /// The single identifying glyph of an indexed item.
+    pub fn glyph(&self, entry: &Entry) -> Span<'static> {
+        noted_core::board_state(entry).map_or_else(|| Span::raw(self.kind(entry.kind)), |s| self.todo(s))
     }
 
     /// The glyph of an item kind in the tree.

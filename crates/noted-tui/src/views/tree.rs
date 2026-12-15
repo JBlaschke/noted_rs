@@ -11,7 +11,6 @@ use noted_core::{Expect, Index, ItemId, Kind, StageStatus, TodoState};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::Style,
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -479,15 +478,10 @@ fn tree_line(
     let mut line = Line::from(vec![
         Span::raw(" ".repeat((depth * 2).min(width / 3))),
         Span::styled(theme.fold(expanded), theme.dim()),
-        Span::raw(format!(" {} ", theme.kind(e.kind))),
+        Span::raw(" "),
+        theme.glyph(e),
+        Span::raw(if theme.ascii && e.todo.is_none() { "   " } else { " " }),
     ]);
-    if let Some(t) = &e.todo {
-        line.push_span(Span::styled(
-            theme.todo(t.state, t.active, t.blocked),
-            todo_style(theme, t),
-        ));
-        line.push_span(" ");
-    }
     let total = index.rollup(&id);
     let own = if e.todo.is_some() { e.progress } else { total };
     let mut counts = String::new();
@@ -528,12 +522,3 @@ fn tree_line(
     Some(theme.row(selected, line))
 }
 
-pub(super) fn todo_style(theme: &crate::theme::Theme, t: &noted_core::index::TodoSummary) -> Style {
-    theme.status(match t.state {
-        TodoState::Done => StageStatus::Done,
-        TodoState::Cancelled => StageStatus::Skipped,
-        TodoState::Open if t.active => StageStatus::InProgress,
-        TodoState::Open if t.blocked => StageStatus::Blocked,
-        TodoState::Open => StageStatus::NotStarted,
-    })
-}

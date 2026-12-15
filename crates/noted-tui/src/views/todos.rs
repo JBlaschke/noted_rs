@@ -431,9 +431,10 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         let overdue = t
             .due
             .is_some_and(|d| d < state.shared.today());
+        let glyph = theme.glyph(e);
         let text = format_row(
             [
-                theme.todo(t.state, t.active, t.blocked),
+                glyph.content.as_ref(),
                 &e.title,
                 &progress::bar(e.progress, progress::CELLS, theme),
                 &progress::label(e.progress),
@@ -442,7 +443,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
                 &e.tags.join(", "),
             ],
             [
-                super::tree::todo_style(theme, t),
+                glyph.style,
                 Style::default(),
                 theme.dim(),
                 theme.dim(),

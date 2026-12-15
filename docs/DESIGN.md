@@ -2260,7 +2260,7 @@ says; this is how it is drawn.
   detail that belongs to the row above it starts with a dim `└` (`` `- `` with `ui.ascii`).
 * **Rows.** The selected row has `›` in the accent colour in its first column and its title in
   bold (`>` with `ui.ascii`); every other row has a space there. A tree row is built from
-  styled parts: selection mark, fold marker, kind glyph, for a todo its state glyph, title,
+  styled parts: selection mark, fold marker, for a note the kind glyph, for a todo its state glyph in its place, title,
   progress bar with `3/5`, and as far as the width allows the due date and the tags, both
   dim. The Todos table has a dim header row, and its tabs are one line of words separated by
   ` · `, the current one bold in the accent colour.

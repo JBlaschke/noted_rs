@@ -947,3 +947,16 @@ fn deleted_and_unreadable_items_disable_editing() {
     assert!(keys(&mut state, &store, "e").is_empty());
     assert!(!render_to_string(&state, 80, 12).starts_with("loading"));
 }
+
+#[test]
+fn partial_progress_header_and_stage_labels() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = open(&mut state, &store, TODO);
+    phone_tick(&store, id);
+    drive(&mut state, &store, [reload(&store)]);
+    let frame = render_to_string(&state, 80, 32);
+    assert!(frame.contains("◐ in progress"), "{frame}");
+    assert!(frame.contains("Stages 2/4"));
+    assert!(frame.contains("not started"));
+    assert!(!frame.contains(" / Onboard new user:"));
+}

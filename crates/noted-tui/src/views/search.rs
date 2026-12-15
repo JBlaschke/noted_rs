@@ -159,9 +159,9 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
 
     // Start each draw with the selected row visible, even after a resize or reordering.
     let rows = search.hits.iter().filter_map(|hit| {
-        let title = &state.shared.index.get(&hit.id)?.title;
+        let entry = state.shared.index.get(&hit.id)?;
         Some(result_row(
-            title,
+            entry,
             hit,
             search.query.value(),
             search.selected == Some(hit.id),
@@ -175,18 +175,20 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
 }
 
 fn result_row(
-    title: &str,
+    entry: &noted_core::Entry,
     result: &ResultMatch,
     query: &str,
     selected: bool,
     width: u16,
     theme: &crate::theme::Theme,
 ) -> Line<'static> {
+    let title = &entry.title;
+    let glyph = theme.glyph(entry);
     let snippet = result.snippet.as_deref();
     let full = snippet
         .map_or_else(|| title.to_owned(), |s| format!("{title} - {s}"))
         .replace(['\n', '\r', '\t'], " ");
-    let clipped = theme.truncate(&full, usize::from(width.saturating_sub(2)));
+    let clipped = theme.truncate(&full, usize::from(width).saturating_sub(3 + glyph.width()));
     let truncated = clipped != full;
     let visible = if truncated {
         clipped.strip_suffix(theme.ellipsis()).unwrap_or(&clipped)
@@ -198,7 +200,7 @@ fn result_row(
     let start = snippet
         .and_then(|s| s.to_lowercase().find(&query))
         .map(|i| prefix + i);
-    let mut line = Line::default();
+    let mut line = Line::from(vec![glyph, Span::raw(" ")]);
     let mut folded_offset = 0;
     let mut char_offset = 0;
     let mut positions = result.title_positions.iter().peekable();
