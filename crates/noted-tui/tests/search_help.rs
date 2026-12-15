@@ -41,6 +41,9 @@ fn fixture_search_results_and_item_round_trip() {
     assert_eq!(state.view, ViewId::Search);
     let frame = render_to_string(&state, 80, 10);
     assert!(frame.contains("F1 help") && !frame.contains("q quit"));
+    let hint = state.shared.message.take();
+    assert!(!render_to_string(&state, 80, 10).contains("F1 help"));
+    state.shared.message = hint;
     keys(&mut state, &store, [KeyCode::F(1)]);
     assert!(render_to_string(&state, 80, 20).contains("Help: Search"));
     keys(&mut state, &store, [KeyCode::Esc]);

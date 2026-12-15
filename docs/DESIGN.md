@@ -1516,7 +1516,7 @@ pub struct Shared {                       // Default; views read it and write on
     pub sync: SyncIndicator, pub message: Option<Message>, pub auto_sync_interval: Option<Duration>,
 }
 pub enum SyncIndicator { NoRemote, Unknown, Synced, Pending(usize), Syncing, Offline, Conflicts(usize) }   // Unknown: remote configured, status not yet known
-pub struct Message { pub text: String, pub error: bool }
+pub struct Message { pub text: String, pub error: bool, /* private shortcut-hint marker */ }
 impl Message { pub fn info(text: impl Into<String>) -> Message; pub fn error(text: impl Into<String>) -> Message; }
 pub struct Snapshot { pub store_name: String, pub index: Arc<Index>, pub workflows: Vec<(String, Workflow)>,
                       pub default_workflow: String, pub seq: u64 }       // PartialEq compares the index by pointer
@@ -2015,6 +2015,7 @@ anything that is not HTML, an image, PDF or plain text is sent as a download.
 
 **Changed:** (UI-4) Search keeps printable characters, including `?`, in the query. `F1`
 opens Search Help; the Search footer lists its own shortcuts and `Esc` from Help resumes the query.
+The initial hint follows the view; clearing the status message suppresses the hint as well.
 
 **Changed:** (UI-7) Following an item link remembers the source item and selected link. `Esc`
 loads its current version and restores the selection if still present; another `Esc` goes back again.

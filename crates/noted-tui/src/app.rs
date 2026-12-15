@@ -171,6 +171,8 @@ pub struct Message {
     pub text: String,
     /// Whether it reports a failure.
     pub error: bool,
+    // Only the initial key hint varies with the view. None means the footer was cleared.
+    shortcuts: bool,
 }
 
 impl Message {
@@ -179,6 +181,7 @@ impl Message {
         Message {
             text: text.into(),
             error: false,
+            shortcuts: false,
         }
     }
 
@@ -187,6 +190,7 @@ impl Message {
         Message {
             text: text.into(),
             error: true,
+            shortcuts: false,
         }
     }
 }
@@ -671,10 +675,15 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
         spans.extend([Span::raw(" | "), Span::raw(sync)]);
     }
     if let Some(msg) = &shared.message {
+        let text = if msg.shortcuts && state.view == ViewId::Search {
+            "F1 help   Enter open   Esc back"
+        } else {
+            &msg.text
+        };
         spans.extend([
             Span::raw(" | "),
             Span::styled(
-                &*msg.text,
+                text,
                 if msg.error {
                     shared.theme.error()
                 } else {
@@ -682,9 +691,6 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
                 },
             ),
         ]);
-    }
-    if shared.message.is_none() {
-        spans.extend([Span::raw(" | "), Span::raw(keymap::footer(state.view))]);
     }
     let line = Line::from(spans);
     let lines = if shared.message.as_ref().is_some_and(|m| m.error) {
@@ -1008,6 +1014,10 @@ impl State {
         let mut state = State::default();
         state.shared.actor.clone_from(&opts.actor);
         state.shared.theme.ascii = opts.ascii;
+        state.shared.message = Some(Message {
+            shortcuts: true,
+            ..Message::info(keymap::navigation_hint())
+        });
         if has_remote {
             state.shared.sync = SyncIndicator::Unknown;
         }

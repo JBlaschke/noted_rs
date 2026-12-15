@@ -350,10 +350,7 @@ pub fn bindings_for(view: ViewId) -> Vec<&'static Binding> {
         .collect()
 }
 
-pub(crate) fn footer(view: ViewId) -> String {
-    if view == ViewId::Search {
-        return "F1 help   Enter open   Esc back".into();
-    }
+pub(crate) fn navigation_hint() -> String {
     BINDINGS
         .iter()
         .filter(|b| {
