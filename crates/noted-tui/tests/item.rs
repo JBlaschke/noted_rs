@@ -162,6 +162,26 @@ fn add_stage_ignores_notes_and_key_release() {
 }
 
 #[test]
+fn tag_prompt_edits_observed_item_through_ops() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = open(&mut state, &store, TODO);
+    let initial = ops::load_item(&store, &id).unwrap().0.tags;
+    keys(&mut state, &store, "#");
+    assert!(render_to_string(&state, 80, 32).contains(&initial.join(" ")));
+    keys(&mut state, &store, " z-test z-test\n");
+    let saved = ops::load_item(&store, &id).unwrap().0.tags;
+    assert_eq!(saved, [initial, vec!["z-test".to_owned()]].concat());
+    keys(&mut state, &store, "# INVALID\n");
+    assert!(state.shared.message.as_ref().unwrap().error);
+    keys(&mut state, &store, "# stale");
+    phone_tick(&store, id);
+    drive(&mut state, &store, [reload(&store)]);
+    keys(&mut state, &store, "\n");
+    assert_eq!(ops::load_item(&store, &id).unwrap().0.tags, saved);
+    assert!(state.shared.message.as_ref().unwrap().error);
+}
+
+#[test]
 fn stage_keys_write_the_selected_stage() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let id = open(&mut state, &store, TODO);

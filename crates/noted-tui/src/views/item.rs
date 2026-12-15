@@ -4,7 +4,7 @@ use crate::theme::wrap;
 use noted_core::{
     Expect, Hash, ItemId, Kind, StageStatus,
     index::links,
-    ops::{NewItem, Placement, StagesEdit},
+    ops::{ItemPatch, NewItem, Placement, StagesEdit},
 };
 use ratatui::{Frame, layout::Rect, text::Line, widgets::Paragraph};
 
@@ -45,6 +45,7 @@ struct StagePrompt {
 
 #[derive(Debug, Clone)]
 enum Pending {
+    Tags(ItemId, Hash),
     Stage(StagePrompt),
     Workflow {
         observed: ObservedIndex,
@@ -150,6 +151,16 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         }
         Msg::Key(key) => return key_action(state, keymap::action(OWNER, *key)?),
         Msg::PromptDone { tag, answer, .. } => match (state.item.pending.take()?, *tag, answer) {
+            (Pending::Tags(id, hash), "tags", Answer::Text(tags)) => {
+                return Some(op(OpRequest::Update {
+                    id,
+                    expect: Expect::Hash(hash),
+                    patch: ItemPatch {
+                        tags: Some(tags.split_whitespace().map(str::to_owned).collect()),
+                        ..Default::default()
+                    },
+                }));
+            }
             (Pending::Stage(stage), tag, answer) => {
                 return answer_stage(stage, tag, answer).map(op);
             }
@@ -263,6 +274,15 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             });
         }
         Action::Edit => return Some(vec![Effect::Edit(id, detail.hash)]),
+        Action::EditTags => {
+            item.pending = Some(Pending::Tags(id, detail.hash));
+            state.prompt = Some(Prompt::line(
+                OWNER,
+                "tags",
+                "edit tags (space-separated)",
+                &detail.item.tags.join(" "),
+            ));
+        }
         Action::CopyLink => return Some(vec![Effect::Copy(format!("noted:{id}"))]),
         Action::Archive => {
             let (Target::Resource(rid) | Target::Copy(rid, _)) = item.target()? else {

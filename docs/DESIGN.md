@@ -1606,7 +1606,7 @@ impl Worker {
 // keymap.rs: the one table that the views and Help read
 pub enum Action { Up, Down, Collapse, Expand, First, Last, Open, Back, AddSibling, AddStage, AddChild, AddTodo,
                   Rename, Edit, Tick, SetStatus, Move, ReorderDown, ReorderUp, Delete, OpenLink, CopyLink,
-                  SyncNow, NextTab, PrevTab, Sort, FilterTag, Archive, Restore,
+                  SyncNow, NextTab, PrevTab, Sort, FilterTag, EditTags, Archive, Restore,
                   ViewTree, ViewTodos, ViewSearch, ViewSync, ViewHelp, Quit }   // Copy
 pub enum Scope { Global, Views(&'static [ViewId]) }                      // Copy
 pub struct Binding { pub keys: &'static str, pub action: Action, pub scope: Scope, pub help: &'static str }
@@ -2032,6 +2032,8 @@ choose a stage status; `m` move (pick a new parent), `J`/`K` reorder among sibli
   the full pull, merge and push. A failed sync shows `offline` and never blocks editing.
 * The body is not edited inside the TUI in v1; one-line prompts cover titles, tags and stage
   names.
+  **Changed:** (CONF-2) In Item, `#` edits the item's space-separated tags; an empty line clears
+  them. The save uses the version displayed when the prompt opened. In Todos, `#` filters rows.
 
 ---------------------------------------------------------------------------------------------------
 

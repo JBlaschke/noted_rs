@@ -79,6 +79,7 @@ o: open a resource or link
 y: copy a noted: link
 Tab: next tab or section
 S-Tab: previous tab or section
+#: edit item tags
 x: archive the selected link
 Esc: back
 u: sync now

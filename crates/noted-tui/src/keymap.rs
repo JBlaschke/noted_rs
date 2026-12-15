@@ -61,6 +61,8 @@ pub enum Action {
     Sort,
     /// Filter by a tag (Todos).
     FilterTag,
+    /// Edit the tags of the open item.
+    EditTags,
     /// Archive the selected resource (Item).
     Archive,
     /// Restore the selected parked conflict (Sync).
@@ -230,6 +232,7 @@ pub const BINDINGS: &[Binding] = &[
         "change the sort order",
     ),
     bind("#", Action::FilterTag, Scope::Views(TODOS), "filter by tag"),
+    bind("#", Action::EditTags, Scope::Views(ITEM), "edit item tags"),
     bind(
         "x",
         Action::Archive,
