@@ -1,0 +1,65 @@
+---
+source: crates/noted-tui/tests/tree.rs
+expression: "format!(\"{text}\\n\\n{styles}\")"
+---
+noted  Empty  Todos · Open
+Active · Blocked · Open · Done · All  sort: due
+    Title                            Bar   Done
+
+
+
+
+
+
+
+        No todos yet - t in Tree adds one
+
+
+
+
+
+
+
+
+e edit · space tick · tab next tab · ? help
+
+0:0..5 Cyan/Reset BOLD "noted"
+0:5..12 Reset/Reset DIM "  Empty"
+0:12..50 Reset/Reset NONE "  Todos · Open"
+1:0..19 Reset/Reset DIM "Active · Blocked ·"
+1:19..23 Cyan/Reset BOLD "Open"
+1:23..47 Reset/Reset DIM " · Done · All  sort: due"
+1:47..50 Reset/Reset NONE ""
+2:0..2 Cyan/Reset NONE ""
+2:2..4 Reset/Reset NONE ""
+2:4..9 Reset/Reset DIM "Title"
+2:9..37 Reset/Reset NONE ""
+2:37..40 Reset/Reset DIM "Bar"
+2:40..43 Reset/Reset NONE ""
+2:43..47 Reset/Reset DIM "Done"
+2:47..50 Reset/Reset NONE ""
+3:0..50 Reset/Reset NONE ""
+4:0..50 Reset/Reset NONE ""
+5:0..50 Reset/Reset NONE ""
+6:0..50 Reset/Reset NONE ""
+7:0..50 Reset/Reset NONE ""
+8:0..50 Reset/Reset NONE ""
+9:0..50 Reset/Reset NONE ""
+10:0..50 Reset/Reset DIM "        No todos yet - t in Tree adds one"
+11:0..50 Reset/Reset NONE ""
+12:0..50 Reset/Reset NONE ""
+13:0..50 Reset/Reset NONE ""
+14:0..50 Reset/Reset NONE ""
+15:0..50 Reset/Reset NONE ""
+16:0..50 Reset/Reset NONE ""
+17:0..50 Reset/Reset NONE ""
+18:0..50 Reset/Reset NONE ""
+19:0..1 Reset/Reset NONE "e"
+19:1..9 Reset/Reset DIM " edit ·"
+19:9..14 Reset/Reset NONE "space"
+19:14..22 Reset/Reset DIM " tick ·"
+19:22..25 Reset/Reset NONE "tab"
+19:25..37 Reset/Reset DIM " next tab ·"
+19:37..38 Reset/Reset NONE "?"
+19:38..43 Reset/Reset DIM " help"
+19:43..50 Reset/Reset NONE ""

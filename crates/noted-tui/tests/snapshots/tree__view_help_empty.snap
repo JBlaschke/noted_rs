@@ -1,0 +1,71 @@
+---
+source: crates/noted-tui/tests/tree.rs
+expression: "format!(\"{text}\\n\\n{styles}\")"
+---
+noted  Empty  Help
+Help: Tree
+  Up/Down: scroll
+  j Down: move down
+  k Up: move up
+  g Home: first row
+  G End: last row
+  h Left: collapse, or go to the parent
+  l Right: expand
+  Enter: open
+  a: add a note after this one
+  A: add a note below this one
+  t: add a todo (asks for a workflow)
+  r: rename
+  e: edit body
+  E: edit in $EDITOR
+  Space: tick the stage, or the next open stage
+  m: move to a new parent
+  J: move down among siblings
+down scroll · esc back · ? help
+
+0:0..5 Cyan/Reset BOLD "noted"
+0:5..12 Reset/Reset DIM "  Empty"
+0:12..50 Reset/Reset NONE "  Help"
+1:0..10 Cyan/Reset BOLD "Help: Tree"
+1:10..50 Reset/Reset NONE ""
+2:0..2 Cyan/Reset NONE ""
+2:2..50 Reset/Reset NONE "Up/Down: scroll"
+3:0..2 Cyan/Reset NONE ""
+3:2..50 Reset/Reset NONE "j Down: move down"
+4:0..2 Cyan/Reset NONE ""
+4:2..50 Reset/Reset NONE "k Up: move up"
+5:0..2 Cyan/Reset NONE ""
+5:2..50 Reset/Reset NONE "g Home: first row"
+6:0..2 Cyan/Reset NONE ""
+6:2..50 Reset/Reset NONE "G End: last row"
+7:0..2 Cyan/Reset NONE ""
+7:2..50 Reset/Reset NONE "h Left: collapse, or go to the parent"
+8:0..2 Cyan/Reset NONE ""
+8:2..50 Reset/Reset NONE "l Right: expand"
+9:0..2 Cyan/Reset NONE ""
+9:2..50 Reset/Reset NONE "Enter: open"
+10:0..2 Cyan/Reset NONE ""
+10:2..50 Reset/Reset NONE "a: add a note after this one"
+11:0..2 Cyan/Reset NONE ""
+11:2..50 Reset/Reset NONE "A: add a note below this one"
+12:0..2 Cyan/Reset NONE ""
+12:2..50 Reset/Reset NONE "t: add a todo (asks for a workflow)"
+13:0..2 Cyan/Reset NONE ""
+13:2..50 Reset/Reset NONE "r: rename"
+14:0..2 Cyan/Reset NONE ""
+14:2..50 Reset/Reset NONE "e: edit body"
+15:0..2 Cyan/Reset NONE ""
+15:2..50 Reset/Reset NONE "E: edit in $EDITOR"
+16:0..2 Cyan/Reset NONE ""
+16:2..50 Reset/Reset NONE "Space: tick the stage, or the next open stage"
+17:0..2 Cyan/Reset NONE ""
+17:2..50 Reset/Reset NONE "m: move to a new parent"
+18:0..2 Cyan/Reset NONE ""
+18:2..50 Reset/Reset NONE "J: move down among siblings"
+19:0..4 Reset/Reset NONE "down"
+19:4..14 Reset/Reset DIM " scroll ·"
+19:14..17 Reset/Reset NONE "esc"
+19:17..25 Reset/Reset DIM " back ·"
+19:25..26 Reset/Reset NONE "?"
+19:26..31 Reset/Reset DIM " help"
+19:31..50 Reset/Reset NONE ""

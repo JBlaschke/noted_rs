@@ -31,6 +31,7 @@ enum Target {
     Resource(String),
     Copy(String, Hash),
     Item(ItemId),
+    Backlink(ItemId),
 }
 
 #[derive(Debug, Clone)]
@@ -354,7 +355,7 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         }
         Action::Open | Action::OpenLink => {
             let effect = match item.target()? {
-                Target::Item(id) if state.shared.index.get(id).is_some() => {
+                Target::Item(id) | Target::Backlink(id) if state.shared.index.get(id).is_some() => {
                     Effect::Msg(Box::new(Msg::OpenItem(*id)))
                 }
                 Target::Url(url) => Effect::OpenUrl(url.clone()),
@@ -624,23 +625,33 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
         }
     }
     let links = links::extract(&item.body);
-    if !links.items.is_empty() || !links.urls.is_empty() {
+    if !links.items.is_empty() || !links.urls.is_empty() || !index.backlinks(&item.id).is_empty() {
         push("Links", None, Line::from("Links"));
     }
     for url in links.urls {
-        push("Links", Some(Target::Url(url.clone())), Line::from(url));
+        push(
+            "Links",
+            Some(Target::Url(url.clone())),
+            Line::styled(
+                theme.truncate(&url, width.saturating_sub(2).into()),
+                theme.accent(),
+            ),
+        );
     }
     for (section, ids) in [
         ("Links", links.items.as_slice()),
         ("Backlinks", index.backlinks(&item.id)),
         ("Children", index.children(&item.id)),
     ] {
-        if section != "Links" && !ids.is_empty() {
+        if section == "Children" && !ids.is_empty() {
             push(section, None, Line::from(section));
         }
         for id in ids {
             let line = if let Some(entry) = index.get(id) {
                 let mut line = Line::default();
+                if section == "Backlinks" {
+                    line.push_span(Span::styled("from ", theme.dim()));
+                }
                 if let Some(t) = &entry.todo {
                     line.push_span(Span::styled(
                         theme.todo(t.state, t.active, t.blocked),
@@ -674,7 +685,11 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
             } else {
                 Line::from(title(id))
             };
-            push(section, Some(Target::Item(*id)), line);
+            if section == "Backlinks" {
+                push("Links", Some(Target::Backlink(*id)), line);
+            } else {
+                push(section, Some(Target::Item(*id)), line);
+            }
         }
     }
     rows
@@ -712,15 +727,19 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             if row.target.is_some() {
                 state.shared.theme.row(i == cursor, row.line.clone())
             } else if row.section != "header" && !row.line.spans.is_empty() {
-                let count = if row.section == "Stages" {
-                    Some(row.line.to_string())
-                } else {
-                    Some(
+                let count = match row.section {
+                    "Stages" => Some(row.line.to_string()),
+                    "Body" => None,
+                    _ => Some(
                         rows.iter()
-                            .filter(|r| r.section == row.section && r.target.is_some())
+                            .filter(|r| {
+                                r.section == row.section
+                                    && r.target.is_some()
+                                    && !matches!(r.target, Some(Target::Copy(..)))
+                            })
                             .count()
                             .to_string(),
-                    )
+                    ),
                 };
                 state.shared.theme.heading(
                     row.section,

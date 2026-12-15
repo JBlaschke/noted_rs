@@ -12,25 +12,25 @@ expression: "render_to_string(&state, 80, 32)"
    ○ Set storage quota  not_started
    ○ Send welcome mail  not_started
 
- Body 4
+ Body
    Account request from the → Onboarding.
 
    Create the account with sacctmgr; see
    https://slurm.schedmd.com/sacctmgr.html.
 
- Resources 3
+ Resources 2
    [archived locally] sacctmgr manual
      └ archived copy
    [not archived] https://example.org/hpc/onboarding-checklist
 
- Links 2
+ Links 3
    https://slurm.schedmd.com/sacctmgr.html
    • Onboarding ▰▰▱▱▱ 7/12
-
- Backlinks 1
-   • Storage quota – notes
+   from • Storage quota – notes
 
  Children 1
    • Project code request
+
+
 
  e edit · space tick · tab region · o open · esc back · ? help

@@ -4,9 +4,13 @@
 
 use crossterm::event::{KeyCode, KeyModifiers};
 use noted_core::{Index, ItemId, index::SearchHit};
-use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::{List, ListState, Paragraph};
+use ratatui::{
+    Frame,
+    style::{Modifier, Style},
+    text::{Line, Span},
+};
 use tui_input::{Input, InputRequest};
 
 use crate::app::{Effect, Msg, State, ViewId};
@@ -103,7 +107,10 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
     let [label, input] =
         Layout::horizontal([Constraint::Length(2), Constraint::Fill(1)]).areas(query);
-    frame.render_widget(Paragraph::new("/ "), label);
+    frame.render_widget(
+        Paragraph::new("/ ").style(state.shared.theme.accent()),
+        label,
+    );
     if !input.is_empty() {
         let scroll = search.query.visual_scroll(usize::from(input.width - 1));
         let column = search.query.visual_cursor().saturating_sub(scroll) as u16;
@@ -118,26 +125,68 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         let text = if search.query.value().trim().is_empty() {
             "type to search titles, tags and body text"
         } else {
-            "no matches"
+            "no matches - edit the query"
         };
-        frame.render_widget(Paragraph::new(text), results);
+        state.shared.theme.empty(frame, results, text);
         return;
     }
 
     // Start each draw with the selected row visible, even after a resize or reordering.
     let rows = search.hits.iter().filter_map(|hit| {
         let title = &state.shared.index.get(&hit.id)?.title;
-        let row = match &hit.snippet {
-            Some(snippet) => format!("{title} - {snippet}"),
-            None => title.clone(),
-        };
-        // Tolerate hand-edited titles without turning a result into multiple rows.
-        Some(state.shared.theme.row(
+        Some(result_row(
+            title,
+            hit.snippet.as_deref(),
+            search.query.value(),
             search.selected == Some(hit.id),
-            row.replace(['\n', '\r', '\t'], " ").into(),
+            results.width,
+            &state.shared.theme,
         ))
     });
     let list = List::new(rows);
     let mut selection = ListState::default().with_selected(search.selected_row());
     frame.render_stateful_widget(list, results, &mut selection);
+}
+
+fn result_row(
+    title: &str,
+    snippet: Option<&str>,
+    query: &str,
+    selected: bool,
+    width: u16,
+    theme: &crate::theme::Theme,
+) -> Line<'static> {
+    let text = snippet.map_or_else(|| title.to_owned(), |s| format!("{title} - {s}"));
+    let width = usize::from(width.saturating_sub(2));
+    let text = theme.truncate(&text.replace(['\n', '\r', '\t'], " "), width);
+    let Some(snippet) = snippet else {
+        return theme.row(selected, Line::from(text));
+    };
+    let query = query.trim().to_lowercase();
+    let prefix = title.to_lowercase().len() + 3;
+    let start = snippet
+        .to_lowercase()
+        .find(&query)
+        .map(|offset| prefix + offset);
+    let mut line = Line::default();
+    let mut offset = 0;
+    for g in Line::from(text.as_str()).styled_graphemes(Style::default()) {
+        let end = offset + g.symbol.to_lowercase().len();
+        let style = if start.is_some_and(|i| offset < i + query.len() && end > i) {
+            theme.accent().add_modifier(Modifier::UNDERLINED)
+        } else if offset >= prefix {
+            theme.dim()
+        } else {
+            Style::default()
+        };
+        if let Some(last) = line.spans.last_mut()
+            && last.style == style
+        {
+            last.content.to_mut().push_str(g.symbol);
+        } else {
+            line.push_span(Span::styled(g.symbol.to_owned(), style));
+        }
+        offset = end;
+    }
+    theme.row(selected, line)
 }

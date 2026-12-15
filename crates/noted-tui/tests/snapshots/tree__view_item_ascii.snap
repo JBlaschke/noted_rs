@@ -1,0 +1,132 @@
+---
+source: crates/noted-tui/tests/tree.rs
+expression: "format!(\"{text}\\n\\n{styles}\")"
+---
+ noted  Cluster notes  Item | Onboarding
+ Onboarding
+ Cluster operations / Onboarding | #hpc #onboarding | 2026-11-05T18:10:00Z
+
+ Body
+ > Every new user gets a todo from the workflow new-user-account.
+
+   Accounts follow the -> Slurm account policy.
+
+ Links 3
+   * Slurm account policy
+   from * Cluster operations ##... 8/15
+   from [~] Onboard new user: A. Lovelace #.... 1/4
+
+ Children 3
+   [~] Onboard new user: A. Lovelace #.... 1/4
+   [!] Onboard new user: G. Hopper ##... 2/4
+   [x] Onboard new user: K. Johnson ##### 4/4
+
+
+
+
+
+
+
+
+
+
+
+ e edit | tab region | o open | esc back | ? help
+
+0:0..1 Reset/Reset NONE ""
+0:1..6 Cyan/Reset BOLD "noted"
+0:6..21 Reset/Reset DIM "  Cluster notes"
+0:21..100 Reset/Reset NONE "  Item | Onboarding"
+1:0..1 Reset/Reset NONE ""
+1:1..11 Reset/Reset BOLD "Onboarding"
+1:11..100 Reset/Reset NONE ""
+2:0..1 Reset/Reset NONE ""
+2:1..74 Reset/Reset DIM "Cluster operations / Onboarding | #hpc #onboarding | 2026-11-05T18:10:00Z"
+2:74..100 Reset/Reset NONE ""
+3:0..100 Reset/Reset NONE ""
+4:0..1 Reset/Reset NONE ""
+4:1..5 Cyan/Reset BOLD "Body"
+4:5..100 Reset/Reset NONE ""
+5:0..1 Reset/Reset NONE ""
+5:1..3 Cyan/Reset BOLD ">"
+5:3..48 Reset/Reset BOLD "Every new user gets a todo from the workflow"
+5:48..64 Reset/Reset BOLD | DIM "new-user-account"
+5:64..65 Reset/Reset BOLD "."
+5:65..100 Reset/Reset NONE ""
+6:0..1 Reset/Reset NONE ""
+6:1..3 Cyan/Reset NONE ""
+6:3..100 Reset/Reset NONE ""
+7:0..1 Reset/Reset NONE ""
+7:1..3 Cyan/Reset NONE ""
+7:3..23 Reset/Reset NONE "Accounts follow the"
+7:23..46 Cyan/Reset UNDERLINED "-> Slurm account policy"
+7:46..100 Reset/Reset NONE "."
+8:0..100 Reset/Reset NONE ""
+9:0..1 Reset/Reset NONE ""
+9:1..6 Reset/Reset BOLD | DIM "Links"
+9:6..8 Reset/Reset DIM " 3"
+9:8..100 Reset/Reset NONE ""
+10:0..1 Reset/Reset NONE ""
+10:1..3 Cyan/Reset NONE ""
+10:3..4 Reset/Reset NONE "*"
+10:4..25 Cyan/Reset NONE " Slurm account policy"
+10:25..100 Reset/Reset NONE ""
+11:0..1 Reset/Reset NONE ""
+11:1..3 Cyan/Reset NONE ""
+11:3..8 Reset/Reset DIM "from"
+11:8..9 Reset/Reset NONE "*"
+11:9..28 Cyan/Reset NONE " Cluster operations"
+11:28..39 Reset/Reset DIM " ##... 8/15"
+11:39..100 Reset/Reset NONE ""
+12:0..1 Reset/Reset NONE ""
+12:1..3 Cyan/Reset NONE ""
+12:3..8 Reset/Reset DIM "from"
+12:8..11 Blue/Reset NONE "[~]"
+12:11..41 Cyan/Reset NONE " Onboard new user: A. Lovelace"
+12:41..51 Reset/Reset DIM " #.... 1/4"
+12:51..100 Reset/Reset NONE ""
+13:0..100 Reset/Reset NONE ""
+14:0..1 Reset/Reset NONE ""
+14:1..9 Reset/Reset BOLD | DIM "Children"
+14:9..11 Reset/Reset DIM " 3"
+14:11..100 Reset/Reset NONE ""
+15:0..1 Reset/Reset NONE ""
+15:1..3 Cyan/Reset NONE ""
+15:3..6 Blue/Reset NONE "[~]"
+15:6..36 Cyan/Reset NONE " Onboard new user: A. Lovelace"
+15:36..46 Reset/Reset DIM " #.... 1/4"
+15:46..100 Reset/Reset NONE ""
+16:0..1 Reset/Reset NONE ""
+16:1..3 Cyan/Reset NONE ""
+16:3..6 Red/Reset NONE "[!]"
+16:6..34 Cyan/Reset NONE " Onboard new user: G. Hopper"
+16:34..44 Reset/Reset DIM " ##... 2/4"
+16:44..100 Reset/Reset NONE ""
+17:0..1 Reset/Reset NONE ""
+17:1..3 Cyan/Reset NONE ""
+17:3..6 Green/Reset NONE "[x]"
+17:6..35 Cyan/Reset NONE " Onboard new user: K. Johnson"
+17:35..45 Reset/Reset DIM " ##### 4/4"
+17:45..100 Reset/Reset NONE ""
+18:0..100 Reset/Reset NONE ""
+19:0..100 Reset/Reset NONE ""
+20:0..100 Reset/Reset NONE ""
+21:0..100 Reset/Reset NONE ""
+22:0..100 Reset/Reset NONE ""
+23:0..100 Reset/Reset NONE ""
+24:0..100 Reset/Reset NONE ""
+25:0..100 Reset/Reset NONE ""
+26:0..100 Reset/Reset NONE ""
+27:0..100 Reset/Reset NONE ""
+28:0..100 Reset/Reset NONE ""
+29:0..2 Reset/Reset NONE " e"
+29:2..10 Reset/Reset DIM " edit |"
+29:10..13 Reset/Reset NONE "tab"
+29:13..23 Reset/Reset DIM " region |"
+29:23..24 Reset/Reset NONE "o"
+29:24..32 Reset/Reset DIM " open |"
+29:32..35 Reset/Reset NONE "esc"
+29:35..43 Reset/Reset DIM " back |"
+29:43..44 Reset/Reset NONE "?"
+29:44..49 Reset/Reset DIM " help"
+29:49..100 Reset/Reset NONE ""

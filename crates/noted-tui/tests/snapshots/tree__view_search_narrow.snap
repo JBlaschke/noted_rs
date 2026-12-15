@@ -1,0 +1,58 @@
+---
+source: crates/noted-tui/tests/tree.rs
+expression: "format!(\"{text}\\n\\n{styles}\")"
+---
+noted  Cluster notes  Search
+/ slurm
+› Slurm account policy
+  Read the "Slurm accounting" chapter
+  Onboard new user: A. Lovelace - Create the acco…
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+enter open · esc back · F1 help
+
+0:0..5 Cyan/Reset BOLD "noted"
+0:5..20 Reset/Reset DIM "  Cluster notes"
+0:20..50 Reset/Reset NONE "  Search"
+1:0..2 Cyan/Reset NONE "/"
+1:2..50 Reset/Reset NONE "slurm"
+2:0..2 Cyan/Reset BOLD "›"
+2:2..50 Reset/Reset BOLD "Slurm account policy"
+3:0..2 Cyan/Reset NONE ""
+3:2..50 Reset/Reset NONE "Read the \"Slurm accounting\" chapter"
+4:0..2 Cyan/Reset NONE ""
+4:2..34 Reset/Reset NONE "Onboard new user: A. Lovelace -"
+4:34..50 Reset/Reset DIM "Create the acco…"
+5:0..50 Reset/Reset NONE ""
+6:0..50 Reset/Reset NONE ""
+7:0..50 Reset/Reset NONE ""
+8:0..50 Reset/Reset NONE ""
+9:0..50 Reset/Reset NONE ""
+10:0..50 Reset/Reset NONE ""
+11:0..50 Reset/Reset NONE ""
+12:0..50 Reset/Reset NONE ""
+13:0..50 Reset/Reset NONE ""
+14:0..50 Reset/Reset NONE ""
+15:0..50 Reset/Reset NONE ""
+16:0..50 Reset/Reset NONE ""
+17:0..50 Reset/Reset NONE ""
+18:0..50 Reset/Reset NONE ""
+19:0..5 Reset/Reset NONE "enter"
+19:5..13 Reset/Reset DIM " open ·"
+19:13..16 Reset/Reset NONE "esc"
+19:16..24 Reset/Reset DIM " back ·"
+19:24..26 Reset/Reset NONE "F1"
+19:26..31 Reset/Reset DIM " help"
+19:31..50 Reset/Reset NONE ""

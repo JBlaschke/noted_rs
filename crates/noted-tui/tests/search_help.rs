@@ -76,7 +76,8 @@ fn query_consumes_shortcuts_and_edits_unicode() {
     assert!(render_to_string(&state, 60, 6).contains("type to search"));
     keys(&mut state, &store, [KeyCode::Enter]);
     type_text(&mut state, &store, "q?12/jk界é");
-    assert!(render_to_string(&state, 60, 6).starts_with(" / q?12/jk界é\n no matches\n"));
+    let frame = render_to_string(&state, 60, 6);
+    assert!(frame.starts_with(" / q?12/jk界é\n") && frame.contains("no matches"));
     keys(
         &mut state,
         &store,
@@ -90,7 +91,8 @@ fn query_consumes_shortcuts_and_edits_unicode() {
         &store,
         [KeyCode::Right, KeyCode::Backspace, KeyCode::Enter],
     );
-    assert!(render_to_string(&state, 60, 6).starts_with(" / q?12/jk好\n no matches\n"));
+    let frame = render_to_string(&state, 60, 6);
+    assert!(frame.starts_with(" / q?12/jk好\n") && frame.contains("no matches"));
     assert!(
         render_to_string(&state, 7, 3)
             .lines()

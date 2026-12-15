@@ -374,3 +374,20 @@ fn old_reply_cannot_consume_a_newer_observation_of_the_same_row() {
         before.progress().done + 1
     );
 }
+
+#[test]
+fn due_today_becomes_overdue_on_the_next_tick() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    keys(&mut state, &store, "2");
+    state.shared.theme.no_color = false;
+    for (day, style) in [("2026-12-20", "Reset/Reset"), ("2026-12-21", "Red/Reset")] {
+        drive(
+            &mut state,
+            &store,
+            [Msg::Tick(format!("{day}T00:00:00Z").parse().unwrap())],
+        );
+        let styles = noted_tui::app::render_styled(&state, 100, 30);
+        let run = styles.lines().find(|s| s.contains("2026-12-20")).unwrap();
+        assert!(run.contains(style), "{run}");
+    }
+}
