@@ -248,7 +248,7 @@ pub fn link(ctx: &Context, args: &cli::LinkArgs) -> anyhow::Result<()> {
         title: args.title.clone(),
         note: None,
     };
-    let (resource, _) = ops::add_resource(
+    let (resource, change) = ops::add_resource(
         &store,
         &id,
         new,
@@ -256,7 +256,8 @@ pub fn link(ctx: &Context, args: &cli::LinkArgs) -> anyhow::Result<()> {
         &ctx.actor(&store)?,
     )?;
     if args.archive {
-        super::archive::archive_resource(ctx, &store, &id, &resource)
+        let hash = change.hash.context("link added without an item version")?;
+        super::archive::archive_resource(ctx, &store, &id, &resource, hash)
             .with_context(|| format!("link {resource} added; archiving failed"))?;
     }
     Ok(())

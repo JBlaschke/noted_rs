@@ -1,4 +1,6 @@
 //! Browser form round trips through guard, session, router and core ops.
+#[path = "../../../tests/archive_history.rs"]
+mod archive_history;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -39,6 +41,13 @@ async fn document(r: Response) -> Document {
 }
 impl Browser {
     async fn new(fixture: &str, auth: bool) -> Self {
+        Self::configured(fixture, auth, |state| state).await
+    }
+    async fn configured(
+        fixture: &str,
+        auth: bool,
+        configure: impl FnOnce(AppState) -> AppState,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         copy(
             &Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -54,7 +63,7 @@ impl Browser {
                 password_hash: noted_server::auth::hash_password("fake-password").unwrap(),
             });
         }
-        let app = router(
+        let app = router(configure(
             AppState::new(&ServeConfig {
                 config,
                 store: store.clone(),
@@ -63,7 +72,7 @@ impl Browser {
                 allow_hosts: vec![],
             })
             .unwrap(),
-        );
+        ));
         let mut b = Self {
             _dir: dir,
             store,
@@ -163,6 +172,195 @@ impl Form {
         *self.values.get_mut(key).expect("rendered control") = value.into();
     }
 }
+#[tokio::test]
+async fn resource_forms_recover_from_refusal_and_edit_during_download() {
+    use noted_archive::{ArchiveError, Fetch, FetchRequest, FetchResponse};
+    use std::sync::{Arc, Mutex};
+    const URL: &str = "https://fixture.invalid/page";
+    const ARGV: &str = r#"["host-approved-test-command"]"#;
+    // Exercise the public-only dashboard even when the host approved a command.
+    if std::env::var("NOTED_ARCHIVE_COMMAND").as_deref() != Ok(ARGV) {
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "resource_forms_recover_from_refusal_and_edit_during_download"
+                ])
+                .env("NOTED_ARCHIVE_COMMAND", ARGV)
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    }
+    #[derive(Default)]
+    struct Canned {
+        edit: Mutex<Option<(Store, ItemId)>>,
+        delete: Mutex<Option<(Store, ItemId)>>,
+        fail: std::sync::atomic::AtomicBool,
+    }
+    impl Fetch for Canned {
+        fn resolve(&self, _: &str) -> Result<Vec<std::net::IpAddr>, ArchiveError> {
+            Ok(vec!["1.1.1.1".parse().unwrap()])
+        }
+        fn get(&self, r: &FetchRequest) -> Result<FetchResponse, ArchiveError> {
+            assert_eq!(r.url.as_str(), URL);
+            if self.fail.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Err(ArchiveError::Timeout(r.timeout));
+            }
+            if let Some((store, id)) = self.edit.lock().unwrap().take() {
+                let (_, hash) = ops::load_item(&store, &id).unwrap();
+                ops::add_resource(
+                    &store,
+                    &id,
+                    ops::NewResource {
+                        url: "https://other.invalid/".into(),
+                        ..Default::default()
+                    },
+                    noted_core::Expect::Hash(hash),
+                    "other",
+                )
+                .unwrap();
+            }
+            if let Some((store, id)) = self.delete.lock().unwrap().take() {
+                ops::delete_item(
+                    &store,
+                    &noted_core::Index::build(&store).unwrap(),
+                    &id,
+                    ops::DeleteMode::Subtree,
+                    "other",
+                )
+                .unwrap();
+            }
+            Ok(FetchResponse {
+                status: 200,
+                location: None,
+                content_type: Some("text/plain".into()),
+                body: b"offline bytes".to_vec(),
+            })
+        }
+    }
+    let fetch = Arc::new(Canned::default());
+    let b = Browser::configured("store-basic", false, |s| s.with_fetcher(fetch.clone())).await;
+    let config = noted_core::DocPath::config();
+    let (bytes, hash) = b.store.read(&config).unwrap().unwrap();
+    let approved = String::from_utf8(bytes)
+        .unwrap()
+        .replace("command = []", &format!("command = {ARGV}"));
+    b.store
+        .write(
+            &config,
+            approved.as_bytes(),
+            noted_core::Expect::Hash(hash),
+            "fixture",
+        )
+        .unwrap();
+    let path = b.create("Archive", "").await;
+    let id = path.trim_start_matches("/items/").parse().unwrap();
+    let mut add = Form::read(&b.get(&path).await, "form[action$='/resources'] button");
+    let mut invalid = add.clone();
+    invalid.set("url", "invalid URL");
+    let rejected = document(b.submit(&invalid, 422).await).await;
+    assert_eq!(
+        Form::read(&rejected, "form[action$='/resources'] button").values["url"],
+        "invalid URL"
+    );
+    invalid.values.remove("csrf");
+    b.submit(&invalid, 403).await;
+    add.set("url", URL);
+    fetch.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    let failed = document(b.submit(&add, 422).await).await;
+    assert!(failed.select("[role=alert]").text().contains("link added"));
+    let conflict = document(b.submit(&add, 409).await).await;
+    let retry = Form::read(&conflict, "form[action$='/resources'] button");
+    assert_eq!(retry.values["url"], URL);
+    assert_ne!(retry.values["hash"], add.values["hash"]);
+    let archive = Form::read(&failed, ".resources button");
+    *fetch.edit.lock().unwrap() = Some((b.store.clone(), id));
+    let stale = document(b.submit(&archive, 409).await).await;
+    let item = ops::load_item(&b.store, &id).unwrap().0;
+    assert_eq!(item.resources.len(), 2);
+    assert!(item.resources[0].archive.is_none());
+    b.submit(&Form::read(&stale, ".resources button"), 303)
+        .await;
+    let before = ops::load_item(&b.store, &id).unwrap();
+    let first = &before.0.resources[0];
+    let count = archive_history::backdate_archive(&b.store, &id, &first.id);
+    let doc = b.get(&path).await;
+    b.submit(&Form::read(&doc, ".resources button"), 303).await;
+    assert_eq!(
+        ops::load_item(&b.store, &id).unwrap().0.resources[0].archive,
+        first.archive
+    );
+    assert_eq!(
+        archive_history::archive_events(&b.store, &id, &first.id),
+        count + 1
+    );
+    assert!(doc.select(&format!(".resources a[href='{URL}']")).exists());
+    let blob = doc
+        .select(".resources a[href^='/blobs/']")
+        .attr("href")
+        .unwrap();
+    let bytes = to_bytes(b.request("GET", &blob, "", 200).await.into_body(), 100)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[..], b"offline bytes");
+    assert_eq!(
+        archive_history::archive_events(&b.store, &id, &first.id),
+        count + 1
+    );
+
+    let fresh = b.get(&path).await;
+    let mut add = Form::read(&fresh, "form[action$='/resources'] button");
+    add.set("url", URL);
+    add.set("title", "Draft title");
+    *fetch.delete.lock().unwrap() = Some((b.store.clone(), id));
+    let gone = document(b.submit(&add, 409).await).await;
+    assert!(
+        gone.select("[role=alert]")
+            .text()
+            .contains("Link added before deletion")
+    );
+    assert_eq!(
+        gone.select("fieldset input[name=url]")
+            .attr("value")
+            .unwrap()
+            .as_ref(),
+        URL
+    );
+    assert_eq!(
+        gone.select("fieldset input[name=title]")
+            .attr("value")
+            .unwrap()
+            .as_ref(),
+        "Draft title"
+    );
+    assert!(
+        gone.select("fieldset input[name=archive][checked]")
+            .exists()
+    );
+    assert!(!gone.select("form[action$='/resources']").exists());
+
+    let seq = b.store.head_seq();
+    let gone = document(
+        b.submit(&Form::read(&fresh, ".resources button"), 409)
+            .await,
+    )
+    .await;
+    assert!(gone.select("p").text().contains(&first.id));
+    add.values.remove("archive");
+    let gone = document(b.submit(&add, 409).await).await;
+    assert!(!gone.select("[role=alert]").text().contains("Link added"));
+    assert!(
+        gone.select("fieldset input[name=archive]:not([checked])")
+            .exists()
+    );
+    add.values.remove("hash");
+    b.submit(&add, 404).await;
+    b.request("GET", &path, "", 404).await;
+    assert_eq!(b.store.head_seq(), seq);
+}
+
 #[tokio::test]
 async fn authenticated_editor_round_trip_and_stage_tick() {
     let b = Browser::new("store-basic", true).await;

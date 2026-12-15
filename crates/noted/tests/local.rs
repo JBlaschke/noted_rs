@@ -1,6 +1,9 @@
 //! Offline local commands, exercised through the binary.
 
 use assert_cmd::Command;
+#[cfg(unix)]
+#[path = "../../../tests/archive_history.rs"]
+mod archive_history;
 use predicates::str::contains;
 use serde_json::Value;
 use std::{fs, path::Path};
@@ -56,6 +59,247 @@ fn editor(dir: &Path, script: &str) -> std::path::PathBuf {
     fs::write(&p, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
     fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
     p
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_selectors_partial_failure_and_identical_refresh() {
+    let dir = fixture("store-basic");
+    let d = dir.path();
+    let id = ok(d, &["add", "Archive fixtures"]);
+    let id = id.trim();
+    let page = d.join("response.html");
+    fs::write(&page, "<title>canned page</title>").unwrap();
+    let argv = serde_json::json!(["cp", page, "{out}"]).to_string();
+    let config = d.join("noted.toml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("command = []", &format!("command = {argv}")),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let mut c = cmd(d, args);
+        c.env("NOTED_ARCHIVE_COMMAND", &argv);
+        c
+    };
+    let good = "https://1.1.1.1/page";
+    let refused = "http://127.0.0.1/refused";
+    run(&["link", id, refused, "--archive"])
+        .assert()
+        .failure()
+        .stderr(contains("added; archiving failed"));
+    run(&["link", id, good]).assert().success();
+    run(&["archive", id])
+        .assert()
+        .failure()
+        .stderr(contains("1 of 2 links archived"));
+    let store = noted_core::Store::open(d).unwrap();
+    let id_value = id.parse().unwrap();
+    let snapshot = || noted_core::ops::load_item(&store, &id_value).unwrap();
+    let before = snapshot();
+    assert!(before.0.resources[0].archive.is_none());
+    assert!(before.0.resources[1].archive.is_some());
+    let rid = &before.0.resources[1].id;
+    let events = archive_history::backdate_archive(&store, &id_value, rid);
+    run(&["archive", id, "--url", good]).assert().success();
+    let refreshed = snapshot();
+    assert_eq!(
+        refreshed.0.resources[1].archive,
+        before.0.resources[1].archive
+    );
+    assert_eq!(
+        archive_history::archive_events(&store, &id_value, rid),
+        events + 1
+    );
+    fs::write(page, "changed page").unwrap();
+    run(&["archive", id])
+        .assert()
+        .failure()
+        .stderr(contains("0 of 1 links archived"));
+    assert_eq!(snapshot(), refreshed);
+    assert_eq!(
+        archive_history::archive_events(&store, &id_value, rid),
+        events + 1
+    );
+    run(&["archive", id, "--all"])
+        .assert()
+        .failure()
+        .stderr(contains("1 of 2 links archived"));
+    assert_ne!(
+        snapshot().0.resources[1].archive,
+        before.0.resources[1].archive
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn link_archive_rejects_an_intervening_edit_and_can_retry() {
+    let dir = fixture("store-basic");
+    let d = dir.path();
+    let id = ok(d, &["add", "Archive race"]);
+    let id = id.trim();
+    let helper = editor(
+        d,
+        "\"$1\" link \"$2\" https://other.invalid/edit\nprintf fixture > \"$3\"",
+    );
+    let argv = serde_json::json!([helper, env!("CARGO_BIN_EXE_noted"), id, "{out}"]).to_string();
+    let config = d.join("noted.toml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("command = []", &format!("command = {argv}")),
+    )
+    .unwrap();
+    let url = "https://1.1.1.1/page";
+    cmd(d, &["link", id, url, "--archive"])
+        .env("NOTED_ARCHIVE_COMMAND", &argv)
+        .assert()
+        .failure()
+        .stderr(contains("added; archiving failed"));
+    let store = noted_core::Store::open(d).unwrap();
+    let snapshot = || {
+        noted_core::ops::load_item(&store, &id.parse().unwrap())
+            .unwrap()
+            .0
+    };
+    let item = snapshot();
+    assert_eq!(item.resources.len(), 2);
+    assert!(item.resources.iter().all(|r| r.archive.is_none()));
+    editor(d, "printf fixture > \"$3\"");
+    cmd(d, &["archive", id, "--url", url])
+        .env("NOTED_ARCHIVE_COMMAND", &argv)
+        .assert()
+        .success();
+    assert!(snapshot().resources[0].archive.is_some());
+    cmd(d, &["link", id, "https://1.1.1.1/second", "--archive"])
+        .env("NOTED_ARCHIVE_COMMAND", &argv)
+        .assert()
+        .success();
+    assert!(snapshot().resources[2].archive.is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_transfers_between_clones_and_opens_offline() {
+    use noted_core::{
+        DocPath, Store,
+        config::{BlobPolicy, LocalConfig},
+        ops,
+    };
+    use noted_server::ServeConfig;
+    use noted_sync::{HttpRemote, SyncOptions, clone_store, sync};
+    use noted_tui::{
+        Msg,
+        worker::{Job, Jobs, StoreJobs},
+    };
+    use std::io::{Read, Write};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let start = |store| {
+        runtime
+            .block_on(noted_server::start(ServeConfig {
+                store,
+                config: Default::default(),
+                bind: "127.0.0.1:0".into(),
+                allow_hosts: vec![],
+                open_browser: false,
+            }))
+            .unwrap()
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let server = Store::init(&temp.path().join("server"), "archive").unwrap();
+    let upstream = start(server.clone());
+    let remote = HttpRemote::new(&upstream.url(), None).unwrap();
+    let writer = clone_store(&remote, &temp.path().join("writer"), "writer").unwrap();
+    let reader = clone_store(&remote, &temp.path().join("reader"), "reader").unwrap();
+    let mut local = LocalConfig::load(reader.dir()).unwrap();
+    let settings = local.remote.as_mut().unwrap();
+    settings.auto_sync = false;
+    settings.blobs = BlobPolicy::Lazy;
+    local.save(reader.dir()).unwrap();
+    let bytes = b"<p>cross-clone archive</p>";
+    let page = temp.path().join("canned.html");
+    fs::write(&page, bytes).unwrap();
+    let argv = serde_json::json!(["cp", page, "{out}"]).to_string();
+    let mut config = writer.config().unwrap();
+    config.archive.command = serde_json::from_str(&argv).unwrap();
+    writer
+        .write(
+            &DocPath::config(),
+            &config.to_bytes(),
+            noted_core::Expect::Any,
+            "fixture",
+        )
+        .unwrap();
+    let id = ok(writer.dir(), &["add", "Archive transfer"]);
+    cmd(
+        writer.dir(),
+        &["link", id.trim(), "https://1.1.1.1/canned", "--archive"],
+    )
+    .env("NOTED_ARCHIVE_COMMAND", argv)
+    .assert()
+    .success();
+    let id = id.trim().parse().unwrap();
+    let history = |s: &Store| s.read(&DocPath::events(&id)).unwrap().unwrap().0;
+    let original = history(&writer);
+    let opts = SyncOptions {
+        dry_run: false,
+        actor: "fixture".into(),
+        blobs: BlobPolicy::Lazy,
+    };
+    sync(&writer, &remote, &opts).unwrap();
+    sync(&reader, &remote, &opts).unwrap();
+    let hash = ops::load_item(&reader, &id).unwrap().0.resources[0]
+        .archive
+        .unwrap();
+    assert!(!reader.has_blob(&hash));
+    assert!(reader.blob_meta(&hash).unwrap().is_some());
+    let dashboard = start(reader.clone());
+    let request = |range: &str| {
+        let mut stream = std::net::TcpStream::connect(dashboard.local_addr()).unwrap();
+        write!(
+            stream,
+            "GET /blobs/{hash} HTTP/1.1\r\nHost: localhost\r\n{range}Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    };
+    let get = || request("");
+    let hex = hash.to_string();
+    let path = |s: &Store| s.dir().join("blobs").join(&hex[..2]).join(&hex);
+    let open = || {
+        StoreJobs::new(reader.clone(), "fixture")
+            .run(Job::OpenBlob(hash), &std::sync::mpsc::channel().0)
+    };
+    fs::remove_file(path(&server)).unwrap();
+    assert!(get().starts_with("HTTP/1.1 404"));
+    assert!(matches!(open(), Msg::Failed(_)));
+    assert!(!path(&reader).exists());
+    fs::write(path(&server), b"corrupt").unwrap();
+    assert!(matches!(open(), Msg::Failed(_)));
+    assert!(!get().starts_with("HTTP/1.1 200"));
+    assert!(!path(&reader).exists());
+    fs::write(path(&server), bytes).unwrap();
+    assert!(get().ends_with(std::str::from_utf8(bytes).unwrap()));
+    fs::write(path(&reader), vec![0; bytes.len()]).unwrap();
+    let range = request("Range: bytes=3-7\r\n");
+    assert!(range.starts_with("HTTP/1.1 206") && range.ends_with("cross"));
+    assert_eq!(fs::read(path(&reader)).unwrap(), bytes);
+    fs::write(path(&reader), vec![0; bytes.len()]).unwrap();
+    assert!(matches!(open(),Msg::BlobReady(file) if fs::read(&file).unwrap()==bytes));
+    runtime.block_on(upstream.shutdown()).unwrap();
+    assert!(get().ends_with(std::str::from_utf8(bytes).unwrap()));
+    assert!(matches!(open(),Msg::BlobReady(file) if fs::read(&file).unwrap()==bytes));
+    assert_eq!(history(&reader), original);
+    assert_eq!(history(&server), original);
+    runtime.block_on(dashboard.shutdown()).unwrap();
 }
 
 #[cfg(unix)]

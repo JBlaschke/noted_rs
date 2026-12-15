@@ -367,11 +367,13 @@ fn links(detail: &ItemDetail) -> (Vec<String>, Vec<Effect>) {
     let mut labels = vec![];
     let mut actions = vec![];
     for r in &item.resources {
-        labels.push(r.title.clone().unwrap_or_else(|| r.url.clone()));
-        actions.push(match r.archive.filter(|h| detail.local_blobs.contains(h)) {
-            Some(h) => Effect::OpenBlob(h),
-            None => Effect::OpenUrl(r.url.clone()),
-        });
+        let label = r.title.as_deref().unwrap_or(&r.url);
+        if let Some(hash) = r.archive {
+            labels.push(format!("{label} (archived copy)"));
+            actions.push(Effect::OpenBlob(hash));
+        }
+        labels.push(label.to_owned());
+        actions.push(Effect::OpenUrl(r.url.clone()));
     }
     for url in body.urls {
         if !item.resources.iter().any(|r| r.url == url) {
