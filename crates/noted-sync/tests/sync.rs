@@ -785,7 +785,9 @@ fn unsent_put_and_delete_retry_despite_transient_matching_get() {
     for delete in [false, true] {
         let site = Site::new();
         let path = DocPath::events(&ItemId::generate());
+        let other = DocPath::events(&ItemId::generate());
         write(&site.server, &path, b"base\n");
+        write(&site.server, &other, b"other base\n");
         let laptop = site.clone("laptop");
         let target = (!delete).then(|| b"\xffnew event\n".to_vec());
         let mutation = if let Some(bytes) = &target {
@@ -802,6 +804,12 @@ fn unsent_put_and_delete_retry_despite_transient_matching_get() {
             Ok(())
         });
         assert!(sync(&laptop, &failed, &options()).is_err());
+        // A real matching hash or tombstone for a different path proves nothing about ours.
+        if let Some(bytes) = &target {
+            write(&site.server, &other, bytes);
+        } else {
+            site.server.delete(&other, Expect::Any, "phone").unwrap();
+        }
         let head = site.server.head_seq();
         let before = tree(laptop.dir());
         let retry = Probe::new(&site.remote, |_, _, _| Ok(()));
@@ -862,6 +870,15 @@ fn accepted_delete_with_lost_reply_uses_paged_tombstone_and_keeps_later_edit() {
         retry.limit = 1;
         let head = site.server.head_seq();
         let before = tree(laptop.dir());
+        let mut incomplete = Probe::new(&site.remote, |call, _, _| {
+            if *call == Call::Changes(head - 1) {
+                return Err(RemoteError::Transport("lost tombstone page".into()));
+            }
+            Ok(())
+        });
+        incomplete.limit = 1;
+        assert!(sync(&laptop, &incomplete, &options()).is_err());
+        assert_eq!(tree(laptop.dir()), before);
         let dry = sync(
             &laptop,
             &retry,
