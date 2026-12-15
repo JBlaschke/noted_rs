@@ -88,10 +88,10 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-10 | Ids, position keys, hashes, paths | M | §4.1, §5.1 | merged | `74995a4`. Gates re-run by the orchestrator: ok (48 tests). `PosKey::between` with no key between its bounds (`"A"`, `"A0"`) or with `a >= b` returns `a` + `U`: valid, but not below `b`; callers in WP-16 must not rely on it. |
 | WP-11 | Item format | H | §4.2, §4.3, §5.2 | merged | `ce7f8aa`. All 22 readable fixture items are byte-stable. Gates passed (80 tests on `wp/11`, 156 on `main`); locked Rust 1.88 macOS build passed. `parse` preserves stored state and body bytes; operations normalize before writing. |
 | WP-12 | Store | H+ | §4.1, §4.6, §5.3 | merged | `1ec5472`. Independent Sol review approved `60ea5d5` after verifying live path spelling, marker identity, crash recovery and blob integrity. On `main`: fmt, Clippy, docs, 223 workspace tests and the locked Rust 1.88 macOS build passed. |
-| WP-13 | Index | M | §5.4, §4.2, §4.3 | running | Astra (medium), `wp/13` from `1ec5472`. Use §5.3 `Store::visit_items`; measure the actual 10k `Index::build` benchmark. On this Mac, opening and closing 10k files alone took 1.10–1.37 s. |
+| WP-13 | Index | M | §5.4, §4.2, §4.3 | merged | `8719dc0`. Fixtures verify tree shape, damaged items, rollups, todo views, links and search. The unchanged full 10k benchmark at `7ce9cbb` passed on native Linux/ext4 (six builds, 130.5–139.2 ms); this Mac/APFS missed the target. Integrated: fmt, Clippy, docs, Rust 1.88 macOS build, 228 tests passed and one opt-in benchmark. |
 | WP-14 | Workflows and configuration | L | §4.4, §4.5 | merged | `d5aa3fd`; discovery fix `161df8a`. Both §4.5 examples parse. Discovery requires an exactly spelled regular `noted.toml`; a two-store probe with WP-12 confirmed discovery and open agree on a case-insensitive filesystem. On `main`: fmt, Clippy, docs, 192 tests and the locked Rust 1.88 macOS build passed. |
 | WP-15 | Event log | L | §4.6 | merged | Gates re-run by the orchestrator: ok (66 tests). `to_line` writes `at` in whole seconds; a `moved` line without a `parent` key is skipped; extra keys of a known type are ignored. |
-| WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | todo | |
+| WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | running | Astra (medium), `wp/16` from `1e1b58e`. The snapshot supplies a delete's expected hash. Check tuple order for an exact placement when siblings share a key. |
 | WP-17 | Local commands | M | §6, §9 (glyphs) | todo | |
 | WP-20 | TUI architecture | H | §5.6, §9 | todo | |
 | WP-21 | Tree view | M | §9 | todo | |
@@ -99,7 +99,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-23 | Item view | M | §9 | todo | |
 | WP-24 | Search and help | L | §9 | todo | |
 | WP-30 | Server skeleton and security | H | §5.6, §10 | todo | |
-| WP-31 | Markdown rendering | M | §10.2 | todo | |
+| WP-31 | Markdown rendering | M | §10.2 | merged | `26a91c9`. DOM tests verify item and archived-copy links, footnotes, tables, checklists, and stripping unsafe markup. On `main`: fmt, Clippy, docs, 232 tests passed (one opt-in benchmark) and the locked Rust 1.88 macOS build passed. |
 | WP-32 | Tree and item pages | M | §10.2, §10.3 | todo | |
 | WP-33 | Todos and workflows pages | M | §10.2, §10.3, §4.4 | todo | |
 | WP-34 | Styles and client script | M | §10.3 | todo | |
@@ -112,7 +112,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-45 | Sync page | L | §10.2, §5.5 | todo | |
 | WP-46 | End-to-end scenarios | H | §6, §7 | todo | |
 | WP-50 | Blob serving | L | §8 | todo | |
-| WP-51 | Archiver | H | §8, §5.6 | running | Astra (high), `wp/51` from `1ec5472`. An external command from synced config needs an exact host-local argv match (§8). Independent review before merge. |
+| WP-51 | Archiver | H | §8, §5.6 | sent back | `f021924` passed workspace gates but refused legacy-encoded plain text because ureq transcoded its bytes. Astra (high) is authorized to disable that transport feature and decode explicitly only when transforming HTML/CSS. Independent review before merge. |
 | WP-52 | Archive in the front ends | M | §8, §6, §9, §10.2 | todo | The dashboard uses the built-in fetcher whenever private network access is disabled (§8). |
 | WP-60 | Review | R | all | todo | |
 | WP-61 | Fix wave | M or H | per finding | todo | |
@@ -126,6 +126,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-00 | The locked Rust 1.88.0 workspace build passed natively on macOS and arm64 Linux. On Debian 12 (glibc 2.36, ext4), native Cargo 1.88.0 built all six crates offline at `60ea5d5`; its crate sources and manifests match `1ec5472`. Hosted x86_64 Ubuntu has not run. | the hosted `ubuntu-latest` `msrv` job on the first push |
 | WP-00 | The CI workflow was read, never run. | the first push |
 | WP-00 | `tui-markdown` is built without its highlighting feature (it needs the C library `onig`), so the TUI preview has no code highlighting. | accepted; revisit with WP-70 |
+| WP-13 | The 10k full index meets the one-second target on Linux/ext4. On M4 Max/macOS APFS it took 1.13–2.21 s across four builds. These are after `Store::open`, not cold disk reads; opening and closing 10k files alone took 1.10–1.37 s on this Mac. | improve and remeasure the real APFS path without weakening exact-name or external-edit handling |
 
 ## Decisions taken while orchestrating
 
