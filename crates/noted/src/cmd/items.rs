@@ -1,46 +1,253 @@
 //! The item commands: `add`, `ls`, `tree`, `show`, `edit`, `mv`, `rm`, `link`.
 
-// Stub of WP-00: WP-17 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
+use crate::{Context, ascii, cli, edit_draft, json, resolve};
+use anyhow::Context as _;
+use noted_core::{
+    DocPath, Entry, Expect, Index, ItemId, Kind, Progress, StageStatus, TodoState,
+    ops::{self, DeleteMode, NewItem, NewResource, Placement},
+};
 
-use crate::{Context, cli, not_implemented};
+pub(super) fn entry(index: &Index, id: ItemId) -> anyhow::Result<&Entry> {
+    index
+        .get(&id)
+        .with_context(|| format!("item {id} not found"))
+}
+
+fn glyph(status: StageStatus, ascii: bool) -> &'static str {
+    let pair = match status {
+        StageStatus::NotStarted => ("○", "[ ]"),
+        StageStatus::InProgress => ("◐", "[~]"),
+        StageStatus::Blocked => ("⊘", "[!]"),
+        StageStatus::Done => ("●", "[x]"),
+        StageStatus::Skipped => ("⊖", "[-]"),
+    };
+    if ascii { pair.1 } else { pair.0 }
+}
+
+pub(super) fn row(e: &Entry, progress: Progress, ascii: bool) -> String {
+    let icon = match &e.todo {
+        None => "-",
+        Some(t) => glyph(
+            match t.state {
+                TodoState::Cancelled => StageStatus::Skipped,
+                TodoState::Done => StageStatus::Done,
+                TodoState::Open if t.active => StageStatus::InProgress,
+                TodoState::Open if t.blocked => StageStatus::Blocked,
+                TodoState::Open => StageStatus::NotStarted,
+            },
+            ascii,
+        ),
+    };
+    let mut line = format!("{icon} {} {}", e.id, e.title);
+    if progress.total > 0 {
+        let filled = (u64::from(progress.done) * 5 / u64::from(progress.total)) as usize;
+        let (full, empty) = if ascii { ("#", ".") } else { ("▰", "▱") };
+        line.push_str(&format!(
+            " {}{} {}/{}",
+            full.repeat(filled),
+            empty.repeat(5 - filled),
+            progress.done,
+            progress.total
+        ));
+    }
+    line
+}
 
 /// `noted add`: creates a note or a todo and prints its id.
 pub fn add(ctx: &Context, args: &cli::AddArgs) -> anyhow::Result<()> {
-    Err(not_implemented())
+    let (store, index) = ctx.store_and_index()?;
+    let parent = args
+        .parent
+        .as_deref()
+        .map(|r| resolve(&index, r))
+        .transpose()?;
+    let new = NewItem {
+        kind: if args.todo || args.workflow.is_some() {
+            Kind::Todo
+        } else {
+            Kind::Note
+        },
+        title: args.title.clone(),
+        place: Placement::Last(parent),
+        tags: args.tags.clone(),
+        workflow: args.workflow.clone(),
+        ..Default::default()
+    };
+    println!(
+        "{}",
+        ops::create_item(&store, &index, new, &ctx.actor(&store)?)?.0
+    );
+    Ok(())
 }
 
 /// `noted ls [REF]`: the children of an item, or the root items.
 pub fn ls(ctx: &Context, args: &cli::ListArgs) -> anyhow::Result<()> {
-    Err(not_implemented())
+    list(ctx, args, false)
 }
 
 /// `noted tree [REF]`: the tree below an item with the progress glyphs of §9.
 pub fn tree(ctx: &Context, args: &cli::ListArgs) -> anyhow::Result<()> {
-    Err(not_implemented())
+    list(ctx, args, true)
+}
+
+fn list(ctx: &Context, args: &cli::ListArgs, recursive: bool) -> anyhow::Result<()> {
+    let (store, index) = ctx.store_and_index()?;
+    let root = args
+        .item
+        .as_deref()
+        .map(|r| resolve(&index, r))
+        .transpose()?;
+    let roots = match &root {
+        Some(id) if recursive => std::slice::from_ref(id),
+        Some(id) => index.children(id),
+        None => index.roots(),
+    };
+    let ascii = ascii(&store)?;
+    let mut rows = Vec::new();
+    for (lost, group) in [
+        (false, roots),
+        (
+            true,
+            if root.is_none() && recursive {
+                index.lost()
+            } else {
+                &[]
+            },
+        ),
+    ] {
+        if lost && !group.is_empty() && !args.json {
+            println!("Lost and found");
+        }
+        let mut stack: Vec<_> = group.iter().rev().map(|id| (*id, 0)).collect();
+        while let Some((id, depth)) = stack.pop() {
+            let e = entry(&index, id)?;
+            let p = index.rollup(&id);
+            if args.json {
+                let mut value = serde_json::to_value(e)?;
+                value["depth"] = depth.into();
+                value["rollup"] = serde_json::to_value(p)?;
+                rows.push(value);
+            } else {
+                println!("{}{}", "  ".repeat(depth), row(e, p, ascii));
+            }
+            if recursive {
+                stack.extend(index.children(&id).iter().rev().map(|id| (*id, depth + 1)));
+            }
+        }
+    }
+    if args.json {
+        json(&rows)?;
+    }
+    Ok(())
 }
 
 /// `noted show REF`: one item with its stages, body and resources.
 pub fn show(ctx: &Context, args: &cli::ShowArgs) -> anyhow::Result<()> {
-    Err(not_implemented())
+    let (store, index) = ctx.store_and_index()?;
+    let id = resolve(&index, &args.item)?;
+    let (mut item, _) = ops::load_item(&store, &id)?;
+    if let Some(todo) = &mut item.todo {
+        todo.state = todo.derived_state();
+    }
+    if args.json {
+        let text = String::from_utf8(item.to_bytes())?;
+        let (front, body) = noted_core::frontmatter::split(&text)?;
+        let mut fields = toml::from_str::<toml::Table>(front)?;
+        fields.insert("body".into(), body.into());
+        return json(&fields);
+    }
+    let ascii = ascii(&store)?;
+    println!("{} {}", id, item.title);
+    if let Some(todo) = item.todo {
+        for stage in todo.stages {
+            println!("{} {} {}", glyph(stage.status, ascii), stage.id, stage.name);
+        }
+    }
+    println!("{}", item.body);
+    for r in item.resources {
+        println!("{} {}", r.title.as_deref().unwrap_or(""), r.url);
+    }
+    Ok(())
 }
 
 /// `noted edit REF`: opens the item file in the editor and validates it on exit.
 pub fn edit(ctx: &Context, args: &cli::EditArgs) -> anyhow::Result<()> {
-    Err(not_implemented())
+    let (store, index) = ctx.store_and_index()?;
+    let id = resolve(&index, &args.item)?;
+    let (bytes, hash) = store
+        .read(&DocPath::item(&id))?
+        .context("item disappeared")?;
+    let actor = ctx.actor(&store)?;
+    edit_draft(&bytes, "item.md", |draft| {
+        ops::save_edited_item(&store, &id, draft, hash, &actor)?;
+        Ok(())
+    })
 }
 
 /// `noted mv REF …`: moves an item.
 pub fn mv(ctx: &Context, args: &cli::MvArgs) -> anyhow::Result<()> {
-    Err(not_implemented())
+    let (store, index) = ctx.store_and_index()?;
+    let id = resolve(&index, &args.item)?;
+    let to = if let Some(r) = &args.to.before {
+        Placement::Before(resolve(&index, r)?)
+    } else if let Some(r) = &args.to.after {
+        Placement::After(resolve(&index, r)?)
+    } else {
+        Placement::Last(
+            args.to
+                .parent
+                .as_deref()
+                .map(|r| resolve(&index, r))
+                .transpose()?,
+        )
+    };
+    ops::move_item(
+        &store,
+        &index,
+        &id,
+        to,
+        Expect::Hash(entry(&index, id)?.hash),
+        &ctx.actor(&store)?,
+    )?;
+    Ok(())
 }
 
 /// `noted rm REF [-r]`: deletes an item.
 pub fn rm(ctx: &Context, args: &cli::RmArgs) -> anyhow::Result<()> {
-    Err(not_implemented())
+    let (store, index) = ctx.store_and_index()?;
+    let id = resolve(&index, &args.item)?;
+    anyhow::ensure!(
+        args.recursive || index.children(&id).is_empty(),
+        "item has children; use -r to delete the subtree"
+    );
+    ops::delete_item(
+        &store,
+        &index,
+        &id,
+        DeleteMode::Subtree,
+        &ctx.actor(&store)?,
+    )?;
+    Ok(())
 }
 
 /// `noted link REF URL`: adds a resource; with `--archive` it then calls [`crate::cmd::archive::archive_resource`].
 pub fn link(ctx: &Context, args: &cli::LinkArgs) -> anyhow::Result<()> {
-    Err(not_implemented())
+    let (store, index) = ctx.store_and_index()?;
+    let id = resolve(&index, &args.item)?;
+    let new = NewResource {
+        url: args.url.clone(),
+        title: args.title.clone(),
+        note: None,
+    };
+    let (resource, _) = ops::add_resource(
+        &store,
+        &id,
+        new,
+        Expect::Hash(entry(&index, id)?.hash),
+        &ctx.actor(&store)?,
+    )?;
+    if args.archive {
+        super::archive::archive_resource(ctx, &store, &id, &resource)?;
+    }
+    Ok(())
 }
