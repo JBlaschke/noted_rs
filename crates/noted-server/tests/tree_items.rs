@@ -961,3 +961,51 @@ async fn preview_retains_version_and_draft_without_writes() {
     }
     assert_eq!(b.store.head_seq(), before);
 }
+
+#[tokio::test]
+async fn overdue_on_all_pages_uses_the_servers_civil_date() {
+    // Set TZ only in a child: other tests in this binary also use the system clock.
+    const CHILD: &str = "NOTED_TEST_OVERDUE_ZONE";
+    if std::env::var_os(CHILD).is_none() {
+        for zone in ["Etc/GMT+12", "Pacific/Kiritimati"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "overdue_on_all_pages_uses_the_servers_civil_date",
+                ])
+                .env("TZ", zone)
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    }
+    let b = Browser::new("store-basic", false).await;
+    let now = jiff::Timestamp::now();
+    let utc = jiff::tz::Offset::UTC.to_datetime(now).date();
+    let local = noted_core::todo::local_date(now);
+    let due = utc.min(local);
+    let path = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ";
+    let edit = b.get(&format!("{path}/edit")).await;
+    let mut form = Form::read(&edit, ".item-editor button");
+    form.set("due", &due.to_string());
+    b.submit(&form, 303).await;
+    for (page, container) in [
+        (path, "[data-item-values]"),
+        ("/board", "article"),
+        ("/todos", "article"),
+        ("/tree", ".tree-row"),
+        ("/items/01M6DPMPN23TA05G041K85P5Y0", ".children li"),
+    ] {
+        let doc = b.get(page).await;
+        let selector = if page == path {
+            format!("{container} .due")
+        } else {
+            format!("{container}:has(a[href='{path}']) .due")
+        };
+        let badge = doc.select(&selector);
+        assert_eq!(badge.length(), 1, "{page}");
+        assert_eq!(badge.text().contains("overdue"), due < local, "{page}");
+    }
+}

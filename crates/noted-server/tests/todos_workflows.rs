@@ -347,6 +347,21 @@ async fn stage_edits_state_and_errors() {
                 form.set("text", 0, value)
             }
             b.post(&form, 303, json).await;
+            let conflict = Document::from(text(b.post(&form, 409, json).await).await);
+            let retry = conflict.select("form[data-draft]");
+            assert!(retry.select("input[type=hidden][name=action]").exists());
+            assert!(!retry.select("input:not([type=hidden])").exists());
+            let description = match action {
+                "add" => "You added stage",
+                "rename" => "You renamed",
+                "note" => "You edited the note",
+                "up" | "down" => "You moved",
+                "remove" => "You removed",
+                "cancel" => "You cancelled",
+                "reopen" => "You reopened",
+                _ => unreachable!(),
+            };
+            assert!(conflict.select("main").text().contains(description));
             let after = b.chapter_item().await;
             let rows = after
                 .select(".stage-row h3")
