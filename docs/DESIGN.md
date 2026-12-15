@@ -940,6 +940,8 @@ pub fn load_item(store: &Store, id: &ItemId) -> Result<(Item, Hash), OpError>;
 pub fn create_item(store: &Store, index: &Index, new: NewItem, actor: &str) -> Result<(ItemId, Change), OpError>;
 pub fn update_item(store: &Store, id: &ItemId, patch: ItemPatch, expect: Expect, actor: &str)
     -> Result<Change, OpError>;
+pub fn save_edited_item(store: &Store, id: &ItemId, bytes: &[u8], expected: Hash, actor: &str)
+    -> Result<Change, OpError>;
 pub fn move_item(store: &Store, index: &Index, id: &ItemId, to: Placement, expect: Expect, actor: &str)
     -> Result<Change, OpError>;
 pub fn delete_item(store: &Store, index: &Index, id: &ItemId, mode: DeleteMode, actor: &str)
@@ -1011,6 +1013,14 @@ Rules of the index:
 
 Rules of the ops:
 
+* `save_edited_item` accepts the complete edited item file and checks the source hash. A
+  byte-identical valid draft leaves even noncanonical source bytes, timestamps and the journal
+  untouched. A changed draft must keep the filename id; a changed parent must exist and its
+  live ancestor chain must be acyclic and exclude the edited item. Set `updated`, normalize and
+  validate as for other writes. Preserve representable edited fields, including TOML extensions,
+  and the exact body. Append the §4.6 events for retained stages whose status changed, todo state
+  transitions, a changed parent, and resources gaining or changing an archive. Ordinary text or
+  extension edits add no event. Stale and invalid drafts leave the item and log unchanged.
 * Each op loads the doc, changes it, sets `updated`, normalizes, validates (`OpError::Invalid`),
   saves with the caller's `expect` and appends the matching event of §4.6 to the item's event
   log. An op that has no matching event type (a new title, a stage rename) appends none. A stale
@@ -1618,8 +1628,10 @@ noted server [--config FILE] hash-password | token create NAME | token revoke NA
 * `rm` refuses an item that has children unless `-r` (`--recursive`) is given.
 * `tick` marks the given stage done; without `STAGE` it marks the first stage that is not done
   or skipped.
-* `edit` opens `$VISUAL`, `$EDITOR` or `vi` on the item file and re-validates on exit; an
-  invalid file is reported and reopened on request.
+* `edit` and the TUI editor capture the source hash and open `$VISUAL`, `$EDITOR` or `vi` on a
+  temporary copy of the complete item file. On exit they submit its bytes and the captured hash
+  to `save_edited_item`. Invalid or stale edits leave the real item and its log unchanged; an
+  invalid draft is reported and reopened on request.
 * `archive` without a flag archives every link of the item that has no archived copy; `--url`
   only that link; `--all` every link again.
 * `conflicts` without a subcommand is `conflicts list`.

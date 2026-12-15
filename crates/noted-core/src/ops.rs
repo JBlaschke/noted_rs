@@ -8,7 +8,7 @@
 use crate::position::PosKey;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::events::{self, Event, EventKind};
+use crate::events::{Event, EventKind};
 use crate::hash::Hash;
 use crate::id::ItemId;
 use crate::index::Index;
@@ -257,10 +257,7 @@ fn prepare(
     actor: &str,
 ) -> Result<Vec<Mutation>, OpError> {
     item.normalize();
-    let problems = item.validate();
-    if !problems.is_empty() {
-        return Err(OpError::Invalid(problems));
-    }
+    validate_item(item)?;
     let mut writes = vec![Mutation::write(
         DocPath::item(&item.id),
         expect,
@@ -271,10 +268,20 @@ fn prepare(
         let (mut bytes, expect) = store
             .read(&path)?
             .map_or((Vec::new(), Expect::Absent), |(b, h)| (b, Expect::Hash(h)));
+        if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
+            bytes.push(b'\n');
+        }
         for kind in kinds {
             let mut event = Event::new(kind, actor);
             event.at = item.updated;
-            bytes = events::append(&bytes, &event);
+            let line = event.to_line();
+            if line.len() as u64 + bytes.len() as u64 > MAX_DOC_BYTES {
+                return Err(StoreError::TooLarge {
+                    limit: MAX_DOC_BYTES,
+                }
+                .into());
+            }
+            bytes.extend_from_slice(line.as_bytes());
         }
         writes.push(Mutation::write(path, expect, bytes)?);
     }
@@ -337,6 +344,23 @@ fn state_event(before: Option<(TodoState, TodoState)>, item: &Item) -> Option<Ev
         return Some(EventKind::State { from, to });
     }
     None
+}
+
+fn validate_item(item: &Item) -> Result<(), OpError> {
+    let problems = item.validate();
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(OpError::Invalid(problems))
+    }
+}
+
+fn stage_event(stage: &str, from: StageStatus, to: StageStatus) -> Option<EventKind> {
+    (from != to).then(|| EventKind::Stage {
+        stage: stage.into(),
+        from,
+        to,
+    })
 }
 
 fn todo(item: &mut Item) -> Result<&mut Todo, OpError> {
@@ -541,6 +565,99 @@ pub fn update_item(
     })
 }
 
+/// Saves the complete contents of an editor draft against its original item hash.
+pub fn save_edited_item(
+    store: &Store,
+    id: &ItemId,
+    bytes: &[u8],
+    expected: Hash,
+    actor: &str,
+) -> Result<Change, OpError> {
+    let (original, _) = checked_item(store, id, Expect::Hash(expected))?;
+    if bytes.len() as u64 > MAX_DOC_BYTES {
+        return Err(StoreError::TooLarge {
+            limit: MAX_DOC_BYTES,
+        }
+        .into());
+    }
+    if Hash::of(bytes) == expected {
+        validate_item(&original)?;
+        return unchanged_item(store, &original, expected);
+    }
+    let mut edited = Item::parse(bytes).map_err(|e| invalid("document", e))?;
+    if edited.id != *id {
+        return Err(invalid("id", "does not match filename"));
+    }
+    if edited.parent != original.parent {
+        check_parent(&Index::build(store)?, *id, edited.parent)?;
+    }
+    let events = editor_events(&original, &edited);
+    edited.updated = jiff::Timestamp::now();
+    save(store, &mut edited, Expect::Hash(expected), events, actor)
+}
+
+fn unchanged_item(store: &Store, item: &Item, expected: Hash) -> Result<Change, OpError> {
+    let path = DocPath::item(&item.id);
+    let mut cursor = 0;
+    loop {
+        let page = store.changes_since(cursor, crate::limits::MAX_CHANGE_PAGE)?;
+        if let Some(change) = page
+            .changes
+            .into_iter()
+            .find(|c| c.path == path && c.hash == Some(expected))
+        {
+            return Ok(change);
+        }
+        if !page.more {
+            break;
+        }
+        cursor = page.seq;
+    }
+    // A hand edit need not have a journal sequence until the next reconcile.
+    Ok(Change {
+        seq: 0,
+        path,
+        hash: Some(expected),
+        at: item.updated,
+        actor: crate::store::ACTOR_FS.into(),
+    })
+}
+
+fn editor_events(original: &Item, edited: &Item) -> Vec<EventKind> {
+    let mut kinds = Vec::new();
+    if let (Some(old), Some(new)) = (&original.todo, &edited.todo) {
+        let statuses: BTreeMap<_, _> = old
+            .stages
+            .iter()
+            .map(|s| (s.id.as_str(), s.status))
+            .collect();
+        for s in &new.stages {
+            if let Some(&from) = statuses.get(s.id.as_str()) {
+                kinds.extend(stage_event(&s.id, from, s.status));
+            }
+        }
+        kinds.extend(state_event(Some((old.state, old.derived_state())), edited));
+    }
+    if original.parent != edited.parent {
+        kinds.push(EventKind::Moved {
+            parent: edited.parent,
+        });
+    }
+    let archives: BTreeMap<_, _> = original
+        .resources
+        .iter()
+        .filter_map(|r| Some((r.id.as_str(), r.archive?)))
+        .collect();
+    for r in &edited.resources {
+        if r.archive.is_some() && r.archive.as_ref() != archives.get(r.id.as_str()) {
+            kinds.push(EventKind::Archived {
+                resource: r.id.clone(),
+            });
+        }
+    }
+    kinds
+}
+
 /// Moves an item to a new parent or a new place among its siblings. Refuses to put an item
 /// under itself or a descendant.
 pub fn move_item(
@@ -670,16 +787,12 @@ pub fn set_stage(
         let i = stage_index(*id, todo, stage)?;
         let s = &mut todo.stages[i];
         let from = s.status;
-        if from == status {
-            return Ok(None);
+        let event = stage_event(stage, from, status);
+        if event.is_some() {
+            s.status = status;
+            s.updated = Some(at);
         }
-        s.status = status;
-        s.updated = Some(at);
-        Ok(Some(EventKind::Stage {
-            stage: stage.into(),
-            from,
-            to: status,
-        }))
+        Ok(event)
     })
 }
 
