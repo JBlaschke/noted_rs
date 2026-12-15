@@ -81,7 +81,7 @@ try {
       loaded = null;
     }
     if (width === 320) {
-      const {result} = await send('Runtime.evaluate', {expression: `document.documentElement.scrollWidth === innerWidth &&
+      const {result} = await send('Runtime.evaluate', {expression: `document.documentElement.scrollWidth === 320 &&
         document.querySelector('main').scrollWidth === document.querySelector('main').clientWidth`});
       if (!result.value) throw Error(`horizontal scroll at 320px: ${url}`);
     }

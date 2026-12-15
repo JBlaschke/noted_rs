@@ -405,14 +405,20 @@ try {
   await list.until(`document.querySelector('form[action="' + firstAction + '"]')?.elements.hash.value !== firstHash`);
   await list.js(`document.querySelector('form[action="' + secondAction + '"] button').click()`);
   await list.until(`posts === 2 && document.querySelector('form[action="' + secondAction + '"]')?.elements.hash.value !== secondHash`);
-  for (const page of [phone, list, edit, tree]) await call('Target.closeTarget', {targetId:page.targetId});
-  console.log('Testing hidden board tabs');
+  for (const page of [phone, edit, tree]) await call('Target.closeTarget', {targetId:page.targetId});
+  await list.send('Page.navigate', {url:'about:blank'});
   const tabs = [];
   for (let i = 0; i < 8; ++i) {
     const page = await tab(false);
+    await page.send('Page.enable');
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {source: `
+      window.EventSource = class extends EventSource {
+        constructor(...args) { super(...args); window.boardEvents = this; }
+      };`});
     await page.send('Page.bringToFront');
+    if (i) await tabs[i-1].until('document.hidden && boardEvents.readyState === EventSource.CLOSED');
     await page.go('/board');
-    await page.until(`document.querySelector('[data-message]')`);
+    await page.until(`window.boardEvents?.readyState === EventSource.OPEN`);
     tabs.push(page);
   }
   assert.equal(await tabs[0].js('document.hidden'), true);

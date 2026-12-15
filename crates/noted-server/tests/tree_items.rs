@@ -992,7 +992,7 @@ async fn overdue_on_all_pages_uses_the_servers_civil_date() {
     form.set("due", &due.to_string());
     b.submit(&form, 303).await;
     for (page, container) in [
-        (path, "[data-item-values]"),
+        (path, ".attributes > dl"),
         ("/board", "article"),
         ("/todos", "article"),
         ("/tree", ".tree-row"),
