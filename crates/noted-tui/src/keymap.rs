@@ -260,7 +260,10 @@ pub fn action(view: ViewId, key: KeyEvent) -> Option<Action> {
     if view == ViewId::Search && matches!(key.code, KeyCode::Char(_)) {
         return None;
     }
-    lookup(key, |scope| matches!(scope, Scope::Views(views) if views.contains(&view)))
+    lookup(
+        key,
+        |scope| matches!(scope, Scope::Views(views) if views.contains(&view)),
+    )
 }
 
 /// The action of a key in the global bindings.
@@ -276,19 +279,31 @@ fn lookup(key: KeyEvent, applies: impl Fn(Scope) -> bool) -> Option<Action> {
     let name = match key.code {
         KeyCode::Char(' ') => "Space",
         KeyCode::Char(c) => c.encode_utf8(&mut buf),
-        KeyCode::Down => "Down", KeyCode::Up => "Up", KeyCode::Left => "Left", KeyCode::Right => "Right",
-        KeyCode::Home => "Home", KeyCode::End => "End", KeyCode::Enter => "Enter", KeyCode::Esc => "Esc",
+        KeyCode::Down => "Down",
+        KeyCode::Up => "Up",
+        KeyCode::Left => "Left",
+        KeyCode::Right => "Right",
+        KeyCode::Home => "Home",
+        KeyCode::End => "End",
+        KeyCode::Enter => "Enter",
+        KeyCode::Esc => "Esc",
         KeyCode::Tab if key.modifiers.is_empty() => "Tab",
         KeyCode::Tab | KeyCode::BackTab => "S-Tab",
         _ => return None,
     };
-    BINDINGS.iter().find(|b| applies(b.scope) && b.keys.split_whitespace().any(|k| k == name)).map(|b| b.action)
+    BINDINGS
+        .iter()
+        .find(|b| applies(b.scope) && b.keys.split_whitespace().any(|k| k == name))
+        .map(|b| b.action)
 }
 
 /// The bindings that apply in a view, its own first, then the global ones; what Help lists.
 pub fn bindings_for(view: ViewId) -> Vec<&'static Binding> {
-    BINDINGS.iter().filter(|b| matches!(b.scope, Scope::Views(views) if views.contains(&view)))
-        .chain(BINDINGS.iter().filter(|b| b.scope == Scope::Global)).collect()
+    BINDINGS
+        .iter()
+        .filter(|b| matches!(b.scope, Scope::Views(views) if views.contains(&view)))
+        .chain(BINDINGS.iter().filter(|b| b.scope == Scope::Global))
+        .collect()
 }
 
 #[cfg(test)]

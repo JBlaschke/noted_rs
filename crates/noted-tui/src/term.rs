@@ -1,10 +1,10 @@
 //! The terminal: raw mode and the alternate screen, their restoration on exit, panic and
 //! Ctrl-C, suspending for an editor, and the clipboard.
 
+use crossterm::{cursor, execute, terminal};
 use std::io;
 use std::path::Path;
 use std::sync::{Mutex, Once};
-use crossterm::{cursor, execute, terminal};
 
 type Cleanup = fn() -> io::Result<()>;
 static ACTIVE: Mutex<Option<Cleanup>> = Mutex::new(None);
@@ -13,7 +13,10 @@ fn install_hook() {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {
         let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |panic| { restore(); previous(panic); }));
+        std::panic::set_hook(Box::new(move |panic| {
+            restore();
+            previous(panic);
+        }));
     });
 }
 
@@ -70,25 +73,47 @@ fn deactivate() -> io::Result<()> {
     cleanup.map_or(Ok(()), |cleanup| cleanup())
 }
 
-impl Drop for Term { fn drop(&mut self) { restore(); } }
+impl Drop for Term {
+    fn drop(&mut self) {
+        restore();
+    }
+}
 
 /// The escape sequence that puts `text` on the clipboard (OSC 52).
 pub fn osc52(text: &str) -> String {
     use crossterm::Command;
     let mut sequence = String::new();
     // Writing a command to a String cannot fail.
-    let _ = crossterm::clipboard::CopyToClipboard::to_clipboard_from(text).write_ansi(&mut sequence);
+    let _ =
+        crossterm::clipboard::CopyToClipboard::to_clipboard_from(text).write_ansi(&mut sequence);
     sequence
 }
 
 /// The editor command: `$VISUAL`, else `$EDITOR`, else `vi`, split at spaces.
 pub fn editor_command(visual: Option<&str>, editor: Option<&str>) -> Vec<String> {
-    [visual,editor].into_iter().flatten().find(|cmd| !cmd.trim().is_empty()).unwrap_or("vi").split_whitespace().map(str::to_owned).collect()
+    [visual, editor]
+        .into_iter()
+        .flatten()
+        .find(|cmd| !cmd.trim().is_empty())
+        .unwrap_or("vi")
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Runs the editor on a file and waits for it. The caller has suspended the terminal.
 pub fn run_editor(path: &Path) -> io::Result<()> {
-    let cmd = editor_command(std::env::var("VISUAL").ok().as_deref(), std::env::var("EDITOR").ok().as_deref());
-    let status = std::process::Command::new(&cmd[0]).args(&cmd[1..]).arg(path).status()?;
-    if status.success() {Ok(())} else {Err(io::Error::other(format!("editor exited with {status}")))}
+    let cmd = editor_command(
+        std::env::var("VISUAL").ok().as_deref(),
+        std::env::var("EDITOR").ok().as_deref(),
+    );
+    let status = std::process::Command::new(&cmd[0])
+        .args(&cmd[1..])
+        .arg(path)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("editor exited with {status}")))
+    }
 }

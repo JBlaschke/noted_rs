@@ -56,12 +56,28 @@ impl StoreJobs {
     }
 
     fn archive(&self, id: &ItemId, resource: &str, expect: Expect) -> anyhow::Result<Vec<String>> {
-        let (item, hash) = noted_core::ops::load_item(&self.store,id)?;
-        anyhow::ensure!(expect == Expect::Hash(hash), "item changed; reload before archiving");
-        let link = item.resources.iter().find(|r| r.id == resource).ok_or_else(|| anyhow::anyhow!("resource {resource} not found"))?;
-        let options = noted_archive::ArchiveOptions::from_config(&self.store.config()?.archive, false);
+        let (item, hash) = noted_core::ops::load_item(&self.store, id)?;
+        anyhow::ensure!(
+            expect == Expect::Hash(hash),
+            "item changed; reload before archiving"
+        );
+        let link = item
+            .resources
+            .iter()
+            .find(|r| r.id == resource)
+            .ok_or_else(|| anyhow::anyhow!("resource {resource} not found"))?;
+        let options =
+            noted_archive::ArchiveOptions::from_config(&self.store.config()?.archive, false);
         let archived = noted_archive::archive_url(&self.store, &link.url, &options)?;
-        noted_core::ops::set_archive(&self.store, id, resource, &archived.blob, archived.title.as_deref(), expect, &self.actor)?;
+        noted_core::ops::set_archive(
+            &self.store,
+            id,
+            resource,
+            &archived.blob,
+            archived.title.as_deref(),
+            expect,
+            &self.actor,
+        )?;
         Ok(archived.warnings)
     }
 }
@@ -69,14 +85,35 @@ impl StoreJobs {
 impl Jobs for StoreJobs {
     fn run(&mut self, job: Job, progress: &Sender<Msg>) -> Msg {
         // WP-44 supplies the remote-backed arms here. Do not resolve a remote on startup.
-        let unavailable = || JobFailed { offline: false, message: "sync is not available yet".into() };
+        let unavailable = || JobFailed {
+            offline: false,
+            message: "sync is not available yet".into(),
+        };
         match job {
-            Job::Sync => { let _ = progress.send(Msg::SyncStarted); Msg::SyncDone(Box::new(Err(unavailable()))) }
+            Job::Sync => {
+                let _ = progress.send(Msg::SyncStarted);
+                Msg::SyncDone(Box::new(Err(unavailable())))
+            }
             Job::Status => Msg::SyncStatus(Box::new(Err(unavailable()))),
-            Job::Conflict {id, action} => Msg::ConflictDone {id, action, result: Err(unavailable())},
-            Job::Archive {id, resource, expect} => {
-                let result = self.archive(&id,&resource,expect).map_err(|e|JobFailed {offline:false,message:e.to_string()});
-                Msg::ArchiveDone {id, resource, result}
+            Job::Conflict { id, action } => Msg::ConflictDone {
+                id,
+                action,
+                result: Err(unavailable()),
+            },
+            Job::Archive {
+                id,
+                resource,
+                expect,
+            } => {
+                let result = self.archive(&id, &resource, expect).map_err(|e| JobFailed {
+                    offline: false,
+                    message: e.to_string(),
+                });
+                Msg::ArchiveDone {
+                    id,
+                    resource,
+                    result,
+                }
             }
         }
     }
@@ -95,7 +132,9 @@ impl Worker {
         std::thread::spawn(move || {
             for job in receiver {
                 let answer = jobs.run(job, &results);
-                if results.send(answer).is_err() { break; }
+                if results.send(answer).is_err() {
+                    break;
+                }
             }
         });
         Worker { jobs: sender }

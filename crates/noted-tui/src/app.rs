@@ -11,21 +11,33 @@
 //!    [`ViewId::ALL`].
 //! 5. `Effect::Msg` values in the result are fed back into `update` before it returns.
 
-// Stub of WP-00: WP-20 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
+use std::collections::VecDeque;
+use std::io::{self, Read, Write};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use crossterm::event::KeyEvent;
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use noted_core::ops::{self, OpError};
 use noted_core::ops::{DeleteMode, ItemPatch, NewItem, NewResource, Placement, StagesEdit};
 use noted_core::{Change, Expect, Hash, Index, Item, ItemId, StageStatus, Store, Workflow};
 use noted_sync::{ParkedContent, SyncReport, SyncStatus};
 use ratatui::Frame;
+use ratatui::Terminal;
+use ratatui::backend::{CrosstermBackend, TestBackend};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
 
+use crate::keymap::{self, Action};
 use crate::theme::Theme;
 use crate::views;
 use crate::widgets::prompt::{Answer, Prompt};
 use crate::worker::Job;
+use crate::{
+    term,
+    widgets::prompt,
+    worker::{StoreJobs, Worker},
+};
 
 /// What `noted tui` passes to [`run`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -118,6 +130,8 @@ pub struct Shared {
     pub now: jiff::Timestamp,
     /// The sync part of the status line.
     pub sync: SyncIndicator,
+    /// Automatic sync cadence for the Sync view; `None` still permits manual sync.
+    pub auto_sync_interval: Option<Duration>,
     /// The last message, for the status line.
     pub message: Option<Message>,
 }
@@ -128,6 +142,8 @@ pub enum SyncIndicator {
     /// The store has no remote: nothing is shown and the Sync view says so.
     #[default]
     NoRemote,
+    /// There is a remote, but its local sync status has not been read yet.
+    Unknown,
     /// `synced`
     Synced,
     /// `3 pending`
@@ -213,11 +229,22 @@ pub struct ItemDetail {
     pub local_blobs: Vec<Hash>,
 }
 
+/// The index used to present a tree action. Retain it when opening a prompt.
+#[derive(Debug, Clone)]
+pub struct ObservedIndex(pub Arc<Index>);
+
+impl PartialEq for ObservedIndex {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for ObservedIndex {}
+
 /// A mutation, one variant per function of `noted_core::ops` that the TUI uses (D20).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpRequest {
     /// `ops::create_item`
-    Create(NewItem),
+    Create(ObservedIndex, NewItem),
     /// `ops::update_item`
     Update {
         /// The item.
@@ -229,6 +256,8 @@ pub enum OpRequest {
     },
     /// `ops::move_item`
     Move {
+        /// The tree against which the placement was chosen.
+        observed: ObservedIndex,
         /// The item.
         id: ItemId,
         /// Where it goes.
@@ -238,6 +267,8 @@ pub enum OpRequest {
     },
     /// `ops::delete_item`
     Delete {
+        /// The tree presented for confirmation, including the subtree's hashes.
+        observed: ObservedIndex,
         /// The item.
         id: ItemId,
         /// What happens to the children.
@@ -359,6 +390,8 @@ pub enum Msg {
     Tick(jiff::Timestamp),
     /// The store changed, or `Effect::Reload` was carried out.
     Reloaded(Box<Snapshot>),
+    /// A local effect failed; leave the UI usable and display the error.
+    Failed(String),
     /// The answer to `Effect::LoadItem`.
     ItemLoaded(Box<ItemLoaded>),
     /// The answer to `Effect::Op`.
@@ -433,7 +466,7 @@ pub enum Effect {
     },
     /// Suspend the TUI and open the item file in `$VISUAL`, `$EDITOR` or `vi`; answered with
     /// `Msg::Edited`.
-    Edit(ItemId),
+    Edit(ItemId, Hash),
     /// Open a URL with the system's handler.
     OpenUrl(String),
     /// Open the bytes of a local blob with the system's handler.
@@ -447,47 +480,537 @@ pub enum Effect {
 /// Changes the state for one message and says what has to be done. Pure: it reads no clock,
 /// no file and no terminal.
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
-    todo!()
+    let mut effects = Vec::new();
+    match &msg {
+        Msg::Key(key) if key.kind == KeyEventKind::Release => return effects,
+        Msg::Key(key) => {
+            effects = if let Some(prompt) = &mut state.prompt {
+                if let Some(answer) = prompt::handle_key(prompt, *key) {
+                    let done = Msg::PromptDone {
+                        owner: prompt.owner,
+                        tag: prompt.tag,
+                        answer,
+                    };
+                    state.prompt = None;
+                    vec![Effect::Msg(Box::new(done))]
+                } else {
+                    vec![]
+                }
+            } else {
+                handle(state.view, state, &msg).unwrap_or_else(|| global_key(state, *key))
+            };
+        }
+        Msg::PromptDone { owner, .. } => effects = handle(*owner, state, &msg).unwrap_or_default(),
+        _ => {
+            match &msg {
+                Msg::Resize { width, height } => state.shared.size = (*width, *height),
+                Msg::Tick(now) => state.shared.now = *now,
+                Msg::Reloaded(snapshot) => state.shared.reload(snapshot),
+                Msg::Failed(error) => state.shared.message = Some(Message::error(error)),
+                Msg::Go(view) => state.go(*view),
+                Msg::OpenItem(id) => {
+                    state.go(ViewId::Item);
+                    effects.push(Effect::LoadItem(*id));
+                }
+                Msg::Back => {
+                    if let Some(view) = state.back.pop() {
+                        state.view = view;
+                    }
+                }
+                Msg::Quit => state.quit = true,
+                Msg::SyncStarted => state.shared.sync = SyncIndicator::Syncing,
+                Msg::SyncDone(result) => match result.as_ref() {
+                    Ok(report) => {
+                        state.shared.sync = indicator(report.parked.len(), report.pending.len())
+                    }
+                    Err(err) => state.shared.sync_failed(err),
+                },
+                Msg::SyncStatus(result) => match result.as_ref() {
+                    Ok(status) if status.remote.is_none() => {
+                        state.shared.sync = SyncIndicator::NoRemote
+                    }
+                    Ok(status) => {
+                        state.shared.sync = indicator(status.parked.len(), status.pending.len())
+                    }
+                    Err(err) => state.shared.sync_failed(err),
+                },
+                Msg::OpDone(done) => {
+                    if let Err(err) = &done.result {
+                        state.shared.message = Some(Message::error(&err.message));
+                    }
+                }
+                Msg::Edited {
+                    result: Err(err), ..
+                } => state.shared.message = Some(Message::error(err)),
+                _ => (),
+            }
+            for id in ViewId::ALL {
+                if let Some(more) = handle(id, state, &msg) {
+                    effects.extend(more);
+                }
+            }
+        }
+    }
+    let mut work = vec![];
+    for effect in effects {
+        match effect {
+            Effect::Msg(msg) => work.extend(update(state, *msg)),
+            other => work.push(other),
+        }
+    }
+    work
+}
+
+fn indicator(conflicts: usize, pending: usize) -> SyncIndicator {
+    if conflicts > 0 {
+        SyncIndicator::Conflicts(conflicts)
+    } else if pending > 0 {
+        SyncIndicator::Pending(pending)
+    } else {
+        SyncIndicator::Synced
+    }
+}
+
+fn global_key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
+    let msg = match keymap::global_action(key) {
+        Some(Action::Back) => Msg::Back,
+        Some(Action::ViewTree) => Msg::Go(ViewId::Tree),
+        Some(Action::ViewTodos) => Msg::Go(ViewId::Todos),
+        Some(Action::ViewSearch) => Msg::Go(ViewId::Search),
+        Some(Action::ViewHelp) => Msg::Go(ViewId::Help),
+        Some(Action::ViewSync) => Msg::Go(ViewId::Sync),
+        Some(Action::Quit) => Msg::Quit,
+        Some(Action::SyncNow) if state.shared.sync == SyncIndicator::NoRemote => {
+            state.shared.message = Some(Message::info("this store has no remote"));
+            return vec![];
+        }
+        Some(Action::SyncNow) => return vec![Effect::Job(Job::Sync)],
+        _ => return vec![],
+    };
+    vec![Effect::Msg(Box::new(msg))]
+}
+
+fn handle(id: ViewId, state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
+    let handler = match id {
+        ViewId::Tree => views::tree::handle,
+        ViewId::Todos => views::todos::handle,
+        ViewId::Item => views::item::handle,
+        ViewId::Search => views::search::handle,
+        ViewId::Sync => views::sync::handle,
+        ViewId::Help => views::help::handle,
+    };
+    handler(state, msg)
+}
+
+// Each implemented view opts in with an inherent `pub(crate) const READY: bool = true`
+// on its state. The skeleton draw bodies panic; handlers already safely return None.
+trait Placeholder {
+    const READY: bool = false;
+}
+impl<T> Placeholder for T {}
+
+fn draw_body(state: &State, frame: &mut Frame, area: Rect) {
+    let draw = match state.view {
+        ViewId::Tree if views::tree::TreeState::READY => views::tree::draw,
+        ViewId::Todos if views::todos::TodosState::READY => views::todos::draw,
+        ViewId::Item if views::item::ItemState::READY => views::item::draw,
+        ViewId::Search if views::search::SearchState::READY => views::search::draw,
+        ViewId::Sync if views::sync::SyncState::READY => views::sync::draw,
+        ViewId::Help if views::help::HelpState::READY => views::help::draw,
+        id => {
+            frame.render_widget(Paragraph::new(format!("{id:?}")), area);
+            return;
+        }
+    };
+    draw(state, frame, area);
 }
 
 /// Draws the current view, the status line and the open prompt.
 pub fn view(state: &State, frame: &mut Frame) {
-    todo!()
+    let [body, status] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
+    draw_body(state, frame, body);
+    let shared = &state.shared;
+    let sync = match shared.sync {
+        SyncIndicator::Synced => "synced".to_string(),
+        SyncIndicator::Pending(n) => format!("{n} pending"),
+        SyncIndicator::Syncing if shared.theme.ascii => "syncing...".into(),
+        SyncIndicator::Syncing => "syncing…".into(),
+        SyncIndicator::Offline => "offline".into(),
+        SyncIndicator::Conflicts(n) => format!("{n} conflicts"),
+        SyncIndicator::NoRemote | SyncIndicator::Unknown => String::new(),
+    };
+    let mut spans = vec![Span::raw(&*shared.store_name)];
+    if !sync.is_empty() {
+        spans.extend([Span::raw(" | "), Span::raw(sync)]);
+    }
+    if let Some(msg) = &shared.message {
+        spans.extend([
+            Span::raw(" | "),
+            Span::styled(
+                &*msg.text,
+                if msg.error {
+                    shared.theme.error()
+                } else {
+                    Default::default()
+                },
+            ),
+        ]);
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(shared.theme.selected()),
+        status,
+    );
+    if let Some(prompt) = &state.prompt {
+        prompt::draw(prompt, &shared.theme, frame, body);
+    }
 }
 
 /// Opens the terminal and runs the event loop until the user quits. The terminal is restored
 /// on exit, on panic and on Ctrl-C.
 pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
-    todo!()
+    let local = noted_core::config::LocalConfig::load(store.dir())?;
+    let changes = store.subscribe();
+    let initial = snapshot(&store)?;
+    let mut state = State::new(initial.clone(), &opts, local.remote.is_some());
+    state.shared.auto_sync_interval = local
+        .remote
+        .as_ref()
+        .filter(|r| r.auto_sync && !opts.no_auto_sync)
+        .map(|r| r.interval);
+    let (results_tx, results) = std::sync::mpsc::channel();
+    let worker = Worker::spawn(
+        Box::new(StoreJobs::new(store.clone(), &opts.actor)),
+        results_tx,
+    );
+    let mut term = term::Term::enter()?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    let size = terminal.size()?;
+    let mut messages = VecDeque::from([
+        Msg::Resize {
+            width: size.width,
+            height: size.height,
+        },
+        Msg::Tick(jiff::Timestamp::now()),
+        Msg::Reloaded(Box::new(initial)),
+    ]);
+    let mut tick = Instant::now();
+    while !state.quit {
+        messages.extend(results.try_iter());
+        if changes
+            .try_iter()
+            .map(|c| c.seq)
+            .max()
+            .is_some_and(|seq| seq > state.shared.seq)
+        {
+            messages.push_back(match snapshot(&store) {
+                Ok(s) => Msg::Reloaded(Box::new(s)),
+                Err(e) => Msg::Failed(e.to_string()),
+            });
+        }
+        if tick.elapsed() >= Duration::from_secs(1) {
+            messages.push_back(Msg::Tick(jiff::Timestamp::now()));
+            tick = Instant::now();
+        }
+        if !messages.is_empty() {
+            for msg in messages.drain(..) {
+                dispatch::<io::Error>(&mut state, &store, msg, |effect| match effect {
+                    Effect::Edit(id, hash) => {
+                        term.suspend()?;
+                        let result = edit_draft(&store, &id, hash, &opts.actor, term::run_editor);
+                        term.resume()?;
+                        terminal.clear()?;
+                        Ok(Some(Msg::Edited {
+                            id,
+                            result: result.map_err(|e| e.to_string()),
+                        }))
+                    }
+                    Effect::Job(job) => {
+                        worker.submit(job);
+                        Ok(None)
+                    }
+                    other => Ok(terminal_effect(&store, other)
+                        .err()
+                        .map(|e| Msg::Failed(e.to_string()))),
+                })?;
+                if state.quit {
+                    break;
+                }
+            }
+            if state.quit {
+                break;
+            }
+            terminal.draw(|frame| view(&state, frame))?;
+        }
+        if event::poll(Duration::from_millis(50))? {
+            match event::read()? {
+                Event::Key(k)
+                    if k.kind != KeyEventKind::Release
+                        && k.code == KeyCode::Char('c')
+                        && k.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
+                    messages.push_back(Msg::Quit)
+                }
+                Event::Key(k) => messages.push_back(Msg::Key(k)),
+                Event::Resize(width, height) => messages.push_back(Msg::Resize { width, height }),
+                _ => (),
+            }
+        }
+    }
+    term.suspend()?;
+    Ok(())
+}
+
+fn terminal_effect(store: &Store, effect: Effect) -> anyhow::Result<()> {
+    match effect {
+        Effect::Copy(text) => {
+            let mut stdout = io::stdout().lock();
+            stdout.write_all(term::osc52(&text).as_bytes())?;
+            stdout.flush()?;
+        }
+        Effect::OpenUrl(url) => {
+            anyhow::ensure!(
+                url.starts_with("http://") || url.starts_with("https://"),
+                "expected an http or https URL"
+            );
+            open::that_detached(url)?;
+        }
+        Effect::OpenBlob(hash) => {
+            anyhow::ensure!(
+                store.has_blob(&hash),
+                "blob {hash} is not available locally"
+            );
+            let hex = hash.to_string();
+            open::that_detached(store.dir().join("blobs").join(&hex[..2]).join(hex))?;
+        }
+        _ => unreachable!("store, job and editor effects already dispatched"),
+    }
+    Ok(())
+}
+
+fn edit_draft(
+    store: &Store,
+    id: &ItemId,
+    expected: Hash,
+    actor: &str,
+    editor: impl FnOnce(&std::path::Path) -> io::Result<()>,
+) -> anyhow::Result<()> {
+    let (bytes, hash) = store
+        .read(&noted_core::DocPath::item(id))?
+        .ok_or_else(|| anyhow::anyhow!("item {id} not found"))?;
+    anyhow::ensure!(hash == expected, "item {id} changed; reload before editing");
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(format!("{id}.md"));
+    std::fs::write(&path, bytes)?;
+    editor(&path)?;
+    let mut draft = Vec::new();
+    std::fs::File::open(path)?
+        .take(noted_core::limits::MAX_DOC_BYTES + 1)
+        .read_to_end(&mut draft)?;
+    ops::save_edited_item(store, id, &draft, expected, actor)?;
+    Ok(())
 }
 
 impl State {
     /// The first state for a store: the snapshot, the options, every view in its default.
     pub fn new(snapshot: Snapshot, opts: &TuiOptions, has_remote: bool) -> State {
-        todo!()
+        let mut state = State::default();
+        state.shared.reload(&snapshot);
+        state.shared.actor.clone_from(&opts.actor);
+        state.shared.theme.ascii = opts.ascii;
+        if has_remote {
+            state.shared.sync = SyncIndicator::Unknown;
+        }
+        state
+    }
+
+    fn go(&mut self, view: ViewId) {
+        if self.view != view {
+            self.back.push(self.view);
+            self.view = view;
+        }
+    }
+}
+
+impl Shared {
+    fn reload(&mut self, snapshot: &Snapshot) {
+        self.store_name.clone_from(&snapshot.store_name);
+        self.index.clone_from(&snapshot.index);
+        self.workflows.clone_from(&snapshot.workflows);
+        self.default_workflow.clone_from(&snapshot.default_workflow);
+        self.seq = snapshot.seq;
+    }
+
+    fn sync_failed(&mut self, err: &JobFailed) {
+        self.message = Some(Message::error(&err.message));
+        if err.offline {
+            self.sync = SyncIndicator::Offline;
+        } else if self.sync == SyncIndicator::Syncing {
+            self.sync = SyncIndicator::Unknown;
+        }
     }
 }
 
 /// Reads a [`Snapshot`] from the store.
 pub fn snapshot(store: &Store) -> anyhow::Result<Snapshot> {
-    todo!()
+    // Read the watermark first: a notification racing the build must cause another reload.
+    let seq = store.head_seq();
+    let config = store.config()?;
+    Ok(Snapshot {
+        seq,
+        store_name: config.name,
+        default_workflow: config.todo.default_workflow,
+        workflows: ops::list_workflows(store)?,
+        index: Arc::new(Index::build(store)?),
+    })
 }
 
 /// Carries out an effect that needs only the store (`Reload`, `LoadItem`, `Op`) and returns
 /// its answer; `None` for every other effect. Used by the event loop and by tests.
 pub fn perform(store: &Store, actor: &str, effect: &Effect) -> Option<Msg> {
-    todo!()
+    match effect {
+        Effect::Reload => Some(match snapshot(store) {
+            Ok(s) => Msg::Reloaded(Box::new(s)),
+            Err(e) => Msg::Failed(e.to_string()),
+        }),
+        Effect::LoadItem(id) => {
+            let result = ops::load_item(store, id)
+                .map(|(item, hash)| {
+                    let local_blobs = item
+                        .resources
+                        .iter()
+                        .filter_map(|r| r.archive)
+                        .filter(|h| store.has_blob(h))
+                        .collect();
+                    ItemDetail {
+                        item,
+                        hash,
+                        local_blobs,
+                    }
+                })
+                .map_err(|e| e.to_string());
+            Some(Msg::ItemLoaded(Box::new(ItemLoaded { id: *id, result })))
+        }
+        Effect::Op { owner, request } => {
+            let result = mutate(store, actor, request).map_err(|e| OpFailed {
+                stale: e.is_stale(),
+                message: e.to_string(),
+            });
+            Some(Msg::OpDone(Box::new(OpDone {
+                owner: *owner,
+                request: *request.clone(),
+                result,
+            })))
+        }
+        _ => None,
+    }
+}
+
+fn mutate(store: &Store, actor: &str, request: &OpRequest) -> Result<OpOk, OpError> {
+    let mut ok = OpOk::default();
+    let change = match request {
+        OpRequest::Create(observed, new) => {
+            let (id, change) = ops::create_item(store, &observed.0, new.clone(), actor)?;
+            ok.created = Some(id);
+            change
+        }
+        OpRequest::Update { id, patch, expect } => {
+            ops::update_item(store, id, patch.clone(), *expect, actor)?
+        }
+        OpRequest::Move {
+            observed,
+            id,
+            to,
+            expect,
+        } => ops::move_item(store, &observed.0, id, *to, *expect, actor)?,
+        OpRequest::Delete { observed, id, mode } => {
+            ok.changes = ops::delete_item(store, &observed.0, id, *mode, actor)?;
+            return Ok(ok);
+        }
+        OpRequest::SetStage {
+            id,
+            stage,
+            status,
+            expect,
+        } => ops::set_stage(store, id, stage, *status, *expect, actor)?,
+        OpRequest::EditStages { id, edit, expect } => {
+            ops::edit_stages(store, id, edit.clone(), *expect, actor)?
+        }
+        OpRequest::SetCancelled {
+            id,
+            cancelled,
+            expect,
+        } => ops::set_cancelled(store, id, *cancelled, *expect, actor)?,
+        OpRequest::AddResource { id, new, expect } => {
+            let (rid, change) = ops::add_resource(store, id, new.clone(), *expect, actor)?;
+            ok.resource = Some(rid);
+            change
+        }
+        OpRequest::RemoveResource {
+            id,
+            resource,
+            expect,
+        } => ops::remove_resource(store, id, resource, *expect, actor)?,
+    };
+    ok.changes.push(change);
+    Ok(ok)
 }
 
 /// Test helper: feeds the messages into `update` one by one, carries out the store effects
 /// with [`perform`] (and a reload after each op) until none is left, and returns the other
 /// effects in order.
 pub fn drive(state: &mut State, store: &Store, msgs: impl IntoIterator<Item = Msg>) -> Vec<Effect> {
-    todo!()
+    let mut other = Vec::new();
+    for msg in msgs {
+        let result: Result<(), std::convert::Infallible> = dispatch(state, store, msg, |effect| {
+            other.push(effect);
+            Ok(None)
+        });
+        let Ok(()) = result;
+    }
+    other
+}
+
+fn dispatch<E>(
+    state: &mut State,
+    store: &Store,
+    msg: Msg,
+    mut external: impl FnMut(Effect) -> Result<Option<Msg>, E>,
+) -> Result<(), E> {
+    let mut work: VecDeque<_> = update(state, msg).into();
+    while let Some(effect) = work.pop_front() {
+        let refresh = matches!(effect, Effect::Op { .. } | Effect::Edit(..));
+        let answer = match perform(store, &state.shared.actor, &effect) {
+            Some(msg) => Some(msg),
+            None => external(effect)?,
+        };
+        if let Some(answer) = answer {
+            work.extend(update(state, answer));
+            // Even an I/O error can follow a committed change. Refresh, never retry.
+            if refresh {
+                work.push_back(Effect::Reload);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Test helper: the frame that [`view`] draws at the given size, as text with one line per
 /// row and trailing spaces removed.
 pub fn render_to_string(state: &State, width: u16, height: u16) -> String {
-    todo!()
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("in-memory backend");
+    terminal.draw(|f| view(state, f)).expect("in-memory frame");
+    let buf = terminal.backend().buffer();
+    let mut rows = Vec::new();
+    for y in 0..height {
+        let mut row = String::new();
+        let mut x = 0;
+        while x < width {
+            let symbol = buf[(x, y)].symbol();
+            row.push_str(symbol);
+            x = x.saturating_add(unicode_width::UnicodeWidthStr::width(symbol).max(1) as u16);
+        }
+        rows.push(row.trim_end().to_owned());
+    }
+    rows.join("\n")
 }

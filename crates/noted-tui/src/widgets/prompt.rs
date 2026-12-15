@@ -101,32 +101,61 @@ impl Prompt {
 
 /// Gives a key to the prompt; `Some` when the key answered or cancelled it.
 pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
-    if key.kind == KeyEventKind::Release || !(key.modifiers - KeyModifiers::SHIFT).is_empty() { return None; }
-    if key.code == KeyCode::Esc { return Some(Answer::Cancelled); }
+    if key.kind == KeyEventKind::Release || !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
+        return None;
+    }
+    if key.code == KeyCode::Esc {
+        return Some(Answer::Cancelled);
+    }
     match &mut prompt.kind {
-        PromptKind::Line {text, cursor} => {
+        PromptKind::Line { text, cursor } => {
             let len = text.chars().count();
             *cursor = (*cursor).min(len);
-            let byte = text.char_indices().nth(*cursor).map_or(text.len(), |(i,_)| i);
+            let byte = text
+                .char_indices()
+                .nth(*cursor)
+                .map_or(text.len(), |(i, _)| i);
             match key.code {
                 KeyCode::Enter => return Some(Answer::Text(text.clone())),
                 KeyCode::Left => *cursor = cursor.saturating_sub(1),
                 KeyCode::Right => *cursor = (*cursor + 1).min(len),
-                KeyCode::Home => *cursor = 0, KeyCode::End => *cursor = len,
-                KeyCode::Char(c) if !c.is_control() => {text.insert(byte,c); *cursor += 1;}
-                KeyCode::Backspace if *cursor > 0 => {let prev = text[..byte].char_indices().next_back()?.0; text.drain(prev..byte); *cursor -= 1;}
-                KeyCode::Delete if byte < text.len() => {text.remove(byte);}
-                _ => ()
+                KeyCode::Home => *cursor = 0,
+                KeyCode::End => *cursor = len,
+                KeyCode::Char(c) if !c.is_control() => {
+                    text.insert(byte, c);
+                    *cursor += 1;
+                }
+                KeyCode::Backspace if *cursor > 0 => {
+                    let prev = text[..byte].char_indices().next_back()?.0;
+                    text.drain(prev..byte);
+                    *cursor -= 1;
+                }
+                KeyCode::Delete if byte < text.len() => {
+                    text.remove(byte);
+                }
+                _ => (),
             }
         }
-        PromptKind::Confirm => return match key.code { KeyCode::Char('y'|'Y') | KeyCode::Enter => Some(Answer::Yes), KeyCode::Char('n'|'N') => Some(Answer::Cancelled), _ => None },
-        PromptKind::Choice {options,selected} => {
+        PromptKind::Confirm => {
+            return match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => Some(Answer::Yes),
+                KeyCode::Char('n' | 'N') => Some(Answer::Cancelled),
+                _ => None,
+            };
+        }
+        PromptKind::Choice { options, selected } => {
             let last = options.len().saturating_sub(1);
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => *selected = selected.saturating_add(1).min(last),
-                KeyCode::Home => *selected = 0, KeyCode::End => *selected = last,
-                KeyCode::Enter if *selected < options.len() => return Some(Answer::Choice(*selected)), _ => ()
+                KeyCode::Down | KeyCode::Char('j') => {
+                    *selected = selected.saturating_add(1).min(last)
+                }
+                KeyCode::Home => *selected = 0,
+                KeyCode::End => *selected = last,
+                KeyCode::Enter if *selected < options.len() => {
+                    return Some(Answer::Choice(*selected));
+                }
+                _ => (),
             }
         }
     }
@@ -139,27 +168,45 @@ pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
     let mut scroll = 0;
     match &prompt.kind {
         PromptKind::Confirm => lines.push(Line::from("[y] yes   [n] no")),
-        PromptKind::Line {text,cursor} => {
-            let byte = text.char_indices().nth(*cursor).map_or(text.len(), |(i,_)| i);
-            let (left,right) = text.split_at(byte);
-            let end = right.chars().next().map_or(0,char::len_utf8);
-            let cell = if end == 0 {" "} else { &right[..end] };
-            scroll = (left.width()+cell.width()).saturating_sub(area.width.into());
-            lines.push(Line::from(vec![Span::raw(left),Span::styled(cell,theme.selected()),Span::raw(&right[end..])]));
+        PromptKind::Line { text, cursor } => {
+            let byte = text
+                .char_indices()
+                .nth(*cursor)
+                .map_or(text.len(), |(i, _)| i);
+            let (left, right) = text.split_at(byte);
+            let end = right.chars().next().map_or(0, char::len_utf8);
+            let cell = if end == 0 { " " } else { &right[..end] };
+            scroll = (left.width() + cell.width()).saturating_sub(area.width.into());
+            lines.push(Line::from(vec![
+                Span::raw(left),
+                Span::styled(cell, theme.selected()),
+                Span::raw(&right[end..]),
+            ]));
         }
-        PromptKind::Choice {options,selected} => {
+        PromptKind::Choice { options, selected } => {
             let count = usize::from(area.height.saturating_sub(1));
             let start = selected.saturating_add(1).saturating_sub(count);
             for (i, option) in options.iter().enumerate().skip(start).take(count) {
-                lines.push(if i == *selected {Line::styled(option.as_str(), theme.selected())} else {Line::from(option.as_str())});
+                lines.push(if i == *selected {
+                    Line::styled(option.as_str(), theme.selected())
+                } else {
+                    Line::from(option.as_str())
+                });
             }
         }
     }
     let height = usize::from(area.height).min(lines.len()) as u16;
-    let panel = Rect::new(area.x,area.bottom()-height,area.width,height);
-    frame.render_widget(Clear,panel);
-    for (i,line) in lines.into_iter().take(height.into()).enumerate() {
-        let offset = if i == 1 {u16::try_from(scroll).unwrap_or(u16::MAX)} else {0};
-        frame.render_widget(Paragraph::new(line).scroll((0,offset)),Rect::new(panel.x,panel.y+i as u16,panel.width,1));
+    let panel = Rect::new(area.x, area.bottom() - height, area.width, height);
+    frame.render_widget(Clear, panel);
+    for (i, line) in lines.into_iter().take(height.into()).enumerate() {
+        let offset = if i == 1 {
+            u16::try_from(scroll).unwrap_or(u16::MAX)
+        } else {
+            0
+        };
+        frame.render_widget(
+            Paragraph::new(line).scroll((0, offset)),
+            Rect::new(panel.x, panel.y + i as u16, panel.width, 1),
+        );
     }
 }

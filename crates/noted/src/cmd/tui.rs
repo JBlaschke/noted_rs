@@ -1,11 +1,17 @@
 //! `noted tui`, also what `noted` without a command runs.
 
-// Stub of WP-00: WP-20 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
-use crate::{Context, cli, not_implemented};
+use crate::{Context, cli};
+use noted_core::config::{self, LocalConfig, UserConfig};
+use noted_tui::TuiOptions;
 
 /// `noted tui`: opens the terminal UI.
 pub fn tui(ctx: &Context, args: &cli::TuiArgs) -> anyhow::Result<()> {
-    Err(not_implemented())
+    let store = ctx.store()?;
+    let local = LocalConfig::load(store.dir())?;
+    let opts = TuiOptions {
+        ascii: config::resolve_ascii(args.ascii, &local, &UserConfig::load()?),
+        actor: config::actor(&local.device),
+        no_auto_sync: false,
+    };
+    noted_tui::run(store, opts)
 }
