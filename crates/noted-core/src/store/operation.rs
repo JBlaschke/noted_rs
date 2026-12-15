@@ -216,8 +216,21 @@ fn stage(dir: &Path, mutations: &[Mutation<'_>]) -> Result<(), StoreError> {
     Ok(())
 }
 
+// A live handle can repair a missing or malformed marker. Install that repair first and
+// undo it last: reopen needs a readable marker while any other installed edit needs undo.
+// Payload numbers and journal entries still refer to the original plan order.
+fn install_order(edits: &[Edit]) -> impl DoubleEndedIterator<Item = (usize, &Edit)> {
+    let indexed = edits.iter().enumerate();
+    let marker = indexed
+        .clone()
+        .find(|(_, e)| e.path.kind() == DocKind::Config);
+    marker
+        .into_iter()
+        .chain(indexed.filter(|(_, e)| e.path.kind() != DocKind::Config))
+}
+
 fn install(store: &Store, dir: &Path, edits: &[Edit]) -> Result<(), StoreError> {
-    for (n, edit) in edits.iter().enumerate() {
+    for (n, edit) in install_order(edits) {
         let expect = edit.before.map_or(Expect::Absent, Expect::Hash);
         let doc = store.check_doc(&edit.path, expect, edit.after)?;
         let dest = doc.dest.ok_or_else(|| damaged("destination disappeared"))?;
@@ -236,7 +249,7 @@ fn install(store: &Store, dir: &Path, edits: &[Edit]) -> Result<(), StoreError> 
 }
 
 fn undo(store: &Store, dir: &Path, edits: &[Edit]) -> Result<(), StoreError> {
-    for (n, edit) in edits.iter().enumerate().rev() {
+    for (n, edit) in install_order(edits).rev() {
         let old = payload(dir, "old", n)?;
         let new = payload(dir, "new", n)?;
         // A write consumes new-N; a delete produces old-N. The rename itself records
@@ -262,9 +275,10 @@ fn undo(store: &Store, dir: &Path, edits: &[Edit]) -> Result<(), StoreError> {
         let current = fsio::optional(File::open(&dest))?
             .map(fsio::hash_file)
             .transpose()?;
+        // Preserve a later edit or deletion in place.
         if current != edit.after {
             continue;
-        } // Preserve a later edit or deletion in place.
+        }
         if let Some(before) = edit.before {
             if fsio::hash_file(File::open(&old)?)? != before {
                 return Err(damaged("undo bytes do not match their hash").into());

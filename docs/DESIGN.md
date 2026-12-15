@@ -802,7 +802,9 @@ Details for store callers:
   an I/O failure rolls installed changes back; if interrupted, recovery resumes this undo.
   A write consumes its staged new file and a delete moves its old file into staging. Undo
   restores only installed changes that still have their installed hash (or absence); a later
-  external edit is left for reconcile. After the commit decision, recovery appends only missing
+  external edit is left for reconcile. A marker repair is installed first and undone last, so
+  reopening can recover the other docs before restoring a previously damaged or absent marker.
+  After the commit decision, recovery appends only missing
   journal lines, retaining their original sequences and actors; it never reinstalls doc bytes.
   A post-decision I/O error can therefore mean the operation committed. Retry the **same plan**
   after recovery and inspect current versions on `Stale`; blindly planning a fresh event would

@@ -352,3 +352,57 @@ fn killed_single_item_rename_invalidates_an_open_planners_head() {
     assert_eq!(changes[0].path, item);
     assert_eq!(changes[0].hash, None);
 }
+
+#[test]
+fn interrupted_marker_repair_can_undo_other_docs_on_reopen() {
+    let simple = DocPath::workflow("simple").unwrap();
+    let config = DocPath::config();
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        let store = Store::open(Path::new(&dir)).unwrap();
+        let (marker, _) = store.read(&config).unwrap().unwrap();
+        fs::remove_file(store.dir().join(config.as_str())).unwrap();
+        let bytes = Workflow::simple().to_bytes();
+        let batch = [
+            BatchDoc {
+                path: simple,
+                expected: Some(Hash::of(&bytes)),
+                action: BatchAction::Delete,
+            },
+            BatchDoc {
+                path: DocPath::workflow("created").unwrap(),
+                expected: None,
+                action: BatchAction::Write(bytes),
+            },
+            BatchDoc {
+                path: config,
+                expected: None,
+                action: BatchAction::Write(marker),
+            },
+        ];
+        RENAMES.set(2);
+        store.apply_batch(None, &batch, "repair").unwrap();
+        panic!("missed marker repair");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path(), "test").unwrap();
+    let journal = store.state_dir().join("changes.jsonl");
+    let before = fs::read(&journal).unwrap();
+    kill_at(
+        dir.path(),
+        "interrupted_marker_repair_can_undo_other_docs_on_reopen",
+        "repair",
+    );
+    assert!(store.read(&simple).unwrap().is_none());
+    // Rollback returns to the actual pre-operation state, which had no marker.
+    assert!(matches!(
+        Store::open(dir.path()),
+        Err(StoreError::NotAStore(_))
+    ));
+    assert_eq!(
+        store.read(&simple).unwrap().unwrap().0,
+        Workflow::simple().to_bytes()
+    );
+    assert!(store.read(&config).unwrap().is_none());
+    assert_eq!(fs::read(journal).unwrap(), before);
+    assert!(!store.state_dir().join("operation.json").exists());
+}
