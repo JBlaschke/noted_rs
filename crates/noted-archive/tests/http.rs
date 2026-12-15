@@ -63,10 +63,12 @@ fn request(
     result
 }
 
-#[test]
-fn http_to_store_keeps_binary_and_response_metadata() {
+fn archive_response(
+    path: &str,
+    response: &'static [u8],
+) -> (noted_archive::Archived, noted_core::BlobMeta, Vec<u8>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/file.bin", listener.local_addr().unwrap());
+    let url = format!("http://{}/{path}", listener.local_addr().unwrap());
     let server = thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
         let _headers: Vec<_> = BufReader::new(&socket)
@@ -74,7 +76,7 @@ fn http_to_store_keeps_binary_and_response_metadata() {
             .map(Result::unwrap)
             .take_while(|s| !s.is_empty())
             .collect();
-        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\n\r\n\x00\xff\r\n").unwrap();
+        socket.write_all(response).unwrap();
     });
     let dir = tempfile::tempdir().unwrap();
     let store = noted_core::Store::init(dir.path(), "test").unwrap();
@@ -92,6 +94,12 @@ fn http_to_store_keeps_binary_and_response_metadata() {
         .read_to_end(&mut body)
         .unwrap();
     let meta = store.blob_meta(&result.blob).unwrap().unwrap();
+    (result, meta, body)
+}
+
+#[test]
+fn http_to_store_keeps_binary_and_response_metadata() {
+    let (result, meta, body) = archive_response("file.bin", b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\n\r\n\x00\xff\r\n");
     assert_eq!(body, b"\x00\xff\r\n");
     assert_eq!(meta.sha256, noted_core::Hash::of(&body));
     assert_eq!(meta.size, 4);
@@ -101,16 +109,20 @@ fn http_to_store_keeps_binary_and_response_metadata() {
 
 #[test]
 fn legacy_plain_text_is_never_silently_transcoded() {
-    let result = request(32, Duration::from_secs(2), |mut s| {
-        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Length: 1\r\n\r\n\xe9").unwrap()
-    });
-    match result {
-        Ok(response) => assert_eq!(response.body, [0xe9]),
-        Err(ArchiveError::Fetch { reason, .. }) => assert_eq!(
-            reason,
-            "HTTP client cannot preserve the declared text encoding"
-        ),
-        other => panic!("unexpected response: {other:?}"),
+    let plain = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Length: 1\r\n\r\n\xe9";
+    let gzip = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Encoding: gzip\r\nContent-Length: 21\r\n\r\n\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\x7b\x09\x00\x51\xb5\xd4\x0b\x01\x00\x00\x00";
+    for wire in [plain.as_slice(), gzip.as_slice()] {
+        let response = request(1, Duration::from_secs(2), move |mut s| {
+            s.write_all(wire).unwrap()
+        })
+        .unwrap();
+        assert_eq!(response.body, [0xe9]);
+        let (result, meta, blob) = archive_response("accent.txt", wire);
+        assert_eq!(blob, [0xe9]);
+        assert_eq!(result.blob, noted_core::Hash::of(&[0xe9]));
+        assert_eq!(meta.sha256, result.blob);
+        assert_eq!(meta.size, 1);
+        assert_eq!(meta.media_type, "text/plain");
     }
 }
 

@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 noted-core.workspace = true
 ureq.workspace = true
+encoding_rs.workspace = true
 rustls.workspace = true
 url.workspace = true
 dom_query.workspace = true

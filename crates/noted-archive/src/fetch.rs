@@ -145,21 +145,6 @@ impl Fetch for HttpFetcher {
                 .map(str::to_owned)
         };
         let status = response.status().as_u16();
-        // With ureq's workspace-wide `charset` feature even its byte reader transcodes
-        // text/*. Never publish those converted bytes as an unchanged non-HTML resource.
-        if response.status().is_success()
-            && let Some(mime) = response.body().mime_type()
-            && mime.starts_with("text/")
-            && !mime.eq_ignore_ascii_case("text/html")
-            && response.body().charset().is_some_and(|label| {
-                !label.eq_ignore_ascii_case("utf-8") && !label.eq_ignore_ascii_case("utf8")
-            })
-        {
-            return Err(ArchiveError::Fetch {
-                url: request.url.to_string(),
-                reason: "HTTP client cannot preserve the declared text encoding".into(),
-            });
-        }
         Ok(FetchResponse {
             status,
             location: header("location"),
