@@ -560,7 +560,7 @@ fn detail(
     user: &SignedIn,
     destination: &str,
 ) -> Result<Html, PageError> {
-    let workflows = ops::list_workflows(store)?;
+    let workflows = WorkflowOptions::load(store)?;
     let today = layout::today();
     let markdown = render_markdown(
         &item.body,
@@ -574,7 +574,7 @@ fn detail(
         .as_ref()
         .and_then(|t| t.workflow.as_deref())
         .map_or("None", |slug| {
-            workflows
+            workflows.templates
                 .iter()
                 .find(|(s, _)| s == slug)
                 .map_or(slug, |(_, w)| &w.name)
@@ -606,7 +606,7 @@ fn detail(
                                     input type="hidden" name="child" value="true";
                                     input type="hidden" name="kind" value=(kind);
                                     label { "Title" input name="title" required; }
-                                    @if kind == "todo" { (workflow_select(&workflows,None)) }
+                                    @if kind == "todo" { (workflows.select(None)) }
                                     button { (caption) } a.btn.secondary href={"/items/" (item.id)} { "Cancel" }
                                 }
                             }
@@ -708,19 +708,30 @@ fn draft_fields(form: &ItemForm, show_due: bool) -> Html {
     }
 }
 
-fn workflow_select(workflows: &[(String, noted_core::Workflow)], selected: Option<&str>) -> Html {
-    let value = selected.unwrap_or("");
-    html! { label { "Workflow" select name="workflow" { option value="" selected[value.is_empty()] { "No workflow" }
-        @for (slug,w) in workflows { option value=(slug) selected[slug==value] { (&w.name) } }
-        @if !value.is_empty() && !workflows.iter().any(|(slug,_)|slug==value) { option value=(value) selected { (value) } }
-    } } }
+struct WorkflowOptions {
+    templates: Vec<(String, noted_core::Workflow)>,
+    default_slug: String,
+}
+impl WorkflowOptions {
+    fn load(store: &Store) -> Result<Self, PageError> {
+        Ok(Self { templates: ops::list_workflows(store)?, default_slug: store.config()?.todo.default_workflow })
+    }
+    fn select(&self, selected: Option<&str>) -> Html {
+        let value = selected.unwrap_or("");
+        let default = self.templates.iter().find(|(slug,_)| slug == &self.default_slug)
+            .map_or(self.default_slug.as_str(), |(_, w)| w.name.as_str());
+        html! { label { "Workflow" select name="workflow" { option value="" selected[value.is_empty()] { "Default (" (default) ")" }
+            @for (slug,w) in &self.templates { option value=(slug) selected[slug==value] { (&w.name) } }
+            @if !value.is_empty() && !self.templates.iter().any(|(slug,_)|slug==value) { option value=(value) selected { (value) } }
+        } } }
+    }
 }
 fn editor(
     form: &ItemForm,
     current: Option<(&Item, Hash)>,
     user: &SignedIn,
     index: &Index,
-    workflows: &[(String, noted_core::Workflow)],
+    workflows: Option<&WorkflowOptions>,
     issue: Option<&Issue>,
 ) -> Html {
     let target = current.map_or_else(|| "/items".into(), |(i, _)| format!("/items/{}", i.id));
@@ -758,7 +769,7 @@ fn editor(
                     @if !matches!(kind, "note" | "todo") { option selected value=(kind) { (kind) } }
                 } }
                 label { "Parent" (parent_select(index, parent)) }
-                @if kind == "todo" || form.workflow.as_deref().is_some_and(|v| !v.is_empty()) { (workflow_select(workflows,form.workflow.as_deref())) }
+                @if let Some(options) = workflows && (kind == "todo" || form.workflow.as_deref().is_some_and(|v| !v.is_empty())) { (options.select(form.workflow.as_deref())) }
 
                 @if form.child { input type="hidden" name="child" value="true"; }
             }
@@ -782,7 +793,7 @@ pub async fn new_form(
     Query(q): Query<NewQuery>,
 ) -> Result<Response, PageError> {
     let index = state.index().await?;
-    let workflows = state.blocking(|s, _| ops::list_workflows(s)).await?;
+    let workflows = state.blocking(|s, _| WorkflowOptions::load(s)).await?;
     let form = ItemForm {
         parent: q.parent,
         kind: q.kind,
@@ -794,7 +805,7 @@ pub async fn new_form(
         &user,
         state.dashboard(),
         StatusCode::OK,
-        editor(&form, None, &user, &index, &workflows, None),
+        editor(&form, None, &user, &index, Some(&workflows), None),
     ))
 }
 /// Display the edit form for the current version.
@@ -816,7 +827,7 @@ pub async fn edit_form(
             Some((&item, hash)),
             &user,
             &*state.index().await?,
-            &[],
+            None,
             None,
         ),
     ))
@@ -896,7 +907,7 @@ pub async fn create(
                     &user,
                     dashboard,
                     StatusCode::OK,
-                    editor(&form, None, &user, index, &ops::list_workflows(s)?, None),
+                    editor(&form, None, &user, index, Some(&WorkflowOptions::load(s)?), None),
                 ));
             }
             let issue = match new_item(&form) {
@@ -926,7 +937,7 @@ pub async fn create(
                     None,
                     &user,
                     index,
-                    &ops::list_workflows(s)?,
+                    Some(&WorkflowOptions::load(s)?),
                     Some(&issue),
                 ),
             ))
@@ -962,7 +973,7 @@ fn save_edit(
             user,
             dashboard,
             StatusCode::OK,
-            editor(form, Some((&item, hash)), user, index, &[], None),
+            editor(form, Some((&item, hash)), user, index, None, None),
         ));
     }
     let attribute_draft;
@@ -993,7 +1004,7 @@ fn save_edit(
         user,
         dashboard,
         issue.0,
-        editor(form, Some((&item, hash)), user, index, &[], Some(&issue)),
+        editor(form, Some((&item, hash)), user, index, None, Some(&issue)),
     ))
 }
 

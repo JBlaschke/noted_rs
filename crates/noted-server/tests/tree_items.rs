@@ -891,6 +891,7 @@ async fn preview_retains_version_and_draft_without_writes() {
         todo.select("select[name=workflow] option[value=new-user-account]")
             .exists()
     );
+    assert_eq!(todo.select("select[name=workflow] option[value='']").text().as_ref(), "Default (Simple)");
     let path = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/edit";
     let edit = b.get(path).await;
     assert!(edit.select("input[type=date][name=due]").exists());
