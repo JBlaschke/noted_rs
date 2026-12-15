@@ -7,7 +7,7 @@ use noted_core::{
 };
 use noted_tui::{
     Effect, Msg, State, ViewId,
-    app::{drive, render_to_string, snapshot},
+    app::{drive, perform, render_to_string, snapshot, update},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -256,4 +256,107 @@ fn damaged_store_and_missing_file() {
     keys(&mut s, &store, " ");
     assert_ne!(selected(&mut s, &store), id);
     render_to_string(&s, 10, 5);
+}
+
+fn deferred_stage_read(state: &mut State, store: &Store, key: char) -> (ItemId, Msg) {
+    let effects = update(state, Msg::Key(KeyEvent::from(KeyCode::Char(key))));
+    let [load @ Effect::LoadItem(id)] = effects.as_slice() else {
+        panic!("expected one item read")
+    };
+    (*id, perform(store, "fixture", load).unwrap())
+}
+
+#[test]
+fn deferred_status_preserves_rename_draft_and_expires_on_navigation() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    keys(&mut state, &store, "2");
+    let (id, reply) = deferred_stage_read(&mut state, &store, 's');
+    let original = ops::load_item(&store, &id).unwrap().0.title;
+    keys(&mut state, &store, "r draft");
+    let draft = state.prompt.clone().unwrap();
+    assert_eq!(draft.tag, "rename");
+    assert!(update(&mut state, reply).is_empty());
+    assert_eq!(state.prompt.as_ref(), Some(&draft));
+    keys(&mut state, &store, "\n");
+    assert_eq!(
+        ops::load_item(&store, &id).unwrap().0.title,
+        format!("{original} draft")
+    );
+    for navigation in ["jk", "?", "?\x1b", "\t\t\t\t\t"] {
+        let (_, reply) = deferred_stage_read(&mut state, &store, 's');
+        keys(&mut state, &store, navigation);
+        assert!(update(&mut state, reply).is_empty());
+        assert!(state.prompt.is_none());
+        keys(&mut state, &store, "2");
+    }
+}
+
+#[test]
+fn delayed_ticks_on_two_rows_apply_once_in_reverse_order() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    keys(&mut state, &store, "2");
+    let a = deferred_stage_read(&mut state, &store, ' ');
+    assert!(update(&mut state, Msg::Key(KeyEvent::from(KeyCode::Char(' ')))).is_empty());
+    keys(&mut state, &store, "j");
+    let b = deferred_stage_read(&mut state, &store, ' ');
+    assert_ne!(a.0, b.0);
+    keys(&mut state, &store, "?");
+    for (id, reply) in [b, a] {
+        let before = ops::load_item(&store, &id).unwrap().0.todo.unwrap();
+        let effects = update(&mut state, reply.clone());
+        let [op @ Effect::Op { .. }] = effects.as_slice() else {
+            panic!("one operation per observed row")
+        };
+        assert!(update(&mut state, reply.clone()).is_empty());
+        keys(&mut state, &store, "2");
+        if selected(&mut state, &store) != id {
+            keys(&mut state, &store, "g");
+        }
+        assert_eq!(selected(&mut state, &store), id);
+        assert!(update(&mut state, Msg::Key(KeyEvent::from(KeyCode::Char(' ')))).is_empty());
+        update(&mut state, perform(&store, "fixture", op).unwrap());
+        reload(&mut state, &store);
+        assert!(update(&mut state, reply).is_empty());
+        let after = ops::load_item(&store, &id).unwrap().0.todo.unwrap();
+        assert_eq!(after.progress().done, before.progress().done + 1);
+        assert_eq!(
+            after
+                .stage(&before.next_stage().unwrap().id)
+                .unwrap()
+                .status,
+            StageStatus::Done
+        );
+    }
+    assert!(state.prompt.is_none());
+}
+
+#[test]
+fn old_reply_cannot_consume_a_newer_observation_of_the_same_row() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    keys(&mut state, &store, "2");
+    let (id, old) = deferred_stage_read(&mut state, &store, ' ');
+    let before = ops::load_item(&store, &id).unwrap().0.todo.unwrap();
+    ops::update_item(
+        &store,
+        &id,
+        ItemPatch {
+            title: Some("outside edit".into()),
+            ..Default::default()
+        },
+        Expect::Any,
+        "fixture",
+    )
+    .unwrap();
+    reload(&mut state, &store);
+    assert!(update(&mut state, old.clone()).is_empty());
+    let (_, current) = deferred_stage_read(&mut state, &store, ' ');
+    assert_eq!(update(&mut state, old), [Effect::Reload]);
+    reload(&mut state, &store);
+    drive(&mut state, &store, [current.clone(), current]);
+    let item = ops::load_item(&store, &id).unwrap().0;
+    assert_eq!(item.title, "outside edit");
+    assert_eq!(
+        item.todo.unwrap().progress().done,
+        before.progress().done + 1
+    );
 }

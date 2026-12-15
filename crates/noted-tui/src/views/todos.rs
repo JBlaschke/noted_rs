@@ -1,6 +1,8 @@
 //! Filtered todo table and actions on the observed row.
 
-use crate::app::{Effect, Message, Msg, ObservedIndex, OpRequest, State, ViewId};
+use std::collections::BTreeMap;
+
+use crate::app::{Effect, ItemLoaded, Message, Msg, ObservedIndex, OpRequest, State, ViewId};
 use crate::keymap::{self, Action};
 use crate::widgets::{
     progress,
@@ -29,12 +31,19 @@ enum Pending {
     Stage(ItemId, Hash, String),
 }
 
+#[derive(Clone, Debug)]
+struct Tick {
+    hash: Hash,
+    submitted: bool,
+}
+
 /// Table query, selection and targets retained across store refreshes.
 #[derive(Clone, Debug, Default)]
 pub struct TodosState {
     filter: TodoFilter,
     selected: Option<ItemId>,
-    loading: Option<(ItemId, Hash, Action)>,
+    ticks: BTreeMap<ItemId, Tick>,
+    status_lookup: Option<(ItemId, Hash)>,
     pending: Option<Pending>,
 }
 impl TodosState {
@@ -66,49 +75,40 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         Msg::Reloaded(_) => {
             let rows = state.shared.index.todos(&state.todos.filter);
             state.todos.selected = rows.get(selected(&rows, state.todos.selected)).copied();
+            let current = |id: &ItemId, hash: Hash| {
+                state
+                    .shared
+                    .index
+                    .get(id)
+                    .is_some_and(|entry| entry.hash == hash)
+            };
+            state.todos.ticks.retain(|id, tick| current(id, tick.hash));
+            state.todos.status_lookup = state
+                .todos
+                .status_lookup
+                .filter(|(id, hash)| Some(*id) == state.todos.selected && current(id, *hash));
             None
         }
-        Msg::ItemLoaded(reply) => {
-            let (id, hash, action) = state.todos.loading?;
-            if id != reply.id {
-                return None;
+        Msg::ItemLoaded(reply) => stage_loaded(state, reply),
+        Msg::OpDone(done) if done.owner == VIEW && done.result.is_err() => {
+            if let OpRequest::SetStage {
+                id,
+                expect: Expect::Hash(hash),
+                status: StageStatus::Done,
+                ..
+            } = &done.request
+                && state
+                    .todos
+                    .ticks
+                    .get(id)
+                    .is_some_and(|tick| tick.submitted && tick.hash == *hash)
+            {
+                state.todos.ticks.remove(id);
             }
-            state.todos.loading = None;
-            let detail = match &reply.result {
-                Ok(d) if d.hash == hash => d,
-                Err(error) => {
-                    state.shared.message = Some(Message::error(error));
-                    return Some(vec![Effect::Reload]);
-                }
-                Ok(_) => {
-                    state.shared.message = Some(Message::error("item changed; refreshing"));
-                    return Some(vec![Effect::Reload]);
-                }
-            };
-            let todo = detail.item.todo.as_ref()?;
-            if action == Action::Tick {
-                if todo.derived_state() == TodoState::Cancelled {
-                    return None;
-                }
-                return Some(vec![stage_op(
-                    id,
-                    hash,
-                    todo.next_stage()?.id.clone(),
-                    StageStatus::Done,
-                )]);
-            }
-            let stage = todo.next_stage().or_else(|| todo.stages.last())?;
-            state.todos.pending = Some(Pending::Stage(id, hash, stage.id.clone()));
-            state.prompt = Some(Prompt::choice(
-                VIEW,
-                "status",
-                &format!("status: {}", stage.name),
-                StageStatus::ALL.iter().map(ToString::to_string).collect(),
-                StageStatus::ALL
-                    .iter()
-                    .position(|s| *s == stage.status)
-                    .unwrap_or(0),
-            ));
+            None
+        }
+        Msg::Go(_) | Msg::OpenItem(_) | Msg::Back | Msg::Quit => {
+            state.todos.status_lookup = None;
             None
         }
         Msg::PromptDone {
@@ -145,8 +145,80 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     }
 }
 
+fn stage_loaded(state: &mut State, reply: &ItemLoaded) -> Option<Vec<Effect>> {
+    let id = reply.id;
+    let table = &mut state.todos;
+    let tick_hash = table
+        .ticks
+        .get(&id)
+        .filter(|tick| !tick.submitted)
+        .map(|tick| tick.hash);
+    let status = table.status_lookup.filter(|(target, _)| *target == id);
+    let hash = tick_hash.or(status.map(|(_, hash)| hash))?;
+    let detail = match &reply.result {
+        Ok(detail) if detail.hash == hash && detail.item.id == id => detail,
+        Ok(_) => {
+            // Replies are broadcast without request IDs. An old version must not
+            // consume a newer request; the reload drops observations no longer current.
+            state.shared.message = Some(Message::error("item changed; refreshing"));
+            return Some(vec![Effect::Reload]);
+        }
+        Err(error) => {
+            if tick_hash.is_some() {
+                table.ticks.remove(&id);
+            }
+            if status.is_some() {
+                table.status_lookup = None;
+            }
+            state.shared.message = Some(Message::error(error));
+            return Some(vec![Effect::Reload]);
+        }
+    };
+    if status.is_some() {
+        table.status_lookup = None;
+    }
+    if tick_hash.is_some() {
+        table.ticks.remove(&id);
+    }
+    let todo = detail.item.todo.as_ref()?;
+    let mut effects = vec![];
+    if tick_hash.is_some()
+        && todo.derived_state() != TodoState::Cancelled
+        && let Some(stage) = todo.next_stage()
+    {
+        table.ticks.insert(
+            id,
+            Tick {
+                hash,
+                submitted: true,
+            },
+        );
+        effects.push(stage_op(id, hash, stage.id.clone(), StageStatus::Done));
+    }
+    if status == Some((id, hash))
+        && table.selected == Some(id)
+        && state.view == VIEW
+        && state.prompt.is_none()
+        && let Some(stage) = todo.next_stage().or_else(|| todo.stages.last())
+    {
+        table.pending = Some(Pending::Stage(id, hash, stage.id.clone()));
+        state.prompt = Some(Prompt::choice(
+            VIEW,
+            "status",
+            &format!("status: {}", stage.name),
+            StageStatus::ALL.iter().map(ToString::to_string).collect(),
+            StageStatus::ALL
+                .iter()
+                .position(|s| *s == stage.status)
+                .unwrap_or(0),
+        ));
+    }
+    Some(effects)
+}
+
 fn act(state: &mut State, action: Action) -> Option<Vec<Effect>> {
     let table = &mut state.todos;
+    table.status_lookup = None;
     let rows = state.shared.index.todos(&table.filter);
     let row = selected(&rows, table.selected);
     match action {
@@ -196,8 +268,21 @@ fn act(state: &mut State, action: Action) -> Option<Vec<Effect>> {
                 Action::Open => return Some(vec![Effect::Msg(Box::new(Msg::OpenItem(id)))]),
                 Action::Edit => return Some(vec![Effect::Edit(id, entry.hash)]),
                 Action::CopyLink => return Some(vec![Effect::Copy(format!("noted:{id}"))]),
-                Action::Tick | Action::SetStatus => {
-                    table.loading = Some((id, entry.hash, action));
+                Action::Tick => {
+                    if table.ticks.contains_key(&id) {
+                        return Some(vec![]);
+                    }
+                    table.ticks.insert(
+                        id,
+                        Tick {
+                            hash: entry.hash,
+                            submitted: false,
+                        },
+                    );
+                    return Some(vec![Effect::LoadItem(id)]);
+                }
+                Action::SetStatus => {
+                    table.status_lookup = Some((id, entry.hash));
                     return Some(vec![Effect::LoadItem(id)]);
                 }
                 Action::Rename => {
