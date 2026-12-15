@@ -17,7 +17,10 @@ pub(super) fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 }
 
 fn unexpected(path: &Path) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("unexpected file type at {}", path.display()))
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("unexpected file type at {}", path.display()),
+    )
 }
 
 /// Resolve a store-relative file, checking every existing component with lstat.
@@ -28,18 +31,30 @@ pub(super) fn file_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
     while let Some(part) = components.next() {
         path.push(part);
         if let Some(meta) = optional(fs::symlink_metadata(&path))? {
-            let valid = if components.peek().is_some() { meta.is_dir() } else { meta.is_file() };
-            if !valid { return Err(unexpected(&path)); }
+            let valid = if components.peek().is_some() {
+                meta.is_dir()
+            } else {
+                meta.is_file()
+            };
+            if !valid {
+                return Err(unexpected(&path));
+            }
         }
     }
     Ok(path)
 }
 
 pub(super) fn read_doc(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
-    let Some(file) = optional(File::open(path))? else { return Ok(None) };
+    let Some(file) = optional(File::open(path))? else {
+        return Ok(None);
+    };
     let mut bytes = Vec::new();
     file.take(MAX_DOC_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_DOC_BYTES { return Err(StoreError::TooLarge { limit: MAX_DOC_BYTES }); }
+    if bytes.len() as u64 > MAX_DOC_BYTES {
+        return Err(StoreError::TooLarge {
+            limit: MAX_DOC_BYTES,
+        });
+    }
     Ok(Some(bytes))
 }
 
@@ -48,7 +63,9 @@ pub(super) fn hash_file(file: File) -> io::Result<Hash> {
     let mut hasher = Hasher::new();
     loop {
         let buf = reader.fill_buf()?;
-        if buf.is_empty() { return Ok(hasher.finish()); }
+        if buf.is_empty() {
+            return Ok(hasher.finish());
+        }
         hasher.update(buf);
         let len = buf.len();
         reader.consume(len);
@@ -58,7 +75,10 @@ pub(super) fn hash_file(file: File) -> io::Result<Hash> {
 /// Replaces `path` atomically: writes a temporary file in the same directory, flushes it and
 /// renames it over `path`. Creates missing parent directories.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.write_all(bytes)?;
@@ -79,7 +99,12 @@ impl Lock {
     pub(crate) fn acquire(store_dir: &Path) -> io::Result<Lock> {
         let path = file_path(store_dir, Path::new(".noted/lock"))?;
         fs::create_dir_all(store_dir.join(crate::config::STATE_DIR))?;
-        let file = File::options().read(true).write(true).create(true).truncate(false).open(path)?;
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
         fs4::FileExt::lock(&file)?;
         Ok(Lock { _file: file })
     }

@@ -10,7 +10,7 @@ use crate::hash::Hash;
 use crate::item::FormatError;
 use crate::limits::MAX_BLOB_BYTES;
 use crate::path::DocPath;
-use crate::store::{fsio, StoreError};
+use crate::store::{StoreError, fsio};
 use crate::workflow::{field_error, utf8_text};
 
 /// The content of `blobs/<aa>/<sha256>.json`. Immutable once written.
@@ -32,11 +32,23 @@ pub struct BlobMeta {
 impl BlobMeta {
     /// Reads a description doc.
     pub fn parse(bytes: &[u8]) -> Result<BlobMeta, FormatError> {
-        let meta: Self = serde_json::from_str(utf8_text(bytes)?).map_err(|e| field_error("description", &e.to_string()))?;
-        if meta.schema != crate::config::SCHEMA { return Err(field_error("schema", "unsupported blob description schema")); }
-        if meta.size > MAX_BLOB_BYTES { return Err(field_error("size", "exceeds the blob size limit")); }
-        if !meta.media_type.split_once('/').is_some_and(|(ty, sub)| token(ty) && token(sub)) {
-            return Err(field_error("media_type", "expected a media type without parameters"));
+        let meta: Self = serde_json::from_str(utf8_text(bytes)?)
+            .map_err(|e| field_error("description", &e.to_string()))?;
+        if meta.schema != crate::config::SCHEMA {
+            return Err(field_error("schema", "unsupported blob description schema"));
+        }
+        if meta.size > MAX_BLOB_BYTES {
+            return Err(field_error("size", "exceeds the blob size limit"));
+        }
+        if !meta
+            .media_type
+            .split_once('/')
+            .is_some_and(|(ty, sub)| token(ty) && token(sub))
+        {
+            return Err(field_error(
+                "media_type",
+                "expected a media type without parameters",
+            ));
         }
         Ok(meta)
     }
@@ -52,7 +64,9 @@ impl BlobMeta {
 }
 
 fn token(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
 pub(super) fn blob_path(dir: &Path, hash: &Hash) -> io::Result<PathBuf> {
@@ -76,19 +90,41 @@ pub struct BlobWriter {
 impl BlobWriter {
     pub(super) fn new(dir: &Path) -> io::Result<Self> {
         let staging = fsio::file_path(dir, Path::new("blobs/.staging"))?;
-        let parent = staging.parent().ok_or_else(|| io::Error::other("missing blob directory"))?;
+        let parent = staging
+            .parent()
+            .ok_or_else(|| io::Error::other("missing blob directory"))?;
         fs::create_dir_all(parent)?;
-        Ok(Self { dir: dir.into(), file: tempfile::NamedTempFile::new_in(parent)?, hasher: Default::default(), size: 0, too_large: false })
+        Ok(Self {
+            dir: dir.into(),
+            file: tempfile::NamedTempFile::new_in(parent)?,
+            hasher: Default::default(),
+            size: 0,
+            too_large: false,
+        })
     }
     /// Ends the blob and moves it into place. With `expect`, a different hash discards the
     /// bytes and gives [`StoreError::BlobMismatch`].
     pub fn finish(self, expect: Option<&Hash>) -> Result<Hash, StoreError> {
-        if self.too_large { return Err(StoreError::TooLarge { limit: MAX_BLOB_BYTES }); }
+        if self.too_large {
+            return Err(StoreError::TooLarge {
+                limit: MAX_BLOB_BYTES,
+            });
+        }
         let found = self.hasher.finish();
-        if let Some(&expected) = expect && expected != found { return Err(StoreError::BlobMismatch { expected, found }); }
+        if let Some(&expected) = expect
+            && expected != found
+        {
+            return Err(StoreError::BlobMismatch { expected, found });
+        }
         let path = blob_path(&self.dir, &found)?;
-        if let Some(existing) = fsio::optional(File::open(&path))? && fsio::hash_file(existing)? == found { return Ok(found); }
-        if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
+        if let Some(existing) = fsio::optional(File::open(&path))?
+            && fsio::hash_file(existing)? == found
+        {
+            return Ok(found);
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         self.file.as_file().sync_all()?;
         self.file.persist(path).map_err(|e| e.error)?;
         Ok(found)
@@ -104,7 +140,9 @@ impl io::Write for BlobWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if self.too_large || buf.len() as u64 > MAX_BLOB_BYTES - self.size {
             self.too_large = true;
-            return Err(io::Error::other(StoreError::TooLarge { limit: MAX_BLOB_BYTES }));
+            return Err(io::Error::other(StoreError::TooLarge {
+                limit: MAX_BLOB_BYTES,
+            }));
         }
         let written = self.file.write(buf)?;
         self.hasher.update(&buf[..written]);

@@ -2,9 +2,14 @@
 //! the cache `.noted/index.json` of sizes, modification times and hashes.
 
 use std::collections::BTreeMap;
+use std::fs::{self, File, Metadata};
+use std::io;
+use std::path::Path;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+use super::{ACTOR_FS, Change, Store, StoreError, fsio, journal::Journal};
 use crate::hash::Hash;
 use crate::path::DocPath;
 
@@ -24,6 +29,126 @@ pub(crate) struct FileStamp {
     pub size: u64,
     /// Modification time in nanoseconds since the Unix epoch.
     pub mtime_ns: i128,
+    // Replacements, including those that preserve size and mtime, invalidate the cache.
+    #[cfg(unix)]
+    pub inode: u64,
+    #[cfg(unix)]
+    pub ctime: (i64, i64),
     /// The hash of the bytes at that time.
     pub hash: Hash,
+}
+
+fn timestamp(time: SystemTime) -> i128 {
+    match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(d) => d.as_nanos() as i128,
+        Err(e) => -(e.duration().as_nanos() as i128),
+    }
+}
+
+impl FileStamp {
+    fn of(meta: &Metadata, hash: Hash) -> io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            size: meta.len(),
+            mtime_ns: timestamp(meta.modified()?),
+            hash,
+            #[cfg(unix)]
+            inode: meta.ino(),
+            #[cfg(unix)]
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+}
+
+// Enumerate only directories in the layout, using lstat even for directory entries. Never
+// recurse into device state, unrelated subtrees, raw blobs or links.
+fn walk(
+    root: &Path,
+    relative: &Path,
+    visit: &mut impl FnMut(DocPath) -> io::Result<()>,
+) -> io::Result<()> {
+    for entry in fs::read_dir(root.join(relative))? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let path = relative.join(entry.file_name());
+        let Some(text) = path.to_str() else { continue };
+        if kind.is_file() {
+            if let Ok(doc) = DocPath::parse(text) {
+                visit(doc)?;
+            }
+        } else if kind.is_dir()
+            && (matches!(text, "items" | "workflows" | "blobs")
+                || text.strip_prefix("blobs/").is_some_and(|s| {
+                    s.len() == 2
+                        && s.bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                }))
+        {
+            walk(root, &path, visit)?;
+        }
+    }
+    Ok(())
+}
+
+/// Snapshot the disk state, retaining even unparseable or oversized documents in the feed.
+pub(super) fn scan(store: &Store) -> Result<ScanCache, StoreError> {
+    let path = fsio::file_path(store.dir(), Path::new(".noted/index.json"))?;
+    let previous = fsio::optional(File::open(&path))?
+        .and_then(|file| serde_json::from_reader::<_, ScanCache>(io::BufReader::new(file)).ok())
+        .filter(|c| c.schema == 1);
+    let mut cache = ScanCache {
+        schema: 1,
+        files: BTreeMap::new(),
+    };
+    walk(store.dir(), Path::new(""), &mut |doc| {
+        let Some(file) = fsio::optional(File::open(store.path(&doc)?))? else {
+            return Ok(());
+        };
+        let meta = file.metadata()?;
+        let old = previous.as_ref().and_then(|c| c.files.get(&doc));
+        if let Some(old) = old
+            && &FileStamp::of(&meta, old.hash)? == old
+        {
+            cache.files.insert(doc, old.clone());
+        } else {
+            cache
+                .files
+                .insert(doc, FileStamp::of(&meta, fsio::hash_file(file)?)?);
+        }
+        Ok(())
+    })?;
+    if previous.as_ref() != Some(&cache) {
+        fsio::write_atomic(
+            &path,
+            &serde_json::to_vec(&cache).map_err(io::Error::other)?,
+        )?;
+    }
+    Ok(cache)
+}
+
+pub(super) fn run(
+    store: &Store,
+    journal: &mut Journal,
+    file: &mut File,
+) -> Result<Vec<Change>, StoreError> {
+    let cache = scan(store)?;
+    let deleted: Vec<_> = journal
+        .latest
+        .values()
+        .filter(|c| c.hash.is_some() && !cache.files.contains_key(&c.path))
+        .map(|c| c.path.clone())
+        .collect();
+    let mut changes = Vec::new();
+    for (doc, hash) in cache
+        .files
+        .into_iter()
+        .map(|(p, s)| (p, Some(s.hash)))
+        .chain(deleted.into_iter().map(|p| (p, None)))
+    {
+        if let Some(change) = journal.observe(file, &doc, hash, ACTOR_FS)? {
+            changes.push(change);
+        }
+    }
+    Ok(changes)
 }
