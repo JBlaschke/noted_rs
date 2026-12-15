@@ -1,25 +1,87 @@
-//! The tree browser: `GET /tree` and `GET /tree/{id}`.
-
-// Stub of WP-00: WP-32 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
-use axum::extract::{Path, State};
-use axum::response::Response;
-
+//! Tree navigation shared by the browser and item sidebar.
 use crate::app::AppState;
 use crate::auth::SignedIn;
-use crate::pages::layout::{self, PageError};
+use crate::pages::layout::{self, Layout, PageError, Tab};
+use axum::extract::{Path, State};
+use axum::response::{IntoResponse, Response};
+use maud::{Html, html};
+use noted_core::{Entry, Index, ItemId};
 
-/// `GET /tree`: the whole tree.
-pub async fn tree(State(state): State<AppState>, user: SignedIn) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("Tree"))
+pub(super) fn item_link(entry: &Entry) -> Html {
+    html! { a href={"/items/" (entry.id)} { (&entry.title) } }
 }
 
-/// `GET /tree/{id}`: the subtree of one item.
+// An explicit stack also works for a deeply nested user-created tree. Only fixed
+// structural tags bypass Maud; every item-derived fragment goes through html!.
+fn branches(index: &Index, roots: &[ItemId]) -> Html {
+    let mut out = String::from("<ul>");
+    let mut stack: Vec<_> = roots.iter().rev().map(Some).collect();
+    while let Some(node) = stack.pop() {
+        let Some(id) = node else {
+            out.push_str("</ul></details></li>");
+            continue;
+        };
+        let Some(entry) = index.get(id) else { continue };
+        let label = html! { (item_link(entry)) " " (layout::progress(index.rollup(id))) };
+        let children = index.children(id);
+        if children.is_empty() {
+            out.push_str(&html! {li {(label)}}.into_string());
+        } else {
+            out.push_str("<li><details id=\"tree-");
+            out.push_str(&id.to_string());
+            out.push_str("\" open><summary>");
+            out.push_str(&label.into_string());
+            out.push_str("</summary><ul>");
+            stack.push(None);
+            stack.extend(children.iter().rev().map(Some));
+        }
+    }
+    out.push_str("</ul>");
+    Html::from_already_escaped(out)
+}
+
+pub(super) fn browser(index: &Index, root: Option<ItemId>) -> Html {
+    html! { nav.tree-browser aria-label="Item tree" {
+        (branches(index, root.as_ref().map(std::slice::from_ref).unwrap_or(index.roots())))
+        @if root.is_none() && !index.lost().is_empty() { h2 {"Lost and found"} (branches(index,index.lost())) }
+        @if root.is_none() && !index.unreadable().is_empty() { h2 {"Unreadable items"} ul { @for bad in index.unreadable() { li {(bad.path) ": " (bad.error)} } } }
+    } }
+}
+
+async fn page(
+    state: AppState,
+    user: SignedIn,
+    root: Option<ItemId>,
+) -> Result<Response, PageError> {
+    let index = state.blocking(|store, _| Index::build(store)).await?;
+    if root.is_some_and(|id| index.get(&id).is_none()) {
+        return Err(PageError::NotFound);
+    }
+    Ok(layout::page(
+        &Layout {
+            title: "Tree",
+            tab: Some(Tab::Tree),
+            user: Some(&user),
+            has_remote: state.has_remote(),
+        },
+        browser(&index, root),
+    )
+    .into_response())
+}
+/// Browse all items, including lost items.
+pub async fn tree(State(state): State<AppState>, user: SignedIn) -> Result<Response, PageError> {
+    page(state, user, None).await
+}
+/// Browse a single subtree.
 pub async fn subtree(
     State(state): State<AppState>,
     user: SignedIn,
     Path(id): Path<String>,
 ) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("Tree"))
+    page(
+        state,
+        user,
+        Some(id.parse().map_err(|_| PageError::NotFound)?),
+    )
+    .await
 }
