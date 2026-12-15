@@ -77,19 +77,26 @@
         const replacement = fresh.querySelector(part);
         if (old && replacement && !holdsDraft(old)) old.replaceWith(replacement);
       }
-      for (const row of article.querySelectorAll('[data-stage-row]')) {
-        const current = fresh.querySelector(`[data-stage-row="${CSS.escape(row.dataset.stageRow)}"]`);
-        if (!current) continue;
-        if (!saved || holdsDraft(row)) row.querySelector('h3').replaceWith(current.querySelector('h3'));
-        if (!saved) continue;
-        if (!holdsDraft(row)) row.replaceWith(current);
-        else {
-          for (const control of row.querySelectorAll(':scope > form')) {
-            const counterpart = current.querySelector(control.querySelector('select') ? 'select' : 'button[name=status]');
-            if (!drafts.has(control) && counterpart) control.replaceWith(counterpart.form);
-          }
+      const rows = new Map([...article.querySelectorAll('[data-stage-row]')].map(row => [row.dataset.stageRow, row]));
+      let anchor = article.querySelector('[data-stages] > form');
+      for (const current of [...fresh.querySelectorAll('[data-stage-row]')].reverse()) {
+        const row = rows.get(current.dataset.stageRow);
+        rows.delete(current.dataset.stageRow);
+        if (!row || (saved && !holdsDraft(row))) {
+          anchor.before(current);
+          row?.remove();
+          anchor = current;
+        } else {
+          // A kept options form must still submit its observed version. The heading
+          // and quick checkbox are independent of it and follow the current stage.
+          row.querySelector('h3').replaceWith(current.querySelector('h3'));
+          const quick = row.querySelector(':scope > [data-stage-form]');
+          if (!holdsDraft(quick)) quick.replaceWith(current.querySelector(':scope > [data-stage-form]'));
+          if (!holdsDraft(row) && row.nextElementSibling !== anchor) anchor.before(row);
+          anchor = row;
         }
       }
+      for (const removed of rows.values()) if (!holdsDraft(removed)) removed.remove();
       if (!saved) return;
       for (const control of article.querySelectorAll('[data-stages] > form')) {
         const action = control.getAttribute('action');
@@ -257,7 +264,6 @@
       seq = JSON.parse(event.data).seq;
       void refresh();
     });
-
   }
   function disconnect() {
     events?.close();

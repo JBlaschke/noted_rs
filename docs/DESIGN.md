@@ -2589,8 +2589,11 @@ allow_private = false
   and `data-advance-form` (posted with `fetch`; the live regions of the page are then fetched
   again, so a card changes its column without a page load) and `data-autosubmit` (a filter
   `<select>` that submits its form on change; the form keeps its button for use without
-  JavaScript). On an item, `data-item-heading`, `data-item-values`, `data-activity-count`, `data-state-form` and
-  `data-activity-list`, together with `data-item-body`, `data-child-items` and `data-linked-items`, refresh alongside the stages even when an open form keeps its original version.
+  JavaScript). On an item, `data-item-heading`, `data-item-values`, `data-activity-count`,
+  `data-activity-list`, `data-item-body`, `data-child-items` and `data-linked-items` refresh
+  alongside the stages. An acknowledged stage write also refreshes `data-state-form`. Kept
+  forms retain their original versions. Hidden tabs close their event stream; on return they
+  reconnect and refresh through the same path as a change elsewhere.
   `pages/layout.rs` lists the attributes in its module comment.
 * A web manifest and icon allow "Add to Home Screen". There is no service worker in v1.
 
