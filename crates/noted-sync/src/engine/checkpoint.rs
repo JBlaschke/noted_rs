@@ -8,7 +8,7 @@ use noted_core::store::fsio::write_atomic;
 use noted_core::{DocPath, Hash, ItemId, Store};
 use serde::{Deserialize, Serialize};
 
-use super::{ActionKind, Run, SyncError, fetch, hash};
+use super::{ActionKind, Run, SyncError, hash};
 use crate::state::{self, invalid, optional};
 
 const INTENT: &str = "sync/inflight.json";
@@ -22,8 +22,13 @@ pub(super) enum Step {
         since: u64,
         parked: Option<String>,
     },
-    // The request may have committed, even if no response was received.
+    // Legacy descriptor without a feed position. Re-plan from the last confirmed base.
     Push,
+    // The request may have committed after this completed pull, even without a reply.
+    PushSince {
+        remote: String,
+        seq: u64,
+    },
     // Only the base and state remain. Never replay the local or HTTP write.
     Adopt,
 }
@@ -83,7 +88,7 @@ impl Checkpoint {
 }
 
 impl Run<'_> {
-    pub(super) fn recover(&mut self) -> Result<(), SyncError> {
+    pub(super) fn recover(&mut self, same_timeline_head: Option<u64>) -> Result<(), SyncError> {
         let dir = self.store.state_dir();
         let Some(mut cp): Option<Checkpoint> = state::read_json(&dir.join(INTENT))? else {
             return Ok(());
@@ -96,7 +101,7 @@ impl Run<'_> {
         }
         let applied = match &cp.step {
             Step::Adopt => true,
-            Step::Push => hash(&fetch(self.remote, &cp.path, self.state.store_id)?) == cp.target,
+            Step::Push | Step::PushSince { .. } => self.recover_push(&cp, same_timeline_head)?,
             Step::Pull {
                 result,
                 since,
@@ -128,6 +133,11 @@ impl Run<'_> {
                     Ok(bytes)
                 })
                 .transpose()?;
+            // A recovered Adopt may already have been confirmed by an older client, which
+            // did not record whether it inferred that confirmation from matching hashes.
+            if !matches!(cp.step, Step::Pull { .. }) {
+                self.preserve_match(&cp.path, bytes.as_deref())?;
+            }
             if !self.opts.dry_run {
                 cp.confirm(self.store)?;
             }
@@ -141,6 +151,50 @@ impl Run<'_> {
             Checkpoint::clear(self.store)?;
         }
         Ok(())
+    }
+
+    fn recover_push(&mut self, cp: &Checkpoint, head: Option<u64>) -> Result<bool, SyncError> {
+        let (position, observed) = match (&cp.step, head) {
+            (Step::PushSince { remote, seq }, Some(head))
+                if remote == &self.state.remote && *seq == self.state.last_seq =>
+            {
+                (
+                    Some((remote.clone(), *seq)),
+                    self.observed_push(cp, *seq, head)?,
+                )
+            }
+            _ => (None, false),
+        };
+        // A future return to the original precondition can let a delayed request succeed
+        // even after a retry was acknowledged. Retain exact bytes, including recreations.
+        self.preserve(&cp.path, self.base_bytes(&cp.path)?.as_deref())?;
+        if !observed {
+            // Publish before freeing the shared slot. An empty feed only says "not yet".
+            self.remember(&cp.path, position, cp.target)?;
+        }
+        Ok(observed)
+    }
+
+    // Only a journaled version (including a tombstone) establishes a common base. A GET can
+    // observe a file replacement before the server commits or rolls it back. Do not consume
+    // the pull cursor here: other paths on these pages still have to be applied normally.
+    fn observed_push(&self, cp: &Checkpoint, mut since: u64, head: u64) -> Result<bool, SyncError> {
+        while since < head {
+            let page = self.changes_after(since)?;
+            for change in &page.changes {
+                if change.seq > head {
+                    return Ok(false);
+                }
+                if change.path == cp.path {
+                    return Ok(change.hash == cp.target);
+                }
+            }
+            if !page.more {
+                break;
+            }
+            since = page.seq;
+        }
+        Ok(false)
     }
 
     fn resume_park(
@@ -190,6 +244,13 @@ impl Run<'_> {
         self.record(path, ActionKind::Parked);
         Ok(true)
     }
+}
+
+pub(super) fn unacknowledged_path(store: &Store) -> Result<Option<DocPath>, SyncError> {
+    let cp: Option<Checkpoint> = state::read_json(&store.state_dir().join(INTENT))?;
+    Ok(cp
+        .filter(|c| matches!(c.step, Step::Push | Step::PushSince { .. }))
+        .map(|c| c.path))
 }
 
 pub(crate) fn ensure_park_complete(store: &Store, id: &str) -> Result<(), SyncError> {

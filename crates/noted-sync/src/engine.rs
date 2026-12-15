@@ -15,6 +15,7 @@ use crate::remote::{Remote, RemoteError, protocol};
 use crate::state::{self, DocState, SyncState, invalid};
 
 mod checkpoint;
+mod waiting;
 pub(crate) use checkpoint::ensure_park_complete;
 use checkpoint::{Checkpoint, Step};
 
@@ -42,7 +43,7 @@ pub struct SyncReport {
     pub parked: Vec<Parked>,
     /// The number of pull-and-push rounds.
     pub rounds: u32,
-    /// Local/base differences at completion, plus any unresolved stale pushes of the last round.
+    /// Local/base differences, still-applicable unacknowledged writes, and last-round stale pushes.
     pub pending: Vec<DocPath>,
     /// What happened per doc, in the order it happened.
     pub actions: Vec<SyncAction>,
@@ -86,7 +87,7 @@ pub struct SyncStatus {
     pub last_sync: Option<jiff::Timestamp>,
     /// The server's sequence number up to which changes were pulled.
     pub last_seq: u64,
-    /// The docs whose local version differs from the base: what the next sync pushes.
+    /// Docs with local/base differences or still-applicable unacknowledged writes.
     pub pending: Vec<DocPath>,
     /// The parked conflicts, oldest first.
     pub parked: Vec<Parked>,
@@ -183,6 +184,7 @@ pub fn sync(
         remote,
         opts,
         state,
+        waiting: waiting::load(store)?,
         projected: BTreeMap::new(),
         bases: BTreeMap::new(),
         report: SyncReport {
@@ -190,28 +192,37 @@ pub fn sync(
             ..Default::default()
         },
     };
-    run.recover()?;
+    if rescan {
+        run.invalidate_positions()?;
+    }
+    run.recover((!rescan).then_some(info.seq))?;
     for round in 1..=limits::MAX_SYNC_ROUNDS {
         run.report.rounds = round;
         let rebuilding = rescan && round == 1;
         let seq = run.pull(rebuilding)?;
+        // A push is relative to this completed pull, including when it completed a rescan.
+        if seq != run.state.last_seq || rebuilding {
+            run.state.last_seq = seq;
+            run.save()?;
+        }
+        if rebuilding {
+            run.finish_rescan()?;
+            if !opts.dry_run {
+                std::fs::remove_file(&marker)?;
+            }
+        }
         run.report.pending.clear();
         run.push()?;
-        run.state.last_seq = seq;
-        if rebuilding && !opts.dry_run {
-            run.save()?;
-            std::fs::remove_file(&marker)?;
-        }
         if run.report.pending.is_empty() {
             break;
         }
-        run.save()?;
     }
     if !opts.dry_run && opts.blobs == BlobPolicy::Eager {
         run.fetch_blobs()?;
     }
     let mut remaining = differences(&run.local_hashes()?, Some(&run.state));
     remaining.extend(run.report.pending.drain(..));
+    remaining.extend(waiting::pending(&run.waiting, Some(&run.state)).cloned());
     run.report.pending = remaining.into_iter().collect();
     if !opts.dry_run {
         run.state.last_sync = Some(jiff::Timestamp::now());
@@ -231,7 +242,11 @@ pub fn status(store: &Store) -> Result<SyncStatus, SyncError> {
     })?;
     let state = SyncState::load(store)?;
     let local = store.list()?.into_iter().collect();
-    let pending = differences(&local, state.as_ref());
+    let mut pending = differences(&local, state.as_ref());
+    pending.extend(waiting::pending(&waiting::load(store)?, state.as_ref()).cloned());
+    if let Some(path) = checkpoint::unacknowledged_path(store)? {
+        pending.insert(path);
+    }
     Ok(SyncStatus {
         remote: cfg
             .remote
@@ -437,6 +452,7 @@ struct Run<'a> {
     remote: &'a dyn Remote,
     opts: &'a SyncOptions,
     state: SyncState,
+    waiting: waiting::Waiting,
     // Only dry runs retain projected bytes. A subsequent page or push sees the simulated writes.
     projected: BTreeMap<DocPath, Doc>,
     bases: BTreeMap<DocPath, Option<Vec<u8>>>,
@@ -488,7 +504,8 @@ impl Run<'_> {
         checkpoint::check(checkpoint::Point::Base)?;
         self.set_base_hash(p, bytes.map(Hash::of));
         self.save()?;
-        checkpoint::check(checkpoint::Point::State)
+        checkpoint::check(checkpoint::Point::State)?;
+        self.settled(p, bytes.map(Hash::of))
     }
 
     fn set_base_hash(&mut self, p: &DocPath, h: Option<Hash>) {
@@ -511,6 +528,24 @@ impl Run<'_> {
         });
     }
 
+    fn changes_after(&self, since: u64) -> Result<proto::ChangePage, SyncError> {
+        let page = self.remote.changes(since, limits::MAX_CHANGE_PAGE)?;
+        if page.changes.len() > limits::MAX_CHANGE_PAGE || (page.more && page.changes.is_empty()) {
+            return Err(protocol("invalid change page").into());
+        }
+        let mut seq = since;
+        for change in &page.changes {
+            if change.seq <= seq {
+                return Err(protocol("invalid sequence in change page").into());
+            }
+            seq = change.seq;
+        }
+        if seq != page.seq {
+            return Err(protocol("invalid page cursor").into());
+        }
+        Ok(page)
+    }
+
     fn pull(&mut self, rescan: bool) -> Result<u64, SyncError> {
         let mut cursor = if rescan { 0 } else { self.state.last_seq };
         let mut unseen: BTreeSet<_> = if rescan {
@@ -520,17 +555,9 @@ impl Run<'_> {
         };
         let mut mismatches = BTreeMap::new();
         'feed: loop {
-            let page = self.remote.changes(cursor, limits::MAX_CHANGE_PAGE)?;
-            if page.changes.len() > limits::MAX_CHANGE_PAGE
-                || (page.more && page.changes.is_empty())
-            {
-                return Err(protocol("invalid change page").into());
-            }
+            let page = self.changes_after(cursor)?;
             for change in &page.changes {
-                if change.seq <= cursor || change.seq > page.seq {
-                    return Err(protocol("invalid sequence in change page").into());
-                }
-                if !self.pull_path(&change.path, change.hash)? {
+                if !self.pull_path(&change.path, change.hash, Some(change.seq))? {
                     inconsistent(&mut mismatches, &change.path)?;
                     continue 'feed;
                 }
@@ -538,15 +565,12 @@ impl Run<'_> {
                 unseen.remove(&change.path);
                 cursor = change.seq;
             }
-            if page.seq != cursor {
-                return Err(protocol("invalid page cursor").into());
-            }
             if !page.more {
                 // A disposable journal no longer has tombstones for all the saved bases.
                 // Confirm each such absence against the live document endpoint. A concurrent
                 // recreation has to appear in the feed before its bytes can become a base.
                 while let Some(p) = unseen.pop_first() {
-                    if !self.pull_path(&p, None)? {
+                    if !self.pull_path(&p, None, None)? {
                         inconsistent(&mut mismatches, &p)?;
                         unseen.insert(p);
                         continue 'feed;
@@ -567,7 +591,12 @@ impl Run<'_> {
         }
     }
 
-    fn pull_path(&mut self, p: &DocPath, advertised: Option<Hash>) -> Result<bool, SyncError> {
+    fn pull_path(
+        &mut self,
+        p: &DocPath,
+        advertised: Option<Hash>,
+        seq: Option<u64>,
+    ) -> Result<bool, SyncError> {
         let base = self.base_hash(p);
         if advertised == base {
             return Ok(true);
@@ -587,6 +616,12 @@ impl Run<'_> {
             validate(p, b, self.state.store_id)?;
         } else if p.kind() == DocKind::Config {
             return Err(doc_error(p, "cannot delete store marker"));
+        }
+        if self.observe_attempt(p, seq, r, bytes)? {
+            // The server journal now contains the attempted version. Only move the base:
+            // even an exact local reversion to the old base represents a subsequent edit.
+            self.commit_base(p, bytes)?;
+            return Ok(true);
         }
         loop {
             // Read after GET; the conditional local write below also protects the remainder of planning.
@@ -623,6 +658,9 @@ impl Run<'_> {
             };
             if let Some(b) = &result {
                 validate(p, b, self.state.store_id)?;
+            }
+            if self.at_risk(p, r) && l != result.as_deref().map(Hash::of) {
+                self.preserve(p, local.as_ref().map(|(b, _)| b.as_slice()))?;
             }
             if self.opts.dry_run {
                 self.projected.insert(
@@ -765,8 +803,11 @@ impl Run<'_> {
             return Err(doc_error(p, "cannot delete store marker"));
         }
         if !self.opts.dry_run {
-            let mut cp =
-                Checkpoint::prepare(self.store, self.state.store_id, p, bytes, Step::Push)?;
+            let step = Step::PushSince {
+                remote: self.state.remote.clone(),
+                seq: self.state.last_seq,
+            };
+            let mut cp = Checkpoint::prepare(self.store, self.state.store_id, p, bytes, step)?;
             let expect = b.map_or(Expect::Absent, Expect::Hash);
             let sent = match bytes {
                 Some(b) => self.remote.put_doc(p, b, expect),
@@ -780,13 +821,32 @@ impl Run<'_> {
                     self.report.pending.push(p.clone());
                     return Ok(());
                 }
-                Err(e) => return Err(transfer_error(p, e)),
+                Err(e) => {
+                    // V1 rejects these requests before mutating the doc. Only the current
+                    // checkpoint is discharged; an earlier unanswered request can still arrive.
+                    if matches!(
+                        e,
+                        RemoteError::Unauthorized
+                            | RemoteError::Rejected {
+                                status: 400 | 401 | 403 | 404 | 412 | 413 | 422 | 428,
+                                ..
+                            }
+                    ) && let Err(cleanup) = Checkpoint::clear(self.store)
+                    {
+                        tracing::warn!(path = %p, error = %cleanup, "could not remove refused write checkpoint");
+                    }
+                    return Err(transfer_error(p, e));
+                }
+            }
+            if self.at_risk(p, planned) {
+                self.preserve_match(p, bytes)?;
             }
             cp.confirm(self.store)?;
             self.adopt(p, bytes)?;
             Checkpoint::clear(self.store)?;
         } else {
             self.set_base_hash(p, planned);
+            self.settled(p, planned)?;
         }
         self.record(
             p,
