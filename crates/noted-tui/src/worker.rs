@@ -2,6 +2,8 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -162,9 +164,11 @@ impl StoreJobs {
 
     fn sync(&self) -> Result<noted_sync::SyncReport, SyncError> {
         let remote = noted_sync::open_remote(&self.store)?;
-        let config = noted_core::config::LocalConfig::load(self.store.dir()).map_err(|_| SyncError::State {
-            path: self.store.state_dir().join("local.toml"),
-            reason: "invalid local configuration".into(),
+        let config = noted_core::config::LocalConfig::load(self.store.dir()).map_err(|_| {
+            SyncError::State {
+                path: self.store.state_dir().join("local.toml"),
+                reason: "invalid local configuration".into(),
+            }
         })?;
         let options = SyncOptions {
             dry_run: false,
@@ -212,15 +216,27 @@ impl Jobs for StoreJobs {
                 let _ = progress.send(Msg::SyncStarted);
                 Msg::SyncDone(Box::new(self.sync().map_err(failed)))
             }
-            Job::Status => Msg::SyncStatus(Box::new(noted_sync::status(&self.store).map_err(failed))),
+            Job::Status => {
+                Msg::SyncStatus(Box::new(noted_sync::status(&self.store).map_err(failed)))
+            }
             Job::Conflict { id, action } => {
                 let result = match action {
-                    ConflictAction::Show => noted_sync::read_conflict(&self.store, &id).map(|c| Some(Box::new(c))),
-                    ConflictAction::Restore => noted_sync::restore_conflict(&self.store, &id, &self.actor).map(|_| None),
-                    ConflictAction::Drop => noted_sync::drop_conflict(&self.store, &id).map(|()| None),
+                    ConflictAction::Show => {
+                        noted_sync::read_conflict(&self.store, &id).map(|c| Some(Box::new(c)))
+                    }
+                    ConflictAction::Restore => {
+                        noted_sync::restore_conflict(&self.store, &id, &self.actor).map(|_| None)
+                    }
+                    ConflictAction::Drop => {
+                        noted_sync::drop_conflict(&self.store, &id).map(|()| None)
+                    }
                 };
-                Msg::ConflictDone { id, action, result: result.map_err(failed) }
-            },
+                Msg::ConflictDone {
+                    id,
+                    action,
+                    result: result.map_err(failed),
+                }
+            }
             Job::Archive {
                 id,
                 resource,
@@ -244,25 +260,38 @@ impl Jobs for StoreJobs {
 #[derive(Debug)]
 pub struct Worker {
     jobs: Sender<Job>,
+    sync_queued: Arc<AtomicBool>,
 }
 
 impl Worker {
     /// Starts the thread; every answer is sent to `results`.
     pub fn spawn(mut jobs: Box<dyn Jobs>, results: Sender<Msg>) -> Worker {
         let (sender, receiver) = mpsc::channel();
+        let sync_queued = Arc::new(AtomicBool::new(false));
+        let running = Arc::clone(&sync_queued);
         std::thread::spawn(move || {
             for job in receiver {
+                let is_sync = job == Job::Sync;
                 let answer = jobs.run(job, &results);
+                if is_sync {
+                    running.store(false, Ordering::Release);
+                }
                 if results.send(answer).is_err() {
                     break;
                 }
             }
         });
-        Worker { jobs: sender }
+        Worker {
+            jobs: sender,
+            sync_queued,
+        }
     }
 
     /// Queues a job. Jobs run one after the other.
     pub fn submit(&self, job: Job) {
+        if job == Job::Sync && self.sync_queued.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let _ = self.jobs.send(job);
     }
 }
