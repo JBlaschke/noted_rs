@@ -5,15 +5,12 @@ use crate::pages::layout::{self, Layout, PageError, Tab};
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use maud::{Html, html};
-use noted_core::{Entry, Index, ItemId};
-
-pub(super) fn item_link(entry: &Entry) -> Html {
-    html! { a href={"/items/" (entry.id)} { (&entry.title) } }
-}
+use noted_core::{Index, ItemId};
 
 // An explicit stack also works for a deeply nested user-created tree. Only fixed
 // structural tags bypass Maud; every item-derived fragment goes through html!.
 fn branches(index: &Index, roots: &[ItemId]) -> Html {
+    let today = jiff::tz::Offset::UTC.to_datetime(jiff::Timestamp::now()).date();
     let mut out = String::from("<ul>");
     let mut stack: Vec<_> = roots.iter().rev().map(Some).collect();
     while let Some(node) = stack.pop() {
@@ -22,7 +19,7 @@ fn branches(index: &Index, roots: &[ItemId]) -> Html {
             continue;
         };
         let Some(entry) = index.get(id) else { continue };
-        let label = html! { (item_link(entry)) " " (layout::progress(index.rollup(id))) };
+        let label = html! { span.tree-row { (layout::item_ref(index, entry)) (layout::due_date(entry.todo.as_ref().and_then(|t| t.due), today)) (layout::tags(&entry.tags)) a.btn.secondary.small href={"/items/new?parent=" (id)} { "Add child" } } };
         let children = index.children(id);
         if children.is_empty() {
             out.push_str(&html! {li {(label)}}.into_string());
@@ -44,7 +41,7 @@ pub(super) fn browser(index: &Index, root: Option<ItemId>) -> Html {
     html! { nav.tree-browser.card aria-label="Item tree" {
         (branches(index, root.as_ref().map(std::slice::from_ref).unwrap_or(index.roots())))
         @if root.is_none() && !index.lost().is_empty() { h2 {"Lost and found"} (branches(index,index.lost())) }
-        @if root.is_none() && !index.unreadable().is_empty() { h2 {"Unreadable items"} ul { @for bad in index.unreadable() { li {(bad.path) ": " (bad.error)} } } }
+        @if root.is_none() && !index.unreadable().is_empty() { h2 {"Unreadable items"} ul { @for bad in index.unreadable() { li title=(bad.path) { (bad.error) } } } }
     } }
 }
 
@@ -53,7 +50,7 @@ async fn page(
     user: SignedIn,
     root: Option<ItemId>,
 ) -> Result<Response, PageError> {
-    let index = state.blocking(|store, _| Index::build(store)).await?;
+    let index = state.index().await?;
     if root.is_some_and(|id| index.get(&id).is_none()) {
         return Err(PageError::NotFound);
     }
