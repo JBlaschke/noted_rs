@@ -362,7 +362,7 @@ the examples of §4.4 and §4.5 are for the reader; both spellings are read.
 ```toml
 # noted.toml — synced
 schema = 1
-id     = "01JF3Z0000000000000000STOR"     # store id; set by `noted init`, never changes
+id     = "01JF3Z0000000000000000ST0R"     # store id; set by `noted init`, never changes
 name   = "Johannes' notes"
 
 [todo]
