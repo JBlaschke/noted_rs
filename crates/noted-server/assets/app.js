@@ -68,7 +68,11 @@
       else article.remove();
     } else if (fresh) {
       // Keep protected forms connected, including their selection and observed hash.
-      for (const part of ['[data-state-form]', '[data-item-heading]', '[data-item-values]', '[data-activity-count]', '[data-activity-list]', '[data-item-actions]', '[data-subtree-progress]', '[data-stages] > p']) {
+      const saved = acknowledged.has(path);
+      const parts = ['[data-item-heading]', '[data-item-values]', '[data-activity-count]', '[data-activity-list]',
+        '[data-item-body]', '[data-child-items]', '[data-linked-items]', '[data-stages] > p'];
+      if (saved) parts.push('[data-item-actions]', '[data-state-form]');
+      for (const part of parts) {
         const old = article.querySelector(part);
         const replacement = fresh.querySelector(part);
         if (old && replacement && !holdsDraft(old)) old.replaceWith(replacement);
@@ -76,6 +80,8 @@
       for (const row of article.querySelectorAll('[data-stage-row]')) {
         const current = fresh.querySelector(`[data-stage-row="${CSS.escape(row.dataset.stageRow)}"]`);
         if (!current) continue;
+        if (!saved || holdsDraft(row)) row.querySelector('h3').replaceWith(current.querySelector('h3'));
+        if (!saved) continue;
         if (!holdsDraft(row)) row.replaceWith(current);
         else {
           for (const control of row.querySelectorAll(':scope > form')) {
@@ -84,6 +90,7 @@
           }
         }
       }
+      if (!saved) return;
       for (const control of article.querySelectorAll('[data-stages] > form')) {
         const action = control.getAttribute('action');
         const replacement = fresh.querySelector(`[data-stages] > form[action="${CSS.escape(action)}"]`);

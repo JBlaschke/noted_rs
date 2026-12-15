@@ -596,12 +596,13 @@ fn detail(
             div.item-columns {
                 @if item.todo.is_some() { div.item-stages.card { (todos::stage_controls(user,item,hash)) } }
                 div.item-main {
-                    section.markdown.card aria-label="Description" { @if markdown.trim().is_empty() { p { "No description yet" } } (Html::from_already_escaped(markdown)) }
-                    section.children.card { h2 { "Child items · " (children.len()) }
+                    section.markdown.card data-item-body aria-label="Description" { @if markdown.trim().is_empty() { p { "No description yet" } } (Html::from_already_escaped(markdown)) }
+                    section.children.card { div data-child-items { h2 { "Child items · " (children.len()) }
                         @let subtree = index.rollup(&item.id);
                         @if subtree.total != 0 { label.progress-label.subtree-progress data-subtree-progress { "This subtree: " (layout::progress(subtree)) } }
                         (links(index,children))
                         @if children.iter().any(|id| index.rollup(id).total > 0) { a href={"/board?parent=" (item.id)} { "Board of this subtree" } }
+                        }
                         @for (kind, caption) in [("note", "Add child note"), ("todo", "Add child todo")] {
                             details data-protect-open { summary { (caption) }
                                 form method="post" action="/items" {
@@ -616,7 +617,7 @@ fn detail(
                             }
                         }
                     }
-                    section.card { h2 { "Linked items" } h3 { "Links from this item" } (links(index,index.links(&item.id)))
+                    section.card data-linked-items { h2 { "Linked items" } h3 { "Links from this item" } (links(index,index.links(&item.id)))
                         div.backlinks { h3 { "Backlinks" } (links(index,index.backlinks(&item.id))) }
                     }
                     (resources(item,hash,user))

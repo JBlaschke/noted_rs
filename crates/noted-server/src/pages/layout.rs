@@ -10,6 +10,7 @@
 //! an open editor/confirmation or focused move form. The script sets `data-message`
 //! on its status region and `data-comparison` on a rejected POST's comparison.
 //! Acknowledged stage writes can refresh `data-stages`, `data-stage-row`,
+//! `data-item-body`, `data-child-items`, `data-linked-items`,
 //! `data-state-form`, `data-item-heading`, `data-item-values`, `data-activity-count`, `data-activity-list`,
 //! `data-item-actions` and `data-subtree-progress` without disturbing open forms.
 

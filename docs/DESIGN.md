@@ -2590,7 +2590,7 @@ allow_private = false
   again, so a card changes its column without a page load) and `data-autosubmit` (a filter
   `<select>` that submits its form on change; the form keeps its button for use without
   JavaScript). On an item, `data-item-heading`, `data-item-values`, `data-activity-count`, `data-state-form` and
-  `data-activity-list` refresh alongside the stages even when an open form keeps its original version.
+  `data-activity-list`, together with `data-item-body`, `data-child-items` and `data-linked-items`, refresh alongside the stages even when an open form keeps its original version.
   `pages/layout.rs` lists the attributes in its module comment.
 * A web manifest and icon allow "Add to Home Screen". There is no service worker in v1.
 
