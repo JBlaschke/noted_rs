@@ -1,28 +1,459 @@
-//! The Item view (§9): one item with stages, body, resources, backlinks and children (the resource parts are WP-52's).
-//!
-//! `handle` and `draw` follow the rules at the top of `crate::app`.
+//! The item, its stages and its links.
 
-// Stub of WP-00: WP-23 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
+use crossterm::event::{KeyCode, KeyModifiers};
+use noted_core::{Expect, Hash, ItemId, StageStatus, index::links, ops::StagesEdit};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::Style,
+    text::{Line, Span},
+    widgets::Paragraph,
+};
+use unicode_width::UnicodeWidthStr;
 
-use ratatui::Frame;
-use ratatui::layout::Rect;
+use crate::{
+    app::{Effect, ItemDetail, Message, Msg, OpRequest, State, ViewId},
+    keymap::{self, Action},
+    widgets::{
+        progress,
+        prompt::{Answer, Prompt},
+    },
+};
 
-use crate::app::{Effect, Msg, State};
+const OWNER: ViewId = ViewId::Item;
 
-/// The state of the Item view. WP-23 adds the fields it needs; every field has a default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    Stage(String),
+    Body(usize),
+    Url(String),
+    Item(ItemId),
+}
+
+#[derive(Debug, Clone)]
+struct Row {
+    line: Line<'static>,
+    target: Option<Target>,
+    section: &'static str,
+}
+
+#[derive(Debug, Clone)]
+struct StagePrompt {
+    item: ItemId,
+    hash: Hash,
+    stage: Option<String>,
+}
+
+/// The requested item and the exact revision presented for editing.
 #[derive(Debug, Clone, Default)]
 pub struct ItemState {
-    _private: (),
+    id: Option<ItemId>,
+    detail: Option<ItemDetail>,
+    error: Option<String>,
+    rows: Vec<Row>,
+    cursor: usize,
+    pending: Option<StagePrompt>,
+    width: u16,
 }
 
-/// Reacts to a message. For a `Msg::Key`, `None` means the view has no use for the key and
-/// the global keys apply; for every other message the two are the same.
+impl ItemState {
+    pub(crate) const READY: bool = true;
+
+    fn target(&self) -> Option<&Target> {
+        self.rows.get(self.cursor)?.target.as_ref()
+    }
+}
+
+/// Handles keys and asynchronous store replies for the item view.
 pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
-    None
+    match msg {
+        Msg::OpenItem(id) => {
+            state.item = ItemState {
+                id: Some(*id),
+                ..Default::default()
+            }
+        }
+        Msg::Reloaded(_) => {
+            let id = state.item.id?;
+            let hash = state.shared.index.get(&id).map(|e| e.hash);
+            if let Some(detail) = &state.item.detail
+                && Some(detail.hash) != hash
+            {
+                state.item.detail = None;
+                if !state.shared.message.as_ref().is_some_and(|msg| msg.error) {
+                    state.shared.message = Some(Message::info("item changed; reloading"));
+                }
+            }
+            // Even an unchanged item can have new backlinks or locally available blobs.
+            return Some(vec![Effect::LoadItem(id)]);
+        }
+        Msg::ItemLoaded(reply) if Some(reply.id) == state.item.id => {
+            match &reply.result {
+                Ok(detail)
+                    if state
+                        .shared
+                        .index
+                        .get(&reply.id)
+                        .is_some_and(|e| e.hash == detail.hash)
+                        && detail.item.id == reply.id =>
+                {
+                    state.item.error = None;
+                    state.item.detail = Some(detail.clone());
+                    rebuild(state);
+                }
+                Ok(_) if state.item.detail.is_some() => (), // Older than the displayed revision.
+                Ok(_) => state.item.error = Some("item changed since the index was read".into()),
+                Err(error) => {
+                    state.item.detail = None;
+                    state.item.error = Some(error.clone());
+                }
+            }
+        }
+        Msg::Resize { .. } if state.item.detail.is_some() => rebuild(state),
+        Msg::Key(key) => {
+            let add = key.code == KeyCode::Char('a') && key.modifiers.is_empty();
+            if add {
+                return stage_action(state, None);
+            }
+            return key_action(state, keymap::action(OWNER, *key)?);
+        }
+        Msg::PromptDone { tag, answer, .. } => {
+            return answer_stage(state.item.pending.take()?, tag, answer).map(op);
+        }
+        _ => return None,
+    }
+    Some(vec![])
 }
 
-/// Draws the view into `area` (the frame without the status line).
+fn op(request: OpRequest) -> Vec<Effect> {
+    vec![Effect::Op {
+        owner: OWNER,
+        request: Box::new(request),
+    }]
+}
+
+fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
+    let item = &mut state.item;
+    let detail = item.detail.as_ref()?;
+    let id = detail.item.id;
+    match action {
+        Action::Down
+        | Action::Up
+        | Action::First
+        | Action::Last
+        | Action::NextTab
+        | Action::PrevTab => {
+            let section = item.rows.get(item.cursor)?.section;
+            let mut choices = item
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.target.is_some());
+            let next = match action {
+                Action::First => choices.next(),
+                Action::Last => choices.next_back(),
+                Action::Down => choices.find(|(i, _)| *i > item.cursor),
+                Action::Up => choices.rfind(|(i, _)| *i < item.cursor),
+                Action::NextTab => choices.find(|(i, r)| *i > item.cursor && section != r.section),
+                _ => choices.rfind(|(i, r)| *i < item.cursor && section != r.section),
+            };
+            if let Some((i, _)) = next {
+                item.cursor = i;
+            }
+        }
+        Action::Edit => return Some(vec![Effect::Edit(id, detail.hash)]),
+        Action::CopyLink => return Some(vec![Effect::Copy(format!("noted:{id}"))]),
+        Action::Open | Action::OpenLink => {
+            let effect = match item.target()? {
+                Target::Item(id) => Effect::Msg(Box::new(Msg::OpenItem(*id))),
+                Target::Url(url) => Effect::OpenUrl(url.clone()),
+                _ => return None,
+            };
+            return Some(vec![effect]);
+        }
+        _ => return stage_action(state, Some(action)),
+    }
+    Some(vec![])
+}
+
+fn stage_action(state: &mut State, action: Option<Action>) -> Option<Vec<Effect>> {
+    let detail = state.item.detail.as_ref()?;
+    let stages = &detail.item.todo.as_ref()?.stages;
+    let stage = match state.item.target() {
+        Some(Target::Stage(id)) => stages.iter().position(|s| &s.id == id),
+        _ => None,
+    };
+    let id = detail.item.id;
+    let expect = Expect::Hash(detail.hash);
+    let prompt = match action {
+        None => Prompt::line(OWNER, "add", "new stage name", ""),
+        Some(Action::Rename) => Prompt::line(OWNER, "rename", "rename stage", &stages[stage?].name),
+        Some(Action::Delete) => Prompt::confirm(
+            OWNER,
+            "remove",
+            &format!("remove stage {}?", stages[stage?].name),
+        ),
+        Some(Action::SetStatus) => {
+            let current = stages[stage?].status;
+            Prompt::choice(
+                OWNER,
+                "status",
+                "stage status",
+                StageStatus::ALL.iter().map(ToString::to_string).collect(),
+                StageStatus::ALL.iter().position(|s| *s == current)?,
+            )
+        }
+        Some(Action::Tick) => {
+            return Some(op(OpRequest::SetStage {
+                id,
+                stage: stages[stage?].id.clone(),
+                status: StageStatus::Done,
+                expect,
+            }));
+        }
+        Some(action @ (Action::ReorderUp | Action::ReorderDown)) => {
+            let i = stage?;
+            let to = if action == Action::ReorderUp {
+                i.saturating_sub(1)
+            } else {
+                (i + 1).min(stages.len() - 1)
+            };
+            if i == to {
+                return Some(vec![]);
+            }
+            return Some(op(OpRequest::EditStages {
+                id,
+                expect,
+                edit: StagesEdit::Move {
+                    stage: stages[i].id.clone(),
+                    to,
+                },
+            }));
+        }
+        _ => return None,
+    };
+    state.item.pending = Some(StagePrompt {
+        item: id,
+        hash: detail.hash,
+        stage: stage.map(|i| stages[i].id.clone()),
+    });
+    state.prompt = Some(prompt);
+    Some(vec![])
+}
+
+fn answer_stage(pending: StagePrompt, tag: &str, answer: &Answer) -> Option<OpRequest> {
+    let id = pending.item;
+    let expect = Expect::Hash(pending.hash);
+    let stage = pending.stage;
+    let edit = match (tag, answer) {
+        ("add", Answer::Text(name)) => StagesEdit::Add {
+            name: name.clone(),
+            after: stage,
+        },
+        ("rename", Answer::Text(name)) => StagesEdit::Rename {
+            stage: stage?,
+            name: name.clone(),
+        },
+        ("remove", Answer::Yes) => StagesEdit::Remove { stage: stage? },
+        ("status", Answer::Choice(i)) => {
+            return Some(OpRequest::SetStage {
+                id,
+                expect,
+                stage: stage?,
+                status: *StageStatus::ALL.get(*i)?,
+            });
+        }
+        _ => return None,
+    };
+    Some(OpRequest::EditStages { id, expect, edit })
+}
+
+fn rebuild(state: &mut State) {
+    let Some(detail) = &state.item.detail else {
+        return;
+    };
+    let width = if state.shared.size.0 == 0 {
+        80
+    } else {
+        state.shared.size.0
+    };
+    let rows = rows(state, detail, width);
+    let old = state.item.target();
+    let cursor = rows
+        .iter()
+        .position(|r| r.target.is_some() && r.target.as_ref() == old)
+        .or_else(|| rows.iter().position(|r| r.target.is_some()))
+        .unwrap_or_default();
+    state.item.rows = rows;
+    state.item.cursor = cursor;
+    state.item.width = width;
+}
+
+fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
+    let item = &detail.item;
+    let index = &state.shared.index;
+    let theme = &state.shared.theme;
+    let title = |id: &ItemId| {
+        index
+            .get(id)
+            .map(|e| e.title.clone())
+            .unwrap_or_else(|| format!("noted:{id}"))
+    };
+    let mut rows = Vec::new();
+    let mut push = |section, target, line| {
+        rows.push(Row {
+            section,
+            target,
+            line,
+        })
+    };
+    push("header", None, Line::from(item.title.clone()));
+    let path = index
+        .ancestors(&item.id)
+        .iter()
+        .map(title)
+        .chain([item.title.clone()])
+        .collect::<Vec<_>>()
+        .join(" / ");
+    push("header", None, Line::styled(path, theme.dim()));
+    if !item.tags.is_empty() {
+        push(
+            "header",
+            None,
+            Line::from(format!("#{}", item.tags.join(" #"))),
+        );
+    }
+    if let Some(todo) = &item.todo {
+        let p = todo.progress();
+        push(
+            "Stages",
+            None,
+            Line::from(format!(
+                "Stages: {}  {} {}  (a: add)",
+                todo.derived_state(),
+                progress::bar(p, progress::CELLS, theme),
+                progress::label(p)
+            )),
+        );
+        for stage in &todo.stages {
+            push(
+                "Stages",
+                Some(Target::Stage(stage.id.clone())),
+                Line::styled(
+                    format!(
+                        "{} {}  {}",
+                        theme.stage(stage.status),
+                        stage.name,
+                        stage.status
+                    ),
+                    theme.status(stage.status),
+                ),
+            );
+        }
+    }
+    if !item.body.is_empty() {
+        push("Body", None, Line::from("Body"));
+        let mut n = 0;
+        for line in tui_markdown::from_str(&item.body).lines {
+            for line in wrap(&line, width) {
+                push("Body", Some(Target::Body(n)), line);
+                n += 1;
+            }
+        }
+    }
+    if !item.resources.is_empty() {
+        push("Resources", None, Line::from("Resources"));
+    }
+    for resource in &item.resources {
+        let archive = match resource.archive {
+            None => "not archived",
+            Some(h) if detail.local_blobs.contains(&h) => "archived locally",
+            Some(_) => "archive unavailable locally",
+        };
+        let label = resource.title.as_deref().unwrap_or(&resource.url);
+        push(
+            "Resources",
+            Some(Target::Url(resource.url.clone())),
+            Line::from(format!("[{archive}] {label}")),
+        );
+    }
+    let links = links::extract(&item.body);
+    if !links.items.is_empty() || !links.urls.is_empty() {
+        push("Links", None, Line::from("Links"));
+    }
+    for url in links.urls {
+        push("Links", Some(Target::Url(url.clone())), Line::from(url));
+    }
+    for (section, ids) in [
+        ("Links", links.items.as_slice()),
+        ("Backlinks", index.backlinks(&item.id)),
+        ("Children", index.children(&item.id)),
+    ] {
+        if section != "Links" && !ids.is_empty() {
+            push(section, None, Line::from(section));
+        }
+        for id in ids {
+            push(section, Some(Target::Item(*id)), Line::from(title(id)));
+        }
+    }
+    rows
+}
+
+// Split rendered Markdown at grapheme boundaries while retaining its span styles.
+fn wrap(line: &Line<'_>, width: u16) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    let mut row = Line::default();
+    let mut cells = 0;
+    for g in line.styled_graphemes(Style::default()) {
+        let w = g.symbol.width();
+        if cells > 0 && cells + w > usize::from(width) {
+            out.push(std::mem::take(&mut row));
+            cells = 0;
+        }
+        if let Some(last) = row.spans.last_mut()
+            && last.style == g.style
+        {
+            last.content.to_mut().push_str(g.symbol);
+        } else {
+            row.spans.push(Span::styled(g.symbol.to_owned(), g.style));
+        }
+        cells += w;
+    }
+    out.push(row);
+    out
+}
+
+/// Draws the item, keeping the cursor visible on short terminals.
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
-    todo!()
+    let item = &state.item;
+    let Some(detail) = &item.detail else {
+        frame.render_widget(
+            Paragraph::new(item.error.as_deref().unwrap_or("loading item")),
+            area,
+        );
+        return;
+    };
+    let resized;
+    let rows = if item.width == area.width {
+        &item.rows
+    } else {
+        resized = rows(state, detail, area.width.max(1));
+        &resized
+    };
+    let cursor = item.cursor.min(rows.len().saturating_sub(1));
+    let start = (cursor + 1).saturating_sub(area.height.into());
+    let lines: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(area.height.into())
+        .map(|(i, row)| {
+            if i == cursor && row.target.is_some() {
+                row.line.clone().patch_style(state.shared.theme.selected())
+            } else {
+                row.line.clone()
+            }
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), area);
 }
