@@ -1,0 +1,34 @@
+---
+source: crates/noted-tui/tests/editor.rs
+expression: s.frame()
+---
+ noted  Cluster notes  Editor
+ ╭Cluster operations ●───────────────────────────╮ Preview
+ │# Shift notes                                  │ # Shift notes
+ │                                               │
+ │Everything about running the cluster.          │ Everything about running the cluster.
+ │                                               │
+ │* [Onboarding](noted:01M6DPMPN23TA05G041K85P5Y0│ - → Onboarding of new users
+ │) of new users                                 │ - the next → Maintenance window in January
+ │* the next [maintenance window](noted:         │
+ │01M8S1XAQ5Y1WSVDHG0MDZ67K9)                    │
+ │                                               │
+ │                                               │
+ │                                               │
+ │                                               │
+ │                                               │
+ │                                               │
+ │                                               │
+ │                                               │
+ │                                               │
+ │                                               │
+ │                                               │
+ │                                               │
+ │                                               │
+ │                                               │
+ │                                               │
+ │                                               │
+ │                                               │
+ │                                               │
+ ╰───────────────────────────────────line 3 col 1╯
+ ctrl-s save · F2 preview · ctrl-o draft · ctrl-u/r undo/redo · esc back

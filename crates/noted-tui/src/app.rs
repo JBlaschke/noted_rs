@@ -188,6 +188,7 @@ pub struct Message {
 enum MessageDisplay {
     Normal,
     Notice,
+    DraftPath,
     ArchiveExport,
     // Keep the current error (e.g. a draft path) alongside only the latest export result.
     ErrorWithExport(String),
@@ -426,6 +427,8 @@ pub enum Msg {
     BlobSaved(Result<(), String>),
     /// Open the body editor on the selected revision.
     OpenEditor(ItemId, Hash),
+    /// Refresh the rendered Markdown after a pause in editor input.
+    RefreshEditorPreview,
     /// A bracketed paste, kept as one event.
     Paste(String),
     /// The path of the saved body draft or its write error.
@@ -660,6 +663,15 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
                 }
                 Msg::Reloaded(snapshot) => state.shared.reload(snapshot),
                 Msg::Failed(error) => state.shared.message = Some(Message::error(error)),
+                Msg::DraftWritten(result) => {
+                    state.shared.message = Some(match result {
+                        Ok(path) => Message {
+                            display: MessageDisplay::DraftPath,
+                            ..Message::info(format!("draft retained at {}", path.display()))
+                        },
+                        Err(err) => Message::error(err),
+                    });
+                }
                 Msg::Go(view) => state.go(*view),
                 Msg::OpenItem(id) => {
                     state.remember();
@@ -865,7 +877,7 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
             line.push_span(" | ");
         }
         line.push_span(msg.text.as_str());
-        footer = if msg.error {
+        footer = if msg.error || msg.display == MessageDisplay::DraftPath {
             crate::theme::wrap(&line, area.width)
         } else {
             vec![line]
@@ -1222,6 +1234,8 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
                 Event::Resize(width, height) => messages.push_back(Msg::Resize { width, height }),
                 _ => (),
             }
+        } else if state.view == ViewId::Editor && state.editor.preview_pending {
+            messages.push_back(Msg::RefreshEditorPreview);
         }
     }
     let draft = (state.view == ViewId::Editor)
