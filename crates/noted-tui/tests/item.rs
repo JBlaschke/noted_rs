@@ -88,6 +88,49 @@ fn archived_copy_opens_as_readable_terminal_text_and_returns_to_the_original() {
 }
 
 #[test]
+fn end_reaches_final_archive_row_above_wrapped_export_error() {
+    use noted_tui::worker::{Job, Jobs, StoreJobs};
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    open(&mut state, &store, TODO);
+    let actions = keys(&mut state, &store, "\t\tjo");
+    let [Effect::OpenBlob(hash)] = actions.as_slice() else {
+        panic!("missing preview")
+    };
+    let mut worker = StoreJobs::new(store.clone(), "fixture");
+    let tx = std::sync::mpsc::channel().0;
+    drive(
+        &mut state,
+        &store,
+        [
+            worker.run(Job::OpenBlob(*hash), &tx),
+            Msg::Resize {
+                width: 32,
+                height: 7,
+            },
+        ],
+    );
+    // Wide cells in the status prefix participate in the same wrapping as the error.
+    state.shared.store_name = "資料集資料集資料集".into();
+    let end = Msg::Key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+    drive(&mut state, &store, [end.clone()]);
+    assert!(render_to_string(&state, 32, 7).contains("account=p0042"));
+    let exports = tempfile::tempdir().unwrap();
+    let dest = exports.path().join("existing");
+    std::fs::write(&dest, b"original").unwrap();
+    let effects = keys(&mut state, &store, &format!("s{}\n", dest.display()));
+    let [Effect::Job(save)] = effects.as_slice() else {
+        panic!("missing export")
+    };
+    let failed = worker.run(save.clone(), &tx);
+    assert!(matches!(failed, Msg::Failed(_)));
+    drive(&mut state, &store, [failed, end]);
+    let screen = render_to_string(&state, 32, 7);
+    assert!(state.shared.message.as_ref().unwrap().error);
+    assert!(screen.contains("account=p0042"), "{screen}");
+    assert_eq!(std::fs::read(dest).unwrap(), b"original");
+}
+
+#[test]
 fn plain_text_preview_preserves_lines_and_marks_its_byte_limit() {
     use noted_core::{BlobMeta, limits::ARCHIVE_PREVIEW_BYTES};
     use noted_tui::worker::{Job, Jobs, StoreJobs};

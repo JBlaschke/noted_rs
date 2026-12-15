@@ -681,7 +681,7 @@ pub fn view(state: &State, frame: &mut Frame) {
     draw_frame(state, frame, draw_body);
 }
 
-fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame, Rect)) {
+pub(crate) fn frame_parts(state: &State, area: Rect) -> ([Rect; 2], Vec<Line<'_>>) {
     let shared = &state.shared;
     let sync = match shared.sync {
         SyncIndicator::Synced => "synced".to_string(),
@@ -716,13 +716,20 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
     }
     let line = Line::from(spans);
     let lines = if shared.message.as_ref().is_some_and(|m| m.error) {
-        crate::theme::wrap(&line, frame.area().width.max(1))
+        crate::theme::wrap(&line, area.width.max(1))
     } else {
         vec![line]
     };
-    let height = lines.len().min(usize::from(frame.area().height)) as u16;
-    let [body, status] =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(height)]).areas(frame.area());
+    let height = lines.len().min(usize::from(area.height)) as u16;
+    (
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(height)]).areas(area),
+        lines,
+    )
+}
+
+fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame, Rect)) {
+    let shared = &state.shared;
+    let ([body, status], lines) = frame_parts(state, frame.area());
     if let Some(preview) = &state.preview {
         preview.draw(&shared.theme, frame, body);
     } else {

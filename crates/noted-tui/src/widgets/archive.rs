@@ -7,7 +7,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
-use crate::app::{Effect, State};
+use crate::app::{Effect, State, frame_parts};
 use crate::theme::Theme;
 use crate::widgets::prompt::{self, Answer, Prompt};
 use crate::worker::Job;
@@ -47,8 +47,7 @@ impl Preview {
     }
 
     pub(crate) fn draw(&self, theme: &Theme, frame: &mut Frame, area: Rect) {
-        let [heading, body] =
-            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+        let [heading, body] = preview_panels(area);
         let controls = if area.width >= 52 {
             "archive preview | s save as | Esc close | j/k scroll"
         } else {
@@ -70,7 +69,14 @@ impl Preview {
     }
 }
 
+fn preview_panels(area: Rect) -> [Rect; 2] {
+    Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area)
+}
+
 pub(crate) fn key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
+    let (width, height) = state.shared.size;
+    let ([body, _], _) = frame_parts(state, Rect::new(0, 0, width, height));
+    let [_, content] = preview_panels(body);
     let Some(preview) = &mut state.preview else {
         return vec![];
     };
@@ -88,8 +94,7 @@ pub(crate) fn key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
     if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
         return vec![];
     }
-    let (_, height) = state.shared.size;
-    let height = height.saturating_sub(2).max(1);
+    let height = content.height;
     let last = preview.last_offset(height);
     let offset = preview.offset.min(last);
     match key.code {
