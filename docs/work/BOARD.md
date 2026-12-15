@@ -34,6 +34,11 @@ For each WP whose dependencies are merged:
 
 At most four WPs run at once (each worktree has its own `target/`). Nothing is pushed.
 
+For the minimum-version build on this Mac, set `tc=$(rustup run 1.88.0 rustc --print sysroot)`
+and run `PATH="$tc/bin:$PATH" RUSTC="$tc/bin/rustc" "$tc/bin/cargo" build --workspace --locked`.
+Check the `rustc` version recorded in the target directory's `.rustc_info.json`. Selecting
+Cargo with `rustup run` alone used the newer Homebrew compiler in earlier local gate runs.
+
 ### Dispatch prompt
 
 ```
@@ -85,13 +90,13 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP | Title | Tier | Sections to read | State | Notes |
 |---|---|---|---|---|---|
 | WP-00 | Workspace skeleton and contract freeze | H | all | merged | `c598910`. One run was cut off by a connection timeout and resumed. Gates re-run by the orchestrator: ok (13 tests). |
-| WP-10 | Ids, position keys, hashes, paths | M | §4.1, §5.1 | merged | `74995a4`. Gates re-run by the orchestrator: ok (48 tests). `PosKey::between` with no key between its bounds (`"A"`, `"A0"`) or with `a >= b` returns `a` + `U`: valid, but not below `b`; callers in WP-16 must not rely on it. |
+| WP-10 | Ids, position keys, hashes, paths | M | §4.1, §5.1 | merged | `74995a4`; long-key follow-up `e56666f`. `PosKey::between` preserves the `a` + `U` fallback for impossible gaps and handles long keys iteratively. On `main`: 234 tests passed (one opt-in benchmark), fmt, Clippy, docs and the locked Rust 1.88 macOS build passed. |
 | WP-11 | Item format | H | §4.2, §4.3, §5.2 | merged | `ce7f8aa`. All 22 readable fixture items are byte-stable. Gates passed (80 tests on `wp/11`, 156 on `main`); locked Rust 1.88 macOS build passed. `parse` preserves stored state and body bytes; operations normalize before writing. |
-| WP-12 | Store | H+ | §4.1, §4.6, §5.3 | merged | `1ec5472`. Independent Sol review approved `60ea5d5` after verifying live path spelling, marker identity, crash recovery and blob integrity. On `main`: fmt, Clippy, docs, 223 workspace tests and the locked Rust 1.88 macOS build passed. |
+| WP-12 | Store | H+ | §4.1, §4.6, §5.3 | merged | `1ec5472`; checked batches `7accf2e` (Sol approved `3be6841`). On `main`: fmt, Clippy, docs, 270 tests passed, two opt-ins ignored, confirmed rustc 1.88.0 macOS build. Fifteen focused Linux tests passed; 1,024-doc replacements improved from 285 to 75 ms and deletes from 125 to 38 ms on arm64 Linux/tmpfs. A separate reconcile cache fix is running on `wp/12-reconcile`. |
 | WP-13 | Index | M | §5.4, §4.2, §4.3 | merged | `8719dc0`. Fixtures verify tree shape, damaged items, rollups, todo views, links and search. The unchanged full 10k benchmark at `7ce9cbb` passed on native Linux/ext4 (six builds, 130.5–139.2 ms); this Mac/APFS missed the target. Integrated: fmt, Clippy, docs, Rust 1.88 macOS build, 228 tests passed and one opt-in benchmark. |
 | WP-14 | Workflows and configuration | L | §4.4, §4.5 | merged | `d5aa3fd`; discovery fix `161df8a`. Both §4.5 examples parse. Discovery requires an exactly spelled regular `noted.toml`; a two-store probe with WP-12 confirmed discovery and open agree on a case-insensitive filesystem. On `main`: fmt, Clippy, docs, 192 tests and the locked Rust 1.88 macOS build passed. |
 | WP-15 | Event log | L | §4.6 | merged | Gates re-run by the orchestrator: ok (66 tests). `to_line` writes `at` in whole seconds; a `moved` line without a `parent` key is skipped; extra keys of a known type are ignored. |
-| WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | running | Astra (medium), `wp/16` from `1e1b58e`. The snapshot supplies a delete's expected hash. Check tuple order for an exact placement when siblings share a key. |
+| WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | review | `4d591dc` guards sibling moves against a changed parent, makes identical archive retries silent, and fits keys to the document limit. Orchestrator verified 271 distinct workspace tests (one opt-in ignored), fmt, Clippy, docs and pinned rustc 1.88.0. All 14 operations integration tests also passed on Linux/tmpfs. Sol is re-reviewing the fixes. |
 | WP-17 | Local commands | M | §6, §9 (glyphs) | todo | |
 | WP-20 | TUI architecture | H | §5.6, §9 | todo | |
 | WP-21 | Tree view | M | §9 | todo | |
@@ -108,11 +113,11 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-41 | Sync API | M | §7.1, §5.3 | todo | |
 | WP-42 | Sync engine | H+ | §5.5, §7 | todo | Regression for §7.2 crash recovery: bodies `B="b\na\na\n"`, `L="L\na\na\n"`, `R="b\na\n"` merge cleanly to `"L\na\n"`; replaying that result as fresh local input instead produces a conflict. Verify identical server bytes and parking after restart, and preserve any intervening local edit. |
 | WP-43 | Sync commands | M | §6, §7 | todo | |
-| WP-44 | Sync in the TUI | M | §9, §5.5 | todo | |
+| WP-44 | Sync in the TUI | M | §9, §5.5 | todo | With `remote.auto_sync = false`, scheduled sync stays off and `u` still starts one full pull/merge/push. |
 | WP-45 | Sync page | L | §10.2, §5.5 | todo | |
-| WP-46 | End-to-end scenarios | H | §6, §7 | todo | |
+| WP-46 | End-to-end scenarios | H | §6, §7, §11 | todo | A core-only probe at `506b412` merged a laptop rename with a server stage tick (progress 1/1, both events retained); divergent titles produced one conflict with the server value. Still verify the §11 case through the TUI and web form: a single manual sync, matching stores, conflict parking and recovery. Needs the TUI views, WP-33 and WP-44. |
 | WP-50 | Blob serving | L | §8 | todo | |
-| WP-51 | Archiver | H | §8, §5.6 | sent back | `8624594` preserves legacy text and standalone CSS byte-for-byte. Sol is reviewing the implementation. The orchestrator's workspace run failed at `tests/command.rs:131`; the same tests passed alone. Astra is fixing the scheduler-sensitive helper test before merge. |
+| WP-51 | Archiver | H | §8, §5.6 | merged | `95391f3`, Sol approved `a9f9d20`. Pinned fetches, byte-exact non-HTML, nested CSS imports, bounded helper cleanup and immutable blob descriptions. On `main`: fmt, Clippy, docs, locked Rust 1.88 macOS build and 258 tests passed (opt-in live fetch and 10k benchmark ignored). |
 | WP-52 | Archive in the front ends | M | §8, §6, §9, §10.2 | todo | The dashboard uses the built-in fetcher whenever private network access is disabled (§8). |
 | WP-60 | Review | R | all | todo | |
 | WP-61 | Fix wave | M or H | per finding | todo | |
@@ -123,10 +128,12 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | Since | Risk | Closed by |
 |---|---|---|
-| WP-00 | The locked Rust 1.88.0 workspace build passed natively on macOS and arm64 Linux. On Debian 12 (glibc 2.36, ext4), native Cargo 1.88.0 built all six crates offline at `60ea5d5`; its crate sources and manifests match `1ec5472`. Hosted x86_64 Ubuntu has not run. | the hosted `ubuntu-latest` `msrv` job on the first push |
+| WP-00 | The locked Rust 1.88.0 workspace build passed natively on macOS and arm64 Linux. On macOS the clean build of `95391f3` explicitly used Cargo **and rustc** 1.88.0 (verified in Cargo's compiler record); this supersedes the earlier Cargo-only checks. On Debian 12 (glibc 2.36, ext4), the native toolchain built all six crates offline at `60ea5d5`; its crate sources and manifests match `1ec5472`. Hosted x86_64 Ubuntu has not run. | the hosted `ubuntu-latest` `msrv` job on the first push |
 | WP-00 | The CI workflow was read, never run. | the first push |
 | WP-00 | `tui-markdown` is built without its highlighting feature (it needs the C library `onig`), so the TUI preview has no code highlighting. | accepted; revisit with WP-70 |
-| WP-13 | The 10k full index meets the one-second target on Linux/ext4. On M4 Max/macOS APFS it took 1.13–2.21 s across four builds. These are after `Store::open`, not cold disk reads; opening and closing 10k files alone took 1.10–1.37 s on this Mac. | Astra (high) is measuring and optimizing real startup on `wp/13-apfs`. Keep exact-name and external-edit handling intact. |
+| WP-13 | The 10k full index meets the one-second target on Linux/ext4; macOS/APFS remains over budget. The follow-up measured 3.227 s first / 1.312 s repeat (after `Store::open`, warm caches); earlier builds took 1.13–2.21 s. Reading and hashing the files without parsing took 1.656 s. Bounded concurrency and an alternate path lookup showed no reliable win; no prototype was merged. | Open. A combined reconcile and index pass could reduce total startup on existing stores. It would not establish sub-second standalone `Index::build` on APFS. |
+| WP-12/13 | A separate APFS `Store::open` + `Index::build` probe took 94.326 s for 10k files new to the journal (91.433 s in open), 5.338 s for an unchanged store, and 7.766 s after 100 body edits. All 100 edits appeared in search. | Profile the first reconcile separately: it currently syncs the journal per changed file. Preserve interruption recovery, gap-free sequences and exact file checks in any optimization. |
+| WP-12 | The broader Linux/tmpfs suite failed `round_trip_with_an_in_place_edit_reconciles_the_returned_file`: a same-size external save reused both timestamps within one kernel clock tick. `read` saw the new bytes while `list` returned the cached old hash. Reproduced on three fresh boots. The reconcile code predates the checked batches. | `wp/12-reconcile`: correct cache eligibility, verify public list/reconcile on Linux, and obtain independent review before sync ships |
 
 ## Decisions taken while orchestrating
 

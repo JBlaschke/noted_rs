@@ -66,10 +66,12 @@ serde_html_form = "0.4"
 # client, archiver
 # TLS through rustls with the ring provider (no aws-lc): callers pass
 # `rustls::crypto::ring::default_provider()` in the agent's TlsConfig.
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier", "gzip", "charset"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier", "gzip"] }
+encoding_rs = "0.8"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 url = "2"
 dom_query = "0.30"
+cssparser = "0.38"
 regex = "1"
 
 # CLI, errors, logs

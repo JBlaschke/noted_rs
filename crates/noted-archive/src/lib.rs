@@ -4,19 +4,22 @@
 //! Everything here is blocking (D19).
 
 #![forbid(unsafe_code)]
-// Stub of WP-00: WP-51 implements this crate and removes this attribute.
-#![allow(unused_variables, dead_code)]
 
 pub mod fetch;
 pub mod guard;
 pub mod inline;
 
-use std::time::Duration;
+mod command;
+mod text;
+
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+use url::{Host, Url};
 
 use noted_core::config::ArchiveConfig;
-use noted_core::{Hash, Store, StoreError, limits};
+use noted_core::{BlobMeta, DocPath, Expect, Hash, Store, StoreError, limits};
 
-pub use fetch::{Fetch, FetchRequest, FetchResponse, HttpFetcher};
+pub use fetch::{Fetch, FetchFailure, FetchRequest, FetchResponse, HttpFetcher};
 
 /// How to archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +53,16 @@ impl ArchiveOptions {
     /// The options that the `[archive]` table of `noted.toml` asks for; `allow_private` comes
     /// from the caller (the server's `archive.allow_private`, false elsewhere).
     pub fn from_config(config: &ArchiveConfig, allow_private: bool) -> ArchiveOptions {
-        todo!()
+        let approved = std::env::var("NOTED_ARCHIVE_COMMAND")
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .filter(|argv| !argv.is_empty() && argv == &config.command);
+        Self {
+            command: approved.unwrap_or_default(),
+            max_bytes: config.max_bytes,
+            allow_private,
+            ..Self::default()
+        }
     }
 }
 
@@ -67,7 +79,7 @@ pub struct Archived {
     pub warnings: Vec<String>,
 }
 
-/// Why a resource was not archived. Nothing was stored.
+/// Why no archive was returned. A failed description write can leave unreferenced blob bytes.
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveError {
     /// Not an absolute `http` or `https` URL.
@@ -135,7 +147,7 @@ pub fn archive_url(
     url: &str,
     opts: &ArchiveOptions,
 ) -> Result<Archived, ArchiveError> {
-    todo!()
+    archive_url_with(store, url, opts, &HttpFetcher::new())
 }
 
 /// As [`archive_url`], with the HTTP layer given by the caller; tests pass canned responses.
@@ -145,5 +157,231 @@ pub fn archive_url_with(
     opts: &ArchiveOptions,
     fetcher: &dyn Fetch,
 ) -> Result<Archived, ArchiveError> {
-    todo!()
+    let mut download = Download {
+        start: Instant::now(),
+        remaining: opts.max_bytes,
+        opts,
+        fetcher,
+    };
+    let url = Url::parse(url).map_err(|_| ArchiveError::BadUrl(url.into()))?;
+    let (url, mut asset, title, warnings) = if opts.command.is_empty() {
+        let inline::Fetched {
+            url,
+            mut asset,
+            encoding,
+        } = download.get(url, limits::MAX_BLOB_BYTES)?;
+        let mut title = None;
+        let mut warnings = Vec::new();
+        if asset.media_type == "text/html" {
+            let (html, encoding) = text::html(&asset.body, encoding);
+            let inlined = download.inline(&html, &url, encoding)?;
+            asset.body = inlined.html.into_bytes();
+            title = inlined.title;
+            warnings = inlined.warnings;
+        }
+        (url, asset, title, warnings)
+    } else {
+        download.addresses(&url)?;
+        let body = command::run(
+            &opts.command,
+            &url,
+            opts.max_bytes.min(limits::MAX_BLOB_BYTES),
+            || download.time_left(),
+        )?;
+        let doc = dom_query::Document::from(text::html(&body, None).0.as_ref());
+        (
+            url,
+            inline::Asset {
+                media_type: "text/html".into(),
+                body,
+            },
+            inline::title(&doc),
+            Vec::new(),
+        )
+    };
+    download.time_left()?;
+    let size = asset.body.len() as u64;
+    if size > limits::MAX_BLOB_BYTES {
+        return Err(ArchiveError::TooLarge {
+            limit: limits::MAX_BLOB_BYTES,
+        });
+    }
+    let blob = store.put_blob(&asset.body)?;
+    let path = DocPath::blob_meta(&blob);
+    let meta = BlobMeta {
+        schema: noted_core::config::SCHEMA,
+        sha256: blob,
+        size,
+        media_type: asset.media_type.clone(),
+        file_name: Some(file_name(&url, &asset.media_type)),
+    };
+    match store.write(&path, &meta.to_bytes(), Expect::Absent, "archive") {
+        Ok(_) => (),
+        Err(err @ StoreError::Stale { .. }) => {
+            // A previous archive (possibly concurrent) owns the immutable description.
+            let existing = store
+                .blob_meta(&blob)?
+                .filter(|meta| meta.size == size)
+                .ok_or(err)?;
+            asset.media_type = existing.media_type;
+        }
+        Err(err) => return Err(err.into()),
+    }
+    Ok(Archived {
+        blob,
+        media_type: asset.media_type,
+        title,
+        warnings,
+    })
+}
+
+fn file_name(url: &Url, media_type: &str) -> String {
+    let name = url
+        .path_segments()
+        .and_then(|mut parts| parts.next_back())
+        .filter(|s| !s.is_empty());
+    let name = name.or_else(|| url.host_str()).unwrap_or("archive");
+    if media_type == "text/html"
+        && !name.to_ascii_lowercase().ends_with(".html")
+        && !name.to_ascii_lowercase().ends_with(".htm")
+    {
+        format!("{name}.html")
+    } else {
+        name.into()
+    }
+}
+
+struct Download<'a> {
+    start: Instant,
+    remaining: u64,
+    opts: &'a ArchiveOptions,
+    fetcher: &'a dyn Fetch,
+}
+
+impl Download<'_> {
+    fn inline(
+        &mut self,
+        html: &str,
+        url: &Url,
+        encoding: &'static encoding_rs::Encoding,
+    ) -> Result<inline::Inlined, ArchiveError> {
+        let mut fatal = None;
+        let mut fetch = |asset: &Url| {
+            if fatal.is_some() {
+                return Err("archive budget exhausted".into());
+            }
+            self.get(asset.clone(), limits::ARCHIVE_MAX_ASSET_BYTES).map_err(|err| {
+                let message = err.to_string();
+                // A single asset can be skipped. Exhausting the shared budget ends the archive.
+                let exhausted = matches!(err, ArchiveError::TooLarge {limit} if limit < limits::ARCHIVE_MAX_ASSET_BYTES);
+                if exhausted || matches!(err, ArchiveError::Timeout(_)) { fatal = Some(err); }
+                message
+            })
+        };
+        let result =
+            inline::inline_resolved(html, url, jiff::Timestamp::now(), encoding, &mut fetch);
+        fatal.map_or(Ok(result), Err)
+    }
+
+    fn time_left(&self) -> Result<Duration, ArchiveError> {
+        self.opts
+            .timeout
+            .checked_sub(self.start.elapsed())
+            .filter(|d| !d.is_zero())
+            .ok_or(ArchiveError::Timeout(self.opts.timeout))
+    }
+
+    fn addresses(&self, url: &Url) -> Result<Vec<IpAddr>, ArchiveError> {
+        let timeout = self.time_left()?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(ArchiveError::BadUrl(url.to_string()));
+        }
+        let addrs = match url.host() {
+            Some(Host::Domain(host)) => self.fetcher.resolve_with_timeout(host, timeout)?,
+            Some(Host::Ipv4(ip)) => vec![ip.into()],
+            Some(Host::Ipv6(ip)) => vec![ip.into()],
+            None => return Err(ArchiveError::BadUrl(url.to_string())),
+        };
+        guard::check(url, &addrs, self.opts.allow_private)?;
+        Ok(addrs)
+    }
+
+    fn get(&mut self, mut url: Url, limit: u64) -> Result<inline::Fetched, ArchiveError> {
+        for hop in 0..=limits::MAX_REDIRECTS {
+            let addrs = self.addresses(&url)?;
+            let max_bytes = self.remaining.min(limit);
+            let request = FetchRequest {
+                url: url.clone(),
+                addrs,
+                max_bytes,
+                timeout: self.time_left()?,
+                user_agent: self.opts.user_agent.clone(),
+            };
+            let result = self.fetcher.get_counted(&request);
+            self.time_left()?;
+            let charge = match &result {
+                Ok(r) => r.body.len() as u64,
+                Err(failure) => failure.body_bytes,
+            };
+            self.remaining = self.remaining.saturating_sub(charge);
+            let response = result.map_err(|failure| failure.error)?;
+            if charge > max_bytes {
+                return Err(ArchiveError::TooLarge { limit: max_bytes });
+            }
+            match response.status {
+                200..=299 => {
+                    let media_type = media_type(response.content_type.as_deref());
+                    return Ok(inline::Fetched {
+                        url,
+                        encoding: response.content_type.as_deref().and_then(text::charset),
+                        asset: inline::Asset {
+                            media_type,
+                            body: response.body,
+                        },
+                    });
+                }
+                301 | 302 | 303 | 307 | 308 => {
+                    if hop == limits::MAX_REDIRECTS {
+                        return Err(ArchiveError::TooManyRedirects);
+                    }
+                    let location = response.location.ok_or_else(|| ArchiveError::Fetch {
+                        url: url.to_string(),
+                        reason: "redirect without location".into(),
+                    })?;
+                    url = url
+                        .join(&location)
+                        .map_err(|_| ArchiveError::BadUrl(location))?;
+                }
+                status => {
+                    return Err(ArchiveError::Http {
+                        url: url.to_string(),
+                        status,
+                    });
+                }
+            }
+        }
+        Err(ArchiveError::TooManyRedirects)
+    }
+}
+
+fn media_type(header: Option<&str>) -> String {
+    let ty = header
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let token = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c))
+    };
+    if ty
+        .split_once('/')
+        .is_some_and(|(a, b)| token(a) && token(b))
+    {
+        ty.to_ascii_lowercase()
+    } else {
+        "application/octet-stream".into()
+    }
 }

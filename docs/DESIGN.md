@@ -93,7 +93,7 @@ is why this is a new tool and not an integration.
 | D10 | **The store keeps a journal** (`.noted/changes.jsonl`): one JSON line per accepted change with a store-wide sequence number. It is the change feed for sync clients and for other local processes. Edits made outside `noted` (an editor, `git checkout`) are found by a reconcile scan and journaled with actor `fs`. |
 | D11 | **Sync is state-based with a three-way merge**, driven by the client: pull changes since the last sequence number, merge with the saved base copy, push with hash preconditions, repeat on a stale push. Rejected: git as transport (needs git on every client, cannot serve the web UI, merges front matter by lines); CRDT libraries such as automerge or loro (the stored form would no longer be plain files); last-writer-wins (silently loses edits). |
 | D12 | **Server wins, nothing is lost.** Changes to different fields, stages or text regions merge. When both sides changed the same thing, the server's value is used and the whole local version is *parked* under `.noted/conflicts/` for the user to inspect, restore or drop. |
-| D13 | **Local-first clients.** The TUI and the CLI always work on a local store and sync it. There is no "remote-only" TUI mode. A phone uses the server's dashboard online. |
+| D13 | **Local-first clients.** The laptop TUI works on a local store, including offline. The phone uses the authoritative server's dashboard online; a form save updates that store immediately. One sync on the laptop (`u` in the TUI or `noted sync`) pulls server edits, merges, and pushes pending local edits. No sync action on the phone is required. |
 | D14 | **Web UI is server-rendered** (maud templates, forms, POST-redirect-GET) and works without JavaScript. One small `app.js` adds live refresh over SSE, ticking a stage without a page load and remembered tree state. One hand-written `app.css`, mobile-first, light and dark. No JS framework, no build step, assets embedded with `include_bytes!`. |
 | D15 | **One Markdown parser**: `pulldown-cmark` for link extraction (core), HTML (web, sanitized with `ammonia`) and the TUI preview (`tui-markdown`). Rejected for v1: depending on `md-render` for GitHub-exact output (it is unpublished and brings the style bundle); it can be added later behind a feature. |
 | D16 | **Archives are blobs**: `blobs/<aa>/<sha256>` plus a small JSON description. HTML pages are stored as one self-contained file with scripts removed. Rejected: the `monolith` crate as a library (it pins every dependency with `=`, which would dictate versions for the whole workspace). An external command can be configured instead (§8). |
@@ -168,11 +168,11 @@ The three TUI helper crates were checked to build on `ratatui-core 0.1`, the cor
 | formats | `serde 1`, `toml 1.2`, `serde_json 1`, `pulldown-cmark 0.13` (feature `html` only), `base64 0.23` (`data:` URIs of the archiver, tokens) |
 | ids, time, hashing | `ulid 3`, `jiff 1.1` (feature `serde`), `sha2 0.11`, `rand 0.10` |
 | files | `tempfile 3` (atomic replace), `fs4 1.1` (advisory lock), `notify 8` + `notify-debouncer-mini 0.7` (the releases 9 and 0.8 need Rust 1.91), `directories 6` |
-| exact file names | `rustix 1.1` (safe native filesystem queries for store lookups; already used by `fs4`) |
+| native OS operations | `rustix 1.1` (exact file names for store lookups; `process` for archive helper groups on macOS and Linux) |
 | merge, search | `diffy 0.5` (three-way text merge), `nucleo-matcher 0.3` (fuzzy match) |
 | TUI | `ratatui 0.30`, `crossterm 0.29` (feature `osc52`), `tui-markdown 0.3` (no default features: its code highlighting needs the C library `onig`), `tui-input 0.15`, `unicode-width 0.2` (column widths) |
 | server | `axum 0.8` (feature `macros`), `tokio 1`, `tokio-stream 0.1` and `futures-util 0.3` (SSE streams), `tokio-util 0.7` (streaming blob bodies), `tower 0.5` (`ServiceExt::oneshot` in tests), `tower-http 0.7`, `maud 0.28` (feature `axum`), `ammonia 4`, `argon2 0.6`, `subtle 2`, `serde_html_form 0.4` (forms with repeated fields, as the workflow editor's) |
-| client, archiver | `ureq 3` (features `rustls-no-provider`, `platform-verifier`, `gzip`, `charset`), `rustls 0.23` (features `ring`, `std`, `tls12`, `logging`), `url 2`, `dom_query 0.30` (the DOM of the archiver; also parses HTML in server tests), `regex 1` (CSS `url()` rewriting; tests) |
+| client, archiver | `ureq 3` (features `rustls-no-provider`, `platform-verifier`, `gzip`; no charset conversion of archive or sync payloads), `encoding_rs 0.8` (decode HTML and stylesheets for rewriting), `rustls 0.23` (features `ring`, `std`, `tls12`, `logging`), `url 2`, `dom_query 0.30` (the DOM of the archiver; also parses HTML in server tests), `cssparser 0.38` (tokenize stylesheet references and decode CSS escapes), `regex 1` (MIME parameters; tests) |
 | CLI, errors, logs | `clap 4.6` (features `derive`, `env`), `anyhow 1`, `thiserror 2`, `tracing 0.1`, `tracing-subscriber 0.3`, `open 5`, `rpassword 7` (reads a password or token without echo), `whoami 2` (OS user and host name for the actor) |
 | tests | `proptest 1`, `insta 1`, `assert_cmd 2`, `predicates 3` |
 
@@ -1234,7 +1234,7 @@ impl ArchiveOptions {
     pub fn from_config(config: &ArchiveConfig, allow_private: bool) -> ArchiveOptions;   // §8: use only host-approved argv
 }
 pub struct Archived { pub blob: Hash, pub media_type: String, pub title: Option<String>, pub warnings: Vec<String> }
-pub enum ArchiveError {                   // not Clone; nothing was stored
+pub enum ArchiveError {                   // not Clone; no successful archive, blob bytes may already exist
     BadUrl(String),                       // not an absolute http or https URL
     Forbidden { url: String, addr: std::net::IpAddr },     // the address rules of §8 step 1
     Resolve { host: String, reason: String },
@@ -1259,8 +1259,11 @@ pub struct FetchResponse { pub status: u16, pub location: Option<String>,
                            pub content_type: Option<String>, pub body: Vec<u8> }
 pub trait Fetch: Send + Sync {
     fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, ArchiveError>;   // an IP literal resolves to itself
+    fn resolve_with_timeout(&self, host: &str, timeout: Duration) -> Result<Vec<IpAddr>, ArchiveError>; // defaults to resolve; blocking resolvers override
     fn get(&self, request: &FetchRequest) -> Result<FetchResponse, ArchiveError>;   // one GET; follows no redirect
+    fn get_counted(&self, request: &FetchRequest) -> Result<FetchResponse, FetchFailure>; // default delegates to get
 }
+pub struct FetchFailure { pub error: ArchiveError, pub body_bytes: u64 }   // charge on failure
 pub struct HttpFetcher { /* private */ }  // Default; the system resolver and ureq
 impl HttpFetcher { pub fn new() -> HttpFetcher; }
 impl Fetch for HttpFetcher { /* … */ }
@@ -1838,16 +1841,27 @@ bar, `noted status` and the Sync page show the number of parked conflicts.
    private, link-local and unique-local addresses, for the first request and for every redirect
    (the server may be asked to fetch on a user's behalf; it must not become a way to read its
    own network).
-2. Fetch with the time and size bounds of D22 and at most 5 redirects.
-3. If an external command is enabled, run its argument vector directly, with `{url}` and `{out}`
-   passed as arguments, and use its output file. Bound the elapsed time and output size as for
-   the built-in archiver.
+2. Fetch with the time and size bounds of D22 and at most 5 redirects. Count decoded body
+   bytes across requests, including partial reads. A pre-body connection failure costs zero;
+   where a failed fetch cannot account for consumed bytes, charge its request allowance.
+3. An enabled external command replaces the built-in HTTP download after the initial URL and
+   address check. Run its argument vector directly, replacing the whole arguments `{url}` and
+   `{out}` with the URL and a temporary HTML output path. Use the helper's single-file HTML as
+   written. Bound elapsed time and output size as for the built-in archiver. On Linux and
+   macOS the helper gets its own process group. Stop remaining members before reaping its
+   leader, including on timeout, excess output or failure. A program that deliberately
+   detaches from the group is outside this supervision.
 4. Otherwise, for `text/html`: parse; remove `<script>`, event-handler attributes and
    `<meta http-equiv=refresh>`; replace stylesheet links by `<style>` and CSS `url()`s, images
    and icons by `data:` URIs (each subject to the address rules, skipped with a warning when it
-   fails or exceeds 5 MiB); add a comment with the source URL and time. Other media types are
+   fails or exceeds 5 MiB). Recursively inline quoted and `url()` CSS imports as UTF-8
+   stylesheet data URLs, keeping the original import order and qualifiers. Resolve each
+   sheet's references against its final URL. Limit nesting to `MAX_REDIRECTS` external
+   stylesheets along any branch; leave failed, cyclic or deeper imports as links with a
+   warning. Add a comment with the source URL and time. Other media types are
    stored as fetched.
-5. `put_blob` and write the description doc; this is where `archive_url` returns. The caller
+5. `put_blob` and write the description doc; this is where `archive_url` returns. A failed
+   description write can leave unreferenced blob bytes; never delete these shared bytes on error. The caller
    then runs `ops::set_archive`, which sets `archive` and `archived_at` on the resource and
    appends an `archived` event.
 
@@ -1895,7 +1909,8 @@ choose a stage status; `m` move (pick a new parent), `J`/`K` reorder among sibli
 * A status line shows the store name, the sync state (`synced`, `3 pending`, `syncing…`,
   `offline`, `2 conflicts`) and the last message.
 * Auto-sync (when `remote.auto_sync`): at start, every `interval`, and 10 s after the last local
-  change. A failed sync shows `offline` and never blocks editing.
+  change. With `remote.auto_sync = false` in the laptop's `.noted/local.toml`, `u` still runs
+  the full pull, merge and push. A failed sync shows `offline` and never blocks editing.
 * The body is not edited inside the TUI in v1; one-line prompts cover titles, tags and stage
   names.
 
@@ -2006,6 +2021,13 @@ allow_private = false
   journal append, reconcile after an outside edit.
 * Sync tests run against a real `noted-server` on port 0 in the same process, and against a
   `Remote` double that fails at a chosen call, to show the four properties of §7.2.
+* Laptop and phone scenario (WP-46): clone the server store onto the laptop with auto-sync off.
+  Rename a todo in the offline TUI and tick a stage of that todo through the server's ordinary
+  web form. Before sync, each store contains only its own edit. Reconnect and run **one** manual
+  TUI sync. The laptop and a fresh GET of the dashboard must both show the new title and stage
+  progress, without any phone sync action; synced docs and event logs agree byte for byte. In
+  the same-field conflict case, the server value wins and the complete local version can be
+  recovered from the laptop (§7.4).
 * Server tests drive the router with `tower::ServiceExt::oneshot` and check status, headers and
   parsed HTML; they cover the Host check, CSRF, stale saves and the no-auth refusal.
 * TUI tests feed `Msg` sequences to `update` and snapshot `view` on ratatui's `TestBackend` with
