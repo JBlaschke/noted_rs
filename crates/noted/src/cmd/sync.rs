@@ -50,20 +50,23 @@ pub fn clone(ctx: &Context, args: &cli::CloneArgs) -> anyhow::Result<()> {
 pub fn remote(ctx: &Context, args: &cli::RemoteArgs) -> anyhow::Result<()> {
     use cli::RemoteCommand::*;
     let store = ctx.store()?;
-    let _lock = match args.command {
-        Show => None,
-        _ => Some(lock_config(&store.state_dir().join("local.toml"))?),
+    let new_remote = match &args.command {
+        Show => {
+            println!("{}", noted_sync::open_remote(&store)?.url());
+            return Ok(());
+        }
+        Set { url } => Some(HttpRemote::new(url, None)?),
+        Remove => None,
     };
+    let _lock = lock_config(&store.state_dir().join("local.toml"))?;
     let mut local = LocalConfig::load(store.dir())?;
-    match &args.command {
-        Show => println!("{}", local.remote.ok_or(SyncError::NoRemote)?.url),
-        Remove => {
+    match new_remote {
+        None => {
             save_token(&store, None)?;
             local.remote = None;
             local.save(store.dir())?;
         }
-        Set { url } => {
-            let remote = HttpRemote::new(url, None)?;
+        Some(remote) => {
             let previous = local
                 .remote
                 .as_ref()

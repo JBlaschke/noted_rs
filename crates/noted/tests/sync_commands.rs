@@ -143,6 +143,36 @@ fn clone_edit_sync_then_inspect_restore_and_drop() {
 }
 
 #[test]
+fn remote_show_validates_manual_configuration_before_display() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let store = Store::init(dir, "test").unwrap();
+    let path = store.state_dir().join("local.toml");
+    let configure = |url: &str| {
+        fs::write(&path, format!("device = 'test'\n[remote]\nurl = '{url}'\n")).unwrap();
+    };
+    configure("https://EXAMPLE.invalid:443/notes/");
+    assert_eq!(
+        output(dir, &["remote", "show"]).trim(),
+        "https://example.invalid/notes"
+    );
+
+    for url in [
+        format!("https://example.invalid/notes?token={TOKEN}"),
+        format!("https://user:{TOKEN}@example.invalid"),
+    ] {
+        configure(&url);
+        assert!(run(dir, &["remote", "show"], "", 1).is_empty());
+    }
+    configure(&format!("https://example.invalid/{TOKEN}"));
+    noted_sync::state::save_token(&store, Some(TOKEN)).unwrap();
+    assert!(run(dir, &["remote", "show"], "", 1).is_empty());
+
+    fs::write(path, format!("[remote]\nurl = '{TOKEN}\n")).unwrap();
+    assert!(run(dir, &["remote", "show"], "", 1).is_empty());
+}
+
+#[test]
 fn remote_changes_preserve_preferences_and_invalidate_credentials() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
