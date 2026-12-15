@@ -122,7 +122,7 @@ fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
     .unwrap();
     reload(&mut state, &store);
     type_text(&mut state, &store, "/waypoint");
-    assert!(render_to_string(&state, 60, 6).contains("› Original result"));
+    assert!(render_to_string(&state, 60, 6).contains("› • Original result"));
 
     ops::create_item(
         &store,
@@ -136,7 +136,7 @@ fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
     .unwrap();
     reload(&mut state, &store);
     let frame = render_to_string(&state, 60, 6);
-    assert!(frame.find("Waypoint\n").unwrap() < frame.find("› Original result").unwrap());
+    assert!(frame.find("Waypoint\n").unwrap() < frame.find("› • Original result").unwrap());
     keys(&mut state, &store, [KeyCode::Enter]);
     assert_eq!(state.view, ViewId::Item);
     assert!(render_to_string(&state, 60, 6).contains("Original result"));
@@ -155,7 +155,7 @@ fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
     let frame = render_to_string(&state, 60, 6);
     assert!(frame.contains("Waypoint"));
     assert!(!frame.contains("Original result"));
-    assert!(!frame.contains("› Waypoint"));
+    assert!(!frame.contains("› • Waypoint"));
     keys(&mut state, &store, [KeyCode::Up, KeyCode::Enter]);
     assert_eq!(state.view, ViewId::Item);
     assert!(render_to_string(&state, 60, 6).contains("Waypoint"));

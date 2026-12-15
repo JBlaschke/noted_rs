@@ -447,6 +447,18 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let mut lines = Vec::new();
     let mut cursor = 0;
     let selected = selection(state);
+    let width = usize::from(list.width);
+    let glyph_columns = if theme.ascii { 3 } else { 1 };
+    let mut widest = 0;
+    let mut cap = width.saturating_sub(2);
+    for (id, depth) in &visible {
+        if let Some(entry) = shared.index.get(id) {
+            let indent = (depth * 2).min(width / 3);
+            widest = widest.max(indent + 3 + glyph_columns + Line::from(entry.title.as_str()).width());
+            cap = cap.min(width.saturating_sub(2 + Line::from(progress_text(state, entry)).width()));
+        }
+    }
+    let bar_column = widest.min(cap);
     for (id, depth) in visible {
         if shared.index.lost().first() == Some(&id) {
             lines.push(theme.heading("Lost and found", None, false));
@@ -454,7 +466,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         if selected == Some(id) {
             cursor = lines.len();
         }
-        if let Some(line) = tree_line(state, id, depth, list.width.into(), selected == Some(id)) {
+        if let Some(line) = tree_line(state, id, depth, width, bar_column, selected == Some(id)) {
             lines.push(line);
         }
     }
@@ -469,6 +481,7 @@ fn tree_line(
     id: ItemId,
     depth: usize,
     width: usize,
+    bar_column: usize,
     selected: bool,
 ) -> Option<Line<'_>> {
     let index = &state.shared.index;
@@ -482,26 +495,13 @@ fn tree_line(
         theme.glyph(e),
         Span::raw(if theme.ascii && e.todo.is_none() { "   " } else { " " }),
     ]);
-    let total = index.rollup(&id);
-    let own = if e.todo.is_some() { e.progress } else { total };
-    let mut counts = String::new();
-    if !own.is_empty() {
-        counts = format!(
-            " {} {}",
-            progress::bar(own, progress::CELLS, theme),
-            progress::label(own)
-        );
-    }
-    if e.todo.is_some() && !total.is_empty() && total != own {
-        counts.push_str(&format!(
-            " tree {} {}",
-            progress::bar(total, progress::CELLS, theme),
-            progress::label(total)
-        ));
-    }
+    let counts = progress_text(state, e);
     let space = width.saturating_sub(2 + line.width() + Line::from(counts.as_str()).width());
-    line.push_span(theme.truncate(&e.title, space));
-    line.push_span(Span::styled(counts, theme.dim()));
+    line.push_span(theme.truncate(&e.title, space.min(bar_column.saturating_sub(line.width()))));
+    if !counts.is_empty() {
+        line.push_span(" ".repeat(bar_column.saturating_sub(line.width())));
+        line.push_span(Span::styled(counts, theme.dim()));
+    }
     if let Some(date) = e.todo.as_ref().and_then(|t| t.due)
         && width >= line.width() + 14
     {
@@ -522,3 +522,25 @@ fn tree_line(
     Some(theme.row(selected, line))
 }
 
+
+fn progress_text(state: &State, e: &noted_core::Entry) -> String {
+    let theme = &state.shared.theme;
+    let total = state.shared.index.rollup(&e.id);
+    let own = if e.todo.is_some() { e.progress } else { total };
+    let mut counts = String::new();
+    if !own.is_empty() {
+        counts = format!(
+            " {} {}",
+            progress::bar(own, progress::CELLS, theme),
+            progress::label(own)
+        );
+    }
+    if e.todo.is_some() && !total.is_empty() && total != own {
+        counts.push_str(&format!(
+            " tree {} {}",
+            progress::bar(total, progress::CELLS, theme),
+            progress::label(total)
+        ));
+    }
+    counts
+}

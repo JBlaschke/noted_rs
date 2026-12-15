@@ -359,7 +359,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         10,
         width,
     ];
-    let format_row = |cells: [&str; 7], styles: [Style; 7]| {
+    let format_row = |cells: [&str; 7], styles: [Style; 7], widths: [usize; 7]| {
         let mut remaining = width;
         let mut parts = vec![];
         for ((cell, w), style) in
@@ -384,11 +384,14 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         }
         Line::from(parts)
     };
+    let mut headings = widths;
+    headings[2] += 3;
+    headings[3] -= 3;
     lines.push(theme.row(
         false,
         format_row(
-            ["", "Title", "Bar", "Done", "Stage", "Due", "Tags"],
-            [theme.dim(); 7],
+            ["", "Title", "Progress", "", "Stage", "Due", "Tags"],
+            [theme.dim(); 7], headings,
         ),
     ));
     let rows = state.shared.index.todos(&table.filter);
@@ -450,7 +453,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
                 Style::default(),
                 theme.due(overdue),
                 theme.dim(),
-            ],
+            ], widths,
         );
         lines.push(theme.row(i == pos, text));
     }

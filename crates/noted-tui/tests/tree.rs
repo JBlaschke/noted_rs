@@ -317,3 +317,16 @@ fn view_frames_at_both_sizes_and_without_colour() {
         }
     }
 }
+
+#[test]
+fn tree_progress_forms_a_column() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    keys(&mut state, &store, "ljlj");
+    state.shared.theme.ascii = true;
+    let frame = render_to_string(&state, 100, 30);
+    let columns: Vec<_> = frame.lines().filter_map(|line| {
+        let tree = line.split('|').next()?;
+        tree.as_bytes().windows(5).position(|w| w.iter().all(|b| matches!(b, b'#' | b'.')))
+    }).collect();
+    assert!(columns.len() >= 5 && columns.windows(2).all(|p| p[0] == p[1]), "{frame}");
+}
