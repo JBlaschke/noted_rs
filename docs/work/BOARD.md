@@ -87,9 +87,9 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-00 | Workspace skeleton and contract freeze | H | all | merged | `c598910`. One run was cut off by a connection timeout and resumed. Gates re-run by the orchestrator: ok (13 tests). |
 | WP-10 | Ids, position keys, hashes, paths | M | §4.1, §5.1 | merged | `74995a4`. Gates re-run by the orchestrator: ok (48 tests). `PosKey::between` with no key between its bounds (`"A"`, `"A0"`) or with `a >= b` returns `a` + `U`: valid, but not below `b`; callers in WP-16 must not rely on it. |
 | WP-11 | Item format | H | §4.2, §4.3, §5.2 | merged | `ce7f8aa`. All 22 readable fixture items are byte-stable. Gates passed (80 tests on `wp/11`, 156 on `main`); locked Rust 1.88 macOS build passed. `parse` preserves stored state and body bytes; operations normalize before writing. |
-| WP-12 | Store | H+ | §4.1, §4.6, §5.3 | running | GPT-6.2-Astra (xhigh) on `wp/12`; independent Sol review before merge. |
+| WP-12 | Store | H+ | §4.1, §4.6, §5.3 | sent back | Sol re-review of `a2297a4` verified event transport, blob repair, explicit tombstones and process-kill recovery. On HFS+, unchanged directory timestamps allowed false tombstones and a marker-ID check to be skipped. Astra is fixing exact path checks. The orchestrator's two-store checklist and event-union probe passed. |
 | WP-13 | Index | M | §5.4, §4.2, §4.3 | todo | |
-| WP-14 | Workflows and configuration | L | §4.4, §4.5 | merged | `d5aa3fd`. Both §4.5 examples are parsed directly from the design after correcting the store ULID (`b6d0d3a`). Orchestrator verified fmt, Clippy, docs and tests (106 on `wp/14`; 124 on `main`). |
+| WP-14 | Workflows and configuration | L | §4.4, §4.5 | merged | `d5aa3fd`; discovery fix `161df8a`. Both §4.5 examples parse. Discovery requires an exactly spelled regular `noted.toml`; a two-store probe with WP-12 confirmed discovery and open agree on a case-insensitive filesystem. On `main`: fmt, Clippy, docs, 192 tests and the locked Rust 1.88 macOS build passed. |
 | WP-15 | Event log | L | §4.6 | merged | Gates re-run by the orchestrator: ok (66 tests). `to_line` writes `at` in whole seconds; a `moved` line without a `parent` key is skipped; extra keys of a known type are ignored. |
 | WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | todo | |
 | WP-17 | Local commands | M | §6, §9 (glyphs) | todo | |
@@ -104,9 +104,9 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-33 | Todos and workflows pages | M | §10.2, §10.3, §4.4 | todo | |
 | WP-34 | Styles and client script | M | §10.3 | todo | |
 | WP-35 | Search page, manifest, icon | L | §10.2, §10.3 | todo | |
-| WP-40 | Three-way merge | H+ | §7.3, §4.2–§4.6, §11 | running | GPT-6.2-Astra (xhigh) on `wp/40`; independent Sol review before merge. |
+| WP-40 | Three-way merge | H+ | §7.3, §4.2–§4.6, §11 | merged | `e3fc4c3`. Independent Sol re-review approved `8750098` after fixes to typed validation and event union. On `main`: fmt, Clippy, docs, 188 workspace tests and the locked Rust 1.88 macOS build passed. |
 | WP-41 | Sync API | M | §7.1, §5.3 | todo | |
-| WP-42 | Sync engine | H+ | §5.5, §7 | todo | |
+| WP-42 | Sync engine | H+ | §5.5, §7 | todo | Regression for §7.2 crash recovery: bodies `B="b\na\na\n"`, `L="L\na\na\n"`, `R="b\na\n"` merge cleanly to `"L\na\n"`; replaying that result as fresh local input instead produces a conflict. Verify identical server bytes and parking after restart, and preserve any intervening local edit. |
 | WP-43 | Sync commands | M | §6, §7 | todo | |
 | WP-44 | Sync in the TUI | M | §9, §5.5 | todo | |
 | WP-45 | Sync page | L | §10.2, §5.5 | todo | |
@@ -134,3 +134,4 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | 2026-12-14 | The owner asked for implementation without answering Q1–Q8 of `DESIGN.md` §12, so the defaults stated there are used. Q1 (stages are checklist steps) is the costly one to change later. |
 | 2026-12-14 | Q7: the Ticket Tracker's `AGENTS.md` is in a private repository and was not copied. `AGENTS.md` here was written for this project by the orchestrator, so WP-00 does not own it. |
 | 2026-12-15 | At the owner's request, use the OpenAI models above for resumed and future WPs and reviews. WP-00, WP-10 and WP-15 had already merged under the previous assignments. |
+| 2026-12-15 | Event logs are copied and merged as bounded bytes: opaque lines and unknown fields/types survive replication and appends. Newly authored events use the typed writer (§4.6). For other rejected docs, §7.2 requires an error with the path, keeping bytes and sync state available for retry. |

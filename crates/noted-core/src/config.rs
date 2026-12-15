@@ -451,7 +451,7 @@ fn load_user_file(path: &Path) -> Result<UserConfig, ConfigError> {
     }
 }
 
-/// The nearest ancestor of `start` (itself included) that holds a `noted.toml`.
+/// The nearest ancestor of `start` (itself included) with a regular file named exactly `noted.toml`.
 pub fn find_store(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
@@ -462,15 +462,15 @@ pub fn find_store(start: &Path) -> Option<PathBuf> {
                 dir
             }
         })
-        .find(|dir| dir.join(STORE_FILE).is_file())
+        .find(|dir| check_store_marker(dir).is_ok())
         .map(Path::to_path_buf)
 }
 
 /// Store discovery of §4.5: `flag` (`--store`), then `env` (`NOTED_STORE`), then
 /// [`find_store`] from `cwd`, then `user.default_store`.
 ///
-/// A flag, an environment value or a default store that names a directory without a
-/// `noted.toml` is an error: the user named that store, so another one is not used instead.
+/// A directory selected by flag, environment or default must contain a regular file named
+/// exactly `noted.toml`; otherwise discovery returns an error for that path.
 /// Relative paths are resolved from `cwd`. An empty flag or environment value counts as not set.
 pub fn discover_store(
     flag: Option<&Path>,
@@ -545,20 +545,29 @@ fn reduce(raw: &str, extra: &[char]) -> String {
     out.trim_matches('-').to_string()
 }
 
-/// The store named by `dir`, if it holds a `noted.toml`.
 fn named_store(dir: &Path) -> Result<PathBuf, ConfigError> {
-    let path = dir.join(STORE_FILE);
-    let result = fs::metadata(&path).and_then(|metadata| {
-        if metadata.is_file() {
-            Ok(dir.to_path_buf())
-        } else {
-            Err(io::Error::new(
+    check_store_marker(dir).map_err(|source| ConfigError::Io {
+        path: dir.join(STORE_FILE),
+        source,
+    })?;
+    Ok(dir.to_path_buf())
+}
+
+fn check_store_marker(dir: &Path) -> io::Result<()> {
+    // A lookup by path can match a differently spelled entry on a case-insensitive filesystem.
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == STORE_FILE {
+            if entry.file_type()?.is_file() {
+                return Ok(());
+            }
+            return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "not a regular file",
-            ))
+            ));
         }
-    });
-    result.map_err(|source| ConfigError::Io { path, source })
+    }
+    Err(io::ErrorKind::NotFound.into())
 }
 
 /// The file at `path`, or `None` when it does not exist.
@@ -1064,9 +1073,97 @@ mod tests {
         let deep = root.path().join("outer/inner/a/b");
         fs::create_dir_all(&deep).expect("a directory");
         assert_eq!(find_store(&deep), Some(inner.clone()));
+        assert_eq!(find_store(&inner.join(STORE_FILE)), Some(inner.clone()));
         assert_eq!(find_store(&inner), Some(inner));
         assert_eq!(find_store(&outer.join("plain")), Some(outer.clone()));
         assert_eq!(find_store(&outer), Some(outer));
+    }
+
+    #[test]
+    fn find_store_skips_a_nested_wrong_case_marker() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let outer = make_store(root.path(), "outer");
+        let inner = outer.join("inner");
+        fs::create_dir_all(inner.join("deep")).expect("nested directories");
+        fs::write(inner.join("NOTED.TOML"), "").expect("a wrong-case marker");
+
+        assert_eq!(find_store(&inner.join("deep")), Some(outer.clone()));
+        assert_eq!(
+            discover_store(None, None, &inner, &UserConfig::default()).expect("found"),
+            outer
+        );
+        assert!(!outer.join(STATE_DIR).exists());
+        assert!(!inner.join(STATE_DIR).exists());
+    }
+
+    #[test]
+    fn explicit_choices_reject_a_wrong_case_marker_without_falling_back() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let exact = make_store(root.path(), "exact");
+        let wrong = root.path().join("wrong");
+        fs::create_dir(&wrong).expect("a directory");
+        fs::write(wrong.join("NOTED.TOML"), "").expect("a wrong-case marker");
+        let user = UserConfig {
+            default_store: Some(PathBuf::from("wrong")),
+            ..UserConfig::default()
+        };
+
+        for result in [
+            discover_store(Some(&wrong), Some(&exact), &exact, &user),
+            discover_store(None, Some(&wrong), &exact, &user),
+            discover_store(None, None, root.path(), &user),
+        ] {
+            assert!(
+                matches!(&result, Err(ConfigError::Io { path, source })
+                    if path == &wrong.join(STORE_FILE) && source.kind() == io::ErrorKind::NotFound),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn discovery_rejects_a_directory_as_the_marker() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let outer = make_store(root.path(), "outer");
+        let inner = outer.join("inner");
+        let marker = inner.join(STORE_FILE);
+        fs::create_dir_all(&marker).expect("a directory at the marker path");
+
+        assert_eq!(find_store(&inner), Some(outer.clone()));
+        let named = discover_store(Some(&inner), None, &outer, &UserConfig::default());
+        assert!(
+            matches!(&named, Err(ConfigError::Io { path, source })
+                if path == &marker && source.kind() == io::ErrorKind::InvalidInput),
+            "{named:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discovery_rejects_a_symlink_marker_and_accepts_a_symlink_root() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let outer = make_store(root.path(), "outer");
+        let inner = outer.join("inner");
+        fs::create_dir(&inner).expect("a directory");
+        let marker = inner.join(STORE_FILE);
+        symlink(outer.join(STORE_FILE), &marker).expect("a symlink marker");
+        let alias = root.path().join("alias");
+        symlink(&outer, &alias).expect("a symlink root");
+
+        assert_eq!(find_store(&inner), Some(outer.clone()));
+        let named = discover_store(Some(&inner), None, &outer, &UserConfig::default());
+        assert!(
+            matches!(&named, Err(ConfigError::Io { path, source })
+                if path == &marker && source.kind() == io::ErrorKind::InvalidInput),
+            "{named:?}"
+        );
+        assert_eq!(find_store(&alias), Some(alias.clone()));
+        assert_eq!(
+            discover_store(Some(&alias), None, root.path(), &UserConfig::default()).expect("found"),
+            alias
+        );
     }
 
     #[test]

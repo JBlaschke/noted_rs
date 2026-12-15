@@ -1668,8 +1668,11 @@ before the file system is touched.
 
    Local writes in this step use `Expect::Hash(L)`; when that fails (another process edited the
    file meanwhile) the path is evaluated again. The order for one path is: park (if needed),
-   write the local file, write the base copy, then `state.json`. After each page, `state.json`
-   also records the page's `seq`.
+   write the local file, write the base copy, then `state.json`. Before replacing the local file,
+   save enough information to recognize the planned merge result and finish adopting its remote
+   base after an interruption. Re-merging an already merged body against the old base can give
+   different bytes or a spurious conflict. Recovery must also preserve edits made after the
+   interruption. Record the page's `seq` only after every change on that page succeeds.
 3. **Push.** For each doc whose local hash differs from its base: `put_doc` with
    `Expect::Hash(B)` (`Absent` when there is no base) or `delete_doc`. On success base := the
    pushed hash. On 412 remember the path. Order: blob bytes that the server lacks, then
@@ -1678,6 +1681,11 @@ before the file system is touched.
    report.
 5. Blobs: with `blobs = "eager"`, fetch every blob whose description doc exists locally and
    whose bytes do not.
+
+If a reconciled doc cannot be transferred because it fails strict validation or exceeds a
+size limit, report the path and cause. Keep the failing path's previous base and the original
+bytes available for repair and retry. An unsuccessful pull does not advance the page cursor;
+an unsuccessful push does not adopt the rejected version.
 
 Properties the tests must show (§11):
 
@@ -1695,7 +1703,10 @@ Properties the tests must show (§11):
 `merge3` is pure and never fails. Three shortcuts on the raw bytes come first: `local == remote`
 → that; `remote == base` → `local`; `local == base` → `remote`. Only then are the versions
 parsed. With `base == None` the base is treated as empty. A value that both sides changed
-differently takes the **remote** value and adds a `Conflict`.
+differently takes the **remote** value and adds a `Conflict`. If a structural merge cannot
+represent the result without loss, including exceeding `MAX_DOC_BYTES`, return the original
+remote bytes and one `*` conflict so the sync engine parks the original local bytes.
+TOML NaNs compare alike, including in item extensions: the canonical writer emits `nan`.
 
 * **Item.** Parse the three versions. For scalar keys (`title`, `parent`, `position`, `kind`,
   `todo.workflow`, `todo.due`, each key of `extra`): take the side that differs from the base.
@@ -1707,11 +1718,22 @@ differently takes the **remote** value and adds a `Conflict`.
   the scalar rule, then `normalize()` derives the rest. Body: equal to the base on one side →
   the other side; else `diffy::merge(base, local, remote)`; if that reports a conflict the body
   is the remote body and a `Conflict` is added. If any version does not parse as an item, the
-  result is the remote bytes with a `Conflict`.
-* **Events (`.jsonl`).** The union of lines by event `id`, sorted by (`at`, `id`). Never a
-  conflict.
+  result is the remote bytes with a `Conflict`. Different item ids or ambiguous short ids are
+  unmergeable. `created` follows the scalar rule. Merge the presence of cancellation (absent
+  in an empty base), not the derived `open`/`done` values. Removing `[todo]` versus editing
+  it conflicts on `todo`: the remote kind and table stay together. If the normalized result's
+  bytes do not parse and pass `Item::validate`, use the `*` fallback.
+* **Events (`.jsonl`).** The union of the three logs by event `id`, sorted by (`at` as an
+  instant, `id`). Eligible lines are events accepted by the §4.6 reader, or JSON objects of
+  unknown type with a valid id, timestamp and string actor and type. As in the reader, the
+  last occurrence of a repeated JSON key is used. No per-event conflicts. For duplicate ids
+  take the last eligible line in base, local, remote traversal order. Keep the winning line's
+  contents, including unknown keys. Append distinct nonempty ineligible lines in byte order;
+  keep a leading blank line if needed so an opaque BOM is not read as a document BOM. Union
+  uses LF line separators.
 * **Config and Workflow (TOML).** Top-level keys follow the scalar rule (`[[stages]]` of a
-  workflow counts as one value).
+  workflow counts as one value). Unreadable TOML or a merged result rejected by the matching
+  `StoreConfig::parse` or `Workflow::parse` uses the `*` fallback.
 * **BlobMeta.** Immutable; if the two differ, the remote bytes, no conflict.
 
 ### 7.4 Parked conflicts
@@ -1878,7 +1900,10 @@ allow_private = false
   are `#[ignore]` and say why.
 * Property tests (`proptest`): `PosKey::between` ordering; `Item::parse(to_bytes(x)) == x`;
   `Item::parse` never panics on arbitrary bytes; `merge3` laws: `merge3(b, x, b) == x`,
-  `merge3(b, b, y) == y`, `merge3(b, x, x) == x`, and the result always parses.
+  `merge3(b, b, y) == y`, `merge3(b, x, x) == x` on arbitrary bytes, without conflicts;
+  for readable versions of the same doc kind the result always parses. For valid, storable
+  item versions of the same id the result must also pass the item writer's checks. A shortcut or `*`
+  fallback can deliberately return unreadable input bytes unchanged.
 * Store tests: stale writes, two threads and two processes writing, a kill between rename and
   journal append, reconcile after an outside edit.
 * Sync tests run against a real `noted-server` on port 0 in the same process, and against a
