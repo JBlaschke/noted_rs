@@ -1655,7 +1655,8 @@ remote bytes and one `*` conflict so the sync engine parks the original local by
   result is the remote bytes with a `Conflict`. Different item ids or ambiguous short ids are
   unmergeable. `created` follows the scalar rule. Merge the presence of cancellation (absent
   in an empty base), not the derived `open`/`done` values. Removing `[todo]` versus editing
-  it conflicts on `todo`: the remote kind and table stay together.
+  it conflicts on `todo`: the remote kind and table stay together. If the normalized result's
+  bytes do not parse and pass `Item::validate`, use the `*` fallback.
 * **Events (`.jsonl`).** The union of the three logs by event `id`, sorted by (`at` as an
   instant, `id`). No per-event conflicts. For duplicate ids take the last line in base, local,
   remote traversal order. Keep the winning line's contents, including unknown types and keys.
@@ -1830,7 +1831,8 @@ allow_private = false
 * Property tests (`proptest`): `PosKey::between` ordering; `Item::parse(to_bytes(x)) == x`;
   `Item::parse` never panics on arbitrary bytes; `merge3` laws: `merge3(b, x, b) == x`,
   `merge3(b, b, y) == y`, `merge3(b, x, x) == x` on arbitrary bytes, without conflicts;
-  for readable versions of the same doc kind the result always parses. A shortcut or `*`
+  for readable versions of the same doc kind the result always parses. For valid, storable
+  item versions of the same id the result must also pass the item writer's checks. A shortcut or `*`
   fallback can deliberately return unreadable input bytes unchanged.
 * Store tests: stale writes, two threads and two processes writing, a kill between rename and
   journal append, reconcile after an outside edit.

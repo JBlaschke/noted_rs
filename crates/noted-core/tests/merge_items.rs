@@ -354,6 +354,44 @@ fn convert(i: &mut Item) {
     i.todo = None;
 }
 fn unchanged(_: &mut Item) {}
+
+#[test]
+fn disjoint_stage_removals_park_local_and_preserve_exact_remote() {
+    let base = Item::parse(BASE.as_bytes()).unwrap();
+    let mut local = base.clone();
+    stages(&mut local).truncate(1);
+    local.body = "local body edit".into();
+    let mut remote = base.clone();
+    drop_first(&mut remote);
+    remote.title = "remote rename".into();
+    local.normalize();
+    remote.normalize();
+    let local = String::from_utf8(local.to_bytes()).unwrap();
+    let remote = String::from_utf8(remote.to_bytes()).unwrap().replacen(
+        "+++\n",
+        "+++\r\n# remote spelling\r\n",
+        1,
+    );
+    for text in [BASE, &local, &remote] {
+        assert!(Item::parse(text.as_bytes()).unwrap().validate().is_empty());
+    }
+    let result = merge3(
+        DocKind::Item,
+        Some(BASE.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+    );
+    assert_eq!(result.bytes, remote.as_bytes());
+    assert!(Item::parse(&result.bytes).unwrap().validate().is_empty());
+    assert_eq!(
+        result.conflicts,
+        [Conflict {
+            key: "*".into(),
+            local: Some(local),
+            remote: Some(remote)
+        }]
+    );
+}
 fn add_stage(i: &mut Item, id: &str) {
     let mut s = todo(i).stage("stage1").unwrap().clone();
     s.id = id.into();

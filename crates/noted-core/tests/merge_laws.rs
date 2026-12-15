@@ -2,7 +2,9 @@
 //! empty, non-UTF-8 and malformed), for every kind. The parse law uses small,
 //! individually readable docs of the same kind, with or without an ancestor.
 //! Item samples share an id but vary the body, title, parent, tags, stages and
-//! cancellation. Other generators vary valid top-level TOML fields, typed event
+//! cancellation. The item writer law uses independently ordered, nonempty stage
+//! subsets and checks the id, doc bound and `Item::validate` on the written bytes.
+//! Other generators vary valid top-level TOML fields, typed event
 //! records (including duplicate ids), and immutable schema-1 blob descriptions.
 
 use noted_core::config::StoreConfig;
@@ -67,7 +69,7 @@ impl Sample {
                 item.parent = (self.flags & 1 == 0).then_some(ItemId::from_parts(0, 1));
                 let todo = item.todo.as_mut().unwrap();
                 todo.stages.rotate_left(usize::from(self.flags % 3));
-                todo.stages.truncate(1 + usize::from(self.flags % 3));
+                todo.stages.truncate(1 + usize::from((self.flags / 3) % 3));
                 todo.stages[0].status = StageStatus::ALL[usize::from(self.flags % 5)];
                 if self.flags & 2 == 0 { todo.state = TodoState::Cancelled; }
                 item.normalize();
@@ -127,6 +129,20 @@ proptest! {
             }
             let result = merge3(kind, base.as_deref(), &local, &remote);
             prop_assert!(parses(kind, &result.bytes), "unreadable {:?}", kind);
+        }
+    }
+
+    #[test]
+    fn valid_item_versions_produce_storable_item_bytes(b in prop::option::of(sample()), l in sample(), r in sample()) {
+        let base = b.map(|s| s.doc(DocKind::Item));
+        let (local, remote) = (l.doc(DocKind::Item), r.doc(DocKind::Item));
+        let id = Item::parse(TODO).unwrap().id;
+        let merged = merge3(DocKind::Item, base.as_deref(), &local, &remote);
+        for bytes in base.iter().chain([&local, &remote, &merged.bytes]) {
+            prop_assert!(bytes.len() as u64 <= noted_core::limits::MAX_DOC_BYTES);
+            let item = Item::parse(bytes).unwrap();
+            prop_assert_eq!(item.id, id);
+            prop_assert!(item.validate().is_empty(), "{:?}", item.validate());
         }
     }
 }

@@ -37,14 +37,11 @@ pub(crate) fn merge(base: Option<&[u8]>, local: &[u8], remote: &[u8]) -> Merged 
         conflicts: &mut conflicts,
     };
     let mut item = combine(versions, &mut fields);
-    if ambiguous_entries(&item) {
-        return unmergeable(local, remote);
-    }
     item.normalize();
     let bytes = item.to_bytes();
-    // Some readable inputs have no readable canonical spelling (e.g. a UTC
-    // year outside TOML's range). A combined item can also exceed the doc bound.
-    if Item::parse(&bytes).is_err() {
+    // Validate the bytes a writer will see. For example, disjoint removals
+    // from two nonempty checklists can leave a readable but empty checklist.
+    if !Item::parse(&bytes).is_ok_and(|item| item.validate().is_empty()) {
         return unmergeable(local, remote);
     }
     Merged { bytes, conflicts }
