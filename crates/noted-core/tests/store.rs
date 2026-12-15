@@ -17,6 +17,89 @@ fn fresh() -> (TempDir, Store) {
     (dir, store)
 }
 
+#[test]
+fn newly_published_marker_is_visible_to_the_initializing_handle() {
+    let (_dir, store) = fresh();
+    let path = DocPath::config();
+    let bytes = fs::read(store.dir().join(path.as_str())).unwrap();
+    let hash = Hash::of(&bytes);
+    let head = store.head_seq();
+    assert_eq!(store.config().unwrap().name, "test store");
+    assert_eq!(store.read(&path).unwrap(), Some((bytes, hash)));
+    assert!(store.list().unwrap().contains(&(path.clone(), hash)));
+    assert!(store.reconcile().unwrap().is_empty());
+    assert_eq!(store.head_seq(), head);
+    assert_eq!(
+        store
+            .changes_since(0, 2)
+            .unwrap()
+            .changes
+            .into_iter()
+            .find(|c| c.path == path)
+            .unwrap()
+            .hash,
+        Some(hash)
+    );
+}
+
+fn rename_case(from: &Path, to: &Path) {
+    let intermediate = from.with_extension("case-test-tmp");
+    fs::rename(from, &intermediate).unwrap();
+    fs::rename(intermediate, to).unwrap();
+}
+
+#[test]
+fn case_round_trips_are_seen_by_each_read_and_scan() {
+    let (_dir, store) = fresh();
+    let doc = workflow("simple");
+    let bytes = Workflow::simple().to_bytes();
+    let hash = Hash::of(&bytes);
+    let root = store.dir();
+    for (source, alias) in [
+        (root.join(doc.as_str()), root.join("workflows/Simple.toml")),
+        (root.join("workflows"), root.join("WORKFLOWS")),
+    ] {
+        for _ in 0..2 {
+            assert_eq!(store.read(&doc).unwrap().unwrap().1, hash);
+            rename_case(&source, &alias);
+            assert_eq!(store.read(&doc).unwrap(), None);
+            assert!(!store.list().unwrap().iter().any(|(p, _)| p == &doc));
+            let gone = store.reconcile().unwrap();
+            assert_eq!(gone.len(), 1);
+            assert_eq!((&gone[0].path, gone[0].hash), (&doc, None));
+            rename_case(&alias, &source);
+            assert_eq!(store.read(&doc).unwrap().unwrap().0, bytes);
+            assert!(store.list().unwrap().contains(&(doc.clone(), hash)));
+            let back = store.reconcile().unwrap();
+            assert_eq!(back.len(), 1);
+            assert_eq!((&back[0].path, back[0].hash), (&doc, Some(hash)));
+        }
+    }
+}
+
+#[test]
+fn live_handle_cannot_replace_foreign_marker_after_a_miss() {
+    let (_dir, store) = fresh();
+    let path = DocPath::config();
+    let marker = store.dir().join(path.as_str());
+    let local = fs::read(&marker).unwrap();
+    let mut foreign = noted_core::config::StoreConfig::parse(&local).unwrap();
+    foreign.id = ItemId::generate();
+    fs::remove_file(&marker).unwrap();
+    assert!(matches!(store.config(), Err(StoreError::NotAStore(_))));
+    store.reconcile().unwrap();
+    let head = store.head_seq();
+    fs::write(&marker, foreign.to_bytes()).unwrap();
+    for expect in [Expect::Any, Expect::Hash(Hash::of(&foreign.to_bytes()))] {
+        assert!(
+            matches!(store.write(&path, &local, expect, "test"), Err(StoreError::Invalid {path:p,..}) if p == path)
+        );
+    }
+    assert_eq!(store.config().unwrap(), foreign);
+    assert_eq!(fs::read(&marker).unwrap(), foreign.to_bytes());
+    assert_eq!(store.head_seq(), head);
+}
+
 fn workflow(slug: &str) -> DocPath {
     DocPath::workflow(slug).unwrap()
 }

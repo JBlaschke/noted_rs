@@ -140,7 +140,6 @@ pub struct Store {
 struct Inner {
     dir: PathBuf,
     id: ItemId,
-    names: Mutex<fsio::DirectoryNames>,
     journal: Mutex<Journal>,
 }
 
@@ -251,18 +250,9 @@ impl Store {
             inner: Arc::new(Inner {
                 dir,
                 id,
-                names: Default::default(),
                 journal: Default::default(),
             }),
         }
-    }
-
-    fn read_path(&self, relative: &Path) -> io::Result<Option<PathBuf>> {
-        self.inner
-            .names
-            .lock()
-            .map_err(|_| io::Error::other("directory cache mutex poisoned"))?
-            .file(self.dir(), relative)
     }
 
     fn transaction<T>(
@@ -307,7 +297,7 @@ impl Store {
 
     /// The bytes and hash of a doc; `None` when it does not exist.
     pub fn read(&self, path: &DocPath) -> Result<Option<(Vec<u8>, Hash)>, StoreError> {
-        let Some(file) = self.read_path(Path::new(path.as_str()))? else {
+        let Some(file) = fsio::candidate(self.dir(), Path::new(path.as_str()))? else {
             return Ok(None);
         };
         Ok(fsio::read_doc(&file)?.map(|bytes| {
@@ -359,12 +349,11 @@ impl Store {
         let proposed = bytes.map(Hash::of);
         self.transaction(|journal, file| {
             let dest = fsio::candidate(self.dir(), Path::new(path.as_str()))?;
-            let current = match &dest {
-                Some(file) => fsio::optional(File::open(file))?
-                    .map(fsio::hash_file)
-                    .transpose()?,
+            let existing = match &dest {
+                Some(file) => fsio::optional(File::open(file))?,
                 None => None,
             };
+            let current = existing.as_ref().map(fsio::hash_file).transpose()?;
             let matches = match expect {
                 Expect::Any => true,
                 Expect::Absent => current.is_none(),
@@ -383,14 +372,18 @@ impl Store {
                 ));
             }
             if let Some(id) = config_id
-                && current.is_some()
+                && let Some(mut marker) = existing
                 && current != proposed
             {
-                match self.config() {
-                    Ok(old) if old.id != id => return Err(invalid(path, "store id cannot change")),
-                    Err(StoreError::Io(e)) => return Err(e.into()),
-                    // A malformed current config can still be repaired with validated bytes.
-                    _ => (),
+                // Validate the same marker descriptor that satisfied the hash precondition.
+                marker.rewind()?;
+                match fsio::read_bytes(marker) {
+                    Ok(bytes) if StoreConfig::parse(&bytes).is_ok_and(|old| old.id != id) => {
+                        return Err(invalid(path, "store id cannot change"));
+                    }
+                    // A damaged current config can still be repaired with validated bytes.
+                    Ok(_) | Err(StoreError::TooLarge { .. }) => (),
+                    Err(error) => return Err(error),
                 }
             }
             // Account for an editor (or crash) since our last scan before replacing its bytes.
@@ -485,7 +478,7 @@ impl Store {
 
     /// Opens the bytes of a blob for reading; `None` when they are not in the store.
     pub fn open_blob(&self, h: &Hash) -> Result<Option<std::fs::File>, StoreError> {
-        let Some(path) = self.read_path(&blobs::blob_path(h))? else {
+        let Some(path) = fsio::candidate(self.dir(), &blobs::blob_path(h))? else {
             return Ok(None);
         };
         let Some(mut file) = fsio::optional(File::open(path))? else {

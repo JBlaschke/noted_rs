@@ -1,11 +1,9 @@
 //! File primitives of the store: atomic replacement and the advisory lock (§4.1).
 
-use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use crate::hash::{Hash, Hasher};
 use crate::limits::MAX_DOC_BYTES;
@@ -24,49 +22,6 @@ fn unexpected(path: &Path) -> io::Error {
         io::ErrorKind::InvalidData,
         format!("unexpected file type at {}", path.display()),
     )
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct DirectoryStamp {
-    modified: SystemTime,
-    #[cfg(unix)]
-    identity: (u64, u64, i64, i64),
-}
-
-impl DirectoryStamp {
-    fn read(path: &Path) -> io::Result<Self> {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        let m = fs::symlink_metadata(path)?;
-        Ok(Self {
-            modified: m.modified()?,
-            #[cfg(unix)]
-            identity: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
-        })
-    }
-}
-
-/// Reuse the listing across bulk reads; mutations check the actual names afresh.
-#[derive(Debug, Default)]
-pub(super) struct DirectoryNames(HashMap<PathBuf, (DirectoryStamp, HashSet<OsString>)>);
-
-impl DirectoryNames {
-    pub fn file(&mut self, root: &Path, relative: &Path) -> io::Result<Option<PathBuf>> {
-        checked_path(root, relative, false, |dir, name| {
-            let stamp = DirectoryStamp::read(dir)?;
-            if let Some((old, names)) = self.0.get(dir)
-                && *old == stamp
-            {
-                return Ok(names.contains(name));
-            }
-            let names = fs::read_dir(dir)?
-                .map(|e| Ok(e?.file_name()))
-                .collect::<io::Result<HashSet<_>>>()?;
-            let exact = names.contains(name);
-            self.0.insert(dir.into(), (stamp, names));
-            Ok(exact)
-        })
-    }
 }
 
 fn exact_name(dir: &Path, name: &OsStr) -> io::Result<bool> {
@@ -116,6 +71,16 @@ pub(super) fn candidate(root: &Path, relative: &Path) -> io::Result<Option<PathB
     checked_path(root, relative, false, exact_name)
 }
 
+/// Open a file whose components were just supplied by `read_dir` in the current walk.
+/// Recheck types without walking the same siblings again for each file.
+pub(super) fn open_enumerated(root: &Path, relative: &Path) -> io::Result<Option<File>> {
+    let path = checked_path(root, relative, false, |_, _| Ok(true))?;
+    match path {
+        Some(path) => optional(File::open(path)),
+        None => Ok(None),
+    }
+}
+
 fn alias() -> io::Error {
     io::Error::new(
         io::ErrorKind::AlreadyExists,
@@ -134,9 +99,10 @@ pub(super) fn create_dir(root: &Path, relative: &Path) -> io::Result<PathBuf> {
 }
 
 pub(super) fn read_doc(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
-    let Some(file) = optional(File::open(path))? else {
-        return Ok(None);
-    };
+    optional(File::open(path))?.map(read_bytes).transpose()
+}
+
+pub(super) fn read_bytes(file: File) -> Result<Vec<u8>, StoreError> {
     let mut bytes = Vec::new();
     file.take(MAX_DOC_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_DOC_BYTES {
@@ -144,7 +110,7 @@ pub(super) fn read_doc(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
             limit: MAX_DOC_BYTES,
         });
     }
-    Ok(Some(bytes))
+    Ok(bytes)
 }
 
 pub(super) fn hash_file(file: impl Read) -> io::Result<Hash> {
