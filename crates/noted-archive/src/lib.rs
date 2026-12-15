@@ -147,11 +147,7 @@ pub fn archive_url(
     url: &str,
     opts: &ArchiveOptions,
 ) -> Result<Archived, ArchiveError> {
-    // Protocol and HTML parser traces can include the request target and original markup.
-    // Only the archiver's diagnostics are suitable for forwarding to the user.
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
-        archive_url_with(store, url, opts, &HttpFetcher::new())
-    })
+    archive_url_with(store, url, opts, &HttpFetcher::new())
 }
 
 /// As [`archive_url`], with the HTTP layer given by the caller; tests pass canned responses.
@@ -161,6 +157,9 @@ pub fn archive_url_with(
     opts: &ArchiveOptions,
     fetcher: &dyn Fetch,
 ) -> Result<Archived, ArchiveError> {
+    // Both the CLI and dashboard use this boundary. Protocol and parser traces can
+    // echo the request target or original markup, even when retrieval succeeds.
+    let _quiet = tracing::dispatcher::set_default(&tracing::Dispatch::none());
     let mut download = Download {
         start: Instant::now(),
         remaining: opts.max_bytes,

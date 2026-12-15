@@ -137,6 +137,54 @@ fn archive_selectors_partial_failure_and_identical_refresh() {
     );
 }
 
+#[test]
+fn dashboard_archive_entry_point_scopes_transport_traces_to_the_request() {
+    use noted_archive::{ArchiveError, Fetch, FetchRequest, FetchResponse, archive_url_with};
+    use std::net::IpAddr;
+
+    struct Transport;
+    impl Fetch for Transport {
+        fn resolve(&self, _: &str) -> Result<Vec<IpAddr>, ArchiveError> {
+            unreachable!("loopback literal")
+        }
+        fn get(&self, request: &FetchRequest) -> Result<FetchResponse, ArchiveError> {
+            assert_eq!(request.url.query(), Some("pick=synthetic-trace-label"));
+            tracing::trace!("fixture transport: {}", request.url);
+            Ok(FetchResponse {
+                status: 200,
+                location: None,
+                content_type: Some("text/plain".into()),
+                body: b"fixture".to_vec(),
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = noted_core::Store::init(&dir.path().join("store"), "fixture").unwrap();
+    let path = dir.path().join("trace.txt");
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(std::sync::Mutex::new(fs::File::create(&path).unwrap()))
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let options = noted_archive::ArchiveOptions {
+            allow_private: true,
+            ..Default::default()
+        };
+        archive_url_with(
+            &store,
+            "http://127.0.0.1/page?pick=synthetic-trace-label",
+            &options,
+            &Transport,
+        )
+        .unwrap();
+        tracing::trace!("outside archive retrieval");
+    });
+    let diagnostics = fs::read_to_string(path).unwrap();
+    assert!(diagnostics.contains("outside archive retrieval"));
+    assert!(!diagnostics.contains("synthetic-trace-label"));
+}
+
 #[cfg(unix)]
 #[test]
 fn link_archive_rejects_an_intervening_edit_and_can_retry() {
