@@ -4,7 +4,9 @@ use std::io::{self, IsTerminal};
 use std::path::Path;
 
 use anyhow::{bail, ensure};
+use noted_core::Store;
 use noted_core::config::{self, LocalConfig, RemoteConfig};
+use noted_server::config::lock_config;
 use noted_sync::{HttpRemote, Remote, SyncError, SyncOptions, state::save_token};
 
 use crate::{Context, cli, json};
@@ -38,8 +40,8 @@ pub fn clone(ctx: &Context, args: &cli::CloneArgs) -> anyhow::Result<()> {
         }
     };
     let store = noted_sync::clone_store(&remote, &dir, &config::default_device())?;
-    if token.is_some() {
-        save_token(&store, token)?;
+    if let Some(token) = token {
+        bind_token(&store, remote.url(), token)?;
     }
     Ok(())
 }
@@ -48,6 +50,10 @@ pub fn clone(ctx: &Context, args: &cli::CloneArgs) -> anyhow::Result<()> {
 pub fn remote(ctx: &Context, args: &cli::RemoteArgs) -> anyhow::Result<()> {
     use cli::RemoteCommand::*;
     let store = ctx.store()?;
+    let _lock = match args.command {
+        Show => None,
+        _ => Some(lock_config(&store.state_dir().join("local.toml"))?),
+    };
     let mut local = LocalConfig::load(store.dir())?;
     match &args.command {
         Show => println!("{}", local.remote.ok_or(SyncError::NoRemote)?.url),
@@ -88,14 +94,19 @@ pub fn login(ctx: &Context) -> anyhow::Result<()> {
     let input = token("API token: ")?;
     ensure!(!input.is_empty(), "no token supplied");
     let remote = HttpRemote::new(&url, Some(&input))?;
+    bind_token(&store, remote.url(), &input)
+}
+
+fn bind_token(store: &Store, url: &str, token: &str) -> anyhow::Result<()> {
+    let _lock = lock_config(&store.state_dir().join("local.toml"))?;
     let current = LocalConfig::load(store.dir())?
         .remote
         .ok_or(SyncError::NoRemote)?;
     ensure!(
-        HttpRemote::new(&current.url, None)?.url() == remote.url(),
+        HttpRemote::new(&current.url, None)?.url() == url,
         "remote changed; run noted login again"
     );
-    Ok(save_token(&store, Some(&input))?)
+    Ok(save_token(store, Some(token))?)
 }
 
 /// Pulls, merges and pushes local edits, or previews those operations.
@@ -125,7 +136,9 @@ pub fn sync(ctx: &Context, args: &cli::SyncArgs) -> anyhow::Result<()> {
         report.merged,
         report.pending.len()
     );
-    if let Some(parked) = report.parked.first() {
+    if !report.dry_run
+        && let Some(parked) = report.parked.first()
+    {
         bail!(
             "{} conflict(s) parked; inspect with `noted conflicts show {}`",
             report.parked.len(),
