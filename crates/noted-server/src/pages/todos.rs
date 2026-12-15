@@ -1,6 +1,6 @@
 //! The todo list and the routes that change stages and the state of a todo.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use noted_core::{Hash, Progress, StageStatus, TodoState};
@@ -93,7 +93,7 @@ use axum::{
 use layout::{Layout, Tab};
 use maud::{Html, html};
 use noted_core::{
-    Expect, Index, Item, ItemId, Store, TodoFilter, TodoSort, TodoView,
+    Entry, Expect, Index, Item, ItemId, Store, TodoFilter, TodoSort, TodoView,
     ops::{self, OpError, StagesEdit},
 };
 
@@ -110,37 +110,32 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
     let fields = version_fields(user, hash);
     html! {
         section.todo-stages data-stages {
-            p { (todo.derived_state()) " " label.progress-label { "This todo: " (layout::progress(todo.progress())) } }
+            p { strong { "This todo " } (layout::progress(todo.progress())) }
             @for (i, stage) in todo.stages.iter().enumerate() {
                 @let url = format!("{stages}/{}", stage.id);
-                @let simple = todo.stages.len() == 1 && stage.name == "Done";
                 @let status_form = html! {
                     form.stage-status data-stage-form method="post" action=(&url) {
                         (fields)
                         label { "Status" select name="status" {
                             @for value in StageStatus::ALL {
-                                option value=(value) selected[value == stage.status] { (value) }
+                                option value=(value) selected[value == stage.status] { (layout::stage_words(value)) }
                             }
                         } }
                         button { "Set status" }
                     }
                 };
                 section.stage-row data-stage-row=(&stage.id) {
-                    h3 { (&stage.name) }
-                    @if let Some(note) = &stage.note { p { (note) } }
-                    @if !simple { (status_form) }
                     form.stage-status data-stage-form method="post" action=(&url) {
                         (fields)
-                        @let checked = simple && stage.status == StageStatus::Done;
-                        button name="status" value=(if checked { "not_started" } else { "done" })
-                            role=[simple.then_some("checkbox")] aria-checked=[simple.then_some(checked)]
-                            aria-label=[simple.then_some("Done")] { "Done" }
+                        @let checked = stage.status == StageStatus::Done;
+                        button.small.secondary name="status" value=(if checked { "not_started" } else { "done" })
+                            role="checkbox" aria-checked=(checked) aria-label=(&stage.name) { (if checked { "☑" } else { "☐" }) }
                     }
+                    h3 { (&stage.name) @if !matches!(stage.status, StageStatus::Done | StageStatus::NotStarted) { " " (layout::stage_badge(stage.status)) } }
                     details data-protect-open {
-                        @if simple {
-                            summary { "Stage options: " span.stage-status-text { (stage.status) } }
-                            (status_form)
-                        } @else { summary { "Edit stage" } }
+                        summary { "Options" }
+                        @if let Some(note) = &stage.note { p { (note) } }
+                        (status_form)
                         @for (action, label, text) in [("rename", "Name", stage.name.as_str()),
                             ("note", "Note", stage.note.as_deref().unwrap_or_default())] {
                             form method="post" action=(&stages) {
@@ -175,6 +170,7 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
 pub async fn list(
     State(state): State<AppState>,
     user: SignedIn,
+    OriginalUri(uri): OriginalUri,
     Query(query): Query<TodosQuery>,
 ) -> Result<Response, PageError> {
     let views = [
@@ -199,33 +195,24 @@ pub async fn list(
         workflow: query.workflow.filter(|s| !s.is_empty()),
         text: query.q.filter(|s| !s.is_empty()),
     };
+    let index = state.index().await?;
     let controls = html! {
+        nav.filters aria-label="Todo views" { @for view in views {
+            @let count = index.todos(&TodoFilter { view, ..filter.clone() }).len();
+            @let mut query = url::form_urlencoded::Serializer::new(String::new());
+            @let params = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()).filter(|(key,_)| key != "view");
+            @let href = format!("/todos?{}",query.extend_pairs(params).append_pair("view",view.as_str()).finish());
+            (layout::filter_pill(&href,&format!("{} {count}", match view { TodoView::Open=>"Open", TodoView::All=>"All", TodoView::Active=>"Active", TodoView::Blocked=>"Blocked", TodoView::Done=>"Done", TodoView::Cancelled=>"Cancelled" }),view == filter.view))
+        } }
         form action="/todos" method="get" {
-            label { "View" select data-autosubmit name="view" {
-                @for v in views { option value=(v.as_str()) selected[v == filter.view] { (v.as_str()) } }
-            } }
+            input type="hidden" name="view" value=(filter.view.as_str());
+            (filter_fields(&index,&filter))
             label { "Sort" select data-autosubmit name="sort" {
-                @for v in sorts { option value=(v.as_str()) selected[v == filter.sort] { (v.as_str()) } }
+                @for (v,label) in sorts.into_iter().zip(["Due date","Last change","Tree order"]) { option value=(v.as_str()) selected[v == filter.sort] { (label) } }
             } }
-            @for (name, label, value) in [("tag", "Tag", &filter.tag), ("workflow", "Workflow", &filter.workflow), ("q", "Title", &filter.text)] {
-                label { (label) input name=(name) value=[value.as_deref()]; }
-            }
             button { "Filter" }
         }
     };
-    let items = state
-        .blocking(move |store, _| {
-            let index = Index::build(store)?;
-            index
-                .todos(&filter)
-                .into_iter()
-                .filter_map(|id| match ops::load_item(store, &id) {
-                    Err(OpError::NotFound(_)) => None,
-                    r => Some(r),
-                })
-                .collect::<Result<Vec<_>, OpError>>()
-        })
-        .await?;
     let frame = Layout {
         title: "Todos",
         user: Some(&user),
@@ -233,18 +220,73 @@ pub async fn list(
         store: state.dashboard(),
     };
     let content = html! {
-        (controls)
-        @for (item, hash) in items {
-            article data-item=(item.id) {
-                h2 { a href=(format!("/items/{}", item.id)) { (&item.title) } }
-                (stage_controls(&user, &item, hash))
+        div data-live="todos" { (controls)
+            @for entry in index.todos(&filter).iter().filter_map(|id|index.get(id)) {
+                (overview(&index,entry,&user,&uri.to_string(),false))
             }
         }
     };
     Ok(layout::page(&frame, content).into_response())
 }
 
+pub(super) fn filter_fields(index: &Index, filter: &TodoFilter) -> Html {
+    let mut tags = std::collections::BTreeSet::new();
+    let mut workflows = std::collections::BTreeSet::new();
+    for entry in index.entries() {
+        if let Some(todo) = &entry.todo {
+            tags.extend(&entry.tags);
+            workflows.extend(&todo.workflow);
+        }
+    }
+    html! {
+        @for (name,label,options,selected) in [("tag","Tag",tags,&filter.tag),("workflow","Workflow",workflows,&filter.workflow)] {
+            label { (label) select data-autosubmit name=(name) {
+                option value="" selected[selected.is_none()] { "Any" }
+                @for value in options { option value=(value) selected[selected.as_ref()==Some(value)] { (value) } }
+            } }
+        }
+        label { "Title" input name="q" value=[filter.text.as_deref()]; }
+    }
+}
+
+pub(super) fn overview(
+    index: &Index,
+    entry: &Entry,
+    user: &SignedIn,
+    next: &str,
+    board: bool,
+) -> Html {
+    let Some(todo) = &entry.todo else {
+        return html! {};
+    };
+    let children = index.children(&entry.id);
+    html! { article.card.todo-preview data-item=(entry.id) {
+        @if !board && let Some(state) = layout::board_state(entry) { (layout::state_badge(state)) }
+        h2 { a href={"/items/" (entry.id)} { (&entry.title) } }
+        @if let Some(parent) = entry.parent.and_then(|id|index.get(&id)) { div.parent-ref { (layout::item_ref(index,parent)) } }
+        div.todo-meta { (layout::progress(entry.progress))
+            @if board && !children.is_empty() { span { (children.len()) " children · " (layout::progress(index.rollup(&entry.id))) } }
+            (layout::due_date(todo.due,jiff::ZonedDateTime::now().date()))
+        }
+        (layout::tags(&entry.tags))
+        @if let Some(stage) = &todo.current_stage {
+            @if todo.state == TodoState::Open { form data-advance-form method="post" action={"/items/" (entry.id) "/advance"} {
+                (version_fields(user,entry.hash)) input type="hidden" name="next" value=(next);
+                button.small.secondary title="Complete current stage" { "✓ " (stage) }
+            } } @else { span { (stage) } }
+        }
+    } }
+}
+
+/// Version and return path submitted by a board card or list row.
+#[derive(Deserialize)]
+pub struct AdvanceForm {
+    hash: Option<String>,
+    next: Option<String>,
+}
+
 enum Submission {
+    Advance(AdvanceForm),
     Status(String, StageForm),
     Stages(StagesForm),
     State(StateForm),
@@ -252,6 +294,7 @@ enum Submission {
 impl Submission {
     fn hash(&self) -> Option<&str> {
         match self {
+            Self::Advance(f) => &f.hash,
             Self::Status(_, f) => &f.hash,
             Self::Stages(f) => &f.hash,
             Self::State(f) => &f.hash,
@@ -260,6 +303,10 @@ impl Submission {
     }
     fn fields(&self, id: ItemId) -> (String, Vec<(&str, &str)>) {
         match self {
+            Self::Advance(f) => (
+                format!("/items/{id}/advance"),
+                vec![("next", f.next.as_deref().unwrap_or("/board"))],
+            ),
             Self::Status(s, f) => (
                 format!("/items/{id}/stages/{s}"),
                 vec![("status", &f.status)],
@@ -279,6 +326,15 @@ impl Submission {
         let id = &item.id;
         let expect = Expect::Hash(hash);
         match self {
+            Self::Advance(_) => {
+                let todo = item.todo.as_ref().ok_or(OpError::NotATodo(*id))?;
+                let stage = todo
+                    .stages
+                    .iter()
+                    .find(|s| !matches!(s.status, StageStatus::Done | StageStatus::Skipped))
+                    .ok_or_else(|| invalid("stage", "no open stage"))?;
+                ops::set_stage(store, id, &stage.id, StageStatus::Done, expect, actor)?;
+            }
             Self::Status(s, f) => {
                 let value = StageStatus::ALL
                     .into_iter()
@@ -453,6 +509,9 @@ fn submit_change(
             latest.as_ref(),
         ));
     }
+    if let Submission::Advance(f) = form {
+        return Ok(Redirect::to(f.next.as_deref().unwrap_or("/board")).into_response());
+    }
     Ok(Redirect::to(&format!("/items/{id}")).into_response())
 }
 
@@ -492,8 +551,17 @@ pub async fn set_state(
 /// Advances the first open stage (WP-81).
 pub async fn advance(
     State(state): State<AppState>,
-    _: SignedIn,
-    _: CsrfForm<crate::auth::NoFields>,
-) -> Response {
-    layout::not_implemented("Advance todo", Tab::Todos, state.dashboard())
+    user: SignedIn,
+    Path(id): Path<String>,
+    CsrfForm(form): CsrfForm<AdvanceForm>,
+) -> Result<Response, PageError> {
+    if form.next.as_deref().is_some_and(|s| {
+        !s.starts_with('/')
+            || s.starts_with("//")
+            || s.contains('\\')
+            || !s.bytes().all(|b| b.is_ascii_graphic())
+    }) {
+        return Err(PageError::BadRequest("invalid return path".into()));
+    }
+    submit(state, user, id, Submission::Advance(form), false).await
 }

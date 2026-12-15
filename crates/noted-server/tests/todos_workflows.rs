@@ -138,7 +138,7 @@ impl Browser {
         response
     }
     async fn chapter(&self) -> Document {
-        self.get("/todos?view=all&q=chapter").await
+        self.get("/items/01M9FFQXW3BXVFA0N05TY65W3N").await
     }
 }
 #[derive(Clone)]
@@ -302,7 +302,7 @@ async fn native_status_done_and_json_round_trip() {
         serde_json::from_str(&text(b.post(&done, 200, true).await).await).unwrap();
     let fresh = b.chapter().await;
     assert!(fresh.select("option[value=done][selected]").exists());
-    assert_eq!(fresh.select(".progress").text().trim(), "1/1");
+    assert_eq!(fresh.select("[data-stages] .progress").text().trim(), "1/1");
     assert_eq!(answer.progress.done, 1);
     assert_eq!(answer.progress.total, 1);
     assert_eq!(answer.status.as_str(), "done");
@@ -367,7 +367,7 @@ async fn stage_edits_state_and_errors() {
             .await
             .contains("at least one stage")
     );
-    let mut status = Form::read(page.select("article"), "form:has(select) button");
+    let mut status = Form::read(page.select(".stage-row"), "form:has(select) button");
     status.set("status", 0, "bad-status");
     let invalid = text(b.post(&status, 422, false).await).await;
     assert!(invalid.contains("unknown status") && invalid.contains("bad-status"));
