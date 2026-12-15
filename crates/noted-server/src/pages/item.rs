@@ -414,6 +414,17 @@ fn edit_values(item: &Item, hash: Hash) -> ItemForm {
         ..Default::default()
     }
 }
+fn draft_fields(form: &ItemForm, show_due: bool) -> Html {
+    html! {
+        label { "Title" input name="title" value=(&form.title) required; }
+        label { "Tags" input name="tags" value=(&form.tags); }
+        @if show_due || !form.due.is_empty() {
+            label { "Due (YYYY-MM-DD)" input name="due" value=(&form.due); }
+        }
+        label { "Markdown body" textarea name="body" { "\n" (&form.body) } }
+    }
+}
+
 fn editor(
     form: &ItemForm,
     current: Option<(&Item, Hash)>,
@@ -445,12 +456,7 @@ fn editor(
                 label { "Parent" (parent_select(index, parent)) }
                 label { "Workflow (todo)" input name="workflow" value=(form.workflow.as_deref().unwrap_or("")); }
             }
-            label { "Title" input name="title" value=(&form.title) required; }
-            label { "Tags" input name="tags" value=(&form.tags); }
-            @if current.is_none_or(|(i, _)| i.kind == Kind::Todo) || !form.due.is_empty() {
-                label { "Due (YYYY-MM-DD)" input name="due" value=(&form.due); }
-            }
-            label { "Markdown body" textarea name="body" { "\n" (&form.body) } }
+            (draft_fields(form, current.is_none_or(|(i, _)| i.kind == Kind::Todo)))
             button type="submit" { "Save" }
         }
     }
@@ -573,6 +579,40 @@ fn patch(form: &ItemForm, item: &Item) -> Result<ops::ItemPatch, Issue> {
         },
     })
 }
+fn save_edit(
+    s: &Store,
+    id: ItemId,
+    form: &ItemForm,
+    user: &SignedIn,
+    remote: bool,
+) -> Result<Response, PageError> {
+    let (item, hash) = load(s, id)?;
+    let issue = match expected(&form.hash, hash).and_then(|h| Ok((h, patch(form, &item)?))) {
+        Ok((hash, patch)) => {
+            match ops::update_item(s, &id, patch, Expect::Hash(hash), &user.actor) {
+                Ok(_) => return Ok(redirect(id)),
+                Err(e) => Issue::op(e)?,
+            }
+        }
+        Err(e) => e,
+    };
+    let (item, hash) = load(s, id)?;
+    Ok(page(
+        layout::Tab::Tree,
+        "Edit item",
+        user,
+        remote,
+        issue.0,
+        editor(
+            form,
+            Some((&item, hash)),
+            user,
+            &Index::default(),
+            Some(&issue),
+        ),
+    ))
+}
+
 /// Save an edit with its original version precondition.
 pub async fn update(
     State(state): State<AppState>,
@@ -584,32 +624,15 @@ pub async fn update(
     let remote = state.has_remote();
     state
         .blocking(move |s, _| {
-            let (item, hash) = load(s, id)?;
-            let issue = match expected(&form.hash, hash).and_then(|h| Ok((h, patch(&form, &item)?)))
-            {
-                Ok((hash, patch)) => {
-                    match ops::update_item(s, &id, patch, Expect::Hash(hash), &user.actor) {
-                        Ok(_) => return Ok(redirect(id)),
-                        Err(e) => Issue::op(e)?,
-                    }
+            match save_edit(s, id, &form, &user, remote) {
+                Err(PageError::NotFound) if form.hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) => {
+                    Ok(page(layout::Tab::Tree, "Edit item", &user, remote, StatusCode::CONFLICT, html! {
+                        p role="alert" { "This item no longer exists. Copy your draft below to recover it." }
+                        fieldset { legend { "Submitted draft" } (draft_fields(&form, true)) }
+                    }))
                 }
-                Err(e) => e,
-            };
-            let (item, hash) = load(s, id)?;
-            Ok(page(
-                layout::Tab::Tree,
-                "Edit item",
-                &user,
-                remote,
-                issue.0,
-                editor(
-                    &form,
-                    Some((&item, hash)),
-                    &user,
-                    &Index::default(),
-                    Some(&issue),
-                ),
-            ))
+                result => result,
+            }
         })
         .await
 }

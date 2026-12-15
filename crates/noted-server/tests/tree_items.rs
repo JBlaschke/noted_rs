@@ -314,3 +314,58 @@ async fn fixture_item_links_resources_and_progress() {
             .contains("Onboarding")
     );
 }
+
+#[tokio::test]
+async fn deleted_item_retains_the_open_edit_without_writing() {
+    let b = Browser::new("store-basic", false).await;
+    let tree = b.get("/tree").await;
+    let todo = tree
+        .select(".tree-browser a")
+        .iter()
+        .find(|a| a.text().contains("Lovelace"))
+        .unwrap();
+    let path = todo.attr("href").unwrap();
+    let edit_path = format!("{path}/edit");
+    let mut edit = Form::read(&b.get(&edit_path).await, ".item-editor button");
+    let submitted = [
+        ("title", "Revised <title>"),
+        ("tags", "one, two  three"),
+        ("due", "2027-01-10"),
+        ("body", "\r\n# Draft\r\n<&>\r\n"),
+    ];
+    for (name, value) in submitted {
+        edit.set(name, value);
+    }
+    let id = path.strip_prefix("/items/").unwrap().parse().unwrap();
+    let index = noted_core::Index::build(&b.store).unwrap();
+    ops::delete_item(
+        &b.store,
+        &index,
+        &id,
+        ops::DeleteMode::Subtree,
+        "fixture-device",
+    )
+    .unwrap();
+    let docs = b.store.list().unwrap();
+    let seq = b.store.head_seq();
+    let conflict = document(b.submit(&edit, 409).await).await;
+    assert!(
+        conflict
+            .select("[role=alert]")
+            .text()
+            .contains("no longer exists")
+    );
+    assert!(!conflict.select("main form").exists());
+    for (name, expected) in submitted {
+        let field = conflict.select(&format!("main [name={name}]"));
+        let value = if name == "body" {
+            field.text().replace('\n', "\r\n")
+        } else {
+            field.attr("value").unwrap().to_string()
+        };
+        assert_eq!(value, expected, "{name}");
+    }
+    b.request("GET", &edit_path, "", 404).await;
+    assert_eq!(b.store.list().unwrap(), docs);
+    assert_eq!(b.store.head_seq(), seq);
+}
