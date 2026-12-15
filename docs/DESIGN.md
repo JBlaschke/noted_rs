@@ -1098,7 +1098,8 @@ Rules of the ops:
   before changing children or logs; a stale delete must leave the subtree intact.
 * `set_cancelled(false)` reopens a todo; its state is then derived again (§4.3).
 * `remove_resource` leaves an archived blob in the store. `set_archive` sets `archive` and
-  `archived_at`, and the resource's title to `title` when it has none.
+  `archived_at`, and the resource's title to `title` when it has none. Re-recording the same
+  blob in the same recorded second adds no archive event; refreshing it in a later second does.
 * `save_workflow` creates or replaces `workflows/<slug>.toml`; existing todos are not changed
   (D8). `list_workflows` leaves out files that do not parse.
 

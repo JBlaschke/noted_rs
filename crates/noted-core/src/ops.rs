@@ -324,10 +324,18 @@ fn change(
 ) -> Result<Change, OpError> {
     let (mut item, hash) = checked_item(store, id, expect)?;
     let before = item.todo.as_ref().map(|t| (t.state, t.derived_state()));
-    item.updated = jiff::Timestamp::now();
+    item.updated = change_time();
     let mut kinds: Vec<_> = edit(&mut item)?.into_iter().collect();
     kinds.extend(state_event(before, &item));
     save(store, &mut item, Some(hash), kinds, actor)
+}
+
+fn change_time() -> jiff::Timestamp {
+    #[cfg(test)]
+    if let Some(at) = tests::NEXT_CHANGE_TIME.take() {
+        return at;
+    }
+    jiff::Timestamp::now()
 }
 
 fn state_event(before: Option<(TodoState, TodoState)>, item: &Item) -> Option<EventKind> {
@@ -1029,12 +1037,15 @@ pub fn set_archive(
     change(store, id, expect, actor, |item| {
         let i = resource_index(item, resource)?;
         let r = &mut item.resources[i];
+        let refreshed = r.archive != Some(*blob)
+            || r.archived_at
+                .is_none_or(|at| at.as_second() != item.updated.as_second());
         r.archive = Some(*blob);
         r.archived_at = Some(item.updated);
         if r.title.is_none() {
             r.title = title.map(str::to_owned);
         }
-        Ok(Some(EventKind::Archived {
+        Ok(refreshed.then(|| EventKind::Archived {
             resource: resource.into(),
         }))
     })
@@ -1095,6 +1106,54 @@ pub fn save_workflow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! { pub(super) static NEXT_CHANGE_TIME: std::cell::Cell<Option<jiff::Timestamp>> = const { std::cell::Cell::new(None) }; }
+
+    #[test]
+    fn same_second_archive_retry_is_silent_and_later_refresh_is_logged() {
+        let (_dir, s) = setup();
+        let id = add(&s, None);
+        let (rid, _) = add_resource(
+            &s,
+            &id,
+            NewResource {
+                url: "https://example.org/".into(),
+                ..Default::default()
+            },
+            Expect::Any,
+            "tester",
+        )
+        .unwrap();
+        let path = DocPath::events(&id);
+        let prefix = b"opaque\xff";
+        s.write(&path, prefix, Expect::Any, "tester").unwrap();
+        let at = "2026-12-15T12:00:00Z".parse().unwrap();
+        let later = "2026-12-15T12:00:01Z".parse().unwrap();
+        let blob = Hash::of(b"content");
+        let archive = |time, expect| {
+            NEXT_CHANGE_TIME.set(Some(time));
+            set_archive(&s, &id, &rid, &blob, None, expect, "tester").unwrap()
+        };
+        let first = archive(at, Expect::Any);
+        let hash = first.hash.unwrap();
+        let history = s.read(&path).unwrap().unwrap().0;
+        let head = s.plan_head().unwrap();
+        assert_eq!(archive(at, Expect::Hash(hash)), first);
+        assert_eq!(s.read(&path).unwrap().unwrap().0, history);
+        assert_eq!(s.plan_head().unwrap(), head);
+        assert_ne!(archive(later, Expect::Hash(hash)).hash, Some(hash));
+        let log = s.read(&path).unwrap().unwrap().0;
+        assert!(log.starts_with(&history));
+        assert!(history.starts_with(prefix));
+        let events = crate::events::parse(&log);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].at, later);
+        assert!(
+            events
+                .iter()
+                .all(|e| matches!(&e.kind,EventKind::Archived{resource} if resource==&rid))
+        );
+    }
 
     // Interleave exactly one competing writer after a public op has finished planning.
     thread_local! { static BEFORE_COMMIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) }; }
