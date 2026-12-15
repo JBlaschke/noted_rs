@@ -190,7 +190,26 @@ impl OpError {
 
 /// Reads an item and its hash; the hash is the `expect` of a following op.
 pub fn load_item(store: &Store, id: &ItemId) -> Result<(Item, Hash), OpError> {
-    todo!()
+    checked_item(store, id, Expect::Any)
+}
+
+fn invalid(key: &str, message: impl ToString) -> OpError {
+    OpError::Invalid(vec![Problem { key: key.into(), message: message.to_string() }])
+}
+
+fn check(path: &DocPath, current: Option<Hash>, expect: Expect) -> Result<(), OpError> {
+    if expect == Expect::Any || expect == current.map_or(Expect::Absent, Expect::Hash) { return Ok(()); }
+    Err(StoreError::Stale { path: path.clone(), current }.into())
+}
+
+fn checked_item(store: &Store, id: &ItemId, expect: Expect) -> Result<(Item, Hash), OpError> {
+    let path = DocPath::item(id);
+    let doc = store.read(&path)?;
+    check(&path, doc.as_ref().map(|d| d.1), expect)?;
+    let (bytes, hash) = doc.ok_or(OpError::NotFound(*id))?;
+    let item = Item::parse(&bytes).map_err(|error| OpError::Unreadable { path, error })?;
+    if item.id != *id { return Err(invalid("id", "does not match filename")); }
+    Ok((item, hash))
 }
 
 /// Creates an item with a fresh id. The index is used to find the position key.
@@ -312,13 +331,25 @@ pub fn set_archive(
 
 /// Reads a workflow and its hash; `None` when the store has no workflow with this slug.
 pub fn load_workflow(store: &Store, slug: &str) -> Result<Option<(Workflow, Hash)>, OpError> {
-    todo!()
+    let path = DocPath::workflow(slug).map_err(|e| invalid("slug", e))?;
+    store.read(&path)?.map(|(bytes, hash)| Workflow::parse(&bytes).map(|w| (w,hash)).map_err(|error| OpError::Unreadable { path, error })).transpose()
 }
 
 /// Every workflow of the store with its slug, in slug order. Files that do not parse are
 /// left out.
 pub fn list_workflows(store: &Store) -> Result<Vec<(String, Workflow)>, OpError> {
-    todo!()
+    let mut result = Vec::new();
+    for (path, _) in store.list()? {
+        if let Some(slug) = path.workflow_slug() {
+            match load_workflow(store,slug) {
+                Ok(Some((workflow,_))) => result.push((slug.to_owned(),workflow)),
+                Ok(None) | Err(OpError::Unreadable { .. }) => (),
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    result.sort_by(|a,b| a.0.cmp(&b.0));
+    Ok(result)
 }
 
 /// Creates or replaces `workflows/<slug>.toml`. Existing todos are not changed (D8).
@@ -329,5 +360,10 @@ pub fn save_workflow(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    let path = DocPath::workflow(slug).map_err(|e| invalid("slug", e))?;
+    let current = store.read(&path)?.map(|d| d.1);
+    check(&path,current,expect)?;
+    let bytes = workflow.to_bytes();
+    Workflow::parse(&bytes).map_err(|e| invalid("workflow", e))?;
+    Ok(store.write(&path,&bytes,current.map_or(Expect::Absent,Expect::Hash),actor)?)
 }
