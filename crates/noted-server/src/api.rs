@@ -227,47 +227,52 @@ pub async fn get_blob(
     let hash = blob_hash(path)?;
     state
         .blocking(move |store, _| {
-            let mut file = store.open_blob(&hash)?.ok_or(ApiError::NotFound)?;
-            let size = file.metadata().map_err(StoreError::Io)?.len();
-            let range = headers.get(header::RANGE).filter(|_| method == Method::GET);
-            let mut response = Response::builder()
-                .header(header::ACCEPT_RANGES, "bytes")
-                .header(header::CONTENT_TYPE, "application/octet-stream");
-            let length = if let Some(range) = range {
-                let Some((start, end)) = range.to_str().ok().and_then(|s| byte_range(s, size))
-                else {
-                    let mut response =
-                        ApiError::BadRequest("unsatisfiable byte range".into()).into_response();
-                    *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
-                    response.headers_mut().insert(
-                        header::CONTENT_RANGE,
-                        format!("bytes */{size}")
-                            .parse()
-                            .map_err(|_| ApiError::BadRequest("invalid range length".into()))?,
-                    );
-                    return Ok(response);
-                };
-                response = response
-                    .status(StatusCode::PARTIAL_CONTENT)
-                    .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
-                file.seek(SeekFrom::Start(start)).map_err(StoreError::Io)?;
-                end - start + 1
-            } else {
-                size
-            };
-            let body = if method == Method::HEAD {
-                Body::empty()
-            } else {
-                Body::from_stream(ReaderStream::new(
-                    tokio::fs::File::from_std(file).take(length),
-                ))
-            };
-            response
-                .header(header::CONTENT_LENGTH, length)
-                .body(body)
-                .map_err(|err| StoreError::Io(std::io::Error::other(err)).into())
+            let file = store.open_blob(&hash)?.ok_or(ApiError::NotFound)?;
+            blob_response(file, &method, &headers)
         })
         .await
+}
+
+/// Builds a streaming response for an open blob; call on a blocking thread.
+pub(crate) fn blob_response(
+    mut file: std::fs::File,
+    method: &Method,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
+    let size = file.metadata().map_err(StoreError::Io)?.len();
+    let range = headers.get(header::RANGE).filter(|_| method == Method::GET);
+    let mut response = Response::builder()
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_TYPE, "application/octet-stream");
+    let length = if let Some(range) = range {
+        let Some((start, end)) = range.to_str().ok().and_then(|s| byte_range(s, size)) else {
+            let error = ApiError::BadRequest("unsatisfiable byte range".into());
+            return Ok((
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [(header::CONTENT_RANGE, format!("bytes */{size}"))],
+                error,
+            )
+                .into_response());
+        };
+        response = response
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+        file.seek(SeekFrom::Start(start)).map_err(StoreError::Io)?;
+        end - start + 1
+    } else {
+        size
+    };
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from_stream(ReaderStream::new(
+            tokio::fs::File::from_std(file).take(length),
+        ))
+    };
+    response
+        .header(header::CONTENT_LENGTH, length)
+        .body(body)
+        .map_err(|err| StoreError::Io(std::io::Error::other(err)).into())
 }
 
 fn byte_range(value: &str, size: u64) -> Option<(u64, u64)> {
@@ -327,7 +332,7 @@ pub async fn put_blob(
             match chunk {
                 Some(bytes) => writer.write_all(&bytes).map_err(StoreError::Io)?,
                 None => {
-                    let present = store.open_blob(&hash)?.is_some();
+                    let present = store.has_blob(&hash);
                     writer.finish(Some(&hash))?;
                     return Ok(if present {
                         StatusCode::OK

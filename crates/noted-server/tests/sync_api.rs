@@ -1,0 +1,303 @@
+//! Protocol 1 requests through the public application router.
+
+use axum::{
+    Router,
+    body::{Body, Bytes, to_bytes},
+    http::{Request, request::Builder},
+    response::Response,
+};
+use futures_util::{StreamExt, stream};
+use noted_core::{
+    Hash, Store, limits,
+    proto::{ChangePage, ErrorBody, Info, Written},
+};
+use noted_server::{AppState, ServeConfig, ServerConfig, config::TokenEntry, router};
+use serde::de::DeserializeOwned;
+use tower::ServiceExt;
+
+const LOG: &str = "/api/v1/docs/items/01ARZ3NDEKTSV4RRFFQ69G5FAV.events.jsonl";
+
+fn service(auth: bool) -> (tempfile::TempDir, Router) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = ServerConfig::default();
+    if auth {
+        config.tokens.push(TokenEntry {
+            name: "fixture-device".into(),
+            sha256: Hash::of(b"fake-sync-token").to_string(),
+        });
+    }
+    let cfg = ServeConfig {
+        store: Store::init(dir.path(), "fixture").unwrap(),
+        bind: "127.0.0.1:0".into(),
+        config,
+        allow_hosts: vec![],
+        open_browser: false,
+    };
+    (dir, router(AppState::new(&cfg).unwrap()))
+}
+
+fn request(method: &str, path: &str) -> Builder {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "localhost")
+}
+
+async fn send(app: &Router, request: Builder, body: impl Into<Body>, status: u16) -> Response {
+    let response = app
+        .clone()
+        .oneshot(request.body(body.into()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), status);
+    response
+}
+
+async fn bytes(response: Response) -> Bytes {
+    to_bytes(response.into_body(), limits::MAX_DOC_BYTES as usize)
+        .await
+        .unwrap()
+}
+async fn json<T: DeserializeOwned>(response: Response) -> T {
+    serde_json::from_slice(&bytes(response).await).unwrap()
+}
+
+#[tokio::test]
+async fn bearer_doc_lifecycle_and_change_feed() {
+    let (_dir, app) = service(true);
+    let auth = |method, path: &str| {
+        request(method, path).header("authorization", "Bearer fake-sync-token")
+    };
+    let error: ErrorBody = json(send(&app, request("GET", LOG), "", 401).await).await;
+    assert_eq!(error.error.code, "unauthorized");
+    let info: Info = json(send(&app, auth("GET", "/api/v1/info"), "", 200).await).await;
+    assert_eq!(
+        (info.protocol, info.schema, info.name.as_str()),
+        (1, 1, "fixture")
+    );
+    let page: ChangePage =
+        json(send(&app, auth("GET", "/api/v1/changes?limit=1"), "", 200).await).await;
+    assert!(page.more);
+    assert_eq!(page.changes.len(), 1);
+    for method in ["PUT", "DELETE"] {
+        let error: ErrorBody = json(send(&app, auth(method, LOG), "", 428).await).await;
+        assert_eq!(error.error.code, "precondition_required");
+    }
+    let log = b"unreadable \xff\n{\"future\":true}\n";
+    let hash = Hash::of(log);
+    let tag = format!("\"{hash}\"");
+    let stale: ErrorBody =
+        json(send(&app, auth("DELETE", LOG).header("if-match", &tag), "", 412).await).await;
+    assert_eq!(stale.current, Some(None));
+    let created: Written = json(
+        send(
+            &app,
+            auth("PUT", LOG).header("if-none-match", "*"),
+            &log[..],
+            200,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(created.hash, Some(hash));
+    let other = LOG.replace("5FAV", "5FAW");
+    send(
+        &app,
+        auth("PUT", &other).header("if-none-match", "*"),
+        "another log",
+        200,
+    )
+    .await;
+    let same: Written = json(
+        send(
+            &app,
+            auth("PUT", LOG).header("if-match", &tag),
+            &log[..],
+            200,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(created, same);
+    let stale: ErrorBody = json(
+        send(
+            &app,
+            auth("PUT", LOG).header("if-none-match", "*"),
+            "stale",
+            412,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(stale.current, Some(Some(hash)));
+    let response = send(&app, auth("GET", LOG), "", 200).await;
+    assert_eq!(response.headers()["etag"], tag);
+    assert_eq!(bytes(response).await.as_ref(), log);
+    let deleted: Written =
+        json(send(&app, auth("DELETE", LOG).header("if-match", tag), "", 200).await).await;
+    assert_eq!(deleted.hash, None);
+    send(&app, auth("GET", LOG), "", 404).await;
+    let page: ChangePage = json(
+        send(
+            &app,
+            auth("GET", &format!("/api/v1/changes?since={}", created.seq)),
+            "",
+            200,
+        )
+        .await,
+    )
+    .await;
+    let last = page.changes.last().unwrap();
+    assert_eq!(
+        (last.seq, last.actor.as_str(), last.hash),
+        (deleted.seq, "fixture-device", None)
+    );
+}
+
+#[tokio::test]
+async fn loopback_validation_and_events() {
+    let (_dir, app) = service(false);
+    for method in ["GET", "PUT", "DELETE"] {
+        let error: ErrorBody =
+            json(send(&app, request(method, "/api/v1/docs/private.txt"), "", 404).await).await;
+        assert_eq!(error.error.code, "not_found");
+    }
+    let bad: ErrorBody =
+        json(send(&app, request("GET", "/api/v1/changes?since=no"), "", 400).await).await;
+    assert_eq!(bad.error.code, "bad_request");
+    let bad: ErrorBody = json(
+        send(
+            &app,
+            request("PUT", "/api/v1/docs/workflows/test.toml").header("if-none-match", "*"),
+            "invalid",
+            422,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(bad.error.code, "invalid");
+    send(&app, request("PUT", LOG).header("if-match", "*"), "", 400).await;
+    send(
+        &app,
+        request("DELETE", LOG).header("if-none-match", "*"),
+        "",
+        400,
+    )
+    .await;
+    let mut events = send(&app, request("GET", "/api/v1/events"), "", 200)
+        .await
+        .into_body()
+        .into_data_stream();
+    let hello = events.next().await.unwrap().unwrap();
+    assert!(
+        std::str::from_utf8(&hello)
+            .unwrap()
+            .contains("event: hello")
+    );
+    let write: Written = json(
+        send(
+            &app,
+            request("PUT", LOG).header("if-none-match", "*"),
+            "log",
+            200,
+        )
+        .await,
+    )
+    .await;
+    let changed = tokio::time::timeout(std::time::Duration::from_secs(5), events.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let event = std::str::from_utf8(&changed).unwrap();
+    assert!(event.contains("event: changed"));
+    assert!(event.contains(&format!("data: {{\"seq\":{}}}", write.seq)));
+}
+
+#[tokio::test]
+async fn blob_upload_download_head_and_ranges() {
+    let (dir, app) = service(false);
+    let hash = Hash::of(b"abcdef").to_string();
+    let path = format!("/api/v1/blobs/{hash}");
+    for method in ["GET", "HEAD"] {
+        send(&app, request(method, &path), "", 404).await;
+    }
+    for status in [201, 200] {
+        send(&app, request("PUT", &path), "abcdef", status).await;
+    }
+    let file = dir.path().join("blobs").join(&hash[..2]).join(&hash);
+    std::fs::write(file, b"damage").unwrap();
+    send(&app, request("GET", &path), "", 422).await;
+    send(&app, request("PUT", &path), "abcdef", 201).await;
+    let head = send(&app, request("HEAD", &path), "", 200).await;
+    assert_eq!(head.headers()["content-length"], "6");
+    assert!(bytes(head).await.is_empty());
+    assert_eq!(
+        bytes(send(&app, request("GET", &path), "", 200).await).await,
+        "abcdef"
+    );
+    for (range, expected, content_range) in [
+        ("1-3", "bcd", "1-3"),
+        ("-2", "ef", "4-5"),
+        ("4-", "ef", "4-5"),
+    ] {
+        let part = send(
+            &app,
+            request("GET", &path).header("range", format!("bytes={range}")),
+            "",
+            206,
+        )
+        .await;
+        assert_eq!(
+            part.headers()["content-range"],
+            format!("bytes {content_range}/6")
+        );
+        assert_eq!(bytes(part).await, expected);
+    }
+    send(
+        &app,
+        request("GET", &path).header("range", "bytes=6-"),
+        "",
+        416,
+    )
+    .await;
+}
+
+fn oversized(limit: u64) -> Body {
+    let chunk = Bytes::from(vec![0; 1 << 20]);
+    let count = limit / chunk.len() as u64 + 1;
+    Body::from_stream(stream::iter(
+        (0..count).map(move |_| Ok::<_, std::io::Error>(chunk.clone())),
+    ))
+}
+
+#[tokio::test]
+async fn streamed_limits_mismatch_and_disconnect_leave_no_files() {
+    let (dir, app) = service(false);
+    let path = format!("/api/v1/blobs/{}", Hash::of(b"expected"));
+    let broken = Body::from_stream(stream::iter([
+        Ok(Bytes::from_static(b"expected")),
+        Err(std::io::Error::other("disconnected")),
+    ]));
+    for (body, status, code) in [
+        (Body::from("wrong"), 422, "invalid"),
+        (broken, 400, "bad_request"),
+        (oversized(limits::MAX_BLOB_BYTES), 413, "too_large"),
+    ] {
+        let error: ErrorBody = json(send(&app, request("PUT", &path), body, status).await).await;
+        assert_eq!(error.error.code, code);
+        assert_eq!(dir.path().join("blobs").read_dir().unwrap().count(), 0);
+    }
+    let error: ErrorBody = json(
+        send(
+            &app,
+            request("PUT", LOG).header("if-none-match", "*"),
+            oversized(limits::MAX_DOC_BYTES),
+            413,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(error.error.code, "too_large");
+    send(&app, request("GET", LOG), "", 404).await;
+}
