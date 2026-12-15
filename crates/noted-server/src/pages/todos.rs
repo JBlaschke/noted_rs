@@ -37,6 +37,7 @@ pub struct StageForm {
     #[serde(default)]
     pub hash: Option<String>,
     /// The new status, for example `done`.
+    #[serde(default)]
     pub status: String,
 }
 
@@ -107,19 +108,58 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
     };
     let stages = format!("/items/{}/stages", item.id);
     let fields = version_fields(user, hash);
-    html! {section.todo-stages {
-    p { (todo.derived_state()) " " (layout::progress(todo.progress())) }
-    @for (i,s) in todo.stages.iter().enumerate(){ section.stage-row { h3 { (&s.name) } @if let Some(note)=&s.note {p {(note)}}
-    @let url=format!("{stages}/{}",s.id);
-    form method="post" action=(&url) {(fields) label { "Status" select name="status" {@for value in StageStatus::ALL {option value=(value) selected[value==s.status] {(value)}}}} button {"Set status"} }
-    form method="post" action=(&url) {(fields) button name="status" value="done" {"Done"} }
-    details {summary {"Edit stage"} @for (action,label,text) in [("rename","Name",s.name.as_str()),("note","Note",s.note.as_deref().unwrap_or_default())] {
-    form method="post" action=(&stages) {(fields) input type="hidden" name="stage" value=(&s.id); label {(label) input name="text" value=(text);} button name="action" value=(action) {"Save " (label)} }}
-    form method="post" action=(&stages) {(fields) input type="hidden" name="stage" value=(&s.id); button name="action" value="up" disabled[i==0] {"Move up"} button name="action" value="down" disabled[i+1==todo.stages.len()] {"Move down"} button name="action" value="remove" {"Remove"} } } }}
-    form method="post" action=(&stages) {(fields) label {"Stage name" input name="text";} button name="action" value="add" {"Add stage"} }
-    form method="post" action=(format!("/items/{}/state",item.id)) {(fields) @if todo.state==TodoState::Cancelled {button name="action" value="reopen" {"Reopen"}} @else {button name="action" value="cancel" {"Cancel todo"}}}
-    }}
+    html! {
+        section.todo-stages {
+            p { (todo.derived_state()) " " (layout::progress(todo.progress())) }
+            @for (i, stage) in todo.stages.iter().enumerate() {
+                @let url = format!("{stages}/{}", stage.id);
+                section.stage-row {
+                    h3 { (&stage.name) }
+                    @if let Some(note) = &stage.note { p { (note) } }
+                    form method="post" action=(&url) {
+                        (fields)
+                        label { "Status" select name="status" {
+                            @for value in StageStatus::ALL {
+                                option value=(value) selected[value == stage.status] { (value) }
+                            }
+                        } }
+                        button { "Set status" }
+                    }
+                    form method="post" action=(&url) {
+                        (fields) button name="status" value="done" { "Done" }
+                    }
+                    details {
+                        summary { "Edit stage" }
+                        @for (action, label, text) in [("rename", "Name", stage.name.as_str()),
+                            ("note", "Note", stage.note.as_deref().unwrap_or_default())] {
+                            form method="post" action=(&stages) {
+                                (fields) input type="hidden" name="stage" value=(&stage.id);
+                                label { (label) input name="text" value=(text); }
+                                button name="action" value=(action) { "Save " (label) }
+                            }
+                        }
+                        form method="post" action=(&stages) {
+                            (fields) input type="hidden" name="stage" value=(&stage.id);
+                            button name="action" value="up" disabled[i == 0] { "Move up" }
+                            button name="action" value="down" disabled[i + 1 == todo.stages.len()] { "Move down" }
+                            button name="action" value="remove" { "Remove" }
+                        }
+                    }
+                }
+            }
+            form method="post" action=(&stages) {
+                (fields) label { "Stage name" input name="text"; }
+                button name="action" value="add" { "Add stage" }
+            }
+            form method="post" action=(format!("/items/{}/state", item.id)) {
+                (fields)
+                @if todo.state == TodoState::Cancelled { button name="action" value="reopen" { "Reopen" } }
+                @else { button name="action" value="cancel" { "Cancel todo" } }
+            }
+        }
+    }
 }
+
 /// Lists filtered todos with controls that work without a script.
 pub async fn list(
     State(state): State<AppState>,
@@ -148,7 +188,20 @@ pub async fn list(
         workflow: query.workflow.filter(|s| !s.is_empty()),
         text: query.q.filter(|s| !s.is_empty()),
     };
-    let controls = html! {form action="/todos" method="get" {label {"View" select name="view" {@for v in views {option value=(v.as_str()) selected[v==filter.view] {(v.as_str())}}}} label {"Sort" select name="sort" {@for v in sorts {option value=(v.as_str()) selected[v==filter.sort] {(v.as_str())}}}} @for (name,label,value) in [("tag","Tag",&filter.tag),("workflow","Workflow",&filter.workflow),("q","Title",&filter.text)] {label {(label) input name=(name) value=[value.as_deref()];}} button {"Filter"} }};
+    let controls = html! {
+        form action="/todos" method="get" {
+            label { "View" select name="view" {
+                @for v in views { option value=(v.as_str()) selected[v == filter.view] { (v.as_str()) } }
+            } }
+            label { "Sort" select name="sort" {
+                @for v in sorts { option value=(v.as_str()) selected[v == filter.sort] { (v.as_str()) } }
+            } }
+            @for (name, label, value) in [("tag", "Tag", &filter.tag), ("workflow", "Workflow", &filter.workflow), ("q", "Title", &filter.text)] {
+                label { (label) input name=(name) value=[value.as_deref()]; }
+            }
+            button { "Filter" }
+        }
+    };
     let items = state
         .blocking(move |store, _| {
             let index = Index::build(store)?;
@@ -162,7 +215,22 @@ pub async fn list(
                 .collect::<Result<Vec<_>, OpError>>()
         })
         .await?;
-    Ok(layout::page(&Layout{title:"Todos",user:Some(&user),tab:Some(Tab::Todos),has_remote:state.has_remote()},html!{(controls) @for (item,hash) in items {article {h2 {a href=(format!("/items/{}",item.id)){(&item.title)}} (stage_controls(&user,&item,hash))}}}).into_response())
+    let frame = Layout {
+        title: "Todos",
+        user: Some(&user),
+        tab: Some(Tab::Todos),
+        has_remote: state.has_remote(),
+    };
+    let content = html! {
+        (controls)
+        @for (item, hash) in items {
+            article {
+                h2 { a href=(format!("/items/{}", item.id)) { (&item.title) } }
+                (stage_controls(&user, &item, hash))
+            }
+        }
+    };
+    Ok(layout::page(&frame, content).into_response())
 }
 
 enum Submission {
@@ -279,15 +347,50 @@ async fn submit(
 ) -> Result<Response, PageError> {
     let id = id.parse().map_err(|_| PageError::NotFound)?;
     let remote = state.has_remote();
-    state.blocking(move|store,_|{
- let snapshot=current(store,&id)?;
- let error=|status,message:String,current:Option<&(Item,Hash)>|{let(url,fields)=form.fields(id);(status,layout::page(&Layout{title:"Todo",tab:Some(Tab::Todos),user:Some(&user),has_remote:remote},html!{p {(message)} h2 {"Submitted change"} form method="post" action=(url) {(layout::csrf_field(&user)) input name="hash" type="hidden" value=[form.hash()]; @for (key,value) in fields {label {(key) input name=(key) value=(value);}} button {"Submit"} } h2 {"Current version"} @if let Some((item,hash))=current {h3 {(&item.title)} (stage_controls(&user,item,*hash))} @else {p {"item does not exist"}}})).into_response()};
- let Some(hash)=form.hash().and_then(|h|h.parse::<Hash>().ok()) else{return Ok(error(StatusCode::UNPROCESSABLE_ENTITY,"invalid item hash".into(),snapshot.as_ref()))};
- let Some((item,_))=snapshot.as_ref().filter(|(_,h)|*h==hash) else{return Ok(error(StatusCode::CONFLICT,"item changed".into(),snapshot.as_ref()))};
- if let Err(e)=form.apply(store,item,hash,&user.actor){if e.is_stale(){return Ok(error(StatusCode::CONFLICT,e.to_string(),current(store,&id)?.as_ref()))} if matches!(e,OpError::Invalid(_)|OpError::LastStage|OpError::UnknownStage{..}|OpError::NotATodo(_)){return Ok(error(StatusCode::UNPROCESSABLE_ENTITY,e.to_string(),snapshot.as_ref()))}return Err(e.into())}
- if json && let Submission::Status(s,_) =&form {let latest=current(store,&id)?;if let Some((todo,h))=latest.as_ref().and_then(|(item,h)|Some((item.todo.as_ref()?,h))) && let Some(stage)=todo.stages.iter().find(|stage|stage.id==*s){return Ok(Json(StageAnswer{hash:*h,stage:s.clone(),status:stage.status,state:todo.derived_state(),progress:todo.progress()}).into_response())}return Ok(error(StatusCode::CONFLICT,"stage no longer exists".into(),latest.as_ref()))}
- Ok(Redirect::to(&format!("/items/{id}")).into_response())}).await
+    state.blocking(move |store, _| {
+        let snapshot = current(store, &id)?;
+        let error = |status, message: String, current: Option<&(Item, Hash)>| {
+            let (url, fields) = form.fields(id);
+            let frame = Layout {title:"Todo", user:Some(&user), tab:Some(Tab::Todos), has_remote:remote};
+            let content = html! {
+                p { (message) } h2 { "Submitted change" }
+                form method="post" action=(url) {
+                    (layout::csrf_field(&user)) input name="hash" type="hidden" value=[form.hash()];
+                    @for (key, value) in fields { label { (key) input name=(key) value=(value); } }
+                    button { "Submit" }
+                }
+                h2 { "Current version" }
+                @if let Some((item, hash)) = current { h3 { (&item.title) } (stage_controls(&user, item, *hash)) }
+                @else { p { "item does not exist" } }
+            };
+            (status, layout::page(&frame, content)).into_response()
+        };
+        let Some(hash) = form.hash().and_then(|h| h.parse().ok()) else {
+            return Ok(error(StatusCode::UNPROCESSABLE_ENTITY, "invalid item hash".into(), snapshot.as_ref()));
+        };
+        let Some((item, _)) = snapshot.as_ref().filter(|(_, h)| *h == hash) else {
+            return Ok(error(StatusCode::CONFLICT, "item changed".into(), snapshot.as_ref()));
+        };
+        if let Err(e) = form.apply(store, item, hash, &user.actor) {
+            if e.is_stale() { return Ok(error(StatusCode::CONFLICT, e.to_string(), current(store, &id)?.as_ref())); }
+            if matches!(e, OpError::Invalid(_) | OpError::LastStage | OpError::UnknownStage{..} | OpError::NotATodo(_)) {
+                return Ok(error(StatusCode::UNPROCESSABLE_ENTITY, e.to_string(), snapshot.as_ref()));
+            }
+            return Err(e.into());
+        }
+        if json && let Submission::Status(sid, _) = &form {
+            let latest = current(store, &id)?;
+            if let Some((item, hash)) = &latest && let Some(todo) = &item.todo
+                && let Some(stage) = todo.stages.iter().find(|s| s.id == *sid) {
+                return Ok(Json(StageAnswer {hash:*hash, stage:sid.clone(), status:stage.status,
+                    state:todo.derived_state(), progress:todo.progress()}).into_response());
+            }
+            return Ok(error(StatusCode::CONFLICT, "stage no longer exists".into(), latest.as_ref()));
+        }
+        Ok(Redirect::to(&format!("/items/{id}")).into_response())
+    }).await
 }
+
 /// Sets a stage status, optionally returning the stored snapshot as JSON.
 pub async fn set_stage(
     State(state): State<AppState>,
