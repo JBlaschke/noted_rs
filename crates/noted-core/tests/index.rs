@@ -161,6 +161,32 @@ fn damaged_tree_counts_and_views() {
 }
 
 #[test]
+fn todo_filters_and_updated_order() {
+    let (_dir, _store, i) = fixture("store-basic");
+    let mut filter = TodoFilter {
+        view: TodoView::All,
+        tag: Some("onboarding".into()),
+        workflow: Some("new-user-account".into()),
+        text: Some("NEW USER".into()),
+        sort: TodoSort::Updated,
+    };
+    let todos = i.todos(&filter);
+    assert_eq!(todos.len(), 3);
+    assert!(
+        todos
+            .windows(2)
+            .all(|pair| i.get(&pair[0]).unwrap().updated >= i.get(&pair[1]).unwrap().updated)
+    );
+    filter.text = Some("HoPpEr".into());
+    assert_eq!(i.todos(&filter), ids(&i, "01M9DE"));
+    filter.workflow = Some("simple".into());
+    assert!(i.todos(&filter).is_empty());
+    filter.workflow = None;
+    filter.tag = Some("reading".into());
+    assert!(i.todos(&filter).is_empty());
+}
+
+#[test]
 fn links_search_and_references() {
     let (_dir, _store, i) = fixture("store-basic");
     let onboarding = i.resolve("01m6dp").unwrap();

@@ -182,7 +182,7 @@ impl Index {
 
     /// Brings the index up to date with one change. May rebuild everything in v1.
     pub fn apply(&mut self, store: &Store, change: &Change) -> Result<(), StoreError> {
-        if change.path.item_id().is_some() {
+        if change.path.kind() == crate::DocKind::Item {
             *self = Self::build(store)?;
         }
         Ok(())

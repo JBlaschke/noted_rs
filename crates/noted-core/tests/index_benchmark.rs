@@ -1,3 +1,7 @@
+//! Apple M4 Max, Darwin 25.6.0 arm64, APFS: 1.582614 s first build after open,
+//! 2.212091958 s on repeat (10,000 entries, 1 root, 0 lost, 0 unreadable each).
+//! Generation and reconcile warm the filesystem cache before both measurements.
+
 use noted_core::{Index, ItemId, Store};
 use std::{
     fs,
