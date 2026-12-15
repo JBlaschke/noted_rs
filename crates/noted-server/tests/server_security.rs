@@ -226,6 +226,37 @@ fn proxy_names_require_users_even_on_loopback() {
 }
 
 #[tokio::test]
+async fn exposed_credentials_require_a_public_https_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.config.users.push(user());
+    for bind in ["0.0.0.0:0", "127.0.0.1:0"] {
+        cfg.bind = bind.into();
+        cfg.allow_hosts = vec!["fixture.test".into()];
+        for base in [
+            None,
+            Some("https://localhost"),
+            Some("http://fixture.test"),
+            Some("https://fixture.test/path"),
+        ] {
+            cfg.config.base_url = base.map(str::to_owned);
+            assert!(
+                AppState::new(&cfg)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("HTTPS")
+            );
+        }
+    }
+    cfg.config.base_url = Some("https://fixture.test".into());
+    let server = noted_server::start(cfg).await.unwrap();
+    assert_eq!(server.url(), "https://fixture.test");
+    assert!(server.local_addr().ip().is_loopback());
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn loopback_forms_require_the_browser_cookie_csrf_and_origin() {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::new(&config(dir.path())).unwrap();

@@ -206,6 +206,29 @@ fn checks_doc_etags_size_and_streamed_blob_hash() {
 }
 
 #[test]
+fn bearer_endpoints_require_protected_transport() {
+    for url in [
+        "https://fixture.test",
+        "http://127.0.0.2",
+        "http://[::1]",
+        "http://localhost:7890",
+    ] {
+        assert!(HttpRemote::new(url, Some(TOKEN)).is_ok());
+    }
+    for url in [
+        "http://fixture.test",
+        "http://192.0.2.2",
+        "http://localhost.fixture.test",
+    ] {
+        assert!(matches!(
+            HttpRemote::new(url, Some(TOKEN)),
+            Err(RemoteError::Protocol(_))
+        ));
+        assert!(HttpRemote::new(url, None).is_ok());
+    }
+}
+
+#[test]
 fn unsupported_info_stops_before_creating_local_sync_state() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::init(dir.path(), "client").unwrap();

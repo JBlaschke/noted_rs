@@ -55,22 +55,17 @@ impl AppState {
         let bind = crate::guard::authority(&cfg.bind)
             .ok_or_else(|| anyhow::anyhow!("invalid bind address"))?;
         hosts.push(bind.host().to_owned());
+        let mut public_origin = false;
         if let Some(base) = &cfg.config.base_url {
-            let url = url::Url::parse(base).map_err(|_| anyhow::anyhow!("invalid base_url"))?;
-            anyhow::ensure!(
-                url.scheme() == "https"
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.query().is_none()
-                    && url.fragment().is_none()
-                    && url.path() == "/",
-                "base_url must be an HTTPS origin; omit it to serve local HTTP"
-            );
-            hosts.push(
-                url.host_str()
-                    .ok_or_else(|| anyhow::anyhow!("base_url needs a host"))?
-                    .to_owned(),
-            );
+            let origin = base
+                .strip_prefix("https://")
+                .map(|s| s.strip_suffix('/').unwrap_or(s))
+                .and_then(crate::guard::authority)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("base_url must be an HTTPS origin; omit it to serve local HTTP")
+                })?;
+            public_origin = !crate::guard::local_authority(origin.as_str());
+            hosts.push(origin.to_string());
         }
         anyhow::ensure!(
             hosts.iter().all(|h| crate::guard::authority(h).is_some()),
@@ -80,6 +75,10 @@ impl AppState {
         anyhow::ensure!(
             local || !cfg.config.users.is_empty(),
             "non-local service requires a [[users]] entry in server.toml; configure a password with `noted server hash-password`"
+        );
+        anyhow::ensure!(
+            local || public_origin,
+            "non-local service requires a public HTTPS base_url and a TLS reverse proxy"
         );
         let store = &cfg.store;
         let auth = crate::auth::Auth::load(store.state_dir().join("sessions.json"))?;

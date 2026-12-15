@@ -2062,6 +2062,10 @@ allow_private = false
   bearer is allowed only on loopback when both users and tokens are empty. A non-loopback
   bind with no `[[users]]` refuses to start. Server configuration is loaded at startup.
   A configured `base_url` must be an HTTPS origin; omitting it permits ordinary local HTTP.
+  **Changed:** SEC-2: a non-local listener or Host requires a non-local HTTPS `base_url`.
+  Restrict the plain backend to the terminating proxy or a protected network. The browser
+  launch and `RunningServer::url` use that HTTPS origin. A sync bearer requires HTTPS except
+  on direct HTTP to a loopback IP literal or `localhost` (pinned to loopback, no proxy).
 * Every request passes the Host check: on loopback the names `localhost`, `127.0.0.1`, `[::1]`,
   `*.localhost`; otherwise the bind host, the host of `base_url` and `allow_hosts`. Others get
   403.
