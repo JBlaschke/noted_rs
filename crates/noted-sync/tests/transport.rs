@@ -91,6 +91,30 @@ fn response<T>(
 }
 
 #[test]
+fn enforces_both_requested_and_protocol_change_counts() {
+    let entry = serde_json::json!({"seq":1,"path":"noted.toml","hash":null,"actor":"test","at":"2026-01-01T00:00:00Z"});
+    for (limit, entries) in [(1, 2), (usize::MAX, limits::MAX_CHANGE_PAGE + 1)] {
+        let page = serde_json::json!({"changes": vec![entry.clone();entries],"seq":1,"more":false});
+        let (result, _) = response(200, "", &serde_json::to_vec(&page).unwrap(), |r| {
+            r.changes(0, limit)
+        });
+        assert!(matches!(result, Err(RemoteError::Protocol(_))));
+    }
+}
+
+#[test]
+fn blob_head_only_repairs_an_absent_or_confirmed_invalid_blob() {
+    let h = Hash::of(b"verified");
+    let (result, _) = response(401, "", b"", |r| r.has_blob(&h));
+    assert!(matches!(result, Err(RemoteError::Unauthorized)));
+    let (result, _) = response(500, "", b"", |r| r.has_blob(&h));
+    assert!(matches!(
+        result,
+        Err(RemoteError::Rejected { status: 500, .. })
+    ));
+}
+
+#[test]
 fn conditional_headers_and_three_forms_of_stale_response() {
     let p = DocPath::config();
     let h = Hash::of(b"stored");

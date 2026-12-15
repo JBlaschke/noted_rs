@@ -1220,6 +1220,14 @@ Rules:
   including with other `Remote` implementations. It changes no doc, base or cursor.
 * `HttpRemote::new` takes the base URL without `/api/v1`. `token` is `None` for a server that
   runs without auth on loopback. The agent is built with the `ring` provider (§3).
+* `save_token(Some(...))` binds the token to the currently configured canonical base URL
+  (`remote` and `token` in the private credentials file); it requires a configured remote.
+  `open_remote` reads that URL once and uses a token only for an exact match. On remote change
+  or for a legacy token-only file, log in again to replace the binding. `save_token(None)`
+  clears it even after remote removal. Redirects do not carry credentials.
+* A changes page is bounded by entry count, not the document byte limit. The HTTP client
+  decodes it while reading and can request fewer entries at the same cursor when a page
+  exceeds its transport memory budget.
 * A failed `sync` leaves done what was done; running it again continues from the hashes on disk.
   A dry run writes nothing on either side and reports in `actions` what would happen.
 * `write_base` precedes `SyncState::save`. Sync serializes its per-path checkpoint, bases, state
@@ -1769,6 +1777,12 @@ before the file system is touched.
 
 1. `info`. Stop if `store_id` differs from the local `noted.toml` (wrong server), or if
    `protocol` or `schema` is newer than this binary supports.
+   If the URL changed for the same store, or `info.seq < last_seq`, the saved cursor no longer
+   identifies the remote timeline. Keep the bases but scan from zero; for each base path missing
+   from the complete feed, confirm that the document is absent and apply the same rows below.
+   Remember a rescan in progress until its new cursor is saved, even if the rebuilt head passes
+   the old cursor before restart. A same-URL replacement whose head is already equal or greater
+   cannot generally be distinguished from continued history with this protocol.
 2. **Pull.** Request `changes?since=last_seq` page by page. For each change of path `p` with
    remote hash `R` (`null` = deleted), local hash `L` (`null` = absent) and base hash `B`
    (`null` = no base), the first matching row applies:
@@ -1781,6 +1795,11 @@ before the file system is touched.
    | `R == null`, `L != B` (deleted there, edited here) | keep the local file, base := none (it is pushed as a new doc) |
    | `L == null`, `R != null` (deleted here, edited there) | restore the remote file, base := R |
    | otherwise (both changed) | fetch the remote bytes, `merge3(kind, base bytes, local, remote)`, write the result, base := R; park the local bytes if `conflicts` is not empty |
+
+   When a GET disagrees with the advertised hash (including absence), discard the observation
+   and re-read the feed from before the unresolved change. A newer journaled revision may
+   supersede it. Do not adopt the mismatched bytes or commit a cursor past the unresolved path;
+   stop with a path-specific error on repeated disagreement.
 
    Local writes in this step use `Expect::Hash(L)`; when that fails (another process edited the
    file meanwhile) the path is evaluated again. The order for one path is: park (if needed),
@@ -1797,9 +1816,12 @@ before the file system is touched.
 3. **Push.** For each doc whose local hash differs from its base: `put_doc` with
    `Expect::Hash(B)` (`Absent` when there is no base) or `delete_doc`. On success base := the
    pushed hash. On 412 remember the path. Order: blob bytes that the server lacks, then
-   `BlobMeta`, `Config`, `Workflow`, `Item`, `Events`.
+   `BlobMeta`, `Config`, `Workflow`, `Item`, `Events`. Check blobs referenced by changed items
+   even when their descriptions are already agreed. A confirmed invalid remote blob can be
+   repaired with the ordinary verified PUT from a verified local copy.
 4. If any push returned 412 and fewer than 5 rounds ran, go to step 2. Otherwise finish and
-   report.
+   report. At completion `pending` includes the current local/base differences (projected in
+   a dry run) and any unresolved last-round stale pushes.
 5. Blobs: with `blobs = "eager"`, fetch every blob whose description doc exists locally and
    whose bytes do not.
 

@@ -92,7 +92,7 @@ pub(crate) fn write_base_locked(
     Ok(())
 }
 
-/// Reads the API token of the store's remote from `.noted/credentials.toml`.
+/// Reads the token bound to the configured URL; a legacy or nonmatching token is not used.
 pub fn load_token(store: &Store) -> Result<Option<String>, SyncError> {
     match configured_url(store)? {
         Some(url) => token_for(store, &url),
@@ -124,7 +124,7 @@ pub(crate) fn token_for(store: &Store, url: &str) -> Result<Option<String>, Sync
     Ok((creds.remote.as_deref() == Some(url)).then_some(creds.token))
 }
 
-/// Writes (`Some`) or removes (`None`) the API token; the file has mode 0600.
+/// Binds a token to the configured URL in a mode-0600 file, or removes the file on `None`.
 pub fn save_token(store: &Store, token: Option<&str>) -> Result<(), SyncError> {
     let path = store.state_dir().join("credentials.toml");
     if let Some(token) = token {

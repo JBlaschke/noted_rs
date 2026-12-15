@@ -299,7 +299,13 @@ impl Remote for HttpRemote {
                 limit = limit.div_ceil(2);
                 continue;
             }
-            let page = page.map_err(|_| protocol("invalid change page"))?;
+            let page = page.map_err(|error| {
+                if error.is_io() {
+                    RemoteError::Io(error.into())
+                } else {
+                    protocol("invalid change page")
+                }
+            })?;
             if page.changes.len() > limit {
                 return Err(protocol("too many changes in page"));
             }
