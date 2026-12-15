@@ -25,9 +25,10 @@
 }
 [data-live=todos] [data-advance-form] { max-width: 100%; }
 [data-live=todos] [data-advance-form] button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-@media (min-width: 900px) {
+@media (min-width: 768px) {
   [data-live=todos] .todo-preview {
     display: grid;
-    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, auto);
+    grid-template-columns: minmax(0, 1fr) 22% 28% min(12rem, 24%);
   }
+  [data-live=todos] [data-advance-form] { justify-self: end; }
 }

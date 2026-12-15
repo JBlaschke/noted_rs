@@ -169,6 +169,15 @@ try {
               return title.matches('h1') && getComputedStyle(path).display === 'block' &&
                 Math.abs(kind.y+kind.height/2-edit.y-edit.height/2) < 1;
             })()`));
+            if (touch) {
+              const indent = await phone.js(`(() => {
+                const tree = document.querySelector('nav[aria-label=Breadcrumb] a');
+                const text = document.createRange();
+                text.selectNodeContents(tree);
+                return text.getBoundingClientRect().left - document.querySelector('main h1').getBoundingClientRect().left;
+              })()`);
+              if (Math.abs(indent) > 1) failures.add(`breadcrumb text at ${width}px indented by ${indent}px`);
+            }
           }
           if (path === '/todos') assert.equal(await phone.js(`getComputedStyle(document.querySelector('[data-advance-form] button')).whiteSpace`), 'nowrap');
           if (path === '/board') {
@@ -205,8 +214,9 @@ try {
   const list = await tab();
   const edit = await tab();
   await phone.go('/items/new?kind=todo');
-  await phone.js(`document.querySelector('[name=title]').value='Native actions'; document.querySelector('[data-draft] button').click()`);
-  await phone.until(`document.querySelector('main h1')?.textContent === 'Native actions'`);
+  const nativeTitle = 'Native actions on a todo with a title long enough to wrap across several lines of the desktop list';
+  await phone.js(`document.querySelector('[name=title]').value=${JSON.stringify(nativeTitle)}; document.querySelector('[data-draft] button').click()`);
+  await phone.until(`document.querySelector('main h1')?.textContent === ${JSON.stringify(nativeTitle)}`);
   const nativePath = await phone.js('location.pathname');
   await phone.js(`const childForm = document.querySelector('form[action="/items"]'); childForm.closest('details').open=true;
     childForm.elements.title.value='Native child'; childForm.querySelector('button').click()`);
@@ -223,6 +233,21 @@ try {
       await phone.until(`document.querySelector('[role=checkbox][aria-checked=false]')`);
     }
     await phone.go(path);
+    if (path === '/todos?view=open') {
+      assert.equal(await phone.js('innerWidth'), 1280);
+      const rows = await phone.js(`[...document.querySelectorAll('[data-live=todos] [data-item]')].map(row => {
+        const title = row.querySelector('h2 a'), state = row.querySelector('h2').nextElementSibling;
+        const text = document.createRange();
+        text.selectNodeContents(title);
+        return {path:title.pathname, lines:text.getClientRects().length, badge:state.firstElementChild.getBoundingClientRect().left,
+          meta:state.nextElementSibling.getBoundingClientRect().left, action:row.querySelector('[data-advance-form] button').getBoundingClientRect().right};
+      })`);
+      assert.ok(rows.length > 1 && rows.find(row => row.path === nativePath)?.lines > 1);
+      for (const edge of ['badge', 'meta', 'action']) {
+        const positions = rows.map(row => row[edge]);
+        if (Math.max(...positions) - Math.min(...positions) > 1) failures.add(`1280px todo ${edge} edges: ${positions.join(', ')}`);
+      }
+    }
     const before = await phone.js('performance.timeOrigin');
     await phone.js(`${nativeButton}.click()`);
     await phone.until(`performance.timeOrigin !== ${before} && document.readyState === 'complete' && location.pathname+location.search === '${path}' && !${nativeButton}`);

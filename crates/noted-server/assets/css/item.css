@@ -5,6 +5,11 @@
 .item-content, .item-columns, .item-main { display: grid; gap: 1rem; align-items: start; min-width: 0; }
 .item-toolbar, .editor-buttons { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .item-heading .breadcrumb { display: block; }
+@media (max-width: 899px) and (pointer: coarse) {
+  .item-heading .breadcrumb a { text-align: start; }
+  /* Let Tree's touch target extend into the gutter and separator, outside the text flow. */
+  .item-heading .breadcrumb a:first-child { padding-inline: .8em; margin-inline: -.8em; }
+}
 .item-heading h1 { margin: .35rem 0 .55rem; }
 .item-content h2 { margin: 0 0 .8rem; }
 .item-content h3 { color: var(--muted); font-size: .9rem; }
