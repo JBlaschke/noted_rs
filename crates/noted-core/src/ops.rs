@@ -282,6 +282,11 @@ fn prepare(
 }
 
 fn apply(store: &Store, writes: Vec<Mutation>, actor: &str) -> Result<Vec<Change>, OpError> {
+    if writes.len() > 1 {
+        for m in &writes {
+            check(&m.path, store.read(&m.path)?.map(|d| d.1), m.expect)?;
+        }
+    }
     let mut changes = Vec::new();
     for m in writes {
         let change = match m.bytes {
@@ -316,12 +321,14 @@ fn change(
     edit: impl FnOnce(&mut Item) -> Result<Option<EventKind>, OpError>,
 ) -> Result<Change, OpError> {
     let (mut item, hash) = checked_item(store, id, expect)?;
-    let before = item.todo.as_ref().map(Todo::derived_state);
+    let before = item.todo.as_ref().map(|t| (t.state, t.derived_state()));
     item.updated = jiff::Timestamp::now();
     let mut kinds: Vec<_> = edit(&mut item)?.into_iter().collect();
-    if let (Some(from), Some(to)) = (before, item.todo.as_ref().map(Todo::derived_state))
-        && from != to
+    if let (Some((stored, derived)), Some(to)) =
+        (before, item.todo.as_ref().map(Todo::derived_state))
+        && (stored != to || derived != to)
     {
+        let from = if derived != to { derived } else { stored };
         kinds.push(EventKind::State { from, to });
     }
     save(store, &mut item, Expect::Hash(hash), kinds, actor)
@@ -393,14 +400,7 @@ fn placement(
             index.get(&peer).ok_or(OpError::NotFound(peer))?.parent
         }
     };
-    let mut seen = BTreeSet::new();
-    let mut ancestor = parent;
-    while let Some(a) = ancestor {
-        if a == id || !seen.insert(a) {
-            return Err(OpError::Cycle { item: id });
-        }
-        ancestor = index.get(&a).ok_or(OpError::NotFound(a))?.parent;
-    }
+    check_parent(index, id, parent)?;
     let slots = siblings(index, parent, id);
     let i = match to {
         Placement::First(_) => 0,
@@ -415,6 +415,18 @@ fn placement(
     };
     let (left, right) = slots.split_at(i);
     Ok((parent, gap(id, left.last(), right.first())?))
+}
+
+fn check_parent(index: &Index, id: ItemId, parent: Option<ItemId>) -> Result<(), OpError> {
+    let mut seen = BTreeSet::new();
+    let mut ancestor = parent;
+    while let Some(a) = ancestor {
+        if a == id || !seen.insert(a) {
+            return Err(OpError::Cycle { item: id });
+        }
+        ancestor = index.get(&a).ok_or(OpError::NotFound(a))?.parent;
+    }
+    Ok(())
 }
 
 fn current_placement(
@@ -518,7 +530,7 @@ pub fn move_item(
 ) -> Result<Change, OpError> {
     change(store, id, expect, actor, |item| {
         let (parent, position) = current_placement(store, index, *id, to)?;
-        let moved = item.parent != parent || item.position != position;
+        let moved = item.parent != parent;
         item.parent = parent;
         item.position = position;
         Ok(moved.then_some(EventKind::Moved { parent }))
@@ -585,9 +597,7 @@ pub fn delete_item(
         for (_, child) in siblings(&live, Some(*id), *id) {
             let hash = expected[&child];
             let (mut item, _) = checked_item(store, &child, Expect::Hash(hash))?;
-            if root.parent == Some(child) || live.ancestors(id).contains(&child) {
-                return Err(OpError::Cycle { item: child });
-            }
+            check_parent(&live, child, root.parent)?;
             item.parent = root.parent;
             item.position = gap(child, left.as_ref(), upper.first())?;
             left = Some((item.position.clone(), child));
@@ -611,13 +621,14 @@ pub fn delete_item(
             bytes: None,
         });
         let path = DocPath::events(&key);
-        if let Some((_, h)) = store.read(&path)? {
-            writes.push(Mutation {
-                path,
-                expect: Expect::Hash(h),
-                bytes: None,
-            });
-        }
+        let expect = store
+            .read(&path)?
+            .map_or(Expect::Absent, |(_, h)| Expect::Hash(h));
+        writes.push(Mutation {
+            path,
+            expect,
+            bytes: None,
+        });
     }
     apply(store, writes, actor)
 }
