@@ -66,7 +66,7 @@ M5  WP-30 → WP-50
     WP-50 + WP-51 + WP-23 + WP-32 → WP-52
 M6  M4 → WP-60 → WP-61
     M4 → WP-62 | WP-63
-M7  optional: WP-70 … WP-74, WP-90
+M7  optional: WP-70 … WP-74, WP-90, WP-92
 M8  WP-61 → WP-80 → WP-81 | WP-82 | WP-83 → WP-84
     WP-61 → WP-85 → WP-86 | WP-87
     WP-84 + WP-86 + WP-87 → WP-88 → WP-89
@@ -434,6 +434,7 @@ M8  WP-61 → WP-80 → WP-81 | WP-82 | WP-83 → WP-84
 | WP-73 | H | Offline use in the phone browser: a service worker that caches pages and queues stage changes, replayed with hash preconditions | WP-41 |
 | WP-74 | M | Editing bodies inside the TUI with `ratatui-textarea`. **Scheduled** as WP-85 and WP-86 of M8 | WP-23 |
 | WP-90 | H | Board by workflow: one column per stage of one workflow, and moving a card to any column. Needs stage ids in workflow templates (§4.4) and in `Entry` (the index knows the current stage by name only), and a new operation in `ops` that sets several stages at once (D24) | WP-81 |
+| WP-92 | H | `Index::apply` without a full scan: one changed item updates its entry and the roll-ups, links and search data that depend on it, with a test that the result equals `Index::build` after every step of a random series of operations. Found by WP-80: the dashboard's cached index still pays one full build for each write (CONF-7: 1.4 s at 10,000 items on macOS/APFS, 0.14 s on Linux/ext4); a page view without a write pays nothing | WP-80 |
 
 ### M8 — front-end rework (v1.1)
 

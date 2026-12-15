@@ -86,7 +86,7 @@ Each wave starts when the WPs it needs are merged. WPs on one line run in parall
 | 19 | WP-89 | WP-88 |
 
 Waves 7, 8 and 9 overlap in time; the limit of four running WPs decides the order. The optional
-WPs (WP-70 … WP-73, WP-90) are not scheduled. Waves 15 to 19 are M8, the front-end rework the
+WPs (WP-70 … WP-73, WP-90, WP-92) are not scheduled. Waves 15 to 19 are M8, the front-end rework the
 owner asked for after wave 14; WP-74 became WP-85 and WP-86. In wave 16 the limit of four puts
 WP-83 behind the first of the others to finish.
 
@@ -157,17 +157,17 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-61 | Fix wave | M or H | per finding | merged | `4ac0b1f` merges `fdfe648`. All four packages built from the merge passed checksums, architecture and linkage checks. On clean UBI 9.9 the packaged README walkthrough combined the offline rename and the phone’s Done at 1/1 after one laptop `u`. Caddy and nginx each passed HTTPS sign-in, edits, sync, events and a range read. The three-stage trial kept existing stage IDs at 1/3 and used the edited template for a new todo at 0/3. |
 | WP-62 | User documentation | L | §6, §10.1 | merged | `1c0c191`. The unmodified guide ran as a nonroot administrator on clean UBI 9.9: the authenticated phone's ordinary **Done** and the offline TUI rename **Book train → Book night train** converged at **1/1** with one laptop `u`. All public bytes matched, the note survived restart, and token revocation and replacement worked. Source install and both macOS release selections passed. Integrated: 480 tests passed on macOS and arm64 Linux (three ignored each), fmt, locked Clippy, rustdoc and pinned Rust 1.88 builds for macOS and Linux/musl. |
 | WP-63 | Deployment and releases | M | §10.1 | merged | `89d2645`. All four archives passed checksum and single-executable validation, including a fresh build from the merge. Both macOS packages ran and linked only Apple OS libraries; both Linux builds were static. The x86_64 Linux binary synced under QEMU. On UBI 9.9 the unit started, restarted and stopped. Each proxy passed HTTPS sign-in, a native stage POST, one sync, live events, blob transfer and a range read. The owner's 64 MiB upload passed on both. Integrated: 479 tests passed on macOS and arm64 Linux; fmt, Clippy, docs and Rust 1.88 passed. No tag or hosted workflow has run. |
-| WP-80 | Dashboard frame, design system and index | H | §10, §5.6, D23, D26 | running | |
-| WP-81 | Board, todo list and stage checklist | M | §10.2, §10.3, §4.3, D24 | todo | |
-| WP-82 | Item page, tree and forms | M | §10.2, §10.3 | todo | |
-| WP-83 | Workflows, search, sync and sign-in pages | L | §10.2, §10.3, §4.4 | todo | |
+| WP-80 | Dashboard frame, design system and index | H | §10, §5.6, D23, D26 | merged | `8738028`. Header navigation from 900 px, tab bar and "More" below; five stylesheets served as one; the shared helpers of `pages/layout.rs`; `/` opens `/board` (a stub until WP-81). `AppState::index()` is now async and catches up with the journal before a page is served; unchanged requests share one `Arc`. The orchestrator looked at the item, board and tree screenshots at 1280 and 390 px, light and dark. Reported PARTIAL for one point, accepted as it is: one changed item still costs a full `Index::build`, because `Index::apply` in `noted-core` rebuilds (WP-92, optional). Six tests changed for the frame, listed in the report. On `main` with WP-91: fmt, Clippy and 536 tests passed, three opt-ins ignored; the Chromium test passed in the worktree. |
+| WP-81 | Board, todo list and stage checklist | M | §10.2, §10.3, §4.3, D24 | running | |
+| WP-82 | Item page, tree and forms | M | §10.2, §10.3 | running | |
+| WP-83 | Workflows, search, sync and sign-in pages | L | §10.2, §10.3, §4.4 | running | |
 | WP-84 | Dashboard browser test | M | §10.2, §10.3, §11 | todo | |
 | WP-85 | TUI frame, theme and Markdown | H | §9, §5.6, §11, D23, D25 | running | |
 | WP-86 | Body editor | H | §9, §5.4 (`update_item`), D25 | todo | |
 | WP-87 | Views in the new look | M | §9, §11 | todo | |
 | WP-88 | Front-end review | R | §9, §10, §11, D23–D26 | todo | |
 | WP-89 | Fix wave and documentation | M | per finding | todo | |
-| WP-91 | A stopped server releases the store's web sessions | M | §10.1, §5.6 | running | The fix for the failed hosted CI run on `37caa4e`. |
+| WP-91 | A stopped server releases the store's web sessions | M | §10.1, §5.6 | merged | `508f768`. The cause was the one suspected: after `shutdown_background` a task can still hold the `AppState`, and with it the session lock. The server thread now releases the lock before `shutdown` or `wait` reports the end, and a late session write of the stopped server is refused instead of overwriting the next server's file. Per the report, the new restart test failed before the fix and passed 200 restarts on macOS and on two-CPU arm64 Linux (`podman`), and `sync_commands` passed 100 runs on each. The orchestrator read the diff and re-ran the gates on macOS (532 tests in the worktree). Hosted CI has not run on the fix: nothing was pushed. |
 
 ## Open risks
 
@@ -197,5 +197,6 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | 2026-12-15 | The owner allows Claude models for reviews, with a model and thinking level that fit the review. Tier R may therefore be a Claude model; the rule that the reviewer is a different model from the author stays. Implementation stays on the OpenAI models above. |
 | 2026-12-15 | The owner reported that hosted CI failed. One Ubuntu test failed on a server restart inside the test (see Status). It is fixed as its own small package, WP-91, beside wave 15, and not inside WP-80, which owns the rest of `noted-server/src/lib.rs`: the fix is about behaviour and M8 is about looks. |
 | 2026-12-15 | With the owner's permission the build caches (`target/`) of the eleven finished v1 worktrees were deleted, 33 GB; the worktrees, branches and the verified packages under the main `target/` were kept. |
+| 2026-12-15 | WP-85 owned the TUI snapshots but not the test sources that assert the frame, so its test gate could not pass. It was given `noted-tui/tests/{item,search_help,sync,todos,tree}.rs` and the PTY decoder of `noted/tests/e2e_scenarios.rs` for frame assertions and the `e` to `E` key only; behavioural assertions stay. |
 | 2026-12-15 | The board's "In progress" column also holds an open todo with a finished stage and none in progress, unlike the Active view of v1: otherwise ticking the first stage would leave the card in the first column. The first column is named "Not started" so that it is not taken for the Open view, which lists every open todo. |
 | 2026-12-15 | Event logs are copied and merged as bounded bytes: opaque lines and unknown fields/types survive replication and appends. Newly authored events use the typed writer (§4.6). For other rejected docs, §7.2 requires an error with the path, keeping bytes and sync state available for retry. |
