@@ -123,7 +123,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | Since | Risk | Closed by |
 |---|---|---|
-| WP-00 | The locked Rust 1.88.0 workspace build passes on macOS. Native Linux arm64 verification of `60ea5d5` is running in a separate disposable environment; earlier Linux store tests used a macOS cross-compiler. | Native Linux result; the hosted `ubuntu-latest` `msrv` job still awaits the first push. |
+| WP-00 | The locked Rust 1.88.0 workspace build passed natively on macOS and arm64 Linux. On Debian 12 (glibc 2.36, ext4), native Cargo 1.88.0 built all six crates offline at `60ea5d5`; its crate sources and manifests match `1ec5472`. Hosted x86_64 Ubuntu has not run. | the hosted `ubuntu-latest` `msrv` job on the first push |
 | WP-00 | The CI workflow was read, never run. | the first push |
 | WP-00 | `tui-markdown` is built without its highlighting feature (it needs the C library `onig`), so the TUI preview has no code highlighting. | accepted; revisit with WP-70 |
 
