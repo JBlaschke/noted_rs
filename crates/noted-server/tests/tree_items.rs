@@ -285,13 +285,23 @@ async fn resource_forms_recover_from_refusal_and_edit_during_download() {
     let item = ops::load_item(&b.store, &id).unwrap().0;
     assert_eq!(item.resources.len(), 2);
     assert!(item.resources[0].archive.is_none());
-    b.submit(&Form::read(&stale, ".resources button"), 303)
-        .await;
+    let mut archive = Form::read(&stale, ".resources button");
+    b.submit(&archive, 303).await;
     let before = ops::load_item(&b.store, &id).unwrap();
     let first = &before.0.resources[0];
     let count = archive_history::backdate_archive(&b.store, &id, &first.id);
     let doc = b.get(&path).await;
-    b.submit(&Form::read(&doc, ".resources button"), 303).await;
+    // The page no longer offers a second archive. Replay the original action
+    // with the current precondition to verify the route still supports it.
+    assert!(
+        !doc.select(&format!("form[action='{}']", archive.action))
+            .exists()
+    );
+    archive.set(
+        "hash",
+        &Form::read(&doc, "form[action$='/resources'] button").values["hash"],
+    );
+    b.submit(&archive, 303).await;
     assert_eq!(
         ops::load_item(&b.store, &id).unwrap().0.resources[0].archive,
         first.archive
@@ -346,11 +356,7 @@ async fn resource_forms_recover_from_refusal_and_edit_during_download() {
     assert!(!gone.select("form[action$='/resources']").exists());
 
     let seq = b.store.head_seq();
-    let gone = document(
-        b.submit(&Form::read(&fresh, ".resources button"), 409)
-            .await,
-    )
-    .await;
+    let gone = document(b.submit(&archive, 409).await).await;
     assert!(gone.select("p").text().contains(&first.id));
     add.values.remove("archive");
     let gone = document(b.submit(&add, 409).await).await;
@@ -471,7 +477,7 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     let other = b.create("Second", parent).await;
     b.submit(&old, 409).await;
     let tree = b.get(&format!("/tree/{parent}")).await;
-    assert_eq!(tree.select(".tree-browser a").length(), 3);
+    assert_eq!(tree.select(".tree-browser .item-ref a").length(), 3);
     let mut cycle = Form::read(&original, "button[value=to]");
     cycle.set("parent", kid);
     b.submit(&cycle, 422).await;
@@ -794,4 +800,109 @@ async fn item_reference_and_badges_share_the_board_vocabulary() {
             .into_string()
             .contains(" · overdue")
     );
+}
+
+#[tokio::test]
+async fn issue_relationships_child_creation_tree_rows_and_activity() {
+    let b = Browser::new("store-basic", false).await;
+    let id = "01M9SY6DNVZS8JAG15ZS5YMNRZ";
+    let path = format!("/items/{id}");
+    // A todo backlink exercises both its badge and its progress in the reference.
+    let mut backlink = Form::read(&b.get("/items/new?kind=todo").await, ".item-editor button");
+    backlink.set("title", "Account follow-up");
+    backlink.set("body", &format!("See [the account](noted:{id})"));
+    b.submit(&backlink, 303).await;
+    let original = b.get(&path).await;
+    let mut child = Form::read(&original, ".children details:last-child button");
+    child.set("title", "Review the account");
+    let response = b.submit(&child, 303).await;
+    assert_eq!(response.headers()[header::LOCATION], path);
+    let page = b.get(&path).await;
+    assert_eq!(page.select(".children li .item-ref").length(), 2);
+    for group in [".children", ".backlinks", ".attributes"] {
+        for component in [".kind", "a", ".progress"] {
+            assert!(
+                page.select(&format!("{group} .item-ref {component}"))
+                    .exists()
+            );
+        }
+    }
+    assert!(page.select(".children .item-ref .badge").exists());
+    assert!(page.select(".markdown ~ .children").exists());
+    assert!(
+        page.select(".attributes dd .item-ref")
+            .text()
+            .contains("Onboarding")
+    );
+    assert!(
+        page.select(&format!("a[href='/board?parent={id}']"))
+            .exists()
+    );
+    assert!(!page.select(".activity").is("[open]"));
+    let events = page.select(".activity li");
+    assert_eq!(events.length(), 4);
+    let times: Vec<_> = events
+        .iter()
+        .map(|li| li.select("time").text().to_string())
+        .collect();
+    assert!(times.windows(2).all(|w| w[0] > w[1]));
+    assert!(events.first().text().contains("In progress"));
+    assert!(events.last().text().contains("Created item"));
+    let tree = b.get("/tree").await;
+    let row = tree
+        .select(".tree-row")
+        .iter()
+        .find(|row| row.select(&format!("a[href='{path}']")).exists())
+        .unwrap();
+    for component in [".kind", ".badge", ".due", ".tags a", ".progress"] {
+        assert!(row.select(component).exists());
+    }
+    for doc in [page, tree, b.get("/items/new?kind=todo").await] {
+        let text = doc.select("main").text();
+        for entry in noted_core::Index::build(&b.store).unwrap().entries() {
+            assert!(!text.contains(&entry.id.to_string()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn preview_retains_version_and_draft_without_writes() {
+    let b = Browser::new("store-basic", false).await;
+    assert!(
+        !b.get("/items/new")
+            .await
+            .select("select[name=workflow]")
+            .exists()
+    );
+    let todo = b.get("/items/new?kind=todo").await;
+    assert!(
+        todo.select("select[name=workflow] option[value=new-user-account]")
+            .exists()
+    );
+    let path = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/edit";
+    let edit = b.get(path).await;
+    assert!(edit.select("input[type=date][name=due]").exists());
+    let mut save = Form::read(&edit, ".item-editor button");
+    save.set("due", "not a date");
+    let rejected = document(b.submit(&save, 422).await).await;
+    assert_eq!(
+        Form::read(&rejected, ".item-editor button").values["due"],
+        "not a date"
+    );
+    save.set("due", "2027-01-01");
+    b.submit(&save, 303).await;
+    let before = b.store.head_seq();
+    for doc in [todo, edit] {
+        let mut preview = Form::read(&doc, "button[value=preview]");
+        preview.set("body", "**preview only**");
+        let response = document(b.submit(&preview, 200).await).await;
+        assert_eq!(
+            response.select(".markdown strong").text().as_ref(),
+            "preview only"
+        );
+        let form = Form::read(&response, ".item-editor button");
+        assert_eq!(form.values.get("hash"), preview.values.get("hash"));
+        assert_eq!(form.values["body"], "**preview only**");
+    }
+    assert_eq!(b.store.head_seq(), before);
 }
