@@ -112,8 +112,8 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-45 | Sync page | L | §10.2, §5.5 | todo | |
 | WP-46 | End-to-end scenarios | H | §6, §7 | todo | |
 | WP-50 | Blob serving | L | §8 | todo | |
-| WP-51 | Archiver | H | §8, §5.6 | todo | |
-| WP-52 | Archive in the front ends | M | §8, §6, §9, §10.2 | todo | |
+| WP-51 | Archiver | H | §8, §5.6 | todo | An external command from synced config needs an exact host-local argv match (§8). Cover the built-in fallback and an authorized helper with offline tests. |
+| WP-52 | Archive in the front ends | M | §8, §6, §9, §10.2 | todo | The dashboard uses the built-in fetcher whenever private network access is disabled (§8). |
 | WP-60 | Review | R | all | todo | |
 | WP-61 | Fix wave | M or H | per finding | todo | |
 | WP-62 | User documentation | L | §6, §10.1 | todo | |

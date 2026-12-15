@@ -384,7 +384,7 @@ default_workflow = "simple"
 
 [archive]
 max_bytes = 52428800
-command   = []          # optional external archiver, e.g. ["monolith", "-I", "-j", "{url}", "-o", "{out}"]
+command   = []          # optional external archiver template; the executing host must approve it (§8)
 ```
 
 ```toml
@@ -1092,7 +1092,7 @@ pub struct ArchiveOptions { pub max_bytes: u64, pub timeout: Duration, pub allow
                             pub command: Vec<String>, pub user_agent: String }
 // Default: the bounds of D22, public addresses only, the built-in archiver, "noted/<version>"
 impl ArchiveOptions {
-    pub fn from_config(config: &ArchiveConfig, allow_private: bool) -> ArchiveOptions;   // [archive] of noted.toml
+    pub fn from_config(config: &ArchiveConfig, allow_private: bool) -> ArchiveOptions;   // §8: use only host-approved argv
 }
 pub struct Archived { pub blob: Hash, pub media_type: String, pub title: Option<String>, pub warnings: Vec<String> }
 pub enum ArchiveError {                   // not Clone; nothing was stored
@@ -1698,8 +1698,9 @@ bar, `noted status` and the Sync page show the number of parked conflicts.
    (the server may be asked to fetch on a user's behalf; it must not become a way to read its
    own network).
 2. Fetch with the time and size bounds of D22 and at most 5 redirects.
-3. If `archive.command` is set, run it with `{url}` and `{out}` replaced, bounded by the same
-   timeout, and use its output file.
+3. If an external command is enabled, run its argument vector directly, with `{url}` and `{out}`
+   passed as arguments, and use its output file. Bound the elapsed time and output size as for
+   the built-in archiver.
 4. Otherwise, for `text/html`: parse; remove `<script>`, event-handler attributes and
    `<meta http-equiv=refresh>`; replace stylesheet links by `<style>` and CSS `url()`s, images
    and icons by `data:` URIs (each subject to the address rules, skipped with a warning when it
@@ -1708,6 +1709,19 @@ bar, `noted status` and the Sync page show the number of parked conflicts.
 5. `put_blob` and write the description doc; this is where `archive_url` returns. The caller
    then runs `ops::set_archive`, which sets `archive` and `archived_at` on the resource and
    appends an `archived` event.
+
+`noted.toml` syncs between devices, so it can suggest a program but cannot authorize running it
+on another host. To enable `archive.command`, the operator sets `NOTED_ARCHIVE_COMMAND` on the
+executing host to the same JSON argument array, for example
+`["monolith","-I","-j","{url}","-o","{out}"]`. `ArchiveOptions::from_config` selects the template
+only if the two nonempty arrays match element for element; otherwise it selects the built-in
+archiver. This compares the program and every argument before substitution. Trusted library callers
+may supply `ArchiveOptions.command` directly. Never construct a shell command from a resource URL.
+
+An external program controls its own network requests. The dashboard uses the built-in fetcher
+when its server config has `archive.allow_private = false`, so the address checks apply to every
+request made on a dashboard user's behalf. With private fetching enabled, a dashboard still
+requires the host-approved command above to run an external program.
 
 Archived files are served from `/blobs/{sha256}` with
 `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff` and the stored media type;
