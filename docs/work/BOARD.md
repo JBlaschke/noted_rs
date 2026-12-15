@@ -86,8 +86,8 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 |---|---|---|---|---|---|
 | WP-00 | Workspace skeleton and contract freeze | H | all | merged | `c598910`. One run was cut off by a connection timeout and resumed. Gates re-run by the orchestrator: ok (13 tests). |
 | WP-10 | Ids, position keys, hashes, paths | M | §4.1, §5.1 | merged | `74995a4`. Gates re-run by the orchestrator: ok (48 tests). `PosKey::between` with no key between its bounds (`"A"`, `"A0"`) or with `a >= b` returns `a` + `U`: valid, but not below `b`; callers in WP-16 must not rely on it. |
-| WP-11 | Item format | H | §4.2, §4.3, §5.2 | running | Resumed on GPT-6.2-Astra (high) in the existing `wp/11` worktree after the Claude credit limit. |
-| WP-12 | Store | H+ | §4.1, §4.6, §5.3 | todo | |
+| WP-11 | Item format | H | §4.2, §4.3, §5.2 | merged | `ce7f8aa`. All 22 readable fixture items are byte-stable. Gates passed (80 tests on `wp/11`, 156 on `main`); locked Rust 1.88 macOS build passed. `parse` preserves stored state and body bytes; operations normalize before writing. |
+| WP-12 | Store | H+ | §4.1, §4.6, §5.3 | running | GPT-6.2-Astra (xhigh) on `wp/12`; independent Sol review before merge. |
 | WP-13 | Index | M | §5.4, §4.2, §4.3 | todo | |
 | WP-14 | Workflows and configuration | L | §4.4, §4.5 | merged | `d5aa3fd`. Both §4.5 examples are parsed directly from the design after correcting the store ULID (`b6d0d3a`). Orchestrator verified fmt, Clippy, docs and tests (106 on `wp/14`; 124 on `main`). |
 | WP-15 | Event log | L | §4.6 | merged | Gates re-run by the orchestrator: ok (66 tests). `to_line` writes `at` in whole seconds; a `moved` line without a `parent` key is skipped; extra keys of a known type are ignored. |
@@ -104,7 +104,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-33 | Todos and workflows pages | M | §10.2, §10.3, §4.4 | todo | |
 | WP-34 | Styles and client script | M | §10.3 | todo | |
 | WP-35 | Search page, manifest, icon | L | §10.2, §10.3 | todo | |
-| WP-40 | Three-way merge | H+ | §7.3, §4.2–§4.6, §11 | todo | |
+| WP-40 | Three-way merge | H+ | §7.3, §4.2–§4.6, §11 | running | GPT-6.2-Astra (xhigh) on `wp/40`; independent Sol review before merge. |
 | WP-41 | Sync API | M | §7.1, §5.3 | todo | |
 | WP-42 | Sync engine | H+ | §5.5, §7 | todo | |
 | WP-43 | Sync commands | M | §6, §7 | todo | |
@@ -125,7 +125,6 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 |---|---|---|
 | WP-00 | The Linux MSRV build awaits CI. On Apple Silicon macOS, `cargo build --workspace --locked` passed with Rust 1.88.0 at `d5aa3fd`; Cargo 1.88 warns that it ignores `lints.cargo`. | the Linux `msrv` job of CI on the first push |
 | WP-00 | The CI workflow was read, never run. | the first push |
-| WP-00 | The fixture items were checked to be canonical only with a scratch program. | WP-11's test `to_bytes(parse(f)) == f` |
 | WP-00 | `tui-markdown` is built without its highlighting feature (it needs the C library `onig`), so the TUI preview has no code highlighting. | accepted; revisit with WP-70 |
 
 ## Decisions taken while orchestrating
