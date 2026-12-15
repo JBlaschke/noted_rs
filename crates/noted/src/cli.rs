@@ -1,0 +1,684 @@
+//! The command line of `docs/DESIGN.md` §6 as a clap definition. Parsing only: the commands
+//! are in `cmd/`.
+
+use std::path::PathBuf;
+
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+use noted_core::{StageStatus, TodoView};
+
+/// Notes, todos and activities in plain files.
+#[derive(Debug, Parser)]
+#[command(
+    name = "noted",
+    version,
+    propagate_version = true,
+    max_term_width = 100
+)]
+#[command(
+    after_help = "REF is an item id, a unique id prefix of at least 6 characters, or \
+    @WORDS when exactly one title contains every word.\n\
+    Exit codes: 0 success, 1 runtime error, 2 usage error."
+)]
+pub struct Cli {
+    /// The flags that every command takes.
+    #[command(flatten)]
+    pub global: Global,
+    /// The command; none is the same as `tui`.
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// The global flags.
+#[derive(Debug, Clone, Default, Args)]
+pub struct Global {
+    /// The store directory [default: $NOTED_STORE, else the nearest noted.toml upwards]
+    #[arg(long, global = true, value_name = "DIR")]
+    pub store: Option<PathBuf>,
+    /// Print errors only
+    #[arg(short, long, global = true, conflicts_with = "verbose")]
+    pub quiet: bool,
+    /// Print more diagnostics; repeat for still more (-vv, -vvv)
+    #[arg(short, long, global = true, action = ArgAction::Count)]
+    pub verbose: u8,
+}
+
+/// The commands of §6.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Create a store
+    Init(InitArgs),
+    /// Create a local store from a server (asks for a token)
+    Clone(CloneArgs),
+    /// Configure the remote of this store
+    Remote(RemoteArgs),
+    /// Store an API token for the remote
+    Login,
+    /// Pull, merge, push
+    Sync(SyncArgs),
+    /// Show pending local changes, parked conflicts and the last sync
+    Status(StatusArgs),
+    /// List, show, restore or drop parked conflicts
+    Conflicts(ConflictsArgs),
+    /// Open the terminal UI (the default command)
+    Tui(TuiArgs),
+    /// Serve the web dashboard and the sync API
+    Serve(ServeArgs),
+    /// Add a note or a todo
+    Add(AddArgs),
+    /// List the children of an item, or the root items
+    Ls(ListArgs),
+    /// Draw the tree below an item, or the whole tree
+    Tree(ListArgs),
+    /// Show one item
+    Show(ShowArgs),
+    /// Open an item file in $VISUAL, $EDITOR or vi
+    Edit(EditArgs),
+    /// Move an item to a new parent or a new place among its siblings
+    Mv(MvArgs),
+    /// Delete an item
+    Rm(RmArgs),
+    /// List todos and change their stages
+    Todo(TodoArgs),
+    /// Add a link to an item
+    Link(LinkArgs),
+    /// Archive the links of an item into the store
+    Archive(ArchiveArgs),
+    /// List, create and edit workflows
+    Workflow(WorkflowArgs),
+    /// Validate the store, rebuild caches, report lost items
+    Doctor(DoctorArgs),
+    /// Manage the users and tokens of a server
+    Server(ServerArgs),
+}
+
+/// `noted init`
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    /// The directory of the new store [default: the current directory]
+    #[arg(value_name = "DIR")]
+    pub dir: Option<PathBuf>,
+    /// The name of the store [default: the name of the directory]
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+}
+
+/// `noted clone`
+#[derive(Debug, Args)]
+pub struct CloneArgs {
+    /// The base URL of the server
+    #[arg(value_name = "URL")]
+    pub url: String,
+    /// The directory of the new store [default: the name of the store on the server]
+    #[arg(value_name = "DIR")]
+    pub dir: Option<PathBuf>,
+}
+
+/// `noted remote`
+#[derive(Debug, Args)]
+pub struct RemoteArgs {
+    /// What to do with the remote.
+    #[command(subcommand)]
+    pub command: RemoteCommand,
+}
+
+/// The subcommands of `noted remote`.
+#[derive(Debug, Subcommand)]
+pub enum RemoteCommand {
+    /// Set the URL of the remote
+    Set {
+        /// The base URL of the server
+        #[arg(value_name = "URL")]
+        url: String,
+    },
+    /// Print the remote
+    Show,
+    /// Remove the remote and its token
+    Remove,
+}
+
+/// `noted sync`
+#[derive(Debug, Args)]
+pub struct SyncArgs {
+    /// Report what would happen; change nothing on either side
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+/// `noted status`
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    /// Print JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `noted conflicts`
+#[derive(Debug, Args)]
+pub struct ConflictsArgs {
+    /// What to do; none is the same as `list`.
+    #[command(subcommand)]
+    pub command: Option<ConflictsCommand>,
+}
+
+/// The subcommands of `noted conflicts`.
+#[derive(Debug, Subcommand)]
+pub enum ConflictsCommand {
+    /// List the parked conflicts (the default)
+    List {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show both versions of a parked conflict
+    Show {
+        /// The id of the parked conflict
+        #[arg(value_name = "ID")]
+        id: String,
+    },
+    /// Write the parked version back as a new local edit
+    Restore {
+        /// The id of the parked conflict
+        #[arg(value_name = "ID")]
+        id: String,
+    },
+    /// Remove a parked conflict
+    Drop {
+        /// The id of the parked conflict
+        #[arg(value_name = "ID")]
+        id: String,
+    },
+}
+
+/// `noted tui`
+#[derive(Debug, Default, Args)]
+pub struct TuiArgs {
+    /// Draw with ASCII characters only
+    #[arg(long)]
+    pub ascii: bool,
+}
+
+/// `noted serve`
+#[derive(Debug, Args)]
+pub struct ServeArgs {
+    /// The address to listen on [default: `bind` of the configuration file, else
+    /// 127.0.0.1:7890]
+    #[arg(long, value_name = "ADDR")]
+    pub bind: Option<String>,
+    /// The server configuration file [default: $NOTED_CONFIG, else
+    /// <store>/.noted/server.toml]
+    #[arg(long, value_name = "FILE")]
+    pub config: Option<PathBuf>,
+    /// Accept this Host name too (reverse proxy, tunnel); may be repeated
+    #[arg(long, value_name = "NAME")]
+    pub allow_host: Vec<String>,
+    /// Open the dashboard in the browser
+    #[arg(short = 'b', long)]
+    pub browser: bool,
+}
+
+/// `noted add`
+#[derive(Debug, Args)]
+pub struct AddArgs {
+    /// The parent of the new item [default: a root item]
+    #[arg(long, value_name = "REF")]
+    pub parent: Option<String>,
+    /// Make a todo
+    #[arg(long)]
+    pub todo: bool,
+    /// The workflow whose stages the todo gets; implies --todo [default: `todo.default_workflow`
+    /// of the store]
+    #[arg(long, value_name = "SLUG")]
+    pub workflow: Option<String>,
+    /// A tag; may be repeated
+    #[arg(long = "tag", value_name = "TAG")]
+    pub tags: Vec<String>,
+    /// The title
+    #[arg(value_name = "TITLE")]
+    pub title: String,
+}
+
+/// `noted ls` and `noted tree`
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    /// The item to start from [default: the roots]
+    #[arg(value_name = "REF")]
+    pub item: Option<String>,
+    /// Print JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `noted show`
+#[derive(Debug, Args)]
+pub struct ShowArgs {
+    /// The item
+    #[arg(value_name = "REF")]
+    pub item: String,
+    /// Print JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `noted edit`
+#[derive(Debug, Args)]
+pub struct EditArgs {
+    /// The item
+    #[arg(value_name = "REF")]
+    pub item: String,
+}
+
+/// `noted mv`
+#[derive(Debug, Args)]
+pub struct MvArgs {
+    /// The item to move
+    #[arg(value_name = "REF")]
+    pub item: String,
+    /// Where it goes.
+    #[command(flatten)]
+    pub to: MvTarget,
+}
+
+/// The target of `noted mv`: exactly one of the four.
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+pub struct MvTarget {
+    /// Make it the last child of this item
+    #[arg(long, value_name = "REF")]
+    pub parent: Option<String>,
+    /// Make it the last root item
+    #[arg(long)]
+    pub root: bool,
+    /// Put it directly before this item, under the same parent
+    #[arg(long, value_name = "REF")]
+    pub before: Option<String>,
+    /// Put it directly after this item, under the same parent
+    #[arg(long, value_name = "REF")]
+    pub after: Option<String>,
+}
+
+/// `noted rm`
+#[derive(Debug, Args)]
+pub struct RmArgs {
+    /// The item
+    #[arg(value_name = "REF")]
+    pub item: String,
+    /// Delete the items below it too; without this flag an item that has children is refused
+    #[arg(short = 'r', long)]
+    pub recursive: bool,
+}
+
+/// `noted todo`
+#[derive(Debug, Args)]
+pub struct TodoArgs {
+    /// What to do.
+    #[command(subcommand)]
+    pub command: TodoCommand,
+}
+
+/// The subcommands of `noted todo`.
+#[derive(Debug, Subcommand)]
+pub enum TodoCommand {
+    /// List todos
+    Ls {
+        /// Which todos to list
+        #[arg(long, value_enum, default_value_t = ViewArg::Open)]
+        view: ViewArg,
+        /// Only todos with this tag
+        #[arg(long, value_name = "TAG")]
+        tag: Option<String>,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set the status of a stage
+    Set {
+        /// The todo
+        #[arg(value_name = "REF")]
+        item: String,
+        /// The stage: its id, its 1-based number or a unique prefix of its name
+        #[arg(value_name = "STAGE")]
+        stage: String,
+        /// The new status
+        #[arg(value_enum, value_name = "STATUS")]
+        status: StatusArg,
+    },
+    /// Mark a stage done
+    Tick {
+        /// The todo
+        #[arg(value_name = "REF")]
+        item: String,
+        /// The stage [default: the first stage that is not done or skipped]
+        #[arg(value_name = "STAGE")]
+        stage: Option<String>,
+    },
+    /// Cancel a todo
+    Cancel {
+        /// The todo
+        #[arg(value_name = "REF")]
+        item: String,
+    },
+    /// Reopen a cancelled todo
+    Reopen {
+        /// The todo
+        #[arg(value_name = "REF")]
+        item: String,
+    },
+}
+
+/// The values of `noted todo ls --view`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ViewArg {
+    /// Open, with a stage in progress
+    Active,
+    /// Open, with a blocked stage and none in progress
+    Blocked,
+    /// Every open todo
+    Open,
+    /// Done
+    Done,
+    /// Cancelled
+    Cancelled,
+    /// Every todo
+    All,
+}
+
+impl From<ViewArg> for TodoView {
+    fn from(view: ViewArg) -> TodoView {
+        match view {
+            ViewArg::Active => TodoView::Active,
+            ViewArg::Blocked => TodoView::Blocked,
+            ViewArg::Open => TodoView::Open,
+            ViewArg::Done => TodoView::Done,
+            ViewArg::Cancelled => TodoView::Cancelled,
+            ViewArg::All => TodoView::All,
+        }
+    }
+}
+
+/// The values of `STATUS` in `noted todo set`, written as in the files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub enum StatusArg {
+    /// Not started
+    #[value(alias = "not-started")]
+    NotStarted,
+    /// In progress
+    #[value(alias = "in-progress")]
+    InProgress,
+    /// Blocked
+    Blocked,
+    /// Done
+    Done,
+    /// Skipped
+    Skipped,
+}
+
+impl From<StatusArg> for StageStatus {
+    fn from(status: StatusArg) -> StageStatus {
+        match status {
+            StatusArg::NotStarted => StageStatus::NotStarted,
+            StatusArg::InProgress => StageStatus::InProgress,
+            StatusArg::Blocked => StageStatus::Blocked,
+            StatusArg::Done => StageStatus::Done,
+            StatusArg::Skipped => StageStatus::Skipped,
+        }
+    }
+}
+
+/// `noted link`
+#[derive(Debug, Args)]
+pub struct LinkArgs {
+    /// The item
+    #[arg(value_name = "REF")]
+    pub item: String,
+    /// The http or https URL
+    #[arg(value_name = "URL")]
+    pub url: String,
+    /// A title for the link
+    #[arg(long, value_name = "TEXT")]
+    pub title: Option<String>,
+    /// Archive the link at once
+    #[arg(long)]
+    pub archive: bool,
+}
+
+/// `noted archive`
+#[derive(Debug, Args)]
+pub struct ArchiveArgs {
+    /// The item
+    #[arg(value_name = "REF")]
+    pub item: String,
+    /// Archive only the link with this URL [default: every link that has no archived copy]
+    #[arg(long, value_name = "URL", conflicts_with = "all")]
+    pub url: Option<String>,
+    /// Archive every link again, also those that have an archived copy
+    #[arg(long)]
+    pub all: bool,
+}
+
+/// `noted workflow`
+#[derive(Debug, Args)]
+pub struct WorkflowArgs {
+    /// What to do.
+    #[command(subcommand)]
+    pub command: WorkflowCommand,
+}
+
+/// The subcommands of `noted workflow`.
+#[derive(Debug, Subcommand)]
+pub enum WorkflowCommand {
+    /// List the workflows of the store
+    Ls {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a workflow and open it in the editor
+    New {
+        /// The slug: lower-case letters, digits and hyphens
+        #[arg(value_name = "SLUG")]
+        slug: String,
+    },
+    /// Open a workflow in the editor
+    Edit {
+        /// The slug
+        #[arg(value_name = "SLUG")]
+        slug: String,
+    },
+}
+
+/// `noted doctor`
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// Repair what can be repaired without losing anything
+    #[arg(long)]
+    pub fix: bool,
+    /// Print JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `noted server`
+#[derive(Debug, Args)]
+pub struct ServerArgs {
+    /// The server configuration file [default: $NOTED_CONFIG, else
+    /// <store>/.noted/server.toml]
+    #[arg(long, global = true, value_name = "FILE")]
+    pub config: Option<PathBuf>,
+    /// What to do.
+    #[command(subcommand)]
+    pub command: ServerCommand,
+}
+
+/// The subcommands of `noted server`.
+#[derive(Debug, Subcommand)]
+pub enum ServerCommand {
+    /// Ask for a password and print its hash for `password_hash` in the configuration file
+    HashPassword,
+    /// Create or revoke the API tokens of sync clients
+    Token {
+        /// What to do.
+        #[command(subcommand)]
+        command: TokenCommand,
+    },
+}
+
+/// The subcommands of `noted server token`.
+#[derive(Debug, Subcommand)]
+pub enum TokenCommand {
+    /// Create a token, print it once and store its hash in the configuration file
+    Create {
+        /// A name for the token, for example the device that will use it
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Remove a token from the configuration file
+    Revoke {
+        /// The name of the token
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    fn leaves(command: &clap::Command, prefix: &str, out: &mut Vec<String>) {
+        let name = format!("{prefix}{}", command.get_name());
+        let mut subcommands = command.get_subcommands().peekable();
+        if subcommands.peek().is_none() {
+            out.push(name);
+            return;
+        }
+        for sub in subcommands {
+            leaves(sub, &format!("{name} "), out);
+        }
+    }
+
+    #[test]
+    fn definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn commands_are_those_of_the_design() {
+        let mut found = Vec::new();
+        leaves(&Cli::command(), "", &mut found);
+        let expected = [
+            "noted init",
+            "noted clone",
+            "noted remote set",
+            "noted remote show",
+            "noted remote remove",
+            "noted login",
+            "noted sync",
+            "noted status",
+            "noted conflicts list",
+            "noted conflicts show",
+            "noted conflicts restore",
+            "noted conflicts drop",
+            "noted tui",
+            "noted serve",
+            "noted add",
+            "noted ls",
+            "noted tree",
+            "noted show",
+            "noted edit",
+            "noted mv",
+            "noted rm",
+            "noted todo ls",
+            "noted todo set",
+            "noted todo tick",
+            "noted todo cancel",
+            "noted todo reopen",
+            "noted link",
+            "noted archive",
+            "noted workflow ls",
+            "noted workflow new",
+            "noted workflow edit",
+            "noted doctor",
+            "noted server hash-password",
+            "noted server token create",
+            "noted server token revoke",
+        ];
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn usage_of_section_6_parses() {
+        for line in [
+            "noted",
+            "noted init",
+            "noted init dir --name Work",
+            "noted clone https://notes.example dir",
+            "noted remote set https://notes.example",
+            "noted remote show",
+            "noted remote remove",
+            "noted login",
+            "noted sync --dry-run",
+            "noted status",
+            "noted conflicts",
+            "noted conflicts list",
+            "noted conflicts show 01J",
+            "noted conflicts restore 01J",
+            "noted conflicts drop 01J",
+            "noted tui --ascii",
+            "noted serve --bind 0.0.0.0:80 --config f.toml --allow-host a --allow-host b -b",
+            "noted add --parent 01JABC --todo --workflow paper --tag a --tag b Title",
+            "noted ls",
+            "noted ls 01JABC --json",
+            "noted tree 01JABC",
+            "noted show 01JABC",
+            "noted edit 01JABC",
+            "noted mv 01JABC --parent 01JDEF",
+            "noted mv 01JABC --root",
+            "noted mv 01JABC --before 01JDEF",
+            "noted mv 01JABC --after 01JDEF",
+            "noted rm 01JABC -r",
+            "noted todo ls --view active --tag x",
+            "noted todo set 01JABC 2 in_progress",
+            "noted todo set 01JABC draft in-progress",
+            "noted todo tick 01JABC",
+            "noted todo tick 01JABC k3f9qz",
+            "noted todo cancel 01JABC",
+            "noted todo reopen 01JABC",
+            "noted link 01JABC https://example.org --title Example --archive",
+            "noted archive 01JABC",
+            "noted archive 01JABC --url https://example.org",
+            "noted archive 01JABC --all",
+            "noted workflow ls",
+            "noted workflow new paper",
+            "noted workflow edit paper",
+            "noted doctor --fix",
+            "noted server hash-password",
+            "noted server token create laptop",
+            "noted server token revoke laptop --config f.toml",
+            "noted --store dir -vv ls",
+            "noted ls --store dir -q",
+        ] {
+            if let Err(err) = Cli::try_parse_from(line.split(' ')) {
+                panic!("{line}: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn usage_errors_are_refused() {
+        for line in [
+            "noted mv 01JABC",
+            "noted mv 01JABC --before 01JDEF --after 01JGHI",
+            "noted mv 01JABC --parent 01JDEF --root",
+            "noted archive 01JABC --all --url https://example.org",
+            "noted todo set 01JABC 1 finished",
+            "noted todo ls --view someday",
+            "noted add",
+            "noted -q -v ls",
+            "noted frobnicate",
+        ] {
+            assert!(Cli::try_parse_from(line.split(' ')).is_err(), "{line}");
+        }
+    }
+}
