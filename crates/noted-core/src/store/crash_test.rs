@@ -406,3 +406,105 @@ fn interrupted_marker_repair_can_undo_other_docs_on_reopen() {
     assert_eq!(fs::read(journal).unwrap(), before);
     assert!(!store.state_dir().join("operation.json").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn deleted_inode_edited_through_open_descriptor_survives_two_kills() {
+    use std::os::unix::fs::MetadataExt;
+
+    const TEST: &str = "deleted_inode_edited_through_open_descriptor_survives_two_kills";
+    let paths = [
+        DocPath::workflow("simple").unwrap(),
+        DocPath::events(&"00000000000000000000000001".parse().unwrap()),
+        DocPath::events(&"00000000000000000000000002".parse().unwrap()),
+        DocPath::events(&"00000000000000000000000003".parse().unwrap()),
+    ];
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        if std::env::var(MODE).unwrap() == "undo" {
+            RENAMES.set(1);
+        }
+        let writer = Store::open(Path::new(&dir)).unwrap();
+        let deletes: Vec<_> = paths
+            .iter()
+            .map(|p| BatchDoc {
+                path: p.clone(),
+                expected: Some(writer.read(p).unwrap().unwrap().1),
+                action: BatchAction::Delete,
+            })
+            .collect();
+        RENAMES.set(3);
+        writer.apply_batch(None, &deletes, "aborted").unwrap();
+        panic!("missed interruption");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path(), "test").unwrap();
+    let original = b"prior event\xff\n";
+    for path in &paths[1..] {
+        store
+            .write(path, original, Expect::Absent, "setup")
+            .unwrap();
+    }
+    let head = store.plan_head().unwrap();
+    let journal = store.state_dir().join("changes.jsonl");
+    let prefix = fs::read(&journal).unwrap();
+    let edited = store.dir().join(paths[2].as_str());
+    let mut editor = File::options().write(true).open(&edited).unwrap();
+    kill_at(dir.path(), TEST, "install");
+    assert!(
+        paths[..3]
+            .iter()
+            .all(|p| !store.dir().join(p.as_str()).exists())
+    );
+    let saved = b"saved through editor fd\xff\n";
+    editor.set_len(0).unwrap();
+    editor.write_all(saved).unwrap();
+    editor.sync_all().unwrap();
+    let replacement = b"independently recreated\n";
+    fs::write(store.dir().join(paths[1].as_str()), replacement).unwrap();
+
+    kill_at(dir.path(), TEST, "undo");
+    assert_eq!(
+        fs::metadata(&edited).unwrap().ino(),
+        editor.metadata().unwrap().ino()
+    );
+    assert_eq!(fs::read(&journal).unwrap(), prefix);
+    let recovered = Store::open(dir.path()).unwrap();
+    assert_eq!(
+        recovered.read(&paths[0]).unwrap().unwrap().0,
+        Workflow::simple().to_bytes()
+    );
+    for (p, bytes) in paths[1..]
+        .iter()
+        .zip([replacement.as_slice(), saved, original])
+    {
+        assert_eq!(recovered.read(p).unwrap().unwrap().0, bytes);
+    }
+    let journal_bytes = fs::read(&journal).unwrap();
+    let tail = journal_bytes.strip_prefix(prefix.as_slice()).unwrap();
+    let changes: Vec<super::Change> = serde_json::Deserializer::from_slice(tail)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(changes.len(), 2);
+    for (i, (change, bytes)) in changes
+        .iter()
+        .zip([replacement.as_slice(), saved])
+        .enumerate()
+    {
+        assert_eq!(change.seq, head + i as u64 + 1);
+        assert_eq!(change.actor, ACTOR_FS);
+        assert_eq!(change.path, paths[i + 1]);
+        assert_eq!(change.hash, Some(Hash::of(bytes)));
+    }
+    let next = store
+        .write(
+            &paths[2],
+            b"continued\n",
+            Expect::Hash(Hash::of(saved)),
+            "next",
+        )
+        .unwrap();
+    assert_eq!(next.seq, head + 3);
+    assert!(recovered.reconcile().unwrap().is_empty());
+}

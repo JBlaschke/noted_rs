@@ -279,7 +279,11 @@ fn undo(store: &Store, dir: &Path, edits: &[Edit]) -> Result<(), StoreError> {
         if current != edit.after {
             continue;
         }
-        if let Some(before) = edit.before {
+        if edit.after.is_none() {
+            // A delete moved the live inode, including any editor's open descriptor. Restore
+            // its present bytes. A name recreated since the check belongs to the editor.
+            restore_deleted(&old, &dest)?;
+        } else if let Some(before) = edit.before {
             if fsio::hash_file(File::open(&old)?)? != before {
                 return Err(damaged("undo bytes do not match their hash").into());
             }
@@ -287,8 +291,26 @@ fn undo(store: &Store, dir: &Path, edits: &[Edit]) -> Result<(), StoreError> {
         } else {
             fs::rename(dest, new)?;
         }
+        #[cfg(test)]
+        super::crash_test::after_replace();
     }
     Ok(())
+}
+
+fn restore_deleted(old: &Path, dest: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let restore = {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        renameat_with(CWD, old, CWD, dest, RenameFlags::NOREPLACE).map_err(io::Error::from)
+    };
+    // When exclusive rename is unavailable, link the original inode without replacing a
+    // live name. Retiring the intent cleans up the staging link.
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let restore = fs::hard_link(old, dest);
+    match restore {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        other => other,
+    }
 }
 
 fn finish(journal: &mut Journal, file: &mut File, intent: &Intent) -> io::Result<()> {
