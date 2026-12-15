@@ -159,6 +159,28 @@ try {
   assert.ok(await phone.js(`note.isConnected && note.value === 'Inline draft' && confirm.open && confirm.isConnected && confirm.querySelector('[name=hash]').value === note.form.elements.hash.value && ${select}.value === 'done'`));
   console.log('Intervening inline edit and open delete confirmation survived an in-flight refresh');
 
+  await phone.js(`let stagePosts = 0;
+    window.fetch = async (...args) => {
+      const result = await get(...args);
+      if (args[1]?.method === 'POST') { ++stagePosts; await new Promise(resolve => window.finishConflict = resolve); }
+      return result;
+    };
+    const staleSelect = ${select}, staleHash = staleSelect.form.elements.hash.value;
+    staleSelect.value = 'skipped'; staleSelect.form.querySelector('button').click()`);
+  await phone.until(`typeof window.finishConflict === 'function'`);
+  await phone.js(`note.value = 'Edited during POST'; note.dispatchEvent(new Event('input', {bubbles:true})); window.finishConflict()`);
+  await phone.until(`document.querySelector('.stage-comparison')`);
+  assert.ok(await phone.js(`(() => {
+    const comparison = document.querySelector('.stage-comparison');
+    const retry = comparison.querySelector('form');
+    return stagePosts === 1 && staleSelect.isConnected && staleSelect.value === 'skipped' &&
+      staleSelect.form.elements.hash.value === staleHash && comparison.textContent.includes(staleHash) &&
+      retry.elements.status.value === 'skipped' && retry.elements.hash.value !== staleHash &&
+      comparison.querySelector('form[action="${action}"] select').value === 'blocked' &&
+      note.isConnected && note.value === 'Edited during POST' && note.form.elements.hash.value === staleHash;
+  })()`));
+  console.log('First stale click showed both versions from one POST and retained the other open draft');
+
   await phone.go('/items/new?kind=todo');
   await phone.js(`document.querySelector('[name=title]').value = 'Phone checklist';
     document.querySelector('.item-editor button').click()`);

@@ -45,6 +45,7 @@
   let pending = false;
   let leaving = false;
   let nativeStages = false;
+  let comparisonOpen = false;
   const acknowledged = new Set();
   const changed = 'changed elsewhere — reload to see the current version';
 
@@ -112,6 +113,7 @@
   }
 
   async function refresh() {
+    if (comparisonOpen) return;
     pending = true;
     if (reading || writing || leaving) return;
     pending = false;
@@ -122,7 +124,7 @@
     try {
       const response = await fetch(url, {cache: 'no-store'});
       const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-      if (leaving || location.href !== url || writing || pending) return;
+      if (leaving || comparisonOpen || location.href !== url || writing || pending) return;
       const protect = protectedPage() || before !== revision;
       if (protect && (!acknowledged.size || response.redirected)) { message.textContent = changed; return; }
       if (response.redirected) { location.assign(response.url); return; }
@@ -181,10 +183,21 @@
         return;
       }
       if ([409, 422].includes(response.status)) {
+        const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+        const content = page.querySelector('.page-content');
+        if (leaving) return;
+        if (!content?.querySelector('form')) throw Error();
+        const comparison = document.createElement('section');
+        comparison.className = 'stage-comparison';
+        comparison.tabIndex = -1;
+        comparison.setAttribute('aria-label', 'Review stage change');
+        comparison.append(...content.childNodes);
+        main.prepend(comparison);
+        comparison.focus();
+        comparisonOpen = true;
         nativeStages = true;
         pending = false;
-        drafts.set(form, ++revision);
-        message.textContent = response.status === 409 ? changed : 'invalid stage change — review and submit again';
+        message.textContent = response.status === 409 ? 'stage changed — compare versions below' : 'review the invalid stage change below';
         return;
       }
       if (!response.ok) throw Error();
