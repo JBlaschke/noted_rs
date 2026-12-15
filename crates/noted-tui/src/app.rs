@@ -1102,7 +1102,9 @@ mod tests {
         let mut store_io = StoreIo::spawn(move |effect| {
             assert_eq!(effect, Effect::Reload);
             started.send(()).unwrap();
-            blocked.recv().unwrap();
+            blocked
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the UI can quit before the read completes");
             Msg::Failed("reader released".into())
         });
         let mut state = State::default();
