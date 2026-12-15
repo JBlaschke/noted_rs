@@ -1,0 +1,34 @@
+---
+source: crates/noted-tui/tests/tree.rs
+expression: wide
+---
+▾ • ▰▰▱▱▱ 8/15 Cluster operations                         │Preview
+  ▾ • ▰▰▱▱▱ 7/12 Onboarding                               │Onboard new user: A. Lovelace
+    ▸ ◐ ▰▱▱▱▱ 1/4 Onboard new user: A. Lovelace           │● Request Okta PAM OPA
+      ⊘ ▰▰▱▱▱ 2/4 Onboard new user: G. Hopper             │◐ Provision Slurm account
+      ● ▰▰▰▰▰ 4/4 Onboard new user: K. Johnson            │○ Set storage quota
+  ▸ ◐ ▰▱▱▱▱ 1/3 Maintenance window in January             │○ Send welcome mail
+▸ • Reading list                                          │
+  ○ ▱▱▱▱▱ 0/1 Read the "Slurm accounting" chapter         │Account request from the onboarding notes
+                                                          │(noted:01M6DPMPN23TA05G041K85P5Y0).
+                                                          │
+                                                          │Create the account with sacctmgr; see
+                                                          │https://slurm.schedmd.com/sacctmgr.html
+                                                          │(https://slurm.schedmd.com/sacctmgr.html)
+                                                          │.
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+Cluster notes | 1 tree   2 todos   / search   S sync   ? help   q quit

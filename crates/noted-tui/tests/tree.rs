@@ -1,0 +1,256 @@
+mod common;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use noted_core::{
+    DocPath, Expect, ItemId, Store,
+    ops::{self, DeleteMode, ItemPatch, Placement},
+};
+use noted_tui::{
+    Effect, Msg, State, ViewId,
+    app::{drive, render_to_string, snapshot},
+};
+
+fn keys(state: &mut State, store: &Store, script: &str) -> Vec<Effect> {
+    drive(
+        state,
+        store,
+        script.chars().map(|c| {
+            Msg::Key(KeyEvent::new(
+                match c {
+                    '\n' => KeyCode::Enter,
+                    '\x1b' => KeyCode::Esc,
+                    _ => KeyCode::Char(c),
+                },
+                KeyModifiers::NONE,
+            ))
+        }),
+    )
+}
+fn reload(state: &mut State, store: &Store) {
+    drive(
+        state,
+        store,
+        [Msg::Reloaded(Box::new(snapshot(store).unwrap()))],
+    );
+}
+fn selected(state: &mut State, store: &Store) -> ItemId {
+    let effects = keys(state, store, "y");
+    let [Effect::Copy(link)] = effects.as_slice() else {
+        panic!("missing copied link")
+    };
+    link.strip_prefix("noted:").unwrap().parse().unwrap()
+}
+
+#[test]
+fn preview_and_narrow_tree() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    keys(&mut state, &store, "ljlj");
+    let wide = render_to_string(&state, 100, 30);
+    assert!(wide.contains("Provision Slurm account"));
+    insta::assert_snapshot!("tree_wide", wide);
+    state.shared.theme.ascii = true;
+    let narrow = render_to_string(&state, 50, 20);
+    assert!(!narrow.contains("Preview"));
+    insta::assert_snapshot!("tree_narrow", narrow);
+    assert!(render_to_string(&state, 70, 20).contains("Preview"));
+    assert!(!render_to_string(&state, 69, 20).contains("Preview"));
+}
+
+#[test]
+fn rename_staged_todo_offline() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    keys(&mut state, &store, "ljlj");
+    let id = selected(&mut state, &store);
+    let (before, _) = ops::load_item(&store, &id).unwrap();
+    let seq = store.head_seq();
+    keys(&mut state, &store, "r revised\n");
+    let (after, hash) = ops::load_item(&store, &id).unwrap();
+    assert_eq!(after.title, format!("{} revised", before.title));
+    assert_eq!(after.todo, before.todo);
+    assert_eq!(after.todo.unwrap().stages.len(), 4);
+    let changes = store.changes_since(seq, 10).unwrap().changes;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].path, DocPath::item(&id));
+    assert_eq!(changes[0].actor, state.shared.actor);
+    assert_eq!(changes[0].hash, Some(hash));
+    assert_eq!(keys(&mut state, &store, "e"), [Effect::Edit(id, hash)]);
+    assert!(matches!(
+        keys(&mut state, &store, "o\n").as_slice(),
+        [Effect::OpenBlob(_)]
+    ));
+    keys(&mut state, &store, " ");
+    assert_eq!(
+        ops::load_item(&store, &id)
+            .unwrap()
+            .0
+            .todo
+            .unwrap()
+            .progress()
+            .done,
+        2
+    );
+    keys(&mut state, &store, "\n");
+    assert_eq!(state.view, ViewId::Item);
+}
+
+#[test]
+fn create_move_reorder_delete() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let root = selected(&mut state, &store);
+    keys(&mut state, &store, "aSibling\n");
+    let sibling = selected(&mut state, &store);
+    assert_eq!(state.shared.index.roots()[1], sibling);
+    keys(&mut state, &store, "K");
+    assert_eq!(state.shared.index.roots()[0], sibling);
+    keys(&mut state, &store, "J");
+    assert_eq!(state.shared.index.roots()[1], sibling);
+    keys(&mut state, &store, "AChild\n");
+    let child = selected(&mut state, &store);
+    assert_eq!(state.shared.index.children(&sibling), [child]);
+    keys(&mut state, &store, "tk\nTask\n");
+    let task = selected(&mut state, &store);
+    assert_eq!(state.shared.index.children(&sibling), [child, task]);
+    let todo = ops::load_item(&store, &task).unwrap().0.todo.unwrap();
+    assert_eq!(todo.workflow.as_deref(), Some("new-user-account"));
+    assert_eq!(todo.stages.len(), 4);
+    keys(&mut state, &store, "m\n");
+    assert_eq!(state.shared.index.roots().last(), Some(&task));
+    keys(&mut state, &store, "dn");
+    assert!(state.shared.index.get(&task).is_some());
+    keys(&mut state, &store, "dy");
+    assert!(state.shared.index.get(&task).is_none());
+    assert!(state.shared.index.get(&root).is_some());
+}
+
+#[test]
+fn stable_selection_and_tied_siblings() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    keys(&mut state, &store, "jlj");
+    let policy = selected(&mut state, &store);
+    let index = state.shared.index.clone();
+    let entry = index.get(&policy).unwrap();
+    assert_eq!(entry.title, "Slurm account policy");
+    let other = index.children(&entry.parent.unwrap())[1];
+    assert_eq!(entry.position, index.get(&other).unwrap().position);
+    ops::move_item(
+        &store,
+        &index,
+        &policy,
+        Placement::After(other),
+        Expect::Hash(entry.hash),
+        "external",
+    )
+    .unwrap();
+    reload(&mut state, &store);
+    assert_eq!(selected(&mut state, &store), policy);
+    keys(&mut state, &store, "h");
+    assert_eq!(selected(&mut state, &store), entry.parent.unwrap());
+    keys(&mut state, &store, "hGg");
+    assert_eq!(selected(&mut state, &store), index.roots()[0]);
+}
+
+#[test]
+fn damaged_tree_lists_lost_roots_and_their_children() {
+    let (mut state, store, _dir) = common::fixture("store-damaged");
+    keys(&mut state, &store, "jl");
+    let frame = render_to_string(&state, 69, 20);
+    assert!(frame.contains("Lost and found"));
+    assert!(frame.contains("Child of the orphan"));
+    assert_eq!(frame.matches("Cycle, first half").count(), 1);
+}
+
+#[test]
+fn deleted_anchor_during_chained_workflow_choice() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    keys(&mut state, &store, "Gt");
+    let index = state.shared.index.clone();
+    let anchor = *index.roots().last().unwrap();
+    ops::delete_item(&store, &index, &anchor, DeleteMode::Subtree, "external").unwrap();
+    reload(&mut state, &store);
+    let seq = store.head_seq();
+    keys(&mut state, &store, "\nStale\n");
+    assert_eq!(store.head_seq(), seq);
+    assert!(state.shared.message.unwrap().error);
+}
+
+#[test]
+fn empty_store_accepts_first_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path(), "empty").unwrap();
+    let mut state = State::new(snapshot(&store).unwrap(), &Default::default(), false);
+    keys(&mut state, &store, "jhlGKg");
+    assert!(render_to_string(&state, 50, 20).contains("empty tree"));
+    keys(&mut state, &store, "AFirst\n");
+    let id = selected(&mut state, &store);
+    assert_eq!(state.shared.index.roots(), [id]);
+    assert_eq!(ops::load_item(&store, &id).unwrap().0.title, "First");
+}
+
+#[test]
+fn cancelled_progress_and_contributing_descendants() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let index = &state.shared.index;
+    let cancelled = index.resolve("01M8XTP8BS").unwrap();
+    let hopper = index.resolve("01M9DEGG4Q").unwrap();
+    ops::move_item(
+        &store,
+        index,
+        &hopper,
+        Placement::Last(Some(cancelled)),
+        Expect::Hash(index.get(&hopper).unwrap().hash),
+        "external",
+    )
+    .unwrap();
+    reload(&mut state, &store);
+    keys(&mut state, &store, "ljjl");
+    for ascii in [true, false] {
+        state.shared.theme.ascii = ascii;
+        let frame = render_to_string(&state, 69, 20);
+        let line = frame
+            .lines()
+            .find(|l| l.contains("replacement PSU"))
+            .unwrap();
+        assert!(line.contains("0/1 tree"));
+        assert!(line.contains("2/4"));
+        assert!(line.contains(if ascii {
+            "[-] ....."
+        } else {
+            "⊖ ▱▱▱▱▱"
+        }));
+    }
+}
+
+#[test]
+fn stale_rename_move_and_subtree_delete() {
+    for (start, finish) in [("r", " mine\n"), ("m", "\n"), ("d", "y")] {
+        let (mut state, store, _dir) = common::fixture("store-basic");
+        let root = selected(&mut state, &store);
+        keys(&mut state, &store, start);
+        let target = if start == "d" {
+            state.shared.index.children(&root)[0]
+        } else {
+            root
+        };
+        let entry = state.shared.index.get(&target).unwrap();
+        ops::update_item(
+            &store,
+            &target,
+            ItemPatch {
+                title: Some("external edit".into()),
+                ..Default::default()
+            },
+            Expect::Hash(entry.hash),
+            "external",
+        )
+        .unwrap();
+        reload(&mut state, &store);
+        let seq = store.head_seq();
+        keys(&mut state, &store, finish);
+        assert_eq!(store.head_seq(), seq, "{start}");
+        assert!(state.shared.message.unwrap().error);
+        assert_eq!(
+            ops::load_item(&store, &target).unwrap().0.title,
+            "external edit"
+        );
+    }
+}
