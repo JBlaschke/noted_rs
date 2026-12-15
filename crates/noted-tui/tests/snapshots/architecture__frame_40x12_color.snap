@@ -3,10 +3,10 @@ source: crates/noted-tui/tests/architecture.rs
 expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
 noted  Cluster notes  Tree   ↑ 3 pending
-› ▸ • ▰▰▱▱▱ 8/15 Cluster operations
+Tree 3
+› ▸ • Cluster operations ▰▰▱▱▱ 8/15  #h…
   ▸ • Reading list
-    ○ ▱▱▱▱▱ 0/1 Read the "Slurm accounti
-
+    ○ ○ Read the "Slurm accou… ▱▱▱▱▱ 0/1
 
 
 
@@ -18,14 +18,22 @@ a add · t todo · e edit · ? help
 0:0..5 Cyan/Reset BOLD "noted"
 0:5..20 Reset/Reset DIM "  Cluster notes"
 0:20..40 Reset/Reset NONE "  Tree   ↑ 3 pending"
-1:0..2 Cyan/Reset BOLD "›"
-1:2..35 Reset/Reset BOLD "▸ • ▰▰▱▱▱ 8/15 Cluster operations"
-1:35..40 Reset/Reset NONE ""
-2:0..2 Cyan/Reset NONE ""
-2:2..40 Reset/Reset NONE "▸ • Reading list"
+1:0..4 Cyan/Reset BOLD "Tree"
+1:4..6 Reset/Reset DIM " 3"
+1:6..40 Reset/Reset NONE ""
+2:0..2 Cyan/Reset BOLD "›"
+2:2..3 Reset/Reset BOLD | DIM "▸"
+2:3..24 Reset/Reset BOLD " • Cluster operations"
+2:24..40 Reset/Reset BOLD | DIM " ▰▰▱▱▱ 8/15  #h…"
 3:0..2 Cyan/Reset NONE ""
-3:2..40 Reset/Reset NONE "  ○ ▱▱▱▱▱ 0/1 Read the \"Slurm accounti"
-4:0..40 Reset/Reset NONE ""
+3:2..3 Reset/Reset DIM "▸"
+3:3..40 Reset/Reset NONE " • Reading list"
+4:0..2 Cyan/Reset NONE ""
+4:2..3 Reset/Reset DIM ""
+4:3..6 Reset/Reset NONE " ○"
+4:6..7 Reset/Reset DIM "○"
+4:7..30 Reset/Reset NONE " Read the \"Slurm accou…"
+4:30..40 Reset/Reset DIM " ▱▱▱▱▱ 0/1"
 5:0..40 Reset/Reset NONE ""
 6:0..40 Reset/Reset NONE ""
 7:0..40 Reset/Reset NONE ""

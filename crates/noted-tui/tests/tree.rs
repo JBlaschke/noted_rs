@@ -50,10 +50,10 @@ fn preview_and_narrow_tree() {
     insta::assert_snapshot!("tree_wide", wide);
     state.shared.theme.ascii = true;
     let narrow = render_to_string(&state, 50, 20);
-    assert!(!narrow.contains("Preview"));
+    assert!(!narrow.contains("Provision Slurm account"));
     insta::assert_snapshot!("tree_narrow", narrow);
-    assert!(render_to_string(&state, 70, 20).contains("Preview"));
-    assert!(!render_to_string(&state, 69, 20).contains("Preview"));
+    assert!(render_to_string(&state, 70, 20).contains("Provision Slurm account"));
+    assert!(!render_to_string(&state, 69, 20).contains("Provision Slurm account"));
 }
 
 #[test]
@@ -217,11 +217,8 @@ fn cancelled_progress_and_contributing_descendants() {
             .unwrap();
         assert!(line.contains("0/1 tree"));
         assert!(line.contains("2/4"));
-        assert!(line.contains(if ascii {
-            "[-] ....."
-        } else {
-            "⊖ ▱▱▱▱▱"
-        }));
+        assert!(line.contains(if ascii { "....." } else { "▱▱▱▱▱" }));
+        assert!(line.contains(if ascii { "[-]" } else { "⊖" }));
     }
 }
 

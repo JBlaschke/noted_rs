@@ -83,7 +83,7 @@ fn tick_last_and_manage_filtered_row() {
     );
     keys(&mut s, &store, "\t");
     let done_frame = render_to_string(&s, 160, 12);
-    assert!(done_frame.contains("[Done]"));
+    assert!(done_frame.contains("Todos · Done"));
     assert!(done_frame.contains(&item.title));
     assert_eq!(selected(&mut s, &store), id);
     keys(&mut s, &store, "\n");
