@@ -95,7 +95,7 @@ impl HttpRemote {
         let url = base_url(url)?;
         let authorization = token
             .map(|token| {
-                if !token.is_empty() && url.contains(token) {
+                if contains_credential(&url, token) {
                     return Err(protocol("server URL contains the bearer token"));
                 }
                 let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
@@ -175,14 +175,16 @@ impl HttpRemote {
                     status.canonical_reason().unwrap_or("request failed").into(),
                 )
             });
-        if let Some(secret) = self
-            .authorization
-            .as_ref()
-            .and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "))
-            .filter(|s| !s.is_empty())
-        {
-            code = code.replace(secret, "[redacted]");
-            message = message.replace(secret, "[redacted]");
+        if let Some(secret) = self.authorization.as_ref().and_then(|v| {
+            std::str::from_utf8(v.as_bytes())
+                .ok()?
+                .strip_prefix("Bearer ")
+        }) {
+            for field in [&mut code, &mut message] {
+                if contains_credential(field, secret) {
+                    *field = "[redacted]".into();
+                }
+            }
         }
         Err(RemoteError::Rejected {
             status: status.as_u16(),
@@ -190,6 +192,36 @@ impl HttpRemote {
             message,
         })
     }
+}
+
+// Compare bytes after one URL percent-decoding pass. '+' is literal in a path;
+// invalid escapes and non-UTF-8 bytes elsewhere must not hide a matching substring.
+fn contains_credential(text: &str, token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    if text.contains(token) {
+        return true;
+    }
+    if !text.contains('%') {
+        return false;
+    }
+    let mut input = text.as_bytes();
+    let mut decoded = Vec::with_capacity(input.len());
+    while let Some((&first, rest)) = input.split_first() {
+        if first == b'%'
+            && let [hi, lo, tail @ ..] = rest
+            && let (Some(hi), Some(lo)) =
+                (char::from(*hi).to_digit(16), char::from(*lo).to_digit(16))
+        {
+            decoded.push((hi * 16 + lo) as u8);
+            input = tail;
+        } else {
+            decoded.push(first);
+            input = rest;
+        }
+    }
+    decoded.windows(token.len()).any(|w| w == token.as_bytes())
 }
 
 impl fmt::Debug for HttpRemote {

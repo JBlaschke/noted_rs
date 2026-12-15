@@ -1238,6 +1238,9 @@ Rules:
   `open_remote` reads that URL once and uses a token only for an exact match. On remote change
   or for a legacy token-only file, log in again to replace the binding. `save_token(None)`
   clears it even after remote removal. Redirects do not carry credentials.
+  Opening or displaying an endpoint rejects its bound bearer token anywhere in the canonical
+  URL, either literally or after URL percent decoding. Other escaped path bytes keep their
+  original formatting. Server error fields containing the token in either form are redacted.
 * A changes page is bounded by entry count, not the document byte limit. The HTTP client
   decodes it while reading and can request fewer entries at the same cursor when a page
   exceeds its transport memory budget.

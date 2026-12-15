@@ -272,11 +272,21 @@ fn remote_show_and_status_validate_manual_configuration_before_display() {
         configure(&url);
         assert!(run(dir, &["remote", "show"], "", 1).is_empty());
     }
-    configure(&format!("https://example.invalid/{TOKEN}"));
-    noted_sync::state::save_token(&store, Some(TOKEN)).unwrap();
-    for args in [&["remote", "show"][..], &["status"], &["status", "--json"]] {
-        assert!(run(dir, args, "", 1).is_empty());
+    for embedded in [TOKEN.to_owned(), TOKEN.replace('-', "%2d")] {
+        configure(&format!("https://example.invalid/{embedded}/notes"));
+        noted_sync::state::save_token(&store, Some(TOKEN)).unwrap();
+        for args in [&["remote", "show"][..], &["status"], &["status", "--json"]] {
+            noted(dir, args).assert().code(1).stdout("").stderr(
+                predicate::str::contains("URL contains the bearer token")
+                    .and(predicate::str::contains(TOKEN).not())
+                    .and(predicate::str::contains(&embedded).not()),
+            );
+        }
     }
+    let escaped = "https://example.invalid/shared%20notes/a%2Fb";
+    configure(escaped);
+    noted_sync::state::save_token(&store, Some(TOKEN)).unwrap();
+    assert_eq!(json_status()["remote"], escaped);
 
     configure("https://example.invalid/notes");
     fs::write(

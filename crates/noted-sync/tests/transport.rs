@@ -189,10 +189,12 @@ fn checks_doc_etags_size_and_streamed_blob_hash() {
     assert!(!store.state_dir().join("sync").exists());
     let (r, _) = response(401, "", b"", |r| r.info());
     assert!(matches!(r, Err(RemoteError::Unauthorized)));
-    let body = format!(r#"{{"error":{{"code":"{TOKEN}","message":"an echoed {TOKEN}"}}}}"#);
+    let encoded = TOKEN.replace('-', "%2D");
+    let body = format!(r#"{{"error":{{"code":"{TOKEN}","message":"an echoed {encoded}"}}}}"#);
     let (r, _) = response(422, "", body.as_bytes(), |r| r.info());
     let err = r.unwrap_err();
     assert!(!format!("{err} {err:?}").contains(TOKEN));
+    assert!(!format!("{err} {err:?}").contains(&encoded));
     let (r, _) = response(
         307,
         "Location: http://127.0.0.1:0/elsewhere\r\n",
