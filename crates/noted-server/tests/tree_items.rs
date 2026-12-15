@@ -477,8 +477,12 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     let other = b.create("Second", parent).await;
     b.submit(&old, 409).await;
     let tree = b.get(&format!("/tree/{parent}")).await;
-    assert_eq!(tree.select(".tree-browser .item-ref a").length(), 3);
+    assert_eq!(tree.select(".tree-browser a.tree-title").length(), 3);
     let mut cycle = Form::read(&original, "button[value=to]");
+    assert!(!original.select(&format!("select[name=parent] option[value='{parent}'], select[name=parent] option[value='{kid}']")).exists());
+    assert!(original.select("select[name=parent]").text().contains("— "));
+    cycle.set("parent", parent);
+    b.submit(&cycle, 422).await;
     cycle.set("parent", kid);
     b.submit(&cycle, 422).await;
     let down = Form::read(&b.get(&child).await, ".item-actions button[value=down]");

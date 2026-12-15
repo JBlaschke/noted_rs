@@ -435,7 +435,7 @@ fn parent_title<'a>(index: &'a Index, raw: &str) -> &'a str {
         .and_then(|id| index.get(&id))
         .map_or("Unavailable item", |entry| entry.title.as_str())
 }
-fn parent_select(index: &Index, selected: &str) -> Html {
+fn parent_select(index: &Index, selected: &str, exclude: Option<ItemId>) -> Html {
     let mut pending: Vec<_> = index
         .roots()
         .iter()
@@ -445,6 +445,7 @@ fn parent_select(index: &Index, selected: &str) -> Html {
         .collect();
     let mut entries = Vec::new();
     while let Some((id, depth)) = pending.pop() {
+        if Some(*id) == exclude { continue; }
         if let Some(entry) = index.get(id) {
             entries.push((entry, depth));
         }
@@ -457,7 +458,7 @@ fn parent_select(index: &Index, selected: &str) -> Html {
                 option selected value=(selected) { "Unavailable parent" }
             }
             @for (entry,depth) in entries {
-                option value=(entry.id) selected[entry.id.to_string() == selected] { ("  ".repeat(depth.min(16))) (&entry.title) }
+                option value=(entry.id) selected[entry.id.to_string() == selected] { ("— ".repeat(depth.min(16))) (&entry.title) }
             }
         }
     }
@@ -489,7 +490,7 @@ fn actions(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination:
             }
             form data-protect-focus method="post" action={(path) "/move"} {
                 (fields(user, hash))
-                label { "New parent" (parent_select(index, destination)) }
+                label { "New parent" (parent_select(index, destination, Some(item.id))) }
                 button name="action" value="to" { "Move" }
             }
             }
@@ -768,7 +769,7 @@ fn editor(
                     @for (value,label) in [("note", "Note"), ("todo", "Todo")] { option selected[kind == value] value=(value) { (label) } }
                     @if !matches!(kind, "note" | "todo") { option selected value=(kind) { (kind) } }
                 } }
-                label { "Parent" (parent_select(index, parent)) }
+                label { "Parent" (parent_select(index, parent, None)) }
                 @if let Some(options) = workflows && (kind == "todo" || form.workflow.as_deref().is_some_and(|v| !v.is_empty())) { (options.select(form.workflow.as_deref())) }
 
                 @if form.child { input type="hidden" name="child" value="true"; }
