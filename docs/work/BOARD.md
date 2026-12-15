@@ -112,7 +112,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-45 | Sync page | L | §10.2, §5.5 | todo | |
 | WP-46 | End-to-end scenarios | H | §6, §7, §11 | todo | Verify the owner's laptop/phone case through the TUI and a real server web form: independent offline rename and online stage tick converge after one laptop sync. Also verify recovery of a conflicting laptop edit. Run after WP-33 and WP-44 for these entry points. |
 | WP-50 | Blob serving | L | §8 | todo | |
-| WP-51 | Archiver | H | §8, §5.6 | review | `070dc1a` fixes helper worker cleanup, recursive CSS imports and failed-transfer accounting. Orchestrator verified fmt, Clippy, docs and 245 tests (one opt-in live fetch). Sol is re-reviewing this tip. |
+| WP-51 | Archiver | H | §8, §5.6 | sent back | At `070dc1a` Sol verified helper worker cleanup, transfer accounting and ordinary nested imports (245 branch tests passed). Two CSS cases remain: decode escaped import URLs and preserve import qualifiers without fetching URLs within their conditions. |
 | WP-52 | Archive in the front ends | M | §8, §6, §9, §10.2 | todo | The dashboard uses the built-in fetcher whenever private network access is disabled (§8). |
 | WP-60 | Review | R | all | todo | |
 | WP-61 | Fix wave | M or H | per finding | todo | |
