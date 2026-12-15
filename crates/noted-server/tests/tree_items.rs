@@ -39,6 +39,13 @@ async fn document(r: Response) -> Document {
 }
 impl Browser {
     async fn new(fixture: &str, auth: bool) -> Self {
+        Self::configured(fixture, auth, |state| state).await
+    }
+    async fn configured(
+        fixture: &str,
+        auth: bool,
+        configure: impl FnOnce(AppState) -> AppState,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         copy(
             &Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -54,7 +61,7 @@ impl Browser {
                 password_hash: noted_server::auth::hash_password("fake-password").unwrap(),
             });
         }
-        let app = router(
+        let app = router(configure(
             AppState::new(&ServeConfig {
                 config,
                 store: store.clone(),
@@ -63,7 +70,7 @@ impl Browser {
                 allow_hosts: vec![],
             })
             .unwrap(),
-        );
+        ));
         let mut b = Self {
             _dir: dir,
             store,
@@ -163,6 +170,77 @@ impl Form {
         *self.values.get_mut(key).expect("rendered control") = value.into();
     }
 }
+#[tokio::test]
+async fn resource_forms_recover_from_refusal_and_edit_during_download() {
+    use noted_archive::{ArchiveError, Fetch, FetchRequest, FetchResponse};
+    use std::sync::{Arc, Mutex};
+    const URL: &str = "https://fixture.invalid/page";
+    #[derive(Default)]
+    struct Canned {
+        edit: Mutex<Option<(Store, ItemId)>>,
+        fail: std::sync::atomic::AtomicBool,
+    }
+    impl Fetch for Canned {
+        fn resolve(&self, _: &str) -> Result<Vec<std::net::IpAddr>, ArchiveError> {
+            Ok(vec!["1.1.1.1".parse().unwrap()])
+        }
+        fn get(&self, r: &FetchRequest) -> Result<FetchResponse, ArchiveError> {
+            assert_eq!(r.url.as_str(), URL);
+            if self.fail.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Err(ArchiveError::Timeout(r.timeout));
+            }
+            if let Some((store, id)) = self.edit.lock().unwrap().take() {
+                let (_, hash) = ops::load_item(&store, &id).unwrap();
+                ops::add_resource(
+                    &store,
+                    &id,
+                    ops::NewResource {
+                        url: "https://other.invalid/".into(),
+                        ..Default::default()
+                    },
+                    noted_core::Expect::Hash(hash),
+                    "other",
+                )
+                .unwrap();
+            }
+            Ok(FetchResponse {
+                status: 200,
+                location: None,
+                content_type: Some("text/plain".into()),
+                body: b"offline bytes".to_vec(),
+            })
+        }
+    }
+    let fetch = Arc::new(Canned::default());
+    let b = Browser::configured("store-basic", false, |s| s.with_fetcher(fetch.clone())).await;
+    let path = b.create("Archive", "").await;
+    let id = path.trim_start_matches("/items/").parse().unwrap();
+    let mut add = Form::read(&b.get(&path).await, "form[action$='/resources'] button");
+    add.set("url", URL);
+    fetch.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    let failed = document(b.submit(&add, 422).await).await;
+    assert!(failed.select("[role=alert]").text().contains("link added"));
+    b.submit(&add, 409).await;
+    let archive = Form::read(&failed, ".resources button");
+    *fetch.edit.lock().unwrap() = Some((b.store.clone(), id));
+    let stale = document(b.submit(&archive, 409).await).await;
+    let item = ops::load_item(&b.store, &id).unwrap().0;
+    assert_eq!(item.resources.len(), 2);
+    assert!(item.resources[0].archive.is_none());
+    b.submit(&Form::read(&stale, ".resources button"), 303)
+        .await;
+    let doc = b.get(&path).await;
+    assert!(doc.select(&format!(".resources a[href='{URL}']")).exists());
+    let blob = doc
+        .select(".resources a[href^='/blobs/']")
+        .attr("href")
+        .unwrap();
+    let bytes = to_bytes(b.request("GET", &blob, "", 200).await.into_body(), 100)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[..], b"offline bytes");
+}
+
 #[tokio::test]
 async fn authenticated_editor_round_trip_and_stage_tick() {
     let b = Browser::new("store-basic", true).await;

@@ -60,6 +60,64 @@ fn editor(dir: &Path, script: &str) -> std::path::PathBuf {
 
 #[cfg(unix)]
 #[test]
+fn archive_selectors_partial_failure_and_identical_refresh() {
+    let dir = fixture("store-basic");
+    let d = dir.path();
+    let id = ok(d, &["add", "Archive fixtures"]);
+    let id = id.trim();
+    let page = d.join("response.html");
+    fs::write(&page, "<title>canned page</title>").unwrap();
+    let argv = serde_json::json!(["cp", page, "{out}"]).to_string();
+    let config = d.join("noted.toml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("command = []", &format!("command = {argv}")),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let mut c = cmd(d, args);
+        c.env("NOTED_ARCHIVE_COMMAND", &argv);
+        c
+    };
+    let good = "https://1.1.1.1/page";
+    let refused = "http://127.0.0.1/refused";
+    run(&["link", id, refused, "--archive"])
+        .assert()
+        .failure()
+        .stderr(contains("added; archiving failed"));
+    run(&["link", id, good]).assert().success();
+    run(&["archive", id])
+        .assert()
+        .failure()
+        .stderr(contains("1 of 2 links archived"));
+    let store = noted_core::Store::open(d).unwrap();
+    let id_value = id.parse().unwrap();
+    let snapshot = || noted_core::ops::load_item(&store, &id_value).unwrap();
+    let before = snapshot();
+    assert!(before.0.resources[0].archive.is_none());
+    assert!(before.0.resources[1].archive.is_some());
+    run(&["archive", id, "--url", good]).assert().success();
+    assert_eq!(snapshot(), before);
+    fs::write(page, "changed page").unwrap();
+    run(&["archive", id])
+        .assert()
+        .failure()
+        .stderr(contains("0 of 1 links archived"));
+    assert_eq!(snapshot(), before);
+    run(&["archive", id, "--all"])
+        .assert()
+        .failure()
+        .stderr(contains("1 of 2 links archived"));
+    assert_ne!(
+        snapshot().0.resources[1].archive,
+        before.0.resources[1].archive
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn offline_commands() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();

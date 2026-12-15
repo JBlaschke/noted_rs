@@ -17,6 +17,7 @@ Create the account with sacctmgr; see https://slurm.schedmd.com/sacctmgr.html (h
 ttps://slurm.schedmd.com/sacctmgr.html).
 Resources
 [archived locally] sacctmgr manual
+  archived copy
 [not archived] https://example.org/hpc/onboarding-checklist
 Links
 https://slurm.schedmd.com/sacctmgr.html
@@ -25,7 +26,6 @@ Backlinks
 Storage quota – notes
 Children
 Project code request
-
 
 
 

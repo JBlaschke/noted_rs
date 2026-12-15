@@ -245,6 +245,103 @@ fn stale_editor_draft_reports_and_reloads() {
 }
 
 #[test]
+fn archive_uses_displayed_version_and_copy_opens_offline() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = open(&mut state, &store, TODO);
+    let (item, hash) = ops::load_item(&store, &id).unwrap();
+    let resource = &item.resources[0];
+    let blob = resource.archive.unwrap();
+    let job = noted_tui::worker::Job::Archive {
+        id,
+        resource: resource.id.clone(),
+        expect: Expect::Hash(hash),
+    };
+    assert_eq!(
+        keys(&mut state, &store, "\t\tx"),
+        [Effect::Job(job.clone())]
+    );
+    assert_eq!(keys(&mut state, &store, "jo"), [Effect::OpenBlob(blob)]);
+    phone_tick(&store, id);
+    use noted_tui::worker::{Jobs, StoreJobs};
+    assert!(matches!(
+        StoreJobs::new(store, "fixture").run(job, &std::sync::mpsc::channel().0),
+        Msg::ArchiveDone { result: Err(_), .. }
+    ));
+}
+
+#[test]
+#[cfg(unix)]
+fn canned_archive_runs_on_worker_and_opens_cached_bytes() {
+    use noted_tui::worker::{StoreJobs, Worker};
+    use std::{fs, io::Read, process::Command, sync::mpsc, time::Duration};
+    const ARGV: &str = r#"["cp","response.html","{out}"]"#;
+    // Host command approval belongs to this test process alone.
+    if std::env::var_os("NOTED_TEST_ARCHIVE_CHILD").is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("response.html"), "<p>offline fixture</p>").unwrap();
+        assert!(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "canned_archive_runs_on_worker_and_opens_cached_bytes"
+                ])
+                .current_dir(dir.path())
+                .env("NOTED_TEST_ARCHIVE_CHILD", "1")
+                .env("NOTED_ARCHIVE_COMMAND", ARGV)
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    }
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let cfg = DocPath::config();
+    let (bytes, hash) = store.read(&cfg).unwrap().unwrap();
+    let config = String::from_utf8(bytes)
+        .unwrap()
+        .replace("command = []", &format!("command = {ARGV}"));
+    store
+        .write(&cfg, config.as_bytes(), Expect::Hash(hash), "fixture")
+        .unwrap();
+    let id = open(&mut state, &store, TODO);
+    let (_, hash) = ops::load_item(&store, &id).unwrap();
+    ops::add_resource(
+        &store,
+        &id,
+        ops::NewResource {
+            url: "https://1.1.1.1/canned".into(),
+            ..Default::default()
+        },
+        Expect::Hash(hash),
+        "fixture",
+    )
+    .unwrap();
+    drive(&mut state, &store, [reload(&store)]);
+    let jobs = keys(&mut state, &store, "\t\tjjjx");
+    let [Effect::Job(job)] = jobs.as_slice() else {
+        panic!("expected archive job: {jobs:?}")
+    };
+    let (tx, rx) = mpsc::channel();
+    let worker = Worker::spawn(Box::new(StoreJobs::new(store.clone(), "fixture")), tx);
+    worker.submit(job.clone());
+    let done = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(done, Msg::ArchiveDone { result: Ok(_), .. }));
+    drive(&mut state, &store, [done, reload(&store)]);
+    let effects = keys(&mut state, &store, "jo");
+    let [Effect::OpenBlob(hash)] = effects.as_slice() else {
+        panic!("expected cached copy: {effects:?}")
+    };
+    let mut bytes = String::new();
+    store
+        .open_blob(hash)
+        .unwrap()
+        .unwrap()
+        .read_to_string(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, "<p>offline fixture</p>");
+}
+
+#[test]
 fn opens_resources_body_urls_and_noted_links() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let id = open(&mut state, &store, TODO);
