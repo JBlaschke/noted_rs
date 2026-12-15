@@ -1719,7 +1719,7 @@ pub fn run_editor(path: &Path) -> io::Result<()>;
 pub struct Theme { pub ascii: bool, pub no_color: bool }      // Copy, Default
 impl Theme {
     pub fn stage(&self, status: StageStatus) -> &'static str;            // ○ ◐ ⊘ ● ⊖   or   [ ] [~] [!] [x] [-]
-    pub fn todo(&self, state: TodoState, active: bool, blocked: bool) -> &'static str;
+    pub fn todo(&self, state: BoardState) -> Span<'static>;
     pub fn kind(&self, kind: Kind) -> &'static str;
     pub fn fold(&self, expanded: Option<bool>) -> &'static str;          // None = no children
     pub fn bar_cells(&self) -> (&'static str, &'static str);             // ▰ ▱   or   # .

@@ -13,14 +13,14 @@ Body
 
   Accounts follow the → Slurm account policy.
 
-Links 3
-  • Slurm account policy
-  from • Cluster operations ▰▰▱▱▱ 8/15
-  from ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4
-
 Children 3
   ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4
   ⊘ Onboard new user: G. Hopper ▰▰▱▱▱ 2/4
+  ● Onboard new user: K. Johnson ▰▰▰▰▰ 4/4
+
+Links 3
+  • Slurm account policy
+  from • Cluster operations ▰▰▱▱▱ 8/15
 e edit · tab region · o open · esc back · ? help
 
 0:0..5 Cyan/Reset BOLD "noted"
@@ -48,39 +48,38 @@ e edit · tab region · o open · esc back · ? help
 9:22..44 Cyan/Reset UNDERLINED "→ Slurm account policy"
 9:44..50 Reset/Reset NONE "."
 10:0..50 Reset/Reset NONE ""
-11:0..5 Reset/Reset BOLD | DIM "Links"
-11:5..7 Reset/Reset DIM " 3"
-11:7..50 Reset/Reset NONE ""
+11:0..8 Reset/Reset BOLD | DIM "Children"
+11:8..10 Reset/Reset DIM " 3"
+11:10..50 Reset/Reset NONE ""
 12:0..2 Cyan/Reset NONE ""
-12:2..3 Reset/Reset NONE "•"
-12:3..24 Cyan/Reset NONE " Slurm account policy"
-12:24..50 Reset/Reset NONE ""
+12:2..3 Blue/Reset NONE "◐"
+12:3..33 Cyan/Reset NONE " Onboard new user: A. Lovelace"
+12:33..43 Reset/Reset DIM " ▰▱▱▱▱ 1/4"
+12:43..50 Reset/Reset NONE ""
 13:0..2 Cyan/Reset NONE ""
-13:2..7 Reset/Reset DIM "from"
-13:7..8 Reset/Reset NONE "•"
-13:8..27 Cyan/Reset NONE " Cluster operations"
-13:27..38 Reset/Reset DIM " ▰▰▱▱▱ 8/15"
-13:38..50 Reset/Reset NONE ""
+13:2..3 Red/Reset NONE "⊘"
+13:3..31 Cyan/Reset NONE " Onboard new user: G. Hopper"
+13:31..41 Reset/Reset DIM " ▰▰▱▱▱ 2/4"
+13:41..50 Reset/Reset NONE ""
 14:0..2 Cyan/Reset NONE ""
-14:2..7 Reset/Reset DIM "from"
-14:7..8 Blue/Reset NONE "◐"
-14:8..38 Cyan/Reset NONE " Onboard new user: A. Lovelace"
-14:38..48 Reset/Reset DIM " ▰▱▱▱▱ 1/4"
-14:48..50 Reset/Reset NONE ""
+14:2..3 Green/Reset NONE "●"
+14:3..32 Cyan/Reset NONE " Onboard new user: K. Johnson"
+14:32..42 Reset/Reset DIM " ▰▰▰▰▰ 4/4"
+14:42..50 Reset/Reset NONE ""
 15:0..50 Reset/Reset NONE ""
-16:0..8 Reset/Reset BOLD | DIM "Children"
-16:8..10 Reset/Reset DIM " 3"
-16:10..50 Reset/Reset NONE ""
+16:0..5 Reset/Reset BOLD | DIM "Links"
+16:5..7 Reset/Reset DIM " 3"
+16:7..50 Reset/Reset NONE ""
 17:0..2 Cyan/Reset NONE ""
-17:2..3 Blue/Reset NONE "◐"
-17:3..33 Cyan/Reset NONE " Onboard new user: A. Lovelace"
-17:33..43 Reset/Reset DIM " ▰▱▱▱▱ 1/4"
-17:43..50 Reset/Reset NONE ""
+17:2..3 Reset/Reset NONE "•"
+17:3..24 Cyan/Reset NONE " Slurm account policy"
+17:24..50 Reset/Reset NONE ""
 18:0..2 Cyan/Reset NONE ""
-18:2..3 Red/Reset NONE "⊘"
-18:3..31 Cyan/Reset NONE " Onboard new user: G. Hopper"
-18:31..41 Reset/Reset DIM " ▰▰▱▱▱ 2/4"
-18:41..50 Reset/Reset NONE ""
+18:2..7 Reset/Reset DIM "from"
+18:7..8 Reset/Reset NONE "•"
+18:8..27 Cyan/Reset NONE " Cluster operations"
+18:27..38 Reset/Reset DIM " ▰▰▱▱▱ 8/15"
+18:38..50 Reset/Reset NONE ""
 19:0..1 Reset/Reset NONE "e"
 19:1..9 Reset/Reset DIM " edit ·"
 19:9..12 Reset/Reset NONE "tab"

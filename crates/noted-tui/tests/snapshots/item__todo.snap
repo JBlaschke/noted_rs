@@ -19,18 +19,18 @@ expression: "render_to_string(&state, 80, 32)"
    Create the account with sacctmgr; see
    https://slurm.schedmd.com/sacctmgr.html.
 
- Resources 2
-   [archived locally] sacctmgr manual
-     └ archived copy
-   [not archived] https://example.org/hpc/onboarding-checklist
+ Children 1
+   • Project code request
 
  Links 3
    https://slurm.schedmd.com/sacctmgr.html
    • Onboarding ▰▰▱▱▱ 7/12
    from • Storage quota – notes
 
- Children 1
-   • Project code request
+ Resources 2
+   [archived locally] sacctmgr manual
+     └ archived copy
+   [not archived] https://example.org/hpc/onboarding-checklist
 
 
  e edit · space tick · tab region · o open · esc back · ? help

@@ -46,6 +46,7 @@ fn keys(state: &mut State, store: &Store, script: &str) -> Vec<Effect> {
                 match c {
                     '\n' => KeyCode::Enter,
                     '\t' => KeyCode::Tab,
+                    '\u{b}' => KeyCode::BackTab,
                     '\x1b' => KeyCode::Esc,
                     _ => KeyCode::Char(c),
                 },
@@ -64,7 +65,7 @@ fn archived_copy_opens_as_readable_terminal_text_and_returns_to_the_original() {
     use noted_tui::worker::{Job, Jobs, StoreJobs};
     let (mut state, store, _dir) = common::fixture("store-basic");
     open(&mut state, &store, TODO);
-    let actions = keys(&mut state, &store, "\t\tjo");
+    let actions = keys(&mut state, &store, "\t\t\t\tjo");
     let (request, hash) = requested_blob(actions);
     let mut worker = StoreJobs::new(store.clone(), "fixture");
     let ready = worker.run(
@@ -101,7 +102,7 @@ fn end_reaches_final_archive_row_above_wrapped_export_error() {
     use noted_tui::worker::{Job, Jobs, StoreJobs};
     let (mut state, store, _dir) = common::fixture("store-basic");
     open(&mut state, &store, TODO);
-    let actions = keys(&mut state, &store, "\t\tjo");
+    let actions = keys(&mut state, &store, "\t\t\t\tjo");
     let (request, hash) = requested_blob(actions);
     let mut worker = StoreJobs::new(store.clone(), "fixture");
     let tx = std::sync::mpsc::channel().0;
@@ -172,7 +173,7 @@ fn narrow_preview_and_save_keep_the_full_recovery_error_readable() {
             },
         ],
     );
-    let (request, hash) = requested_blob(keys(&mut state, &store, "\t\tjo"));
+    let (request, hash) = requested_blob(keys(&mut state, &store, "\t\t\t\tjo"));
     let mut jobs = StoreJobs::new(store.clone(), "fixture");
     let tx = std::sync::mpsc::channel().0;
     drive(
@@ -264,7 +265,7 @@ fn newer_open_wins_even_when_an_older_request_finishes_first() {
     .unwrap();
     drive(&mut state, &store, [reload(&store)]);
     open(&mut state, &store, TODO);
-    let (first, hash) = requested_blob(keys(&mut state, &store, "\t\tjo"));
+    let (first, hash) = requested_blob(keys(&mut state, &store, "\t\t\t\tjo"));
     let (next, selected) = requested_blob(keys(&mut state, &store, "jjo"));
     assert_ne!(hash, second);
     assert_eq!(selected, second);
@@ -306,7 +307,7 @@ fn late_open_leaves_navigation_prompt_and_recovery_message_alone() {
     }
     let (mut state, store, _dir) = common::fixture("store-basic");
     let id = open(&mut state, &store, TODO);
-    let (request, _) = requested_blob(keys(&mut state, &store, "\t\tjo"));
+    let (request, _) = requested_blob(keys(&mut state, &store, "\t\t\t\tjo"));
     keys(&mut state, &store, "Anew title");
     assert!(state.prompt.is_some());
     let before = render_to_string(&state, 80, 32);
@@ -426,7 +427,7 @@ fn binary_archive_exports_only_to_an_explicit_new_path() {
     .unwrap();
     drive(&mut state, &store, [reload(&store)]);
     open(&mut state, &store, TODO);
-    let (request, selected) = requested_blob(keys(&mut state, &store, "\t\tjo"));
+    let (request, selected) = requested_blob(keys(&mut state, &store, "\t\t\t\tjo"));
     assert_eq!(selected, hash);
     let mut worker = StoreJobs::new(store.clone(), "fixture");
     let tx = std::sync::mpsc::channel().0;
@@ -472,7 +473,41 @@ fn note_and_todo_frames() {
         }],
     );
     keys(&mut state, &store, "G");
+    assert!(render_to_string(&state, 32, 10).contains("› [not archived]"));
+    keys(&mut state, &store, "\u{b}\u{b}");
     assert!(render_to_string(&state, 32, 10).contains("Project code request"));
+}
+
+#[test]
+fn tabs_follow_region_order_and_scroll_last_region_into_view() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    open(&mut state, &store, TODO);
+    drive(
+        &mut state,
+        &store,
+        [Msg::Resize {
+            width: 50,
+            height: 20,
+        }],
+    );
+    for selected in [
+        "Request Okta PAM OPA",
+        "Account request",
+        "Project code request",
+        "https://slurm",
+        "[archived locally]",
+    ] {
+        let frame = render_to_string(&state, 50, 20);
+        assert!(
+            frame
+                .lines()
+                .any(|line| line.contains('›') && line.contains(selected)),
+            "{frame}"
+        );
+        keys(&mut state, &store, "\t");
+    }
+    let last = render_to_string(&state, 50, 20);
+    assert!(last.contains("Resources 2") && last.contains("› [archived locally]"));
 }
 
 #[test]
@@ -705,7 +740,7 @@ fn archive_uses_displayed_version_and_copy_opens_offline() {
         expect: Expect::Hash(hash),
     };
     assert_eq!(
-        keys(&mut state, &store, "\t\tx"),
+        keys(&mut state, &store, "\t\t\t\tx"),
         [Effect::Job(job.clone())]
     );
     assert_eq!(requested_blob(keys(&mut state, &store, "jo")).1, blob);
@@ -765,7 +800,7 @@ fn canned_archive_runs_on_worker_and_opens_cached_bytes() {
     )
     .unwrap();
     drive(&mut state, &store, [reload(&store)]);
-    let jobs = keys(&mut state, &store, "\t\tjjjx");
+    let jobs = keys(&mut state, &store, "\t\t\t\tjjjx");
     let [Effect::Job(job)] = jobs.as_slice() else {
         panic!("expected archive job: {jobs:?}")
     };
@@ -815,7 +850,7 @@ fn uncached_copy_and_original_remain_separately_selectable() {
     std::fs::remove_file(store.dir().join("blobs").join(&hex[..2]).join(hex)).unwrap();
     open(&mut state, &store, TODO);
     assert_eq!(
-        keys(&mut state, &store, "\t\to"),
+        keys(&mut state, &store, "\t\t\t\to"),
         [Effect::OpenUrl(resource.url.clone())]
     );
     let (request, selected) = requested_blob(keys(&mut state, &store, "jo"));
@@ -875,7 +910,9 @@ fn opens_resources_body_urls_and_noted_links() {
         [Effect::Copy(format!("noted:{id}"))]
     );
     let url = Effect::OpenUrl("https://slurm.schedmd.com/sacctmgr.html".into());
-    for script in ["\t\to", "\to"] {
+    // BackTab selects the previous region's last row. Enter Links from Children
+    // to select its first row, the body URL.
+    for script in ["\t\t\t\to", "\u{b}\u{b}\to"] {
         assert_eq!(keys(&mut state, &store, script), std::slice::from_ref(&url));
     }
     keys(&mut state, &store, "jo");
