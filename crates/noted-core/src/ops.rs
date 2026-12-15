@@ -1625,6 +1625,30 @@ mod tests {
     }
 
     #[test]
+    fn create_after_a_long_external_anchor() {
+        let (_dir, s) = setup();
+        let anchor = add(&s, None);
+        let (mut item, hash) = load_item(&s, &anchor).unwrap();
+        item.position = "z".repeat(200_000).parse().unwrap();
+        let bytes = item.to_bytes();
+        s.write(
+            &DocPath::item(&anchor),
+            &bytes,
+            Expect::Hash(hash),
+            "fixture",
+        )
+        .unwrap();
+        let new = NewItem {
+            title: "after long anchor".into(),
+            place: Placement::After(anchor),
+            ..Default::default()
+        };
+        let (id, _) = create_item(&s, &Index::build(&s).unwrap(), new, "create").unwrap();
+        assert_eq!(Index::build(&s).unwrap().roots(), &[anchor, id]);
+        assert_eq!(s.read(&DocPath::item(&anchor)).unwrap().unwrap().0, bytes);
+    }
+
+    #[test]
     fn bounded_key_can_shorten_an_interior_key_when_neither_neighbour_fits() {
         let window = PositionWindow {
             left: Some(slot("9zz", 5)),
