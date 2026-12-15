@@ -1,4 +1,43 @@
-form[action='/login'], form[action^='/workflows/'] {
-  display: grid; align-items: stretch; max-width: 46rem;
+.page-muted { color: var(--muted); font-size: .86rem; }
+.page-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
+.workflow-overview, .workflow-list, .sync-overview { display: grid; gap: .85rem; }
+.workflow-overview { align-items: start; }
+.workflow-chooser, .workflow-editor, .sign-in {
+  display: grid; margin: 0; align-items: stretch; gap: .85rem;
 }
-form[action='/login'] { max-width: 24rem; margin: 2rem auto; }
+.workflow-chooser button { justify-self: start; }
+.workflow-chooser h2, .workflow-editor h2, .sync-detail h2,
+.workflow-comparison h2, .workflow-card h2 { margin: 0; }
+.workflow-chooser p, .workflow-editor p, .sign-in p { margin: 0; }
+.workflow-editor, .workflow-comparison { max-width: 46rem; }
+.workflow-editor fieldset { display: grid; gap: .6rem; }
+.workflow-editor legend { color: var(--muted); font-size: .86rem; font-weight: 550; }
+.workflow-editor textarea { min-height: 4rem; }
+.workflow-comparison { margin-block-start: .85rem; }
+.workflow-card header { display: flex; align-items: baseline; flex-wrap: wrap; gap: .45rem .85rem; }
+.workflow-card p { margin: .35rem 0; }
+.workflow-card ol { margin: .65rem 0 0; padding-inline-start: 1.5rem; }
+.workflow-card li + li { margin-block-start: .35rem; }
+.workflow-card li .page-muted { display: block; }
+
+.search-form { margin-top: 0; }
+.search-form label { flex: 1 1 10rem; }
+.search-hits { padding: 0; list-style: none; }
+.search-hits li { padding: .75rem 1rem; }
+.search-hits li + li { border-top: 1px solid var(--line); }
+.search-hits p { margin: .25rem 0 0; }
+
+.sync-overview { margin: 0; }
+.sync-overview dd { margin: .25rem 0 0; }
+.sync-overview form, .sync-detail > :last-child { margin-bottom: 0; }
+.sync-detail { margin-top: .85rem; }
+
+.page-content:has(.sign-in) > h1 { text-align: center; margin-top: clamp(1rem, 6vh, 4rem); }
+.sign-in { max-width: 24rem; margin-inline: auto; padding: clamp(1rem, 4vw, 1.5rem); }
+
+@media (min-width: 900px) {
+  .workflow-overview { grid-template-columns: minmax(0, 1fr) minmax(0, 19rem); }
+  .workflow-chooser { grid-column: 2; grid-row: 1; }
+  .workflow-list { grid-column: 1; grid-row: 1; }
+  .sync-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

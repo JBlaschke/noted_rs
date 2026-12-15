@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::app::AppState;
 use crate::auth::SignedIn;
-use crate::pages::layout::{Layout, PageError, Tab, page};
+use crate::pages::layout::{Layout, PageError, Tab, item_ref, page};
 
 /// The query of `GET /search`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -24,23 +24,10 @@ pub async fn search(
     Query(query): Query<SearchQuery>,
 ) -> Result<Response, PageError> {
     let query = query.q.unwrap_or_default();
-    let empty = query.trim().is_empty();
-    let results = if empty {
-        Vec::new()
+    let index = if query.trim().is_empty() {
+        None
     } else {
-        let query = query.clone();
-        state
-            .blocking(move |_, index| {
-                index
-                    .search(&query, usize::MAX)
-                    .into_iter()
-                    .filter_map(|hit| {
-                        let entry = index.get(&hit.id)?;
-                        Some((hit, entry.title.clone()))
-                    })
-                    .collect()
-            })
-            .await
+        Some(state.index().await?)
     };
 
     let layout = Layout {
@@ -50,22 +37,22 @@ pub async fn search(
         store: state.dashboard(),
     };
     let content = html! {
-        form method="get" action="/search" role="search" {
-            label for="search-query" { "Search items" }
-            div { input type="search" id="search-query" name="q" value=(query); }
-            button type="submit" { "Search" }
+        form.card.search-form method="get" action="/search" role="search" {
+            label for="search-query" { "Search items"
+                input type="search" id="search-query" name="q" value=(&query);
+            }
+            button.btn type="submit" { "Search" }
         }
-        @if !empty {
+        @if let Some(index) = index {
+            @let results = index.search(&query, usize::MAX);
             @if results.is_empty() {
-                p { "No matching items" }
+                p.msgbox { "No matching items" }
             } @else {
-                ol {
-                    @for (hit, title) in results {
+                ol.card.search-hits role="list" {
+                    @for (entry, snippet) in results.into_iter().filter_map(|hit| Some((index.get(&hit.id)?, hit.snippet))) {
                         li {
-                            a href=(format!("/items/{}", hit.id)) { (title) }
-                            @if let Some(snippet) = hit.snippet {
-                                p { (snippet) }
-                            }
+                            (item_ref(&index, entry))
+                            @if let Some(snippet) = snippet { p.page-muted { (snippet) } }
                         }
                     }
                 }

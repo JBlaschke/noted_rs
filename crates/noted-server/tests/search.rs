@@ -173,6 +173,33 @@ async fn signed_in_search_ranks_hits_and_links_to_items() {
 }
 
 #[tokio::test]
+async fn search_shows_the_current_todo_as_an_item_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path(), "fixture").unwrap();
+    let app = app(store.clone(), vec![]);
+    let (id, _) = ops::create_item(
+        &store,
+        &Index::build(&store).unwrap(),
+        ops::NewItem {
+            kind: noted_core::Kind::Todo,
+            title: "Review quartz".into(),
+            ..ops::NewItem::default()
+        },
+        "fixture",
+    )
+    .unwrap();
+    let doc = Document::from(text(get(&app, "/search?q=quartz", "").await).await);
+    let hit = doc.select(".search-hits .item-ref");
+    assert_eq!(
+        hit.select("a").attr("href").as_deref(),
+        Some(format!("/items/{id}").as_str())
+    );
+    assert_eq!(hit.select("a").text().as_ref(), "Review quartz");
+    assert!(hit.select(".badge").text().contains("Not started"));
+    assert!(hit.select("progress").exists());
+}
+
+#[tokio::test]
 async fn empty_and_no_hit_queries_show_the_form_without_a_remote() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::init(dir.path(), "fixture").unwrap();
