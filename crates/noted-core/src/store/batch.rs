@@ -42,6 +42,8 @@ impl Store {
         actor: &str,
     ) -> Result<Option<Vec<Change>>, StoreError> {
         self.transaction(|journal, file| {
+            // The common item/event pair needs no full directory-position table.
+            let mut names = super::fsio::ExactNames::for_bulk(docs.len() > 2);
             let mut paths = BTreeSet::new();
             let mut mutations = Vec::new();
             for doc in docs {
@@ -51,14 +53,14 @@ impl Store {
                 let expect = doc.expected.map_or(Expect::Absent, Expect::Hash);
                 let bytes = match &doc.action {
                     BatchAction::Check => {
-                        self.check_doc(&doc.path, expect, None)?;
+                        self.check_doc(&doc.path, expect, None, &mut names)?;
                         continue;
                     }
                     BatchAction::Write(bytes) => Some(bytes.as_slice()),
                     BatchAction::Delete => None,
                 };
                 self.validate_mutation(&doc.path, bytes)?;
-                let checked = self.check_doc(&doc.path, expect, bytes.map(Hash::of))?;
+                let checked = self.check_doc(&doc.path, expect, bytes.map(Hash::of), &mut names)?;
                 mutations.push((checked, bytes));
             }
             if expected_head.is_some_and(|seq| seq != journal.head) {
@@ -67,7 +69,7 @@ impl Store {
             if let [(doc, bytes)] = mutations.as_slice() {
                 return Ok(Some(vec![doc.apply(self, journal, file, *bytes, actor)?]));
             }
-            super::operation::commit(self, journal, file, &mutations, actor)?;
+            super::operation::commit(self, journal, file, &mutations, actor, &mut names)?;
             let changes = mutations
                 .iter()
                 .map(|(doc, _)| doc.result(journal, actor))

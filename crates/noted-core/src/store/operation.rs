@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader, Seek, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -144,8 +144,13 @@ impl Intent {
     }
 }
 
-fn payload(dir: &Path, prefix: &str, n: usize) -> io::Result<PathBuf> {
-    fsio::file_path(dir, Path::new(&format!("{prefix}-{n}")))
+fn payload(
+    store: &Store,
+    names: &mut fsio::ExactNames,
+    prefix: &str,
+    n: usize,
+) -> io::Result<PathBuf> {
+    names.file_path(store.dir(), Path::new(&format!("{FILES}/{prefix}-{n}")))
 }
 
 // Without an intent, the staging files have no authority. Only reclaim reserved regular
@@ -176,7 +181,11 @@ pub(super) fn clean_inactive(store: &Store) -> io::Result<()> {
     clean_files(&fsio::dir_path(store.dir(), Path::new(FILES))?)
 }
 
-fn stage(dir: &Path, mutations: &[Mutation<'_>]) -> Result<(), StoreError> {
+fn stage(
+    store: &Store,
+    names: &mut fsio::ExactNames,
+    mutations: &[Mutation<'_>],
+) -> Result<(), StoreError> {
     let mut options = File::options();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -186,24 +195,24 @@ fn stage(dir: &Path, mutations: &[Mutation<'_>]) -> Result<(), StoreError> {
         .filter(|(doc, _)| doc.current != doc.proposed);
     for (n, (doc, bytes)) in changed.enumerate() {
         if let Some(bytes) = bytes {
-            let mut new = options.open(payload(dir, "new", n)?)?;
+            let mut new = options.open(payload(store, names, "new", n)?)?;
             new.write_all(bytes)?;
             new.sync_all()?;
             if doc.current.is_some() {
-                let dest = doc
-                    .dest
-                    .as_ref()
-                    .ok_or_else(|| damaged("missing write destination"))?;
-                let mut source =
-                    fsio::optional(File::open(dest))?.ok_or_else(|| StoreError::Stale {
+                let mut source = names
+                    .open(store.dir(), Path::new(doc.path.as_str()))?
+                    .ok_or_else(|| StoreError::Stale {
                         path: doc.path.clone(),
                         current: None,
                     })?;
-                let old = payload(dir, "old", n)?;
-                let mut backup = options.open(&old)?;
+                let mut backup = options
+                    .clone()
+                    .read(true)
+                    .open(payload(store, names, "old", n)?)?;
                 io::copy(&mut source, &mut backup)?;
                 backup.sync_all()?;
-                let hash = fsio::hash_file(File::open(old)?)?;
+                backup.rewind()?;
+                let hash = fsio::hash_file(backup)?;
                 if Some(hash) != doc.current {
                     return Err(StoreError::Stale {
                         path: doc.path.clone(),
@@ -229,18 +238,18 @@ fn install_order(edits: &[Edit]) -> impl DoubleEndedIterator<Item = (usize, &Edi
         .chain(indexed.filter(|(_, e)| e.path.kind() != DocKind::Config))
 }
 
-fn install(store: &Store, dir: &Path, edits: &[Edit]) -> Result<(), StoreError> {
+fn install(store: &Store, names: &mut fsio::ExactNames, edits: &[Edit]) -> Result<(), StoreError> {
     for (n, edit) in install_order(edits) {
         let expect = edit.before.map_or(Expect::Absent, Expect::Hash);
-        let doc = store.check_doc(&edit.path, expect, edit.after)?;
+        let doc = store.check_doc(&edit.path, expect, edit.after, names)?;
         let dest = doc.dest.ok_or_else(|| damaged("destination disappeared"))?;
         if edit.after.is_some() {
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::rename(payload(dir, "new", n)?, dest)?;
+            fs::rename(payload(store, names, "new", n)?, dest)?;
         } else {
-            fs::rename(dest, payload(dir, "old", n)?)?;
+            fs::rename(dest, payload(store, names, "old", n)?)?;
         }
         #[cfg(test)]
         super::crash_test::after_replace();
@@ -248,10 +257,13 @@ fn install(store: &Store, dir: &Path, edits: &[Edit]) -> Result<(), StoreError> 
     Ok(())
 }
 
-fn undo(store: &Store, dir: &Path, edits: &[Edit]) -> Result<(), StoreError> {
+fn undo(store: &Store, edits: &[Edit]) -> Result<(), StoreError> {
+    // Deletes have populated old-N names and writes consumed new-N. Start with positions
+    // from this directory now, not from staging or an interrupted recovery pass.
+    let mut names = fsio::ExactNames::for_bulk(edits.len() > 2);
     for (n, edit) in install_order(edits).rev() {
-        let old = payload(dir, "old", n)?;
-        let new = payload(dir, "new", n)?;
+        let old = payload(store, &mut names, "old", n)?;
+        let new = payload(store, &mut names, "new", n)?;
         // A write consumes new-N; a delete produces old-N. The rename itself records
         // progress, so an uninstalled edit cannot roll back an editor's coincident change.
         if (edit.after.is_some() && new.try_exists()?)
@@ -261,7 +273,7 @@ fn undo(store: &Store, dir: &Path, edits: &[Edit]) -> Result<(), StoreError> {
         }
         // A non-file, symlink, differently spelled name or removed parent is also an
         // intervening edit; do not follow or recreate it while restoring bytes.
-        let dest = match fsio::candidate(store.dir(), Path::new(edit.path.as_str())) {
+        let dest = match names.candidate(store.dir(), Path::new(edit.path.as_str())) {
             Ok(Some(p)) => p,
             Ok(None) => continue,
             Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
@@ -272,23 +284,50 @@ fn undo(store: &Store, dir: &Path, edits: &[Edit]) -> Result<(), StoreError> {
         {
             continue;
         }
-        let current = fsio::optional(File::open(&dest))?
-            .map(fsio::hash_file)
-            .transpose()?;
-        // Preserve a later edit or deletion in place.
-        if current != edit.after {
-            continue;
-        }
-        if let Some(before) = edit.before {
-            if fsio::hash_file(File::open(&old)?)? != before {
-                return Err(damaged("undo bytes do not match their hash").into());
+        if let Some(after) = edit.after {
+            let current = fsio::optional(File::open(&dest))?
+                .map(fsio::hash_file)
+                .transpose()?;
+            if current != Some(after) {
+                continue;
             }
-            fs::rename(old, dest)?;
+            if let Some(before) = edit.before {
+                if fsio::hash_file(File::open(&old)?)? != before {
+                    return Err(damaged("undo bytes do not match their hash").into());
+                }
+                fs::rename(old, dest)?;
+            } else {
+                fs::rename(dest, new)?;
+            }
         } else {
-            fs::rename(dest, new)?;
+            // A delete moved the live inode, including any editor's open descriptor. Restore
+            // its present bytes only into a vacant name; a recreated file needn't be readable.
+            restore_deleted(&old, &dest)?;
         }
+        #[cfg(test)]
+        super::crash_test::after_replace();
     }
     Ok(())
+}
+
+fn restore_deleted(old: &Path, dest: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        use rustix::io::Errno;
+        match renameat_with(CWD, old, CWD, dest, RenameFlags::NOREPLACE) {
+            Ok(()) | Err(Errno::EXIST) => return Ok(()),
+            Err(Errno::NOSYS | Errno::NOTSUP | Errno::INVAL) => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    // When exclusive rename is unavailable, link the original inode without replacing a
+    // live name. If killed between link and unlink, retirement cleans up the staging link.
+    match fs::hard_link(old, dest) {
+        Ok(()) => fs::remove_file(old),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 fn finish(journal: &mut Journal, file: &mut File, intent: &Intent) -> io::Result<()> {
@@ -344,7 +383,7 @@ pub(super) fn recover(
         if journal.head != intent.head {
             return Err(damaged("uncommitted operation has journal entries").into());
         }
-        undo(store, &dir, &intent.edits)?;
+        undo(store, &intent.edits)?;
     }
     Ok(retire(&path, &dir)?)
 }
@@ -355,6 +394,7 @@ pub(super) fn commit(
     file: &mut File,
     mutations: &[Mutation<'_>],
     actor: &str,
+    names: &mut fsio::ExactNames,
 ) -> Result<(), StoreError> {
     let intent = Intent::new(store, journal, mutations, actor)?;
     if intent.changes.is_empty() {
@@ -367,8 +407,8 @@ pub(super) fn commit(
     builder.mode(0o700);
     builder.create(&dir)?;
     let path = intent_path(store)?;
-    let prepare = || -> Result<(), StoreError> {
-        stage(&dir, mutations)?;
+    let mut prepare = || -> Result<(), StoreError> {
+        stage(store, names, mutations)?;
         fsio::write_atomic(
             &path,
             &serde_json::to_vec(&intent).map_err(io::Error::from)?,
@@ -379,11 +419,11 @@ pub(super) fn commit(
         clean_files(&dir)?;
         return Err(error);
     }
-    if let Err(error) = install(store, &dir, &intent.edits).and_then(|()| {
+    if let Err(error) = install(store, names, &intent.edits).and_then(|()| {
         File::create_new(fsio::file_path(&dir, Path::new(COMMITTED))?)?;
         Ok(())
     }) {
-        undo(store, &dir, &intent.edits)?;
+        undo(store, &intent.edits)?;
         retire(&path, &dir)?;
         return Err(error);
     }

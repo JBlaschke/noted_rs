@@ -226,7 +226,7 @@ fn killed_batch_rolls_back_or_completes_journal_without_replaying_edits() {
         writer.apply_batch(None, &batch, "writer").unwrap();
         panic!("missed interruption point");
     }
-    for mode in ["rollback", "edited", "journal"] {
+    for mode in ["rollback", "edited", "backup", "journal"] {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path(), "test").unwrap();
         let log = &batch[1].path;
@@ -244,8 +244,17 @@ fn killed_batch_rolls_back_or_completes_journal_without_replaying_edits() {
         assert!(store.read(&batch[0].path).unwrap().is_none());
         assert_eq!(store.read(log).unwrap().unwrap().0, b"prior\xff\nevent\n");
         assert!(store.read(&batch[2].path).unwrap().is_some());
-        if mode != "rollback" {
+        if matches!(mode, "edited" | "journal") {
             fs::write(store.dir().join(log.as_str()), b"outside edit").unwrap();
+        }
+        if mode == "backup" {
+            let backup = store.state_dir().join("operation-files/old-1");
+            fs::write(&backup, b"damaged private copy").unwrap();
+            assert!(
+                matches!(store.plan_head(), Err(StoreError::Io(e)) if e.kind() == io::ErrorKind::InvalidData)
+            );
+            assert_eq!(store.read(log).unwrap().unwrap().0, b"prior\xff\nevent\n");
+            fs::write(backup, b"prior\xff\n").unwrap();
         }
         if mode == "journal" {
             // Exactly one line made it to disk. A second, torn line is also retryable.
@@ -405,4 +414,270 @@ fn interrupted_marker_repair_can_undo_other_docs_on_reopen() {
     assert!(store.read(&config).unwrap().is_none());
     assert_eq!(fs::read(journal).unwrap(), before);
     assert!(!store.state_dir().join("operation.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn deleted_inode_edited_through_open_descriptor_survives_two_kills() {
+    use std::os::unix::fs::MetadataExt;
+
+    const TEST: &str = "deleted_inode_edited_through_open_descriptor_survives_two_kills";
+    let paths = [
+        DocPath::workflow("simple").unwrap(),
+        DocPath::events(&"00000000000000000000000001".parse().unwrap()),
+        DocPath::events(&"00000000000000000000000002".parse().unwrap()),
+        DocPath::events(&"00000000000000000000000003".parse().unwrap()),
+    ];
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        if std::env::var(MODE).unwrap() == "undo" {
+            RENAMES.set(1);
+        }
+        let writer = Store::open(Path::new(&dir)).unwrap();
+        let deletes: Vec<_> = paths
+            .iter()
+            .map(|p| BatchDoc {
+                path: p.clone(),
+                expected: Some(writer.read(p).unwrap().unwrap().1),
+                action: BatchAction::Delete,
+            })
+            .collect();
+        RENAMES.set(3);
+        writer.apply_batch(None, &deletes, "aborted").unwrap();
+        panic!("missed interruption");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path(), "test").unwrap();
+    let original = b"prior event\xff\n";
+    for path in &paths[1..] {
+        store
+            .write(path, original, Expect::Absent, "setup")
+            .unwrap();
+    }
+    let head = store.plan_head().unwrap();
+    let journal = store.state_dir().join("changes.jsonl");
+    let prefix = fs::read(&journal).unwrap();
+    let edited = store.dir().join(paths[2].as_str());
+    let mut editor = File::options().write(true).open(&edited).unwrap();
+    kill_at(dir.path(), TEST, "install");
+    assert!(
+        paths[..3]
+            .iter()
+            .all(|p| !store.dir().join(p.as_str()).exists())
+    );
+    let saved = b"saved through editor fd\xff\n";
+    editor.set_len(0).unwrap();
+    editor.write_all(saved).unwrap();
+    editor.sync_all().unwrap();
+    let replacement = b"independently recreated\n";
+    fs::write(store.dir().join(paths[1].as_str()), replacement).unwrap();
+
+    kill_at(dir.path(), TEST, "undo");
+    assert_eq!(
+        fs::metadata(&edited).unwrap().ino(),
+        editor.metadata().unwrap().ino()
+    );
+    assert_eq!(fs::read(&journal).unwrap(), prefix);
+    let recovered = Store::open(dir.path()).unwrap();
+    assert_eq!(
+        recovered.read(&paths[0]).unwrap().unwrap().0,
+        Workflow::simple().to_bytes()
+    );
+    for (p, bytes) in paths[1..]
+        .iter()
+        .zip([replacement.as_slice(), saved, original])
+    {
+        assert_eq!(recovered.read(p).unwrap().unwrap().0, bytes);
+    }
+    let journal_bytes = fs::read(&journal).unwrap();
+    let tail = journal_bytes.strip_prefix(prefix.as_slice()).unwrap();
+    let changes: Vec<super::Change> = serde_json::Deserializer::from_slice(tail)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(changes.len(), 2);
+    for (i, (change, bytes)) in changes
+        .iter()
+        .zip([replacement.as_slice(), saved])
+        .enumerate()
+    {
+        assert_eq!(change.seq, head + i as u64 + 1);
+        assert_eq!(change.actor, ACTOR_FS);
+        assert_eq!(change.path, paths[i + 1]);
+        assert_eq!(change.hash, Some(Hash::of(bytes)));
+    }
+    let next = store
+        .write(
+            &paths[2],
+            b"continued\n",
+            Expect::Hash(Hash::of(saved)),
+            "next",
+        )
+        .unwrap();
+    assert_eq!(next.seq, head + 3);
+    assert!(recovered.reconcile().unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn batch_rechecks_live_names_and_parent_types_during_install_and_undo() {
+    const TEST: &str = "batch_rechecks_live_names_and_parent_types_during_install_and_undo";
+    let mut docs = crash_plan();
+    // Reverse undo restores the last log before reaching the one the editor renames.
+    docs.truncate(2);
+    let other_log = DocPath::events(&"00000000000000000000000002".parse().unwrap());
+    docs.push(BatchDoc {
+        path: other_log,
+        expected: None,
+        action: BatchAction::Write(b"other".to_vec()),
+    });
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        let mode = std::env::var(MODE).unwrap();
+        if mode == "undo" {
+            RENAMES.set(1);
+            Store::open(Path::new(&dir)).unwrap();
+            return;
+        }
+        let writer = Store::open(Path::new(&dir)).unwrap();
+        if mode == "install-all" {
+            RENAMES.set(docs.len());
+            writer.apply_batch(None, &docs, "writer").unwrap();
+            panic!("missed provisional installation");
+        }
+        RENAMES.set(1);
+        let error = writer.apply_batch(None, &docs, "writer").unwrap_err();
+        if mode == "symlink" {
+            assert!(matches!(error, StoreError::Io(_)));
+        } else {
+            assert!(
+                matches!(error, StoreError::Stale { path, current: None } if path == docs[1].path)
+            );
+        }
+        return;
+    }
+
+    for undo in [false, true] {
+        for rename in ["leaf", "parent", "replacement", "symlink"] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::init(dir.path(), "test").unwrap();
+            let before = b"prior\xff\n";
+            let log = store.dir().join(docs[1].path.as_str());
+            store
+                .write(&docs[1].path, before, Expect::Absent, "setup")
+                .unwrap();
+            if undo {
+                kill_at(dir.path(), TEST, "install-all");
+            }
+            let mut child = paused_writer(dir.path(), TEST, if undo { "undo" } else { rename });
+            let parked = store.dir().join("parked");
+            let parent = log.parent().unwrap();
+            let name = log.file_name().unwrap();
+            let bytes = fs::read(&log).unwrap();
+            let external = match rename {
+                "leaf" => {
+                    fs::rename(&log, &parked).unwrap();
+                    let alias = parent.join(name.to_ascii_uppercase());
+                    fs::rename(&parked, &alias).unwrap();
+                    alias
+                }
+                "parent" => {
+                    fs::rename(parent, &parked).unwrap();
+                    let alias = store.dir().join("ITEMS");
+                    fs::rename(&parked, &alias).unwrap();
+                    alias.join(name)
+                }
+                "replacement" => {
+                    fs::rename(parent, &parked).unwrap();
+                    fs::create_dir(parent).unwrap();
+                    let alias = parent.join(name.to_ascii_uppercase());
+                    fs::write(&alias, &bytes).unwrap();
+                    alias
+                }
+                "symlink" => {
+                    fs::rename(parent, &parked).unwrap();
+                    std::os::unix::fs::symlink(&parked, parent).unwrap();
+                    parked.join(name)
+                }
+                _ => unreachable!(),
+            };
+            child.stdin.take().unwrap().write_all(b"+").unwrap();
+            assert!(child.wait().unwrap().success(), "{rename}, undo={undo}");
+            assert_eq!(fs::read(external).unwrap(), bytes);
+            assert_eq!(
+                store.read(&docs[0].path).unwrap().unwrap().0,
+                Workflow::simple().to_bytes()
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn large_batch_counts_live_lookup_scans_on_install_and_undo() {
+    use super::fsio::lookup_scans::measure;
+
+    const N: usize = 240;
+    let docs: Vec<_> = (0..N)
+        .map(|i| {
+            let id = format!("{i:026}").parse().unwrap();
+            BatchDoc {
+                path: DocPath::events(&id),
+                expected: (i % 3 != 2).then(|| Hash::of(b"old")),
+                action: if i % 3 == 0 {
+                    BatchAction::Delete
+                } else {
+                    BatchAction::Write(b"new".to_vec())
+                },
+            }
+        })
+        .collect();
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        let store = Store::open(Path::new(&dir)).unwrap();
+        RENAMES.set(N);
+        store.apply_batch(None, &docs, "interrupted").unwrap();
+        panic!("missed last rename");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path(), "test").unwrap();
+    for doc in &docs {
+        if doc.expected.is_some() {
+            fs::write(store.dir().join(doc.path.as_str()), b"old").unwrap();
+        }
+    }
+    store.reconcile().unwrap();
+    let head = store.plan_head().unwrap();
+    kill_at(
+        dir.path(),
+        "large_batch_counts_live_lookup_scans_on_install_and_undo",
+        "install",
+    );
+    let undo = measure(|| assert_eq!(store.plan_head().unwrap(), head));
+    let commit = measure(|| {
+        let changes = store
+            .apply_batch(Some(head), &docs, "retry")
+            .unwrap()
+            .unwrap();
+        assert_eq!(changes.len(), N);
+        assert_eq!(changes.last().unwrap().seq, head + N as u64);
+    });
+    let fs_kind = rustix::fs::statfs(store.dir()).unwrap().f_type;
+    for (phase, counts) in [("undo", undo), ("commit", commit)] {
+        for relative in ["items", ".noted/operation-files"] {
+            let scans = counts
+                .get(&store.dir().join(relative))
+                .copied()
+                .unwrap_or_default();
+            eprintln!(
+                "{phase}: {scans} name enumerations of {relative} for {N} docs (filesystem {fs_kind:#x})"
+            );
+            // Filesystems with unstable/unseekable directory cookies use the exact-name fallback.
+            // EXT4_SUPER_MAGIC and TMPFS_MAGIC from linux/magic.h.
+            if matches!(fs_kind, 0xef53 | 0x0102_1994) {
+                assert!(
+                    (1..=8).contains(&scans),
+                    "{phase}: {scans} scans of {relative}"
+                );
+            }
+        }
+    }
 }

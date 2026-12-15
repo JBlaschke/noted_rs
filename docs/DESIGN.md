@@ -802,7 +802,12 @@ Details for store callers:
   an I/O failure rolls installed changes back; if interrupted, recovery resumes this undo.
   A write consumes its staged new file and a delete moves its old file into staging. Undo
   restores only installed changes that still have their installed hash (or absence); a later
-  external edit is left for reconcile. A marker repair is installed first and undone last, so
+  external edit is left for reconcile. Undo of a delete restores the moved **original inode**
+  if the live path is still absent. An editor can save through an open descriptor while that
+  inode is in staging; its current bytes return to the store and reconcile records them as `fs`.
+  A separately recreated live name wins. Undo of a replacement instead verifies the private
+  backup copy against its pre-operation hash before restoring it.
+  A marker repair is installed first and undone last, so
   reopening can recover the other docs before restoring a previously damaged or absent marker.
   After the commit decision, recovery appends only missing
   journal lines, retaining their original sequences and actors; it never reinstalls doc bytes.
@@ -855,6 +860,8 @@ Details for store callers:
   filesystem a differently spelled entry counts as absent; a write that would overwrite it
   or use an aliased directory returns `Invalid` once its precondition has passed. Names come
   from current directory entries; directory timestamps do not validate a spelling or a miss.
+  On Linux, large batches reuse directory positions to check names of docs and staged files.
+  Each existing component is checked live; a missing or obsolete position is not proof of absence.
   The content hash cache is separate: files with whole-second mtimes are rehashed to catch
   same-length in-place edits on HFS+. `list` and `reconcile` hash even malformed and oversized
   docs; `read` returns the raw bytes up to the
