@@ -34,6 +34,11 @@ For each WP whose dependencies are merged:
 
 At most four WPs run at once (each worktree has its own `target/`). Nothing is pushed.
 
+For the minimum-version build on this Mac, set `tc=$(rustup run 1.88.0 rustc --print sysroot)`
+and run `PATH="$tc/bin:$PATH" RUSTC="$tc/bin/rustc" "$tc/bin/cargo" build --workspace --locked`.
+Check the `rustc` version recorded in the target directory's `.rustc_info.json`. Selecting
+Cargo with `rustup run` alone used the newer Homebrew compiler in earlier local gate runs.
+
 ### Dispatch prompt
 
 ```
@@ -123,11 +128,12 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | Since | Risk | Closed by |
 |---|---|---|
-| WP-00 | The locked Rust 1.88.0 workspace build passed natively on macOS and arm64 Linux. On Debian 12 (glibc 2.36, ext4), native Cargo 1.88.0 built all six crates offline at `60ea5d5`; its crate sources and manifests match `1ec5472`. Hosted x86_64 Ubuntu has not run. | the hosted `ubuntu-latest` `msrv` job on the first push |
+| WP-00 | The locked Rust 1.88.0 workspace build passed natively on macOS and arm64 Linux. On macOS the clean build of `95391f3` explicitly used Cargo **and rustc** 1.88.0 (verified in Cargo's compiler record); this supersedes the earlier Cargo-only checks. On Debian 12 (glibc 2.36, ext4), the native toolchain built all six crates offline at `60ea5d5`; its crate sources and manifests match `1ec5472`. Hosted x86_64 Ubuntu has not run. | the hosted `ubuntu-latest` `msrv` job on the first push |
 | WP-00 | The CI workflow was read, never run. | the first push |
 | WP-00 | `tui-markdown` is built without its highlighting feature (it needs the C library `onig`), so the TUI preview has no code highlighting. | accepted; revisit with WP-70 |
 | WP-13 | The 10k full index meets the one-second target on Linux/ext4; macOS/APFS remains over budget. The follow-up measured 3.227 s first / 1.312 s repeat (after `Store::open`, warm caches); earlier builds took 1.13–2.21 s. Reading and hashing the files without parsing took 1.656 s. Bounded concurrency and an alternate path lookup showed no reliable win; no prototype was merged. | Open. A combined reconcile and index pass could reduce total startup on existing stores. It would not establish sub-second standalone `Index::build` on APFS. |
 | WP-12/13 | A separate APFS `Store::open` + `Index::build` probe took 94.326 s for 10k files new to the journal (91.433 s in open), 5.338 s for an unchanged store, and 7.766 s after 100 body edits. All 100 edits appeared in search. | Profile the first reconcile separately: it currently syncs the journal per changed file. Preserve interruption recovery, gap-free sequences and exact file checks in any optimization. |
+| WP-12 | Before the batch lookup fix (`e1d6aa4`), on native arm64 Linux 6.12.115/tmpfs, replacing 128/512/1024 small event docs took 10/83/285 ms; deleting took 5/39/125 ms. Timed public `apply_batch` only, debug build, fresh store per size. Six batch, five crash and one exact-name test passed. | rerun the same workload and recovery tests on the reviewed revision |
 
 ## Decisions taken while orchestrating
 
