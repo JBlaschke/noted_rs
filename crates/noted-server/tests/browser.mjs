@@ -289,7 +289,9 @@ try {
     const comparison = document.querySelector('[data-comparison]');
     const retry = comparison.querySelector('form');
     return stagePosts === 1 && staleSelect.isConnected && staleSelect.value === 'skipped' &&
-      staleSelect.form.elements.hash.value === staleHash && comparison.textContent.includes(staleHash) &&
+      staleSelect.form.elements.hash.value === staleHash && !comparison.textContent.includes(staleHash) &&
+      comparison.textContent.includes('You set "Provision Slurm account" to ⊖ Skipped') &&
+      retry.elements.status.type === 'hidden'  &&
       retry.elements.status.value === 'skipped' && retry.elements.hash.value !== staleHash &&
       comparison.querySelector('form[action="${action}"] select').value === 'blocked' &&
       note.isConnected && note.value === 'Edited during POST' && note.form.elements.hash.value === staleHash;

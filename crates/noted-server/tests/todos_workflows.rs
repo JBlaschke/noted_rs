@@ -662,6 +662,10 @@ async fn advance_versions_events_and_local_return() {
         let seq = b.store.head_seq();
         let stale = text(b.post(&form, 409, false).await).await;
         assert!(stale.contains("Current version"));
+        let doc = Document::from(stale);
+        assert!(doc.select("[role=alert]").text().contains("This todo changed since the page was loaded"));
+        assert!(doc.select("main").text().contains("You advanced the todo"));
+        assert!(doc.select("input[type=hidden][name=next]").exists());
         assert_eq!(seq, b.store.head_seq());
         assert!(
             b.get(path)

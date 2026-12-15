@@ -305,6 +305,31 @@ impl Submission {
         }
         .as_deref()
     }
+    fn description(&self, item: Option<&Item>) -> Html {
+        let name = |id: &str| item.and_then(|i| i.todo.as_ref())
+            .and_then(|todo| todo.stages.iter().find(|s| s.id == id))
+            .map_or("a removed stage", |s| s.name.as_str());
+        html! { @match self {
+            Self::Advance(_) => { "You advanced the todo" },
+            Self::Status(id, f) => { "You set \"" (name(id)) "\" to "
+                @if let Some(status) = StageStatus::ALL.into_iter().find(|v| v.as_str() == f.status) {
+                    (layout::stage_badge(status))
+                } @else { "an unknown status" }
+            },
+            Self::Stages(f) => { @match f.action.as_str() {
+                "add" => { "You added stage: " (&f.text) },
+                "rename" => { "You renamed " (name(&f.stage)) " to " (&f.text) },
+                "note" => { "You edited the note on " (name(&f.stage)) ": " (&f.text) },
+                "up" | "down" => { "You moved " (name(&f.stage)) " " (&f.action) },
+                "remove" => { "You removed " (name(&f.stage)) },
+                _ => { "Unrecognized stage change" },
+            } },
+            Self::State(f) => { @match f.action.as_str() {
+                "cancel" => { "You cancelled the todo" }, "reopen" => { "You reopened the todo" },
+                _ => { "Unrecognized state change" },
+            } },
+        } }
+    }
     fn fields(&self, id: ItemId) -> (String, Vec<(&str, &str)>) {
         match self {
             Self::Advance(f) => (
@@ -435,22 +460,33 @@ fn submit_change(
     let error = |status, message: String, current: Option<&(Item, Hash)>| {
         let (url, fields) = form.fields(id);
         let frame = Layout {
-            title: "Todo",
+            title: current.map_or("Todo", |(item,_)| &item.title),
             user: Some(user),
             tab: Some(Tab::Todos),
             store: dashboard,
         };
         let content = html! {
-            p { (message) } h2 { "Submitted change" }
-            p { "Submitted version: " (form.hash().unwrap_or("missing")) }
-            form data-draft method="post" action=(url) {
-                (layout::csrf_field(user)) input name="hash" type="hidden" value=[current.map(|(_, h)| h)];
-                @for (key, value) in fields { label { (key) input name=(key) value=(value); } }
-                button disabled[current.is_none()] { "Apply to current version" }
+            section.card.todo-comparison {
+                @let stale = status == StatusCode::CONFLICT;
+                p.errors role="alert" { @if stale { "This todo changed since the page was loaded" } @else { (message) } }
+                h2 { "Submitted change" }
+                p { (form.description(current.map(|(item,_)|item))) }
+                form data-draft method="post" action=(url) {
+                    (layout::csrf_field(user)) input name="hash" type="hidden" value=[current.map(|(_, h)| h)];
+                    @for (key, value) in fields {
+                        @if stale { input type="hidden" name=(key) value=(value); }
+                        @else { label { (key) input name=(key) value=(value); } }
+                    }
+                    button disabled[current.is_none()] { "Apply to current version" }
+                    a.btn.secondary href={"/items/" (id)} { "Back to todo" }
+                }
+                h2 { "Current version" }
+                @if let Some((item, hash)) = current { h3 { (&item.title) }
+                    @if let Some(todo) = &item.todo && todo.state == TodoState::Cancelled { (layout::state_badge(layout::BoardState::Cancelled)) }
+                    (stage_controls(user, item, *hash))
+                } @else { p { "item does not exist" } }
             }
-            h2 { "Current version" }
-            @if let Some((item, hash)) = current { h3 { (&item.title) } (stage_controls(user, item, *hash)) }
-            @else { p { "item does not exist" } }
+
         };
         (status, layout::page(&frame, content)).into_response()
     };
