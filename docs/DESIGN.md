@@ -2135,6 +2135,9 @@ allow_private = false
 * `<meta name="viewport" content="width=device-width, initial-scale=1">`. No horizontal scroll
   at 320 px width. Touch targets at least 44 × 44 CSS px. No action is reachable only by hover.
   Inputs use a font size of at least 16 px (so iOS does not zoom).
+  **Changed:** At 320 px, a wide Markdown table may scroll sideways inside its own keyboard-
+  focusable region. A visible hint explains how to reach later columns; the surrounding prose
+  and page fit the viewport, and links keep their touch targets (UI-3).
 * A stage is a row with a native `<select>` for the status and a one-tap "Done" button. Progress
   is a `<progress>` element with the text `3/5` beside it.
 * Colours come from CSS custom properties; `prefers-color-scheme` selects light or dark. Status

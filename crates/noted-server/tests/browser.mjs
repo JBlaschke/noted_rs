@@ -92,6 +92,26 @@ try {
   await phone.js(`const body = document.querySelector('textarea'); body.value = body.value.replace('\\\\0', '�'); document.querySelector('.item-editor button').click()`);
   await phone.until(`location.pathname === '${bodyPath}'`);
   assert.equal(await storedBody(), originalBody.replace('\0', '�').replace(/\r\n?/g, '\n'));
+  await phone.go(bodyPath + '/edit');
+  const columns = ['Area', 'Owner', 'Date', 'Status', 'Ticket', 'Budget', 'Notes', 'Result'];
+  const wideTable = [columns, columns.map(() => '---'), columns.map(c => '[' + c + '](/tree)')]
+    .map(row => '| ' + row.join(' | ') + ' |').join('\n');
+  await phone.js(`document.querySelector('[name=title]').value = 'unbroken'.repeat(22);
+    document.querySelector('textarea').value = ${JSON.stringify(wideTable)}; document.querySelector('.item-editor button').click()`);
+  await phone.until(`location.pathname === '${bodyPath}' && document.querySelector('.markdown table')`);
+  await phone.send('Emulation.setDeviceMetricsOverride', {width: 320, height: 844, deviceScaleFactor: 1, mobile: true});
+  const table = await phone.js(`(() => {
+    const region = document.querySelector('.table-scroll');
+    region.focus(); region.scrollLeft = region.scrollWidth;
+    const links = region.querySelectorAll('a');
+    const last = links[links.length - 1].getBoundingClientRect();
+    return {viewport: document.documentElement.scrollWidth, markdown: region.parentElement.scrollWidth - region.parentElement.clientWidth,
+      visible: region.clientWidth, content: region.scrollWidth, moved: region.scrollLeft, focused: region === document.activeElement,
+      hint: document.querySelector('.table-hint').checkVisibility(), columns: links.length,
+      reachable: last.right <= region.getBoundingClientRect().right && last.width >= 44 && last.height >= 44};
+  })()`);
+  assert.ok(table.viewport === 320 && table.markdown === 0 && table.moved > 0 && table.focused && table.hint && table.columns === 8 && table.reachable, JSON.stringify(table));
+  console.log(`320px native table: ${table.visible}px visible, ${table.content}px of columns; last link reachable`);
   for (const width of [320, 390, 768, 1280]) {
     for (const scheme of ['light', 'dark']) {
       await phone.send('Emulation.setDeviceMetricsOverride', {width, height: 844, deviceScaleFactor: 1, mobile: true});

@@ -86,6 +86,8 @@ progress { width: 4rem; accent-color: var(--accent); }
 }
 .stage-row > form { display: inline-flex; max-width: 100%; }
 .markdown { max-width: 75ch; overflow: auto; }
+.table-scroll { overflow-x: auto; }
+.table-hint { font-size: .875rem; margin-bottom: .25rem; }
 img { max-width: 100%; height: auto; }
 pre { white-space: pre-wrap; }
 [role=alert], .live-message:not(:empty) { border-inline-start: .3rem solid var(--accent); background: var(--wash); padding: .5rem 1rem; }
