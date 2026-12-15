@@ -1,17 +1,17 @@
 //! The shared state of all handlers and the router with every route of §7.1 and §10.2.
 
-// Stub of WP-00: WP-30 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
-use std::sync::Arc;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
 
 use axum::Router;
 use axum::extract::State;
-use axum::response::{Redirect, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use noted_archive::Fetch;
-use noted_core::{Index, Store};
+use noted_core::{Change, DocKind, Index, Store, limits};
 use noted_sync::{Remote, SyncError};
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
 
 use crate::config::ServerConfig;
 use crate::pages::{blobs, item, login, search, sync, todos, tree, workflows};
@@ -21,18 +21,164 @@ use crate::{ServeConfig, api, assets, events};
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<Inner>,
+    auth: Arc<crate::auth::Auth>,
+    remote: Option<Arc<dyn Remote + Send + Sync>>,
+    fetcher: Arc<dyn Fetch>,
 }
 
 struct Inner {
     store: Store,
     config: ServerConfig,
+    hosts: Vec<String>,
+    loopback: bool,
+    configured_remote: bool,
+    index: Arc<RwLock<Arc<Index>>>,
+    pending: Mutex<Option<mpsc::Receiver<Change>>>,
+    events: broadcast::Sender<Change>,
+    seq: Mutex<u64>,
+    stop: CancellationToken,
+    streams_end: CancellationToken,
 }
 
 impl AppState {
     /// Checks the configuration (D18: a non-loopback bind needs users), builds the index and
-    /// loads the sessions. Starts no task and binds nothing, so router tests can use it.
+    /// loads the sessions. Subscribes before indexing; no runtime or listener is required.
     pub fn new(cfg: &ServeConfig) -> anyhow::Result<AppState> {
-        todo!()
+        Self::for_addr(cfg, resolve_bind(&cfg.bind)?)
+    }
+
+    pub(crate) fn for_addr(cfg: &ServeConfig, addr: SocketAddr) -> anyhow::Result<Self> {
+        let loopback = addr.ip().is_loopback();
+        anyhow::ensure!(
+            loopback || !cfg.config.users.is_empty(),
+            "non-loopback bind requires a [[users]] entry in server.toml; configure a password with `noted server hash-password` or bind to 127.0.0.1"
+        );
+        cfg.config.validate()?;
+        let mut hosts = cfg.config.allow_hosts.clone();
+        hosts.extend(cfg.allow_hosts.clone());
+        let bind = crate::guard::authority(&cfg.bind)
+            .ok_or_else(|| anyhow::anyhow!("invalid bind address"))?;
+        hosts.push(bind.host().to_owned());
+        if let Some(base) = &cfg.config.base_url {
+            let url = url::Url::parse(base).map_err(|_| anyhow::anyhow!("invalid base_url"))?;
+            anyhow::ensure!(
+                url.scheme() == "https"
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && url.path() == "/",
+                "base_url must be an HTTPS origin; omit it to serve local HTTP"
+            );
+            hosts.push(
+                url.host_str()
+                    .ok_or_else(|| anyhow::anyhow!("base_url needs a host"))?
+                    .to_owned(),
+            );
+        }
+        anyhow::ensure!(
+            hosts.iter().all(|h| crate::guard::authority(h).is_some()),
+            "invalid allowed Host name"
+        );
+        let store = &cfg.store;
+        let auth = crate::auth::Auth::load(store.state_dir().join("sessions.json"))?;
+        let configured_remote = noted_core::config::LocalConfig::load(store.dir())?
+            .remote
+            .is_some();
+        // Subscribe before either snapshot. A write racing the index scan is queued.
+        let pending = store.subscribe();
+        anyhow::ensure!(
+            !matches!(pending.try_recv(), Err(mpsc::TryRecvError::Disconnected)),
+            "could not subscribe to store changes"
+        );
+        let seq = store.plan_head()?;
+        let index = Index::build(store)?;
+        Ok(Self {
+            auth: Arc::new(auth),
+            inner: Arc::new(Inner {
+                store: store.clone(),
+                config: cfg.config.clone(),
+                hosts,
+                loopback,
+                configured_remote,
+                index: Arc::new(RwLock::new(Arc::new(index))),
+                pending: Mutex::new(Some(pending)),
+                events: broadcast::channel(limits::MAX_CHANGE_PAGE).0,
+                seq: Mutex::new(seq),
+                stop: CancellationToken::new(),
+                streams_end: CancellationToken::new(),
+            }),
+            remote: None,
+            fetcher: Arc::new(noted_archive::HttpFetcher::new()),
+        })
+    }
+
+    pub(crate) fn auth(&self) -> &crate::auth::Auth {
+        &self.auth
+    }
+    pub(crate) fn loopback(&self) -> bool {
+        self.inner.loopback
+    }
+    pub(crate) fn hosts(&self) -> &[String] {
+        &self.inner.hosts
+    }
+    pub(crate) fn stop(&self) -> CancellationToken {
+        self.inner.stop.clone()
+    }
+    pub(crate) fn streams_end(&self) -> CancellationToken {
+        self.inner.streams_end.clone()
+    }
+    pub(crate) fn changes(&self) -> (u64, broadcast::Receiver<Change>) {
+        // Capture the initial sequence and subscribe between two publications.
+        let head = self.inner.seq.lock().expect("feed lock");
+        (*head, self.inner.events.subscribe())
+    }
+
+    fn start_feed(&self) {
+        let Some(rx) = self.inner.pending.lock().expect("subscription lock").take() else {
+            return;
+        };
+        let weak = Arc::downgrade(&self.inner);
+        std::thread::spawn(move || {
+            loop {
+                let result = rx.recv_timeout(limits::RECONCILE_DEBOUNCE);
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                if inner.stop.is_cancelled() {
+                    break;
+                }
+                let first = match result {
+                    Ok(change) => change,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        inner.stop.cancel();
+                        break;
+                    }
+                };
+                let changes: Vec<_> = std::iter::once(first)
+                    .chain(rx.try_iter())
+                    .take(limits::MAX_CHANGE_PAGE)
+                    .collect();
+                if changes.iter().any(|c| c.path.kind() == DocKind::Item) {
+                    match Index::build(&inner.store) {
+                        Ok(index) => *inner.index.write().expect("index lock") = Arc::new(index),
+                        Err(_) => {
+                            tracing::error!("could not refresh the dashboard index");
+                            inner.stop.cancel();
+                            break;
+                        }
+                    }
+                }
+                let mut head = inner.seq.lock().expect("feed lock");
+                for c in changes {
+                    if c.seq > *head {
+                        *head = c.seq;
+                        let _ = inner.events.send(c);
+                    }
+                }
+            }
+        });
     }
 
     /// The store. Call it only inside [`AppState::blocking`].
@@ -47,7 +193,7 @@ impl AppState {
 
     /// The index at the newest change the server has seen.
     pub fn index(&self) -> Arc<Index> {
-        todo!()
+        self.inner.index.read().expect("index lock").clone()
     }
 
     /// Runs `f` with the store and the current index on a blocking thread (D19).
@@ -56,40 +202,67 @@ impl AppState {
         F: FnOnce(&Store, &Index) -> T + Send + 'static,
         T: Send + 'static,
     {
-        todo!()
+        // Started blocking jobs can outlive the HTTP runtime. Leave session
+        // ownership with the server unless the caller explicitly needs it.
+        let store = self.store().clone();
+        let index = self.inner.index.clone();
+        tokio::task::spawn_blocking(move || {
+            let snapshot = index.read().expect("index lock").clone();
+            f(&store, &snapshot)
+        })
+        .await
+        .expect("blocking handler exited unexpectedly")
     }
 
     /// Whether the served store has a remote; decides whether the Sync pages exist.
     pub fn has_remote(&self) -> bool {
-        todo!()
+        self.remote.is_some() || self.inner.configured_remote
     }
 
     /// The remote of the served store, for the Sync page.
     pub fn remote(&self) -> Result<Arc<dyn Remote + Send + Sync>, SyncError> {
-        todo!()
+        if let Some(remote) = &self.remote {
+            return Ok(remote.clone());
+        }
+        if !self.inner.configured_remote {
+            return Err(SyncError::NoRemote);
+        }
+        Ok(Arc::new(noted_sync::open_remote(self.store())?))
     }
 
     /// The HTTP layer of the archiver.
     pub fn fetcher(&self) -> Arc<dyn Fetch> {
-        todo!()
+        self.fetcher.clone()
     }
 
     /// Replaces the remote; tests pass an in-process double.
-    pub fn with_remote(self, remote: Arc<dyn Remote + Send + Sync>) -> AppState {
-        todo!()
+    pub fn with_remote(mut self, remote: Arc<dyn Remote + Send + Sync>) -> AppState {
+        self.remote = Some(remote);
+        self
     }
 
     /// Replaces the HTTP layer of the archiver; tests pass canned responses.
-    pub fn with_fetcher(self, fetcher: Arc<dyn Fetch>) -> AppState {
-        todo!()
+    pub fn with_fetcher(mut self, fetcher: Arc<dyn Fetch>) -> AppState {
+        self.fetcher = fetcher;
+        self
     }
+}
+
+pub(crate) fn resolve_bind(bind: &str) -> anyhow::Result<SocketAddr> {
+    bind.to_socket_addrs()?
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("bind address did not resolve"))
 }
 
 /// Every route, without state and without the layers of §10.1.
 ///
 /// Page modules own their handlers; they never need to edit this table.
 pub fn routes() -> Router<AppState> {
-    Router::new()
+    page_routes(true).merge(api_routes())
+}
+
+fn page_routes(has_remote: bool) -> Router<AppState> {
+    let pages = Router::new()
         .route("/", get(root))
         .route("/healthz", get(healthz))
         .route("/static/{name}", get(assets::asset))
@@ -119,10 +292,19 @@ pub fn routes() -> Router<AppState> {
             "/workflows/{slug}",
             get(workflows::show).post(workflows::save),
         )
-        .route("/sync", get(sync::status))
-        .route("/sync/run", post(sync::run))
-        .route("/sync/conflicts/{id}", post(sync::conflict))
-        .route("/blobs/{sha256}", get(blobs::blob))
+        .route("/blobs/{sha256}", get(blobs::blob));
+    if has_remote {
+        pages
+            .route("/sync", get(sync::status))
+            .route("/sync/run", post(sync::run))
+            .route("/sync/conflicts/{id}", post(sync::conflict))
+    } else {
+        pages
+    }
+}
+
+fn api_routes() -> Router<AppState> {
+    Router::new()
         .route("/api/v1/info", get(api::info))
         .route("/api/v1/changes", get(api::changes))
         .route(
@@ -139,8 +321,24 @@ pub fn routes() -> Router<AppState> {
 /// The complete application: [`routes`] with the state and the layers of §10.1 (Host check,
 /// response headers, body limits). Tests drive it with `tower::ServiceExt::oneshot`.
 pub fn router(state: AppState) -> Router {
-    // WP-30 adds the layers here.
-    routes().with_state(state)
+    router_with_api::<api::Bearer>(state, api_routes())
+}
+
+fn router_with_api<B: 'static>(state: AppState, api: Router<AppState>) -> Router {
+    use axum::middleware::{from_fn, from_fn_with_state};
+    state.start_feed();
+    page_routes(state.has_remote())
+        .merge(api.route_layer(from_fn_with_state(
+            state.clone(),
+            crate::auth::authorize_api::<B>,
+        )))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            limits::MAX_FORM_BYTES as usize,
+        ))
+        .layer(from_fn_with_state(state.clone(), crate::auth::page_session))
+        .layer(from_fn_with_state(state.clone(), crate::guard::host_check))
+        .layer(from_fn(crate::guard::security_headers))
+        .with_state(state)
 }
 
 /// `GET /`: redirects to `/tree`.
@@ -150,11 +348,63 @@ pub async fn root() -> Redirect {
 
 /// `GET /healthz`: 200 and the store's `seq`. Needs no sign-in.
 pub async fn healthz(State(state): State<AppState>) -> Response {
-    todo!()
+    let seq = state.blocking(|s, _| s.head_seq()).await;
+    axum::Json(serde_json::json!({"seq": seq})).into_response()
 }
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn implemented_bearer_route_receives_verified_actor_and_body() {
+        use super::*;
+        use crate::{auth::BearerAuth as Bearer, config::TokenEntry};
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Request, StatusCode},
+        };
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ServeConfig {
+            store: Store::init(dir.path(), "fixture").unwrap(),
+            bind: "127.0.0.1:0".into(),
+            config: ServerConfig {
+                tokens: vec![TokenEntry {
+                    name: "device".into(),
+                    sha256: noted_core::Hash::of(b"fake-token").to_string(),
+                }],
+                ..ServerConfig::default()
+            },
+            allow_hosts: vec![],
+            open_browser: false,
+        };
+        let route =
+            post(|user: Bearer, body: String| async move { format!("{}:{body}", user.actor) });
+        let app = router_with_api::<Bearer>(
+            AppState::new(&cfg).unwrap(),
+            Router::new().route("/api/v1/test", route),
+        );
+        let request = || Request::post("/api/v1/test").header("host", "localhost");
+        let denied = app
+            .clone()
+            .oneshot(request().body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        let response = app
+            .oneshot(
+                request()
+                    .header("authorization", "Bearer fake-token")
+                    .body(Body::from("fixture"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(response.into_body(), 100).await.unwrap(),
+            "device:fixture"
+        );
+    }
     #[test]
     fn route_table_has_no_conflicts() {
         // axum panics here when two routes overlap or a path is malformed.

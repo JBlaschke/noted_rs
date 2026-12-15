@@ -21,11 +21,7 @@ const NOT_IMPLEMENTED: &[&[&str]] = &[
     &["conflicts", "show", "01JD0000000000000000000000"],
     &["conflicts", "restore", "01JD0000000000000000000000"],
     &["conflicts", "drop", "01JD0000000000000000000000"],
-    &["serve"],
     &["archive", "01JD00"],
-    &["server", "hash-password"],
-    &["server", "token", "create", "laptop"],
-    &["server", "token", "revoke", "laptop"],
 ];
 
 /// Commands that a work package has implemented; only their `--help` is checked here.
@@ -50,6 +46,10 @@ const IMPLEMENTED: &[&[&str]] = &[
     &["workflow", "new", "paper"],
     &["workflow", "edit", "paper"],
     &["doctor"],
+    &["serve"],
+    &["server", "hash-password"],
+    &["server", "token", "create", "laptop"],
+    &["server", "token", "revoke", "laptop"],
 ];
 
 /// The command groups, which have a `--help` of their own.

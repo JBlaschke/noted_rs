@@ -1,8 +1,22 @@
 //! Sign-in, sessions, CSRF and API tokens (D18, §10.1), and the extractors that page handlers
 //! must use so that a page cannot forget a check.
 
-// Stub of WP-00: WP-30 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
+
+use argon2::{
+    Argon2,
+    password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
+};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Redirect};
+use base64::prelude::*;
+use noted_core::{Hash, limits};
+use serde::Serialize;
+use subtle::ConstantTimeEq;
+use tokio::sync::Semaphore;
 
 use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::http::request::Parts;
@@ -36,7 +50,29 @@ impl FromRequestParts<AppState> for SignedIn {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        todo!()
+        if let Some(user) = parts.extensions.get::<Self>() {
+            return Ok(user.clone());
+        }
+        if let Some(user) =
+            session_cookie(&parts.headers).and_then(|raw| state.auth().lookup(state, raw))
+        {
+            return Ok(user);
+        }
+        if state.config().users.is_empty() {
+            // Safe requests receive a browser-specific cookie in local_session middleware.
+            return Err(StatusCode::FORBIDDEN.into_response());
+        }
+        if parts.method == Method::GET {
+            let next: String = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair(
+                    "next",
+                    parts.uri.path_and_query().map_or("/", |p| p.as_str()),
+                )
+                .finish();
+            Err(Redirect::to(&format!("/login?{next}")).into_response())
+        } else {
+            Err(StatusCode::UNAUTHORIZED.into_response())
+        }
     }
 }
 
@@ -57,7 +93,41 @@ where
     type Rejection = Response;
 
     async fn from_request(req: Request, state: &AppState) -> Result<Self, Self::Rejection> {
-        todo!()
+        let (mut parts, body) = req.into_parts();
+        let user = SignedIn::from_request_parts(&mut parts, state).await?;
+        let forbidden = || StatusCode::FORBIDDEN.into_response();
+        if !crate::guard::request_same_site(state, &parts.headers) {
+            return Err(forbidden());
+        }
+        if !parts
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|h| h.to_str().ok())
+            .and_then(|s| s.split(';').next())
+            .is_some_and(|s| s.eq_ignore_ascii_case("application/x-www-form-urlencoded"))
+        {
+            return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
+        }
+        let bytes = axum::body::to_bytes(body, limits::MAX_FORM_BYTES as usize)
+            .await
+            .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE.into_response())?;
+        let mut csrf = None;
+        let mut fields = url::form_urlencoded::Serializer::new(String::new());
+        for (key, value) in url::form_urlencoded::parse(&bytes) {
+            if key == CSRF_FIELD {
+                if csrf.replace(value).is_some() {
+                    return Err(forbidden());
+                }
+            } else {
+                fields.append_pair(&key, &value);
+            }
+        }
+        if !csrf.is_some_and(|v| equal(&v, &user.csrf)) {
+            return Err(forbidden());
+        }
+        serde_html_form::from_str(&fields.finish())
+            .map(Self)
+            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY.into_response())
     }
 }
 
@@ -72,22 +142,391 @@ pub struct AuthError(pub String);
 
 /// The argon2id hash of a password in PHC form, for `password_hash` in the configuration.
 pub fn hash_password(password: &str) -> Result<String, AuthError> {
-    todo!()
+    Argon2::default()
+        .hash_password(password.as_bytes())
+        .map(|phc| phc.to_string())
+        .map_err(|_| AuthError("argon2id failed".into()))
 }
 
 /// Whether `password` fits the PHC hash. A hash that does not parse fits nothing.
 pub fn verify_password(hash: &str, password: &str) -> bool {
-    todo!()
+    supported_hash(hash).is_some_and(|phc| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &phc)
+            .is_ok()
+    })
+}
+
+pub(crate) fn supported_hash(hash: &str) -> Option<PasswordHash> {
+    use argon2::Params;
+    let phc = PasswordHash::new(hash).ok()?;
+    let params = Params::try_from(&phc).ok()?;
+    (phc.algorithm.as_str() == "argon2id"
+        && phc.version == Some(19)
+        && phc.salt.is_some()
+        && params.output_len() == Some(Params::DEFAULT_OUTPUT_LEN)
+        && params.m_cost() == Params::DEFAULT_M_COST
+        && params.t_cost() == Params::DEFAULT_T_COST
+        && params.p_cost() == Params::DEFAULT_P_COST
+        && phc.params.iter().count() == 3
+        && ["m", "t", "p"].iter().all(|k| phc.params.get(*k).is_some()))
+    .then_some(phc)
 }
 
 /// A new API token: 32 random bytes in URL-safe base64 without padding, and its SHA-256 in
 /// hex for `sha256` in the configuration.
 pub fn new_token() -> (String, String) {
-    todo!()
+    let token = BASE64_URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
+    let digest = digest(&token);
+    (token, digest)
 }
 
 /// The name of the configured token that `token` is; `None` for an unknown token. With no
 /// tokens configured on a loopback bind every request is the OS user.
 pub fn check_token(state: &AppState, token: Option<&str>) -> Option<String> {
-    todo!()
+    if state.loopback()
+        && state.config().tokens.is_empty()
+        && state.config().users.is_empty()
+        && token.is_none()
+    {
+        return Some(state.auth().local_actor.clone());
+    }
+    let hash = digest(token?);
+    state
+        .config()
+        .tokens
+        .iter()
+        .find(|t| equal(&hash, &t.sha256))
+        .map(|t| t.name.clone())
+}
+
+/// The API identity established by a bearer token (401 on rejection).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BearerAuth {
+    /// Actor recorded for a client write.
+    pub actor: String,
+}
+
+impl FromRequestParts<AppState> for BearerAuth {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
+        if let Some(verified) = parts.extensions.get::<Self>() {
+            return Ok(verified.clone());
+        }
+        let mut values = parts.headers.get_all(header::AUTHORIZATION).iter();
+        let token = match values.next() {
+            None => None,
+            Some(value) => {
+                let (scheme, token) = value
+                    .to_str()
+                    .ok()
+                    .and_then(|v| v.split_once(' '))
+                    .ok_or_else(unauthorized)?;
+                if !scheme.eq_ignore_ascii_case("Bearer")
+                    || token.is_empty()
+                    || values.next().is_some()
+                {
+                    return Err(unauthorized());
+                }
+                Some(token)
+            }
+        };
+        check_token(state, token)
+            .map(|actor| Self { actor })
+            .ok_or_else(unauthorized)
+    }
+}
+
+fn equal(a: &str, b: &str) -> bool {
+    a.as_bytes().ct_eq(b.as_bytes()).into()
+}
+
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        axum::Json(serde_json::json!({"error": {"code": "unauthorized", "message": "missing or unknown token"}})),
+    )
+        .into_response()
+}
+
+// WP-41 opts in by using `pub use crate::auth::BearerAuth as Bearer` in
+// api.rs. Until then neither its extractor nor its handlers can be invoked.
+pub(crate) async fn authorize_api<B: 'static>(
+    identity: BearerAuth,
+    mut req: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if std::any::TypeId::of::<B>() != std::any::TypeId::of::<BearerAuth>() {
+        return (StatusCode::NOT_IMPLEMENTED, axum::Json(serde_json::json!({"error": {"code": "not_implemented", "message": "not implemented"}}))).into_response();
+    }
+    req.extensions_mut().insert(identity);
+    next.run(req).await
+}
+fn digest(s: &str) -> String {
+    Hash::of(s.as_bytes()).to_string()
+}
+
+pub(crate) fn session_cookie(headers: &HeaderMap) -> Option<&str> {
+    let mut values = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|p| p.trim().split_once('='))
+        .filter(|(key, _)| *key == SESSION_COOKIE);
+    let (_, value) = values.next()?;
+    (values.next().is_none()
+        && value.len() == 43
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+    .then_some(value)
+}
+
+pub(crate) fn cookie(state: &AppState, raw: &str, age: u64) -> HeaderValue {
+    let secure = if state.config().base_url.is_some() {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!("{SESSION_COOKIE}={raw}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}")
+        .parse()
+        .expect("generated cookie contains only ASCII")
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Session {
+    actor: String,
+    credential: String,
+    expires: i64,
+}
+
+pub(crate) struct Auth {
+    _owner: std::fs::File,
+    session_updates: tokio::sync::watch::Sender<()>,
+    local_actor: String,
+    local_key: String,
+    path: PathBuf,
+    sessions: RwLock<Arc<HashMap<String, Session>>>,
+    session_writer: Mutex<()>,
+    failures: Mutex<HashMap<Hash, (u32, Instant)>>,
+    checks: Arc<Semaphore>,
+}
+
+impl Auth {
+    pub(crate) fn load(path: PathBuf) -> anyhow::Result<Self> {
+        let owner = crate::config::own_sessions(&path)?;
+        let sessions = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|_| anyhow::anyhow!("invalid sessions.json"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Self {
+            _owner: owner,
+            session_updates: tokio::sync::watch::channel(()).0,
+            path,
+            sessions: RwLock::new(Arc::new(sessions)),
+            session_writer: Mutex::new(()),
+            failures: Mutex::default(),
+            checks: Arc::new(Semaphore::new(limits::LOGIN_MAX_CONCURRENT)),
+            local_key: new_token().0,
+            local_actor: noted_core::config::os_user(),
+        })
+    }
+
+    fn lookup(&self, state: &AppState, raw: &str) -> Option<SignedIn> {
+        if state.config().users.is_empty() {
+            return Some(SignedIn {
+                actor: self.local_actor.clone(),
+                csrf: digest(&format!("{}:{raw}", self.local_key)),
+            });
+        }
+        let rows = self.sessions.read().ok()?.clone();
+        let row = rows.get(&digest(raw))?;
+        let now = jiff::Timestamp::now().as_second();
+        if row.expires <= now
+            || !state
+                .config()
+                .users
+                .iter()
+                .any(|u| u.name == row.actor && digest(&u.password_hash) == row.credential)
+        {
+            return None;
+        }
+        Some(SignedIn {
+            actor: row.actor.clone(),
+            csrf: digest(&format!("csrf:{raw}")),
+        })
+    }
+
+    // Commit the snapshot to disk before publishing it to concurrent requests.
+    fn update(&self, f: impl FnOnce(&mut HashMap<String, Session>)) -> Result<(), StatusCode> {
+        let _writer = self
+            .session_writer
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let snapshot = self
+            .sessions
+            .read()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .clone();
+        let mut next = (*snapshot).clone();
+        let now = jiff::Timestamp::now().as_second();
+        next.retain(|_, row| row.expires > now);
+        f(&mut next);
+        let bytes = serde_json::to_vec(&next).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        noted_core::store::fsio::write_atomic(&self.path, &bytes)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        *self
+            .sessions
+            .write()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? = Arc::new(next);
+        self.session_updates.send_replace(());
+        Ok(())
+    }
+
+    pub(crate) async fn session_ended(&self, hash: String) {
+        let mut updates = self.session_updates.subscribe();
+        loop {
+            let expires = self
+                .sessions
+                .read()
+                .ok()
+                .and_then(|rows| rows.get(&hash).map(|row| row.expires));
+            let Some(deadline) = expires.and_then(|s| {
+                std::time::UNIX_EPOCH
+                    .checked_add(std::time::Duration::from_secs(s.try_into().ok()?))
+            }) else {
+                return;
+            };
+            let Ok(remaining) = deadline.duration_since(std::time::SystemTime::now()) else {
+                return;
+            };
+            tokio::select! {
+                () = tokio::time::sleep(remaining) => return,
+                result = updates.changed() => if result.is_err() { return; },
+            }
+        }
+    }
+
+    pub(crate) fn logout(&self, raw: &str) -> Result<(), StatusCode> {
+        self.update(|rows| {
+            rows.remove(&digest(raw));
+        })
+    }
+}
+
+pub(crate) async fn sign_in(
+    state: AppState,
+    name: String,
+    password: String,
+) -> Result<String, StatusCode> {
+    let permit = state
+        .auth()
+        .checks
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let auth = state.auth();
+        let key = Hash::of(name.as_bytes());
+        {
+            let mut failures = auth
+                .failures
+                .lock()
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            failures.retain(|_, (_, at)| at.elapsed() < limits::LOGIN_LOCK);
+            if failures
+                .get(&key)
+                .is_some_and(|(n, _)| *n >= limits::LOGIN_MAX_FAILURES)
+            {
+                return Err(StatusCode::TOO_MANY_REQUESTS);
+            }
+        }
+        let users = &state.config().users;
+        let user = users.iter().find(|u| u.name == name);
+        // Use a configured PHC (including its work factor) even for an unknown name.
+        let phc = &user
+            .or(users.first())
+            .ok_or(StatusCode::UNAUTHORIZED)?
+            .password_hash;
+        let valid = verify_password(phc, &password) && user.is_some();
+        {
+            let mut failures = auth
+                .failures
+                .lock()
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            let entry = failures.entry(key).or_insert((0, Instant::now()));
+            if entry.0 >= limits::LOGIN_MAX_FAILURES {
+                return Err(StatusCode::TOO_MANY_REQUESTS);
+            }
+            if !valid {
+                entry.0 += 1;
+                entry.1 = Instant::now();
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+            failures.remove(&key);
+        }
+        let (raw, hash) = new_token();
+        let expires =
+            jiff::Timestamp::now().as_second() + limits::SESSION_LIFETIME.as_secs() as i64;
+        auth.update(|rows| {
+            rows.insert(
+                hash,
+                Session {
+                    actor: name,
+                    credential: digest(phc),
+                    expires,
+                },
+            );
+        })?;
+        Ok(raw)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+/// Resolves the browser identity and issues the first loopback page's CSRF cookie.
+pub(crate) async fn page_session(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    mut req: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = req.uri().path();
+    if path.starts_with("/api/") || path.starts_with("/static/") || path == "/healthz" {
+        return next.run(req).await;
+    }
+    let existing = session_cookie(req.headers());
+    let new_cookie = (state.config().users.is_empty()
+        && matches!(*req.method(), Method::GET | Method::HEAD)
+        && existing.is_none())
+    .then(|| new_token().0);
+    let user = existing
+        .or(new_cookie.as_deref())
+        .and_then(|raw| state.auth().lookup(&state, raw));
+    if let Some(user) = &user {
+        req.extensions_mut().insert(user.clone());
+    }
+    let mut response = next.run(req).await;
+    if let (Some(user), Some(pending)) = (
+        user,
+        response
+            .extensions()
+            .get::<crate::pages::layout::PendingPage>(),
+    ) {
+        response = pending.render(&user, state.has_remote());
+    }
+    if let Some(raw) = new_cookie {
+        response.headers_mut().append(
+            header::SET_COOKIE,
+            cookie(&state, &raw, limits::SESSION_LIFETIME.as_secs()),
+        );
+    }
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
