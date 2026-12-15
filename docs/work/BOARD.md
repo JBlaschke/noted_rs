@@ -92,18 +92,18 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-00 | Workspace skeleton and contract freeze | H | all | merged | `c598910`. One run was cut off by a connection timeout and resumed. Gates re-run by the orchestrator: ok (13 tests). |
 | WP-10 | Ids, position keys, hashes, paths | M | §4.1, §5.1 | merged | `74995a4`; long-key follow-up `e56666f`. `PosKey::between` preserves the `a` + `U` fallback for impossible gaps and handles long keys iteratively. On `main`: 234 tests passed (one opt-in benchmark), fmt, Clippy, docs and the locked Rust 1.88 macOS build passed. |
 | WP-11 | Item format | H | §4.2, §4.3, §5.2 | merged | `ce7f8aa`. All 22 readable fixture items are byte-stable. Gates passed (80 tests on `wp/11`, 156 on `main`); locked Rust 1.88 macOS build passed. `parse` preserves stored state and body bytes; operations normalize before writing. |
-| WP-12 | Store | H+ | §4.1, §4.6, §5.3 | merged | `1ec5472`; checked batches `7accf2e` (Sol approved `3be6841`). On `main`: fmt, Clippy, docs, 270 tests passed, two opt-ins ignored, confirmed rustc 1.88.0 macOS build. Fifteen focused Linux tests passed; 1,024-doc replacements improved from 285 to 75 ms and deletes from 125 to 38 ms on arm64 Linux/tmpfs. A separate reconcile cache fix is running on `wp/12-reconcile`. |
+| WP-12 | Store | H+ | §4.1, §4.6, §5.3 | merged | `1ec5472`; checked batches `7accf2e`; same-size external-edit detection `9383863` (Sol approved `985a4e3`). `list`, `reconcile` and `open` hash live bytes even if all file stamps match an old cache. Orchestrator: 235 core tests passed on Linux/tmpfs, one ignored; the original regression passed 10/10 additional runs. Owner also verified ext4. |
 | WP-13 | Index | M | §5.4, §4.2, §4.3 | merged | `8719dc0`. Fixtures verify tree shape, damaged items, rollups, todo views, links and search. The unchanged full 10k benchmark at `7ce9cbb` passed on native Linux/ext4 (six builds, 130.5–139.2 ms); this Mac/APFS missed the target. Integrated: fmt, Clippy, docs, Rust 1.88 macOS build, 228 tests passed and one opt-in benchmark. |
 | WP-14 | Workflows and configuration | L | §4.4, §4.5 | merged | `d5aa3fd`; discovery fix `161df8a`. Both §4.5 examples parse. Discovery requires an exactly spelled regular `noted.toml`; a two-store probe with WP-12 confirmed discovery and open agree on a case-insensitive filesystem. On `main`: fmt, Clippy, docs, 192 tests and the locked Rust 1.88 macOS build passed. |
 | WP-15 | Event log | L | §4.6 | merged | Gates re-run by the orchestrator: ok (66 tests). `to_line` writes `at` in whole seconds; a `moved` line without a `parent` key is skipped; extra keys of a known type are ignored. |
-| WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | review | `4d591dc` guards sibling moves against a changed parent, makes identical archive retries silent, and fits keys to the document limit. Orchestrator verified 271 distinct workspace tests (one opt-in ignored), fmt, Clippy, docs and pinned rustc 1.88.0. All 14 operations integration tests also passed on Linux/tmpfs. Sol is re-reviewing the fixes. |
-| WP-17 | Local commands | M | §6, §9 (glyphs) | todo | |
-| WP-20 | TUI architecture | H | §5.6, §9 | todo | |
+| WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | merged | `7ed6e01`, Sol approved `44380e9`. Version-checked item and history updates, full-file editor saves, stale sibling anchors, silent archive retries, and ordered reparenting of size-limited children. On integrated `main`: 301 distinct tests passed, two opt-ins ignored, fmt, Clippy, docs and a locked macOS build with confirmed rustc 1.88.0. |
+| WP-17 | Local commands | M | §6, §9 (glyphs) | running | `wp/17`, from `7ed6e01`. |
+| WP-20 | TUI architecture | H | §5.6, §9 | running | `wp/20`, from `7ed6e01`. |
 | WP-21 | Tree view | M | §9 | todo | |
 | WP-22 | Todos view | M | §9 | todo | |
 | WP-23 | Item view | M | §9 | todo | |
 | WP-24 | Search and help | L | §9 | todo | |
-| WP-30 | Server skeleton and security | H | §5.6, §10 | todo | |
+| WP-30 | Server skeleton and security | H | §5.6, §10 | running | `wp/30`, from `7ed6e01`. |
 | WP-31 | Markdown rendering | M | §10.2 | merged | `26a91c9`. DOM tests verify item and archived-copy links, footnotes, tables, checklists, and stripping unsafe markup. On `main`: fmt, Clippy, docs, 232 tests passed (one opt-in benchmark) and the locked Rust 1.88 macOS build passed. |
 | WP-32 | Tree and item pages | M | §10.2, §10.3 | todo | |
 | WP-33 | Todos and workflows pages | M | §10.2, §10.3, §4.4 | todo | |
@@ -117,7 +117,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-45 | Sync page | L | §10.2, §5.5 | todo | |
 | WP-46 | End-to-end scenarios | H | §6, §7, §11 | todo | A core-only probe at `506b412` merged a laptop rename with a server stage tick (progress 1/1, both events retained); divergent titles produced one conflict with the server value. Still verify the §11 case through the TUI and web form: a single manual sync, matching stores, conflict parking and recovery. Needs the TUI views, WP-33 and WP-44. |
 | WP-50 | Blob serving | L | §8 | todo | |
-| WP-51 | Archiver | H | §8, §5.6 | merged | `95391f3`, Sol approved `a9f9d20`. Pinned fetches, byte-exact non-HTML, nested CSS imports, bounded helper cleanup and immutable blob descriptions. On `main`: fmt, Clippy, docs, locked Rust 1.88 macOS build and 258 tests passed (opt-in live fetch and 10k benchmark ignored). |
+| WP-51 | Archiver | H | §8, §5.6 | merged | `95391f3`, Sol approved `a9f9d20`. Follow-up `wp/51-helper` in review at `dcf8311`: a short-lived macOS helper could mask the archive size error with `EPERM` during cleanup (3/80 runs on the old code). The owner verified the fix in 300 runs. |
 | WP-52 | Archive in the front ends | M | §8, §6, §9, §10.2 | todo | The dashboard uses the built-in fetcher whenever private network access is disabled (§8). |
 | WP-60 | Review | R | all | todo | |
 | WP-61 | Fix wave | M or H | per finding | todo | |
@@ -133,7 +133,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-00 | `tui-markdown` is built without its highlighting feature (it needs the C library `onig`), so the TUI preview has no code highlighting. | accepted; revisit with WP-70 |
 | WP-13 | The 10k full index meets the one-second target on Linux/ext4; macOS/APFS remains over budget. The follow-up measured 3.227 s first / 1.312 s repeat (after `Store::open`, warm caches); earlier builds took 1.13–2.21 s. Reading and hashing the files without parsing took 1.656 s. Bounded concurrency and an alternate path lookup showed no reliable win; no prototype was merged. | Open. A combined reconcile and index pass could reduce total startup on existing stores. It would not establish sub-second standalone `Index::build` on APFS. |
 | WP-12/13 | A separate APFS `Store::open` + `Index::build` probe took 94.326 s for 10k files new to the journal (91.433 s in open), 5.338 s for an unchanged store, and 7.766 s after 100 body edits. All 100 edits appeared in search. | Profile the first reconcile separately: it currently syncs the journal per changed file. Preserve interruption recovery, gap-free sequences and exact file checks in any optimization. |
-| WP-12 | The broader Linux/tmpfs suite failed `round_trip_with_an_in_place_edit_reconciles_the_returned_file`: a same-size external save reused both timestamps within one kernel clock tick. `read` saw the new bytes while `list` returned the cached old hash. Reproduced on three fresh boots. The reconcile code predates the checked batches. | `wp/12-reconcile`: correct cache eligibility, verify public list/reconcile on Linux, and obtain independent review before sync ships |
+| WP-12 | Exact external-edit detection scans all doc bytes. On a warm store with 128 × 256 KiB event docs, unchanged `reconcile` went from 4.6–4.8 ms to 22.7–23.0 ms on APFS and from 1.06 to 15.39 ms on arm64 Linux/ext4. With 1,024 × 4 KiB docs, ext4 went from 9.12 to 10.98 ms. APFS measurements used independently compiled release binaries checked against the same-stamp regression. | Larger stores should be profiled if scans affect UI responsiveness; matching stat stamps cannot certify the saved content. |
 
 ## Decisions taken while orchestrating
 
