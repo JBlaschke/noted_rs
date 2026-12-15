@@ -389,6 +389,87 @@ async fn stage_edits_state_and_errors() {
     );
 }
 #[tokio::test]
+async fn workflow_cards_show_ordered_stages_and_current_usage() {
+    let b = Browser::new().await;
+    let selector = "article.card:has(a[href='/workflows/new-user-account'])";
+    let page = b.get("/workflows").await;
+    let card = page.select(selector);
+    assert_eq!(card.select("h2").text().as_ref(), "New user account");
+    assert!(card.text().contains("Steps to set up a new cluster user"));
+    let stages: Vec<_> = card
+        .select("ol > li > span:first-child")
+        .iter()
+        .map(|stage| stage.text().to_string())
+        .collect();
+    assert_eq!(
+        stages,
+        [
+            "Request Okta PAM OPA",
+            "Provision Slurm account",
+            "Set storage quota",
+            "Send welcome mail"
+        ]
+    );
+    assert_eq!(card.select(".badge").text().as_ref(), "3 todos");
+
+    ops::create_item(
+        &b.store,
+        &noted_core::Index::build(&b.store).unwrap(),
+        ops::NewItem {
+            kind: noted_core::Kind::Todo,
+            title: "New fixture todo".into(),
+            workflow: Some("new-user-account".into()),
+            ..Default::default()
+        },
+        "fixture",
+    )
+    .unwrap();
+    assert_eq!(
+        b.get("/workflows")
+            .await
+            .select(selector)
+            .select(".badge")
+            .text()
+            .as_ref(),
+        "4 todos"
+    );
+}
+
+#[tokio::test]
+async fn workflow_chooser_derives_the_slug_and_the_editor_saves_it() {
+    let b = Browser::new().await;
+    let list = b.get("/workflows").await;
+    let chooser = list.select("main form[method=get]");
+    assert_eq!(
+        chooser
+            .select("input:not([type=hidden])")
+            .attr("name")
+            .as_deref(),
+        Some("name")
+    );
+    let mut start = Form::read(list.select("main"), "button");
+    start.set("name", 0, "Audit & Review 2026!");
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(&start.fields)
+        .finish();
+    let page = b.get(&format!("{}?{query}", start.action)).await;
+    assert_eq!(
+        page.select("main form code").text().as_ref(),
+        "audit-review-2026"
+    );
+    let mut editor = Form::read(page.select("main"), "button");
+    assert_eq!(editor.action, "/workflows/audit-review-2026");
+    editor.set("stage_name", 0, "Review");
+    let response = b.post(&editor, 303, false).await;
+    assert_eq!(response.headers()[header::LOCATION], editor.action.as_str());
+    let (workflow, _) = ops::load_workflow(&b.store, "audit-review-2026")
+        .unwrap()
+        .unwrap();
+    assert_eq!(workflow.name, "Audit & Review 2026!");
+    assert_eq!(workflow.stages[0].name, "Review");
+}
+
+#[tokio::test]
 async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
     let b = Browser::new().await;
     let path = DocPath::workflow("simple").unwrap();
