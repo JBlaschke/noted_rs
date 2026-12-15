@@ -3,8 +3,15 @@
 //! Every form that changes an item carries the item's `hash`. The fields of the form structs
 //! below belong to the work package that implements the handler.
 
-// Stub of WP-00: WP-32 and WP-52 implement this file and remove this attribute.
-#![allow(unused_variables, dead_code)]
+use crate::pages::{todos, tree};
+use crate::render::{RenderCtx, render_markdown};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Redirect};
+use maud::{Html, html};
+use noted_core::{
+    Expect, Hash, Index, Item, ItemId, Kind, Store,
+    ops::{self, DeleteMode, OpError, Placement},
+};
 
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
@@ -57,6 +64,9 @@ pub struct ItemForm {
 /// The form of `POST /items/{id}/move`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct MoveForm {
+    /// The sibling named when the reorder control was rendered.
+    #[serde(default)]
+    pub neighbour: String,
     /// The hash of the item the form was made from.
     #[serde(default)]
     pub hash: Option<String>,
@@ -71,6 +81,12 @@ pub struct MoveForm {
 /// The form of `POST /items/{id}/delete`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct DeleteForm {
+    /// Version of the target.
+    #[serde(default)]
+    pub hash: Option<String>,
+    /// Digest of the affected identities and versions.
+    #[serde(default)]
+    pub versions: String,
     /// `subtree` or `reparent`.
     #[serde(default)]
     pub mode: String,
@@ -101,88 +117,659 @@ pub struct ArchiveForm {
     pub hash: Option<String>,
 }
 
-/// `GET /items/{id}`: breadcrumb, stages, rendered body, resources, backlinks, children.
-pub async fn show(
-    State(state): State<AppState>,
-    user: SignedIn,
-    Path(id): Path<String>,
-) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("Item"))
-}
-
-/// `GET /items/new?parent=&kind=`: the form for a new item.
-pub async fn new_form(
-    State(state): State<AppState>,
-    user: SignedIn,
-    Query(query): Query<NewQuery>,
-) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("New item"))
-}
-
-/// `POST /items`: creates an item and redirects to it.
-pub async fn create(
-    State(state): State<AppState>,
-    user: SignedIn,
-    CsrfForm(form): CsrfForm<ItemForm>,
-) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("New item"))
-}
-
-/// `GET /items/{id}/edit`: the form for title, tags, due date and body.
-pub async fn edit_form(
-    State(state): State<AppState>,
-    user: SignedIn,
-    Path(id): Path<String>,
-) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("Edit item"))
-}
-
-/// `POST /items/{id}`: saves the edit form; 409 on a stale save, 422 on invalid input.
-pub async fn update(
-    State(state): State<AppState>,
-    user: SignedIn,
-    Path(id): Path<String>,
-    CsrfForm(form): CsrfForm<ItemForm>,
-) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("Edit item"))
-}
-
-/// `POST /items/{id}/move`: moves or reorders an item.
-pub async fn move_item(
-    State(state): State<AppState>,
-    user: SignedIn,
-    Path(id): Path<String>,
-    CsrfForm(form): CsrfForm<MoveForm>,
-) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("Move item"))
-}
-
-/// `POST /items/{id}/delete`: deletes an item.
-pub async fn delete(
-    State(state): State<AppState>,
-    user: SignedIn,
-    Path(id): Path<String>,
-    CsrfForm(form): CsrfForm<DeleteForm>,
-) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("Delete item"))
-}
-
 /// `POST /items/{id}/resources`: adds a link (WP-52).
 pub async fn add_resource(
-    State(state): State<AppState>,
-    user: SignedIn,
-    Path(id): Path<String>,
-    CsrfForm(form): CsrfForm<ResourceForm>,
+    State(_state): State<AppState>,
+    _user: SignedIn,
+    Path(_id): Path<String>,
+    CsrfForm(_form): CsrfForm<ResourceForm>,
 ) -> Result<Response, PageError> {
     Ok(layout::not_implemented("Add link"))
 }
 
 /// `POST /items/{id}/resources/{rid}/archive`: archives a link on a blocking thread (WP-52).
 pub async fn archive_resource(
-    State(state): State<AppState>,
-    user: SignedIn,
-    Path((id, rid)): Path<(String, String)>,
-    CsrfForm(form): CsrfForm<ArchiveForm>,
+    State(_state): State<AppState>,
+    _user: SignedIn,
+    Path((_id, _rid)): Path<(String, String)>,
+    CsrfForm(_form): CsrfForm<ArchiveForm>,
 ) -> Result<Response, PageError> {
     Ok(layout::not_implemented("Archive link"))
+}
+
+fn id(raw: &str) -> Result<ItemId, PageError> {
+    raw.parse().map_err(|_| PageError::NotFound)
+}
+fn load(store: &Store, id: ItemId) -> Result<(Item, Hash), PageError> {
+    ops::load_item(store, &id).map_err(|e| match e {
+        OpError::NotFound(_) => PageError::NotFound,
+        e => e.into(),
+    })
+}
+fn redirect(id: ItemId) -> Response {
+    Redirect::to(&format!("/items/{id}")).into_response()
+}
+fn page(
+    tab: layout::Tab,
+    title: &str,
+    user: &SignedIn,
+    remote: bool,
+    status: StatusCode,
+    content: Html,
+) -> Response {
+    (
+        status,
+        layout::page(
+            &layout::Layout {
+                title,
+                user: Some(user),
+                has_remote: remote,
+                tab: Some(tab),
+            },
+            content,
+        ),
+    )
+        .into_response()
+}
+struct Issue(StatusCode, String);
+impl Issue {
+    fn invalid(msg: impl ToString) -> Self {
+        Self(StatusCode::UNPROCESSABLE_ENTITY, msg.to_string())
+    }
+    fn stale() -> Self {
+        Self(
+            StatusCode::CONFLICT,
+            "item or tree changed since this form was opened".into(),
+        )
+    }
+    fn op(e: OpError) -> Result<Self, PageError> {
+        if e.is_stale() {
+            Ok(Self::stale())
+        } else if matches!(
+            e,
+            OpError::Store(
+                noted_core::StoreError::TooLarge { .. } | noted_core::StoreError::Invalid { .. }
+            )
+        ) {
+            Ok(Self::invalid(e))
+        } else if matches!(e, OpError::Store(_)) {
+            Err(e.into())
+        } else {
+            Ok(Self::invalid(e))
+        }
+    }
+}
+fn expected(raw: &Option<String>, current: Hash) -> Result<Hash, Issue> {
+    let submitted = raw
+        .as_deref()
+        .unwrap_or("")
+        .parse()
+        .map_err(|_| Issue::invalid("invalid item version"))?;
+    if submitted == current {
+        Ok(submitted)
+    } else {
+        Err(Issue::stale())
+    }
+}
+fn parent(raw: &str) -> Result<Option<ItemId>, Issue> {
+    if raw.is_empty() {
+        Ok(None)
+    } else {
+        raw.parse()
+            .map(Some)
+            .map_err(|_| Issue::invalid("invalid parent id"))
+    }
+}
+fn fields(user: &SignedIn, hash: Hash) -> Html {
+    html! {(layout::csrf_field(user)) input type="hidden" name="hash" value=(hash);}
+}
+fn links(index: &Index, ids: &[ItemId]) -> Html {
+    html! {ul { @for entry in ids.iter().filter_map(|id|index.get(id)){li {(tree::item_link(entry)) " " (layout::progress(index.rollup(&entry.id)))}} }}
+}
+
+// Follow stored parents (including damaged ones), as delete_item does. Stable
+// order and fixed-width ids/hashes give the confirmation an unambiguous digest.
+fn affected(index: &Index, id: ItemId, mode: DeleteMode) -> Vec<ItemId> {
+    use std::collections::{BTreeSet, HashMap};
+    let mut kids = HashMap::<_, Vec<_>>::new();
+    for e in index.entries() {
+        kids.entry(e.parent).or_default().push(e.id);
+    }
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![id];
+    while let Some(node) = stack.pop() {
+        if seen.insert(node)
+            && (mode == DeleteMode::Subtree || node == id)
+            && let Some(children) = kids.get(&Some(node))
+        {
+            stack.extend(children)
+        }
+    }
+    seen.into_iter().collect()
+}
+fn digest(index: &Index, ids: &[ItemId]) -> Hash {
+    let mut h = noted_core::Hasher::new();
+    for e in ids.iter().filter_map(|id| index.get(id)) {
+        h.update(e.id.to_string().as_bytes());
+        h.update(e.hash.as_bytes());
+    }
+    h.finish()
+}
+fn peers(index: &Index, item: &Item) -> [Option<ItemId>; 2] {
+    let siblings = item
+        .parent
+        .map_or_else(|| index.roots(), |p| index.children(&p));
+    let Some(at) = siblings.iter().position(|id| *id == item.id) else {
+        return [None, None];
+    };
+    [
+        at.checked_sub(1).and_then(|i| siblings.get(i)).copied(),
+        siblings.get(at + 1).copied(),
+    ]
+}
+fn parent_select(index: &Index, selected: &str) -> Html {
+    let entries = index.entries();
+    html! {
+        select name="parent" {
+            option value="" selected[selected.is_empty()] { "Root" }
+            @if !selected.is_empty() && !entries.iter().any(|e| e.id.to_string() == selected) {
+                option selected value=(selected) { (selected) }
+            }
+            @for entry in entries {
+                option value=(entry.id) selected[entry.id.to_string() == selected] { (&entry.title) " (" (entry.id) ")" }
+            }
+        }
+    }
+}
+
+fn actions(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination: &str) -> Html {
+    let path = format!("/items/{}", item.id);
+    let confirmations = [
+        ("subtree", DeleteMode::Subtree, "Delete subtree"),
+        (
+            "reparent",
+            DeleteMode::Reparent,
+            "Delete and reparent children",
+        ),
+    ];
+    html! {
+        section.item-actions {
+            h2 { "Organize" }
+            a href={(path) "/edit"} { "Edit item" } " "
+            a href={"/items/new?parent=" (item.id)} { "Add child" } " "
+            a href={"/tree/" (item.id)} { "Browse subtree" }
+            @for (action, peer) in ["up", "down"].into_iter().zip(peers(index, item)) {
+                @if let Some(peer) = peer {
+                    form method="post" action={(path) "/move"} {
+                        (fields(user, hash))
+                        input type="hidden" name="neighbour" value=(peer);
+                        input type="hidden" name="parent" value=(item.parent.map(|p| p.to_string()).unwrap_or_default());
+                        button name="action" value=(action) { "Move " (action) }
+                    }
+                }
+            }
+            form method="post" action={(path) "/move"} {
+                (fields(user, hash))
+                label { "New parent" (parent_select(index, destination)) }
+                button name="action" value="to" { "Move" }
+            }
+            @for (name, mode, caption) in confirmations {
+                @let ids = affected(index, item.id, mode);
+                details {
+                    summary { (caption) }
+                    p { "Affected items:" } (links(index, &ids))
+                    form method="post" action={(path) "/delete"} {
+                        (fields(user, hash))
+                        input type="hidden" name="versions" value=(digest(index, &ids));
+                        button name="mode" value=(name) { "Confirm: " (caption) }
+                    }
+                }
+            }
+        }
+    }
+}
+fn detail(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination: &str) -> Html {
+    let markdown = render_markdown(
+        &item.body,
+        &RenderCtx {
+            index,
+            resources: &item.resources,
+        },
+    );
+    html! {
+        div.tree-layout {
+            aside.tree-sidebar { (tree::browser(index, None)) }
+            article.item-content {
+                nav aria-label="Breadcrumb" {
+                    a href="/tree" { "Tree" }
+                    @for e in index.ancestors(&item.id).iter().filter_map(|id| index.get(id)) {
+                        " / " (tree::item_link(e))
+                    }
+                    " / " (&item.title)
+                }
+                h2 { (&item.title) } p { (item.tags.join(", ")) }
+                @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
+                (layout::progress(index.rollup(&item.id)))
+                (todos::stage_controls(user, item, hash))
+                section.markdown { (Html::from_already_escaped(markdown)) }
+                h2 { "Resources" }
+                ul.resources { @for r in &item.resources {
+                    li {
+                        @if let Ok(url) = url::Url::parse(&r.url) && matches!(url.scheme(), "http" | "https") {
+                            a href=(url.as_str()) { (r.title.as_deref().unwrap_or(&r.url)) }
+                        } @else { (&r.url) }
+                        @if let Some(note) = &r.note { " " (note) }
+                        @if let Some(archive) = r.archive { " " a href={"/blobs/" (archive)} { "archived copy" } }
+                    }
+                } }
+                section.backlinks { h2 { "Backlinks" } (links(index, index.backlinks(&item.id))) }
+                section.children { h2 { "Children" } (links(index, index.children(&item.id))) }
+                (actions(index, item, hash, user, destination))
+            }
+        }
+    }
+}
+/// Show an item with navigation and ordinary action forms.
+pub async fn show(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path(raw): Path<String>,
+) -> Result<Response, PageError> {
+    let id = id(&raw)?;
+    let remote = state.has_remote();
+    state
+        .blocking(move |store, _| {
+            let index = Index::build(store)?;
+            let (item, hash) = load(store, id)?;
+            Ok(page(
+                layout::Tab::Tree,
+                &item.title,
+                &user,
+                remote,
+                StatusCode::OK,
+                detail(
+                    &index,
+                    &item,
+                    hash,
+                    &user,
+                    &item.parent.map(|p| p.to_string()).unwrap_or_default(),
+                ),
+            ))
+        })
+        .await
+}
+
+fn edit_values(item: &Item, hash: Hash) -> ItemForm {
+    ItemForm {
+        title: item.title.clone(),
+        body: item.body.clone(),
+        tags: item.tags.join(", "),
+        due: item
+            .todo
+            .as_ref()
+            .and_then(|t| t.due)
+            .map(|d| d.to_string())
+            .unwrap_or_default(),
+        hash: Some(hash.to_string()),
+        ..Default::default()
+    }
+}
+fn draft_fields(form: &ItemForm, show_due: bool) -> Html {
+    html! {
+        label { "Title" input name="title" value=(&form.title) required; }
+        label { "Tags" input name="tags" value=(&form.tags); }
+        @if show_due || !form.due.is_empty() {
+            label { "Due (YYYY-MM-DD)" input name="due" value=(&form.due); }
+        }
+        label { "Markdown body" textarea name="body" { "\n" (&form.body) } }
+    }
+}
+
+fn editor(
+    form: &ItemForm,
+    current: Option<(&Item, Hash)>,
+    user: &SignedIn,
+    index: &Index,
+    issue: Option<&Issue>,
+) -> Html {
+    let target = current.map_or_else(|| "/items".into(), |(i, _)| format!("/items/{}", i.id));
+    let kind = form.kind.as_deref().unwrap_or("note");
+    let parent = form.parent.as_deref().unwrap_or("");
+    html! {
+        @if let Some(issue) = issue {
+            p role="alert" { (&issue.1) }
+            @if let Some((item, _)) = current {
+                section { h2 { "Current version" } p { (&item.title) } p { (item.tags.join(", ")) }
+                    @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
+                    pre { (&item.body) }
+                }
+            }
+        }
+        form.item-editor action=(target) method="post" {
+            (layout::csrf_field(user))
+            @if let Some((_, hash)) = current { input type="hidden" name="hash" value=(hash); }
+            @else {
+                label { "Kind" select name="kind" {
+                    @for k in ["note", "todo"] { option selected[kind == k] value=(k) { (k) } }
+                    @if !matches!(kind, "note" | "todo") { option selected value=(kind) { (kind) } }
+                } }
+                label { "Parent" (parent_select(index, parent)) }
+                label { "Workflow (todo)" input name="workflow" value=(form.workflow.as_deref().unwrap_or("")); }
+            }
+            (draft_fields(form, current.is_none_or(|(i, _)| i.kind == Kind::Todo)))
+            button type="submit" { "Save" }
+        }
+    }
+}
+/// Display a new item form.
+pub async fn new_form(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Query(q): Query<NewQuery>,
+) -> Result<Response, PageError> {
+    let index = state.blocking(|s, _| Index::build(s)).await?;
+    let form = ItemForm {
+        parent: q.parent,
+        kind: q.kind,
+        ..Default::default()
+    };
+    Ok(page(
+        layout::Tab::Add,
+        "New item",
+        &user,
+        state.has_remote(),
+        StatusCode::OK,
+        editor(&form, None, &user, &index, None),
+    ))
+}
+/// Display the edit form for the current version.
+pub async fn edit_form(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path(raw): Path<String>,
+) -> Result<Response, PageError> {
+    let id = id(&raw)?;
+    let (item, hash) = state.blocking(move |s, _| load(s, id)).await?;
+    Ok(page(
+        layout::Tab::Tree,
+        "Edit item",
+        &user,
+        state.has_remote(),
+        StatusCode::OK,
+        editor(
+            &edit_values(&item, hash),
+            Some((&item, hash)),
+            &user,
+            &Index::default(),
+            None,
+        ),
+    ))
+}
+fn tags(s: &str) -> Vec<String> {
+    s.split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect()
+}
+fn lf(body: &str) -> String {
+    body.replace("\r\n", "\n").replace('\r', "\n")
+}
+fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
+    if form.kind.as_deref().unwrap_or("note") == "note"
+        && (!form.due.is_empty() || form.workflow.as_deref().is_some_and(|s| !s.is_empty()))
+    {
+        return Err(Issue::invalid("only a todo has a due date or workflow"));
+    }
+    Ok(ops::NewItem {
+        title: form.title.clone(),
+        tags: tags(&form.tags),
+        body: lf(&form.body),
+        kind: match form.kind.as_deref().unwrap_or("note") {
+            "note" => Kind::Note,
+            "todo" => Kind::Todo,
+            _ => return Err(Issue::invalid("invalid kind")),
+        },
+        place: Placement::Last(parent(form.parent.as_deref().unwrap_or(""))?),
+        workflow: form.workflow.clone().filter(|s| !s.is_empty()),
+        due: if form.due.is_empty() {
+            None
+        } else {
+            Some(form.due.parse().map_err(Issue::invalid)?)
+        },
+    })
+}
+/// Create an item and redirect to its page.
+pub async fn create(
+    State(state): State<AppState>,
+    user: SignedIn,
+    CsrfForm(form): CsrfForm<ItemForm>,
+) -> Result<Response, PageError> {
+    let remote = state.has_remote();
+    state
+        .blocking(move |s, _| {
+            let index = Index::build(s)?;
+            let issue = match new_item(&form) {
+                Ok(new) => match ops::create_item(s, &index, new, &user.actor) {
+                    Ok((id, _)) => return Ok(redirect(id)),
+                    Err(e) => Issue::op(e)?,
+                },
+                Err(e) => e,
+            };
+            Ok(page(
+                layout::Tab::Add,
+                "New item",
+                &user,
+                remote,
+                issue.0,
+                editor(&form, None, &user, &index, Some(&issue)),
+            ))
+        })
+        .await
+}
+fn patch(form: &ItemForm, item: &Item) -> Result<ops::ItemPatch, Issue> {
+    let body = lf(&form.body);
+    Ok(ops::ItemPatch {
+        title: Some(form.title.clone()),
+        tags: Some(tags(&form.tags)),
+        body: (lf(&item.body) != body).then_some(body),
+        due: if form.due.is_empty() {
+            (item.kind == Kind::Todo).then_some(None)
+        } else {
+            Some(Some(form.due.parse().map_err(Issue::invalid)?))
+        },
+    })
+}
+fn save_edit(
+    s: &Store,
+    id: ItemId,
+    form: &ItemForm,
+    user: &SignedIn,
+    remote: bool,
+) -> Result<Response, PageError> {
+    let (item, hash) = load(s, id)?;
+    let issue = match expected(&form.hash, hash).and_then(|h| Ok((h, patch(form, &item)?))) {
+        Ok((hash, patch)) => {
+            match ops::update_item(s, &id, patch, Expect::Hash(hash), &user.actor) {
+                Ok(_) => return Ok(redirect(id)),
+                Err(e) => Issue::op(e)?,
+            }
+        }
+        Err(e) => e,
+    };
+    let (item, hash) = load(s, id)?;
+    Ok(page(
+        layout::Tab::Tree,
+        "Edit item",
+        user,
+        remote,
+        issue.0,
+        editor(
+            form,
+            Some((&item, hash)),
+            user,
+            &Index::default(),
+            Some(&issue),
+        ),
+    ))
+}
+
+/// Save an edit with its original version precondition.
+pub async fn update(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path(raw): Path<String>,
+    CsrfForm(form): CsrfForm<ItemForm>,
+) -> Result<Response, PageError> {
+    let id = id(&raw)?;
+    let remote = state.has_remote();
+    state
+        .blocking(move |s, _| {
+            match save_edit(s, id, &form, &user, remote) {
+                Err(PageError::NotFound) if form.hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) => {
+                    Ok(page(layout::Tab::Tree, "Edit item", &user, remote, StatusCode::CONFLICT, html! {
+                        p role="alert" { "This item no longer exists. Copy your draft below to recover it." }
+                        fieldset { legend { "Submitted draft" } (draft_fields(&form, true)) }
+                    }))
+                }
+                result => result,
+            }
+        })
+        .await
+}
+
+fn placement(index: &Index, item: &Item, form: &MoveForm) -> Result<Placement, Issue> {
+    match form.action.as_str() {
+        "to" => Ok(Placement::Last(parent(&form.parent)?)),
+        "up" | "down" => {
+            let peer: ItemId = form
+                .neighbour
+                .parse()
+                .map_err(|_| Issue::invalid("invalid neighbour"))?;
+            let original_parent = parent(&form.parent)?;
+            if item.parent != original_parent
+                || !index
+                    .get(&peer)
+                    .is_some_and(|e| e.parent == original_parent)
+            {
+                return Err(Issue::stale());
+            }
+            Ok(if form.action == "up" {
+                Placement::Before(peer)
+            } else {
+                Placement::After(peer)
+            })
+        }
+        _ => Err(Issue::invalid("invalid move action")),
+    }
+}
+struct ActionError<'a> {
+    issue: Issue,
+    submitted: String,
+    destination: &'a str,
+}
+fn action_error(
+    s: &Store,
+    id: ItemId,
+    user: &SignedIn,
+    remote: bool,
+    error: ActionError<'_>,
+) -> Result<Response, PageError> {
+    let (item, hash) = load(s, id)?;
+    let index = Index::build(s)?;
+    Ok(page(
+        layout::Tab::Tree,
+        &item.title,
+        user,
+        remote,
+        error.issue.0,
+        html! {p role="alert"{(error.issue.1)} p {"Submitted: " (error.submitted)} (detail(&index,&item,hash,user,error.destination))},
+    ))
+}
+/// Move to a parent or before/after the sibling identified by the rendered control.
+pub async fn move_item(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path(raw): Path<String>,
+    CsrfForm(form): CsrfForm<MoveForm>,
+) -> Result<Response, PageError> {
+    let id = id(&raw)?;
+    let remote = state.has_remote();
+    state
+        .blocking(move |s, _| {
+            let index = Index::build(s)?;
+            let (item, hash) = load(s, id)?;
+            let issue = match expected(&form.hash, hash)
+                .and_then(|h| Ok((h, placement(&index, &item, &form)?)))
+            {
+                Ok((hash, place)) => {
+                    match ops::move_item(s, &index, &id, place, Expect::Hash(hash), &user.actor) {
+                        Ok(_) => return Ok(redirect(id)),
+                        Err(e) => Issue::op(e)?,
+                    }
+                }
+                Err(e) => e,
+            };
+            action_error(
+                s,
+                id,
+                &user,
+                remote,
+                ActionError {
+                    issue,
+                    submitted: format!("{} {} {}", form.action, form.parent, form.neighbour),
+                    destination: &form.parent,
+                },
+            )
+        })
+        .await
+}
+/// Delete only the versions covered by the submitted confirmation.
+pub async fn delete(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path(raw): Path<String>,
+    CsrfForm(form): CsrfForm<DeleteForm>,
+) -> Result<Response, PageError> {
+    let id = id(&raw)?;
+    let remote = state.has_remote();
+    state
+        .blocking(move |s, _| {
+            let index = Index::build(s)?;
+            let entry = index.get(&id).ok_or(PageError::NotFound)?;
+            let mode = match form.mode.as_str() {
+                "reparent" => Ok(DeleteMode::Reparent),
+                "subtree" => Ok(DeleteMode::Subtree),
+                _ => Err(Issue::invalid("invalid deletion mode")),
+            };
+            let issue = match mode.and_then(|m| {
+                let versions: Hash = form
+                    .versions
+                    .parse()
+                    .map_err(|_| Issue::invalid("invalid confirmation versions"))?;
+                expected(&form.hash, entry.hash)?;
+                if versions != digest(&index, &affected(&index, id, m)) {
+                    Err(Issue::stale())
+                } else {
+                    Ok(m)
+                }
+            }) {
+                Ok(m) => match ops::delete_item(s, &index, &id, m, &user.actor) {
+                    Ok(_) => return Ok(Redirect::to("/tree").into_response()),
+                    Err(e) => Issue::op(e)?,
+                },
+                Err(e) => e,
+            };
+            action_error(
+                s,
+                id,
+                &user,
+                remote,
+                ActionError {
+                    issue,
+                    submitted: form.mode,
+                    destination: &entry.parent.map(|p| p.to_string()).unwrap_or_default(),
+                },
+            )
+        })
+        .await
 }
