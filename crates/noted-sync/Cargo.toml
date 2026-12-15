@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+fs4.workspace = true
 noted-core.workspace = true
 ureq.workspace = true
 rustls.workspace = true

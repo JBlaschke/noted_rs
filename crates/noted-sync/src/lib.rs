@@ -20,4 +20,4 @@ pub use engine::{
     ActionKind, SyncAction, SyncError, SyncOptions, SyncReport, SyncStatus, status, sync,
 };
 pub use noted_core::config::BlobPolicy;
-pub use remote::{HttpRemote, Remote, RemoteError, open_remote};
+pub use remote::{HttpRemote, Remote, RemoteError, fetch_blob, open_remote};

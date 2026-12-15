@@ -211,7 +211,9 @@ The three TUI helper crates were checked to build on `ratatui-core 0.1`, the cor
         lock                        advisory lock file
         sync/state.json             last sequence number, base hash per doc            JSON
         sync/base/<path>            base copies for three-way merge
+        sync/unacknowledged.json    unresolved conditional writes by path (§7.2)
         conflicts/<ULID>/           parked local versions (§7.4)
+        conflicts/unacknowledged/   exact recovery copies for ambiguous writes (§7.2)
 ```
 
 * `<slug>` matches `^[a-z0-9]+(?:-[a-z0-9]+)*$`. `<ULID>` is 26 characters of Crockford base32,
@@ -1142,6 +1144,7 @@ impl HttpRemote {
 impl Remote for HttpRemote { /* … */ }
 pub fn open_remote(store: &Store)
     -> Result<HttpRemote, SyncError>;   // URL from local.toml, token from credentials.toml
+pub fn fetch_blob(store: &Store, remote: &dyn Remote, hash: &Hash) -> Result<bool, SyncError>;
 
 // engine.rs
 pub struct SyncOptions { pub dry_run: bool, pub blobs: BlobPolicy, pub actor: String }
@@ -1151,7 +1154,7 @@ pub struct SyncReport {                   // Default; serde
     pub merged: usize,
     pub parked: Vec<Parked>,              // the local versions that lost a conflict in this run
     pub rounds: u32,
-    pub pending: Vec<DocPath>,            // still different after the last round; empty after a complete sync
+    pub pending: Vec<DocPath>,            // local/base differences, active unacknowledged or stale writes
     pub actions: Vec<SyncAction>,         // what happened per doc, in order
     pub dry_run: bool,
 }
@@ -1159,7 +1162,7 @@ pub struct SyncAction { pub path: DocPath, pub kind: ActionKind }               
 pub enum ActionKind { Pulled, DeletedLocal, Merged, Parked, Pushed, DeletedRemote }   // Copy; serde snake_case
 pub struct SyncStatus {                   // serde; read without contacting the server
     pub remote: Option<String>, pub last_sync: Option<jiff::Timestamp>, pub last_seq: u64,
-    pub pending: Vec<DocPath>,            // local version differs from the base: what the next sync pushes
+    pub pending: Vec<DocPath>,            // local/base differences and active unacknowledged writes
     pub parked: Vec<Parked>,              // oldest first
 }
 pub enum SyncError {                      // not Clone
@@ -1212,13 +1215,26 @@ Rules:
 * `put_doc` sends `Expect::Hash` as `If-Match` and `Expect::Absent` as `If-None-Match: *`;
   `Expect::Any` is not allowed by the protocol and gives `RemoteError::Protocol` without a
   request. `delete_doc` needs `Expect::Hash`.
-* `get_blob` does not check the hash; the caller does (with `Store::blob_writer`).
+* `HttpRemote::get_blob` checks the size and hash while streaming. Bytes written to its output
+  before an error are provisional. Eager sync and lazy open share `remote::fetch_blob`: `true`
+  means verified content is available locally (no network for a cache hit); `false` means the
+  server lacks it. The helper publishes only after a successful GET and blob writer hash check,
+  including with other `Remote` implementations. It changes no doc, base or cursor.
 * `HttpRemote::new` takes the base URL without `/api/v1`. `token` is `None` for a server that
   runs without auth on loopback. The agent is built with the `ring` provider (§3).
+* `save_token(Some(...))` binds the token to the currently configured canonical base URL
+  (`remote` and `token` in the private credentials file); it requires a configured remote.
+  `open_remote` reads that URL once and uses a token only for an exact match. On remote change
+  or for a legacy token-only file, log in again to replace the binding. `save_token(None)`
+  clears it even after remote removal. Redirects do not carry credentials.
+* A changes page is bounded by entry count, not the document byte limit. The HTTP client
+  decodes it while reading and can request fewer entries at the same cursor when a page
+  exceeds its transport memory budget.
 * A failed `sync` leaves done what was done; running it again continues from the hashes on disk.
   A dry run writes nothing on either side and reports in `actions` what would happen.
-* `write_base` is called before `SyncState::save`: a crash between the two leaves a base copy
-  that the state does not name, which the next sync overwrites.
+* `write_base` precedes `SyncState::save`. Sync serializes its per-path checkpoint, bases, state
+  and parked versions with a device-state lock independent of the store writer lock. On restart
+  it finishes an interrupted base/state replacement using the checkpoint's saved remote bytes.
 * `restore_conflict` writes the parked local version over the current doc as a new local edit
   and removes the parked conflict; the next sync pushes it.
 * `clone_store` wants `dir` missing or empty. It writes every doc and blob of the remote, the
@@ -1763,6 +1779,12 @@ before the file system is touched.
 
 1. `info`. Stop if `store_id` differs from the local `noted.toml` (wrong server), or if
    `protocol` or `schema` is newer than this binary supports.
+   If the URL changed for the same store, or `info.seq < last_seq`, the saved cursor no longer
+   identifies the remote timeline. Keep the bases but scan from zero; for each base path missing
+   from the complete feed, confirm that the document is absent and apply the same rows below.
+   Remember a rescan in progress until its new cursor is saved, even if the rebuilt head passes
+   the old cursor before restart. A same-URL replacement whose head is already equal or greater
+   cannot generally be distinguished from continued history with this protocol.
 2. **Pull.** Request `changes?since=last_seq` page by page. For each change of path `p` with
    remote hash `R` (`null` = deleted), local hash `L` (`null` = absent) and base hash `B`
    (`null` = no base), the first matching row applies:
@@ -1776,6 +1798,11 @@ before the file system is touched.
    | `L == null`, `R != null` (deleted here, edited there) | restore the remote file, base := R |
    | otherwise (both changed) | fetch the remote bytes, `merge3(kind, base bytes, local, remote)`, write the result, base := R; park the local bytes if `conflicts` is not empty |
 
+   When a GET disagrees with the advertised hash (including absence), discard the observation
+   and re-read the feed from before the unresolved change. A newer journaled revision may
+   supersede it. Do not adopt the mismatched bytes or commit a cursor past the unresolved path;
+   stop with a path-specific error on repeated disagreement.
+
    Local writes in this step use `Expect::Hash(L)`; when that fails (another process edited the
    file meanwhile) the path is evaluated again. The order for one path is: park (if needed),
    write the local file, write the base copy, then `state.json`. Before replacing the local file,
@@ -1783,12 +1810,54 @@ before the file system is touched.
    base after an interruption. Re-merging an already merged body against the old base can give
    different bytes or a spurious conflict. Recovery must also preserve edits made after the
    interruption. Record the page's `seq` only after every change on that page succeeds.
+   A published park retains its id on recovery. If the process stopped between parking and
+   writing and the draft has since changed, keep the parked copy and evaluate the new draft.
+   An unacknowledged PUT or DELETE records the canonical endpoint and completed pull cursor.
+   On the same timeline, a later change for that path matching the sent hash (or a tombstone
+   for DELETE) establishes the new base, even if the local file was edited again. A live GET
+   alone cannot establish this: it may see a replacement before the server journals it.
+   An empty feed does not cancel a request. Before freeing the in-flight slot, retain its path,
+   original precondition, target and feed position in `sync/unacknowledged.json`. Ordinary pull
+   checks each journal entry against these attempts **before** applying the table, even on a
+   later invocation. A match advances only the base: a local reversion to the original bytes
+   or a recreation after DELETE is still a local edit. Push only the current working version,
+   conditionally. Status and the report include an unresolved path in `pending` while its
+   precondition holds; it does not block other paths or consume extra rounds by itself.
+
+   Hashes do not identify the author of a revision. The feed may coalesce away the target, an
+   independent writer may produce identical bytes, and an older request can become applicable
+   again if its precondition recurs. Keep at most `MAX_SYNC_ROUNDS` distinct outstanding targets
+   per path (deduplicate retries and retain the newest attempts); a matching target does not
+   acknowledge other targets. Never infer a match across a known timeline change, from an
+   evicted attempt, or from a legacy checkpoint without a position. Where attribution fails,
+   use the last confirmed base and the ordinary merge rules.
+
+   Before adopting an apparent acknowledgment, preserve **both** the verified remote version
+   and the current local version under `.noted/conflicts/unacknowledged/PATH/SHA256`. This
+   keeps an independent writer's identical bytes recoverable even after a later push replaces
+   them. A target matching under a different precondition is also preserved, but the normal
+   merge and conflict-parking rules still apply. The directory also holds the original
+   precondition and working bytes displaced or acknowledged while at risk. A DELETE or a
+   missing local file is represented by `absent`,
+   an empty marker distinct from the hash of a zero-byte document. Copies are bounded by the
+   document limit and identical versions share one file.
+   These are recovery copies, not parked merge conflicts. To restore one, copy it back to its
+   document path (or delete that document for `absent`) and sync the resulting local edit.
+   Dry-run projects resolution without creating, consuming or changing recovery files.
 3. **Push.** For each doc whose local hash differs from its base: `put_doc` with
    `Expect::Hash(B)` (`Absent` when there is no base) or `delete_doc`. On success base := the
-   pushed hash. On 412 remember the path. Order: blob bytes that the server lacks, then
-   `BlobMeta`, `Config`, `Workflow`, `Item`, `Events`.
+   pushed hash. A definitive pre-write refusal (bad request, authentication, forbidden host,
+   missing route, precondition, size or validation) retires only the request that was refused.
+   Report its error; for a valid 412 remember the stale path for the next round. Earlier
+   unanswered requests remain outstanding. A transport failure, malformed success or 5xx
+   does not establish refusal. Order: blob bytes that the server lacks, then
+   `BlobMeta`, `Config`, `Workflow`, `Item`, `Events`. Check blobs referenced by changed items
+   even when their descriptions are already agreed. A confirmed invalid or oversized stored
+   blob (`422 invalid` or `413 too_large`) can be repaired with the ordinary verified PUT from
+   a verified local copy. Confirm the diagnostic without downloading the damaged blob.
 4. If any push returned 412 and fewer than 5 rounds ran, go to step 2. Otherwise finish and
-   report.
+   report. At completion `pending` includes the current local/base differences (projected in
+   a dry run), still-applicable unacknowledged writes and any unresolved last-round stale pushes.
 5. Blobs: with `blobs = "eager"`, fetch every blob whose description doc exists locally and
    whose bytes do not.
 
