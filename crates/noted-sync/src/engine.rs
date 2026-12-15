@@ -43,7 +43,7 @@ pub struct SyncReport {
     pub parked: Vec<Parked>,
     /// The number of pull-and-push rounds.
     pub rounds: u32,
-    /// Local/base differences at completion, plus any unresolved stale pushes of the last round.
+    /// Local/base differences, still-applicable unacknowledged writes, and last-round stale pushes.
     pub pending: Vec<DocPath>,
     /// What happened per doc, in the order it happened.
     pub actions: Vec<SyncAction>,
@@ -87,7 +87,7 @@ pub struct SyncStatus {
     pub last_sync: Option<jiff::Timestamp>,
     /// The server's sequence number up to which changes were pulled.
     pub last_seq: u64,
-    /// The docs whose local version differs from the base: what the next sync pushes.
+    /// Docs with local/base differences or still-applicable unacknowledged writes.
     pub pending: Vec<DocPath>,
     /// The parked conflicts, oldest first.
     pub parked: Vec<Parked>,
@@ -205,8 +205,11 @@ pub fn sync(
             run.state.last_seq = seq;
             run.save()?;
         }
-        if rebuilding && !opts.dry_run {
-            std::fs::remove_file(&marker)?;
+        if rebuilding {
+            run.finish_rescan()?;
+            if !opts.dry_run {
+                std::fs::remove_file(&marker)?;
+            }
         }
         run.report.pending.clear();
         run.push()?;
@@ -219,7 +222,7 @@ pub fn sync(
     }
     let mut remaining = differences(&run.local_hashes()?, Some(&run.state));
     remaining.extend(run.report.pending.drain(..));
-    remaining.extend(run.waiting.keys().cloned());
+    remaining.extend(waiting::pending(&run.waiting, Some(&run.state)).cloned());
     run.report.pending = remaining.into_iter().collect();
     if !opts.dry_run {
         run.state.last_sync = Some(jiff::Timestamp::now());
@@ -240,7 +243,7 @@ pub fn status(store: &Store) -> Result<SyncStatus, SyncError> {
     let state = SyncState::load(store)?;
     let local = store.list()?.into_iter().collect();
     let mut pending = differences(&local, state.as_ref());
-    pending.extend(waiting::load(store)?.into_keys());
+    pending.extend(waiting::pending(&waiting::load(store)?, state.as_ref()).cloned());
     if let Some(path) = checkpoint::unacknowledged_path(store)? {
         pending.insert(path);
     }
@@ -502,7 +505,7 @@ impl Run<'_> {
         self.set_base_hash(p, bytes.map(Hash::of));
         self.save()?;
         checkpoint::check(checkpoint::Point::State)?;
-        self.retire(p)
+        self.settled(p, bytes.map(Hash::of))
     }
 
     fn set_base_hash(&mut self, p: &DocPath, h: Option<Hash>) {
@@ -656,7 +659,7 @@ impl Run<'_> {
             if let Some(b) = &result {
                 validate(p, b, self.state.store_id)?;
             }
-            if self.waiting.contains_key(p) && l != result.as_deref().map(Hash::of) {
+            if self.at_risk(p, r) && l != result.as_deref().map(Hash::of) {
                 self.preserve(p, local.as_ref().map(|(b, _)| b.as_slice()))?;
             }
             if self.opts.dry_run {
@@ -800,7 +803,7 @@ impl Run<'_> {
             return Err(doc_error(p, "cannot delete store marker"));
         }
         if !self.opts.dry_run {
-            if self.waiting.contains_key(p) {
+            if self.at_risk(p, planned) {
                 self.preserve(p, bytes)?;
             }
             let step = Step::PushSince {
@@ -828,7 +831,7 @@ impl Run<'_> {
             Checkpoint::clear(self.store)?;
         } else {
             self.set_base_hash(p, planned);
-            self.retire(p)?;
+            self.settled(p, planned)?;
         }
         self.record(
             p,

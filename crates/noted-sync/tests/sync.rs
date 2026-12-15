@@ -868,6 +868,41 @@ fn late_put_and_delete_keep_a_local_reversion_in_this_or_a_later_pull() {
 }
 
 #[test]
+fn settling_one_late_write_does_not_acknowledge_a_different_queued_write() {
+    let site = Site::new();
+    let path = DocPath::events(&ItemId::generate());
+    let base = b"base\n";
+    write(&site.server, &path, base);
+    let laptop = site.clone("laptop");
+    let drafts = [b"first\n".as_slice(), b"second\n"];
+    let delayed = Probe::new(&site.remote, |c, _, after| {
+        if *c == Call::Put(path.clone()) && !after {
+            return Err(RemoteError::Transport("still queued".into()));
+        }
+        Ok(())
+    });
+    for draft in drafts {
+        write(&laptop, &path, draft);
+        assert!(sync(&laptop, &delayed, &options()).is_err());
+    }
+    write(&laptop, &path, base);
+    // Both outstanding requests originally expected B. The local reversion makes that
+    // precondition true again after each late delivery.
+    let idle = sync(&laptop, &site.remote, &options()).unwrap();
+    assert_eq!(idle.pending, std::slice::from_ref(&path));
+    for (i, draft) in drafts.into_iter().enumerate() {
+        site.remote
+            .put_doc(&path, draft, Expect::Hash(Hash::of(base)))
+            .unwrap();
+        let done = sync(&laptop, &site.remote, &options()).unwrap();
+        assert_eq!(done.pushed, 1);
+        assert_eq!(bytes(&site.server, &path), base);
+        assert_eq!(bytes(&laptop, &path), base);
+        assert_eq!(done.pending.is_empty(), i == 1);
+    }
+}
+
+#[test]
 fn coalesced_revision_preserves_the_complete_unattributed_recreation() {
     let site = Site::new();
     let path = DocPath::events(&ItemId::generate());

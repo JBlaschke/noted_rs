@@ -101,15 +101,7 @@ impl Run<'_> {
         }
         let applied = match &cp.step {
             Step::Adopt => true,
-            Step::PushSince { remote, seq }
-                if *remote == self.state.remote && *seq == self.state.last_seq =>
-            {
-                match same_timeline_head {
-                    Some(head) => self.observed_push(&cp, *seq, head)?,
-                    None => false,
-                }
-            }
-            Step::Push | Step::PushSince { .. } => false,
+            Step::Push | Step::PushSince { .. } => self.recover_push(&cp, same_timeline_head)?,
             Step::Pull {
                 result,
                 since,
@@ -129,29 +121,6 @@ impl Run<'_> {
                 }
             }
         };
-        if matches!(cp.step, Step::Push | Step::PushSince { .. }) {
-            // Save the complete original precondition: a future return to that version can
-            // let a delayed conditional request succeed even after a retry was acknowledged.
-            self.preserve(&cp.path, self.base_bytes(&cp.path)?.as_deref())?;
-            let live = self.local(&cp.path)?;
-            if hash(&live) != cp.target {
-                self.preserve(&cp.path, live.as_ref().map(|(b, _)| b.as_slice()))?;
-            }
-            if !applied {
-                let position = match &cp.step {
-                    Step::PushSince { remote, seq }
-                        if same_timeline_head.is_some()
-                            && remote == &self.state.remote
-                            && *seq == self.state.last_seq =>
-                    {
-                        Some((remote.clone(), *seq))
-                    }
-                    _ => None,
-                };
-                // Publish before freeing the shared slot. An empty feed only says "not yet".
-                self.remember(&cp.path, position, cp.target)?;
-            }
-        }
         if applied {
             let bytes = cp
                 .target
@@ -177,6 +146,32 @@ impl Run<'_> {
             Checkpoint::clear(self.store)?;
         }
         Ok(())
+    }
+
+    fn recover_push(&mut self, cp: &Checkpoint, head: Option<u64>) -> Result<bool, SyncError> {
+        let (position, observed) = match (&cp.step, head) {
+            (Step::PushSince { remote, seq }, Some(head))
+                if remote == &self.state.remote && *seq == self.state.last_seq =>
+            {
+                (
+                    Some((remote.clone(), *seq)),
+                    self.observed_push(cp, *seq, head)?,
+                )
+            }
+            _ => (None, false),
+        };
+        // A future return to the original precondition can let a delayed request succeed
+        // even after a retry was acknowledged. Retain exact bytes, including recreations.
+        self.preserve(&cp.path, self.base_bytes(&cp.path)?.as_deref())?;
+        let live = self.local(&cp.path)?;
+        if hash(&live) != cp.target {
+            self.preserve(&cp.path, live.as_ref().map(|(b, _)| b.as_slice()))?;
+        }
+        if !observed {
+            // Publish before freeing the shared slot. An empty feed only says "not yet".
+            self.remember(&cp.path, position, cp.target)?;
+        }
+        Ok(observed)
     }
 
     // Only a journaled version (including a tombstone) establishes a common base. A GET can
