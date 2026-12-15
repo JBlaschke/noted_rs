@@ -1,18 +1,12 @@
 //! The item, its stages and its links.
 
+use crate::theme::wrap;
 use noted_core::{
     Expect, Hash, ItemId, Kind, StageStatus,
     index::links,
     ops::{NewItem, Placement, StagesEdit},
 };
-use ratatui::{
-    Frame,
-    layout::Rect,
-    style::Style,
-    text::{Line, Span},
-    widgets::Paragraph,
-};
-use unicode_width::UnicodeWidthStr;
+use ratatui::{Frame, layout::Rect, text::Line, widgets::Paragraph};
 
 use crate::{
     app::{Effect, ItemDetail, Message, Msg, ObservedIndex, OpRequest, State, ViewId},
@@ -536,30 +530,6 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
         }
     }
     rows
-}
-
-// Split rendered Markdown at grapheme boundaries while retaining its span styles.
-fn wrap(line: &Line<'_>, width: u16) -> Vec<Line<'static>> {
-    let mut out = Vec::new();
-    let mut row = Line::default();
-    let mut cells = 0;
-    for g in line.styled_graphemes(Style::default()) {
-        let w = g.symbol.width();
-        if cells > 0 && cells + w > usize::from(width) {
-            out.push(std::mem::take(&mut row));
-            cells = 0;
-        }
-        if let Some(last) = row.spans.last_mut()
-            && last.style == g.style
-        {
-            last.content.to_mut().push_str(g.symbol);
-        } else {
-            row.spans.push(Span::styled(g.symbol.to_owned(), g.style));
-        }
-        cells += w;
-    }
-    out.push(row);
-    out
 }
 
 /// Draws the item, keeping the cursor visible on short terminals.

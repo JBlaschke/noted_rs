@@ -100,13 +100,14 @@ fn json(value: &impl serde::Serialize) -> anyhow::Result<()> {
 }
 
 fn edit_draft(
+    store: &Store,
     bytes: &[u8],
     filename: &str,
     mut save: impl FnMut(&[u8]) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     use noted_core::limits::MAX_DOC_BYTES;
     use std::io::{Read, Write};
-    let dir = tempfile::tempdir()?;
+    let dir = noted_tui::term::draft_directory(store)?;
     let path = dir.path().join(filename);
     std::fs::write(&path, bytes)?;
     let editor = ["VISUAL", "EDITOR"]
@@ -136,7 +137,7 @@ fn edit_draft(
             .downcast_ref::<noted_core::ops::OpError>()
             .is_some_and(|e| e.is_stale())
         {
-            return Err(error);
+            return Err(noted_tui::term::retain_draft(dir, &path, error));
         }
         eprint!("noted: error: {error}\nreopen draft? [y/N] ");
         std::io::stderr().flush()?;

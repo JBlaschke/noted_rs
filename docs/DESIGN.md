@@ -201,7 +201,8 @@ The three TUI helper crates were checked to build on `ratatui-core 0.1`, the cor
     blobs/<aa>/<sha256>             attachment or archive, raw bytes    —      synced (as blob)
     blobs/<aa>/<sha256>.json        description of that blob            JSON   synced
     .gitignore                      contains `.noted/`
-    .noted/                         device state; never synced, safe to lose except conflicts/
+    .noted/                         device state; never synced, safe to lose except conflicts/ and retained drafts
+        draft-*/                    private working or rejected editor file (§6)
         local.toml                  device name, remote URL, sync and UI preferences   TOML
         credentials.toml            API token for the remote, mode 0600                TOML
         server.toml                 server-only config: users, tokens (§10.1)          TOML
@@ -1750,6 +1751,8 @@ noted server [--config FILE] hash-password | token create NAME | token revoke NA
   temporary copy of the complete item file. On exit they submit its bytes and the captured hash
   to `save_edited_item`. Invalid or stale edits leave the real item and its log unchanged; an
   invalid draft is reported and reopened on request.
+  **Changed:** (DATA-1, UI-5) On a stale CLI item/workflow or TUI item save, keep the exact
+  draft in its private device-local directory and report its path. Never retry against a newer hash.
 * `archive` without a flag archives every link of the item that has no archived copy; `--url`
   only that link; `--all` every link again.
 * `conflicts` without a subcommand is `conflicts list`.

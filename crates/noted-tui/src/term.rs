@@ -112,6 +112,43 @@ pub fn osc52(text: &str) -> String {
     sequence
 }
 
+/// A private working directory outside the synced documents; removed on a normal editor exit.
+pub fn draft_directory(store: &noted_core::Store) -> io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("draft-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir_in(store.dir().join(".noted"))
+}
+
+/// Retains a rejected editor file in place and includes its recovery path in the error.
+pub fn retain_draft(dir: tempfile::TempDir, path: &Path, error: anyhow::Error) -> anyhow::Error {
+    let directory = dir.keep();
+    let sync = || -> io::Result<()> {
+        let file = std::fs::File::open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.sync_all()?;
+        #[cfg(unix)]
+        {
+            std::fs::File::open(&directory)?.sync_all()?;
+            std::fs::File::open(directory.join(".."))?.sync_all()?;
+        }
+        Ok(())
+    };
+    let message = match sync() {
+        Ok(()) => format!("draft retained at {}", path.display()),
+        Err(e) => format!("could not flush retained draft at {}: {e}", path.display()),
+    };
+    error.context(message)
+}
+
 /// The editor command: `$VISUAL`, else `$EDITOR`, else `vi`, split at spaces.
 pub fn editor_command(visual: Option<&str>, editor: Option<&str>) -> Vec<String> {
     [visual, editor]

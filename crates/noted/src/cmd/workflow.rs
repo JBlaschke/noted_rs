@@ -45,7 +45,7 @@ pub fn workflow(ctx: &Context, args: &cli::WorkflowArgs) -> anyhow::Result<()> {
         }
     };
     let actor = ctx.actor(&store)?;
-    edit_draft(&source, "workflow.toml", |bytes| {
+    edit_draft(&store, &source, "workflow.toml", |bytes| {
         let workflow = Workflow::parse(bytes)?;
         if let Expect::Hash(hash) = expect
             && bytes == source
