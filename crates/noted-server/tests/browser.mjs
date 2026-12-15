@@ -102,7 +102,8 @@ try {
 
   const list = await tab();
   const edit = await tab();
-  await list.go('/todos?view=all');
+  await list.go('/todos?view=active');
+  await list.until(`${select}?.value === 'in_progress'`);
   await edit.go(item + '/edit');
   const observed = await edit.js(hash);
   await edit.js(`const title=document.querySelector('[name=title]'); title.value='Browser draft'; title.dispatchEvent(new Event('input',{bubbles:true}))`);
@@ -111,7 +112,8 @@ try {
   await phone.go(item);
   const timeOrigin = await phone.js('performance.timeOrigin');
   await phone.js(`document.querySelector('form[action="${action}"] button[name=status]').click()`);
-  for (const page of [phone, list]) await page.until(`${select}?.value === 'done'`);
+  await phone.until(`${select}?.value === 'done'`);
+  await list.until(`${select} === null`);
   assert.equal(await phone.js('performance.timeOrigin'), timeOrigin);
   assert.ok(await phone.js(`Array.from(document.querySelectorAll('.item-content input[name=hash]')).every(el => el.value === ${select}.form.elements.hash.value && el.value !== '${observed}')`));
   assert.equal(await phone.js(`document.querySelector('.todo-stages progress').value`), 2);
@@ -123,6 +125,24 @@ try {
   await edit.until(`performance.getEntriesByType('navigation')[0].responseStatus === 409`);
   assert.equal(await edit.js(`document.querySelector('.item-editor [name=title]').value`), 'Browser draft');
   console.log('Done POST updated both tabs; third tab retained draft and original hash, then retained draft on 409');
+
+  // Hold a real refresh after its GET while the reader opens a confirmation and edits a note.
+  await phone.js(`const get = window.fetch; window.fetch = async (...args) => {
+    const result = await get(...args);
+    if (!args[1]?.method) await new Promise(resolve => window.releaseRefresh = resolve);
+    return result;
+  }`);
+  await list.go('/todos?view=all');
+  await list.js(`${select}.value = 'blocked'; ${select}.form.requestSubmit()`);
+  await phone.until(`typeof window.releaseRefresh === 'function'`);
+  await phone.js(`const confirm = document.querySelector('.item-actions details'); confirm.open = true;
+    const stageEdit = document.querySelector('.stage-row details'); stageEdit.open = true;
+    const note = stageEdit.querySelector('button[value=note]').form.elements.text;
+    note.value = 'Inline draft'; note.dispatchEvent(new Event('input', {bubbles:true}));
+    window.fetch = get; window.releaseRefresh()`);
+  await phone.until(`document.querySelector('[role=status]').textContent.includes('changed elsewhere')`);
+  assert.ok(await phone.js(`note.isConnected && note.value === 'Inline draft' && confirm.open && confirm.isConnected && confirm.querySelector('[name=hash]').value === note.form.elements.hash.value && ${select}.value === 'done'`));
+  console.log('Intervening inline edit and open delete confirmation survived an in-flight refresh');
 } finally {
   chrome.kill();
 }

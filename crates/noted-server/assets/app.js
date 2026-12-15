@@ -30,7 +30,8 @@
   main.addEventListener('input', edited);
   main.addEventListener('change', edited);
   function protectedPage() {
-    return drafts.size || main.querySelector('.item-editor, form[action^="/workflows/"][method=post], details[open]:not([id^="tree-"]), [role=alert], :scope > form[method=post]');
+    return drafts.size || document.activeElement?.closest('form[action$="/move"]') ||
+      main.querySelector('.item-editor, form[action^="/workflows/"][method=post], details[open]:not([id^="tree-"]), [role=alert], :scope > form[action^="/items/"][method=post]');
   }
 
   // Restore focus by the action and control, not the position of a row in a changing list.
@@ -43,6 +44,7 @@
   let reading = false;
   let pending = false;
   let leaving = false;
+  let nativeStages = false;
   const changed = 'changed elsewhere — reload to see the current version';
   async function refresh() {
     pending = true;
@@ -73,15 +75,16 @@
       if (key) [...main.querySelectorAll(controls)].find(el => focusKey(el) === key)?.focus({preventScroll: true});
       main.scrollTop = top;
       message.textContent = '';
-    } catch { message.textContent = 'could not refresh — reload to check the current version'; }
-    finally {
+    } catch {
+      nativeStages = true;
+      message.textContent = 'could not refresh — reload to check the current version';
+    } finally {
       reading = false;
       if (pending && !writing && !leaving) void refresh();
     }
   }
 
   // On an ambiguous write failure leave the next explicit submission to the browser.
-  let nativeStages = false;
   main.addEventListener('submit', async event => {
     const form = event.target;
     const stage = form.getAttribute('action')?.match(/^\/items\/[^/]+\/stages\/([^/]+)$/);
@@ -96,7 +99,12 @@
     try {
       const response = await fetch(form.action, {method: 'POST', body, headers: {Accept: 'application/json'}});
       if (leaving) return;
-      if (response.redirected) { location.assign(response.url); return; }
+      if (response.redirected) {
+        nativeStages = true;
+        if (protectedPage()) message.textContent = 'session changed — sign in again to submit';
+        else location.assign(response.url);
+        return;
+      }
       if ([409, 422].includes(response.status)) {
         nativeStages = true;
         pending = false;
