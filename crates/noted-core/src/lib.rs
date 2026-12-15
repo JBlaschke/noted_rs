@@ -26,8 +26,8 @@ pub use config::BlobPolicy;
 pub use hash::{Hash, HashError, Hasher};
 pub use id::{IdError, ItemId, short_id};
 pub use index::{
-    Entry, HitField, Index, RefError, SearchHit, TodoFilter, TodoSort, TodoSummary, TodoView,
-    Unreadable,
+    BoardState, Entry, HitField, Index, RefError, SearchHit, TodoFilter, TodoSort, TodoSummary,
+    TodoView, Unreadable, board_state,
 };
 pub use item::{FormatError, Item, Kind, Problem, Resource};
 pub use merge::{Conflict, Merged, merge3};

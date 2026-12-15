@@ -982,6 +982,8 @@ impl Index {
 }
 
 // index/todos.rs
+pub enum BoardState { NotStarted, InProgress, Blocked, Done, Cancelled }
+pub fn board_state(entry: &Entry) -> Option<BoardState>;
 pub enum TodoView { Active, Blocked, Open, Done, Cancelled, All }   // Copy, Default = Open, serde snake_case
 pub enum TodoSort { Due, Updated, Tree }                            // Copy, Default = Due, serde snake_case
 pub struct TodoFilter {                   // Default; serde (the query string of /todos)
