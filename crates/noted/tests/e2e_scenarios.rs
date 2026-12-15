@@ -127,7 +127,8 @@ fn killed_after_committed_put_recovers_without_losing_next_edit() {
             .exists()
     );
     sync.0.kill().unwrap();
-    assert!(!sync.0.wait().unwrap().success());
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(sync.0.wait().unwrap().signal(), Some(9));
     drop(withheld);
 
     // A reversion after process death is a new edit even though it equals the old base.
@@ -437,10 +438,11 @@ fn edit_survives_delete_in_either_sync_order() {
 
 // A pipe for keystrokes and a private controlling terminal for the real TUI. Use
 // the native toolchain already needed for ring, including on guests without Python,
-// script(1), expect, a browser, or a login terminal. The child execs noted in place.
+// script(1), expect, a browser, or a login terminal. The test owns and reaps both
+// processes: one forwards keys to the master, the other execs noted on the slave.
 const TUI_LAUNCHER: &str = r#"
+#include <fcntl.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -450,28 +452,27 @@ const TUI_LAUNCHER: &str = r#"
 #endif
 
 int main(int argc, char **argv) {
+    if (argc > 2) {
+        if (setsid() < 0) return 1;
+        int slave = open(argv[1], O_RDWR | O_NOCTTY);
+        if (slave < 0 || ioctl(slave, TIOCSCTTY, 0) < 0) return 1;
+        if (dup2(slave, STDIN_FILENO) < 0) return 1;
+        close(slave);
+        // Keep stdout as the capture pipe; terminal size comes from /dev/tty.
+        execv(argv[2], argv + 2);
+        perror("exec noted tui");
+        return 1;
+    }
     int master, slave;
     struct winsize size = { .ws_row = 32, .ws_col = 100 };
     if (openpty(&master, &slave, NULL, NULL, &size) < 0) return 1;
-    pid_t feeder = fork();
-    if (feeder < 0) return 1;
-    if (feeder == 0) {
-        close(slave);
-        close(STDOUT_FILENO);
-        char key;
-        while (read(STDIN_FILENO, &key, 1) == 1) {
-            if (write(master, &key, 1) != 1) return 1;
-        }
-        return 0;
+    const char *name = ttyname(slave);
+    if (!name || puts(name) < 0 || fflush(stdout) != 0) return 1;
+    char key;
+    while (read(STDIN_FILENO, &key, 1) == 1) {
+        if (write(master, &key, 1) != 1) return 1;
     }
-    close(master);
-    if (setsid() < 0 || ioctl(slave, TIOCSCTTY, 0) < 0) return 1;
-    if (dup2(slave, STDIN_FILENO) < 0) return 1;
-    close(slave);
-    // Keep stdout as the capture pipe; terminal size comes from /dev/tty.
-    execv(argv[1], argv + 1);
-    perror("exec noted tui");
-    return 1;
+    return 0;
 }
 "#;
 
@@ -492,11 +493,26 @@ fn build_tui_launcher(dir: &Path) -> PathBuf {
 
 struct LaptopTui {
     child: Process,
+    feeder: Process,
     output: mpsc::Receiver<Vec<u8>>,
 }
 
 impl LaptopTui {
-    fn start(lab: &Lab, client: &Path, launcher: &Path, title: &str) -> Self {
+    fn start(lab: &Lab, client: &Path, launcher: &Path, ready_text: &str) -> Self {
+        let mut feeder = Process(
+            Command::new(launcher)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let stdout = feeder.0.stdout.take().unwrap();
+        let (tx, slave) = mpsc::channel();
+        thread::spawn(move || {
+            if let Some(Ok(path)) = BufReader::new(stdout).lines().next() {
+                let _ = tx.send(path);
+            }
+        });
         let mut command = Command::new(launcher);
         command
             .current_dir(client)
@@ -504,8 +520,9 @@ impl LaptopTui {
             .env("HOME", lab.tmp.path().join("home"))
             .env("XDG_CONFIG_HOME", lab.tmp.path().join("home/config"))
             .env("TERM", "xterm")
+            .arg(slave.recv_timeout(DEADLINE).expect("private PTY slave"))
             .args([env!("CARGO_BIN_EXE_noted"), "tui", "--ascii"])
-            .stdin(Stdio::piped())
+            .stdin(Stdio::null())
             .stdout(Stdio::piped());
         let mut child = Process(command.spawn().unwrap());
         let mut stdout = child.0.stdout.take().unwrap();
@@ -518,8 +535,12 @@ impl LaptopTui {
                 }
             }
         });
-        let mut tui = Self { child, output };
-        tui.wait_text(title);
+        let mut tui = Self {
+            child,
+            feeder,
+            output,
+        };
+        tui.wait_text(ready_text);
         tui
     }
 
@@ -550,7 +571,7 @@ impl LaptopTui {
     }
 
     fn keys(&mut self, keys: &[u8]) {
-        self.child
+        self.feeder
             .0
             .stdin
             .as_mut()
