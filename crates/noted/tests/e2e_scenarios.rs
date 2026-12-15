@@ -9,18 +9,13 @@ use std::{
     process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::Value;
 use tempfile::TempDir;
 
 const DEADLINE: Duration = Duration::from_secs(20);
-
-struct Lab {
-    tmp: TempDir,
-    host: PathBuf,
-}
 
 fn timed(socket: TcpStream) -> TcpStream {
     socket.set_read_timeout(Some(DEADLINE)).unwrap();
@@ -56,9 +51,10 @@ impl PutGate {
                 let mut client = BufReader::new(timed(client.unwrap()));
                 let mut start = String::new();
                 client.read_line(&mut start).unwrap();
+                // Drop wakes accept with an empty connection.
                 if start.is_empty() {
                     break;
-                } // Drop wakes accept with an empty connection.
+                }
                 let mut header = start.clone();
                 let mut size = 0;
                 loop {
@@ -141,6 +137,11 @@ fn killed_after_committed_put_recovers_without_losing_next_edit() {
     same_files(&expected, &lab.host);
     assert!(lab.cli(&client, &["conflicts"]).is_empty());
     lab.converged(&[&client]);
+}
+
+struct Lab {
+    tmp: TempDir,
+    host: PathBuf,
 }
 
 impl Lab {
@@ -276,7 +277,11 @@ fn same_files(expected: &Files, dir: &Path) {
         actual.keys()
     );
     for (path, bytes) in expected {
-        assert_eq!(&actual[path], bytes, "{}", dir.join(path).display());
+        assert!(
+            &actual[path] == bytes,
+            "different bytes at {}",
+            dir.join(path).display()
+        );
     }
 }
 
@@ -322,28 +327,42 @@ fn clone_go_offline_and_push_in_one_sync() {
 fn two_clones_merge_independent_fields_and_opaque_history() {
     let lab = Lab::new();
     let id = lab.cli(&lab.host, &["add", "--todo", "Shared task"]);
+    let item = format!("items/{id}.md");
+    append(&lab.host.join(&item), b"\nBeforeEditor\n");
     let server = lab.serve();
     let first = lab.clone_from(server.addr, "first");
     let second = lab.clone_from(server.addr, "second");
+    disable_auto_sync(&second);
+    let mut idle_tui = LaptopTui::start(
+        &lab,
+        &second,
+        &build_tui_launcher(lab.tmp.path()),
+        "BeforeEditor",
+    );
     let history = format!("items/{id}.events.jsonl");
     lab.cli(&first, &["todo", "tick", &id]);
     append(&first.join(&history), b"opaque first: \xff\n");
-    let item = format!("items/{id}.md");
     let mut bytes = fs::read(second.join(&item)).unwrap();
-    bytes.extend_from_slice(b"Body written by an outside editor\n");
+    bytes.extend_from_slice(b"\nExternalEditMarker\n");
     fs::write(second.join(&item), bytes).unwrap();
+    // No key, CLI store open or sync can trigger the reload on this client.
+    idle_tui.wait_text("ExternalEditMarker");
+    idle_tui.quit();
     append(&second.join(&history), b"opaque second: \xfe\n");
 
-    let histories: Vec<_> = [&first, &second]
-        .map(|dir| fs::read(dir.join(&history)).unwrap())
-        .into();
+    let histories = [&first, &second].map(|dir| fs::read(dir.join(&history)).unwrap());
     lab.cli(&first, &["sync"]);
     lab.cli(&second, &["sync"]);
     lab.cli(&first, &["sync"]);
     let merged = fs::read_to_string(lab.host.join(item)).unwrap();
-    assert!(merged.ends_with("Body written by an outside editor\n"));
+    assert!(merged.ends_with("ExternalEditMarker\n"));
     assert!(merged.contains("status = \"done\""));
     let log = fs::read(lab.host.join(history)).unwrap();
+    assert_kept_lines(&histories, &log);
+    lab.converged(&[&first, &second]);
+}
+
+fn assert_kept_lines(histories: &[Vec<u8>], log: &[u8]) {
     for line in histories
         .iter()
         .flat_map(|h| h.split(|b| *b == b'\n'))
@@ -351,10 +370,10 @@ fn two_clones_merge_independent_fields_and_opaque_history() {
     {
         assert!(
             log.split(|b| *b == b'\n').any(|entry| entry == line),
-            "missing history line: {line:?}"
+            "missing history line with hash {}",
+            noted_core::Hash::of(line)
         );
     }
-    lab.converged(&[&first, &second]);
 }
 
 fn parked_copy(lab: &Lab, client: &Path, path: &str) -> Vec<u8> {
@@ -414,4 +433,321 @@ fn edit_survives_delete_in_either_sync_order() {
         assert_eq!(fs::read(lab.host.join(item)).unwrap(), expected);
         lab.converged(&[&deleter, &editor]);
     }
+}
+
+// A pipe for keystrokes and a private controlling terminal for the real TUI. Use
+// the native toolchain already needed for ring, including on guests without Python,
+// script(1), expect, a browser, or a login terminal. The child execs noted in place.
+const TUI_LAUNCHER: &str = r#"
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <util.h>
+#else
+#include <pty.h>
+#endif
+
+int main(int argc, char **argv) {
+    int master, slave;
+    struct winsize size = { .ws_row = 32, .ws_col = 100 };
+    if (openpty(&master, &slave, NULL, NULL, &size) < 0) return 1;
+    pid_t feeder = fork();
+    if (feeder < 0) return 1;
+    if (feeder == 0) {
+        close(slave);
+        close(STDOUT_FILENO);
+        char key;
+        while (read(STDIN_FILENO, &key, 1) == 1) {
+            if (write(master, &key, 1) != 1) return 1;
+        }
+        return 0;
+    }
+    close(master);
+    if (setsid() < 0 || ioctl(slave, TIOCSCTTY, 0) < 0) return 1;
+    if (dup2(slave, STDIN_FILENO) < 0) return 1;
+    close(slave);
+    // Keep stdout as the capture pipe; terminal size comes from /dev/tty.
+    execv(argv[1], argv + 1);
+    perror("exec noted tui");
+    return 1;
+}
+"#;
+
+fn build_tui_launcher(dir: &Path) -> PathBuf {
+    let source = dir.join("pty.c");
+    let binary = dir.join("pty");
+    fs::write(&source, TUI_LAUNCHER).unwrap();
+    assert_cmd::Command::new("cc")
+        .arg(&source)
+        .arg("-lutil")
+        .arg("-o")
+        .arg(&binary)
+        .timeout(DEADLINE)
+        .assert()
+        .success();
+    binary
+}
+
+struct LaptopTui {
+    child: Process,
+    output: mpsc::Receiver<Vec<u8>>,
+}
+
+impl LaptopTui {
+    fn start(lab: &Lab, client: &Path, launcher: &Path, title: &str) -> Self {
+        let mut command = Command::new(launcher);
+        command
+            .current_dir(client)
+            .env_clear()
+            .env("HOME", lab.tmp.path().join("home"))
+            .env("XDG_CONFIG_HOME", lab.tmp.path().join("home/config"))
+            .env("TERM", "xterm")
+            .args([env!("CARGO_BIN_EXE_noted"), "tui", "--ascii"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut child = Process(command.spawn().unwrap());
+        let mut stdout = child.0.stdout.take().unwrap();
+        let (tx, output) = mpsc::channel();
+        thread::spawn(move || {
+            let mut buf = [0; 4096];
+            while let Ok(n) = stdout.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut tui = Self { child, output };
+        tui.wait_text(title);
+        tui
+    }
+
+    fn wait_text(&mut self, text: &str) {
+        let deadline = Instant::now() + DEADLINE;
+        let mut frame = Vec::new();
+        loop {
+            let chunk = self
+                .output
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|e| panic!("waiting for TUI to display {text:?}: {e}"));
+            frame.extend(chunk);
+            if frame.windows(text.len()).any(|s| s == text.as_bytes()) {
+                return;
+            }
+            frame.drain(..frame.len().saturating_sub(text.len()));
+        }
+    }
+
+    fn quit(mut self) {
+        self.keys(b"q");
+        wait_for("TUI exit", || {
+            self.child.0.try_wait().unwrap().is_some_and(|exit| {
+                assert!(exit.success());
+                true
+            })
+        });
+    }
+
+    fn keys(&mut self, keys: &[u8]) {
+        self.child
+            .0
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(keys)
+            .unwrap();
+    }
+}
+
+fn wait_for(condition: &str, mut observed: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !observed() {
+        assert!(
+            start.elapsed() < DEADLINE,
+            "timed out waiting for {condition}"
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+struct Page {
+    header: String,
+    html: String,
+}
+
+fn page(addr: SocketAddr, path: &str) -> Page {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    let response = String::from_utf8(exchange(addr, request.as_bytes())).unwrap();
+    let (header, html) = response.split_once("\r\n\r\n").unwrap();
+    assert!(header.starts_with("HTTP/1.1 200 "), "{header}");
+    Page {
+        header: header.into(),
+        html: html.into(),
+    }
+}
+
+fn attr<'a>(element: &'a str, name: &str) -> &'a str {
+    element
+        .split_once(&format!(" {name}=\""))
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0
+}
+
+impl Page {
+    fn submit(&self, addr: SocketAddr, form: &str, fields: &[(&str, &str)]) {
+        let (tag, controls) = form.split_once('>').unwrap();
+        assert_eq!(attr(tag, "method"), "post");
+        let path = attr(tag, "action");
+        let mut body = url::form_urlencoded::Serializer::new(String::new());
+        for input in controls.split("<input").skip(1) {
+            let tag = input.split_once('>').unwrap().0;
+            let name = attr(tag, "name");
+            if fields.iter().all(|(field, _)| *field != name) {
+                body.append_pair(name, attr(tag, "value"));
+            }
+        }
+        for &(key, value) in fields {
+            assert!(controls.contains(&format!("name=\"{key}\"")));
+            body.append_pair(key, value);
+        }
+        let body = body.finish();
+        assert!(body.contains("csrf=") && body.contains("hash="));
+        let cookie = self
+            .header
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+            .unwrap()
+            .1
+            .trim()
+            .split(';')
+            .next()
+            .unwrap();
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let response = String::from_utf8(exchange(addr, request.as_bytes())).unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 303 "),
+            "{}",
+            response.lines().next().unwrap()
+        );
+    }
+
+    fn form_with(&self, needle: &str) -> &str {
+        self.html
+            .split("<form")
+            .skip(1)
+            .map(|s| s.split_once("</form>").unwrap().0)
+            .find(|form| form.contains(needle))
+            .expect("native dashboard form")
+    }
+}
+
+fn disable_auto_sync(client: &Path) {
+    use noted_core::config::LocalConfig;
+    let mut prefs = LocalConfig::load(client).unwrap();
+    prefs.remote.as_mut().unwrap().auto_sync = false;
+    prefs.save(client).unwrap();
+}
+
+#[test]
+fn offline_tui_and_phone_form_converge_after_one_u() {
+    let lab = Lab::new();
+    let launcher = build_tui_launcher(lab.tmp.path());
+    let id = lab.cli(&lab.host, &["add", "--todo", "Task"]);
+    let item = format!("items/{id}.md");
+    let route = format!("/items/{id}");
+    let server = lab.serve();
+    let laptop = lab.clone_from(server.addr, "laptop");
+    disable_auto_sync(&laptop);
+    drop(server);
+    let mut tui = LaptopTui::start(&lab, &laptop, &launcher, "Task");
+    let local = laptop.join(&item);
+    tui.keys(b"r laptop\r");
+    wait_for("offline rename", || {
+        fs::read_to_string(&local)
+            .unwrap()
+            .contains("title = \"Task laptop\"")
+    });
+    let original_draft = fs::read(&local).unwrap();
+
+    let server = lab.serve();
+    lab.cli(
+        &laptop,
+        &["remote", "set", &format!("http://{}", server.addr)],
+    );
+    assert!(
+        !noted_core::config::LocalConfig::load(&laptop)
+            .unwrap()
+            .remote
+            .unwrap()
+            .auto_sync
+    );
+    let phone = page(server.addr, &route);
+    assert!(phone.html.contains("0/1") && !phone.html.contains("Task laptop"));
+    let done = phone.form_with("<button name=\"status\" value=\"done\"");
+    assert!(
+        attr(done.split_once('>').unwrap().0, "action").starts_with(&format!("{route}/stages/"))
+    );
+    phone.submit(server.addr, done, &[("status", "done")]);
+    let phone = page(server.addr, &route);
+    assert!(phone.html.contains("1/1") && !phone.html.contains("Task laptop"));
+    assert_eq!(fs::read(&local).unwrap(), original_draft);
+    assert!(lab.cli(&laptop, &["tree"]).contains("0/1"));
+
+    let log = format!("items/{id}.events.jsonl");
+    let histories = [&laptop, &lab.host].map(|dir| fs::read(dir.join(&log)).unwrap());
+    tui.keys(b"u");
+    // Watch atomic replacements of these two paths. A terminal redraw may emit only
+    // the changed characters of a status message, and a CLI sync here could mask a bug.
+    wait_for("laptop title, phone stage and both logs", || {
+        let remote = fs::read_to_string(lab.host.join(&item)).unwrap();
+        remote.contains("Task laptop")
+            && remote.contains("status = \"done\"")
+            && fs::read(&local).unwrap() == remote.as_bytes()
+            && fs::read(laptop.join(&log)).unwrap() == fs::read(lab.host.join(&log)).unwrap()
+    });
+    same_files(&public_files(&lab.host), &laptop);
+    assert_kept_lines(&histories, &fs::read(laptop.join(&log)).unwrap());
+    let phone = page(server.addr, &route);
+    assert!(phone.html.contains("Task laptop") && phone.html.contains("1/1"));
+    let tree = lab.cli(&laptop, &["tree"]);
+    assert!(
+        tree.lines()
+            .any(|s| s.contains("Task laptop") && s.contains("1/1")),
+        "{tree}"
+    );
+    assert!(lab.cli(&laptop, &["conflicts"]).is_empty());
+    lab.converged(&[&laptop]);
+
+    // A fresh session starts on the agreed version before the next pair of edits.
+    tui.quit();
+    let mut tui = LaptopTui::start(&lab, &laptop, &launcher, "1/1");
+    tui.keys(b"r draft\r");
+    wait_for("second rename", || {
+        fs::read_to_string(&local)
+            .unwrap()
+            .contains("Task laptop draft")
+    });
+    let losing_file = fs::read(&local).unwrap();
+    let edit = page(server.addr, &format!("{route}/edit"));
+    let form = edit.form_with("<textarea name=\"body\"");
+    edit.submit(server.addr, form, &[("title", "Phone title"), ("body", "")]);
+    tui.keys(b"u");
+    wait_for("server title and merged log", || {
+        fs::read_to_string(&local).unwrap().contains("Phone title")
+            && fs::read(laptop.join(&log)).unwrap() == fs::read(lab.host.join(&log)).unwrap()
+    });
+    assert!(fs::read_to_string(&local).unwrap().contains("Phone title"));
+    assert_eq!(parked_copy(&lab, &laptop, &item), losing_file);
+    let phone = page(server.addr, &route);
+    assert!(phone.html.contains("Phone title") && phone.html.contains("1/1"));
+    tui.quit();
+    lab.converged(&[&laptop]);
 }
