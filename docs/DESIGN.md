@@ -1086,6 +1086,9 @@ Rules of the ops:
   hand-written keys, using a neighbour's key may still put the item in the exact place by id.
   If no valid key can put that id there without reordering other items, return `Invalid` for
   `position` before writing. Do not silently place the item elsewhere.
+  `Before` and `After` refer to the anchor under its parent in the caller's index. If it
+  disappeared or changed parent, return `Stale` for the anchor; guard that relationship
+  through commit, including after any replan.
 * `move_item` refuses to put an item under itself or a descendant (`Cycle`). `delete_item` with
   `DeleteMode::Subtree` deletes descendants too; `DeleteMode::Reparent` moves the children to
   the deleted item's parent, in its place, first. Both also delete the event logs. The returned

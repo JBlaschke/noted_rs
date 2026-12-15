@@ -131,7 +131,9 @@ pub struct NewResource {
     pub note: Option<String>,
 }
 
-/// Why an op failed. Nothing was changed.
+/// Why an op failed. Invalid and stale operations leave documents unchanged.
+/// After an uncertain storage I/O error, re-read the documents before retrying:
+/// the store may already have committed the operation and its events.
 #[derive(Debug, thiserror::Error)]
 pub enum OpError {
     /// The store refused; a stale `expect` is `StoreError::Stale`.
@@ -477,11 +479,24 @@ fn check_parent(index: &Index, id: ItemId, parent: Option<ItemId>) -> Result<(),
 }
 
 fn current_placement(
+    store: &Store,
     live: &Index,
     index: &Index,
     id: ItemId,
     to: Placement,
 ) -> Result<(Option<ItemId>, PosKey), OpError> {
+    if let Placement::Before(peer) | Placement::After(peer) = to {
+        let previous = index.get(&peer).ok_or(OpError::NotFound(peer))?;
+        let current = live.get(&peer);
+        if current.is_none_or(|e| e.parent != previous.parent) {
+            let path = DocPath::item(&peer);
+            let current = match current {
+                Some(e) => Some(e.hash),
+                None => store.read(&path)?.map(|d| d.1),
+            };
+            return Err(StoreError::Stale { path, current }.into());
+        }
+    }
     let preferred = placement(index, id, to, None)
         .ok()
         .map(|(_, key)| (key, id));
@@ -551,7 +566,7 @@ pub fn create_item(
 ) -> Result<(ItemId, Change), OpError> {
     let id = ItemId::generate();
     let mut changes = tree_commit(store, actor, |live| {
-        let (parent, position) = current_placement(live, index, id, new.place)?;
+        let (parent, position) = current_placement(store, live, index, id, new.place)?;
         let mut docs = tree_dependencies(live, id, parent, true);
         let todo = if new.kind == Kind::Todo {
             let slug = match &new.workflow {
@@ -728,7 +743,7 @@ pub fn move_item(
     let (original, hash) = checked_item(store, id, expect)?;
     let mut changes = tree_commit(store, actor, |live| {
         let mut item = original.clone();
-        let (parent, position) = current_placement(live, index, *id, to)?;
+        let (parent, position) = current_placement(store, live, index, *id, to)?;
         let mut docs = tree_dependencies(live, *id, parent, true);
         let moved = item.parent != parent;
         item.parent = parent;
@@ -1277,6 +1292,81 @@ mod tests {
             index.get(&root).unwrap().hash
         );
         assert_eq!(live.children(&root).len(), 1);
+    }
+
+    #[test]
+    fn relative_placement_guards_the_snapshot_parent() {
+        for remove in [false, true] {
+            let (_dir, s) = setup();
+            let a = add(&s, None);
+            let b = add(&s, None);
+            let p = add(&s, None);
+            let index = Index::build(&s).unwrap();
+            let hash = index.get(&a).unwrap().hash;
+            let writer = s.clone();
+            let snapshot = Index::build(&s).unwrap();
+            let a_log = s.read(&DocPath::events(&a)).unwrap();
+            let head = s.plan_head().unwrap();
+            interleave(move || {
+                if remove {
+                    delete_item(&writer, &snapshot, &b, DeleteMode::Subtree, "other").unwrap();
+                } else {
+                    move_item(
+                        &writer,
+                        &snapshot,
+                        &b,
+                        Placement::First(Some(p)),
+                        Expect::Any,
+                        "other",
+                    )
+                    .unwrap();
+                }
+            });
+            let err = move_item(
+                &s,
+                &index,
+                &a,
+                Placement::After(b),
+                Expect::Hash(hash),
+                "move",
+            )
+            .unwrap_err();
+            let current = s.read(&DocPath::item(&b)).unwrap().map(|d| d.1);
+            let stale = |err: OpError| matches!(err,OpError::Store(StoreError::Stale{path,current:h}) if path==DocPath::item(&b) && h==current);
+            assert!(stale(err));
+            let new = NewItem {
+                title: "relative".into(),
+                place: Placement::Before(b),
+                ..Default::default()
+            };
+            assert!(stale(create_item(&s, &index, new, "create").unwrap_err()));
+            assert!(stale(
+                move_item(
+                    &s,
+                    &index,
+                    &a,
+                    Placement::Before(b),
+                    Expect::Hash(hash),
+                    "move"
+                )
+                .unwrap_err()
+            ));
+            assert_eq!(s.plan_head().unwrap(), head + 2);
+            assert_eq!(load_item(&s, &a).unwrap().1, hash);
+            assert_eq!(s.read(&DocPath::events(&a)).unwrap(), a_log);
+            if !remove {
+                move_item(
+                    &s,
+                    &Index::build(&s).unwrap(),
+                    &a,
+                    Placement::After(b),
+                    Expect::Hash(hash),
+                    "move",
+                )
+                .unwrap();
+                assert_eq!(load_item(&s, &a).unwrap().0.parent, Some(p));
+            }
+        }
     }
 
     #[test]
