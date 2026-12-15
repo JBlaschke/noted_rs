@@ -174,17 +174,18 @@ pub async fn list(
     Query(query): Query<TodosQuery>,
 ) -> Result<Response, PageError> {
     let views = [
-        TodoView::Open,
-        TodoView::Active,
-        TodoView::Blocked,
-        TodoView::Done,
-        TodoView::Cancelled,
-        TodoView::All,
+        (TodoView::Open, "Open"),
+        (TodoView::Active, "Active"),
+        (TodoView::Blocked, "Blocked"),
+        (TodoView::Done, "Done"),
+        (TodoView::Cancelled, "Cancelled"),
+        (TodoView::All, "All"),
     ];
     let sorts = [TodoSort::Due, TodoSort::Updated, TodoSort::Tree];
     let filter = TodoFilter {
         view: views
             .into_iter()
+            .map(|(view, _)| view)
             .find(|v| Some(v.as_str()) == query.view.as_deref())
             .unwrap_or_default(),
         sort: sorts
@@ -197,12 +198,12 @@ pub async fn list(
     };
     let index = state.index().await?;
     let controls = html! {
-        nav.filters aria-label="Todo views" { @for view in views {
+        nav.filters aria-label="Todo views" { @for (view, label) in views {
             @let count = index.todos(&TodoFilter { view, ..filter.clone() }).len();
             @let mut query = url::form_urlencoded::Serializer::new(String::new());
             @let params = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()).filter(|(key,_)| key != "view");
             @let href = format!("/todos?{}",query.extend_pairs(params).append_pair("view",view.as_str()).finish());
-            (layout::filter_pill(&href,&format!("{} {count}", match view { TodoView::Open=>"Open", TodoView::All=>"All", TodoView::Active=>"Active", TodoView::Blocked=>"Blocked", TodoView::Done=>"Done", TodoView::Cancelled=>"Cancelled" }),view == filter.view))
+            (layout::filter_pill(&href, &format!("{label} {count}"), view == filter.view))
         } }
         form action="/todos" method="get" {
             input type="hidden" name="view" value=(filter.view.as_str());
@@ -265,7 +266,7 @@ pub(super) fn overview(
         h2 { a href={"/items/" (entry.id)} { (&entry.title) } }
         @if let Some(parent) = entry.parent.and_then(|id|index.get(&id)) { div.parent-ref { (layout::item_ref(index,parent)) } }
         div.todo-meta { (layout::progress(entry.progress))
-            @if board && !children.is_empty() { span { (children.len()) " children · " (layout::progress(index.rollup(&entry.id))) } }
+            @if board && !children.is_empty() { span { (children.len()) (if children.len() == 1 { " child · " } else { " children · " }) (layout::progress(index.rollup(&entry.id))) } }
             (layout::due_date(todo.due,jiff::ZonedDateTime::now().date()))
         }
         (layout::tags(&entry.tags))

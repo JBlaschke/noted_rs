@@ -138,6 +138,9 @@ impl Browser {
         response
     }
     async fn chapter(&self) -> Document {
+        self.get("/todos?view=all&q=chapter").await
+    }
+    async fn chapter_item(&self) -> Document {
         self.get("/items/01M9FFQXW3BXVFA0N05TY65W3N").await
     }
 }
@@ -255,7 +258,7 @@ async fn filters_and_sort_orders() {
 async fn simple_checkbox_toggles_natively_with_full_stage_options() {
     let b = Browser::new().await;
     for (checked, next) in [(false, "done"), (true, "not_started")] {
-        let page = b.chapter().await;
+        let page = b.chapter_item().await;
         let row = page.select(".stage-row");
         assert_eq!(row.select("button[role=checkbox]").length(), 1);
         assert_eq!(row.select("details:not([open]) select option").length(), 5);
@@ -264,7 +267,7 @@ async fn simple_checkbox_toggles_natively_with_full_stage_options() {
         b.post(&Form::read(row, &button), 303, false).await;
     }
     assert!(
-        b.chapter()
+        b.chapter_item()
             .await
             .select("button[aria-checked=false]")
             .exists()
@@ -274,7 +277,7 @@ async fn simple_checkbox_toggles_natively_with_full_stage_options() {
 #[tokio::test]
 async fn native_status_done_and_json_round_trip() {
     let b = Browser::new().await;
-    let page = b.chapter().await;
+    let page = b.chapter_item().await;
     let row = page.select(".stage-row");
     let mut status = Form::read(row.clone(), "form:has(select) button");
     status.set("status", 0, "blocked");
@@ -295,12 +298,12 @@ async fn native_status_done_and_json_round_trip() {
         redirect.headers()["location"].to_str().unwrap(),
         status.action.split("/stages/").next().unwrap()
     );
-    let page = b.chapter().await;
+    let page = b.chapter_item().await;
     assert!(page.select("option[value=blocked][selected]").exists());
     let done = Form::read(page.select(".stage-row"), "button[name=status][value=done]");
     let answer: StageAnswer =
         serde_json::from_str(&text(b.post(&done, 200, true).await).await).unwrap();
-    let fresh = b.chapter().await;
+    let fresh = b.chapter_item().await;
     assert!(fresh.select("option[value=done][selected]").exists());
     assert_eq!(fresh.select("[data-stages] .progress").text().trim(), "1/1");
     assert_eq!(answer.progress.done, 1);
@@ -322,45 +325,47 @@ async fn native_status_done_and_json_round_trip() {
 #[tokio::test]
 async fn stage_edits_state_and_errors() {
     let b = Browser::new().await;
-    for (action, value, index) in [
-        ("add", "Check", 0),
-        ("rename", "Review", 1),
-        ("note", "Read twice", 1),
-        ("up", "", 1),
-        ("down", "", 0),
-        ("remove", "", 1),
-        ("cancel", "", 0),
-        ("reopen", "", 0),
-    ] {
-        let page = b.chapter().await;
-        let scope = if matches!(action, "add" | "cancel" | "reopen") {
-            page.select("article")
-        } else {
-            page.select(".stage-row").iter().nth(index).unwrap()
-        };
-        let mut form = Form::read(scope, &format!("button[value={action}]"));
-        if !value.is_empty() {
-            form.set("text", 0, value)
-        }
-        b.post(&form, 303, false).await;
-        let after = b.chapter().await;
-        let rows = after
-            .select(".stage-row h3")
-            .iter()
-            .map(|n| n.text().to_string())
-            .collect::<Vec<_>>();
-        match action {
-            "add" => assert_eq!(rows[1], "Check"),
-            "rename" | "down" => assert_eq!(rows[1], "Review"),
-            "note" => assert!(after.select(".stage-row p").text().contains(value)),
-            "up" => assert_eq!(rows[0], "Review"),
-            "remove" => assert_eq!(rows.len(), 1),
-            "cancel" => assert!(after.select("button[value=reopen]").exists()),
-            "reopen" => assert!(after.select("button[value=cancel]").exists()),
-            _ => unreachable!(),
+    for json in [false, true] {
+        for (action, value, index) in [
+            ("add", "Check", 0),
+            ("rename", "Review", 1),
+            ("note", "Read twice", 1),
+            ("up", "", 1),
+            ("down", "", 0),
+            ("remove", "", 1),
+            ("cancel", "", 0),
+            ("reopen", "", 0),
+        ] {
+            let page = b.chapter_item().await;
+            let scope = if matches!(action, "add" | "cancel" | "reopen") {
+                page.select("article")
+            } else {
+                page.select(".stage-row").iter().nth(index).unwrap()
+            };
+            let mut form = Form::read(scope, &format!("button[value={action}]"));
+            if !value.is_empty() {
+                form.set("text", 0, value)
+            }
+            b.post(&form, 303, json).await;
+            let after = b.chapter_item().await;
+            let rows = after
+                .select(".stage-row h3")
+                .iter()
+                .map(|n| n.text().to_string())
+                .collect::<Vec<_>>();
+            match action {
+                "add" => assert_eq!(rows[1], "Check"),
+                "rename" | "down" => assert_eq!(rows[1], "Review"),
+                "note" => assert!(after.select(".stage-row p").text().contains(value)),
+                "up" => assert_eq!(rows[0], "Review"),
+                "remove" => assert_eq!(rows.len(), 1),
+                "cancel" => assert!(after.select("button[value=reopen]").exists()),
+                "reopen" => assert!(after.select("button[value=cancel]").exists()),
+                _ => unreachable!(),
+            }
         }
     }
-    let page = b.chapter().await;
+    let page = b.chapter_item().await;
     let remove = Form::read(page.select("article"), "button[value=remove]");
     assert!(
         text(b.post(&remove, 422, false).await)
@@ -458,4 +463,135 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
             .await
             .contains("workflow does not exist")
     );
+}
+
+#[tokio::test]
+async fn board_columns_metadata_filters_and_options() {
+    let browser = Browser::new().await;
+    let page = browser.get("/board").await;
+    let columns = page.select(".board-column");
+    assert_eq!(columns.length(), 4);
+    for (column, (label, titles)) in columns.iter().zip([
+        ("Not started", vec!["chapter"]),
+        ("In progress", vec!["Lovelace", "Maintenance"]),
+        ("Blocked", vec!["Hopper"]),
+        ("Done", vec!["Johnson"]),
+    ]) {
+        assert!(column.select("summary").text().contains(label));
+        assert_eq!(
+            column
+                .select(".column-count")
+                .text()
+                .parse::<usize>()
+                .unwrap(),
+            titles.len()
+        );
+        let cards = column.select("article h2");
+        assert_eq!(cards.length(), titles.len());
+        for (card, title) in cards.iter().zip(titles) {
+            assert!(card.text().contains(title));
+        }
+    }
+    let lovelace = page.select("article[data-item='01M9SY6DNVZS8JAG15ZS5YMNRZ']");
+    for value in [
+        "Onboarding",
+        "Provision Slurm account",
+        "1/4",
+        "1 child",
+        "2026-12-20",
+        "hpc",
+    ] {
+        assert!(lovelace.text().contains(value), "{value}");
+    }
+    for (url, count) in [
+        ("tag=hpc", 2),
+        ("workflow=new-user-account", 3),
+        ("q=hopper", 1),
+        ("parent=01M6DPMPN23TA05G041K85P5Y0", 3),
+        ("tag=hpc&workflow=new-user-account", 1),
+    ] {
+        assert_eq!(
+            browser
+                .get(&format!("/board?{url}"))
+                .await
+                .select("article")
+                .length(),
+            count
+        );
+    }
+    for route in ["/board", "/todos"] {
+        let page = browser.get(route).await;
+        for (name, expected) in [
+            (
+                "tag",
+                vec!["", "hpc", "maintenance", "onboarding", "reading", "slurm"],
+            ),
+            ("workflow", vec!["", "new-user-account", "simple"]),
+        ] {
+            let values = page
+                .select(&format!("select[name={name}] option"))
+                .iter()
+                .map(|o| o.attr("value").unwrap().to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(values, expected);
+        }
+    }
+    let list = browser.get("/todos?q=lovelace").await;
+    assert_eq!(list.select("article").length(), 1);
+    assert!(!list.select("select[name=status]").exists());
+}
+
+#[tokio::test]
+async fn advance_versions_events_and_local_return() {
+    let b = Browser::new().await;
+    let item = b.chapter_item().await;
+    let mut add = Form::read(item.select("article"), "button[value=add]");
+    add.set("text", 0, "Review");
+    b.post(&add, 303, false).await;
+    let id = "01M9FFQXW3BXVFA0N05TY65W3N".parse().unwrap();
+    let events = || {
+        let (bytes, _) = b.store.read(&DocPath::events(&id)).unwrap().unwrap();
+        noted_core::events::parse(&bytes)
+            .into_iter()
+            .filter(|e| matches!(e.kind, noted_core::events::EventKind::Stage { .. }))
+            .count()
+    };
+    let path = "/board?q=chapter";
+    for (old, new) in [("Not started", "In progress"), ("In progress", "Done")] {
+        let page = b.get(path).await;
+        let column = page.select("details:has(article)");
+        assert!(column.select("summary").text().contains(old));
+        let form = Form::read(column, "[data-advance-form] button");
+        let mut external = form.clone();
+        external.set("next", 0, "https://elsewhere.invalid/");
+        let before = b.store.head_seq();
+        b.post(&external, 400, false).await;
+        assert_eq!(before, b.store.head_seq());
+        let count = events();
+        assert_eq!(
+            b.post(&form, 303, false).await.headers()[header::LOCATION],
+            path
+        );
+        assert_eq!(events(), count + 1);
+        let seq = b.store.head_seq();
+        let stale = text(b.post(&form, 409, false).await).await;
+        assert!(stale.contains("Current version"));
+        assert_eq!(seq, b.store.head_seq());
+        assert!(
+            b.get(path)
+                .await
+                .select("details:has(article) summary")
+                .text()
+                .contains(new)
+        );
+        if new == "Done" {
+            let mut fresh = form;
+            fresh.set(
+                "hash",
+                0,
+                &ops::load_item(&b.store, &id).unwrap().1.to_string(),
+            );
+            b.post(&fresh, 422, false).await;
+        }
+    }
 }
