@@ -1810,15 +1810,21 @@ before the file system is touched.
    interruption. Record the page's `seq` only after every change on that page succeeds.
    A published park retains its id on recovery. If the process stopped between parking and
    writing and the draft has since changed, keep the parked copy and evaluate the new draft.
-   A lost HTTP write reply is resolved
-   with a read: when the server holds what was sent, those bytes become the base even if the
-   local file has since changed.
+   An unacknowledged PUT or DELETE records the canonical endpoint and completed pull cursor.
+   On the same timeline, a later change for that path matching the sent hash (or a tombstone
+   for DELETE) establishes the new base, even if the local file was edited again. A live GET
+   alone cannot establish this: it may see a replacement before the server journals it.
+   If there is no matching feed evidence, the timeline changed, or a legacy checkpoint has no
+   position, keep the previous base and apply the normal pull and conditional push rules. A
+   superseding change may have hidden a committed write from the coalesced feed; a merge from
+   the last confirmed base can then park the local edit.
 3. **Push.** For each doc whose local hash differs from its base: `put_doc` with
    `Expect::Hash(B)` (`Absent` when there is no base) or `delete_doc`. On success base := the
    pushed hash. On 412 remember the path. Order: blob bytes that the server lacks, then
    `BlobMeta`, `Config`, `Workflow`, `Item`, `Events`. Check blobs referenced by changed items
-   even when their descriptions are already agreed. A confirmed invalid remote blob can be
-   repaired with the ordinary verified PUT from a verified local copy.
+   even when their descriptions are already agreed. A confirmed invalid or oversized stored
+   blob (`422 invalid` or `413 too_large`) can be repaired with the ordinary verified PUT from
+   a verified local copy. Confirm the diagnostic without downloading the damaged blob.
 4. If any push returned 412 and fewer than 5 rounds ran, go to step 2. Otherwise finish and
    report. At completion `pending` includes the current local/base differences (projected in
    a dry run) and any unresolved last-round stale pushes.

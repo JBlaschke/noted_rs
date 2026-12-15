@@ -781,6 +781,188 @@ fn changing_url_for_same_store_rescans_even_with_a_larger_head() {
 }
 
 #[test]
+fn unsent_put_and_delete_retry_despite_transient_matching_get() {
+    for delete in [false, true] {
+        let site = Site::new();
+        let path = DocPath::events(&ItemId::generate());
+        write(&site.server, &path, b"base\n");
+        let laptop = site.clone("laptop");
+        let target = (!delete).then(|| b"\xffnew event\n".to_vec());
+        let mutation = if let Some(bytes) = &target {
+            write(&laptop, &path, bytes);
+            Call::Put(path.clone())
+        } else {
+            laptop.delete(&path, Expect::Any, "laptop").unwrap();
+            Call::Delete(path.clone())
+        };
+        let failed = Probe::new(&site.remote, |call, _, after| {
+            if !after && call == &mutation {
+                return Err(RemoteError::Transport("not sent".into()));
+            }
+            Ok(())
+        });
+        assert!(sync(&laptop, &failed, &options()).is_err());
+        let head = site.server.head_seq();
+        let before = tree(laptop.dir());
+        let retry = Probe::new(&site.remote, |_, _, _| Ok(()));
+        // GET can see a temporary replacement even though the durable feed has no such change.
+        retry.doc_reads.replace(vec![target.clone()]);
+        let dry = sync(
+            &laptop,
+            &retry,
+            &SyncOptions {
+                dry_run: true,
+                ..options()
+            },
+        )
+        .unwrap();
+        assert_eq!(dry.pushed, 1);
+        assert_eq!(tree(laptop.dir()), before);
+        assert_eq!(site.server.head_seq(), head);
+        retry.doc_reads.replace(vec![target.clone()]);
+        assert_eq!(
+            sync(&laptop, &retry, &options()).unwrap().actions,
+            dry.actions
+        );
+        assert_eq!(site.server.read(&path).unwrap().map(|(b, _)| b), target);
+        assert_eq!(read_base(&laptop, &path).unwrap(), target);
+        assert!(
+            sync(&laptop, &retry, &options())
+                .unwrap()
+                .actions
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn accepted_delete_with_lost_reply_uses_paged_tombstone_and_keeps_later_edit() {
+    for recreate in [false, true] {
+        let site = Site::new();
+        let path = DocPath::events(&ItemId::generate());
+        let unrelated = DocPath::events(&ItemId::generate());
+        write(&site.server, &path, b"base\n");
+        let laptop = site.clone("laptop");
+        laptop.delete(&path, Expect::Any, "laptop").unwrap();
+        let failing = Probe::new(&site.remote, |call, _, after| {
+            if call == &Call::Delete(path.clone()) {
+                if after {
+                    return Err(RemoteError::Transport("lost delete reply".into()));
+                }
+                write(&site.server, &unrelated, b"remote change\n");
+            }
+            Ok(())
+        });
+        assert!(sync(&laptop, &failing, &options()).is_err());
+        assert!(site.server.read(&path).unwrap().is_none());
+        if recreate {
+            write(&laptop, &path, b"new local\xff\n");
+        }
+        let mut retry = Probe::new(&site.remote, |_, _, _| Ok(()));
+        retry.limit = 1;
+        let head = site.server.head_seq();
+        let before = tree(laptop.dir());
+        let dry = sync(
+            &laptop,
+            &retry,
+            &SyncOptions {
+                dry_run: true,
+                ..options()
+            },
+        )
+        .unwrap();
+        assert_eq!(tree(laptop.dir()), before);
+        assert_eq!(site.server.head_seq(), head);
+        let done = sync(&laptop, &retry, &options()).unwrap();
+        assert_eq!(done.actions, dry.actions);
+        assert_eq!(done.pushed, usize::from(recreate));
+        assert!(done.parked.is_empty());
+        assert!(!retry.calls.borrow().contains(&Call::Delete(path.clone())));
+        assert!(!retry.calls.borrow().contains(&Call::Get(path.clone())));
+        assert_eq!(bytes(&laptop, &unrelated), b"remote change\n");
+        if recreate {
+            assert_eq!(bytes(&site.server, &path), b"new local\xff\n");
+        }
+        assert_eq!(docs(&site.server), docs(&laptop));
+    }
+}
+
+#[test]
+fn ambiguous_push_cannot_claim_a_matching_change_from_another_timeline() {
+    for change_url in [false, true] {
+        let mut site = Site::new();
+        let destination = Site::new();
+        let path = DocPath::config();
+        let laptop = site.clone("laptop");
+        let sent = name("first edit");
+        let later = name("later edit");
+        write(&laptop, &path, &sent);
+        let fail = Probe::new(&site.remote, |call, _, after| {
+            if !after && call == &Call::Put(path.clone()) {
+                return Err(RemoteError::Transport("not sent".into()));
+            }
+            Ok(())
+        });
+        assert!(sync(&laptop, &fail, &options()).is_err());
+        drop(fail);
+        let cursor = status(&laptop).unwrap().last_seq;
+        write(&laptop, &path, &later);
+        let remote = if change_url {
+            &destination
+        } else {
+            site.rebuild_server(|_| {});
+            // A previous recovery detected the reset. Its marker survives even after the
+            // rebuilt journal overtakes the position of the interrupted request.
+            fs::write(laptop.state_dir().join("sync/rescan"), b"").unwrap();
+            &site
+        };
+        for n in 0..cursor {
+            write(&remote.server, &path, &name(&format!("new timeline {n}")));
+        }
+        write(&remote.server, &path, &sent);
+        assert!(remote.server.head_seq() > cursor);
+        let done = sync(&laptop, &remote.remote, &options()).unwrap();
+        assert_eq!(done.parked.len(), 1);
+        assert_eq!(
+            read_conflict(&laptop, &done.parked[0].id).unwrap().local,
+            later
+        );
+        assert_eq!(
+            read_conflict(&laptop, &done.parked[0].id).unwrap().remote,
+            sent
+        );
+        assert_eq!(laptop.config().unwrap().name, "first edit");
+        assert_eq!(bytes(&laptop, &path), bytes(&remote.server, &path));
+    }
+}
+
+#[test]
+fn legacy_unscoped_push_replans_without_adopting_a_get() {
+    let site = Site::new();
+    let laptop = site.clone("laptop");
+    let path = DocPath::config();
+    let target = name("legacy draft");
+    write(&laptop, &path, &target);
+    let fail = Probe::new(&site.remote, |call, _, after| {
+        if !after && call == &Call::Put(path.clone()) {
+            return Err(RemoteError::Transport("not sent".into()));
+        }
+        Ok(())
+    });
+    assert!(sync(&laptop, &fail, &options()).is_err());
+    let intent = laptop.state_dir().join("sync/inflight.json");
+    let mut cp: serde_json::Value = serde_json::from_slice(&fs::read(&intent).unwrap()).unwrap();
+    cp["step"] = "Push".into();
+    fs::write(intent, serde_json::to_vec(&cp).unwrap()).unwrap();
+    let retry = Probe::new(&site.remote, |_, _, _| Ok(()));
+    retry.doc_reads.replace(vec![Some(target.clone())]);
+    let done = sync(&laptop, &retry, &options()).unwrap();
+    assert_eq!(done.pushed, 1);
+    assert_eq!(bytes(&site.server, &path), target);
+    assert_eq!(read_base(&laptop, &path).unwrap(), Some(target));
+}
+
+#[test]
 fn push_adopts_sent_bytes_even_when_edit_and_disconnect_follow_commit() {
     for disconnect in [false, true] {
         let site = Site::new();

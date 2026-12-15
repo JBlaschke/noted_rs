@@ -190,22 +190,24 @@ pub fn sync(
             ..Default::default()
         },
     };
-    run.recover()?;
+    run.recover((!rescan).then_some(info.seq))?;
     for round in 1..=limits::MAX_SYNC_ROUNDS {
         run.report.rounds = round;
         let rebuilding = rescan && round == 1;
         let seq = run.pull(rebuilding)?;
-        run.report.pending.clear();
-        run.push()?;
-        run.state.last_seq = seq;
-        if rebuilding && !opts.dry_run {
+        // A push is relative to this completed pull, including when it completed a rescan.
+        if seq != run.state.last_seq || rebuilding {
+            run.state.last_seq = seq;
             run.save()?;
+        }
+        if rebuilding && !opts.dry_run {
             std::fs::remove_file(&marker)?;
         }
+        run.report.pending.clear();
+        run.push()?;
         if run.report.pending.is_empty() {
             break;
         }
-        run.save()?;
     }
     if !opts.dry_run && opts.blobs == BlobPolicy::Eager {
         run.fetch_blobs()?;
@@ -511,6 +513,24 @@ impl Run<'_> {
         });
     }
 
+    fn changes_after(&self, since: u64) -> Result<proto::ChangePage, SyncError> {
+        let page = self.remote.changes(since, limits::MAX_CHANGE_PAGE)?;
+        if page.changes.len() > limits::MAX_CHANGE_PAGE || (page.more && page.changes.is_empty()) {
+            return Err(protocol("invalid change page").into());
+        }
+        let mut seq = since;
+        for change in &page.changes {
+            if change.seq <= seq {
+                return Err(protocol("invalid sequence in change page").into());
+            }
+            seq = change.seq;
+        }
+        if seq != page.seq {
+            return Err(protocol("invalid page cursor").into());
+        }
+        Ok(page)
+    }
+
     fn pull(&mut self, rescan: bool) -> Result<u64, SyncError> {
         let mut cursor = if rescan { 0 } else { self.state.last_seq };
         let mut unseen: BTreeSet<_> = if rescan {
@@ -520,16 +540,8 @@ impl Run<'_> {
         };
         let mut mismatches = BTreeMap::new();
         'feed: loop {
-            let page = self.remote.changes(cursor, limits::MAX_CHANGE_PAGE)?;
-            if page.changes.len() > limits::MAX_CHANGE_PAGE
-                || (page.more && page.changes.is_empty())
-            {
-                return Err(protocol("invalid change page").into());
-            }
+            let page = self.changes_after(cursor)?;
             for change in &page.changes {
-                if change.seq <= cursor || change.seq > page.seq {
-                    return Err(protocol("invalid sequence in change page").into());
-                }
                 if !self.pull_path(&change.path, change.hash)? {
                     inconsistent(&mut mismatches, &change.path)?;
                     continue 'feed;
@@ -537,9 +549,6 @@ impl Run<'_> {
                 mismatches.remove(&change.path);
                 unseen.remove(&change.path);
                 cursor = change.seq;
-            }
-            if page.seq != cursor {
-                return Err(protocol("invalid page cursor").into());
             }
             if !page.more {
                 // A disposable journal no longer has tombstones for all the saved bases.
@@ -765,8 +774,11 @@ impl Run<'_> {
             return Err(doc_error(p, "cannot delete store marker"));
         }
         if !self.opts.dry_run {
-            let mut cp =
-                Checkpoint::prepare(self.store, self.state.store_id, p, bytes, Step::Push)?;
+            let step = Step::PushSince {
+                remote: self.state.remote.clone(),
+                seq: self.state.last_seq,
+            };
+            let mut cp = Checkpoint::prepare(self.store, self.state.store_id, p, bytes, step)?;
             let expect = b.map_or(Expect::Absent, Expect::Hash);
             let sent = match bytes {
                 Some(b) => self.remote.put_doc(p, b, expect),
