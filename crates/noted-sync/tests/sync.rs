@@ -831,6 +831,32 @@ fn repair_corrupt_blob_before_pushing_a_new_reference_to_agreed_metadata() {
 }
 
 #[test]
+fn long_actor_page_over_a_megabyte_round_trips_over_http() {
+    let site = Site::new();
+    let since = site.server.head_seq();
+    let actor = "device".repeat(400);
+    // One batch avoids hundreds of flushes; each change is a distinct accepted path.
+    use noted_core::store::{BatchAction, BatchDoc};
+    let edits = (0..500)
+        .map(|n| BatchDoc {
+            path: DocPath::events(&ItemId::from_parts(0, n)),
+            expected: None,
+            action: BatchAction::Write(b"event\n".to_vec()),
+        })
+        .collect::<Vec<_>>();
+    site.server.apply_batch(None, &edits, &actor).unwrap();
+    let expected = site
+        .server
+        .changes_since(since, limits::MAX_CHANGE_PAGE)
+        .unwrap();
+    assert!(serde_json::to_vec(&expected).unwrap().len() as u64 > limits::MAX_DOC_BYTES);
+    assert_eq!(
+        site.remote.changes(since, limits::MAX_CHANGE_PAGE).unwrap(),
+        expected
+    );
+}
+
+#[test]
 fn interrupted_state_replace_over_http_preserves_later_edit_and_single_park() {
     let site = Site::new();
     let (p, base) = note("b\na\na\n");

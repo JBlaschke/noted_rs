@@ -2,7 +2,7 @@
 //! (§5.5, §7.1).
 
 use std::fmt;
-use std::io::{self, Read};
+use std::io::{self, BufReader, Read};
 use std::sync::Arc;
 
 use noted_core::{DocPath, Expect, Hash, Store};
@@ -236,6 +236,40 @@ fn json<T: DeserializeOwned>(res: &mut Response<ureq::Body>) -> Result<T, Remote
     serde_json::from_slice(&bytes(res)?).map_err(|_| protocol("invalid JSON response"))
 }
 
+// Stream the existing wire format: no second full JSON buffer and no unbounded Vec of changes.
+#[derive(serde::Deserialize)]
+#[serde(remote = "proto::ChangePage")]
+struct WirePage {
+    seq: u64,
+    more: bool,
+    #[serde(deserialize_with = "change_entries")]
+    changes: Vec<proto::Change>,
+}
+
+fn change_entries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<proto::Change>, D::Error> {
+    struct Entries;
+    impl<'de> serde::de::Visitor<'de> for Entries {
+        type Value = Vec<proto::Change>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a bounded page of changes")
+        }
+        fn visit_seq<S: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: S,
+        ) -> Result<Self::Value, S::Error> {
+            let mut entries = Vec::new();
+            while let Some(change) = seq.next_element()? {
+                if entries.len() == limits::MAX_CHANGE_PAGE {
+                    return Err(serde::de::Error::custom("too many changes in page"));
+                }
+                entries.push(change);
+            }
+            Ok(entries)
+        }
+    }
+    d.deserialize_seq(Entries)
+}
+
 impl Remote for HttpRemote {
     fn url(&self) -> &str {
         &self.url
@@ -247,14 +281,30 @@ impl Remote for HttpRemote {
     }
 
     fn changes(&self, since: u64, limit: usize) -> Result<proto::ChangePage, RemoteError> {
-        let limit = limit.min(limits::MAX_CHANGE_PAGE);
-        let route = format!("/changes?since={since}&limit={limit}");
-        let res = self.send(self.request("GET", &route), ())?;
-        let page: proto::ChangePage = json(&mut self.checked(res, None, &[200])?)?;
-        if page.changes.len() > limit {
-            return Err(protocol("too many changes in page"));
+        let mut limit = limit.min(limits::MAX_CHANGE_PAGE);
+        loop {
+            let route = format!("/changes?since={since}&limit={limit}");
+            let res = self.send(self.request("GET", &route), ())?;
+            let mut res = self.checked(res, None, &[200])?;
+            // This is a transport memory budget, not a document validation rule. A page
+            // can contain many long actor names; shrink the request at the same cursor.
+            let mut reader =
+                BufReader::new(res.body_mut().as_reader().take(limits::MAX_BLOB_BYTES + 1));
+            let mut decoder = serde_json::Deserializer::from_reader(&mut reader);
+            let page = WirePage::deserialize(&mut decoder).and_then(|p| decoder.end().map(|()| p));
+            if reader.into_inner().limit() == 0 {
+                if limit <= 1 {
+                    return Err(protocol("one change exceeds the response memory budget"));
+                }
+                limit = limit.div_ceil(2);
+                continue;
+            }
+            let page = page.map_err(|_| protocol("invalid change page"))?;
+            if page.changes.len() > limit {
+                return Err(protocol("too many changes in page"));
+            }
+            return Ok(page);
         }
-        Ok(page)
     }
 
     fn get_doc(&self, path: &DocPath) -> Result<Option<(Vec<u8>, Hash)>, RemoteError> {
