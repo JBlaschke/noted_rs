@@ -1611,8 +1611,11 @@ before the file system is touched.
 
    Local writes in this step use `Expect::Hash(L)`; when that fails (another process edited the
    file meanwhile) the path is evaluated again. The order for one path is: park (if needed),
-   write the local file, write the base copy, then `state.json`. After each page, `state.json`
-   also records the page's `seq`.
+   write the local file, write the base copy, then `state.json`. Before replacing the local file,
+   save enough information to recognize the planned merge result and finish adopting its remote
+   base after an interruption. Re-merging an already merged body against the old base can give
+   different bytes or a spurious conflict. Recovery must also preserve edits made after the
+   interruption. Record the page's `seq` only after every change on that page succeeds.
 3. **Push.** For each doc whose local hash differs from its base: `put_doc` with
    `Expect::Hash(B)` (`Absent` when there is no base) or `delete_doc`. On success base := the
    pushed hash. On 412 remember the path. Order: blob bytes that the server lacks, then
@@ -1621,6 +1624,11 @@ before the file system is touched.
    report.
 5. Blobs: with `blobs = "eager"`, fetch every blob whose description doc exists locally and
    whose bytes do not.
+
+If a reconciled doc cannot be transferred because it fails strict validation or exceeds a
+size limit, report the path and cause. Keep the failing path's previous base and the original
+bytes available for repair and retry. An unsuccessful pull does not advance the page cursor;
+an unsuccessful push does not adopt the rejected version.
 
 Properties the tests must show (§11):
 
