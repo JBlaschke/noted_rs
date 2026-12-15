@@ -1415,7 +1415,7 @@ parses the values and answers a bad one with the form and status 422.
 | | `edit_form` | `GET /items/{id}/edit` | `Path<String>` |
 | | `update` | `POST /items/{id}` | `Path<String>`, `CsrfForm<ItemForm>` |
 | | `move_item` | `POST /items/{id}/move` | `Path<String>`, `CsrfForm<MoveForm>` (`hash`, `action` = `up`, `down` or `to`, `parent`) |
-| | `delete` | `POST /items/{id}/delete` | `Path<String>`, `CsrfForm<DeleteForm>` (`mode` = `subtree` or `reparent`) |
+| | `delete` | `POST /items/{id}/delete` | `Path<String>`, `CsrfForm<DeleteForm>` (`hash`, `mode` = `subtree` or `reparent`) |
 | | `add_resource` | `POST /items/{id}/resources` | `Path<String>`, `CsrfForm<ResourceForm>` (`hash`, `url`, `title`, `archive`); body by WP-52 |
 | | `archive_resource` | `POST /items/{id}/resources/{rid}/archive` | `Path<(String, String)>`, `CsrfForm<ArchiveForm>` (`hash`); body by WP-52 |
 | `pages::todos` | `list` | `GET /todos` | `Query<TodosQuery>` (`view`, `tag`, `workflow`, `q`, `sort`) |
@@ -2020,6 +2020,9 @@ allow_private = false
 
 * Every form that changes an item carries the item's `hash`. A stale save answers 409 with the
   user's input next to the current version, so nothing typed is lost.
+  A delete confirmation also identifies the affected item versions (§5.4). If a child was
+  edited or added since the form was shown, the user must see the new state before confirming
+  an operation that would delete that child or move it to a different parent.
 * Validation errors re-render the form with status 422, the messages and the input.
 * Redirects are server-built site-relative paths. `next` on sign-in must be a local path.
 * Markdown: `pulldown-cmark` with tables, task lists, strikethrough and footnotes; `noted:` links
