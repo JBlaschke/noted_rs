@@ -188,6 +188,7 @@ pub struct Message {
 enum MessageDisplay {
     Normal,
     Notice,
+    DraftPath,
     ArchiveExport,
     // Keep the current error (e.g. a draft path) alongside only the latest export result.
     ErrorWithExport(String),
@@ -662,6 +663,15 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
                 }
                 Msg::Reloaded(snapshot) => state.shared.reload(snapshot),
                 Msg::Failed(error) => state.shared.message = Some(Message::error(error)),
+                Msg::DraftWritten(result) => {
+                    state.shared.message = Some(match result {
+                        Ok(path) => Message {
+                            display: MessageDisplay::DraftPath,
+                            ..Message::info(format!("draft retained at {}", path.display()))
+                        },
+                        Err(err) => Message::error(err),
+                    });
+                }
                 Msg::Go(view) => state.go(*view),
                 Msg::OpenItem(id) => {
                     state.remember();
@@ -867,7 +877,7 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
             line.push_span(" | ");
         }
         line.push_span(msg.text.as_str());
-        footer = if msg.error {
+        footer = if msg.error || msg.display == MessageDisplay::DraftPath {
             crate::theme::wrap(&line, area.width)
         } else {
             vec![line]

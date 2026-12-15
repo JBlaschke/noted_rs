@@ -241,13 +241,6 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             };
             vec![Effect::LoadItem(*id)]
         }
-        Msg::DraftWritten(result) => {
-            state.shared.message = Some(match result {
-                Ok(path) => Message::info(format!("draft retained at {}", path.display())),
-                Err(err) => Message::error(err),
-            });
-            vec![]
-        }
         _ if state.view != OWNER => return None,
         Msg::Key(k) => key(state, *k),
         Msg::Paste(text) => {

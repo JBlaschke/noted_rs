@@ -213,6 +213,11 @@ fn concurrent_body_stays_on_disk_and_draft_has_local_bytes() {
             .strip_prefix("draft retained at ")
             .unwrap();
     assert_eq!(fs::read(path).unwrap(), text.as_bytes());
+    let narrow = render_to_string(&s.ui, 32, 20);
+    assert!(
+        narrow.lines().collect::<String>().contains(path),
+        "{narrow}"
+    );
     assert_eq!(s.store.head_seq(), seq);
 }
 

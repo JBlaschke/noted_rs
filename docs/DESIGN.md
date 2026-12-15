@@ -1770,6 +1770,7 @@ Rules of the TUI:
   unsaved text for the event loop to retain and report on interruption.
   After a pause in input, the loop sends `Msg::RefreshEditorPreview` if an edit made the
   displayed Markdown stale. Movement and consecutive keystrokes reuse the rendered preview.
+  `DraftWritten` reports a successful draft with its full path, wrapped like a recovery error.
 * `handle` returns `None` for a key the view has no use for. For other messages `None` and
   `Some(vec![])` mean the same.
 * Mutations go through `Effect::Op` (D20): the event loop calls `ops` with `shared.actor` and
