@@ -59,8 +59,40 @@ pub struct ErrorBody {
     /// The error.
     pub error: ErrorDetail,
     /// Only in a 412: the hash of the doc on the server, `null` when it does not exist.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present_hash",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub current: Option<Option<Hash>>,
+}
+
+fn present_hash<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<Hash>>, D::Error> {
+    Option::<Hash>::deserialize(d).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn current_round_trips_missing_null_and_hash() {
+        for current in [None, Some(None), Some(Some(Hash::of(b"doc")))] {
+            let body = ErrorBody {
+                current,
+                error: ErrorDetail {
+                    code: "test".into(),
+                    message: "test".into(),
+                },
+            };
+            let wire = serde_json::to_value(&body).unwrap();
+            assert_eq!(
+                wire.get("current").cloned(),
+                current.map(|hash| serde_json::json!(hash))
+            );
+            assert_eq!(serde_json::from_value::<ErrorBody>(wire).unwrap(), body);
+        }
+    }
 }
 
 /// The inner object of [`ErrorBody`].
