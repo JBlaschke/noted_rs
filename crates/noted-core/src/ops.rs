@@ -8,13 +8,16 @@
 // Stub of WP-00: WP-16 implements this file and removes this attribute.
 #![allow(unused_variables, dead_code)]
 
+use crate::events::{self, Event, EventKind};
 use crate::hash::Hash;
 use crate::id::ItemId;
 use crate::index::Index;
 use crate::item::{FormatError, Item, Kind, Problem};
 use crate::path::DocPath;
 use crate::store::{Change, Expect, Store, StoreError};
-use crate::todo::StageStatus;
+use crate::todo::{Stage, StageStatus, Todo, TodoState};
+use crate::item::Resource;
+use crate::limits::MAX_DOC_BYTES;
 use crate::workflow::Workflow;
 
 /// Where an item goes in the tree.
@@ -212,6 +215,82 @@ fn checked_item(store: &Store, id: &ItemId, expect: Expect) -> Result<(Item, Has
     Ok((item, hash))
 }
 
+// Keep the prospective bytes and their preconditions together through validation.
+struct Mutation {
+    path: DocPath,
+    expect: Expect,
+    bytes: Option<Vec<u8>>,
+}
+
+impl Mutation {
+    fn write(path: DocPath, expect: Expect, bytes: Vec<u8>) -> Result<Self, OpError> {
+        if bytes.len() as u64 > MAX_DOC_BYTES { return Err(StoreError::TooLarge { limit: MAX_DOC_BYTES }.into()); }
+        Ok(Self { path, expect, bytes: Some(bytes) })
+    }
+}
+
+fn prepare(store: &Store, item: &mut Item, expect: Expect, kinds: Vec<EventKind>, actor: &str) -> Result<Vec<Mutation>, OpError> {
+    item.normalize();
+    let problems = item.validate();
+    if !problems.is_empty() { return Err(OpError::Invalid(problems)); }
+    let mut writes = vec![Mutation::write(DocPath::item(&item.id),expect,item.to_bytes())?];
+    if !kinds.is_empty() {
+        let path = DocPath::events(&item.id);
+        let (mut bytes, expect) = store.read(&path)?.map_or((Vec::new(),Expect::Absent),|(b,h)| (b,Expect::Hash(h)));
+        for kind in kinds {
+            let mut event = Event::new(kind,actor);
+            event.at = item.updated;
+            bytes = events::append(&bytes,&event);
+        }
+        writes.push(Mutation::write(path,expect,bytes)?);
+    }
+    Ok(writes)
+}
+
+fn apply(store: &Store, writes: Vec<Mutation>, actor: &str) -> Result<Vec<Change>,OpError> {
+    let mut changes = Vec::new();
+    for m in writes {
+        let change = match m.bytes {
+            Some(bytes) => store.write(&m.path,&bytes,m.expect,actor)?,
+            None => store.delete(&m.path,m.expect,actor)?,
+        };
+        if change.path.kind() == crate::path::DocKind::Item { changes.push(change); }
+    }
+    Ok(changes)
+}
+
+fn save(store: &Store, item: &mut Item, expect: Expect, kinds: Vec<EventKind>, actor: &str) -> Result<Change,OpError> {
+    let writes = prepare(store,item,expect,kinds,actor)?;
+    apply(store,writes,actor)?.pop().ok_or(OpError::NotFound(item.id))
+}
+
+fn change(store: &Store, id: &ItemId, expect: Expect, actor: &str, edit: impl FnOnce(&mut Item)->Result<Option<EventKind>,OpError>) -> Result<Change,OpError> {
+    let (mut item, hash) = checked_item(store,id,expect)?;
+    let before = item.todo.as_ref().map(Todo::derived_state);
+    item.updated = jiff::Timestamp::now();
+    let mut kinds: Vec<_> = edit(&mut item)?.into_iter().collect();
+    if let (Some(from),Some(to)) = (before,item.todo.as_ref().map(Todo::derived_state)) && from != to {
+        kinds.push(EventKind::State { from,to });
+    }
+    save(store,&mut item,Expect::Hash(hash),kinds,actor)
+}
+
+fn todo(item: &mut Item) -> Result<&mut Todo,OpError> {
+    if item.kind != Kind::Todo { return Err(OpError::NotATodo(item.id)); }
+    item.todo.as_mut().ok_or_else(|| invalid("todo","missing todo table"))
+}
+
+fn stage_index(id: ItemId, todo: &Todo, stage: &str) -> Result<usize,OpError> {
+    todo.stages.iter().position(|s| s.id == stage).ok_or_else(|| OpError::UnknownStage { item:id, stage:stage.into() })
+}
+
+fn fresh_id(item: &Item) -> String {
+    loop {
+        let id = crate::id::short_id();
+        if item.resource(&id).is_none() && item.todo.as_ref().is_none_or(|t| t.stage(&id).is_none()) { return id; }
+    }
+}
+
 /// Creates an item with a fresh id. The index is used to find the position key.
 pub fn create_item(
     store: &Store,
@@ -230,7 +309,13 @@ pub fn update_item(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    change(store,id,expect,actor,|item| {
+        if let Some(due) = patch.due { todo(item)?.due = due; }
+        if let Some(title) = patch.title { item.title = title; }
+        if let Some(tags) = patch.tags { item.tags = tags; }
+        if let Some(body) = patch.body { item.body = body; }
+        Ok(None)
+    })
 }
 
 /// Moves an item to a new parent or a new place among its siblings. Refuses to put an item
@@ -267,7 +352,17 @@ pub fn set_stage(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    change(store,id,expect,actor,|item| {
+        let at = item.updated;
+        let todo = todo(item)?;
+        let i = stage_index(*id,todo,stage)?;
+        let s = &mut todo.stages[i];
+        let from = s.status;
+        if from == status { return Ok(None); }
+        s.status = status;
+        s.updated = Some(at);
+        Ok(Some(EventKind::Stage { stage:stage.into(), from,to:status }))
+    })
 }
 
 /// Adds, renames, annotates, moves or removes a stage.
@@ -278,7 +373,27 @@ pub fn edit_stages(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    change(store,id,expect,actor,|item| {
+        let at = item.updated;
+        if let StagesEdit::Add { name, after } = edit {
+            let mut stage = Stage::new(&name);
+            stage.id = fresh_id(item);
+            stage.updated = Some(at);
+            let t = todo(item)?;
+            let i = match after { Some(s) => stage_index(*id,t,&s)?+1, None => t.stages.len() };
+            t.stages.insert(i,stage);
+        } else {
+            let t = todo(item)?;
+            match edit {
+                StagesEdit::Rename { stage,name } => { let i = stage_index(*id,t,&stage)?; t.stages[i].name = name; t.stages[i].updated = Some(at); },
+                StagesEdit::SetNote { stage,note } => { let i = stage_index(*id,t,&stage)?; t.stages[i].note = note; t.stages[i].updated = Some(at); },
+                StagesEdit::Move { stage,to } => { let i = stage_index(*id,t,&stage)?; let s = t.stages.remove(i); t.stages.insert(to.min(t.stages.len()),s); },
+                StagesEdit::Remove { stage } => { let i = stage_index(*id,t,&stage)?; if t.stages.len()==1 { return Err(OpError::LastStage); } t.stages.remove(i); },
+                StagesEdit::Add { .. } => unreachable!(),
+            }
+        }
+        Ok(None)
+    })
 }
 
 /// Cancels a todo (`true`) or reopens it (`false`; the state is then derived again).
@@ -289,7 +404,7 @@ pub fn set_cancelled(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    change(store,id,expect,actor,|item| { todo(item)?.state = if cancelled { TodoState::Cancelled } else { TodoState::Open }; Ok(None) })
 }
 
 /// Adds a resource to an item and returns its new id.
@@ -300,7 +415,13 @@ pub fn add_resource(
     expect: Expect,
     actor: &str,
 ) -> Result<(String, Change), OpError> {
-    todo!()
+    let mut resource_id = String::new();
+    let change = change(store,id,expect,actor,|item| {
+        resource_id = fresh_id(item);
+        item.resources.push(Resource { id:resource_id.clone(), url:new.url, title:new.title, note:new.note, archive:None, archived_at:None, extra:Default::default() });
+        Ok(None)
+    })?;
+    Ok((resource_id,change))
 }
 
 /// Removes the resource with the id `resource`. The archived blob, if any, stays in the store.
@@ -311,7 +432,15 @@ pub fn remove_resource(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    change(store,id,expect,actor,|item| {
+        let i = resource_index(item,resource)?;
+        item.resources.remove(i);
+        Ok(None)
+    })
+}
+
+fn resource_index(item: &Item, resource: &str) -> Result<usize,OpError> {
+    item.resources.iter().position(|r| r.id == resource).ok_or_else(|| OpError::UnknownResource { item:item.id, resource:resource.into() })
 }
 
 /// Records that `blob` is the archived copy of the resource: sets `archive` and
@@ -326,7 +455,14 @@ pub fn set_archive(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    change(store,id,expect,actor,|item| {
+        let i = resource_index(item,resource)?;
+        let r = &mut item.resources[i];
+        r.archive = Some(*blob);
+        r.archived_at = Some(item.updated);
+        if r.title.is_none() { r.title = title.map(str::to_owned); }
+        Ok(Some(EventKind::Archived { resource:resource.into() }))
+    })
 }
 
 /// Reads a workflow and its hash; `None` when the store has no workflow with this slug.
