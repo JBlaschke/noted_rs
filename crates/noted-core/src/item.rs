@@ -1,6 +1,6 @@
 //! Items: the model of one `items/<ULID>.md` file, its validation and normalization (§4.2, §5.2).
 
-use std::fmt;
+use std::{collections::HashSet, fmt, net::Ipv6Addr};
 
 use jiff::{Timestamp, civil::Date};
 use serde::de::DeserializeOwned;
@@ -203,12 +203,99 @@ impl Item {
     /// Makes the item fit to be written: sorts the tags and removes duplicates, derives
     /// `todo.state` (§4.3).
     pub fn normalize(&mut self) {
-        todo!()
+        self.tags.sort_unstable();
+        self.tags.dedup();
+        let times = [&mut self.created, &mut self.updated].into_iter();
+        let stage_times = self.todo.iter_mut().flat_map(|todo| {
+            todo.state = todo.derived_state();
+            todo.stages
+                .iter_mut()
+                .filter_map(|stage| stage.updated.as_mut())
+        });
+        let archive_times = self
+            .resources
+            .iter_mut()
+            .filter_map(|r| r.archived_at.as_mut());
+        for time in times.chain(stage_times).chain(archive_times) {
+            let second = time.as_second() - i64::from(time.subsec_nanosecond() < 0);
+            *time = Timestamp::from_second(second).unwrap_or(*time);
+        }
     }
 
     /// Every rule of the §4.2 table that this item breaks; empty for a valid item.
     pub fn validate(&self) -> Vec<Problem> {
-        todo!()
+        let mut problems = Vec::new();
+        let mut ids = HashSet::new();
+        check_name(&mut problems, "title", &self.title, limits::MAX_TITLE_CHARS);
+        if (self.kind == Kind::Todo) != self.todo.is_some() {
+            report(
+                &mut problems,
+                "todo",
+                "must be present exactly when kind is todo",
+            );
+        }
+        if self.tags.windows(2).any(|pair| pair[0] >= pair[1]) {
+            report(&mut problems, "tags", "must be sorted without duplicates");
+        }
+        for (i, tag) in self.tags.iter().enumerate() {
+            if !is_tag(tag) {
+                report(&mut problems, &format!("tags[{i}]"), "invalid tag");
+            }
+        }
+        check_time(&mut problems, "created", self.created);
+        check_time(&mut problems, "updated", self.updated);
+        if let Some(todo) = &self.todo {
+            if todo
+                .workflow
+                .as_deref()
+                .is_some_and(|s| !crate::path::is_slug(s))
+            {
+                report(&mut problems, "todo.workflow", "invalid workflow slug");
+            }
+            if todo.state != todo.derived_state() {
+                report(
+                    &mut problems,
+                    "todo.state",
+                    format!("stages imply {}", todo.derived_state()),
+                );
+            }
+            if todo.stages.is_empty() {
+                report(&mut problems, "todo.stages", "expected at least one stage");
+            }
+            if todo.due.is_some_and(|d| d.year() < 0) {
+                report(&mut problems, "todo.due", "expected a four-digit year");
+            }
+            for (i, stage) in todo.stages.iter().enumerate() {
+                let path = format!("todo.stages[{i}]");
+                check_id(&mut problems, &path, &stage.id, &mut ids);
+                check_name(
+                    &mut problems,
+                    &format!("{path}.name"),
+                    &stage.name,
+                    limits::MAX_STAGE_NAME_CHARS,
+                );
+                check_note(&mut problems, &path, &stage.note);
+                if let Some(time) = stage.updated {
+                    check_time(&mut problems, &format!("{path}.updated"), time);
+                }
+            }
+        }
+        for (i, r) in self.resources.iter().enumerate() {
+            let path = format!("resources[{i}]");
+            check_id(&mut problems, &path, &r.id, &mut ids);
+            if !is_http_url(&r.url) {
+                report(
+                    &mut problems,
+                    &format!("{path}.url"),
+                    "expected an absolute HTTP or HTTPS URL",
+                );
+            }
+            check_note(&mut problems, &path, &r.note);
+            if let Some(time) = r.archived_at {
+                check_time(&mut problems, &format!("{path}.archived_at"), time);
+            }
+        }
+        problems
     }
 
     /// The resource with the given id.
@@ -544,5 +631,104 @@ fn read_resource(mut fields: Fields) -> Result<Resource, FormatError> {
 
 /// Whether `s` is a valid tag: `^[a-z0-9][a-z0-9_-]{0,31}$`.
 pub fn is_tag(s: &str) -> bool {
-    todo!()
+    let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    s.len() <= limits::MAX_TAG_CHARS
+        && s.bytes().next().is_some_and(alnum)
+        && s.bytes().all(|b| alnum(b) || matches!(b, b'_' | b'-'))
+}
+
+fn report(out: &mut Vec<Problem>, key: &str, message: impl Into<String>) {
+    out.push(Problem {
+        key: key.into(),
+        message: message.into(),
+    });
+}
+
+fn check_name(out: &mut Vec<Problem>, key: &str, s: &str, max: usize) {
+    if s.is_empty() || s.chars().count() > max {
+        report(out, key, format!("expected 1 to {max} characters"));
+    }
+    if s.contains(['\r', '\n']) {
+        report(out, key, "expected one line");
+    }
+}
+
+fn check_time(out: &mut Vec<Problem>, key: &str, time: Timestamp) {
+    if time.subsec_nanosecond() != 0 {
+        report(out, key, "expected whole seconds");
+    }
+    if time.to_string().starts_with('-') {
+        report(out, key, "expected a four-digit UTC year");
+    }
+}
+
+fn check_note(out: &mut Vec<Problem>, path: &str, note: &Option<String>) {
+    if note.as_ref().is_some_and(|s| s.contains(['\n', '\r'])) {
+        report(out, &format!("{path}.note"), "expected one line");
+    }
+}
+
+fn check_id<'a>(out: &mut Vec<Problem>, path: &str, id: &'a str, seen: &mut HashSet<&'a str>) {
+    if !crate::id::is_short_id(id) {
+        report(out, &format!("{path}.id"), "invalid short id");
+    }
+    if !seen.insert(id) {
+        report(out, &format!("{path}.id"), "duplicate short id");
+    }
+}
+
+// Validate the stored spelling, without resolving a host or repairing a malformed URL.
+fn is_http_url(s: &str) -> bool {
+    let Some((scheme, rest)) = s.split_once("://") else {
+        return false;
+    };
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        || rest
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || "\\<>\"`{}|^".contains(c))
+    {
+        return false;
+    }
+    let mut bytes = rest.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'%'
+            && !(bytes.next().is_some_and(|c| c.is_ascii_hexdigit())
+                && bytes.next().is_some_and(|c| c.is_ascii_hexdigit()))
+        {
+            return false;
+        }
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority
+        .split_once('@')
+        .map_or(authority, |(_, tail)| tail);
+    if host_port.contains('@') {
+        return false;
+    }
+    let port = if let Some(literal) = host_port.strip_prefix('[') {
+        let Some((addr, suffix)) = literal.split_once(']') else {
+            return false;
+        };
+        if addr.parse::<Ipv6Addr>().is_err() {
+            return false;
+        }
+        if suffix.is_empty() {
+            return true;
+        }
+        let Some(port) = suffix.strip_prefix(':') else {
+            return false;
+        };
+        Some(port)
+    } else {
+        let (host, port) = host_port
+            .split_once(':')
+            .map_or((host_port, None), |(host, port)| (host, Some(port)));
+        if host.is_empty() || host.contains(['[', ']']) {
+            return false;
+        }
+        port
+    };
+    port.is_none_or(|p| {
+        p.is_empty() || (p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok())
+    })
 }
