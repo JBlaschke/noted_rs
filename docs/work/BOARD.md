@@ -84,8 +84,8 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | WP | Title | Tier | Sections to read | State | Notes |
 |---|---|---|---|---|---|
-| WP-00 | Workspace skeleton and contract freeze | H | all | running | dispatched 2026-12-14 |
-| WP-10 | Ids, position keys, hashes, paths | M | §4.1, §5.1 | todo | |
+| WP-00 | Workspace skeleton and contract freeze | H | all | merged | `c598910`. One run was cut off by a connection timeout and resumed. Gates re-run by the orchestrator: ok (13 tests). |
+| WP-10 | Ids, position keys, hashes, paths | M | §4.1, §5.1 | running | dispatched 2026-12-15 |
 | WP-11 | Item format | H | §4.2, §4.3, §5.2 | todo | |
 | WP-12 | Store | H+ | §4.1, §4.6, §5.3 | todo | |
 | WP-13 | Index | M | §5.4, §4.2, §4.3 | todo | |
@@ -118,6 +118,15 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-61 | Fix wave | M or H | per finding | todo | |
 | WP-62 | User documentation | L | §6, §10.1 | todo | |
 | WP-63 | Deployment and releases | M | §10.1 | todo | |
+
+## Open risks
+
+| Since | Risk | Closed by |
+|---|---|---|
+| WP-00 | The build on Rust 1.88 (the MSRV) was never run: only 1.100.1 is installed here. `notify` and `notify-debouncer-mini` were already lowered to 8 / 0.7 for it. | the `msrv` job of CI on the first push |
+| WP-00 | The CI workflow was read, never run. | the first push |
+| WP-00 | The fixture items were checked to be canonical only with a scratch program. | WP-11's test `to_bytes(parse(f)) == f` |
+| WP-00 | `tui-markdown` is built without its highlighting feature (it needs the C library `onig`), so the TUI preview has no code highlighting. | accepted; revisit with WP-70 |
 
 ## Decisions taken while orchestrating
 

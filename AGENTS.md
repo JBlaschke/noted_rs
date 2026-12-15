@@ -71,6 +71,43 @@ the worktree clean (`git status --short` prints nothing).
 
 If a gate fails because of code outside your WP, do not fix that code: report it.
 
+Commit as you go (after each part that compiles), not only at the end: a run can be cut off, and
+only what is committed is kept. Intermediate commits need not pass the gates; the last one must.
+
+## Conventions the skeleton set
+
+* **Stub files** start with `// Stub of WP-00: WP-NN implements this file and removes this
+  attribute.` and `#![allow(unused_variables, dead_code)]`. When you implement a file, remove
+  both lines. A file with that comment naming another WP is not yours.
+* **Dependencies are complete.** Every crate already lists what its WPs will use, and CI builds
+  with `--locked`. Do not add or remove a dependency and do not change `Cargo.lock`. If you
+  truly need one that is missing, that is a question for your report (tier H: rule 7).
+* **Module lists are complete.** Every file of `DESIGN.md` §3 exists and is declared. You should
+  not need to edit a `lib.rs`, `mod.rs`, the server's route table (`app::routes`) or the TUI's
+  `app.rs` unless your WP owns it.
+* **Shared test files** that any WP may edit for its own lines only:
+  `crates/noted/tests/skeleton.rs` (a WP that implements a command moves its line from
+  `NOT_IMPLEMENTED` to `IMPLEMENTED`), and `tests/fixtures/` together with its `README.md` and
+  the counts in `crates/noted-core/tests/fixtures.rs` (only when a fixture is wrong; say so in
+  the report).
+* **Fixtures.** `tests/fixtures/README.md` lists the trees and the numbers tests may rely on.
+  Copy a store to a temporary directory before opening it: `Store::open` creates `.noted/`.
+* **rustdoc.** Text such as `<store>` in a doc comment or in clap help is read as an HTML tag
+  and fails `cargo doc -D warnings`; write `STORE` or use backticks. A link to the type `Hash`
+  is ``[`struct@Hash`]``.
+* **Server.** Fill in handler bodies in your page module. Form structs do not declare `csrf`
+  (`CsrfForm<T>` checks it). A stale save (409) or invalid input (422) renders the form again
+  and is not a `PageError`. Store, sync and archive calls go inside `AppState::blocking`. Use
+  `maud::Html`.
+* **TUI.** The routing rules are at the top of `crates/noted-tui/src/app.rs`. A view touches
+  only its own file and its own state struct, and changes the current view with
+  `Effect::Msg(Msg::Go(..))`. `drive` and `render_to_string` are the test helpers.
+* **HTTP client.** A `ureq` agent gets `rustls::crypto::ring::default_provider()` in its
+  `TlsConfig`; no default provider is installed. The archive fetcher connects to one of
+  `FetchRequest::addrs` and never resolves the host a second time.
+* **Tests that start a server from `noted-sync`** go under `crates/noted-sync/tests/`
+  (`noted-server` is only a dev-dependency there).
+
 ## Report
 
 End with a report in this form. It is read by the orchestrator, who has not seen your work.

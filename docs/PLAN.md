@@ -242,8 +242,9 @@ M7  optional: WP-70 … WP-74
 * Owns: `noted-server/src/{lib,config,app,auth,guard,events,assets}.rs`,
   `noted-server/src/pages/{layout,login}.rs`, `crates/noted/src/cmd/{serve,server_admin}.rs`
 * Do: §10.1 in full, D18, D19: configuration, the router with every route of §10.2 wired to a
-  handler in the page module that will own it (the WP-00 stubs, which answer "not implemented"
-  inside the shared layout), so that later page WPs never edit `app.rs`; the store behind
+  handler in the page module that will own it (the WP-00 stubs, which call
+  `layout::not_implemented`; make that function draw inside the shared layout), so that later
+  page WPs never edit `app.rs`; the store behind
   `spawn_blocking`, sessions, CSRF,
   the Host check, response headers, the sign-in page, `/events` fed by `Store::subscribe`,
   `/static` and `/healthz`, shutdown. `noted server hash-password` and `token create|revoke`.
