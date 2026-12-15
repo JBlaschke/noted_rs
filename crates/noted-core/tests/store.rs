@@ -234,6 +234,30 @@ fn rename_before_append_and_torn_journal_tail_recover_once() {
 }
 
 #[test]
+fn basic_fixture_docs_pass_strict_writes_without_churning_the_feed() {
+    let dir = fixture("store-basic");
+    let store = Store::open(dir.path()).unwrap();
+    let docs = store.list().unwrap();
+    assert_eq!(docs.len(), 23);
+    let mut metas = Vec::new();
+    for (path, hash) in docs {
+        let (bytes, read_hash) = store.read(&path).unwrap().unwrap();
+        assert_eq!(read_hash, hash);
+        let change = store
+            .write(&path, &bytes, Expect::Hash(hash), "test")
+            .unwrap();
+        assert_eq!(change.actor, ACTOR_FS);
+        if let Some(blob) = path.blob_hash() {
+            metas.push(store.blob_meta(&blob).unwrap().unwrap());
+            assert!(store.has_blob(&blob));
+        }
+    }
+    assert_eq!(metas.len(), 1);
+    assert_eq!(metas[0].size, 424);
+    assert_eq!(store.head_seq(), 23);
+}
+
+#[test]
 fn reconciliation_tracks_human_edits_without_rewriting_damaged_docs() {
     let dir = fixture("store-damaged");
     let store = Store::open(dir.path()).unwrap();

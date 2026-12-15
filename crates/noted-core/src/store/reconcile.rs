@@ -30,6 +30,8 @@ pub(crate) struct FileStamp {
     /// Modification time in nanoseconds since the Unix epoch.
     pub mtime_ns: i128,
     // Replacements, including those that preserve size and mtime, invalidate the cache.
+    #[cfg(not(unix))]
+    pub created_ns: Option<i128>,
     #[cfg(unix)]
     pub inode: u64,
     #[cfg(unix)]
@@ -53,6 +55,8 @@ impl FileStamp {
             size: meta.len(),
             mtime_ns: timestamp(meta.modified()?),
             hash,
+            #[cfg(not(unix))]
+            created_ns: meta.created().ok().map(timestamp),
             #[cfg(unix)]
             inode: meta.ino(),
             #[cfg(unix)]
@@ -65,27 +69,33 @@ impl FileStamp {
 // recurse into device state, unrelated subtrees, raw blobs or links.
 fn walk(
     root: &Path,
-    relative: &Path,
+    relative: &str,
     visit: &mut impl FnMut(DocPath) -> io::Result<()>,
 ) -> io::Result<()> {
     for entry in fs::read_dir(root.join(relative))? {
         let entry = entry?;
         let kind = entry.file_type()?;
-        let path = relative.join(entry.file_name());
-        let Some(text) = path.to_str() else { continue };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        // DocPath always uses '/', independently of the native path separator.
+        let text = if relative.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{relative}/{name}")
+        };
         if kind.is_file() {
-            if let Ok(doc) = DocPath::parse(text) {
+            if let Ok(doc) = DocPath::parse(&text) {
                 visit(doc)?;
             }
         } else if kind.is_dir()
-            && (matches!(text, "items" | "workflows" | "blobs")
+            && (matches!(text.as_str(), "items" | "workflows" | "blobs")
                 || text.strip_prefix("blobs/").is_some_and(|s| {
                     s.len() == 2
                         && s.bytes()
                             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
                 }))
         {
-            walk(root, &path, visit)?;
+            walk(root, &text, visit)?;
         }
     }
     Ok(())
@@ -101,7 +111,7 @@ pub(super) fn scan(store: &Store, journal: &Journal) -> Result<ScanCache, StoreE
         schema: 1,
         files: BTreeMap::new(),
     };
-    walk(store.dir(), Path::new(""), &mut |doc| {
+    walk(store.dir(), "", &mut |doc| {
         let Some(file) = fsio::optional(File::open(store.path(&doc)?))? else {
             return Ok(());
         };
