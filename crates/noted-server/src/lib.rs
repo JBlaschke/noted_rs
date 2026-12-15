@@ -16,6 +16,7 @@ pub mod render;
 /// The pages of §10.2, one module per group of routes.
 pub mod pages {
     pub mod blobs;
+    pub mod board;
     pub mod item;
     pub mod layout;
     pub mod login;

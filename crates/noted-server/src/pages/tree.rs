@@ -27,7 +27,7 @@ fn branches(index: &Index, roots: &[ItemId]) -> Html {
         if children.is_empty() {
             out.push_str(&html! {li {(label)}}.into_string());
         } else {
-            out.push_str("<li><details id=\"tree-");
+            out.push_str("<li><details data-tree-node id=\"tree-");
             out.push_str(&id.to_string());
             out.push_str("\" open><summary>");
             out.push_str(&label.into_string());
@@ -62,7 +62,7 @@ async fn page(
             title: "Tree",
             tab: Some(Tab::Tree),
             user: Some(&user),
-            has_remote: state.has_remote(),
+            store: state.dashboard(),
         },
         browser(&index, root),
     )

@@ -124,7 +124,7 @@ fn render(
             title: "Sync",
             tab: Some(Tab::Sync),
             user: Some(user),
-            has_remote: state.has_remote(),
+            store: state.dashboard(),
         },
         html! {
             @if let Some(message) = message { p role="alert" { (message) } }

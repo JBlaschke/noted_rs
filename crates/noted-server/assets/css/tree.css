@@ -1,0 +1,4 @@
+.tree-browser ul { list-style: none; margin: 0; padding: 0; }
+.tree-browser ul ul { padding-inline-start: .75rem; border-inline-start: 1px solid var(--line); }
+/* Stop accumulating indentation for arbitrarily deep stores. */
+.tree-browser ul ul ul ul ul { padding: 0; border: 0; }

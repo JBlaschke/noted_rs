@@ -1,0 +1,4 @@
+form[action='/login'], form[action^='/workflows/'] {
+  display: grid; align-items: stretch; max-width: 46rem;
+}
+form[action='/login'] { max-width: 24rem; margin: 2rem auto; }

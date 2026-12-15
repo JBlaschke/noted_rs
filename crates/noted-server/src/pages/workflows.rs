@@ -75,7 +75,7 @@ impl WorkflowForm {
 }
 fn editor(user: &SignedIn, slug: &str, form: &WorkflowForm, version: Option<Hash>) -> Html {
     html! {
-        form method="post" action=(format!("/workflows/{slug}")) {
+        form data-draft method="post" action=(format!("/workflows/{slug}")) {
             (layout::csrf_field(user)) input type="hidden" name="hash" value=[version];
             label { "Name" input name="name" value=(&form.name); }
             label { "Description" textarea name="description" { "\n" (&form.description) } }
@@ -97,7 +97,7 @@ fn frame<'a>(user: &'a SignedIn, state: &AppState, title: &'a str) -> Layout<'a>
         title,
         tab: Some(Tab::Workflows),
         user: Some(user),
-        has_remote: state.has_remote(),
+        store: state.dashboard(),
     }
 }
 /// A slug entered in the workflow chooser.
@@ -159,16 +159,16 @@ pub async fn save(
     CsrfForm(form): CsrfForm<WorkflowForm>,
 ) -> Result<Response, PageError> {
     validate_slug(&slug)?;
-    let remote = state.has_remote();
+    let dashboard = state.dashboard();
     state
-        .blocking(move |store, _| save_template(store, &user, remote, &slug, &form))
+        .blocking(move |store, _| save_template(store, &user, dashboard, &slug, &form))
         .await
 }
 
 fn save_template(
     store: &noted_core::Store,
     user: &SignedIn,
-    remote: bool,
+    dashboard: layout::Dashboard,
     slug: &str,
     form: &WorkflowForm,
 ) -> Result<Response, PageError> {
@@ -178,7 +178,7 @@ fn save_template(
             title: slug,
             user: Some(user),
             tab: Some(Tab::Workflows),
-            has_remote: remote,
+            store: dashboard,
         };
         let content = html! {
             p { (message) } h2 { "Submitted workflow" }

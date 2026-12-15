@@ -170,7 +170,7 @@ async fn hosts_headers_assets_health_and_no_remote_routes() {
         send(&app, get("/"), "", StatusCode::SEE_OTHER)
             .await
             .headers()[header::LOCATION],
-        "/tree"
+        "/board"
     );
     send(&app, get("/sync"), "", StatusCode::NOT_FOUND).await;
     send(&app, get("/static/missing"), "", StatusCode::NOT_FOUND).await;

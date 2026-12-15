@@ -109,13 +109,13 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
     let stages = format!("/items/{}/stages", item.id);
     let fields = version_fields(user, hash);
     html! {
-        section.todo-stages {
+        section.todo-stages data-stages {
             p { (todo.derived_state()) " " label.progress-label { "This todo: " (layout::progress(todo.progress())) } }
             @for (i, stage) in todo.stages.iter().enumerate() {
                 @let url = format!("{stages}/{}", stage.id);
                 @let simple = todo.stages.len() == 1 && stage.name == "Done";
                 @let status_form = html! {
-                    form.stage-status method="post" action=(&url) {
+                    form.stage-status data-stage-form method="post" action=(&url) {
                         (fields)
                         label { "Status" select name="status" {
                             @for value in StageStatus::ALL {
@@ -125,11 +125,11 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
                         button { "Set status" }
                     }
                 };
-                section.stage-row {
+                section.stage-row data-stage-row {
                     h3 { (&stage.name) }
                     @if let Some(note) = &stage.note { p { (note) } }
                     @if !simple { (status_form) }
-                    form.stage-status method="post" action=(&url) {
+                    form.stage-status data-stage-form method="post" action=(&url) {
                         (fields)
                         @let checked = simple && stage.status == StageStatus::Done;
                         button name="status" value=(if checked { "not_started" } else { "done" })
@@ -138,7 +138,7 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
                     }
                     details {
                         @if simple {
-                            summary { "Stage options: " span.stage-status-text { (stage.status) } }
+                            summary { "Stage options: " span.stage-status-text data-status-text { (stage.status) } }
                             (status_form)
                         } @else { summary { "Edit stage" } }
                         @for (action, label, text) in [("rename", "Name", stage.name.as_str()),
@@ -201,10 +201,10 @@ pub async fn list(
     };
     let controls = html! {
         form action="/todos" method="get" {
-            label { "View" select name="view" {
+            label { "View" select data-autosubmit name="view" {
                 @for v in views { option value=(v.as_str()) selected[v == filter.view] { (v.as_str()) } }
             } }
-            label { "Sort" select name="sort" {
+            label { "Sort" select data-autosubmit name="sort" {
                 @for v in sorts { option value=(v.as_str()) selected[v == filter.sort] { (v.as_str()) } }
             } }
             @for (name, label, value) in [("tag", "Tag", &filter.tag), ("workflow", "Workflow", &filter.workflow), ("q", "Title", &filter.text)] {
@@ -230,12 +230,12 @@ pub async fn list(
         title: "Todos",
         user: Some(&user),
         tab: Some(Tab::Todos),
-        has_remote: state.has_remote(),
+        store: state.dashboard(),
     };
     let content = html! {
         (controls)
         @for (item, hash) in items {
-            article {
+            article data-item=(item.id) {
                 h2 { a href=(format!("/items/{}", item.id)) { (&item.title) } }
                 (stage_controls(&user, &item, hash))
             }
@@ -357,16 +357,16 @@ async fn submit(
     json: bool,
 ) -> Result<Response, PageError> {
     let id = id.parse().map_err(|_| PageError::NotFound)?;
-    let remote = state.has_remote();
+    let dashboard = state.dashboard();
     state
-        .blocking(move |store, _| submit_change(store, &user, remote, id, &form, json))
+        .blocking(move |store, _| submit_change(store, &user, dashboard, id, &form, json))
         .await
 }
 
 fn submit_change(
     store: &Store,
     user: &SignedIn,
-    remote: bool,
+    dashboard: layout::Dashboard,
     id: ItemId,
     form: &Submission,
     json: bool,
@@ -378,12 +378,12 @@ fn submit_change(
             title: "Todo",
             user: Some(user),
             tab: Some(Tab::Todos),
-            has_remote: remote,
+            store: dashboard,
         };
         let content = html! {
             p { (message) } h2 { "Submitted change" }
             p { "Submitted version: " (form.hash().unwrap_or("missing")) }
-            form method="post" action=(url) {
+            form data-draft method="post" action=(url) {
                 (layout::csrf_field(user)) input name="hash" type="hidden" value=[current.map(|(_, h)| h)];
                 @for (key, value) in fields { label { (key) input name=(key) value=(value); } }
                 button disabled[current.is_none()] { "Apply to current version" }
@@ -487,4 +487,13 @@ pub async fn set_state(
     CsrfForm(form): CsrfForm<StateForm>,
 ) -> Result<Response, PageError> {
     submit(state, user, id, Submission::State(form), false).await
+}
+
+/// Advances the first open stage (WP-81).
+pub async fn advance(
+    State(state): State<AppState>,
+    _: SignedIn,
+    _: CsrfForm<crate::auth::NoFields>,
+) -> Response {
+    layout::not_implemented("Advance todo", Tab::Todos, state.dashboard())
 }

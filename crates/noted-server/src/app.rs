@@ -1,7 +1,7 @@
 //! The shared state of all handlers and the router with every route of §7.1 and §10.2.
 
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::sync::{Arc, Mutex, RwLock, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use axum::Router;
 use axum::extract::State;
@@ -14,7 +14,7 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::ServerConfig;
-use crate::pages::{blobs, item, login, search, sync, todos, tree, workflows};
+use crate::pages::{blobs, board, item, login, search, sync, todos, tree, workflows};
 use crate::{ServeConfig, api, assets, events};
 
 /// The state every handler gets. Cheap to clone.
@@ -29,18 +29,40 @@ pub struct AppState {
 
 struct Inner {
     store: Store,
+    name: Arc<str>,
     uploads: Arc<tokio::sync::Semaphore>,
     config: ServerConfig,
     hosts: Vec<String>,
     origin: Option<axum::http::uri::Authority>,
     loopback: bool,
     configured_remote: bool,
-    index: Arc<RwLock<Arc<Index>>>,
+    index: Arc<Mutex<CachedIndex>>,
     pending: Mutex<Option<mpsc::Receiver<Change>>>,
     events: broadcast::Sender<Change>,
     seq: Mutex<u64>,
     stop: CancellationToken,
     streams_end: CancellationToken,
+}
+
+struct CachedIndex {
+    seq: u64,
+    index: Arc<Index>,
+}
+
+impl CachedIndex {
+    fn refresh(&mut self, store: &Store) -> Result<(), noted_core::StoreError> {
+        let head = store.plan_head()?;
+        while self.seq < head {
+            let page = store.changes_since(self.seq, limits::MAX_CHANGE_PAGE)?;
+            for change in page.changes {
+                if change.path.kind() == DocKind::Item {
+                    Arc::make_mut(&mut self.index).apply(store, &change)?;
+                }
+                self.seq = change.seq;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl AppState {
@@ -98,6 +120,7 @@ impl AppState {
             "could not subscribe to store changes"
         );
         let seq = store.plan_head()?;
+        let name = store.config()?.name.into();
         let index = Index::build(store)?;
         let mut config = cfg.config.clone();
         config.base_url = origin.as_ref().map(|a| format!("https://{a}"));
@@ -106,13 +129,17 @@ impl AppState {
             auth: Arc::new(auth),
             inner: Arc::new(Inner {
                 store: store.clone(),
+                name,
                 uploads: Arc::new(tokio::sync::Semaphore::new(limits::MAX_BLOB_UPLOADS)),
                 config,
                 origin,
                 hosts,
                 loopback,
                 configured_remote,
-                index: Arc::new(RwLock::new(Arc::new(index))),
+                index: Arc::new(Mutex::new(CachedIndex {
+                    seq,
+                    index: Arc::new(index),
+                })),
                 pending: Mutex::new(Some(pending)),
                 events: broadcast::channel(limits::MAX_CHANGE_PAGE).0,
                 seq: Mutex::new(seq),
@@ -179,16 +206,6 @@ impl AppState {
                     .chain(rx.try_iter())
                     .take(limits::MAX_CHANGE_PAGE)
                     .collect();
-                if changes.iter().any(|c| c.path.kind() == DocKind::Item) {
-                    match Index::build(&inner.store) {
-                        Ok(index) => *inner.index.write().expect("index lock") = Arc::new(index),
-                        Err(_) => {
-                            tracing::error!("could not refresh the dashboard index");
-                            inner.stop.cancel();
-                            break;
-                        }
-                    }
-                }
                 let mut head = inner.seq.lock().expect("feed lock");
                 for c in changes {
                     if c.seq > *head {
@@ -212,7 +229,7 @@ impl AppState {
 
     /// The index at the newest change the server has seen.
     pub fn index(&self) -> Arc<Index> {
-        self.inner.index.read().expect("index lock").clone()
+        self.inner.index.lock().expect("index lock").index.clone()
     }
 
     /// Runs `f` with the store and the current index on a blocking thread (D19).
@@ -226,11 +243,19 @@ impl AppState {
         let store = self.store().clone();
         let index = self.inner.index.clone();
         tokio::task::spawn_blocking(move || {
-            let snapshot = index.read().expect("index lock").clone();
+            let snapshot = index.lock().expect("index lock").index.clone();
             f(&store, &snapshot)
         })
         .await
         .expect("blocking handler exited unexpectedly")
+    }
+
+    /// Store identity and navigation available in the dashboard frame.
+    pub fn dashboard(&self) -> crate::pages::layout::Dashboard {
+        crate::pages::layout::Dashboard {
+            name: self.inner.name.clone(),
+            has_remote: self.has_remote(),
+        }
     }
 
     /// Whether the served store has a remote; decides whether the Sync pages exist.
@@ -299,6 +324,8 @@ fn page_routes(has_remote: bool) -> Router<AppState> {
         .route("/events", get(events::page_events))
         .route("/login", get(login::login_form).post(login::login))
         .route("/logout", post(login::logout))
+        .route("/board", get(board::board))
+        .route("/items/{id}/advance", post(todos::advance))
         .route("/tree", get(tree::tree))
         .route("/tree/{id}", get(tree::subtree))
         .route("/items", post(item::create))
@@ -348,6 +375,26 @@ fn api_routes() -> Router<AppState> {
         .route("/api/v1/events", get(api::events))
 }
 
+// Establish the journal watermark before dispatching a page. A later blocking job may
+// see a newer snapshot, but never one from before this request arrived.
+async fn refresh_dashboard_index(
+    State(state): State<AppState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if !req.uri().path().starts_with("/static/") && req.uri().path() != "/healthz" {
+        let store = state.store().clone();
+        let cache = state.inner.index.clone();
+        let refreshed =
+            tokio::task::spawn_blocking(move || cache.lock().expect("index lock").refresh(&store))
+                .await;
+        if !matches!(refreshed, Ok(Ok(()))) {
+            return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
+    next.run(req).await
+}
+
 /// The complete application: [`routes`] with the state and the layers of §10.1 (Host check,
 /// response headers, body limits). Tests drive it with `tower::ServiceExt::oneshot`.
 pub fn router(state: AppState) -> Router {
@@ -358,6 +405,7 @@ fn router_with_api<B: 'static>(state: AppState, api: Router<AppState>) -> Router
     use axum::middleware::{from_fn, from_fn_with_state};
     state.start_feed();
     page_routes(state.has_remote())
+        .route_layer(from_fn_with_state(state.clone(), refresh_dashboard_index))
         .merge(api.route_layer(from_fn_with_state(
             state.clone(),
             crate::auth::authorize_api::<B>,
@@ -371,9 +419,9 @@ fn router_with_api<B: 'static>(state: AppState, api: Router<AppState>) -> Router
         .with_state(state)
 }
 
-/// `GET /`: redirects to `/tree`.
+/// `GET /`: redirects to `/board`.
 pub async fn root() -> Redirect {
-    Redirect::to("/tree")
+    Redirect::to("/board")
 }
 
 /// `GET /healthz`: 200 and the store's `seq`. Needs no sign-in.

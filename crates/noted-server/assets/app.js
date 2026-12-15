@@ -1,12 +1,12 @@
 // The server-rendered page is the source of truth for membership, rollups and versions.
 (() => {
-  const main = document.querySelector('.page-content');
+  const main = document.querySelector('main');
   const message = document.createElement('div');
-  message.className = 'live-message';
+  message.dataset.message = '';
   message.setAttribute('role', 'status');
   main.before(message);
 
-  const branch = '.tree-browser details[id^="tree-"]';
+  const branch = '[data-tree-node]';
   function restoreTree(root) {
     try {
       for (const node of root.querySelectorAll(branch)) {
@@ -28,10 +28,13 @@
     if (target.form) drafts.set(target.form, ++revision);
   }
   main.addEventListener('input', edited);
-  main.addEventListener('change', edited);
+  main.addEventListener('change', event => {
+    edited(event);
+    if (event.target.matches('[data-autosubmit]')) event.target.form?.requestSubmit();
+  });
   function protectedPage() {
     return drafts.size || document.activeElement?.closest('form[action$="/move"]') ||
-      main.querySelector('.item-editor, form[action^="/workflows/"][method=post], details[open]:not([id^="tree-"]), [role=alert], :scope > form[action^="/items/"][method=post]');
+      main.querySelector('[data-draft], details[open]:not([data-tree-node]), [role=alert]');
   }
 
   // Restore focus by the action and control, not the position of a row in a changing list.
@@ -49,56 +52,30 @@
   const acknowledged = new Set();
   const changed = 'changed elsewhere — reload to see the current version';
 
-  // Only the stage forms and this todo's own meter are described by StageAnswer.
-  function showStage(form, answer, observed) {
-    const stages = form.closest('.todo-stages');
-    const summary = stages.querySelector(':scope > p');
-    const meter = summary.querySelector('progress');
-    summary.firstChild.textContent = `${answer.state} `;
-    meter.max = answer.progress.total;
-    meter.value = answer.progress.done;
-    meter.nextSibling.textContent = ` ${meter.value}/${meter.max}`;
-    const row = form.closest('.stage-row');
-    const statusText = row.querySelector('.stage-status-text');
-    if (statusText) statusText.textContent = answer.status;
-    for (const control of row.querySelectorAll('form.stage-status')) {
-      if (drafts.has(control) || control.elements.hash.value !== observed) continue;
-      const select = control.querySelector('select');
-      if (select) select.value = answer.status;
-      const checkbox = control.querySelector('button[role=checkbox]');
-      if (checkbox) {
-        const checked = answer.status === 'done';
-        checkbox.setAttribute('aria-checked', String(checked));
-        checkbox.value = checked ? 'not_started' : 'done';
-      }
-      control.elements.hash.value = answer.hash;
-    }
-  }
-
   function holdsDraft(node) {
     return [...drafts.keys()].some(form => node.contains(form)) ||
-      node.querySelector('details[open], form[action$="/move"] :focus');
+      node.matches('[data-draft]') || node.querySelector('[data-draft], details[open], form[action$="/move"] :focus');
   }
 
   // Reconcile the acknowledged item without touching filters or other items' drafts.
   function refreshItem(path, next) {
-    const selector = `form[action="${CSS.escape(path + '/state')}"]`;
-    const article = main.querySelector(selector)?.closest('article');
+    const selector = `[data-item="${CSS.escape(path.split('/').pop())}"]`;
+    const article = main.querySelector(selector);
     if (!article) return;
-    const fresh = next.querySelector(selector)?.closest('article');
+    const fresh = next.querySelector(selector);
     if (!holdsDraft(article)) {
       if (fresh) article.replaceWith(fresh);
       else article.remove();
     } else if (fresh) {
       // Keep protected forms connected, including their selection and observed hash.
-      for (const part of ['.item-actions', ':scope > .subtree-progress', '.todo-stages > p']) {
+      for (const part of ['[data-item-actions]', '[data-subtree-progress]', '[data-stages] > p']) {
         const old = article.querySelector(part);
         const replacement = fresh.querySelector(part);
         if (old && replacement && !holdsDraft(old)) old.replaceWith(replacement);
       }
-      for (const row of article.querySelectorAll('.stage-row')) {
+      for (const row of article.querySelectorAll('[data-stage-row]')) {
         const action = row.querySelector('form').getAttribute('action');
-        const current = fresh.querySelector(`form[action="${CSS.escape(action)}"]`)?.closest('.stage-row');
+        const current = fresh.querySelector(`form[action="${CSS.escape(action)}"]`)?.closest('[data-stage-row]');
         if (!current) continue;
         if (!holdsDraft(row)) row.replaceWith(current);
         else {
@@ -108,17 +85,13 @@
           }
         }
       }
-      for (const control of article.querySelectorAll('.todo-stages > form')) {
+      for (const control of article.querySelectorAll('[data-stages] > form')) {
         const action = control.getAttribute('action');
-        const replacement = fresh.querySelector(`.todo-stages > form[action="${CSS.escape(action)}"]`);
+        const replacement = fresh.querySelector(`[data-stages] > form[action="${CSS.escape(action)}"]`);
         if (replacement && !drafts.has(control)) control.replaceWith(replacement);
       }
     }
-    const sidebar = next.querySelector('.tree-sidebar');
-    if (sidebar) {
-      restoreTree(sidebar);
-      main.querySelector('.tree-sidebar').replaceWith(sidebar);
-    }
+
   }
 
   async function refresh() {
@@ -137,8 +110,8 @@
       const protect = protectedPage() || before !== revision;
       if (protect && (!acknowledged.size || response.redirected)) { message.textContent = changed; return; }
       if (response.redirected) { location.assign(response.url); return; }
-      const next = page.querySelector('.page-content');
-      if (!response.ok || !next || !page.querySelector('.tab-bar')) throw Error();
+      const next = page.querySelector('main');
+      if (!response.ok || !next || !page.querySelector('script[src="/static/app.js"]')) throw Error();
       const active = document.activeElement;
       const controls = 'a[href], summary, input, button, textarea, select';
       const key = main.contains(active) ? focusKey(active) : null;
@@ -147,11 +120,15 @@
         for (const path of acknowledged) refreshItem(path, next);
       } else {
         restoreTree(next);
-        main.replaceChildren(...next.childNodes);
+        const regions = main.querySelectorAll('[data-live]');
+        if (!regions.length && main.hasAttribute('data-live')) main.replaceChildren(...next.childNodes);
+        else for (const region of regions) {
+          const fresh = next.querySelector(`[data-live="${CSS.escape(region.dataset.live)}"]`);
+          if (fresh) region.replaceWith(fresh);
+        }
         document.title = page.title;
-        document.querySelector('.top-bar h1').textContent = page.querySelector('.top-bar h1').textContent;
-        const csrf = page.querySelector('.top-bar [name=csrf]');
-        if (csrf) document.querySelector('.top-bar [name=csrf]').value = csrf.value;
+        const csrf = page.querySelector('header [name=csrf]');
+        if (csrf) for (const field of document.querySelectorAll('header [name=csrf]')) field.value = csrf.value;
       }
       acknowledged.clear();
       if (key && !active.isConnected) [...main.querySelectorAll(controls)].find(el => focusKey(el) === key)?.focus({preventScroll: true});
@@ -170,14 +147,15 @@
   main.addEventListener('submit', async event => {
     const form = event.target;
     const stage = form.getAttribute('action')?.match(/^(\/items\/[^/]+)\/stages\/([^/]+)$/);
-    if (!stage || !form.closest('.stage-row') || nativeStages || event.defaultPrevented) return;
+    const advance = form.matches('[data-advance-form]');
+    if (!(advance || (stage && form.matches('[data-stage-form]'))) || nativeStages || event.defaultPrevented) return;
     event.preventDefault();
     if (writing) return;
     const draft = drafts.get(form);
     const body = new URLSearchParams(new FormData(form));
     if (event.submitter?.name) body.append(event.submitter.name, event.submitter.value);
     writing = true;
-    const buttons = main.querySelectorAll('.stage-status button:enabled');
+    const buttons = main.querySelectorAll(':is([data-stage-form],[data-advance-form]) button:enabled');
     const focusedButton = document.activeElement;
     for (const button of buttons) button.disabled = true;
     message.textContent = 'saving stage…';
@@ -185,7 +163,12 @@
     try {
       const response = await fetch(form.action, {method: 'POST', body, headers: {Accept: 'application/json'}});
       if (leaving) return;
-      if (response.redirected) {
+      if (advance && response.redirected && response.ok && new URL(response.url).pathname !== '/login') {
+        drafts.delete(form);
+        pending = true;
+        return;
+      }
+      if (response.redirected && !(advance && [409, 422].includes(response.status))) {
         nativeStages = true;
         if (protectedPage()) message.textContent = 'session changed — sign in again to submit';
         else location.assign(response.url);
@@ -193,11 +176,11 @@
       }
       if ([409, 422].includes(response.status)) {
         const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-        const content = page.querySelector('.page-content');
+        const content = page.querySelector('main');
         if (leaving) return;
         if (!content?.querySelector('form')) throw Error();
         const comparison = document.createElement('section');
-        comparison.className = 'stage-comparison';
+        comparison.dataset.comparison = '';
         comparison.tabIndex = -1;
         comparison.setAttribute('aria-label', 'Review stage change');
         comparison.append(...content.childNodes);
@@ -215,14 +198,13 @@
           !Number.isInteger(answer.progress?.done) || !Number.isInteger(answer.progress.total)) throw Error();
       if (drafts.get(form) === draft) drafts.delete(form);
       if (leaving) return;
-      showStage(form, answer, body.get('hash'));
       const options = form.closest('details');
       if (options && revision === submittedAt && !holdsDraft(options) &&
           (!options.contains(document.activeElement) || form.contains(document.activeElement))) {
         options.open = false;
       }
       acknowledged.add(stage[1]);
-      // One fresh GET reconciles all sibling forms, sidebar rollups and filtered lists together.
+      // One fresh GET reconciles all sibling forms, subtree rollups and filtered lists together.
       pending = true;
     } catch {
       nativeStages = true;
@@ -231,7 +213,7 @@
     } finally {
       writing = false;
       for (const button of buttons) button.disabled = false;
-      if (!leaving && document.activeElement === document.body && focusedButton?.matches('.stage-status button')) {
+      if (!leaving && document.activeElement === document.body && focusedButton?.matches('[data-stage-form] button')) {
         focusedButton.focus({preventScroll: true});
       }
       if (message.textContent === 'saving stage…') message.textContent = 'stage saved';
