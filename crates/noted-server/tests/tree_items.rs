@@ -285,13 +285,23 @@ async fn resource_forms_recover_from_refusal_and_edit_during_download() {
     let item = ops::load_item(&b.store, &id).unwrap().0;
     assert_eq!(item.resources.len(), 2);
     assert!(item.resources[0].archive.is_none());
-    b.submit(&Form::read(&stale, ".resources button"), 303)
-        .await;
+    let mut archive = Form::read(&stale, ".resources button");
+    b.submit(&archive, 303).await;
     let before = ops::load_item(&b.store, &id).unwrap();
     let first = &before.0.resources[0];
     let count = archive_history::backdate_archive(&b.store, &id, &first.id);
     let doc = b.get(&path).await;
-    b.submit(&Form::read(&doc, ".resources button"), 303).await;
+    // The page no longer offers a second archive. Replay the original action
+    // with the current precondition to verify the route still supports it.
+    assert!(
+        !doc.select(&format!("form[action='{}']", archive.action))
+            .exists()
+    );
+    archive.set(
+        "hash",
+        &Form::read(&doc, "form[action$='/resources'] button").values["hash"],
+    );
+    b.submit(&archive, 303).await;
     assert_eq!(
         ops::load_item(&b.store, &id).unwrap().0.resources[0].archive,
         first.archive
@@ -346,11 +356,7 @@ async fn resource_forms_recover_from_refusal_and_edit_during_download() {
     assert!(!gone.select("form[action$='/resources']").exists());
 
     let seq = b.store.head_seq();
-    let gone = document(
-        b.submit(&Form::read(&fresh, ".resources button"), 409)
-            .await,
-    )
-    .await;
+    let gone = document(b.submit(&archive, 409).await).await;
     assert!(gone.select("p").text().contains(&first.id));
     add.values.remove("archive");
     let gone = document(b.submit(&add, 409).await).await;
@@ -471,7 +477,7 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     let other = b.create("Second", parent).await;
     b.submit(&old, 409).await;
     let tree = b.get(&format!("/tree/{parent}")).await;
-    assert_eq!(tree.select(".tree-browser a").length(), 3);
+    assert_eq!(tree.select(".tree-browser .item-ref a").length(), 3);
     let mut cycle = Form::read(&original, "button[value=to]");
     cycle.set("parent", kid);
     b.submit(&cycle, 422).await;

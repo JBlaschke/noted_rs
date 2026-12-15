@@ -10,7 +10,9 @@ use noted_core::{Index, ItemId};
 // An explicit stack also works for a deeply nested user-created tree. Only fixed
 // structural tags bypass Maud; every item-derived fragment goes through html!.
 fn branches(index: &Index, roots: &[ItemId]) -> Html {
-    let today = jiff::tz::Offset::UTC.to_datetime(jiff::Timestamp::now()).date();
+    let today = jiff::tz::Offset::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date();
     let mut out = String::from("<ul>");
     let mut stack: Vec<_> = roots.iter().rev().map(Some).collect();
     while let Some(node) = stack.pop() {
