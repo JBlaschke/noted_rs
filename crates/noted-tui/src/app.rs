@@ -426,6 +426,8 @@ pub enum Msg {
     BlobSaved(Result<(), String>),
     /// Open the body editor on the selected revision.
     OpenEditor(ItemId, Hash),
+    /// Refresh the rendered Markdown after a pause in editor input.
+    RefreshEditorPreview,
     /// A bracketed paste, kept as one event.
     Paste(String),
     /// The path of the saved body draft or its write error.
@@ -1222,6 +1224,8 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
                 Event::Resize(width, height) => messages.push_back(Msg::Resize { width, height }),
                 _ => (),
             }
+        } else if state.view == ViewId::Editor && state.editor.preview_pending {
+            messages.push_back(Msg::RefreshEditorPreview);
         }
     }
     let draft = (state.view == ViewId::Editor)

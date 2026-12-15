@@ -7,9 +7,9 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::Line,
-    widgets::Paragraph,
 };
 use ratatui_textarea::{TextArea, WrapMode};
+use std::cell::RefCell;
 
 use crate::{
     Effect, Msg, State, ViewId,
@@ -30,6 +30,13 @@ enum Save {
     Checking { leave: bool, submitted: String },
 }
 
+#[derive(Debug, Clone)]
+struct Preview {
+    width: u16,
+    theme: Theme,
+    lines: Vec<Line<'static>>,
+}
+
 /// The body editor and the revision against which it will save.
 #[derive(Clone, Debug, Default)]
 pub struct EditorState {
@@ -40,6 +47,8 @@ pub struct EditorState {
     crlf: bool,
     changed_elsewhere: bool,
     preview: bool,
+    rendered: RefCell<Option<Preview>>,
+    pub(crate) preview_pending: bool,
     save: Option<Save>,
 }
 
@@ -119,15 +128,17 @@ fn loaded(state: &mut State, reply: &ItemLoaded) -> Vec<Effect> {
     if ed.input.is_some() && !matches!(ed.save, Some(Save::Checking { .. })) {
         return vec![];
     }
-    let Ok(detail) = &reply.result else {
-        ed.save = None;
-        if let Err(error) = &reply.result {
+    let detail = match &reply.result {
+        Ok(detail) => detail,
+        Err(error) => {
+            ed.save = None;
             state.shared.message = Some(Message::error(error));
+            return if ed.input.is_none() {
+                ed.leave()
+            } else {
+                vec![]
+            };
         }
-        if ed.input.is_none() {
-            return ed.leave();
-        }
-        return vec![];
     };
     if let Some(Save::Checking { leave, submitted }) = ed.save.take() {
         if detail.item.body == ed.original {
@@ -205,10 +216,14 @@ fn key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
                 .into_iter()
                 .collect();
         }
-        (KeyCode::F(2), _) => ed.preview = !ed.preview,
+        (KeyCode::F(2), _) => {
+            ed.preview = !ed.preview;
+            ed.rendered.take();
+            ed.preview_pending = false;
+        }
         _ => {
             if let Some(input) = &mut ed.input {
-                input.input(key);
+                ed.preview_pending |= input.input(key) && ed.preview;
             }
         }
     }
@@ -237,7 +252,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         Msg::Key(k) => key(state, *k),
         Msg::Paste(text) => {
             if let Some(input) = &mut ed.input {
-                input.insert_str(text);
+                ed.preview_pending |= input.insert_str(text) && ed.preview;
             }
             vec![]
         }
@@ -245,9 +260,15 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             loaded(state, reply)
         }
         Msg::Reloaded(snapshot) => {
+            ed.rendered.take(); // Link labels resolve against the new index.
             if let Some((id, hash)) = ed.target {
                 ed.changed_elsewhere = snapshot.index.get(&id).map(|e| e.hash) != Some(hash);
             }
+            vec![]
+        }
+        Msg::RefreshEditorPreview => {
+            ed.rendered.take();
+            ed.preview_pending = false;
             vec![]
         }
         Msg::OpDone(reply) if reply.owner == OWNER => saved(state, reply),
@@ -296,17 +317,15 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let composer = theme.composer(&title).title_bottom(position);
     let inner = composer.inner(pane);
     frame.render_widget(composer, pane);
-    if !ed.preview || split {
-        if !inner.is_empty() {
-            frame.render_widget(input, inner);
-        }
+    if (!ed.preview || split) && !inner.is_empty() {
+        frame.render_widget(input, inner);
     }
     if ed.preview {
         let preview = if split {
             Rect::new(
-                pane.right() + 1,
+                pane.right().saturating_add(1),
                 area.y,
-                area.width - width - 1,
+                area.width.saturating_sub(width + 1),
                 area.height,
             )
         } else {
@@ -320,13 +339,36 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             preview.height.saturating_sub(1),
         );
         if !rows.is_empty() {
-            let lines = markdown::render(
-                &input.lines().join("\n"),
-                &state.shared.index,
-                &theme,
-                rows.width,
-            );
-            frame.render_widget(Paragraph::new(lines), rows);
+            let mut cache = ed.rendered.borrow_mut();
+            if cache
+                .as_ref()
+                .is_some_and(|p| p.width != rows.width || p.theme != theme)
+            {
+                *cache = None;
+            }
+            let preview = cache.get_or_insert_with(|| Preview {
+                width: rows.width,
+                theme,
+                lines: markdown::render(
+                    &input.lines().join("\n"),
+                    &state.shared.index,
+                    &theme,
+                    rows.width,
+                ),
+            });
+            let height = usize::from(rows.height);
+            let last = preview.lines.len().saturating_sub(height);
+            let top = cursor.0.saturating_sub(height - 1).min(last);
+            for (y, line) in (rows.y..rows.bottom()).zip(&preview.lines[top..]) {
+                frame.render_widget(
+                    line,
+                    Rect {
+                        y,
+                        height: 1,
+                        ..rows
+                    },
+                );
+            }
         }
     }
 }
@@ -335,15 +377,16 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
 pub fn hints(_: &State) -> Vec<(&'static str, &'static str)> {
     vec![
         ("ctrl-s", "save"),
-        ("esc", "back"),
         ("F2", "preview"),
         ("ctrl-o", "draft"),
         ("ctrl-u/r", "undo/redo"),
+        ("esc", "back"),
     ]
 }
 
 /// The exact unsaved body, if interrupting would otherwise lose work.
 pub fn unsaved_text(state: &EditorState) -> Option<String> {
     let input = state.input.as_ref()?;
-    state.dirty().then(|| input.lines().join(state.eol()))
+    // Even an undo to the original can be newer than a write still in flight.
+    (state.dirty() || state.save.is_some()).then(|| input.lines().join(state.eol()))
 }

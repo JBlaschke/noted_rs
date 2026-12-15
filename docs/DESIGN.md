@@ -1614,6 +1614,7 @@ pub enum Msg {                            // PartialEq
     Key(crossterm::event::KeyEvent),
     Paste(String),                        // one bracketed paste
     OpenEditor(ItemId, Hash),             // the observed revision
+    RefreshEditorPreview,                 // flush pending Markdown rendering after input goes idle
     DraftWritten(Result<std::path::PathBuf, String>),
     Resize { width: u16, height: u16 },
     Tick(jiff::Timestamp),                // 120 ms while animating; also drives scheduled sync
@@ -1767,6 +1768,8 @@ Rules of the TUI:
   `OpenEditor` switches views with the displayed id and hash. Editor receives every unclaimed
   key without global fallback and whole `Paste` messages. It can use `WriteDraft` or return
   unsaved text for the event loop to retain and report on interruption.
+  After a pause in input, the loop sends `Msg::RefreshEditorPreview` if an edit made the
+  displayed Markdown stale. Movement and consecutive keystrokes reuse the rendered preview.
 * `handle` returns `None` for a key the view has no use for. For other messages `None` and
   `Some(vec![])` mean the same.
 * Mutations go through `Effect::Op` (D20): the event loop calls `ops` with `shared.actor` and
