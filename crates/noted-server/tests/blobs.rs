@@ -14,6 +14,38 @@ use tower::ServiceExt;
 
 const ARCHIVE: &str = "4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78";
 
+#[tokio::test]
+async fn cancelled_lazy_get_releases_session_lock_during_transfer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path(), "fixture").unwrap();
+    let hash = Hash::of(b"waiting");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    fs::write(
+        store.state_dir().join("local.toml"),
+        format!("device='test'\n[remote]\nurl='http://{addr}'\nblobs='lazy'\n"),
+    )
+    .unwrap();
+    store
+        .write(
+            &DocPath::blob_meta(&hash),
+            &description(hash, 7, "text/plain").to_bytes(),
+            Expect::Absent,
+            "fixture",
+        )
+        .unwrap();
+    let router = app(store.clone(), vec![]);
+    let request = tokio::spawn(async move { send(&router, blob_request(Method::GET, hash)).await });
+    let (socket, _) = tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    let _replacement = app(store, vec![]);
+    drop(socket);
+}
+
 fn copy_fixture(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {

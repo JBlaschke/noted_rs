@@ -260,17 +260,18 @@ fn archive_transfers_between_clones_and_opens_offline() {
     assert!(!reader.has_blob(&hash));
     assert!(reader.blob_meta(&hash).unwrap().is_some());
     let dashboard = start(reader.clone());
-    let get = || {
+    let request = |range: &str| {
         let mut stream = std::net::TcpStream::connect(dashboard.local_addr()).unwrap();
         write!(
             stream,
-            "GET /blobs/{hash} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            "GET /blobs/{hash} HTTP/1.1\r\nHost: localhost\r\n{range}Connection: close\r\n\r\n"
         )
         .unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         response
     };
+    let get = || request("");
     let hex = hash.to_string();
     let path = |s: &Store| s.dir().join("blobs").join(&hex[..2]).join(&hex);
     let open = || {
@@ -287,7 +288,11 @@ fn archive_transfers_between_clones_and_opens_offline() {
     assert!(!path(&reader).exists());
     fs::write(path(&server), bytes).unwrap();
     assert!(get().ends_with(std::str::from_utf8(bytes).unwrap()));
-    fs::remove_file(path(&reader)).unwrap();
+    fs::write(path(&reader), vec![0; bytes.len()]).unwrap();
+    let range = request("Range: bytes=3-7\r\n");
+    assert!(range.starts_with("HTTP/1.1 206") && range.ends_with("cross"));
+    assert_eq!(fs::read(path(&reader)).unwrap(), bytes);
+    fs::write(path(&reader), vec![0; bytes.len()]).unwrap();
     assert!(matches!(open(),Msg::BlobReady(file) if fs::read(&file).unwrap()==bytes));
     runtime.block_on(upstream.shutdown()).unwrap();
     assert!(get().ends_with(std::str::from_utf8(bytes).unwrap()));

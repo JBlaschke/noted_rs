@@ -27,14 +27,16 @@ pub async fn blob(
         .and_then(|segment| segment.parse().ok())
         .ok_or(PageError::NotFound)?;
 
-    let upstream = state.clone();
+    let has_remote = state.has_remote();
+    let upstream = state.remote_resolver();
     state
         .blocking(move |store, _| {
-            let file = match store.open_blob(&hash)? {
-                Some(file) => file,
-                None => {
+            let file = match store.open_blob(&hash) {
+                Ok(Some(file)) => file,
+                local @ (Ok(None)
+                | Err(StoreError::BlobMismatch { .. } | StoreError::TooLarge { .. })) => {
                     use noted_core::config::{BlobPolicy, LocalConfig};
-                    if !upstream.has_remote()
+                    if !has_remote
                         || !LocalConfig::load(store.dir())
                             .map_err(std::io::Error::other)
                             .map_err(StoreError::from)?
@@ -42,13 +44,17 @@ pub async fn blob(
                             .is_some_and(|r| r.blobs == BlobPolicy::Lazy)
                         || store.blob_meta(&hash)?.is_none()
                     {
-                        return Err(PageError::NotFound);
+                        return Err(local
+                            .err()
+                            .map(PageError::from)
+                            .unwrap_or(PageError::NotFound));
                     }
-                    if !noted_sync::remote::fetch_blob(store, upstream.remote()?.as_ref(), &hash)? {
+                    if !noted_sync::remote::fetch_blob(store, upstream(store)?.as_ref(), &hash)? {
                         return Err(PageError::NotFound);
                     }
                     store.open_blob(&hash)?.ok_or(PageError::NotFound)?
                 }
+                Err(e) => return Err(e.into()),
             };
             let mut response = match blob_response(file, &method, &headers) {
                 Ok(response) => response,

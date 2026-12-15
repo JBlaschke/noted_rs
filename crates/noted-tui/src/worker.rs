@@ -156,19 +156,26 @@ impl StoreJobs {
     fn open_blob(&self, hash: noted_core::Hash) -> anyhow::Result<std::path::PathBuf> {
         use noted_core::config::{BlobPolicy, LocalConfig};
         let store = &self.store;
-        if store.open_blob(&hash)?.is_none() {
-            anyhow::ensure!(
-                LocalConfig::load(store.dir())?
+        use noted_core::StoreError;
+        match store.open_blob(&hash) {
+            Ok(Some(_)) => (),
+            local @ (Ok(None)
+            | Err(StoreError::BlobMismatch { .. } | StoreError::TooLarge { .. })) => {
+                if !LocalConfig::load(store.dir())?
                     .remote
                     .is_some_and(|r| r.blobs == BlobPolicy::Lazy)
-                    && store.blob_meta(&hash)?.is_some(),
-                "blob {hash} is not available locally"
-            );
-            let remote = noted_sync::open_remote(store)?;
-            anyhow::ensure!(
-                noted_sync::remote::fetch_blob(store, &remote, &hash)?,
-                "blob {hash} not found on remote"
-            );
+                    || store.blob_meta(&hash)?.is_none()
+                {
+                    local?;
+                    anyhow::bail!("blob {hash} is not available locally");
+                }
+                let remote = noted_sync::open_remote(store)?;
+                anyhow::ensure!(
+                    noted_sync::remote::fetch_blob(store, &remote, &hash)?,
+                    "blob {hash} not found on remote"
+                );
+            }
+            Err(e) => return Err(e.into()),
         }
         let hex = hash.to_string();
         Ok(store.dir().join("blobs").join(&hex[..2]).join(hex))
