@@ -1,0 +1,222 @@
+mod common;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use noted_core::{DocPath, Expect, ItemId, StageStatus, Store, ops};
+use noted_tui::{
+    Effect, Msg, State,
+    app::{drive, perform, render_to_string, snapshot, update},
+};
+
+const TODO: &str = "01M9SY6DNV";
+const NOTE: &str = "01M6DPMPN2";
+
+fn open(state: &mut State, store: &Store, prefix: &str) -> ItemId {
+    let id = state.shared.index.resolve(prefix).unwrap();
+    drive(
+        state,
+        store,
+        [
+            Msg::Resize {
+                width: 80,
+                height: 32,
+            },
+            Msg::OpenItem(id),
+        ],
+    );
+    id
+}
+
+fn keys(state: &mut State, store: &Store, script: &str) -> Vec<Effect> {
+    drive(
+        state,
+        store,
+        script.chars().map(|c| {
+            Msg::Key(KeyEvent::new(
+                match c {
+                    '\n' => KeyCode::Enter,
+                    '\t' => KeyCode::Tab,
+                    _ => KeyCode::Char(c),
+                },
+                KeyModifiers::NONE,
+            ))
+        }),
+    )
+}
+
+fn reload(store: &Store) -> Msg {
+    Msg::Reloaded(Box::new(snapshot(store).unwrap()))
+}
+
+#[test]
+fn note_and_todo_frames() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    open(&mut state, &store, NOTE);
+    insta::assert_snapshot!("note", render_to_string(&state, 80, 24));
+    open(&mut state, &store, TODO);
+    insta::assert_snapshot!("todo", render_to_string(&state, 80, 32));
+    drive(
+        &mut state,
+        &store,
+        [Msg::Resize {
+            width: 32,
+            height: 10,
+        }],
+    );
+    keys(&mut state, &store, "G");
+    assert!(render_to_string(&state, 32, 10).contains("Project code request"));
+}
+
+#[test]
+fn stage_keys_write_the_selected_stage() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = open(&mut state, &store, TODO);
+    let stages = || ops::load_item(&store, &id).unwrap().0.todo.unwrap().stages;
+    keys(&mut state, &store, "j ");
+    assert_eq!(stages()[1].status, StageStatus::Done);
+    keys(&mut state, &store, "sk\n");
+    assert_eq!(stages()[1].status, StageStatus::Blocked);
+    keys(&mut state, &store, "aReview\n");
+    assert_eq!(stages()[2].name, "Review");
+    keys(&mut state, &store, "jr draft\n");
+    assert_eq!(stages()[2].name, "Review draft");
+    keys(&mut state, &store, "K");
+    assert_eq!(stages()[1].name, "Review draft");
+    keys(&mut state, &store, "J");
+    assert_eq!(stages()[2].name, "Review draft");
+    keys(&mut state, &store, "dn");
+    assert_eq!(stages().len(), 5);
+    keys(&mut state, &store, "dy");
+    assert_eq!(stages().len(), 4);
+    assert!(stages().iter().all(|s| s.name != "Review draft"));
+}
+
+fn phone_tick(store: &Store, id: ItemId) {
+    let (_, hash) = ops::load_item(store, &id).unwrap();
+    ops::set_stage(
+        store,
+        &id,
+        "p7m2xa",
+        StageStatus::Done,
+        Expect::Hash(hash),
+        "phone",
+    )
+    .unwrap();
+}
+
+#[test]
+fn phone_tick_refreshes_open_prompt_without_retargeting_save() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = open(&mut state, &store, TODO);
+    keys(&mut state, &store, "jr stale");
+    phone_tick(&store, id);
+    drive(&mut state, &store, [reload(&store)]);
+    let frame = render_to_string(&state, 80, 32);
+    assert!(
+        frame.contains("rename stage")
+            && frame.contains("2/4")
+            && frame.contains("● Provision Slurm account  done")
+    );
+    keys(&mut state, &store, "\n");
+    let stage = &ops::load_item(&store, &id).unwrap().0.todo.unwrap().stages[1];
+    assert_eq!(stage.name, "Provision Slurm account");
+    assert_eq!(stage.status, StageStatus::Done);
+    assert!(state.shared.message.unwrap().error);
+}
+
+#[test]
+fn stale_editor_draft_reports_and_reloads() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = open(&mut state, &store, TODO);
+    let (draft, hash) = store.read(&DocPath::item(&id)).unwrap().unwrap();
+    assert_eq!(keys(&mut state, &store, "e"), [Effect::Edit(id, hash)]);
+    phone_tick(&store, id);
+    let err = ops::save_edited_item(&store, &id, &draft, hash, "editor").unwrap_err();
+    assert!(err.is_stale());
+    // dispatch follows every editor result with a snapshot, including a failed save.
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Edited {
+                id,
+                result: Err(err.to_string()),
+            },
+            reload(&store),
+        ],
+    );
+    let frame = render_to_string(&state, 80, 32);
+    assert!(frame.contains("changed in the meantime") && frame.contains("2/4"));
+    assert_eq!(
+        ops::load_item(&store, &id).unwrap().0.todo.unwrap().stages[1].status,
+        StageStatus::Done
+    );
+}
+
+#[test]
+fn opens_resources_body_urls_and_noted_links() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = open(&mut state, &store, TODO);
+    assert_eq!(
+        keys(&mut state, &store, "y"),
+        [Effect::Copy(format!("noted:{id}"))]
+    );
+    let url = Effect::OpenUrl("https://slurm.schedmd.com/sacctmgr.html".into());
+    for script in ["\t\to", "\to"] {
+        assert_eq!(keys(&mut state, &store, script), std::slice::from_ref(&url));
+    }
+    keys(&mut state, &store, "jo");
+    assert_eq!(
+        render_to_string(&state, 80, 24).lines().next(),
+        Some("Onboarding")
+    );
+}
+
+#[test]
+fn prompt_keeps_its_original_item_and_stage() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = open(&mut state, &store, TODO);
+    keys(&mut state, &store, "jr updated");
+    open(&mut state, &store, NOTE);
+    keys(&mut state, &store, "\n");
+    let todo = ops::load_item(&store, &id).unwrap().0.todo.unwrap();
+    assert_eq!(todo.stages[1].name, "Provision Slurm account updated");
+    assert!(render_to_string(&state, 80, 24).starts_with("Onboarding\n"));
+}
+
+#[test]
+fn late_loads_do_not_replace_the_current_revision() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = open(&mut state, &store, TODO);
+    let late = perform(&store, "test", &Effect::LoadItem(id)).unwrap();
+    phone_tick(&store, id);
+    drive(&mut state, &store, [reload(&store), late.clone()]);
+    assert!(render_to_string(&state, 80, 24).contains("2/4"));
+    open(&mut state, &store, NOTE);
+    update(&mut state, late);
+    assert_eq!(
+        render_to_string(&state, 80, 24).lines().next(),
+        Some("Onboarding")
+    );
+}
+
+#[test]
+fn deleted_and_unreadable_items_disable_editing() {
+    let (mut state, store, _dir) = common::fixture("store-damaged");
+    let id = open(&mut state, &store, "01M7W4N5KC");
+    ops::delete_item(
+        &store,
+        &state.shared.index,
+        &id,
+        ops::DeleteMode::Subtree,
+        "other",
+    )
+    .unwrap();
+    drive(&mut state, &store, [reload(&store)]);
+    assert!(keys(&mut state, &store, "e").is_empty());
+    assert!(render_to_string(&state, 80, 12).contains("not found"));
+    let path = &state.shared.index.unreadable()[0].path;
+    let id = path.item_id().unwrap();
+    drive(&mut state, &store, [Msg::OpenItem(id)]);
+    assert!(keys(&mut state, &store, "e").is_empty());
+    assert!(!render_to_string(&state, 80, 12).starts_with("loading"));
+}

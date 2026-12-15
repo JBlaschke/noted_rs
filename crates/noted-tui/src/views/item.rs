@@ -1,6 +1,6 @@
 //! The item, its stages and its links.
 
-use crossterm::event::{KeyCode, KeyModifiers};
+use crossterm::event::KeyCode;
 use noted_core::{Expect, Hash, ItemId, StageStatus, index::links, ops::StagesEdit};
 use ratatui::{
     Frame,
@@ -54,6 +54,7 @@ pub struct ItemState {
     cursor: usize,
     pending: Option<StagePrompt>,
     width: u16,
+    loading: bool,
 }
 
 impl ItemState {
@@ -70,6 +71,8 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         Msg::OpenItem(id) => {
             state.item = ItemState {
                 id: Some(*id),
+                loading: true,
+                pending: state.item.pending.take(),
                 ..Default::default()
             }
         }
@@ -80,11 +83,14 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 && Some(detail.hash) != hash
             {
                 state.item.detail = None;
-                if !state.shared.message.as_ref().is_some_and(|msg| msg.error) {
+                if state.view == OWNER
+                    && !state.shared.message.as_ref().is_some_and(|msg| msg.error)
+                {
                     state.shared.message = Some(Message::info("item changed; reloading"));
                 }
             }
             // Even an unchanged item can have new backlinks or locally available blobs.
+            state.item.loading = true;
             return Some(vec![Effect::LoadItem(id)]);
         }
         Msg::ItemLoaded(reply) if Some(reply.id) == state.item.id => {
@@ -98,15 +104,24 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                         && detail.item.id == reply.id =>
                 {
                     state.item.error = None;
+                    state.item.loading = false;
                     state.item.detail = Some(detail.clone());
                     rebuild(state);
                 }
                 Ok(_) if state.item.detail.is_some() => (), // Older than the displayed revision.
-                Ok(_) => state.item.error = Some("item changed since the index was read".into()),
-                Err(error) => {
+                Ok(_) => {
+                    let message = "item changed since the index was read";
+                    if state.item.error.as_deref() != Some(message) {
+                        state.item.error = Some(message.into());
+                        return Some(vec![Effect::Reload]);
+                    }
+                }
+                Err(error) if state.item.loading => {
                     state.item.detail = None;
                     state.item.error = Some(error.clone());
+                    state.item.loading = false;
                 }
+                Err(_) => (),
             }
         }
         Msg::Resize { .. } if state.item.detail.is_some() => rebuild(state),
@@ -278,15 +293,21 @@ fn rebuild(state: &mut State) {
         state.shared.size.0
     };
     let rows = rows(state, detail, width);
-    let old = state.item.target();
-    let cursor = rows
-        .iter()
-        .position(|r| r.target.is_some() && r.target.as_ref() == old)
-        .or_else(|| rows.iter().position(|r| r.target.is_some()))
-        .unwrap_or_default();
+    let cursor = selected_row(&state.item, &rows);
     state.item.rows = rows;
     state.item.cursor = cursor;
     state.item.width = width;
+}
+
+fn selected_row(item: &ItemState, rows: &[Row]) -> usize {
+    let old = item.rows.get(item.cursor);
+    rows.iter()
+        .position(|r| {
+            r.target.is_some()
+                && old.is_some_and(|old| r.target == old.target && r.section == old.section)
+        })
+        .or_else(|| rows.iter().position(|r| r.target.is_some()))
+        .unwrap_or_default()
 }
 
 fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
@@ -434,13 +455,12 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         return;
     };
     let resized;
-    let rows = if item.width == area.width {
-        &item.rows
+    let (rows, cursor) = if item.width == area.width {
+        (&item.rows, item.cursor)
     } else {
         resized = rows(state, detail, area.width.max(1));
-        &resized
+        (&resized, selected_row(item, &resized))
     };
-    let cursor = item.cursor.min(rows.len().saturating_sub(1));
     let start = (cursor + 1).saturating_sub(area.height.into());
     let lines: Vec<_> = rows
         .iter()
