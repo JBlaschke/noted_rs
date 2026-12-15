@@ -243,6 +243,139 @@ fn full_log_prevents_item_save() {
 }
 
 #[test]
+fn normalizing_metadata_preserves_nested_extensions_and_text() {
+    let (_dir, s, i) = fixture();
+    let id = i.roots()[2];
+    let path = DocPath::item(&id);
+    let (mut item, h) = load_item(&s, &id).unwrap();
+    item.body = "\r\n+++\n\0last".into();
+    let t = item.todo.as_mut().unwrap();
+    t.stages[0].extra.insert("external".into(), 42.into());
+    t.extra.insert("description".into(), "external data".into());
+    item.extra.insert("user-field".into(), true.into());
+    s.write(&path, &item.to_bytes(), Expect::Hash(h), ACTOR)
+        .unwrap();
+    let stale_state = String::from_utf8(item.to_bytes())
+        .unwrap()
+        .replace("state = \"open\"", "state = \"done\"");
+    fs::write(s.dir().join(path.as_str()), stale_state).unwrap();
+    update_item(
+        &s,
+        &id,
+        ItemPatch {
+            tags: Some(vec!["z".into(), "a".into(), "a".into()]),
+            ..Default::default()
+        },
+        Expect::Any,
+        ACTOR,
+    )
+    .unwrap();
+    let normalized = load_item(&s, &id).unwrap().0;
+    assert_eq!(normalized.extra, item.extra);
+    assert_eq!(normalized.todo, item.todo);
+    assert_eq!(normalized.body, item.body);
+    assert_eq!(normalized.tags, ["a", "z"]);
+    assert!(matches!(
+        events::parse(&log(&s, &id)).last().unwrap().kind,
+        EventKind::State {
+            from: TodoState::Done,
+            to: TodoState::Open
+        }
+    ));
+}
+
+#[test]
+fn invalid_user_fields_never_touch_docs_or_journal() {
+    let (_dir, s, i) = fixture();
+    let note = &i.roots()[0];
+    assert!(matches!(
+        rejected(&s, || update_item(
+            &s,
+            note,
+            ItemPatch {
+                due: Some(None),
+                ..Default::default()
+            },
+            Expect::Any,
+            ACTOR
+        )),
+        OpError::NotATodo(_)
+    ));
+    assert!(matches!(
+        rejected(&s, || add_resource(
+            &s,
+            note,
+            NewResource {
+                url: "relative/path".into(),
+                ..Default::default()
+            },
+            Expect::Any,
+            ACTOR
+        )),
+        OpError::Invalid(_)
+    ));
+    assert!(matches!(
+        rejected(&s, || create_item(
+            &s,
+            &i,
+            NewItem {
+                title: "two\nlines".into(),
+                ..Default::default()
+            },
+            ACTOR
+        )),
+        OpError::Invalid(_)
+    ));
+    let mut workflow = Workflow::simple();
+    workflow.stages.clear();
+    assert!(matches!(
+        rejected(&s, || save_workflow(
+            &s,
+            "new",
+            &workflow,
+            Expect::Absent,
+            ACTOR
+        )),
+        OpError::Invalid(_)
+    ));
+    fs::write(s.dir().join("workflows/broken.toml"), b"invalid").unwrap();
+    assert_eq!(list_workflows(&s).unwrap().len(), 2);
+}
+
+#[test]
+fn concurrent_any_updates_preserve_both_accepted_fields() {
+    let (_dir, s, i) = fixture();
+    let id = i.roots()[0];
+    let start = std::sync::Barrier::new(2);
+    let run = |patch| {
+        start.wait();
+        update_item(&s, &id, patch, Expect::Any, ACTOR)
+    };
+    std::thread::scope(|threads| {
+        let title = threads.spawn(|| {
+            run(ItemPatch {
+                title: Some("updated title".into()),
+                ..Default::default()
+            })
+        });
+        let body = run(ItemPatch {
+            body: Some("updated body".into()),
+            ..Default::default()
+        });
+        let title = title.join().unwrap();
+        let item = load_item(&s, &id).unwrap().0;
+        match title {
+            Ok(_) => assert_eq!(item.title, "updated title"),
+            Err(e) => assert!(e.is_stale()),
+        }
+        match body {
+            Ok(_) => assert_eq!(item.body, "updated body"),
+            Err(e) => assert!(e.is_stale()),
+        }
+    });
+}
+
+#[test]
 fn moves_refuse_actual_cycles_and_impossible_ties() {
     let (_dir, s, i) = fixture();
     let a = i.roots()[0];

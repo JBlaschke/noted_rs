@@ -324,14 +324,19 @@ fn change(
     let before = item.todo.as_ref().map(|t| (t.state, t.derived_state()));
     item.updated = jiff::Timestamp::now();
     let mut kinds: Vec<_> = edit(&mut item)?.into_iter().collect();
+    kinds.extend(state_event(before, &item));
+    save(store, &mut item, Expect::Hash(hash), kinds, actor)
+}
+
+fn state_event(before: Option<(TodoState, TodoState)>, item: &Item) -> Option<EventKind> {
     if let (Some((stored, derived)), Some(to)) =
         (before, item.todo.as_ref().map(Todo::derived_state))
         && (stored != to || derived != to)
     {
         let from = if derived != to { derived } else { stored };
-        kinds.push(EventKind::State { from, to });
+        return Some(EventKind::State { from, to });
     }
-    save(store, &mut item, Expect::Hash(hash), kinds, actor)
+    None
 }
 
 fn todo(item: &mut Item) -> Result<&mut Todo, OpError> {
@@ -369,10 +374,20 @@ fn gap(id: ItemId, left: Option<&Slot>, right: Option<&Slot>) -> Result<PosKey, 
     let a = left.map(|s| &s.0);
     let b = right.map(|s| &s.0);
     let middle = PosKey::between(a, b);
-    for key in [Some(&middle), a, b].into_iter().flatten() {
+    // The fractional allocator avoids trailing zeroes. Hand-written keys can leave
+    // a finite interval (e.g. A to A00), whose only interior keys end in zeroes.
+    let successor = || {
+        format!("{}0", a.map_or("", PosKey::as_str))
+            .parse::<PosKey>()
+            .ok()
+    };
+    for key in [Some(middle), a.cloned(), successor(), b.cloned()]
+        .into_iter()
+        .flatten()
+    {
         let candidate = (key.clone(), id);
         if left.is_none_or(|l| l < &candidate) && right.is_none_or(|r| &candidate < r) {
-            return Ok(key.clone());
+            return Ok(key);
         }
     }
     Err(invalid("position", "no key fits between these siblings"))
@@ -602,15 +617,14 @@ pub fn delete_item(
             item.position = gap(child, left.as_ref(), upper.first())?;
             left = Some((item.position.clone(), child));
             item.updated = jiff::Timestamp::now();
-            writes.extend(prepare(
-                store,
-                &mut item,
-                Expect::Hash(hash),
-                vec![EventKind::Moved {
-                    parent: root.parent,
-                }],
-                actor,
-            )?);
+            let mut kinds = vec![EventKind::Moved {
+                parent: root.parent,
+            }];
+            kinds.extend(state_event(
+                item.todo.as_ref().map(|t| (t.state, t.derived_state())),
+                &item,
+            ));
+            writes.extend(prepare(store, &mut item, Expect::Hash(hash), kinds, actor)?);
             deleted.remove(&child);
         }
     }
@@ -671,42 +685,48 @@ pub fn edit_stages(
 ) -> Result<Change, OpError> {
     change(store, id, expect, actor, |item| {
         let at = item.updated;
-        if let StagesEdit::Add { name, after } = edit {
-            let mut stage = Stage::new(&name);
-            stage.id = fresh_id(item);
-            stage.updated = Some(at);
-            let t = todo(item)?;
-            let i = match after {
-                Some(s) => stage_index(*id, t, &s)? + 1,
-                None => t.stages.len(),
-            };
-            t.stages.insert(i, stage);
-        } else {
-            let t = todo(item)?;
-            match edit {
-                StagesEdit::Rename { stage, name } => {
-                    let i = stage_index(*id, t, &stage)?;
-                    t.stages[i].name = name;
-                    t.stages[i].updated = Some(at);
+        match edit {
+            StagesEdit::Add { name, after } => {
+                let stage = Stage {
+                    id: fresh_id(item),
+                    name,
+                    status: StageStatus::NotStarted,
+                    note: None,
+                    updated: Some(at),
+                    extra: Default::default(),
+                };
+                let t = todo(item)?;
+                let i = match after {
+                    Some(s) => stage_index(*id, t, &s)? + 1,
+                    None => t.stages.len(),
+                };
+                t.stages.insert(i, stage);
+            }
+            StagesEdit::Rename { stage, name } => {
+                let t = todo(item)?;
+                let i = stage_index(*id, t, &stage)?;
+                t.stages[i].name = name;
+                t.stages[i].updated = Some(at);
+            }
+            StagesEdit::SetNote { stage, note } => {
+                let t = todo(item)?;
+                let i = stage_index(*id, t, &stage)?;
+                t.stages[i].note = note;
+                t.stages[i].updated = Some(at);
+            }
+            StagesEdit::Move { stage, to } => {
+                let t = todo(item)?;
+                let i = stage_index(*id, t, &stage)?;
+                let s = t.stages.remove(i);
+                t.stages.insert(to.min(t.stages.len()), s);
+            }
+            StagesEdit::Remove { stage } => {
+                let t = todo(item)?;
+                let i = stage_index(*id, t, &stage)?;
+                if t.stages.len() == 1 {
+                    return Err(OpError::LastStage);
                 }
-                StagesEdit::SetNote { stage, note } => {
-                    let i = stage_index(*id, t, &stage)?;
-                    t.stages[i].note = note;
-                    t.stages[i].updated = Some(at);
-                }
-                StagesEdit::Move { stage, to } => {
-                    let i = stage_index(*id, t, &stage)?;
-                    let s = t.stages.remove(i);
-                    t.stages.insert(to.min(t.stages.len()), s);
-                }
-                StagesEdit::Remove { stage } => {
-                    let i = stage_index(*id, t, &stage)?;
-                    if t.stages.len() == 1 {
-                        return Err(OpError::LastStage);
-                    }
-                    t.stages.remove(i);
-                }
-                StagesEdit::Add { .. } => unreachable!(),
+                t.stages.remove(i);
             }
         }
         Ok(None)
@@ -828,7 +848,9 @@ pub fn list_workflows(store: &Store) -> Result<Vec<(String, Workflow)>, OpError>
         if let Some(slug) = path.workflow_slug() {
             match load_workflow(store, slug) {
                 Ok(Some((workflow, _))) => result.push((slug.to_owned(), workflow)),
-                Ok(None) | Err(OpError::Unreadable { .. }) => (),
+                Ok(None)
+                | Err(OpError::Unreadable { .. })
+                | Err(OpError::Store(StoreError::TooLarge { .. })) => (),
                 Err(err) => return Err(err),
             }
         }
