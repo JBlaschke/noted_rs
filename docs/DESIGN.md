@@ -1515,6 +1515,9 @@ navigation, an editor outcome or a reported local failure abandons the pending p
 it does not cancel verification or cache repair. A successful preview retains the footer,
 including an editor's recovery path.
 
+**Changed:** SEC-5, DATA-1, CONF-5. `BlobSaved` identifies both successful and failed exports
+so an export can report its outcome alongside an already displayed recovery error.
+
 ```rust
 // app.rs
 pub struct TuiOptions { pub ascii: bool, pub actor: String, pub no_auto_sync: bool }   // Default
@@ -1538,7 +1541,7 @@ pub struct Shared {                       // Default; views read it and write on
     pub sync: SyncIndicator, pub message: Option<Message>, pub auto_sync_interval: Option<Duration>,
 }
 pub enum SyncIndicator { NoRemote, Unknown, Synced, Pending(usize), Syncing, Offline, Conflicts(usize) }   // Unknown: remote configured, status not yet known
-pub struct Message { pub text: String, pub error: bool, /* private shortcut-hint marker */ }
+pub struct Message { pub text: String, pub error: bool, /* private footer presentation */ }
 impl Message { pub fn info(text: impl Into<String>) -> Message; pub fn error(text: impl Into<String>) -> Message; }
 pub struct Snapshot { pub store_name: String, pub index: Arc<Index>, pub workflows: Vec<(String, Workflow)>,
                       pub default_workflow: String, pub seq: u64 }       // PartialEq compares the index by pointer
@@ -1563,7 +1566,7 @@ pub struct JobFailed { pub offline: bool, pub message: String }
 pub enum ConflictAction { Show, Restore, Drop }                           // Copy
 pub enum Msg {                            // PartialEq
     BlobOpened { request: u64, result: Result<String, String> }, // verified preview or failure for this request
-    BlobSaved,                            // explicit export completed
+    BlobSaved(Result<(), String>),        // outcome of an explicit export
     Key(crossterm::event::KeyEvent),
     Resize { width: u16, height: u16 },
     Tick(jiff::Timestamp),                // once a second
@@ -2062,6 +2065,10 @@ truncation. Other types are save-only. `s` in the preview asks for a new path an
 complete verified bytes without overwriting a file or launching a viewer. `Esc` returns to
 the underlying view. The original link remains separately selectable. Scrolling uses the rows
 available below the controls and above the actual footer, including wrapped errors.
+If the error would leave fewer than two rows for the preview, the footer shows a compact
+hint. `m` opens the full error at the current width; the same scroll keys, including `End`,
+read it. `m` or `Esc` returns to the same archive position. Saving reports the latest export
+outcome alongside an existing error without replacing its recovery path.
 
 | View | Content |
 |---|---|

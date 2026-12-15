@@ -174,8 +174,16 @@ pub struct Message {
     pub text: String,
     /// Whether it reports a failure.
     pub error: bool,
-    // Only the initial key hint varies with the view. None means the footer was cleared.
-    shortcuts: bool,
+    display: MessageDisplay,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MessageDisplay {
+    Normal,
+    Shortcuts,
+    ArchiveExport,
+    // Keep the current error (e.g. a draft path) alongside only the latest export result.
+    ErrorWithExport(String),
 }
 
 impl Message {
@@ -184,7 +192,7 @@ impl Message {
         Message {
             text: text.into(),
             error: false,
-            shortcuts: false,
+            display: MessageDisplay::Normal,
         }
     }
 
@@ -193,7 +201,7 @@ impl Message {
         Message {
             text: text.into(),
             error: true,
-            shortcuts: false,
+            display: MessageDisplay::Normal,
         }
     }
 }
@@ -399,8 +407,8 @@ pub enum Msg {
         /// Inert preview text, or why the archive could not be opened.
         result: Result<String, String>,
     },
-    /// An explicitly requested archive export completed.
-    BlobSaved,
+    /// Outcome of an explicitly requested archive export.
+    BlobSaved(Result<(), String>),
     /// A key press.
     Key(KeyEvent),
     /// The terminal has a new size.
@@ -515,6 +523,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
                 | Msg::Back
                 | Msg::Edited { .. }
                 | Msg::Failed(_)
+                | Msg::BlobSaved(Err(_))
                 | Msg::Quit
         )
     {
@@ -575,7 +584,21 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
                         Err(error) => state.shared.message = Some(Message::error(error)),
                     }
                 }
-                Msg::BlobSaved => state.shared.message = Some(Message::info("archive saved")),
+                Msg::BlobSaved(result) => {
+                    let mut outcome = match result {
+                        Ok(()) => Message::info("archive saved"),
+                        Err(err) => Message::error(err),
+                    };
+                    if let Some(current) = &mut state.shared.message
+                        && current.error
+                        && current.display != MessageDisplay::ArchiveExport
+                    {
+                        current.display = MessageDisplay::ErrorWithExport(outcome.text);
+                    } else {
+                        outcome.display = MessageDisplay::ArchiveExport;
+                        state.shared.message = Some(outcome);
+                    }
+                }
                 Msg::Reloaded(snapshot) => state.shared.reload(snapshot),
                 Msg::Failed(error) => state.shared.message = Some(Message::error(error)),
                 Msg::Go(view) => state.go(*view),
@@ -719,7 +742,14 @@ pub fn view(state: &State, frame: &mut Frame) {
     draw_frame(state, frame, draw_body);
 }
 
-pub(crate) fn frame_parts(state: &State, area: Rect) -> ([Rect; 2], Vec<Line<'_>>) {
+pub(crate) struct FrameParts<'a> {
+    pub(crate) body: Rect,
+    status: Rect,
+    footer: Vec<Line<'a>>,
+    pub(crate) details: Vec<Line<'a>>,
+}
+
+pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
     let shared = &state.shared;
     let sync = match shared.sync {
         SyncIndicator::Synced => "synced".to_string(),
@@ -735,7 +765,10 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> ([Rect; 2], Vec<Line<'_>
         spans.extend([Span::raw(" | "), Span::raw(sync)]);
     }
     if let Some(msg) = &shared.message {
-        let text = if msg.shortcuts && state.view == ViewId::Search {
+        if let MessageDisplay::ErrorWithExport(outcome) = &msg.display {
+            spans.extend([Span::raw(" | "), Span::raw(outcome)]);
+        }
+        let text = if msg.display == MessageDisplay::Shortcuts && state.view == ViewId::Search {
             "F1 help   Enter open   Esc back"
         } else {
             &msg.text
@@ -753,30 +786,55 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> ([Rect; 2], Vec<Line<'_>
         ]);
     }
     let line = Line::from(spans);
-    let lines = if shared.message.as_ref().is_some_and(|m| m.error) {
+    let error = shared.message.as_ref().filter(|msg| msg.error);
+    let lines = if error.is_some() {
         crate::theme::wrap(&line, area.width.max(1))
     } else {
         vec![line]
     };
-    let height = lines.len().min(usize::from(area.height)) as u16;
-    (
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(height)]).areas(area),
-        lines,
-    )
+    // The preview needs a controls row and a content row (or the two-line Save as prompt).
+    let (footer, details) = if let Some(preview) = &state.preview
+        && let Some(error) = error
+        && (preview.reading_details() || lines.len() > usize::from(area.height.saturating_sub(2)))
+    {
+        let hint = if preview.reading_details() {
+            Line::from("m / Esc: back to archive")
+        } else if let MessageDisplay::ErrorWithExport(outcome) = &error.display {
+            Line::from(vec![Span::raw("m: details | "), Span::raw(outcome)])
+        } else {
+            Line::from("m: read error details")
+        };
+        (vec![hint], lines)
+    } else {
+        (lines, vec![])
+    };
+    let height = footer.len().min(usize::from(area.height)) as u16;
+    let [body, status] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(height)]).areas(area);
+    FrameParts {
+        body,
+        status,
+        footer,
+        details,
+    }
 }
 
 fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame, Rect)) {
     let shared = &state.shared;
-    let ([body, status], lines) = frame_parts(state, frame.area());
+    let parts = frame_parts(state, frame.area());
+    let body = parts.body;
     if let Some(preview) = &state.preview {
-        preview.draw(&shared.theme, frame, body);
+        preview.draw(&shared.theme, frame, body, &parts.details);
     } else {
         body_view(state, frame, body);
         if let Some(prompt) = &state.prompt {
             prompt::draw(prompt, &shared.theme, frame, body);
         }
     }
-    frame.render_widget(Paragraph::new(lines).style(shared.theme.selected()), status);
+    frame.render_widget(
+        Paragraph::new(parts.footer).style(shared.theme.selected()),
+        parts.status,
+    );
 }
 
 /// Opens the terminal and runs the event loop until the user quits. The terminal is restored
@@ -1081,7 +1139,7 @@ impl State {
         state.shared.actor.clone_from(&opts.actor);
         state.shared.theme.ascii = opts.ascii;
         state.shared.message = Some(Message {
-            shortcuts: true,
+            display: MessageDisplay::Shortcuts,
             ..Message::info(keymap::navigation_hint())
         });
         if has_remote {

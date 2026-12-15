@@ -238,7 +238,7 @@ impl StoreJobs {
         Ok(text)
     }
 
-    fn save_blob(&self, hash: noted_core::Hash, path: &Path) -> anyhow::Result<Msg> {
+    fn save_blob(&self, hash: noted_core::Hash, path: &Path) -> anyhow::Result<()> {
         use noted_core::limits::MAX_BLOB_BYTES;
         let source = self.open_blob(hash)?;
         let parent = path
@@ -262,7 +262,7 @@ impl StoreJobs {
         anyhow::ensure!(digest.finish() == hash, "archive changed while saving");
         output.as_file().sync_all()?;
         output.persist_noclobber(path)?;
-        Ok(Msg::BlobSaved)
+        Ok(())
     }
     /// Jobs on `store`, with `actor` as the name of every change.
     pub fn new(store: Store, actor: &str) -> StoreJobs {
@@ -326,9 +326,9 @@ impl Jobs for StoreJobs {
                 request,
                 result: self.preview_blob(hash).map_err(|err| err.to_string()),
             },
-            Job::SaveBlob(hash, path) => self
-                .save_blob(hash, &path)
-                .unwrap_or_else(|e| Msg::Failed(e.to_string())),
+            Job::SaveBlob(hash, path) => {
+                Msg::BlobSaved(self.save_blob(hash, &path).map_err(|e| e.to_string()))
+            }
             Job::Sync => {
                 let _ = progress.send(Msg::SyncStarted);
                 Msg::SyncDone(Box::new(self.sync().map_err(failed)))

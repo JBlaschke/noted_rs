@@ -129,12 +129,112 @@ fn end_reaches_final_archive_row_above_wrapped_export_error() {
         panic!("missing export")
     };
     let failed = worker.run(save.clone(), &tx);
-    assert!(matches!(failed, Msg::Failed(_)));
+    assert!(matches!(failed, Msg::BlobSaved(Err(_))));
     drive(&mut state, &store, [failed, end]);
     let screen = render_to_string(&state, 32, 7);
     assert!(state.shared.message.as_ref().unwrap().error);
+    assert!(
+        screen.contains("資料集資料集資料集") && !screen.contains("m: read error details"),
+        "{screen}"
+    );
     assert!(screen.contains("account=p0042"), "{screen}");
     assert_eq!(std::fs::read(dest).unwrap(), b"original");
+}
+
+#[test]
+fn narrow_preview_and_save_keep_the_full_recovery_error_readable() {
+    use noted_tui::worker::{Job, Jobs, StoreJobs};
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = open(&mut state, &store, TODO);
+    let path: String = (0..24).map(|i| format!("/資料-{i:02}-fixture")).collect();
+    let error = format!("draft retained at {path}/original.md");
+    state.shared.store_name = "fixture".into();
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Edited {
+                id,
+                result: Err(error.clone()),
+            },
+            Msg::Resize {
+                width: 80,
+                height: 24,
+            },
+        ],
+    );
+    let (request, hash) = requested_blob(keys(&mut state, &store, "\t\tjo"));
+    let mut jobs = StoreJobs::new(store.clone(), "fixture");
+    let tx = std::sync::mpsc::channel().0;
+    drive(
+        &mut state,
+        &store,
+        [jobs.run(Job::OpenBlob { request, hash }, &tx)],
+    );
+    let wide = render_to_string(&state, 80, 24);
+    assert!(wide.contains("archive preview") && wide.contains("original.md"));
+    drive(
+        &mut state,
+        &store,
+        [Msg::Resize {
+            width: 32,
+            height: 7,
+        }],
+    );
+    let narrow = render_to_string(&state, 32, 7);
+    assert!(
+        narrow.contains("s save")
+            && narrow.contains("sacctmgr")
+            && narrow.contains("m: read error details"),
+        "{narrow}"
+    );
+    let end = Msg::Key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+    drive(&mut state, &store, [end.clone()]);
+    let at_end = render_to_string(&state, 32, 7);
+    assert!(at_end.contains("account=p0042"));
+
+    keys(&mut state, &store, "m");
+    // Read the visible rows, then the newly revealed row after each scroll, just as a reader can.
+    let mut page = render_to_string(&state, 32, 7);
+    assert!(page.contains("j/k scroll") && page.contains("back to archive"));
+    let mut read: String = page.lines().skip(1).take(5).collect();
+    loop {
+        keys(&mut state, &store, "j");
+        let next = render_to_string(&state, 32, 7);
+        if page == next {
+            break;
+        }
+        read.push_str(next.lines().nth(5).unwrap());
+        page = next;
+    }
+    assert!(read.contains(&error), "{read}");
+    keys(&mut state, &store, "\x1b");
+    assert_eq!(render_to_string(&state, 32, 7), at_end);
+
+    keys(&mut state, &store, "s");
+    assert!(render_to_string(&state, 32, 7).contains("save raw archive as"));
+    let exports = tempfile::tempdir().unwrap();
+    let dest = exports.path().join("recovered.html");
+    let effects = keys(&mut state, &store, &format!("{}\n", dest.display()));
+    let [Effect::Job(save)] = effects.as_slice() else {
+        panic!("missing export")
+    };
+    for expected_success in [true, false] {
+        let result = jobs.run(save.clone(), &tx);
+        assert!(matches!(&result, Msg::BlobSaved(outcome) if outcome.is_ok() == expected_success));
+        drive(&mut state, &store, [result]);
+        assert_eq!(noted_core::Hash::of(&std::fs::read(&dest).unwrap()), hash);
+        assert_eq!(state.shared.message.as_ref().unwrap().text, error);
+        keys(&mut state, &store, "m");
+        drive(&mut state, &store, [end.clone()]);
+        assert!(
+            render_to_string(&state, 32, 7)
+                .replace('\n', "")
+                .contains("original.md")
+        );
+        keys(&mut state, &store, "m");
+        assert!(render_to_string(&state, 32, 7).contains("account=p0042"));
+    }
 }
 
 #[test]
@@ -334,10 +434,10 @@ fn binary_archive_exports_only_to_an_explicit_new_path() {
     let effects = keys(&mut state, &store, &format!("s{}\n", dest.display()));
     assert_eq!(effects, [Effect::Job(Job::SaveBlob(hash, dest.clone()))]);
     let save = || Job::SaveBlob(hash, dest.clone());
-    assert!(matches!(worker.run(save(), &tx), Msg::BlobSaved));
+    assert!(matches!(worker.run(save(), &tx), Msg::BlobSaved(Ok(()))));
     assert_eq!(std::fs::read(&dest).unwrap(), bytes);
     std::fs::write(&dest, b"existing").unwrap();
-    assert!(matches!(worker.run(save(), &tx), Msg::Failed(_)));
+    assert!(matches!(worker.run(save(), &tx), Msg::BlobSaved(Err(_))));
     assert_eq!(std::fs::read(dest).unwrap(), b"existing");
 }
 
