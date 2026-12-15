@@ -28,6 +28,7 @@ pub struct AppState {
 
 struct Inner {
     store: Store,
+    uploads: Arc<tokio::sync::Semaphore>,
     config: ServerConfig,
     hosts: Vec<String>,
     loopback: bool,
@@ -98,6 +99,7 @@ impl AppState {
             auth: Arc::new(auth),
             inner: Arc::new(Inner {
                 store: store.clone(),
+                uploads: Arc::new(tokio::sync::Semaphore::new(limits::MAX_BLOB_UPLOADS)),
                 config: cfg.config.clone(),
                 hosts,
                 loopback,
@@ -116,6 +118,11 @@ impl AppState {
 
     pub(crate) fn auth(&self) -> &crate::auth::Auth {
         &self.auth
+    }
+    pub(crate) fn upload_slot(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, tokio::sync::TryAcquireError> {
+        self.inner.uploads.clone().try_acquire_owned()
     }
     pub(crate) fn loopback(&self) -> bool {
         self.inner.loopback

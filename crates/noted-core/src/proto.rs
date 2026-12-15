@@ -114,6 +114,10 @@ pub mod code {
     pub const STALE: &str = "stale";
     /// 413: the body is larger than the limit.
     pub const TOO_LARGE: &str = "too_large";
+    /// 503: all blob upload slots are in use.
+    pub const UPLOAD_BUSY: &str = "upload_busy";
+    /// 408: the absolute blob body deadline expired.
+    pub const UPLOAD_TIMEOUT: &str = "upload_timeout";
     /// 422: the bytes are not valid for the doc, or a blob does not have the named hash.
     pub const INVALID: &str = "invalid";
     /// 428: a `PUT` or `DELETE` of a doc without `If-Match` or `If-None-Match`.

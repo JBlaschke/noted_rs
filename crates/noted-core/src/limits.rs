@@ -6,6 +6,10 @@ use std::time::Duration;
 pub const MAX_DOC_BYTES: u64 = 1 << 20;
 /// Largest blob in bytes: 64 MiB.
 pub const MAX_BLOB_BYTES: u64 = 64 << 20;
+/// Most simultaneous blob uploads to one server, including unfinished disk writes.
+pub const MAX_BLOB_UPLOADS: usize = 2;
+/// Absolute time budget for receiving a blob body.
+pub const BLOB_UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 /// Most entries in one page of changes.
 pub const MAX_CHANGE_PAGE: usize = 1000;
 /// Largest form body the web pages accept, in bytes (a doc plus the other fields).

@@ -1061,6 +1061,8 @@ pub mod code {                            // the values of ErrorDetail::code, wi
     pub const NOT_FOUND: &str = "not_found";                              // 404
     pub const STALE: &str = "stale";                                      // 412
     pub const TOO_LARGE: &str = "too_large";                              // 413
+    pub const UPLOAD_BUSY: &str = "upload_busy";                          // 503
+    pub const UPLOAD_TIMEOUT: &str = "upload_timeout";                    // 408
     pub const INVALID: &str = "invalid";                                  // 422
     pub const PRECONDITION_REQUIRED: &str = "precondition_required";      // 428
     pub const BAD_REQUEST: &str = "bad_request";                          // 400
@@ -1274,6 +1276,7 @@ pub enum ArchiveError {                   // not Clone; no successful archive, b
     BadUrl(String),                       // not an absolute http or https URL
     Forbidden { url: String, addr: std::net::IpAddr },     // the address rules of §8 step 1
     Resolve { host: String, reason: String },
+    ResolverBusy,                         // all archive resolver workers are occupied (§8)
     TooManyRedirects,
     TooLarge { limit: u64 },
     Timeout(Duration),
@@ -1329,7 +1332,7 @@ pub struct ServeConfig { pub store: Store, pub bind: String, pub config: ServerC
 pub struct RunningServer { /* private */ }                               // not Clone
 impl RunningServer {
     pub fn local_addr(&self) -> SocketAddr;                              // the real port when the bind had port 0
-    pub fn url(&self) -> String;                                         // "http://127.0.0.1:7890"
+    pub fn url(&self) -> String;                                         // public HTTPS origin, else local HTTP URL
     pub async fn shutdown(self) -> anyhow::Result<()>;                   // as on SIGTERM (§10.1), then waits
     pub async fn wait(self) -> anyhow::Result<()>;
 }
@@ -1345,7 +1348,7 @@ pub struct ServerConfig {                 // Default; serde; unknown keys are er
 }
 pub struct UserEntry { pub name: String, pub password_hash: String }     // argon2id, PHC form
 pub struct TokenEntry { pub name: String, pub sha256: String }           // 64 lower-case hex digits
-pub struct ArchiveSection { pub allow_private: bool }                    // Default = false
+pub struct ArchiveSection { pub allow_private: bool, pub max_bytes: Option<u64> } // defaults: false, 50 MiB
 impl ServerConfig {
     pub fn parse(bytes: &[u8]) -> Result<ServerConfig, FormatError>;
     pub fn to_bytes(&self) -> Vec<u8>;
@@ -1408,7 +1411,7 @@ pub fn stream(state: &AppState, with_paths: bool) -> Response;           // the 
 // api.rs: one handler per route of §7.1
 pub use crate::auth::BearerAuth as Bearer; // WP-41 opts in to dispatch with this alias, replacing its stub struct and extractor
 pub enum ApiError { Unauthorized, NotFound, PreconditionRequired, BadRequest(String),
-                    Store(StoreError) }   // IntoResponse: the error body of §7.1
+                    UploadBusy, UploadTimeout, Store(StoreError) }   // IntoResponse: the error body of §7.1
 pub async fn info(State<AppState>, Bearer) -> Result<Response, ApiError>;
 pub async fn changes(State<AppState>, Bearer, Query<ChangesQuery>) -> Result<Response, ApiError>;
 pub async fn get_doc(State<AppState>, Bearer, Path<String>) -> Result<Response, ApiError>;
@@ -1781,6 +1784,12 @@ Errors are `{"error":{"code":"…","message":"…"}}`.
 | `HEAD` / `GET /api/v1/blobs/{sha256}` | | 200 or 404; `GET` supports `Range` |
 | `PUT /api/v1/blobs/{sha256}` | bytes | 201 or 200 if present; 422 when the hash does not match |
 | `GET /api/v1/events` | | SSE: `hello {seq}`, `changed {seq}`, keep-alive comment every 15 s |
+
+**Changed:** SEC-7: a server reserves one of two blob upload slots before creating a temporary
+writer (503 `upload_busy` if full). The body has a five-minute absolute deadline (408
+`upload_timeout`); between chunks no blocking worker waits for the network. Only a complete,
+hash-verified body is installed. On error or cancellation the temporary writer is discarded;
+in-flight disk work retains its slot through cleanup.
 
 `info` and `changes` use `Store::feed_info` and `feed_changes`: short shared observations
 that refuse pending store operations and leave private files untouched. They sync unread
