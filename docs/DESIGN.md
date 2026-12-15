@@ -1089,6 +1089,9 @@ Rules of the ops:
   `Before` and `After` refer to the anchor under its parent in the caller's index. If it
   disappeared or changed parent, return `Stale` for the anchor; guard that relationship
   through commit, including after any replan.
+  If the usual position key makes the normalized item too large, use a shorter fitting key
+  (including a neighbour's key when the id fits) before rejecting it for size. This also
+  applies to children positioned during reparenting.
 * `move_item` refuses to put an item under itself or a descendant (`Cycle`). `delete_item` with
   `DeleteMode::Subtree` deletes descendants too; `DeleteMode::Reparent` moves the children to
   the deleted item's parent, in its place, first. Both also delete the event logs. The returned

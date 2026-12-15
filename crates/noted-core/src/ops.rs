@@ -248,14 +248,26 @@ fn prepare(
     expected: Option<Hash>,
     kinds: Vec<EventKind>,
     actor: &str,
+    window: Option<&PositionWindow>,
 ) -> Result<Vec<BatchDoc>, OpError> {
     item.normalize();
     validate_item(item)?;
-    let mut writes = vec![write_doc(
-        DocPath::item(&item.id),
-        expected,
-        item.to_bytes(),
-    )?];
+    let mut bytes = item.to_bytes();
+    if bytes.len() as u64 > MAX_DOC_BYTES
+        && let Some(window) = window
+    {
+        // Position keys are ASCII alphanumerics in an unescaped TOML string. Replacing
+        // the key changes the normalized document length by exactly the key-length delta.
+        let overhead = bytes.len() - item.position.as_str().len();
+        let budget = (MAX_DOC_BYTES as usize).saturating_sub(overhead);
+        item.position = window
+            .bounded_key(item.id, budget)
+            .ok_or(StoreError::TooLarge {
+                limit: MAX_DOC_BYTES,
+            })?;
+        bytes = item.to_bytes();
+    }
+    let mut writes = vec![write_doc(DocPath::item(&item.id), expected, bytes)?];
     if !kinds.is_empty() {
         let path = DocPath::events(&item.id);
         let (mut bytes, expect) = store
@@ -308,7 +320,7 @@ fn save(
     kinds: Vec<EventKind>,
     actor: &str,
 ) -> Result<Change, OpError> {
-    let writes = prepare(store, item, expected, kinds, actor)?;
+    let writes = prepare(store, item, expected, kinds, actor, None)?;
     apply(store, &writes, actor)?
         .into_iter()
         .next()
@@ -397,6 +409,42 @@ fn fresh_id(item: &Item) -> String {
 
 type Slot = (PosKey, ItemId);
 
+struct PositionWindow {
+    left: Option<Slot>,
+    right: Option<Slot>,
+}
+
+impl PositionWindow {
+    fn bounded_key(&self, id: ItemId, budget: usize) -> Option<PosKey> {
+        if budget == 0 {
+            return None;
+        }
+        let fits = |key: &PosKey| {
+            let slot = (key, id);
+            key.as_str().len() <= budget
+                && self.left.as_ref().is_none_or(|(k, i)| (k, *i) < slot)
+                && self.right.as_ref().is_none_or(|(k, i)| slot < (k, *i))
+        };
+        for (key, _) in self.left.iter().chain(self.right.iter()) {
+            if fits(key) {
+                return Some(key.clone());
+            }
+        }
+        // Find the least key strictly above the lower boundary within the budget. If
+        // even this key exceeds the upper boundary, no bounded interior key can fit.
+        let lower = self.left.as_ref().map_or("", |(k, _)| k.as_str());
+        let text = if lower.len() < budget {
+            format!("{lower}0")
+        } else {
+            let prefix = &lower[..budget];
+            let i = prefix.bytes().rposition(|b| b < b'z')?;
+            let next = (prefix.as_bytes()[i] + 1..=b'z').find(u8::is_ascii_alphanumeric)?;
+            format!("{}{}", &prefix[..i], char::from(next))
+        };
+        text.parse::<PosKey>().ok().filter(fits)
+    }
+}
+
 fn gap(id: ItemId, left: Option<&Slot>, right: Option<&Slot>) -> Result<PosKey, OpError> {
     let a = left.map(|s| &s.0);
     let b = right.map(|s| &s.0);
@@ -443,8 +491,7 @@ fn placement(
     index: &Index,
     id: ItemId,
     to: Placement,
-    preferred: Option<&Slot>,
-) -> Result<(Option<ItemId>, PosKey), OpError> {
+) -> Result<(Option<ItemId>, PositionWindow), OpError> {
     let parent = match to {
         Placement::First(p) | Placement::Last(p) => p,
         Placement::Before(peer) | Placement::After(peer) => {
@@ -465,13 +512,13 @@ fn placement(
         }
     };
     let (left, right) = slots.split_at(i);
-    if let Some(slot) = preferred
-        && left.last().is_none_or(|l| l < slot)
-        && right.first().is_none_or(|r| slot < r)
-    {
-        return Ok((parent, slot.0.clone()));
-    }
-    Ok((parent, gap(id, left.last(), right.first())?))
+    Ok((
+        parent,
+        PositionWindow {
+            left: left.last().cloned(),
+            right: right.first().cloned(),
+        },
+    ))
 }
 
 fn check_parent(index: &Index, id: ItemId, parent: Option<ItemId>) -> Result<(), OpError> {
@@ -492,7 +539,7 @@ fn current_placement(
     index: &Index,
     id: ItemId,
     to: Placement,
-) -> Result<(Option<ItemId>, PosKey), OpError> {
+) -> Result<(Option<ItemId>, PositionWindow), OpError> {
     if let Placement::Before(peer) | Placement::After(peer) = to {
         let previous = index.get(&peer).ok_or(OpError::NotFound(peer))?;
         let current = live.get(&peer);
@@ -505,10 +552,7 @@ fn current_placement(
             return Err(StoreError::Stale { path, current }.into());
         }
     }
-    let preferred = placement(index, id, to, None)
-        .ok()
-        .map(|(_, key)| (key, id));
-    placement(live, id, to, preferred.as_ref())
+    placement(live, id, to)
 }
 
 fn dependency(path: DocPath, hash: Hash) -> BatchDoc {
@@ -574,7 +618,8 @@ pub fn create_item(
 ) -> Result<(ItemId, Change), OpError> {
     let id = ItemId::generate();
     let mut changes = tree_commit(store, actor, |live| {
-        let (parent, position) = current_placement(store, live, index, id, new.place)?;
+        let (parent, window) = current_placement(store, live, index, id, new.place)?;
+        let position = gap(id, window.left.as_ref(), window.right.as_ref())?;
         let mut docs = tree_dependencies(live, id, parent, true);
         let todo = if new.kind == Kind::Todo {
             let slug = match &new.workflow {
@@ -627,6 +672,7 @@ pub fn create_item(
             None,
             vec![EventKind::Created],
             actor,
+            Some(&window),
         )?);
         Ok(docs)
     })?;
@@ -695,6 +741,7 @@ pub fn save_edited_item(
                 Some(expected),
                 events.clone(),
                 actor,
+                None,
             )?);
             Ok(docs)
         })?;
@@ -751,7 +798,8 @@ pub fn move_item(
     let (original, hash) = checked_item(store, id, expect)?;
     let mut changes = tree_commit(store, actor, |live| {
         let mut item = original.clone();
-        let (parent, position) = current_placement(store, live, index, *id, to)?;
+        let (parent, window) = current_placement(store, live, index, *id, to)?;
+        let position = gap(*id, window.left.as_ref(), window.right.as_ref())?;
         let mut docs = tree_dependencies(live, *id, parent, true);
         let moved = item.parent != parent;
         item.parent = parent;
@@ -765,7 +813,14 @@ pub fn move_item(
             original.todo.as_ref().map(|t| (t.state, t.derived_state())),
             &item,
         ));
-        docs.extend(prepare(store, &mut item, Some(hash), kinds, actor)?);
+        docs.extend(prepare(
+            store,
+            &mut item,
+            Some(hash),
+            kinds,
+            actor,
+            Some(&window),
+        )?);
         Ok(docs)
     })?;
     changes.pop().ok_or(OpError::NotFound(*id))
@@ -834,14 +889,16 @@ pub fn delete_item(
             let peers = siblings(live, root.parent, *id);
             let split = peers.partition_point(|s| s < &(root.position.clone(), *id));
             let (lower, upper) = peers.split_at(split);
-            let mut left = lower.last().cloned();
+            let mut window = PositionWindow {
+                left: lower.last().cloned(),
+                right: upper.first().cloned(),
+            };
             for (_, child) in siblings(live, Some(*id), *id) {
                 let hash = expected[&child];
                 let (mut item, _) = checked_item(store, &child, Expect::Hash(hash))?;
                 check_parent(live, child, root.parent)?;
                 item.parent = root.parent;
-                item.position = gap(child, left.as_ref(), upper.first())?;
-                left = Some((item.position.clone(), child));
+                item.position = gap(child, window.left.as_ref(), window.right.as_ref())?;
                 item.updated = jiff::Timestamp::now();
                 let mut kinds = vec![EventKind::Moved {
                     parent: root.parent,
@@ -850,7 +907,15 @@ pub fn delete_item(
                     item.todo.as_ref().map(|t| (t.state, t.derived_state())),
                     &item,
                 ));
-                writes.extend(prepare(store, &mut item, Some(hash), kinds, actor)?);
+                writes.extend(prepare(
+                    store,
+                    &mut item,
+                    Some(hash),
+                    kinds,
+                    actor,
+                    Some(&window),
+                )?);
+                window.left = Some((item.position.clone(), child));
                 deleted.remove(&child);
             }
         }
@@ -1493,6 +1558,85 @@ mod tests {
         assert_eq!(gap(id, Some(&left), Some(&right)).unwrap().as_str(), "A0");
         let right = slot("00", 2);
         assert_eq!(gap(id, None, Some(&right)).unwrap().as_str(), "0");
+    }
+
+    #[test]
+    fn full_sized_move_uses_the_boundary_only_if_the_id_fits() {
+        for can_share in [true, false] {
+            let (_dir, s) = setup();
+            let a = add(&s, None);
+            let b = add(&s, None);
+            let (moving, anchor) = if can_share {
+                (a.max(b), a.min(b))
+            } else {
+                (a.min(b), a.max(b))
+            };
+            let set_key = |id, key: &str, fill| {
+                let (mut item, hash) = load_item(&s, &id).unwrap();
+                item.position = key.parse().unwrap();
+                if fill {
+                    item.body = "x".into();
+                    let extra = MAX_DOC_BYTES as usize - item.to_bytes().len();
+                    item.body.push_str(&"x".repeat(extra));
+                    assert_eq!(item.to_bytes().len() as u64, MAX_DOC_BYTES);
+                }
+                s.write(
+                    &DocPath::item(&id),
+                    &item.to_bytes(),
+                    Expect::Hash(hash),
+                    "fixture",
+                )
+                .unwrap()
+                .hash
+                .unwrap()
+            };
+            let anchor_hash = set_key(anchor, "z", false);
+            let hash = set_key(moving, "U", true);
+            let log = s.read(&DocPath::events(&moving)).unwrap();
+            let head = s.plan_head().unwrap();
+            let result = move_item(
+                &s,
+                &Index::build(&s).unwrap(),
+                &moving,
+                Placement::After(anchor),
+                Expect::Hash(hash),
+                "move",
+            );
+            if can_share {
+                result.unwrap();
+                let live = Index::build(&s).unwrap();
+                assert_eq!(live.roots(), &[anchor, moving]);
+                assert_eq!(live.get(&moving).unwrap().position.as_str(), "z");
+                assert_eq!(
+                    s.read(&DocPath::item(&moving)).unwrap().unwrap().0.len() as u64,
+                    MAX_DOC_BYTES
+                );
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(OpError::Store(StoreError::TooLarge { .. }))
+                ));
+                assert_eq!(s.plan_head().unwrap(), head);
+                assert_eq!(load_item(&s, &moving).unwrap().1, hash);
+            }
+            assert_eq!(load_item(&s, &anchor).unwrap().1, anchor_hash);
+            assert_eq!(s.read(&DocPath::events(&moving)).unwrap(), log);
+        }
+    }
+
+    #[test]
+    fn bounded_key_can_shorten_an_interior_key_when_neither_neighbour_fits() {
+        let window = PositionWindow {
+            left: Some(slot("9zz", 5)),
+            right: Some(slot("A00", 2)),
+        };
+        assert_eq!(
+            window
+                .bounded_key(ItemId::from_parts(0, 3), 1)
+                .unwrap()
+                .as_str(),
+            "A"
+        );
     }
 
     #[test]
