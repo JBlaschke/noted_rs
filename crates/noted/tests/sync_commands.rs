@@ -233,7 +233,7 @@ fn clone_edit_sync_then_inspect_restore_and_drop() {
 }
 
 #[test]
-fn remote_show_validates_manual_configuration_before_display() {
+fn remote_show_and_status_validate_manual_configuration_before_display() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let store = Store::init(dir, "test").unwrap();
@@ -241,7 +241,22 @@ fn remote_show_validates_manual_configuration_before_display() {
     let configure = |url: &str| {
         fs::write(&path, format!("device = 'test'\n[remote]\nurl = '{url}'\n")).unwrap();
     };
+    let json_status =
+        || serde_json::from_str::<Value>(&output(dir, &["status", "--json"])).unwrap();
+    assert_eq!(json_status()["remote"], Value::Null);
+    assert!(
+        output(dir, &["status"])
+            .lines()
+            .any(|s| s == "remote: none")
+    );
     configure("https://EXAMPLE.invalid:443/notes/");
+    noted_sync::state::save_token(&store, Some(TOKEN)).unwrap();
+    assert_eq!(json_status()["remote"], "https://example.invalid/notes");
+    assert!(
+        output(dir, &["status"])
+            .lines()
+            .any(|s| s == "remote: https://example.invalid/notes")
+    );
     assert_eq!(
         output(dir, &["remote", "show"]).trim(),
         "https://example.invalid/notes"
@@ -256,7 +271,17 @@ fn remote_show_validates_manual_configuration_before_display() {
     }
     configure(&format!("https://example.invalid/{TOKEN}"));
     noted_sync::state::save_token(&store, Some(TOKEN)).unwrap();
-    assert!(run(dir, &["remote", "show"], "", 1).is_empty());
+    for args in [&["remote", "show"][..], &["status"], &["status", "--json"]] {
+        assert!(run(dir, args, "", 1).is_empty());
+    }
+
+    configure("https://example.invalid/notes");
+    fs::write(
+        store.state_dir().join("credentials.toml"),
+        format!("token = {TOKEN}"),
+    )
+    .unwrap();
+    assert!(run(dir, &["status", "--json"], "", 1).is_empty());
 
     fs::write(path, format!("[remote]\nurl = '{TOKEN}\n")).unwrap();
     assert!(run(dir, &["remote", "show"], "", 1).is_empty());

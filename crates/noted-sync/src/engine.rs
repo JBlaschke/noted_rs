@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use noted_core::config::{self, BlobPolicy, LocalConfig, StoreConfig};
+use noted_core::config::{self, BlobPolicy, StoreConfig};
 use noted_core::{
     BlobMeta, DocKind, DocPath, Expect, Hash, Item, ItemId, Store, StoreError, Workflow, limits,
     merge3, proto,
@@ -234,12 +234,11 @@ pub fn sync(
 /// The sync state of the store. Contacts no server.
 pub fn status(store: &Store) -> Result<SyncStatus, SyncError> {
     let _lock = state::lock(store)?;
-    let cfg = LocalConfig::load(store.dir()).map_err(|_| {
-        invalid(
-            &store.state_dir().join("local.toml"),
-            "invalid local configuration",
-        )
-    })?;
+    let remote = match crate::remote::open_remote(store) {
+        Ok(remote) => Some(remote.url().to_owned()),
+        Err(SyncError::NoRemote) => None,
+        Err(error) => return Err(error),
+    };
     let state = SyncState::load(store)?;
     let local = store.list()?.into_iter().collect();
     let mut pending = differences(&local, state.as_ref());
@@ -248,10 +247,7 @@ pub fn status(store: &Store) -> Result<SyncStatus, SyncError> {
         pending.insert(path);
     }
     Ok(SyncStatus {
-        remote: cfg
-            .remote
-            .map(|r| crate::remote::base_url(&r.url))
-            .transpose()?,
+        remote,
         last_sync: state.as_ref().and_then(|s| s.last_sync),
         last_seq: state.map_or(0, |s| s.last_seq),
         pending: pending.into_iter().collect(),
