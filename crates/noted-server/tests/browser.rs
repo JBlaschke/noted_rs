@@ -28,7 +28,7 @@ async fn dashboard_screenshots() {
     for _ in 0..8 {
         let child = ops::NewItem {
             kind: Kind::Note,
-            title: "long-unbroken-label".repeat(8),
+            title: "unbroken".repeat(22),
             place: ops::Placement::Last(Some(parent)),
             tags: vec![],
             body: String::new(),

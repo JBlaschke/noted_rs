@@ -39,6 +39,7 @@ body {
   padding-inline: clamp(.5rem, 3vw, 3rem);
 }
 .top-bar { justify-content: space-between; gap: 1rem; max-height: 30dvh; overflow: auto; border-bottom: 1px solid var(--edge); }
+.top-bar form { flex: none; }
 h1 { font-size: 1.35rem; margin-block: .5rem; }
 h2, h3 { line-height: 1.25; }
 .page-content { flex: 1; overflow: auto; padding: clamp(.75rem, 3vw, 2.5rem); }
@@ -71,6 +72,8 @@ fieldset { min-width: 0; margin: 0; border: 1px solid var(--edge); }
 }
 form[action='/login'] { max-width: 24rem; margin: 2rem auto; }
 .tree-layout { display: grid; gap: 1.5rem; grid-template-columns: minmax(0, 1fr); }
+/* On phones the Tree tab opens this same browser; give the item the screen. */
+.tree-sidebar { display: none; }
 .tree-browser ul { list-style: none; margin: 0; padding: 0; }
 .tree-browser ul ul { padding-inline-start: .75rem; border-inline-start: 1px solid var(--edge); }
 /* Stop accumulating indentation for arbitrarily deep stores. */
@@ -88,7 +91,7 @@ pre { white-space: pre-wrap; }
 [role=alert], .live-message:not(:empty) { border-inline-start: .3rem solid var(--accent); background: var(--wash); padding: .5rem 1rem; }
 @media (min-width: 900px) {
   .tree-layout { grid-template-columns: minmax(15rem, 1fr) minmax(0, 3fr); }
-  .tree-sidebar { border-top: 0; border-inline-end: 1px solid var(--edge); padding-inline-end: 1rem; }
+  .tree-sidebar { display: block; border-top: 0; border-inline-end: 1px solid var(--edge); padding-inline-end: 1rem; }
   .tab-bar { justify-content: center; }
   .tab-bar a { flex: 0 1 9rem; text-align: center; }
 }

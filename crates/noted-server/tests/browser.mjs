@@ -66,7 +66,7 @@ const measure = `(() => {
   const main = document.querySelector('main');
   return {width: document.documentElement.scrollWidth, overflow: main.scrollWidth - main.clientWidth,
     minWidth: Math.min(...rects.map(r => r.width)), minHeight: Math.min(...rects.map(r => r.height)),
-    tabs: tabs.every(a => {const r = a.getBoundingClientRect(); return a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}),
+    tabs: tabs.length === (location.pathname === '/login' ? 0 : 5) && tabs.every(a => {const r = a.getBoundingClientRect(); return a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}),
     fonts: controls.filter(el => el.matches('input,select,textarea')).every(el => parseFloat(getComputedStyle(el).fontSize) >= 16)};
 })()`;
 const item = '/items/01M9SY6DNVZS8JAG15ZS5YMNRZ';
@@ -91,6 +91,8 @@ try {
         assert.ok(m.width === width && m.overflow === 0 && m.minWidth >= 44 && m.minHeight >= 44 && m.tabs && m.fonts,
           `${path} ${width}/${scheme}: ${JSON.stringify(m)}`);
       }
+      assert.ok(await phone.js(width < 900 ? `!document.querySelector('.tree-sidebar').checkVisibility()` :
+        `document.querySelector('.tree-sidebar').getBoundingClientRect().right <= document.querySelector('.item-content').getBoundingClientRect().left`));
       const image = await phone.send('Page.captureScreenshot');
       await writeFile(`${output}/${width}-${scheme}.png`, Buffer.from(image.data, 'base64'));
       const status = scheme === 'light' ? 'blocked' : 'in_progress';
