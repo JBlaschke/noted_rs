@@ -695,6 +695,8 @@ are the only way in and out, so that the canonical form of §4.2 has one writer.
 // store/mod.rs
 pub const ACTOR_FS: &str = "fs";          // actor of changes found on disk by reconcile
 pub enum Expect { Any, Absent, Hash(Hash) }                               // Copy
+pub struct BatchDoc { pub path: DocPath, pub expected: Option<Hash>, pub action: BatchAction }
+pub enum BatchAction { Check, Write(Vec<u8>), Delete }
 pub struct Change { pub seq: u64, pub path: DocPath, pub hash: Option<Hash>,   // hash None = deleted
                     pub at: jiff::Timestamp, pub actor: String }               // serde: a journal line (§4.6)
 pub struct ChangePage { pub seq: u64, pub more: bool, pub changes: Vec<Change> }   // serde
@@ -720,6 +722,9 @@ impl Store {
     pub fn visit_items(&self, visit: impl FnMut(DocPath, Result<(Vec<u8>, Hash), StoreError>) -> Result<(), StoreError>) -> Result<(), StoreError>;
     pub fn write(&self, path: &DocPath, bytes: &[u8], expect: Expect, actor: &str) -> Result<Change, StoreError>;
     pub fn delete(&self, path: &DocPath, expect: Expect, actor: &str) -> Result<Change, StoreError>;
+    pub fn plan_head(&self) -> Result<u64, StoreError>;
+    pub fn apply_batch(&self, expected_head: Option<u64>, docs: &[BatchDoc], actor: &str)
+        -> Result<Option<Vec<Change>>, StoreError>;
     pub fn list(&self) -> Result<Vec<(DocPath, Hash)>, StoreError>;         // ordered by path
     pub fn head_seq(&self) -> u64;                                          // 0 for an empty journal
     pub fn changes_since(&self, seq: u64, limit: usize) -> Result<ChangePage, StoreError>;
@@ -769,12 +774,54 @@ Rules:
   watcher reports a change under the store. The watcher starts with the first `subscribe`.
 * `put_blob` and `BlobWriter::finish` are idempotent and atomic. Neither writes the description
   doc; the caller writes `DocPath::blob_meta(h)` with `Store::write`.
-* Several processes may use one store at once (TUI, `noted serve`, CLI). The lock is held only
-  for one write. Other processes learn about a change by tailing the journal.
-* Crash between the file rename and the journal append: the next `reconcile` journals it.
+* Several processes may use one store at once (TUI, `noted serve`, CLI). An individual write or
+  a complete batch holds one filesystem lock. Other processes learn changes by tailing the journal.
+* Crash between a single file rename and journal append: reconcile accounts for the change.
+  For an item, the next locked journal access accounts for it before using the head as a tree guard.
 
 Details for store callers:
 
+* Operations submit one `BatchDoc` per distinct path. Compare the caller's `Expect` to the bytes
+  read for planning, and submit **that read's hash**, including for `Expect::Any`; `None` means
+  observed absence. Use `Check` for unmodified dependencies. A write carries the complete new
+  bytes (including the preserved prefix of an event log). The store cannot infer which inputs
+  an operation used. Under the lock it validates and compares every entry before changing any
+  doc or journaling even an external observation. Duplicate paths are `Invalid`. A mismatch
+  returns `Stale { path, current }` with the observed disk hash or absence. Write/delete rules
+  below also apply to batches. `Ok(Some(changes))` returns the latest change per mutation in
+  input order, including no-ops. Checks do not journal or return a change.
+* When a decision depends on the tree (including absence of children), call `plan_head()`
+  **before** building a fresh index from the same store. Pass `Some(head)` to `apply_batch`.
+  A head taken after building an index cannot certify it. Preserve caller-supplied preconditions
+  across replans (including the saved delete root hash in §5.4). If path checks pass but any
+  journaled change occurred, `Ok(None)` means discard the plan and rescan. This conservative
+  guard serializes cooperating noted writers, including additions outside the read set. It does
+  not lock external editors: an unjournaled external change outside the checked paths might not
+  invalidate a scan. Operations independent of a scan pass `None` for the head.
+* A multi-document commit stages only changed documents. Before publishing the commit decision,
+  an I/O failure rolls installed changes back; if interrupted, recovery resumes this undo.
+  A write consumes its staged new file and a delete moves its old file into staging. Undo
+  restores only installed changes that still have their installed hash (or absence); a later
+  external edit is left for reconcile. A marker repair is installed first and undone last, so
+  reopening can recover the other docs before restoring a previously damaged or absent marker.
+  After the commit decision, recovery appends only missing
+  journal lines, retaining their original sequences and actors; it never reinstalls doc bytes.
+  A post-decision I/O error can therefore mean the operation committed. Retry the **same plan**
+  after recovery and inspect current versions on `Stale`; blindly planning a fresh event would
+  be a new operation. A check failure or head mismatch makes no changes of its own. Completing
+  a previous interrupted writer is independent of the new plan.
+* `open`, locked journal accesses and item visits recover pending work under the lock before
+  proceeding. Raw filesystem access and `Store::read` see individual file replacements, not
+  a multi-file snapshot. A concurrent external edit racing a byte comparison and rename does
+  not participate in the lock. Recovery covers process exit and retryable filesystem errors,
+  not power-loss ordering of directory metadata, disk corruption, or a store split over mounts
+  that disallow renames between staging and the docs.
+* Private `.noted/operation.json` names a pending single item (no payload copy), or records
+  the multi-document intent, store id, before/after hashes and journal entries. Only the latter
+  uses `.noted/operation-files/` for numbered payloads and the `committed` decision. These files
+  are local, not synced. No migration is needed for stores without them. Writers using this
+  protocol recover before proceeding; an older binary does not understand a pending operation.
+  After retiring the intent, leftover staging is inactive and reclaimed on open or before reuse.
 * `write` checks `MAX_DOC_BYTES` first. It accepts the supplied bytes verbatim, including
   noncanonical formatting, if the typed document is valid. Items must pass `Item::validate`;
   parent existence and cycles are index/ops concerns. Event logs are bounded opaque bytes at

@@ -141,9 +141,13 @@ pub(super) fn file_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
 }
 
 pub(super) fn create_dir(root: &Path, relative: &Path) -> io::Result<PathBuf> {
-    let dir = checked_path(root, relative, true, listed_name)?.ok_or_else(alias)?;
+    let dir = dir_path(root, relative)?;
     fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+pub(super) fn dir_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+    checked_path(root, relative, true, listed_name)?.ok_or_else(alias)
 }
 
 pub(super) fn read_dir_exact(root: &Path, relative: &Path) -> io::Result<Option<fs::ReadDir>> {

@@ -88,12 +88,21 @@ impl Journal {
             .checked_add(1)
             .ok_or_else(|| io::Error::other("journal sequence exhausted"))?;
         let change = Change::new(seq, path, hash, actor);
-        let mut line = serde_json::to_vec(&change)?;
+        self.append(file, &change)?;
+        Ok(Some(change))
+    }
+
+    /// Append the next change, including one already allocated by a committed operation.
+    pub(super) fn append(&mut self, file: &mut File, change: &Change) -> io::Result<()> {
+        if Some(change.seq) != self.head.checked_add(1) {
+            return Err(io::Error::other("journal sequence is not consecutive"));
+        }
+        let mut line = serde_json::to_vec(change)?;
         line.push(b'\n');
         file.write_all(&line)?;
         file.sync_data()?;
-        self.record(&change, line.len());
-        Ok(Some(change))
+        self.record(change, line.len());
+        Ok(())
     }
 
     pub fn page(&self, since: u64, limit: usize) -> ChangePage {

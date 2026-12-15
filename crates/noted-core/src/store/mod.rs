@@ -1,11 +1,13 @@
 //! The store: docs in a directory, written atomically with hash preconditions, and the
 //! journal of accepted changes (D9, D10, §5.3).
 
+mod batch;
 pub mod blobs;
 #[cfg(test)]
 mod crash_test;
 pub mod fsio;
 pub mod journal;
+mod operation;
 pub mod reconcile;
 mod watch;
 
@@ -26,6 +28,7 @@ use crate::path::{DocKind, DocPath};
 use crate::workflow::Workflow;
 use journal::Journal;
 
+pub use batch::{BatchAction, BatchDoc};
 pub use blobs::{BlobMeta, BlobWriter};
 
 /// The actor name of changes that `reconcile` finds: edits made outside `noted`.
@@ -235,7 +238,12 @@ impl Store {
         let marker = fsio::candidate(&root, marker)?.ok_or_else(missing)?;
         let config = parse_config(&fsio::read_doc(&marker)?.ok_or_else(missing)?)?;
         let store = Self::at(root, config.id);
-        store.with_journal(|journal, file| reconcile::run(&store, journal, file))?;
+        store.with_journal(|journal, file| {
+            // Undo may have restored the marker that preceded an interrupted repair.
+            store.config()?;
+            operation::clean_inactive(&store)?;
+            reconcile::run(&store, journal, file)
+        })?;
         Ok(store)
     }
 
@@ -274,6 +282,7 @@ impl Store {
             .lock()
             .map_err(|_| io::Error::other("journal mutex poisoned"))?;
         let mut file = journal.refresh(self.dir())?;
+        operation::recover(self, &mut journal, &mut file)?;
         f(&mut journal, &mut file)
     }
 
@@ -309,6 +318,9 @@ impl Store {
         mut visit: impl FnMut(DocPath, Result<(Vec<u8>, Hash), StoreError>) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
         let _lock = fsio::Lock::acquire(self.dir())?;
+        if operation::pending(self)? {
+            self.with_journal(|_, _| Ok(()))?;
+        }
         reconcile::visit_files(self.dir(), reconcile::Scope::Items, |path, file| {
             visit(path, read_hashed_doc(file))
         })
@@ -344,6 +356,14 @@ impl Store {
         expect: Expect,
         actor: &str,
     ) -> Result<Change, StoreError> {
+        self.validate_mutation(path, bytes)?;
+        self.transaction(|journal, file| {
+            let checked = self.check_doc(path, expect, bytes.map(Hash::of))?;
+            checked.apply(self, journal, file, bytes, actor)
+        })
+    }
+
+    fn validate_mutation(&self, path: &DocPath, bytes: Option<&[u8]>) -> Result<(), StoreError> {
         let config_id = match bytes {
             Some(b) => validate(path, b)?,
             None if path.kind() == DocKind::Config => {
@@ -354,64 +374,61 @@ impl Store {
         if config_id.is_some_and(|id| id != self.inner.id) {
             return Err(invalid(path, "store id cannot change"));
         }
-        let proposed = bytes.map(Hash::of);
-        self.transaction(|journal, file| {
-            let dest = fsio::candidate(self.dir(), Path::new(path.as_str()))?;
-            let existing = match &dest {
-                Some(file) => fsio::optional(File::open(file))?,
-                None => None,
-            };
-            let current = existing.as_ref().map(fsio::hash_file).transpose()?;
-            let matches = match expect {
-                Expect::Any => true,
-                Expect::Absent => current.is_none(),
-                Expect::Hash(h) => current == Some(h),
-            };
-            if !matches {
-                return Err(StoreError::Stale {
-                    path: path.clone(),
-                    current,
-                });
-            }
-            if bytes.is_some() && dest.is_none() {
-                return Err(invalid(
-                    path,
-                    "a differently spelled entry occupies this path",
-                ));
-            }
-            if let Some(id) = config_id
-                && let Some(mut marker) = existing
-                && current != proposed
-            {
-                // Validate the same marker descriptor that satisfied the hash precondition.
-                marker.rewind()?;
-                match fsio::read_bytes(marker) {
-                    Ok(bytes) if StoreConfig::parse(&bytes).is_ok_and(|old| old.id != id) => {
-                        return Err(invalid(path, "store id cannot change"));
-                    }
-                    // A damaged current config can still be repaired with validated bytes.
-                    Ok(_) | Err(StoreError::TooLarge { .. }) => (),
-                    Err(error) => return Err(error),
+        Ok(())
+    }
+
+    fn check_doc<'a>(
+        &self,
+        path: &'a DocPath,
+        expect: Expect,
+        write_hash: Option<Hash>,
+    ) -> Result<CheckedDoc<'a>, StoreError> {
+        let dest = fsio::candidate(self.dir(), Path::new(path.as_str()))?;
+        let existing = match &dest {
+            Some(file) => fsio::optional(File::open(file))?,
+            None => None,
+        };
+        let current = existing.as_ref().map(fsio::hash_file).transpose()?;
+        let matches = match expect {
+            Expect::Any => true,
+            Expect::Absent => current.is_none(),
+            Expect::Hash(h) => current == Some(h),
+        };
+        if !matches {
+            return Err(StoreError::Stale {
+                path: path.clone(),
+                current,
+            });
+        }
+        if write_hash.is_some() && dest.is_none() {
+            return Err(invalid(
+                path,
+                "a differently spelled entry occupies this path",
+            ));
+        }
+        if path.kind() == DocKind::Config
+            && write_hash.is_some()
+            && let Some(mut marker) = existing
+            && current != write_hash
+        {
+            // Validate the same marker descriptor that satisfied the hash precondition.
+            marker.rewind()?;
+            match fsio::read_bytes(marker) {
+                Ok(bytes)
+                    if StoreConfig::parse(&bytes).is_ok_and(|old| old.id != self.inner.id) =>
+                {
+                    return Err(invalid(path, "store id cannot change"));
                 }
+                // A damaged current config can still be repaired with validated bytes.
+                Ok(_) | Err(StoreError::TooLarge { .. }) => (),
+                Err(error) => return Err(error),
             }
-            // Account for an editor (or crash) since our last scan before replacing its bytes.
-            journal.observe(file, path, current, ACTOR_FS)?;
-            if let Some(dest) = dest
-                && current != proposed
-            {
-                match bytes {
-                    Some(bytes) => fsio::write_atomic(&dest, bytes)?,
-                    None => fs::remove_file(&dest)?,
-                }
-                #[cfg(test)]
-                crash_test::after_replace();
-                journal.observe(file, path, proposed, actor)?;
-            }
-            Ok(journal
-                .latest
-                .get(path)
-                .cloned()
-                .unwrap_or_else(|| Change::new(0, path, None, actor)))
+        }
+        Ok(CheckedDoc {
+            path,
+            dest,
+            current,
+            proposed: write_hash,
         })
     }
 
@@ -510,6 +527,52 @@ impl Store {
         self.read(&path)?
             .map(|(bytes, _)| parse_blob_meta(&path, &bytes))
             .transpose()
+    }
+}
+
+struct CheckedDoc<'a> {
+    path: &'a DocPath,
+    dest: Option<PathBuf>,
+    current: Option<Hash>,
+    proposed: Option<Hash>,
+}
+
+impl CheckedDoc<'_> {
+    fn apply(
+        &self,
+        store: &Store,
+        journal: &mut Journal,
+        file: &mut File,
+        bytes: Option<&[u8]>,
+        actor: &str,
+    ) -> Result<Change, StoreError> {
+        journal.observe(file, self.path, self.current, ACTOR_FS)?;
+        if let Some(dest) = &self.dest
+            && self.current != self.proposed
+        {
+            let record = (self.path.kind() == DocKind::Item)
+                .then(|| operation::track_item(store, self.path))
+                .transpose()?;
+            match bytes {
+                Some(bytes) => fsio::write_atomic(dest, bytes)?,
+                None => fs::remove_file(dest)?,
+            }
+            #[cfg(test)]
+            crash_test::after_replace();
+            journal.observe(file, self.path, self.proposed, actor)?;
+            if let Some(record) = record {
+                fs::remove_file(record)?;
+            }
+        }
+        Ok(self.result(journal, actor))
+    }
+
+    fn result(&self, journal: &Journal, actor: &str) -> Change {
+        journal
+            .latest
+            .get(self.path)
+            .cloned()
+            .unwrap_or_else(|| Change::new(0, self.path, None, actor))
     }
 }
 
