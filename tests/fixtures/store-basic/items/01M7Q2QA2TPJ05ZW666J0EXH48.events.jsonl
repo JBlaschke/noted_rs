@@ -1,0 +1,6 @@
+{"id":"01M7Q2Q9HXNQX6Y319R60824CN","at":"2026-11-18T10:20:00Z","actor":"jo@laptop","type":"created"}
+{"id":"01M7Q452DPGK3NA8CBEJ15YWP0","at":"2026-11-18T10:45:00Z","actor":"jo@laptop","type":"stage","stage":"e4s9va","from":"not_started","to":"done"}
+{"id":"01M7SETKNFT3W185SY765AR93Q","at":"2026-11-19T08:30:00Z","actor":"jo@laptop","type":"stage","stage":"t2k6hu","from":"not_started","to":"done"}
+{"id":"01M7SEWE2ZV7A2953SZM4X4ZC3","at":"2026-11-19T08:31:00Z","actor":"jo@laptop","type":"stage","stage":"m7c3zd","from":"not_started","to":"skipped"}
+{"id":"01M7T8JJ1FYZ8D0JR4S11KEBSC","at":"2026-11-19T16:00:00Z","actor":"jo@laptop","type":"stage","stage":"q1w8ny","from":"not_started","to":"done"}
+{"id":"01M7T8JJKJ8VZHCZYN6N4701WX","at":"2026-11-19T16:00:00Z","actor":"jo@laptop","type":"state","from":"open","to":"done"}

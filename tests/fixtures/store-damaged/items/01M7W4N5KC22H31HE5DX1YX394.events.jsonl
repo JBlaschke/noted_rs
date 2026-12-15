@@ -1,0 +1,4 @@
+{"id":"01M7W4N5WZBN6NBKG98CES4CNP","at":"2026-11-20T09:30:00Z","actor":"jo@laptop","type":"created"}
+this line is not JSON
+{"id":"01M7W57FJZ4NAJV2GPGBHZNKZE","at":"2026-11-20T09:40:00Z","actor":"jo@laptop","type":"renamed","title":"an event type that schema 1 does not know"}
+{"id":"01M7W5SSQW6CW0ZWEM16FVHT9Z","at":"2026-11-20T09:50:00Z","actor":"jo@laptop","type":"comment","text":"still to do"}
