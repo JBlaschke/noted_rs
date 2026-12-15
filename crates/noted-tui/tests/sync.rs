@@ -70,7 +70,7 @@ impl Jobs for Fake {
                     result: Ok(content),
                 }
             }
-            Job::Archive { .. } => unreachable!(),
+            Job::Archive { .. } | Job::OpenBlob(_) => panic!("unexpected archive job: {job:?}"),
         }
     }
 }
