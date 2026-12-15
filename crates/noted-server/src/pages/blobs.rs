@@ -1,23 +1,78 @@
 //! Serving archived artefacts: `GET /blobs/{sha256}` with the rules at the end of §8.
 
-// Stub of WP-00: WP-50 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, Method, Uri, header};
+use axum::response::{IntoResponse, Response};
+use noted_core::{Hash, StoreError};
 
-use axum::extract::{Path, State};
-use axum::http::HeaderMap;
-use axum::response::Response;
-
+use crate::api::{ApiError, blob_response};
 use crate::app::AppState;
 use crate::auth::SignedIn;
-use crate::pages::layout::{self, PageError};
+use crate::pages::layout::PageError;
 
 /// `GET /blobs/{sha256}`: the blob with `Content-Security-Policy: sandbox`, `nosniff` and the
 /// stored media type; supports `Range`; 404 for a malformed or unknown hash.
 pub async fn blob(
     State(state): State<AppState>,
-    user: SignedIn,
-    Path(sha256): Path<String>,
+    _: SignedIn,
+    uri: Uri,
+    method: Method,
     headers: HeaderMap,
 ) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("Blob"))
+    // Use the raw segment so percent-encoded aliases are not accepted.
+    let hash: Hash = uri
+        .path()
+        .rsplit('/')
+        .next()
+        .and_then(|segment| segment.parse().ok())
+        .ok_or(PageError::NotFound)?;
+
+    state
+        .blocking(move |store, _| {
+            let file = store.open_blob(&hash)?.ok_or(PageError::NotFound)?;
+            let mut response = match blob_response(file, &method, &headers) {
+                Ok(response) => response,
+                Err(ApiError::Store(error)) => return Err(error.into()),
+                Err(error) => return Ok(error.into_response()),
+            };
+            response.headers_mut().insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("sandbox"),
+            );
+            if response.status().is_success() {
+                let meta = match store.blob_meta(&hash) {
+                    Ok(meta) => meta,
+                    Err(StoreError::Invalid { .. } | StoreError::TooLarge { .. }) => None,
+                    Err(error) => return Err(error.into()),
+                };
+                let media_type = meta.as_ref().map(|meta| meta.media_type.as_str());
+                let (content_type, inline) = presentation(media_type);
+                let headers = response.headers_mut();
+                headers.insert(header::CONTENT_TYPE, content_type);
+                if !inline {
+                    headers.insert(
+                        header::CONTENT_DISPOSITION,
+                        HeaderValue::from_static("attachment"),
+                    );
+                }
+            }
+            Ok(response)
+        })
+        .await
+}
+
+fn presentation(media_type: Option<&str>) -> (HeaderValue, bool) {
+    // Store validates the parameter-free type/subtype syntax. Wildcards are not concrete types.
+    if let Some(media_type) = media_type.filter(|value| !value.contains('*'))
+        && let Ok(value) = HeaderValue::from_str(media_type)
+    {
+        let inline = media_type.eq_ignore_ascii_case("text/html")
+            || media_type.eq_ignore_ascii_case("text/plain")
+            || media_type.eq_ignore_ascii_case("application/pdf")
+            || media_type
+                .split_once('/')
+                .is_some_and(|(ty, _)| ty.eq_ignore_ascii_case("image"));
+        return (value, inline);
+    }
+    (HeaderValue::from_static("application/octet-stream"), false)
 }
