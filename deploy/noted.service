@@ -1,0 +1,28 @@
+[Unit]
+Description=Noted dashboard and sync server
+After=network.target
+
+[Service]
+Type=exec
+User=noted
+Group=noted
+StateDirectory=noted
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/noted
+ExecStart=/usr/local/bin/noted --store /var/lib/noted serve --bind 127.0.0.1:7890
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install musl compiler
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          echo 'CC=musl-gcc' >> "$GITHUB_ENV"
+      - name: Build binary
+        run: |
+          rustup toolchain install stable --profile minimal --target "$TARGET" --no-self-update
+          cargo +stable build --locked --release -p noted --target "$TARGET"
+      - name: Package binary
+        env:
+          COPYFILE_DISABLE: '1' # Suppress AppleDouble metadata on macOS.
+        run: |
+          archive="noted-$TARGET.tar.gz"
+          tar -czf "$archive" -C "target/$TARGET/release" noted
+          python3 - "$archive" <<'PY'
+          import sys
+          import tarfile
+
+          with tarfile.open(sys.argv[1], 'r:gz') as archive:
+              if archive.getnames() != ['noted']:
+                  sys.exit(f'unexpected archive members: {archive.getnames()}')
+              binary = archive.getmember('noted')
+              if not binary.isfile() or binary.mode & 0o111 != 0o111:
+                  sys.exit(f'expected a regular executable: type={binary.type!r}, mode={binary.mode:o}')
+          PY
+      - name: Smoke test on clean Linux
+        if: runner.os == 'Linux'
+        run: |
+          binary="target/$TARGET/release/noted"
+          readelf -lW "$binary" > segments.txt
+          readelf -dW "$binary" > dynamic.txt
+          if grep -q INTERP segments.txt || grep -q NEEDED dynamic.txt; then
+            echo 'Linux release binary requires a runtime linker or shared library' >&2
+            exit 1
+          fi
+          docker run --rm -v "$PWD/noted-$TARGET.tar.gz:/asset.tar.gz:ro" alpine:3 sh -ec '
+            tar -xzf /asset.tar.gz -C /usr/local/bin
+            noted --store /var/lib/noted init --name smoke
+            noted --store /var/lib/noted serve &
+            pid=$!
+            for i in 1 2 3 4 5; do wget -qO- http://127.0.0.1:7890/healthz && break; sleep 1; done
+            wget -qO- http://127.0.0.1:7890/healthz
+            kill -TERM "$pid"
+            wait "$pid"
+          '
+      - name: Check macOS binary
+        if: runner.os == 'macOS'
+        run: '"target/$TARGET/release/noted" --version'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: noted-${{ matrix.target }}
+          path: noted-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: noted-*
+          merge-multiple: true
+          path: dist
+      - name: Publish archives and checksums
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum noted-*.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --generate-notes noted-*.tar.gz SHA256SUMS
