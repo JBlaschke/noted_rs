@@ -74,6 +74,86 @@ fn bytes(s: &Store, hash: &Hash) -> Vec<u8> {
 }
 
 #[test]
+fn request_queries_are_preserved_but_generated_provenance_and_errors_are_minimal() {
+    let (_dir, s) = store();
+    let mut net = Canned::default();
+    net.redirect("/entry", "/page?pick=synthetic-page#synthetic-fragment");
+    net.ok("/page", "text/html", br#"<img src='art?pick=synthetic-image'><img src='missing?pick=synthetic-missing'><a href='read?section=original#part'>read</a>"#);
+    net.ok("/art", "image/png", b"fixture");
+    net.route("/missing", 404, None, "text/plain", b"");
+    let page = archive_url_with(
+        &s,
+        "https://site.test/entry?pick=synthetic-entry",
+        &Default::default(),
+        &net,
+    )
+    .unwrap();
+    let queries: Vec<_> = net
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            assert!(r.url.fragment().is_none());
+            r.url.query().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(
+        queries,
+        [
+            "pick=synthetic-entry",
+            "pick=synthetic-page",
+            "pick=synthetic-image",
+            "pick=synthetic-missing"
+        ]
+    );
+    let html = String::from_utf8(bytes(&s, &page.blob)).unwrap();
+    assert!(html.contains("archived from https://site.test/page at"));
+    assert!(html.contains("href=\"read?section=original#part\""));
+    assert!(html.contains("data:image/png;base64,"));
+    assert_eq!(page.warnings.len(), 1);
+    assert!(page.warnings[0].contains("/missing answered 404"));
+    assert!(!html.contains("synthetic-"));
+    assert!(!page.warnings[0].contains("synthetic-"));
+}
+
+#[test]
+fn userinfo_is_refused_at_entry_redirect_and_asset_before_get() {
+    let (_dir, s) = store();
+    let mut net = Canned::default();
+    let private =
+        "https://synthetic-user:synthetic-pass@site.test/art?synthetic-query#synthetic-fragment";
+    net.redirect("/", private);
+    for (url, count) in [(private, 0), (ORIGIN, 1)] {
+        let error = archive_url_with(&s, url, &Default::default(), &net)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("userinfo"));
+        assert!(!error.contains("synthetic-"));
+        assert_eq!(net.requests.lock().unwrap().len(), count);
+    }
+    net.ok(
+        "/",
+        "text/html",
+        format!("<link rel='stylesheet' href='{private}'><img src='bounce'>").as_bytes(),
+    );
+    net.redirect("/bounce", private);
+    let page = archive_url_with(&s, ORIGIN, &Default::default(), &net).unwrap();
+    assert_eq!(net.requests.lock().unwrap().len(), 3);
+    assert_eq!(page.warnings.len(), 2);
+    assert!(
+        page.warnings
+            .iter()
+            .all(|w| w.contains("userinfo") && !w.contains("synthetic-"))
+    );
+    assert!(
+        !String::from_utf8(bytes(&s, &page.blob))
+            .unwrap()
+            .contains("synthetic-")
+    );
+}
+
+#[test]
 fn redirected_html_and_stylesheet_use_effective_bases_and_deduplicate() {
     let (_dir, s) = store();
     let mut net = Canned::default();
@@ -155,12 +235,12 @@ fn recursive_css_imports_preserve_qualifiers_bases_charset_and_order() {
     for text in [
         "content:'Ą'",
         "data:image/png;base64,ZGVlcA==",
-        "@import url(\"https://site.test/outer\") print",
-        "@import url(\"https://site.test/final/missing.css\")",
-        "http://127.0.0.1/private.css",
+        "@import url(\"data:text/css,\") print",
     ] {
         assert!(deep[0].contains(text), "{}", deep[0]);
     }
+    assert_eq!(deep[0].matches("data:text/css,").count(), 3);
+    assert!(!deep[0].contains("http"));
     assert_eq!(page.warnings.len(), 3, "{:?}", page.warnings);
     for reason in ["cyclic stylesheet import", "404", "not a public address"] {
         assert!(page.warnings.iter().any(|w| w.contains(reason)));
@@ -383,7 +463,7 @@ fn private_addresses_refused_before_get_on_initial_redirect_and_asset() {
 }
 
 #[test]
-fn oversized_asset_warned_once_and_left_as_link() {
+fn oversized_asset_warned_once_and_replaced_by_placeholder() {
     let (_dir, s) = store();
     let mut net = Canned::default();
     net.ok("/", "text/html", b"<img src='large'><img src='large'>");
@@ -398,7 +478,7 @@ fn oversized_asset_warned_once_and_left_as_link() {
     assert_eq!(
         String::from_utf8(bytes(&s, &page.blob))
             .unwrap()
-            .matches("https://site.test/large")
+            .matches("src=\"data:,\"")
             .count(),
         2
     );

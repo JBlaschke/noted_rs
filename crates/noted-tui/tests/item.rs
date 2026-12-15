@@ -52,6 +52,109 @@ fn reload(store: &Store) -> Msg {
 }
 
 #[test]
+fn archived_copy_opens_as_readable_terminal_text_and_returns_to_the_original() {
+    use noted_tui::worker::{Job, Jobs, StoreJobs};
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    open(&mut state, &store, TODO);
+    let actions = keys(&mut state, &store, "\t\tjo");
+    let [Effect::OpenBlob(hash)] = actions.as_slice() else {
+        panic!("missing preview: {actions:?}")
+    };
+    let mut worker = StoreJobs::new(store.clone(), "fixture");
+    let ready = worker.run(Job::OpenBlob(*hash), &std::sync::mpsc::channel().0);
+    assert!(drive(&mut state, &store, [ready]).is_empty());
+    let page = render_to_string(&state, 80, 32);
+    assert!(page.contains("archive preview") && page.contains("A stand-in for an archived copy"));
+    assert!(!page.contains("font-family") && !page.contains("<p>"));
+    drive(
+        &mut state,
+        &store,
+        [Msg::Resize {
+            width: 32,
+            height: 4,
+        }],
+    );
+    keys(&mut state, &store, "jjj");
+    drive(
+        &mut state,
+        &store,
+        [Msg::Key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE))],
+    );
+    assert!(render_to_string(&state, 32, 4).contains("account=p0042"));
+    assert!(matches!(
+        keys(&mut state, &store, "\x1bko").as_slice(),
+        [Effect::OpenUrl(_)]
+    ));
+}
+
+#[test]
+fn plain_text_preview_preserves_lines_and_marks_its_byte_limit() {
+    use noted_core::{BlobMeta, limits::ARCHIVE_PREVIEW_BYTES};
+    use noted_tui::worker::{Job, Jobs, StoreJobs};
+    let (_state, store, _dir) = common::fixture("store-basic");
+    let mut bytes = b"first line\r\nsecond\tline\n".to_vec();
+    bytes.resize(ARCHIVE_PREVIEW_BYTES as usize, b'.');
+    bytes.extend_from_slice(b"past the preview limit");
+    let hash = store.put_blob(&bytes).unwrap();
+    let meta = BlobMeta {
+        schema: 1,
+        sha256: hash,
+        size: bytes.len() as u64,
+        media_type: "TEXT/plain".into(),
+        file_name: None,
+    };
+    store
+        .write(
+            &DocPath::blob_meta(&hash),
+            &meta.to_bytes(),
+            Expect::Absent,
+            "fixture",
+        )
+        .unwrap();
+    let mut jobs = StoreJobs::new(store, "fixture");
+    let Msg::BlobReady { text, .. } = jobs.run(Job::OpenBlob(hash), &std::sync::mpsc::channel().0)
+    else {
+        panic!("missing preview")
+    };
+    assert!(text.starts_with("first line\nsecond line\n"));
+    assert!(text.contains("preview truncated") && !text.contains("past the preview limit"));
+}
+
+#[test]
+fn binary_archive_exports_only_to_an_explicit_new_path() {
+    use noted_tui::worker::{Job, Jobs, StoreJobs};
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let bytes = b"synthetic binary bytes";
+    let hash = store.put_blob(bytes).unwrap(); // Unknown media type.
+    let mut worker = StoreJobs::new(store.clone(), "fixture");
+    let tx = std::sync::mpsc::channel().0;
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Resize {
+                width: 80,
+                height: 10,
+            },
+            worker.run(Job::OpenBlob(hash), &tx),
+        ],
+    );
+    let page = render_to_string(&state, 80, 10);
+    assert!(page.contains("no text preview") && !page.contains("synthetic binary bytes"));
+    assert!(keys(&mut state, &store, "s\x1b").is_empty());
+    let exports = tempfile::tempdir().unwrap();
+    let dest = exports.path().join("snapshot.bin");
+    let effects = keys(&mut state, &store, &format!("s{}\n", dest.display()));
+    assert_eq!(effects, [Effect::Job(Job::SaveBlob(hash, dest.clone()))]);
+    let save = || Job::SaveBlob(hash, dest.clone());
+    assert!(matches!(worker.run(save(), &tx), Msg::BlobSaved));
+    assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+    std::fs::write(&dest, b"existing").unwrap();
+    assert!(matches!(worker.run(save(), &tx), Msg::Failed(_)));
+    assert_eq!(std::fs::read(dest).unwrap(), b"existing");
+}
+
+#[test]
 fn note_and_todo_frames() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     open(&mut state, &store, NOTE);

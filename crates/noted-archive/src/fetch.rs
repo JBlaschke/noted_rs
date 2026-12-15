@@ -123,11 +123,15 @@ impl Fetch for HttpFetcher {
     }
 
     fn get_counted(&self, request: &FetchRequest) -> Result<FetchResponse, FetchFailure> {
+        crate::guard::validate_url(&request.url).map_err(|error| FetchFailure {
+            error,
+            body_bytes: 0,
+        })?;
         let port = request
             .url
             .port_or_known_default()
             .ok_or_else(|| FetchFailure {
-                error: ArchiveError::BadUrl(request.url.to_string()),
+                error: ArchiveError::BadUrl("missing port".into()),
                 body_bytes: 0,
             })?;
         let resolver = Pinned(
@@ -154,9 +158,10 @@ impl Fetch for HttpFetcher {
         let map_error = |err: ureq::Error| match err {
             ureq::Error::Timeout(_) => ArchiveError::Timeout(request.timeout),
             ureq::Error::BodyExceedsLimit(limit) => ArchiveError::TooLarge { limit },
-            other => ArchiveError::Fetch {
-                url: request.url.to_string(),
-                reason: other.to_string(),
+            _ => ArchiveError::Fetch {
+                url: crate::guard::display_url(&request.url),
+                // Transport error details may echo the request target or origin headers.
+                reason: "HTTP transfer failed".into(),
             },
         };
         let mut response = agent

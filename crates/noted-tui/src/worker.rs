@@ -1,7 +1,9 @@
 //! The worker thread: sync, conflicts and archiving, which may wait for the network (D19).
 
 use std::collections::VecDeque;
-use std::io;
+use std::fs::File;
+use std::io::{self, BufRead, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -118,6 +120,8 @@ impl StoreIo {
 pub enum Job {
     /// Verify or fetch the selected archived copy for opening.
     OpenBlob(noted_core::Hash),
+    /// Export verified archive bytes to a new, explicitly named file.
+    SaveBlob(noted_core::Hash, PathBuf),
     /// `noted_sync::sync`; answered with `Msg::SyncStarted`, then `Msg::SyncDone`.
     Sync,
     /// `noted_sync::status`; answered with `Msg::SyncStatus`.
@@ -156,12 +160,12 @@ pub struct StoreJobs {
 }
 
 impl StoreJobs {
-    fn open_blob(&self, hash: noted_core::Hash) -> anyhow::Result<std::path::PathBuf> {
+    fn open_blob(&self, hash: noted_core::Hash) -> anyhow::Result<File> {
+        use noted_core::StoreError;
         use noted_core::config::{BlobPolicy, LocalConfig};
         let store = &self.store;
-        use noted_core::StoreError;
         match store.open_blob(&hash) {
-            Ok(Some(_)) => (),
+            Ok(Some(file)) => return Ok(file),
             local @ (Ok(None)
             | Err(StoreError::BlobMismatch { .. } | StoreError::TooLarge { .. })) => {
                 if !LocalConfig::load(store.dir())?
@@ -180,8 +184,80 @@ impl StoreJobs {
             }
             Err(e) => return Err(e.into()),
         }
-        let hex = hash.to_string();
-        Ok(store.dir().join("blobs").join(&hex[..2]).join(hex))
+        store
+            .open_blob(&hash)?
+            .ok_or_else(|| anyhow::anyhow!("blob {hash} is not available locally"))
+    }
+
+    fn preview_blob(&self, hash: noted_core::Hash) -> anyhow::Result<Msg> {
+        use noted_core::{StoreError, limits::ARCHIVE_PREVIEW_BYTES};
+        let file = self.open_blob(hash)?;
+        let meta = match self.store.blob_meta(&hash) {
+            Err(StoreError::Invalid { .. } | StoreError::TooLarge { .. }) => None,
+            other => other?,
+        };
+        let media = meta
+            .as_ref()
+            .map(|m| m.media_type.to_ascii_lowercase())
+            .unwrap_or_default();
+        let text = if media.starts_with("text/") && !media.contains('*') {
+            let mut bytes = Vec::new();
+            file.take(ARCHIVE_PREVIEW_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            let truncated = bytes.len() as u64 > ARCHIVE_PREVIEW_BYTES;
+            bytes.truncate(ARCHIVE_PREVIEW_BYTES as usize);
+            let decoded = if media == "text/html" {
+                noted_archive::inline::readable_html(&bytes)
+            } else {
+                String::from_utf8_lossy(&bytes).into_owned()
+            };
+            // The terminal interprets control characters even when no browser is involved.
+            let mut plain: String = decoded
+                .chars()
+                .filter_map(|c| match c {
+                    '\t' => Some(' '),
+                    '\n' => Some('\n'),
+                    c if c.is_control() => None,
+                    c => Some(c),
+                })
+                .collect();
+            if truncated {
+                plain.push_str("\n[preview truncated; save for the complete archive]");
+            } else if plain.trim().is_empty() {
+                plain = "no readable text in this archive".into();
+            }
+            plain
+        } else {
+            "no text preview for this file type".into()
+        };
+        Ok(Msg::BlobReady { hash, text })
+    }
+
+    fn save_blob(&self, hash: noted_core::Hash, path: &Path) -> anyhow::Result<Msg> {
+        use noted_core::limits::MAX_BLOB_BYTES;
+        let source = self.open_blob(hash)?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut output = tempfile::NamedTempFile::new_in(parent)?;
+        // A manual in-place edit after open_blob must not publish a mixed or partial copy.
+        let mut reader = io::BufReader::new(source.take(MAX_BLOB_BYTES + 1));
+        let mut digest = noted_core::hash::Hasher::new();
+        loop {
+            let chunk = reader.fill_buf()?;
+            if chunk.is_empty() {
+                break;
+            }
+            output.write_all(chunk)?;
+            digest.update(chunk);
+            let n = chunk.len();
+            reader.consume(n);
+        }
+        anyhow::ensure!(digest.finish() == hash, "archive changed while saving");
+        output.as_file().sync_all()?;
+        output.persist_noclobber(path)?;
+        Ok(Msg::BlobSaved)
     }
     /// Jobs on `store`, with `actor` as the name of every change.
     pub fn new(store: Store, actor: &str) -> StoreJobs {
@@ -242,8 +318,10 @@ impl Jobs for StoreJobs {
         };
         match job {
             Job::OpenBlob(hash) => self
-                .open_blob(hash)
-                .map(Msg::BlobReady)
+                .preview_blob(hash)
+                .unwrap_or_else(|e| Msg::Failed(e.to_string())),
+            Job::SaveBlob(hash, path) => self
+                .save_blob(hash, &path)
                 .unwrap_or_else(|e| Msg::Failed(e.to_string())),
             Job::Sync => {
                 let _ = progress.send(Msg::SyncStarted);
