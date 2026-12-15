@@ -87,8 +87,8 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-00 | Workspace skeleton and contract freeze | H | all | merged | `c598910`. One run was cut off by a connection timeout and resumed. Gates re-run by the orchestrator: ok (13 tests). |
 | WP-10 | Ids, position keys, hashes, paths | M | §4.1, §5.1 | merged | `74995a4`. Gates re-run by the orchestrator: ok (48 tests). `PosKey::between` with no key between its bounds (`"A"`, `"A0"`) or with `a >= b` returns `a` + `U`: valid, but not below `b`; callers in WP-16 must not rely on it. |
 | WP-11 | Item format | H | §4.2, §4.3, §5.2 | merged | `ce7f8aa`. All 22 readable fixture items are byte-stable. Gates passed (80 tests on `wp/11`, 156 on `main`); locked Rust 1.88 macOS build passed. `parse` preserves stored state and body bytes; operations normalize before writing. |
-| WP-12 | Store | H+ | §4.1, §4.6, §5.3 | review | `60ea5d5` verifies live path spelling during a bulk scan. Mid-scan ancestor/leaf renames are covered on APFS and HFS+; Linux tests recheck directory entries at the saved position. Orchestrator verified fmt, Clippy, docs, 223 workspace tests and the locked Rust 1.88 macOS build. Sol is re-reviewing the fix. |
-| WP-13 | Index | M | §5.4, §4.2, §4.3 | todo | Use §5.3 `Store::visit_items` for bulk reads; the callback holds the store lock. WP-12 measured about 1.5 s for 10,000 items on macOS. A separate release probe on this host took 1.10–1.37 s just to open and close 10,000 flat files, vs. 4–10 ms to list them. Measure the actual `Index::build` benchmark and report the host/filesystem. |
+| WP-12 | Store | H+ | §4.1, §4.6, §5.3 | merged | `1ec5472`. Independent Sol review approved `60ea5d5` after verifying live path spelling, marker identity, crash recovery and blob integrity. On `main`: fmt, Clippy, docs, 223 workspace tests and the locked Rust 1.88 macOS build passed. |
+| WP-13 | Index | M | §5.4, §4.2, §4.3 | running | Astra (medium), `wp/13` from `1ec5472`. Use §5.3 `Store::visit_items`; measure the actual 10k `Index::build` benchmark. On this Mac, opening and closing 10k files alone took 1.10–1.37 s. |
 | WP-14 | Workflows and configuration | L | §4.4, §4.5 | merged | `d5aa3fd`; discovery fix `161df8a`. Both §4.5 examples parse. Discovery requires an exactly spelled regular `noted.toml`; a two-store probe with WP-12 confirmed discovery and open agree on a case-insensitive filesystem. On `main`: fmt, Clippy, docs, 192 tests and the locked Rust 1.88 macOS build passed. |
 | WP-15 | Event log | L | §4.6 | merged | Gates re-run by the orchestrator: ok (66 tests). `to_line` writes `at` in whole seconds; a `moved` line without a `parent` key is skipped; extra keys of a known type are ignored. |
 | WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | todo | |
@@ -112,7 +112,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-45 | Sync page | L | §10.2, §5.5 | todo | |
 | WP-46 | End-to-end scenarios | H | §6, §7 | todo | |
 | WP-50 | Blob serving | L | §8 | todo | |
-| WP-51 | Archiver | H | §8, §5.6 | todo | An external command from synced config needs an exact host-local argv match (§8). Cover the built-in fallback and an authorized helper with offline tests. |
+| WP-51 | Archiver | H | §8, §5.6 | running | Astra (high), `wp/51` from `1ec5472`. An external command from synced config needs an exact host-local argv match (§8). Independent review before merge. |
 | WP-52 | Archive in the front ends | M | §8, §6, §9, §10.2 | todo | The dashboard uses the built-in fetcher whenever private network access is disabled (§8). |
 | WP-60 | Review | R | all | todo | |
 | WP-61 | Fix wave | M or H | per finding | todo | |
