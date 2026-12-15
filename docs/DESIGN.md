@@ -1762,7 +1762,7 @@ bar, `noted status` and the Sync page show the number of parked conflicts.
 3. An enabled external command replaces the built-in HTTP download after the initial URL and
    address check. Run its argument vector directly, replacing the whole arguments `{url}` and
    `{out}` with the URL and a temporary HTML output path. Use the helper's single-file HTML as
-   written. Bound elapsed time and accepted output size as for the built-in archiver.
+   written. Bound elapsed time and output size as for the built-in archiver.
 4. Otherwise, for `text/html`: parse; remove `<script>`, event-handler attributes and
    `<meta http-equiv=refresh>`; replace stylesheet links by `<style>` and CSS `url()`s, images
    and icons by `data:` URIs (each subject to the address rules, skipped with a warning when it
