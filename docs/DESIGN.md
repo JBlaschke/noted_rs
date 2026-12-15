@@ -1633,7 +1633,7 @@ pub fn view(state: &State, frame: &mut ratatui::Frame);
 pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()>;
 impl State { pub fn new(snapshot: Snapshot, opts: &TuiOptions, has_remote: bool) -> State; }
 pub fn snapshot(store: &Store) -> anyhow::Result<Snapshot>;
-pub fn perform(store: &Store, actor: &str, effect: &Effect) -> Option<Msg>;   // Reload, LoadItem, Op; else None
+pub fn perform(store: &Store, actor: &str, effect: &Effect) -> Option<Msg>;   // Reload, LoadItem, Op, WriteDraft; else None
 pub fn drive(state: &mut State, store: &Store, msgs: impl IntoIterator<Item = Msg>) -> Vec<Effect>;   // test helper
 pub fn render_styled(state: &State, width: u16, height: u16) -> String; // per-row runs of styled cells
 pub fn render_to_string(state: &State, width: u16, height: u16) -> String;                            // test helper
@@ -2166,7 +2166,8 @@ outcome alongside an existing error without replacing its recovery path.
 
 **Changed:** (UI-4) Search keeps printable characters, including `?`, in the query. `F1`
 opens Search Help; the Search footer lists its own shortcuts and `Esc` from Help resumes the query.
-The initial hint follows the view. **Changed (v1.1):** the hint row is independent of the last message; clearing a message leaves the current view’s hints.
+The initial hint follows the view. **Changed (v1.1):** the hint row is independent of the last
+message; clearing a message leaves the current view's hints.
 
 **Changed:** (UI-7) Following an item link remembers the source item and selected link. `Esc`
 loads its current version and restores the selection if still present; another `Esc` goes back again.
