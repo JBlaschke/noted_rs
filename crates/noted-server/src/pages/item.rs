@@ -119,22 +119,88 @@ pub struct ArchiveForm {
 
 /// `POST /items/{id}/resources`: adds a link (WP-52).
 pub async fn add_resource(
-    State(_state): State<AppState>,
-    _user: SignedIn,
-    Path(_id): Path<String>,
-    CsrfForm(_form): CsrfForm<ResourceForm>,
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path(raw): Path<String>,
+    CsrfForm(form): CsrfForm<ResourceForm>,
 ) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("Add link"))
+    resource_post(state, user, id(&raw)?, ResourceAction::Add(form)).await
 }
 
 /// `POST /items/{id}/resources/{rid}/archive`: archives a link on a blocking thread (WP-52).
 pub async fn archive_resource(
-    State(_state): State<AppState>,
-    _user: SignedIn,
-    Path((_id, _rid)): Path<(String, String)>,
-    CsrfForm(_form): CsrfForm<ArchiveForm>,
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path((raw, rid)): Path<(String, String)>,
+    CsrfForm(form): CsrfForm<ArchiveForm>,
 ) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("Archive link"))
+    resource_post(state, user, id(&raw)?, ResourceAction::Archive(rid, form)).await
+}
+
+enum ResourceAction {
+    Add(ResourceForm),
+    Archive(String, ArchiveForm),
+}
+
+async fn resource_post(
+    state: AppState,
+    user: SignedIn,
+    id: ItemId,
+    action: ResourceAction,
+) -> Result<Response, PageError> {
+    let allow_private = state.config().archive.allow_private;
+    let fetcher = state.fetcher();
+    let remote = state.has_remote();
+    state.blocking(move |store, _| {
+        let (item, current) = load(store, id)?;
+        let raw_hash = match &action {
+            ResourceAction::Add(f) => &f.hash,
+            ResourceAction::Archive(_, f) => &f.hash,
+        };
+        let mut added = false;
+        let mut apply = || -> Result<(), PageError> {
+            let (rid, url, previous, hash) = match &action {
+                ResourceAction::Add(f) => {
+                    let new = ops::NewResource {url: f.url.clone(), title: (!f.title.is_empty()).then(|| f.title.clone()), note: None};
+                    let (rid, change) = ops::add_resource(store, &id, new, Expect::Hash(current), &user.actor)?;
+                    added = true;
+                    if f.archive.is_none() { return Ok(()); }
+                    (rid, f.url.as_str(), None, change.hash.ok_or(PageError::NotFound)?)
+                }
+                ResourceAction::Archive(rid, _) => {
+                    let r = item.resources.iter().find(|r| r.id == *rid).ok_or_else(|| PageError::BadRequest("unknown resource".into()))?;
+                    (rid.clone(), r.url.as_str(), r.archive, current)
+                }
+            };
+            let mut options = noted_archive::ArchiveOptions::from_config(&store.config()?.archive, allow_private);
+            if !allow_private {options.command.clear();}
+            let archived = noted_archive::archive_url_with(store, url, &options, fetcher.as_ref())?;
+            if previous != Some(archived.blob) {
+                ops::set_archive(store, &id, &rid, &archived.blob, archived.title.as_deref(), Expect::Hash(hash), &user.actor)?;
+            }
+            Ok(())
+        };
+        let issue = match expected(raw_hash, current) {
+            Err(issue) => issue,
+            Ok(_) => match apply() {
+                Ok(()) => return Ok(redirect(id)),
+                Err(PageError::Op(e)) => Issue::op(e)?,
+                Err(PageError::Archive(e)) => Issue::invalid(e),
+                Err(PageError::BadRequest(e)) => Issue::invalid(e),
+                Err(e) => return Err(e),
+            }
+        };
+        let (item, hash) = load(store, id)?;
+        let submitted = match &action {
+            ResourceAction::Add(f) => html!{p { "URL: " (&f.url) " Title: " (&f.title) " Archive: " (f.archive.is_some()) }},
+            ResourceAction::Archive(rid, _) => html!{p { "Archive resource: " (rid) }},
+        };
+        Ok(page(layout::Tab::Tree, &item.title, &user, remote, issue.0, html!{
+            p role="alert" { @if added {"link added; "} (issue.1) }
+            h2 {"Submitted"} (submitted) p {"Version: " (raw_hash.as_deref().unwrap_or_default())}
+            h2 {"Current"} (detail(&Index::build(store)?, &item, hash, &user, &item.parent.map(|p| p.to_string()).unwrap_or_default()))
+        }))
+    }).await
 }
 
 fn id(raw: &str) -> Result<ItemId, PageError> {
@@ -360,8 +426,18 @@ fn detail(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination: 
                         } @else { (&r.url) }
                         @if let Some(note) = &r.note { " " (note) }
                         @if let Some(archive) = r.archive { " " a href={"/blobs/" (archive)} { "archived copy" } }
+                        form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/archive"} {
+                            (fields(user, hash)) button { "Archive link" }
+                        }
                     }
                 } }
+                form method="post" action={"/items/" (item.id) "/resources"} {
+                    (fields(user, hash))
+                    label { "URL" input name="url" type="url" required; }
+                    label { "Title" input name="title"; }
+                    label { input type="checkbox" name="archive"; "Archive now" }
+                    button { "Add link" }
+                }
                 section.backlinks { h2 { "Backlinks" } (links(index, index.backlinks(&item.id))) }
                 section.children { h2 { "Children" } (links(index, index.children(&item.id))) }
                 (actions(index, item, hash, user, destination))

@@ -21,7 +21,6 @@ const NOT_IMPLEMENTED: &[&[&str]] = &[
     &["conflicts", "show", "01JD0000000000000000000000"],
     &["conflicts", "restore", "01JD0000000000000000000000"],
     &["conflicts", "drop", "01JD0000000000000000000000"],
-    &["archive", "01JD00"],
 ];
 
 /// Commands that a work package has implemented; only their `--help` is checked here.
@@ -42,6 +41,7 @@ const IMPLEMENTED: &[&[&str]] = &[
     &["todo", "cancel", "01JD00"],
     &["todo", "reopen", "01JD00"],
     &["link", "01JD00", "https://example.org/"],
+    &["archive", "01JD00"],
     &["workflow", "ls"],
     &["workflow", "new", "paper"],
     &["workflow", "edit", "paper"],

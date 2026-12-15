@@ -30,6 +30,8 @@ enum Target {
     Stage(String),
     Body(usize),
     Url(String),
+    Resource(String),
+    Copy(String, Hash),
     Item(ItemId),
 }
 
@@ -142,6 +144,13 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             }
         }
         Msg::Resize { .. } if state.item.detail.is_some() => rebuild(state),
+        Msg::ArchiveDone { id, result, .. } if Some(*id) == state.item.id => {
+            state.shared.message = Some(match result {
+                Ok(warnings) if warnings.is_empty() => Message::info("link archived"),
+                Ok(warnings) => Message::info(format!("link archived: {}", warnings.join("; "))),
+                Err(e) => Message::error(&e.message),
+            });
+        }
         Msg::Key(key) => return key_action(state, keymap::action(OWNER, *key)?),
         Msg::PromptDone { tag, answer, .. } => match (state.item.pending.take()?, *tag, answer) {
             (Pending::Stage(stage), tag, answer) => {
@@ -258,12 +267,32 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         }
         Action::Edit => return Some(vec![Effect::Edit(id, detail.hash)]),
         Action::CopyLink => return Some(vec![Effect::Copy(format!("noted:{id}"))]),
+        Action::Archive => {
+            let (Target::Resource(rid) | Target::Copy(rid, _)) = item.target()? else {
+                return None;
+            };
+            return Some(vec![Effect::Job(crate::worker::Job::Archive {
+                id,
+                resource: rid.clone(),
+                expect: Expect::Hash(detail.hash),
+            })]);
+        }
         Action::Open | Action::OpenLink => {
             let effect = match item.target()? {
                 Target::Item(id) if state.shared.index.get(id).is_some() => {
                     Effect::Msg(Box::new(Msg::OpenItem(*id)))
                 }
                 Target::Url(url) => Effect::OpenUrl(url.clone()),
+                Target::Resource(rid) => Effect::OpenUrl(
+                    detail
+                        .item
+                        .resources
+                        .iter()
+                        .find(|r| &r.id == rid)?
+                        .url
+                        .clone(),
+                ),
+                Target::Copy(_, hash) => Effect::OpenBlob(*hash),
                 _ => return None,
             };
             return Some(vec![effect]);
@@ -481,9 +510,16 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
         let label = resource.title.as_deref().unwrap_or(&resource.url);
         push(
             "Resources",
-            Some(Target::Url(resource.url.clone())),
+            Some(Target::Resource(resource.id.clone())),
             Line::from(format!("[{archive}] {label}")),
         );
+        if let Some(hash) = resource.archive.filter(|h| detail.local_blobs.contains(h)) {
+            push(
+                "Resources",
+                Some(Target::Copy(resource.id.clone(), hash)),
+                Line::from("  archived copy"),
+            );
+        }
     }
     let links = links::extract(&item.body);
     if !links.items.is_empty() || !links.urls.is_empty() {
