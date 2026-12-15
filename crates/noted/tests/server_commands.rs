@@ -78,6 +78,74 @@ fn token_admin_uses_the_explicit_config_and_saves_only_hashes() {
 }
 
 #[test]
+fn concurrent_token_commands_preserve_independent_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.toml");
+    let admin = |op, n| {
+        noted(dir.path())
+            .env("NOTED_CONFIG", &path)
+            .args(["server", "token", op, &format!("fixture-{n}")])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let wait = |children: Vec<std::process::Child>| {
+        for mut child in children {
+            assert!(child.wait().unwrap().success());
+        }
+    };
+    wait((0..8).map(|n| admin("create", n)).collect());
+    let mut children = Vec::new();
+    for n in 0..8 {
+        children.push(admin("revoke", n));
+        children.push(admin("create", n + 8));
+    }
+    wait(children);
+    let tokens = ServerConfig::load(&path).unwrap().tokens;
+    assert_eq!(tokens.len(), 8);
+    assert!((8..16).all(|n| tokens.iter().any(|t| t.name == format!("fixture-{n}"))));
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupted_token_admin_releases_the_lock_for_retry() {
+    use std::{fs, os::unix::fs::MetadataExt, sync::mpsc, time::Duration};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.toml");
+    let lock = dir.path().join("server.toml.lock");
+    // The FIFO rendezvous proves the actual CLI reached its locked config read.
+    assert!(
+        Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let admin = || {
+        let mut c = noted(dir.path());
+        c.env("NOTED_CONFIG", &path)
+            .args(["server", "token", "create", "fixture"])
+            .stdout(Stdio::null());
+        c
+    };
+    let mut child = admin().spawn().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let fifo = path.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(fs::OpenOptions::new().write(true).open(fifo));
+    });
+    let writer = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    let inode = fs::metadata(&lock).unwrap().ino();
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    drop(writer);
+    fs::remove_file(&path).unwrap();
+    assert!(admin().status().unwrap().success());
+    assert_eq!(ServerConfig::load(&path).unwrap().tokens.len(), 1);
+    assert_eq!(fs::metadata(&lock).unwrap().ino(), inode);
+}
+
+#[test]
 fn serve_loads_env_config_and_reports_invalid_keys_without_source_values() {
     let dir = tempfile::tempdir().unwrap();
     noted_core::Store::init(dir.path(), "fixture").unwrap();
@@ -136,6 +204,20 @@ fn second_signal_ends_a_hanging_shutdown() {
         }
     });
     let addr = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let config = noted_server::ServeConfig {
+        store: noted_core::Store::open(dir.path()).unwrap(),
+        bind: "127.0.0.1:0".into(),
+        config: ServerConfig::default(),
+        allow_hosts: vec![],
+        open_browser: false,
+    };
+    assert!(
+        noted_server::AppState::new(&config)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("another server owns")
+    );
     let connect = |request: &[u8]| {
         let mut stream = TcpStream::connect(addr).unwrap();
         stream
@@ -144,7 +226,7 @@ fn second_signal_ends_a_hanging_shutdown() {
         stream.write_all(request).unwrap();
         BufReader::new(stream)
     };
-    let mut upload = connect(b"POST /login HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 200\r\nExpect: 100-continue\r\n\r\n");
+    let mut upload = connect(b"POST /login HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 200\r\nExpect: 100-continue\r\n\r\n");
     let mut line = String::new();
     upload.read_line(&mut line).unwrap();
     assert!(line.contains("100 Continue"));
@@ -182,4 +264,5 @@ fn second_signal_ends_a_hanging_shutdown() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+    assert!(noted_server::AppState::new(&config).is_ok());
 }

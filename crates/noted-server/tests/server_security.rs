@@ -27,19 +27,9 @@ fn config(dir: &Path) -> ServeConfig {
 }
 
 fn user() -> UserEntry {
-    // Reduced cost only for this fixture. The CLI test checks production hashes.
-    use argon2::{Algorithm, Argon2, Params, Version, password_hash::PasswordHasher};
-    let argon = Argon2::new(
-        Algorithm::Argon2id,
-        Version::V0x13,
-        Params::new(32, 1, 1, None).unwrap(),
-    );
     UserEntry {
         name: "fixture".into(),
-        password_hash: argon
-            .hash_password(b"fake-fixture-password")
-            .unwrap()
-            .to_string(),
+        password_hash: auth::hash_password("fake-fixture-password").unwrap(),
     }
 }
 
@@ -332,6 +322,18 @@ async fn safe_session_survives_restart_and_logout_revokes_it() {
     send(&app, post("/items"), "", StatusCode::UNAUTHORIZED).await;
     send(&app, get("/login"), "", StatusCode::OK).await;
     let login = "name=fixture&password=fake-fixture-password&next=%2F%2Fforeign.test";
+    for (site, expected) in [
+        ("cross-site", StatusCode::FORBIDDEN),
+        ("same-origin", StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        send(
+            &app,
+            post("/login").header("sec-fetch-site", site),
+            "name=a&name=b",
+            expected,
+        )
+        .await;
+    }
     send(
         &app,
         post("/login").header("sec-fetch-site", "cross-site"),
@@ -375,6 +377,7 @@ async fn safe_session_survives_restart_and_logout_revokes_it() {
     drop(app);
     let app = router(AppState::new(&cfg).unwrap());
     assert!(csrf(accessible(&app, tree()).await).await == token);
+    let mut events = browser_events(&app, &session).await;
     send(
         &app,
         post("/logout")
@@ -385,6 +388,13 @@ async fn safe_session_survives_restart_and_logout_revokes_it() {
     )
     .await;
     send(&app, tree(), "", StatusCode::SEE_OTHER).await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), events.next())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    drop(events);
     drop(app);
     send(
         &router(AppState::new(&cfg).unwrap()),
@@ -393,6 +403,60 @@ async fn safe_session_survives_restart_and_logout_revokes_it() {
         StatusCode::SEE_OTHER,
     )
     .await;
+}
+
+async fn browser_events(app: &Router, session: &str) -> axum::body::BodyDataStream {
+    let mut events = send(
+        app,
+        get("/events").header(header::COOKIE, session),
+        "",
+        StatusCode::OK,
+    )
+    .await
+    .into_body()
+    .into_data_stream();
+    let hello = events.next().await.unwrap().unwrap();
+    assert!(
+        std::str::from_utf8(&hello)
+            .unwrap()
+            .contains("event: hello")
+    );
+    events
+}
+
+#[test]
+fn startup_requires_uniform_bounded_hash_cost_and_https_public_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    let entry = user();
+    cfg.config.users.push(entry.clone());
+    for (from, to) in [
+        ("m=19456", "m=4000000000"),
+        ("t=2", "t=3"),
+        ("p=1", "p=2"),
+        ("v=19", "v=16"),
+    ] {
+        cfg.config.users.push(UserEntry {
+            name: "other".into(),
+            password_hash: entry.password_hash.replace(from, to),
+        });
+        assert!(
+            AppState::new(&cfg)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("hash-password")
+        );
+        cfg.config.users.pop();
+    }
+    cfg.config.base_url = Some("http://fixture.test".into());
+    assert!(
+        AppState::new(&cfg)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("HTTPS")
+    );
 }
 
 #[tokio::test]
@@ -469,9 +533,19 @@ async fn expiry_and_credential_rotation_reject_old_sessions() {
     let mut rows: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     for row in rows.as_object_mut().unwrap().values_mut() {
-        row["expires"] = 0.into();
+        row["expires"] = (jiff::Timestamp::now().as_second() + 2).into();
     }
     std::fs::write(&path, serde_json::to_vec(&rows).unwrap()).unwrap();
+    {
+        let app = router(AppState::new(&cfg).unwrap());
+        let mut events = browser_events(&app, &session).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(4), events.next())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
     send(
         &router(AppState::new(&cfg).unwrap()),
         page(),
@@ -543,6 +617,7 @@ async fn bearer_extractor_checks_tokens_and_loopback_policy() {
         get("/api/v1/info").header(header::AUTHORIZATION, "Bearer fake-fixture-token"),
     )
     .await;
+    drop(real_router);
     let app = probe(&cfg);
     for token in [None, Some("fake-wrong")] {
         assert_eq!(
