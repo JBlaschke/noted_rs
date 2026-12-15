@@ -1,14 +1,14 @@
 //! Making an HTML page self-contained (§8 step 4): scripts removed, stylesheets, images and
 //! icons inlined.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
 use base64::prelude::*;
 use dom_query::Document;
 use encoding_rs::{Encoding, UTF_8};
-use noted_core::limits::{ARCHIVE_MAX_ASSET_BYTES, MAX_BLOB_BYTES};
+use noted_core::limits::{ARCHIVE_MAX_ASSET_BYTES, MAX_BLOB_BYTES, MAX_REDIRECTS};
 use regex::{Captures, Regex};
 use url::Url;
 
@@ -64,6 +64,8 @@ type AssetLoader<'a> = dyn FnMut(&Url) -> Result<Fetched, String> + 'a;
 struct Assets<'a> {
     fetch: &'a mut AssetLoader<'a>,
     cache: HashMap<Url, Option<Rc<Fetched>>>,
+    stylesheets: Vec<Url>,
+    warned_imports: HashSet<Url>,
     warnings: Vec<String>,
     // Bound expansion even when thousands of elements refer to the same large asset.
     space: usize,
@@ -71,25 +73,32 @@ struct Assets<'a> {
 
 impl Assets<'_> {
     fn load(&mut self, url: &Url) -> Option<Rc<Fetched>> {
-        self.cache
-            .entry(url.clone())
-            .or_insert_with(|| {
-                let result = (self.fetch)(url).and_then(|fetched| {
-                    if fetched.asset.body.len() as u64 > ARCHIVE_MAX_ASSET_BYTES {
-                        Err(format!("asset exceeds {ARCHIVE_MAX_ASSET_BYTES} bytes"))
-                    } else {
-                        Ok(Rc::new(fetched))
-                    }
-                });
-                match result {
-                    Ok(asset) => Some(asset),
-                    Err(reason) => {
-                        self.warnings.push(format!("{url}: {reason}"));
-                        None
-                    }
+        if let Some(cached) = self.cache.get(url) {
+            return cached.clone();
+        }
+        let result = (self.fetch)(url).and_then(|fetched| {
+            if fetched.asset.body.len() as u64 > ARCHIVE_MAX_ASSET_BYTES {
+                Err(format!("asset exceeds {ARCHIVE_MAX_ASSET_BYTES} bytes"))
+            } else {
+                Ok(Rc::new(fetched))
+            }
+        });
+        let cached = match result {
+            Ok(asset) => {
+                if asset.url != *url {
+                    self.cache
+                        .entry(asset.url.clone())
+                        .or_insert_with(|| Some(asset.clone()));
                 }
-            })
-            .clone()
+                Some(asset)
+            }
+            Err(reason) => {
+                self.warnings.push(format!("{url}: {reason}"));
+                None
+            }
+        };
+        self.cache.insert(url.clone(), cached.clone());
+        cached
     }
 
     fn reserve(&mut self, n: usize) -> bool {
@@ -132,38 +141,92 @@ impl Assets<'_> {
         })
     }
 
-    fn css(&mut self, css: &str, base: &Url) -> String {
-        static URL: LazyLock<Regex> = LazyLock::new(|| {
-            // Consume comments and strings as well, so a literal 'url(...)' in either stays text.
-            Regex::new(r#"(?is)/\*.*?(?:\*/|$)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^()'"\s]+))\s*\)"#)
-                .expect("constant CSS pattern")
+    fn css(&mut self, css: &str, base: &Url, encoding: &'static Encoding) -> String {
+        static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+            // Consume complete comments and strings so that example URLs inside them stay text.
+            Regex::new(
+                r#"(?isx)
+                /\*.*?(?:\*/|$) |
+                (?P<import>@import\b(?:\s|/\*.*?\*/)*)?
+                (?: \burl\(\s*(?: "([^"\\]*)" | '([^'\\]*)' | ([^()'"\s]+) )\s*\)
+                  | "((?:\\.|[^"\\])*)" | '((?:\\.|[^'\\])*)' )"#,
+            )
+            .expect("constant CSS reference pattern")
         });
-        URL.replace_all(css, |caps: &Captures<'_>| {
-            caps.iter()
-                .skip(1)
-                .flatten()
-                .next()
-                .and_then(|m| self.data(m.as_str(), base))
-                .map(|s| format!("url(\"{}\")", s.replace('\\', "%5C").replace('"', "%22")))
-                .unwrap_or_else(|| caps[0].to_owned())
-        })
-        .into_owned()
+        REFERENCE
+            .replace_all(css, |caps: &Captures<'_>| {
+                let import = caps.name("import");
+                // Groups 2..=4 are url() arguments; 5 and 6 are standalone quoted strings.
+                let groups = if import.is_some() { 2..=6 } else { 2..=4 };
+                let Some(raw) = groups.filter_map(|i| caps.get(i)).next() else {
+                    return caps[0].to_owned();
+                };
+                let value = if import.is_some() {
+                    self.import(raw.as_str(), base, encoding)
+                } else {
+                    self.data(raw.as_str(), base)
+                };
+                value
+                    .map(|url| {
+                        format!(
+                            "{}url(\"{}\")",
+                            import.map_or("", |_| "@import "),
+                            url.replace('\\', "%5C").replace('"', "%22")
+                        )
+                    })
+                    .unwrap_or_else(|| caps[0].to_owned())
+            })
+            .into_owned()
+    }
+
+    fn import(&mut self, raw: &str, base: &Url, encoding: &'static Encoding) -> Option<String> {
+        let mut url = self.asset_url(raw, base)?;
+        url.set_fragment(None);
+        if let Some(css) = self.stylesheet(&url, encoding) {
+            // A CSS data URL preserves the import boundary, cascade order, layer/supports
+            // qualifiers and media query exactly as written in the importing sheet.
+            let prefix = "data:text/css;charset=utf-8;base64,";
+            if self.reserve(prefix.len() + css.len().div_ceil(3) * 4) {
+                return Some(format!("{prefix}{}", BASE64_STANDARD.encode(css)));
+            }
+        }
+        self.reserve(url.as_str().len()).then(|| url.to_string())
+    }
+
+    fn warn_import(&mut self, url: &Url, reason: &str) {
+        if self.warned_imports.insert(url.clone()) {
+            self.warnings.push(format!("{url}: {reason}"));
+        }
     }
 
     fn stylesheet(&mut self, url: &Url, inherited: &'static Encoding) -> Option<String> {
+        if self.stylesheets.len() >= MAX_REDIRECTS as usize {
+            self.warn_import(url, "stylesheet import nesting limit reached");
+            return None;
+        }
         let fetched = self.load(url)?;
+        if self.stylesheets.contains(&fetched.url) {
+            self.warn_import(url, "cyclic stylesheet import");
+            return None;
+        }
         let raw_size = fetched.asset.body.len();
         if !self.reserve(raw_size) {
             return None;
         }
-        let css = crate::text::stylesheet(&fetched.asset.body, fetched.encoding, inherited);
+        let (css, encoding) =
+            crate::text::stylesheet(&fetched.asset.body, fetched.encoding, inherited);
         // @charset applies to the original file, not the embedded UTF-8 style element.
         let rules = css
             .strip_prefix("@charset \"")
             .and_then(|s| s.split_once("\";"))
             .map_or(css.as_ref(), |(_, rules)| rules);
-        self.reserve(rules.len().saturating_sub(raw_size))
-            .then(|| self.css(rules, &fetched.url))
+        if !self.reserve(rules.len().saturating_sub(raw_size)) {
+            return None;
+        }
+        self.stylesheets.push(fetched.url.clone());
+        let rewritten = self.css(rules, &fetched.url, encoding);
+        self.stylesheets.pop();
+        Some(rewritten)
     }
 
     fn asset_url(&mut self, raw: &str, base: &Url) -> Option<Url> {
@@ -228,6 +291,8 @@ pub(crate) fn inline_resolved(
     let mut assets = Assets {
         fetch,
         cache: HashMap::new(),
+        stylesheets: Vec::new(),
+        warned_imports: HashSet::new(),
         warnings: Vec::new(),
         space: MAX_BLOB_BYTES as usize,
     };
@@ -256,11 +321,15 @@ pub(crate) fn inline_resolved(
             }
         }
         if let Some(style) = node.attr("style") {
-            node.set_attr("style", &assets.css(&style, &base));
+            node.set_attr("style", &assets.css(&style, &base, encoding));
         }
     }
     for node in doc.select("style").iter() {
-        node.set_text(&assets.css(&node.text(), &base).replace("</", "\\3c /"));
+        node.set_text(
+            &assets
+                .css(&node.text(), &base, encoding)
+                .replace("</", "\\3c /"),
+        );
     }
     for node in doc.select("link[rel][href]").iter() {
         let rel = node.attr("rel").unwrap_or_default().to_ascii_lowercase();

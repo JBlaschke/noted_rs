@@ -62,7 +62,7 @@ pub(crate) fn stylesheet<'a>(
     bytes: &'a [u8],
     header: Option<&'static Encoding>,
     inherited: &'static Encoding,
-) -> Cow<'a, str> {
+) -> (Cow<'a, str>, &'static Encoding) {
     let declaration = || {
         let rest = bytes
             .get(..bytes.len().min(1024))?
@@ -71,9 +71,9 @@ pub(crate) fn stylesheet<'a>(
         Encoding::for_label_no_replacement(&rest[..end])
     };
     // decode() sniffs a BOM before applying the supplied encoding.
-    header
+    let (css, encoding, _) = header
         .or_else(declaration)
         .unwrap_or(inherited)
-        .decode(bytes)
-        .0
+        .decode(bytes);
+    (css, encoding)
 }

@@ -1773,7 +1773,11 @@ bar, `noted status` and the Sync page show the number of parked conflicts.
 4. Otherwise, for `text/html`: parse; remove `<script>`, event-handler attributes and
    `<meta http-equiv=refresh>`; replace stylesheet links by `<style>` and CSS `url()`s, images
    and icons by `data:` URIs (each subject to the address rules, skipped with a warning when it
-   fails or exceeds 5 MiB); add a comment with the source URL and time. Other media types are
+   fails or exceeds 5 MiB). Recursively inline quoted and `url()` CSS imports as UTF-8
+   stylesheet data URLs, keeping the original import order and qualifiers. Resolve each
+   sheet's references against its final URL. Limit nesting to `MAX_REDIRECTS` external
+   stylesheets along any branch; leave failed, cyclic or deeper imports as links with a
+   warning. Add a comment with the source URL and time. Other media types are
    stored as fetched.
 5. `put_blob` and write the description doc; this is where `archive_url` returns. A failed
    description write can leave unreferenced blob bytes; never delete these shared bytes on error. The caller

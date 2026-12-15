@@ -115,6 +115,82 @@ fn redirected_html_and_stylesheet_use_effective_bases_and_deduplicate() {
 }
 
 #[test]
+fn recursive_css_imports_preserve_qualifiers_bases_charset_and_order() {
+    use base64::prelude::*;
+
+    fn imported_styles(css: &str) -> Vec<String> {
+        css.split("data:text/css;charset=utf-8;base64,")
+            .skip(1)
+            .map(|s| {
+                let (encoded, _) = s.split_once('"').unwrap();
+                String::from_utf8(BASE64_STANDARD.decode(encoded).unwrap()).unwrap()
+            })
+            .collect()
+    }
+
+    let (_dir, s) = store();
+    let mut net = Canned::default();
+    net.ok("/","text/html",br#"<style>@import 'outer' layer(first) supports(display: grid) screen; @import url(/styles/root.css) print; body{color:red}</style>"#);
+    net.redirect("/outer", "/styles/root.css");
+    net.ok("/styles/root.css", "text/css", br#"@charset "iso-8859-2"; @import url('parts/next') layer(inner); .root{background:url(root.png)}"#);
+    net.redirect("/styles/parts/next", "/final/deep.css");
+    net.ok("/final/deep.css", "text/css", b"@import '/outer' print; @import 'missing.css'; @import 'http://127.0.0.1/private.css'; .deep{content:'\xa1';background:url(icons/deep.png)}");
+    net.route("/final/missing.css", 404, None, "text/plain", b"");
+    net.ok("/styles/root.png", "image/png", b"root");
+    net.ok("/final/icons/deep.png", "image/png", b"deep");
+    let page = archive_url_with(&s, ORIGIN, &Default::default(), &net).unwrap();
+    let html = String::from_utf8(bytes(&s, &page.blob)).unwrap();
+    let root = imported_styles(&html);
+    assert_eq!(root.len(), 2);
+    assert_eq!(root[0], root[1]);
+    assert!(
+        html.find("layer(first) supports(display: grid) screen;")
+            .unwrap()
+            < html.find(") print; body").unwrap()
+    );
+    assert!(root[0].contains("layer(inner); .root"));
+    assert!(root[0].contains("data:image/png;base64,cm9vdA=="));
+    let deep = imported_styles(&root[0]);
+    assert_eq!(deep.len(), 1);
+    for text in [
+        "content:'Ą'",
+        "data:image/png;base64,ZGVlcA==",
+        "@import url(\"https://site.test/outer\") print",
+        "@import url(\"https://site.test/final/missing.css\")",
+        "http://127.0.0.1/private.css",
+    ] {
+        assert!(deep[0].contains(text), "{}", deep[0]);
+    }
+    assert_eq!(page.warnings.len(), 3, "{:?}", page.warnings);
+    for reason in ["cyclic stylesheet import", "404", "not a public address"] {
+        assert!(page.warnings.iter().any(|w| w.contains(reason)));
+    }
+    let requests = net.requests.lock().unwrap();
+    assert_eq!(requests.len(), 8, "{requests:?}");
+}
+
+#[test]
+fn deep_css_imports_stop_before_fetching_the_next_sheet() {
+    let (_dir, s) = store();
+    let mut net = Canned::default();
+    net.ok("/", "text/html", b"<link rel=stylesheet href='/1'>");
+    for n in 1..=limits::MAX_REDIRECTS {
+        net.ok(
+            &format!("/{n}"),
+            "text/css",
+            format!("@import '{}';", n + 1).as_bytes(),
+        );
+    }
+    let page = archive_url_with(&s, ORIGIN, &Default::default(), &net).unwrap();
+    assert_eq!(page.warnings.len(), 1);
+    assert!(page.warnings[0].contains("nesting limit"));
+    assert_eq!(
+        net.requests.lock().unwrap().len(),
+        1 + limits::MAX_REDIRECTS as usize
+    );
+}
+
+#[test]
 fn legacy_page_and_linked_stylesheets_decode_while_standalone_css_stays_raw() {
     let (_dir, s) = store();
     let mut net = Canned::default();
