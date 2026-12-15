@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{ACTOR_FS, Change, Store, StoreError, fsio, journal::Journal};
 use crate::hash::Hash;
-use crate::path::DocPath;
+use crate::path::{DocKind, DocPath};
 
 /// The content of `.noted/index.json`. Rebuildable: losing it only costs hashing.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -65,13 +65,20 @@ impl FileStamp {
     }
 }
 
-// Enumerate only directories in the layout, using lstat even for directory entries. Never
-// recurse into device state, unrelated subtrees, raw blobs or links.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    AllDocs,
+    Items,
+}
+
+// Open each regular file using names enumerated in this pass. Never retain directory entries
+// across calls, or recurse into device state, unrelated subtrees or links.
 fn walk(
     root: &Path,
     relative: &str,
-    visit: &mut impl FnMut(DocPath) -> io::Result<()>,
-) -> io::Result<()> {
+    scope: Scope,
+    visit: &mut impl FnMut(DocPath, File) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
     for entry in fs::read_dir(root.join(relative))? {
         let entry = entry?;
         let kind = entry.file_type()?;
@@ -83,9 +90,15 @@ fn walk(
         } else {
             format!("{relative}/{name}")
         };
+        if scope == Scope::Items && relative.is_empty() && text != "items" {
+            continue;
+        }
         if kind.is_file() {
-            if let Ok(doc) = DocPath::parse(&text) {
-                visit(doc)?;
+            if let Ok(doc) = DocPath::parse(&text)
+                && (scope == Scope::AllDocs || doc.kind() == DocKind::Item)
+                && let Some(file) = fsio::open_enumerated(root, Path::new(&text))?
+            {
+                visit(doc, file)?;
             }
         } else if kind.is_dir()
             && (matches!(text.as_str(), "items" | "workflows" | "blobs")
@@ -95,10 +108,18 @@ fn walk(
                             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
                 }))
         {
-            walk(root, &text, visit)?;
+            walk(root, &text, scope, visit)?;
         }
     }
     Ok(())
+}
+
+pub(super) fn visit_files(
+    root: &Path,
+    scope: Scope,
+    mut visit: impl FnMut(DocPath, File) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    walk(root, "", scope, &mut visit)
 }
 
 /// Snapshot the disk state, retaining even unparseable or oversized documents in the feed.
@@ -111,10 +132,7 @@ pub(super) fn scan(store: &Store, journal: &Journal) -> Result<ScanCache, StoreE
         schema: 1,
         files: BTreeMap::new(),
     };
-    walk(store.dir(), "", &mut |doc| {
-        let Some(file) = fsio::open_enumerated(store.dir(), Path::new(doc.as_str()))? else {
-            return Ok(());
-        };
+    visit_files(store.dir(), Scope::AllDocs, |doc, file| {
         let meta = file.metadata()?;
         let old = previous.as_ref().and_then(|c| c.files.get(&doc));
         if let Some(old) = old

@@ -300,10 +300,21 @@ impl Store {
         let Some(file) = fsio::candidate(self.dir(), Path::new(path.as_str()))? else {
             return Ok(None);
         };
-        Ok(fsio::read_doc(&file)?.map(|bytes| {
-            let hash = Hash::of(&bytes);
-            (bytes, hash)
-        }))
+        fsio::optional(File::open(file))?
+            .map(read_hashed_doc)
+            .transpose()
+    }
+
+    /// Visits item files once in filesystem order, with each bounded read result and its hash.
+    /// The callback runs under the store lock and must not call operations that take that lock.
+    pub fn visit_items(
+        &self,
+        mut visit: impl FnMut(DocPath, Result<(Vec<u8>, Hash), StoreError>) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let _lock = fsio::Lock::acquire(self.dir())?;
+        reconcile::visit_files(self.dir(), reconcile::Scope::Items, |path, file| {
+            visit(path, read_hashed_doc(file))
+        })
     }
 
     /// Writes a doc: validates the bytes for the doc's kind, checks `expect` under the lock,
@@ -506,6 +517,12 @@ impl Store {
             .map(|(bytes, _)| parse_blob_meta(&path, &bytes))
             .transpose()
     }
+}
+
+fn read_hashed_doc(file: File) -> Result<(Vec<u8>, Hash), StoreError> {
+    let bytes = fsio::read_bytes(file)?;
+    let hash = Hash::of(&bytes);
+    Ok((bytes, hash))
 }
 
 fn parse_blob_meta(path: &DocPath, bytes: &[u8]) -> Result<BlobMeta, StoreError> {

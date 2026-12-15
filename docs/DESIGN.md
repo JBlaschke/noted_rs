@@ -716,6 +716,7 @@ impl Store {
     pub fn state_dir(&self) -> PathBuf;                        // <store>/.noted
     pub fn config(&self) -> Result<StoreConfig, StoreError>;
     pub fn read(&self, path: &DocPath) -> Result<Option<(Vec<u8>, Hash)>, StoreError>;
+    pub fn visit_items(&self, visit: impl FnMut(DocPath, Result<(Vec<u8>, Hash), StoreError>) -> Result<(), StoreError>) -> Result<(), StoreError>;
     pub fn write(&self, path: &DocPath, bytes: &[u8], expect: Expect, actor: &str) -> Result<Change, StoreError>;
     pub fn delete(&self, path: &DocPath, expect: Expect, actor: &str) -> Result<Change, StoreError>;
     pub fn list(&self) -> Result<Vec<(DocPath, Hash)>, StoreError>;         // ordered by path
@@ -804,7 +805,9 @@ Details for store callers:
 * Scans consider regular files in the synced layout and do not follow symlinks. `list` and
   direct access require the exact spelling of every path component. On a case-insensitive
   filesystem a differently spelled entry counts as absent; a write that would overwrite it
-  or use an aliased directory returns `Invalid` once its precondition has passed. `list` and
+  or use an aliased directory returns `Invalid` once its precondition has passed. Names come
+  from current directory entries; directory timestamps do not validate a spelling or a miss.
+  `list` and
   `reconcile` hash even malformed and oversized docs; `read` returns the raw bytes up to the
   doc limit, and `TooLarge` above it. A torn journal line without its final LF is discarded
   under the lock; an invalid complete line or sequence gap is an error. Only an explicit
@@ -813,6 +816,12 @@ Details for store callers:
   `Invalid { path, reason }` or `TooLarge { limit }` as applicable. Sync must report the failed
   path (using the requested path for `TooLarge`), keep the bytes and leave its base and cursor
   unadvanced for that change.
+* For a full index build, `visit_items` streams regular `items/<ULID>.md` files in a single
+  traversal, in unspecified order. The callback receives the exact doc path and the bounded
+  raw bytes and hash, or a read error such as `TooLarge` for that item. It may record an
+  unreadable item and continue, or return an error to stop the pass. Traversal/open errors
+  stop the pass. The store holds its advisory lock during the visit; the callback must not
+  reenter operations that take that lock. Individual lookups continue to use `read`.
 * Exceeding the blob size limit in `Write` returns an I/O error and makes that writer's
   `finish` return `TooLarge`. Dropping or failing to finish a writer discards its temporary file.
   `open_blob` checks the bytes against the requested hash and rewinds the verified file;

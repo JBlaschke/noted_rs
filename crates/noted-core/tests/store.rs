@@ -78,6 +78,77 @@ fn case_round_trips_are_seen_by_each_read_and_scan() {
 }
 
 #[test]
+fn bulk_item_pass_uses_current_names_and_keeps_per_item_errors() {
+    let (_dir, store) = fresh();
+    let root = store.dir();
+    let id = ItemId::generate();
+    let good = DocPath::item(&id);
+    let large = DocPath::item(&ItemId::generate());
+    let bytes = b"raw, even if not parseable \xff";
+    fs::write(root.join(good.as_str()), bytes).unwrap();
+    fs::write(
+        root.join(large.as_str()),
+        vec![0; MAX_DOC_BYTES as usize + 1],
+    )
+    .unwrap();
+    fs::write(root.join(DocPath::events(&id).as_str()), b"opaque").unwrap();
+    let check = |present| {
+        let mut paths = Vec::new();
+        store
+            .visit_items(|path, read| {
+                if path == good {
+                    assert_eq!(read.unwrap(), (bytes.to_vec(), Hash::of(bytes)));
+                } else {
+                    assert_eq!(path, large);
+                    assert!(matches!(
+                        read,
+                        Err(StoreError::TooLarge {
+                            limit: MAX_DOC_BYTES
+                        })
+                    ));
+                }
+                paths.push(path);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(paths.len(), if present { 2 } else { 1 });
+        assert!(paths.contains(&large));
+        assert_eq!(paths.contains(&good), present);
+    };
+    check(true);
+    let exact = root.join(good.as_str());
+    let alias = exact.with_extension("MD");
+    rename_case(&exact, &alias);
+    check(false);
+    rename_case(&alias, &exact);
+    check(true);
+    rename_case(&root.join("items"), &root.join("Items"));
+    store
+        .visit_items(|_, _| panic!("a differently spelled items directory was visited"))
+        .unwrap();
+    rename_case(&root.join("Items"), &root.join("items"));
+    check(true);
+}
+
+#[test]
+fn blob_lookup_observes_case_round_trips() {
+    let (_dir, store) = fresh();
+    let bytes = b"blob contents";
+    let hash = store.put_blob(bytes).unwrap();
+    let exact = store
+        .dir()
+        .join(DocPath::blob_meta(&hash).as_str())
+        .with_extension("");
+    let alias = exact.with_file_name(hash.to_string().to_ascii_uppercase());
+    assert!(store.has_blob(&hash));
+    rename_case(&exact, &alias);
+    assert!(!store.has_blob(&hash));
+    assert!(store.open_blob(&hash).unwrap().is_none());
+    rename_case(&alias, &exact);
+    assert!(store.has_blob(&hash));
+}
+
+#[test]
 fn live_handle_cannot_replace_foreign_marker_after_a_miss() {
     let (_dir, store) = fresh();
     let path = DocPath::config();
