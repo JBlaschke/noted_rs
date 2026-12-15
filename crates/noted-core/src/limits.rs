@@ -40,6 +40,8 @@ pub const MIN_REF_PREFIX: usize = 6;
 
 /// Quiet time after a file-watcher event before the store reconciles.
 pub const RECONCILE_DEBOUNCE: Duration = Duration::from_millis(200);
+/// Rescan even without a native notification, to recover from lost filesystem events.
+pub const WATCH_RESCAN_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Lifetime of a web session.
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);

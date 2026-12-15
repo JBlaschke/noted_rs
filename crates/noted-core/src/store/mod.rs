@@ -1,13 +1,11 @@
 //! The store: docs in a directory, written atomically with hash preconditions, and the
 //! journal of accepted changes (D9, D10, §5.3).
 
-// Stub of WP-00: WP-12 implements this directory and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 pub mod blobs;
 pub mod fsio;
 pub mod journal;
 pub mod reconcile;
+mod watch;
 
 use std::fs::{self, File};
 use std::io;
@@ -365,7 +363,18 @@ impl Store {
     /// A channel that receives every change accepted from now on, by this process and, through
     /// the journal, by others. Starts the file watcher on first use.
     pub fn subscribe(&self) -> Receiver<Change> {
-        todo!()
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Err(error) = self.transaction(|journal, _| {
+            if !journal.watching {
+                watch::start(self)?;
+                journal.watching = true;
+            }
+            journal.subscribers.push(tx);
+            Ok(())
+        }) {
+            tracing::warn!(%error, "could not subscribe to store changes");
+        }
+        rx
     }
 
     /// Stores a blob and returns its hash. Idempotent and atomic. Does not write the

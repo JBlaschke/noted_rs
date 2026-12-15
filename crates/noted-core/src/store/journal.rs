@@ -16,6 +16,7 @@ pub(super) struct Journal {
     pub head: u64,
     pub latest: BTreeMap<DocPath, Change>,
     pub subscribers: Vec<Sender<Change>>,
+    pub watching: bool,
     offset: u64,
 }
 
