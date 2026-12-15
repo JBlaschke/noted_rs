@@ -1,8 +1,5 @@
 //! The todo list and the routes that change stages and the state of a todo.
 
-// Stub of WP-00: WP-33 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
@@ -87,17 +84,211 @@ pub struct StateForm {
     pub action: String,
 }
 
-/// `GET /todos?view=&tag=&workflow=&q=&sort=`: the todo list with progress bars.
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Redirect},
+};
+use layout::{Layout, Tab};
+use maud::{Html, html};
+use noted_core::{
+    Expect, Index, Item, ItemId, Store, TodoFilter, TodoSort, TodoView,
+    ops::{self, OpError, StagesEdit},
+};
+
+fn version_fields(user: &SignedIn, hash: Hash) -> Html {
+    html! {(layout::csrf_field(user)) input type="hidden" name="hash" value=(hash);}
+}
+
+/// Renders progress and the versioned stage and state controls of this item.
+pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
+    let Some(todo) = &item.todo else {
+        return html! {};
+    };
+    let stages = format!("/items/{}/stages", item.id);
+    let fields = version_fields(user, hash);
+    html! {section.todo-stages {
+    p { (todo.derived_state()) " " (layout::progress(todo.progress())) }
+    @for (i,s) in todo.stages.iter().enumerate(){ section.stage-row { h3 { (&s.name) } @if let Some(note)=&s.note {p {(note)}}
+    @let url=format!("{stages}/{}",s.id);
+    form method="post" action=(&url) {(fields) label { "Status" select name="status" {@for value in StageStatus::ALL {option value=(value) selected[value==s.status] {(value)}}}} button {"Set status"} }
+    form method="post" action=(&url) {(fields) button name="status" value="done" {"Done"} }
+    details {summary {"Edit stage"} @for (action,label,text) in [("rename","Name",s.name.as_str()),("note","Note",s.note.as_deref().unwrap_or_default())] {
+    form method="post" action=(&stages) {(fields) input type="hidden" name="stage" value=(&s.id); label {(label) input name="text" value=(text);} button name="action" value=(action) {"Save " (label)} }}
+    form method="post" action=(&stages) {(fields) input type="hidden" name="stage" value=(&s.id); button name="action" value="up" disabled[i==0] {"Move up"} button name="action" value="down" disabled[i+1==todo.stages.len()] {"Move down"} button name="action" value="remove" {"Remove"} } } }}
+    form method="post" action=(&stages) {(fields) label {"Stage name" input name="text";} button name="action" value="add" {"Add stage"} }
+    form method="post" action=(format!("/items/{}/state",item.id)) {(fields) @if todo.state==TodoState::Cancelled {button name="action" value="reopen" {"Reopen"}} @else {button name="action" value="cancel" {"Cancel todo"}}}
+    }}
+}
+/// Lists filtered todos with controls that work without a script.
 pub async fn list(
     State(state): State<AppState>,
     user: SignedIn,
     Query(query): Query<TodosQuery>,
 ) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("Todos"))
+    let views = [
+        TodoView::Open,
+        TodoView::Active,
+        TodoView::Blocked,
+        TodoView::Done,
+        TodoView::Cancelled,
+        TodoView::All,
+    ];
+    let sorts = [TodoSort::Due, TodoSort::Updated, TodoSort::Tree];
+    let filter = TodoFilter {
+        view: views
+            .into_iter()
+            .find(|v| Some(v.as_str()) == query.view.as_deref())
+            .unwrap_or_default(),
+        sort: sorts
+            .into_iter()
+            .find(|v| Some(v.as_str()) == query.sort.as_deref())
+            .unwrap_or_default(),
+        tag: query.tag.filter(|s| !s.is_empty()),
+        workflow: query.workflow.filter(|s| !s.is_empty()),
+        text: query.q.filter(|s| !s.is_empty()),
+    };
+    let controls = html! {form action="/todos" method="get" {label {"View" select name="view" {@for v in views {option value=(v.as_str()) selected[v==filter.view] {(v.as_str())}}}} label {"Sort" select name="sort" {@for v in sorts {option value=(v.as_str()) selected[v==filter.sort] {(v.as_str())}}}} @for (name,label,value) in [("tag","Tag",&filter.tag),("workflow","Workflow",&filter.workflow),("q","Title",&filter.text)] {label {(label) input name=(name) value=[value.as_deref()];}} button {"Filter"} }};
+    let items = state
+        .blocking(move |store, _| {
+            let index = Index::build(store)?;
+            index
+                .todos(&filter)
+                .into_iter()
+                .filter_map(|id| match ops::load_item(store, &id) {
+                    Err(OpError::NotFound(_)) => None,
+                    r => Some(r),
+                })
+                .collect::<Result<Vec<_>, OpError>>()
+        })
+        .await?;
+    Ok(layout::page(&Layout{title:"Todos",user:Some(&user),tab:Some(Tab::Todos),has_remote:state.has_remote()},html!{(controls) @for (item,hash) in items {article {h2 {a href=(format!("/items/{}",item.id)){(&item.title)}} (stage_controls(&user,&item,hash))}}}).into_response())
 }
 
-/// `POST /items/{id}/stages/{sid}`: sets a stage status. Answers [`StageAnswer`] as JSON to
-/// `Accept: application/json`, else a redirect.
+enum Submission {
+    Status(String, StageForm),
+    Stages(StagesForm),
+    State(StateForm),
+}
+impl Submission {
+    fn hash(&self) -> Option<&str> {
+        match self {
+            Self::Status(_, f) => &f.hash,
+            Self::Stages(f) => &f.hash,
+            Self::State(f) => &f.hash,
+        }
+        .as_deref()
+    }
+    fn fields(&self, id: ItemId) -> (String, Vec<(&str, &str)>) {
+        match self {
+            Self::Status(s, f) => (
+                format!("/items/{id}/stages/{s}"),
+                vec![("status", &f.status)],
+            ),
+            Self::Stages(f) => (
+                format!("/items/{id}/stages"),
+                vec![
+                    ("stage", &f.stage),
+                    ("action", &f.action),
+                    ("text", &f.text),
+                ],
+            ),
+            Self::State(f) => (format!("/items/{id}/state"), vec![("action", &f.action)]),
+        }
+    }
+    fn apply(&self, store: &Store, item: &Item, hash: Hash, actor: &str) -> Result<(), OpError> {
+        let id = &item.id;
+        let expect = Expect::Hash(hash);
+        match self {
+            Self::Status(s, f) => {
+                let value = StageStatus::ALL
+                    .into_iter()
+                    .find(|v| v.as_str() == f.status)
+                    .ok_or_else(|| invalid("status", "unknown status"))?;
+                ops::set_stage(store, id, s, value, expect, actor)?;
+            }
+            Self::State(f) => {
+                let cancelled = match f.action.as_str() {
+                    "cancel" => true,
+                    "reopen" => false,
+                    _ => return Err(invalid("action", "unknown state action")),
+                };
+                ops::set_cancelled(store, id, cancelled, expect, actor)?;
+            }
+            Self::Stages(f) => {
+                let stage = f.stage.clone();
+                let edit =
+                    match f.action.as_str() {
+                        "add" => StagesEdit::Add {
+                            name: f.text.clone(),
+                            after: None,
+                        },
+                        "rename" => StagesEdit::Rename {
+                            stage,
+                            name: f.text.clone(),
+                        },
+                        "note" => StagesEdit::SetNote {
+                            stage,
+                            note: (!f.text.is_empty()).then(|| f.text.clone()),
+                        },
+                        "remove" => StagesEdit::Remove { stage },
+                        "up" | "down" => {
+                            let todo = item.todo.as_ref().ok_or(OpError::NotATodo(*id))?;
+                            let i = todo.stages.iter().position(|s| s.id == stage).ok_or_else(
+                                || OpError::UnknownStage {
+                                    item: *id,
+                                    stage: stage.clone(),
+                                },
+                            )?;
+                            StagesEdit::Move {
+                                stage,
+                                to: if f.action == "up" {
+                                    i.saturating_sub(1)
+                                } else {
+                                    i + 1
+                                },
+                            }
+                        }
+                        _ => return Err(invalid("action", "unknown stage action")),
+                    };
+                ops::edit_stages(store, id, edit, expect, actor)?;
+            }
+        }
+        Ok(())
+    }
+}
+fn invalid(key: &str, message: &str) -> OpError {
+    OpError::Invalid(vec![noted_core::Problem {
+        key: key.into(),
+        message: message.into(),
+    }])
+}
+fn current(store: &Store, id: &ItemId) -> Result<Option<(Item, Hash)>, OpError> {
+    match ops::load_item(store, id) {
+        Ok(value) => Ok(Some(value)),
+        Err(OpError::NotFound(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+async fn submit(
+    state: AppState,
+    user: SignedIn,
+    id: String,
+    form: Submission,
+    json: bool,
+) -> Result<Response, PageError> {
+    let id = id.parse().map_err(|_| PageError::NotFound)?;
+    let remote = state.has_remote();
+    state.blocking(move|store,_|{
+ let snapshot=current(store,&id)?;
+ let error=|status,message:String,current:Option<&(Item,Hash)>|{let(url,fields)=form.fields(id);(status,layout::page(&Layout{title:"Todo",tab:Some(Tab::Todos),user:Some(&user),has_remote:remote},html!{p {(message)} h2 {"Submitted change"} form method="post" action=(url) {(layout::csrf_field(&user)) input name="hash" type="hidden" value=[form.hash()]; @for (key,value) in fields {label {(key) input name=(key) value=(value);}} button {"Submit"} } h2 {"Current version"} @if let Some((item,hash))=current {h3 {(&item.title)} (stage_controls(&user,item,*hash))} @else {p {"item does not exist"}}})).into_response()};
+ let Some(hash)=form.hash().and_then(|h|h.parse::<Hash>().ok()) else{return Ok(error(StatusCode::UNPROCESSABLE_ENTITY,"invalid item hash".into(),snapshot.as_ref()))};
+ let Some((item,_))=snapshot.as_ref().filter(|(_,h)|*h==hash) else{return Ok(error(StatusCode::CONFLICT,"item changed".into(),snapshot.as_ref()))};
+ if let Err(e)=form.apply(store,item,hash,&user.actor){if e.is_stale(){return Ok(error(StatusCode::CONFLICT,e.to_string(),current(store,&id)?.as_ref()))} if matches!(e,OpError::Invalid(_)|OpError::LastStage|OpError::UnknownStage{..}|OpError::NotATodo(_)){return Ok(error(StatusCode::UNPROCESSABLE_ENTITY,e.to_string(),snapshot.as_ref()))}return Err(e.into())}
+ if json && let Submission::Status(s,_) =&form {let latest=current(store,&id)?;if let Some((todo,h))=latest.as_ref().and_then(|(item,h)|Some((item.todo.as_ref()?,h))) && let Some(stage)=todo.stages.iter().find(|stage|stage.id==*s){return Ok(Json(StageAnswer{hash:*h,stage:s.clone(),status:stage.status,state:todo.derived_state(),progress:todo.progress()}).into_response())}return Ok(error(StatusCode::CONFLICT,"stage no longer exists".into(),latest.as_ref()))}
+ Ok(Redirect::to(&format!("/items/{id}")).into_response())}).await
+}
+/// Sets a stage status, optionally returning the stored snapshot as JSON.
 pub async fn set_stage(
     State(state): State<AppState>,
     user: SignedIn,
@@ -105,25 +296,27 @@ pub async fn set_stage(
     headers: HeaderMap,
     CsrfForm(form): CsrfForm<StageForm>,
 ) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("Set stage"))
+    let json = headers
+        .get("accept")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == "application/json"));
+    submit(state, user, id, Submission::Status(sid, form), json).await
 }
-
-/// `POST /items/{id}/stages`: adds, renames, reorders or removes a stage.
+/// Changes the stages of a todo.
 pub async fn edit_stages(
     State(state): State<AppState>,
     user: SignedIn,
     Path(id): Path<String>,
     CsrfForm(form): CsrfForm<StagesForm>,
 ) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("Edit stages"))
+    submit(state, user, id, Submission::Stages(form), false).await
 }
-
-/// `POST /items/{id}/state`: cancels or reopens a todo.
+/// Cancels or reopens a todo.
 pub async fn set_state(
     State(state): State<AppState>,
     user: SignedIn,
     Path(id): Path<String>,
     CsrfForm(form): CsrfForm<StateForm>,
 ) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("Set state"))
+    submit(state, user, id, Submission::State(form), false).await
 }
