@@ -85,6 +85,16 @@ WPs (WP-70 … WP-74) are not scheduled; the owner decides after wave 14.
 
 ## Status
 
+All 34 scheduled work packages are merged locally. Of the 33 findings from the final review,
+31 are closed. The [WP-61 report](WP-61.md) records the fixes and the two deferrals: the
+one-second index build on macOS/APFS (CONF-7) and hosted CI and tagged release evidence (CONF-8).
+
+Merge `4ac0b1f` passed 527 tests each on macOS and arm64 Linux, with three opt-ins skipped per
+platform. The Chromium dashboard test passed separately. Format, locked Clippy, rustdoc with
+warnings denied and pinned Rust 1.88 builds for macOS and Linux/musl passed. The README source
+install also succeeded with the lockfile and no network. The four local packages and `SHA256SUMS` are in
+`target/release-verification/4ac0b1fc5d96/`. No tag or release was published.
+
 States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | WP | Title | Tier | Sections to read | State | Notes |
@@ -120,7 +130,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-51 | Archiver | H | §8, §5.6 | merged | `95391f3`; helper-exit follow-up `c9a841c` (Sol approved `dcf8311`). The formerly intermittent oversize error passed 300 owner and 150 independent macOS runs, and ordinary wrapper workers were cleaned up on success and failure. At the follow-up merge, 303 workspace tests passed on each of macOS and arm64 Linux (two opt-ins ignored). |
 | WP-52 | Archive in the front ends | M | §8, §6, §9, §10.2 | merged | `3beb4a0`. Real `noted clone` and `noted sync` carried an archive from laptop A to laptop B; both laptops and the server retained the same public files and exactly one archive event. No-JS Chrome fetched a lazy page and its image on first tap and reopened them offline. The Linux TUI repaired damaged bytes on `o`; the dashboard repaired them on a range request. Cancelling a download allowed immediate server restart. Integrated: 463 tests passed on macOS and arm64 Linux (three ignored each), plus fmt, Clippy, docs and Rust 1.88. |
 | WP-60 | Review | R | all | merged | `3f50532` merges the four [independent reports](../review/): 11 UI, 8 security, 5 data safety and 9 conformance findings. The orchestrator reproduced the lost handwritten reversion after a failed pull, lost history in both directions of edit-vs-delete, and lost checklist order on an unrelated title edit. Both `5b12586` and the merge passed 480 tests on macOS and arm64 Linux (three ignored on each); fmt, locked Clippy and rustdoc passed, as did the merged Rust 1.88 build on macOS. |
-| WP-61 | Fix wave | M or H | per finding | review | The integrated code is `81e24ed`; `e22837d` documents all 33 findings (31 closed; CONF-7 and CONF-8 deferred). All four packages passed checksums and linkage. On clean UBI 9.9 one laptop `u` combined the offline rename and phone Done at 1/1; both Caddy and nginx passed. A three-stage phone/laptop trial preserved the existing stage IDs at 1/3 and used the edited template for a new todo at 0/3. |
+| WP-61 | Fix wave | M or H | per finding | merged | `4ac0b1f` merges `fdfe648`. All four packages built from the merge passed checksums, architecture and linkage checks. On clean UBI 9.9 the packaged README walkthrough combined the offline rename and the phone’s Done at 1/1 after one laptop `u`. Caddy and nginx each passed HTTPS sign-in, edits, sync, events and a range read. The three-stage trial kept existing stage IDs at 1/3 and used the edited template for a new todo at 0/3. |
 | WP-62 | User documentation | L | §6, §10.1 | merged | `1c0c191`. The unmodified guide ran as a nonroot administrator on clean UBI 9.9: the authenticated phone's ordinary **Done** and the offline TUI rename **Book train → Book night train** converged at **1/1** with one laptop `u`. All public bytes matched, the note survived restart, and token revocation and replacement worked. Source install and both macOS release selections passed. Integrated: 480 tests passed on macOS and arm64 Linux (three ignored each), fmt, locked Clippy, rustdoc and pinned Rust 1.88 builds for macOS and Linux/musl. |
 | WP-63 | Deployment and releases | M | §10.1 | merged | `89d2645`. All four archives passed checksum and single-executable validation, including a fresh build from the merge. Both macOS packages ran and linked only Apple OS libraries; both Linux builds were static. The x86_64 Linux binary synced under QEMU. On UBI 9.9 the unit started, restarted and stopped. Each proxy passed HTTPS sign-in, a native stage POST, one sync, live events, blob transfer and a range read. The owner's 64 MiB upload passed on both. Integrated: 479 tests passed on macOS and arm64 Linux; fmt, Clippy, docs and Rust 1.88 passed. No tag or hosted workflow has run. |
 
