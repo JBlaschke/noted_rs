@@ -764,6 +764,77 @@ fn checklist_reorder_merges_with_title_and_parks_incompatible_local_order() {
 }
 
 #[test]
+fn delayed_v1_log_delete_after_another_clone_restores_item() {
+    for deleter_first in [false, true] {
+        let site = Site::new();
+        let (item, original) = note("base");
+        let id = item.item_id().unwrap();
+        let log = DocPath::events(&id);
+        let history = b"\xff creation\r\nopaque activity without final LF";
+        write(&site.server, &item, &original);
+        write(&site.server, &log, history);
+        let a = site.clone("deleter");
+        let b = site.clone("editor");
+        ops::delete_item(
+            &a,
+            &Index::build(&a).unwrap(),
+            &id,
+            ops::DeleteMode::Subtree,
+            "deleter",
+        )
+        .unwrap();
+        let edited = note("handwritten item-only edit").1;
+        fs::write(b.dir().join(item.as_str()), &edited).unwrap();
+        let relay = Probe::new(&site.remote, |call, _, after| {
+            if !after && call == &Call::Delete(log.clone()) {
+                assert!(site.server.read(&item).unwrap().is_none());
+                sync(&b, &site.remote, &options()).unwrap();
+                assert_eq!(bytes(&site.server, &item), edited);
+                assert_eq!(bytes(&site.server, &log), history);
+            }
+            Ok(())
+        });
+        let sent = sync(&a, &relay, &options()).unwrap();
+        assert!(site.server.read(&log).unwrap().is_none()); // a plain v1 server accepted the delayed DELETE
+        assert!(
+            sent.recovery
+                .iter()
+                .any(|p| fs::read(a.dir().join(p)).unwrap() == history)
+        );
+        let clients = if deleter_first { [&a, &b] } else { [&b, &a] };
+        let before = tree(clients[0].dir());
+        let preview = sync(
+            clients[0],
+            &site.remote,
+            &SyncOptions {
+                dry_run: true,
+                ..options()
+            },
+        )
+        .unwrap();
+        assert!(site.server.read(&log).unwrap().is_none());
+        assert_eq!(tree(clients[0].dir()), before);
+        assert_eq!(
+            sync(clients[0], &site.remote, &options()).unwrap().actions,
+            preview.actions
+        );
+        assert_eq!(bytes(&site.server, &log), history);
+        sync(clients[1], &site.remote, &options()).unwrap();
+        for client in clients {
+            assert_eq!(bytes(client, &item), edited);
+            assert_eq!(bytes(client, &log), history);
+            assert_eq!(read_base(client, &log).unwrap().unwrap(), history);
+            assert!(
+                sync(client, &site.remote, &options())
+                    .unwrap()
+                    .actions
+                    .is_empty()
+            );
+        }
+    }
+}
+
+#[test]
 fn stale_item_delete_does_not_send_matching_log_delete() {
     let site = Site::new();
     let (item, base) = note("initial");

@@ -152,10 +152,14 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 if report.pulled > 0 || report.merged > 0 {
                     sync.after_pull = Some(report.pending.clone());
                 }
-                state.shared.message = Some(Message::info(format!(
+                let mut summary = format!(
                     "pulled {}, merged {}, pushed {}",
                     report.pulled, report.merged, report.pushed
-                )));
+                );
+                if let Some(path) = report.recovery.first() {
+                    summary.push_str(&format!("; recovery copy: {}", path.display()));
+                }
+                state.shared.message = Some(Message::info(summary));
                 // Only Status counts all open conflicts. Do not present this run's count as the total.
                 state.shared.sync = SyncIndicator::Unknown;
             } else {

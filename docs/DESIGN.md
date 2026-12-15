@@ -1167,6 +1167,7 @@ pub struct SyncReport {                   // Default; serde
     pub pushed: usize,
     pub merged: usize,
     pub parked: Vec<Parked>,              // the local versions that lost a conflict in this run
+    pub recovery: BTreeSet<PathBuf>,      // **Changed:** SYNC-2: store-relative recovery locations
     pub rounds: u32,
     pub pending: Vec<DocPath>,            // local/base differences, active unacknowledged or stale writes
     pub actions: Vec<SyncAction>,         // what happened per doc, in order
@@ -1825,7 +1826,14 @@ before the file system is touched.
    commit a cursor past a deferred tombstone. When a remote item edit reverses a local item
    deletion, restore a still-missing log from its exact base bytes before restoring the item.
    Newer log revisions still use the table above. A stale item DELETE defers its companion
-   log DELETE. An uncontested item deletion still removes both documents.
+   log DELETE. An uncontested item deletion still removes both live documents. **Changed:**
+   SYNC-2: protocol 1 cannot condition a log DELETE on item absence. Before sending it,
+   save and report the exact confirmed log under `.noted/conflicts/deleted-events/STORE-ID/PATH/HASH`.
+   Retain all versions; `latest.json` identifies the last deletion candidate. If an incoming
+   item restores a missing item and log after the base was removed, recover that copy.
+   A log tombstone arriving while the item is live can be a delayed companion DELETE even
+   if the item already agreed with the server: keep and conditionally republish the log.
+   This conservative rule also covers a standalone remote log deletion for a live item.
 
    When a GET disagrees with the advertised hash (including absence), discard the observation
    and re-read the feed from before the unresolved change. A newer journaled revision may

@@ -41,6 +41,9 @@ pub struct SyncReport {
     pub merged: usize,
     /// The local versions that lost a conflict in this run.
     pub parked: Vec<Parked>,
+    /// Store-relative locations of recovery copies retained or used by this run.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub recovery: BTreeSet<PathBuf>,
     /// The number of pull-and-push rounds.
     pub rounds: u32,
     /// Local/base differences, still-applicable unacknowledged writes, and last-round stale pushes.
@@ -732,7 +735,50 @@ impl Run<'_> {
             return Ok(false);
         };
         let item = DocPath::item(&id);
-        Ok(self.base_hash(&item).is_none() && self.local(&item)?.is_some())
+        // A v1 log DELETE may have been sent before another client restored the item.
+        // Even an agreed, unchanged item can therefore be the survivor of a deletion.
+        Ok(self.local(&item)?.is_some())
+    }
+
+    fn deleted_history_dir(&self, log: &DocPath) -> PathBuf {
+        Path::new(config::STATE_DIR)
+            .join("conflicts/deleted-events")
+            .join(self.state.store_id.to_string())
+            .join(log.as_str())
+    }
+
+    // V1 checks only the hash of the log: between the item DELETE and the log DELETE
+    // a different client can have recreated the item. Save before sending the request,
+    // including on a lost reply; no subsequent GET can certify this interleaving.
+    fn save_deleted_history(&mut self, log: &DocPath) -> Result<(), SyncError> {
+        let Some(bytes) = self.base_bytes(log)? else {
+            return Ok(());
+        };
+        let hash = Hash::of(&bytes);
+        let directory = self.deleted_history_dir(log);
+        let copy = directory.join(hash.to_string());
+        if !self.opts.dry_run {
+            noted_core::store::fsio::write_atomic(&self.store.dir().join(&copy), &bytes)?;
+            state::write_json(&self.store.dir().join(directory).join("latest.json"), &hash)?;
+        }
+        self.report.recovery.insert(copy);
+        Ok(())
+    }
+
+    fn deleted_history(&mut self, log: &DocPath) -> Result<Option<Vec<u8>>, SyncError> {
+        let directory = self.deleted_history_dir(log);
+        let marker = self.store.dir().join(&directory).join("latest.json");
+        let Some(hash): Option<Hash> = state::read_json(&marker)? else {
+            return Ok(None);
+        };
+        let copy = directory.join(hash.to_string());
+        let file = self.store.dir().join(&copy);
+        let bytes = state::bounded(std::fs::File::open(&file)?, &file)?;
+        if Hash::of(&bytes) != hash {
+            return Err(invalid(&file, "incorrect deleted activity copy"));
+        }
+        self.report.recovery.insert(copy);
+        Ok(Some(bytes))
     }
 
     // Restore only the confirmed ancestor. If a newer log revision exists the ordinary
@@ -743,10 +789,14 @@ impl Run<'_> {
             return Ok(true);
         };
         let log = DocPath::events(&id);
-        if self.base_hash(&log).is_none() || self.local(&log)?.is_some() {
+        if self.local(&log)?.is_some() {
             return Ok(true);
         }
-        if let Some(bytes) = self.base_bytes(&log)? {
+        let history = match self.base_bytes(&log)? {
+            Some(base) => Some(base),
+            None => self.deleted_history(&log)?,
+        };
+        if let Some(bytes) = history {
             if self.opts.dry_run {
                 let h = Hash::of(&bytes);
                 self.projected.insert(log.clone(), Some((bytes, h)));
@@ -867,6 +917,9 @@ impl Run<'_> {
             validate(p, bytes, self.state.store_id)?;
         } else if p.kind() == DocKind::Config {
             return Err(doc_error(p, "cannot delete store marker"));
+        }
+        if bytes.is_none() && p.kind() == DocKind::Events {
+            self.save_deleted_history(p)?;
         }
         if !self.opts.dry_run {
             let step = Step::PushSince {
