@@ -1070,6 +1070,8 @@ pub mod code {                            // the values of ErrorDetail::code, wi
     pub const NOT_FOUND: &str = "not_found";                              // 404
     pub const STALE: &str = "stale";                                      // 412
     pub const TOO_LARGE: &str = "too_large";                              // 413
+    pub const UPLOAD_BUSY: &str = "upload_busy";                          // 503
+    pub const UPLOAD_TIMEOUT: &str = "upload_timeout";                    // 408
     pub const INVALID: &str = "invalid";                                  // 422
     pub const PRECONDITION_REQUIRED: &str = "precondition_required";      // 428
     pub const BAD_REQUEST: &str = "bad_request";                          // 400
@@ -1283,6 +1285,7 @@ pub enum ArchiveError {                   // not Clone; no successful archive, b
     BadUrl(String),                       // not an absolute http or https URL
     Forbidden { url: String, addr: std::net::IpAddr },     // the address rules of §8 step 1
     Resolve { host: String, reason: String },
+    ResolverBusy,                         // all archive resolver workers are occupied (§8)
     TooManyRedirects,
     TooLarge { limit: u64 },
     Timeout(Duration),
@@ -1338,7 +1341,7 @@ pub struct ServeConfig { pub store: Store, pub bind: String, pub config: ServerC
 pub struct RunningServer { /* private */ }                               // not Clone
 impl RunningServer {
     pub fn local_addr(&self) -> SocketAddr;                              // the real port when the bind had port 0
-    pub fn url(&self) -> String;                                         // "http://127.0.0.1:7890"
+    pub fn url(&self) -> String;                                         // public HTTPS origin, else local HTTP URL
     pub async fn shutdown(self) -> anyhow::Result<()>;                   // as on SIGTERM (§10.1), then waits
     pub async fn wait(self) -> anyhow::Result<()>;
 }
@@ -1354,7 +1357,7 @@ pub struct ServerConfig {                 // Default; serde; unknown keys are er
 }
 pub struct UserEntry { pub name: String, pub password_hash: String }     // argon2id, PHC form
 pub struct TokenEntry { pub name: String, pub sha256: String }           // 64 lower-case hex digits
-pub struct ArchiveSection { pub allow_private: bool }                    // Default = false
+pub struct ArchiveSection { pub allow_private: bool, pub max_bytes: Option<u64> } // defaults: false, 50 MiB
 impl ServerConfig {
     pub fn parse(bytes: &[u8]) -> Result<ServerConfig, FormatError>;
     pub fn to_bytes(&self) -> Vec<u8>;
@@ -1417,7 +1420,7 @@ pub fn stream(state: &AppState, with_paths: bool) -> Response;           // the 
 // api.rs: one handler per route of §7.1
 pub use crate::auth::BearerAuth as Bearer; // WP-41 opts in to dispatch with this alias, replacing its stub struct and extractor
 pub enum ApiError { Unauthorized, NotFound, PreconditionRequired, BadRequest(String),
-                    Store(StoreError) }   // IntoResponse: the error body of §7.1
+                    UploadBusy, UploadTimeout, Store(StoreError) }   // IntoResponse: the error body of §7.1
 pub async fn info(State<AppState>, Bearer) -> Result<Response, ApiError>;
 type WirePath = Result<Path<String>, PathRejection>;   // rejected path → JSON 404
 pub async fn changes(State<AppState>, Bearer, Result<Query<ChangesQuery>, QueryRejection>) -> Result<Response, ApiError>; // rejected query → JSON 400
@@ -1803,6 +1806,14 @@ Errors are `{"error":{"code":"…","message":"…"}}`.
 | `PUT /api/v1/blobs/{sha256}` | bytes | 201 or 200 if present; 422 when the hash does not match |
 | `GET /api/v1/events` | | SSE: `hello {seq}`, `changed {seq}`, keep-alive comment every 15 s |
 
+**Changed:** SEC-7: a server reserves one of two blob upload slots before creating a temporary
+writer (503 `upload_busy` if full). The body has a five-minute absolute deadline (408
+`upload_timeout`); between chunks no blocking worker waits for the network. Only a complete,
+hash-verified body is installed. On error or cancellation the temporary writer is discarded;
+in-flight disk work retains its slot through cleanup. Closing and unlinking an unfinished file
+run off the HTTP reactor. Cancellation hands the file and its slot to a per-server cleanup
+thread whose lifetime includes draining abandoned uploads at HTTP runtime shutdown.
+
 `info` and `changes` use `Store::feed_info` and `feed_changes`: short shared observations
 that refuse pending store operations and leave private files untouched. They sync unread
 journal bytes before publishing complete lines to the feed and subscribers, ignoring an
@@ -1966,6 +1977,12 @@ bar, `noted status` and the Sync page show the number of parked conflicts.
 
 ## 8. Resources and archives
 
+**Changed:** SEC-6: dashboard downloads use the lesser of the synced byte budget and the
+host's `server.toml` `[archive].max_bytes` (default 50 MiB). At most two dashboard archiving
+jobs run per process; both archive forms return 503 before mutation when busy. Plain link
+adds need no slot. At most four system archive lookups may be outstanding per process. A
+timed-out lookup holds its slot until the resolver returns; excess lookups fail immediately.
+
 `archive_url`:
 
 1. Accept only `http` and `https`. Resolve the host. Unless `allow_private`, refuse loopback,
@@ -2091,13 +2108,24 @@ sha256 = "…"                                # from `noted server token create 
 allow_private = false
 ```
 
-* A loopback bind with no `[[users]]` runs without sign-in (actor = the OS user name). The
+* **Changed:** SEC-1: no-auth requires a loopback listener and exclusively local Host names,
+  including the bind name, public origin and configuration/CLI allowlists. Proxies must preserve
+  the external Host; do not forward public traffic to a no-auth service.
+* A local-only bind with no `[[users]]` runs without sign-in (actor = the OS user name). The
   first page establishes a random HttpOnly cookie; the form token is derived from it with a
   process-local secret. A fresh browser or a server restart needs a fresh form. These local
   identities are never promoted to password-authenticated sessions. API access without a
   bearer is allowed only on loopback when both users and tokens are empty. A non-loopback
   bind with no `[[users]]` refuses to start. Server configuration is loaded at startup.
   A configured `base_url` must be an HTTPS origin; omitting it permits ordinary local HTTP.
+  **Changed:** SEC-2: a non-local listener or Host requires a non-local HTTPS `base_url`.
+  Restrict the plain backend to the terminating proxy or a protected network. The browser
+  launch and `RunningServer::url` use that HTTPS origin. A sync bearer requires HTTPS except
+  on direct HTTP to a loopback IP literal or `localhost` (pinned to loopback, no proxy).
+  **Changed:** SEC-1/SEC-2: the configured HTTPS origin uses URL scheme and IDNA
+  canonicalization. Its Host matches by effective HTTPS port: an absent port and `:443`
+  are equivalent; a non-default port must match. A path other than `/` or credentials,
+  query or fragment are invalid in the configured origin.
 * Every request passes the Host check: on loopback the names `localhost`, `127.0.0.1`, `[::1]`,
   `*.localhost`; otherwise the bind host, the host of `base_url` and `allow_hosts`. Others get
   403.
@@ -2108,6 +2136,9 @@ allow_private = false
   work; ten failures lock a name for 15 minutes; a new session row per sign-in. Sessions last 30
   days and live in memory plus `.noted/sessions.json` (hashes only). Each row is bound to its
   configured credential, so removing the user or changing the hash invalidates it on restart.
+  **Changed:** SEC-3: under the session ownership lock, startup prunes expired and unmatched
+  sessions and atomically persists the result before serving. A persistence failure prevents
+  startup; restoring a previous credential does not revive its removed sessions.
   Accepted PHCs use Argon2id v19 with exactly `m=19456,t=2,p=1`, a valid PHC salt, and a
   32-byte output, as produced by `noted server hash-password`. Startup rejects other work
   factors. Unknown names are checked against a configured PHC at the same cost.

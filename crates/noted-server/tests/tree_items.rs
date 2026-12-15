@@ -41,12 +41,12 @@ async fn document(r: Response) -> Document {
 }
 impl Browser {
     async fn new(fixture: &str, auth: bool) -> Self {
-        Self::configured(fixture, auth, |state| state).await
+        Self::configured(fixture, auth, |cfg| AppState::new(&cfg).unwrap()).await
     }
     async fn configured(
         fixture: &str,
         auth: bool,
-        configure: impl FnOnce(AppState) -> AppState,
+        configure: impl FnOnce(ServeConfig) -> AppState,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         copy(
@@ -63,16 +63,13 @@ impl Browser {
                 password_hash: noted_server::auth::hash_password("fake-password").unwrap(),
             });
         }
-        let app = router(configure(
-            AppState::new(&ServeConfig {
-                config,
-                store: store.clone(),
-                bind: "127.0.0.1:0".into(),
-                open_browser: false,
-                allow_hosts: vec![],
-            })
-            .unwrap(),
-        ));
+        let app = router(configure(ServeConfig {
+            config,
+            store: store.clone(),
+            bind: "127.0.0.1:0".into(),
+            open_browser: false,
+            allow_hosts: vec![],
+        }));
         let mut b = Self {
             _dir: dir,
             store,
@@ -177,6 +174,7 @@ async fn resource_forms_recover_from_refusal_and_edit_during_download() {
     use noted_archive::{ArchiveError, Fetch, FetchRequest, FetchResponse};
     use std::sync::{Arc, Mutex};
     const URL: &str = "https://fixture.invalid/page";
+    const HOST_BUDGET: u64 = 128;
     const ARGV: &str = r#"["host-approved-test-command"]"#;
     // Exercise the public-only dashboard even when the host approved a command.
     if std::env::var("NOTED_ARCHIVE_COMMAND").as_deref() != Ok(ARGV) {
@@ -205,6 +203,7 @@ async fn resource_forms_recover_from_refusal_and_edit_during_download() {
         }
         fn get(&self, r: &FetchRequest) -> Result<FetchResponse, ArchiveError> {
             assert_eq!(r.url.as_str(), URL);
+            assert_eq!(r.max_bytes, HOST_BUDGET);
             if self.fail.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 return Err(ArchiveError::Timeout(r.timeout));
             }
@@ -241,7 +240,12 @@ async fn resource_forms_recover_from_refusal_and_edit_during_download() {
         }
     }
     let fetch = Arc::new(Canned::default());
-    let b = Browser::configured("store-basic", false, |s| s.with_fetcher(fetch.clone())).await;
+    let b = Browser::configured("store-basic", true, |mut cfg| {
+        cfg.config.archive.max_bytes = Some(HOST_BUDGET);
+        AppState::new(&cfg).unwrap().with_fetcher(fetch.clone())
+    })
+    .await;
+    assert!(b.store.config().unwrap().archive.max_bytes > HOST_BUDGET);
     let config = noted_core::DocPath::config();
     let (bytes, hash) = b.store.read(&config).unwrap().unwrap();
     let approved = String::from_utf8(bytes)

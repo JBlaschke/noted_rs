@@ -1,7 +1,9 @@
 //! The HTTP layer of the archiver. It is a trait so that tests use canned responses.
 
+use noted_core::limits;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
@@ -89,17 +91,7 @@ impl HttpFetcher {
 
 impl Fetch for HttpFetcher {
     fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, ArchiveError> {
-        let host = host.trim_start_matches('[').trim_end_matches(']');
-        if let Ok(ip) = host.parse() {
-            return Ok(vec![ip]);
-        }
-        (host, 0)
-            .to_socket_addrs()
-            .map(|addrs| addrs.map(|a| a.ip()).collect())
-            .map_err(|err| ArchiveError::Resolve {
-                host: host.into(),
-                reason: err.to_string(),
-            })
+        self.resolve_with_timeout(host, limits::ARCHIVE_TIMEOUT)
     }
 
     fn resolve_with_timeout(
@@ -107,10 +99,20 @@ impl Fetch for HttpFetcher {
         host: &str,
         timeout: Duration,
     ) -> Result<Vec<IpAddr>, ArchiveError> {
-        let (tx, rx) = mpsc::sync_channel(1);
-        let name = host.to_owned();
-        std::thread::Builder::new().spawn(move || {
-            let _ = tx.send(HttpFetcher::new().resolve(&name));
+        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        if let Ok(ip) = host.parse() {
+            return Ok(vec![ip]);
+        }
+        let host = host.to_owned();
+        let rx = spawn_resolver(&ACTIVE, move || {
+            (host.as_str(), 0)
+                .to_socket_addrs()
+                .map(|addrs| addrs.map(|a| a.ip()).collect())
+                .map_err(|err| ArchiveError::Resolve {
+                    host,
+                    reason: err.to_string(),
+                })
         })?;
         rx.recv_timeout(timeout)
             .map_err(|_| ArchiveError::Timeout(timeout))?
@@ -208,6 +210,31 @@ impl Fetch for HttpFetcher {
 #[derive(Debug)]
 struct Pinned(Vec<SocketAddr>);
 
+// Keep the charge in the resolver thread even if the caller stops waiting.
+fn spawn_resolver<T: Send + 'static>(
+    active: &'static AtomicUsize,
+    lookup: impl FnOnce() -> T + Send + 'static,
+) -> Result<mpsc::Receiver<T>, ArchiveError> {
+    struct Slot(&'static AtomicUsize);
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    let previous = active.fetch_add(1, Ordering::Relaxed);
+    let slot = Slot(active);
+    if previous >= limits::ARCHIVE_MAX_RESOLVERS {
+        return Err(ArchiveError::ResolverBusy);
+    }
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::Builder::new().spawn(move || {
+        let result = lookup();
+        drop(slot);
+        let _ = tx.send(result);
+    })?;
+    Ok(rx)
+}
+
 impl Resolver for Pinned {
     fn resolve(
         &self,
@@ -226,5 +253,28 @@ impl Resolver for Pinned {
         } else {
             Ok(addrs)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolver_timeout_does_not_release_the_running_lookup() {
+        static ACTIVE: AtomicUsize = AtomicUsize::new(limits::ARCHIVE_MAX_RESOLVERS - 1);
+        let (release, wait) = mpsc::channel();
+        let result = spawn_resolver(&ACTIVE, move || wait.recv().unwrap()).unwrap();
+        assert_eq!(
+            result.recv_timeout(Duration::ZERO),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        assert!(matches!(
+            spawn_resolver(&ACTIVE, || ()),
+            Err(ArchiveError::ResolverBusy)
+        ));
+        release.send(()).unwrap();
+        result.recv().unwrap();
+        spawn_resolver(&ACTIVE, || ()).unwrap().recv().unwrap();
     }
 }

@@ -55,6 +55,7 @@ pub struct ServeConfig {
 #[derive(Debug)]
 pub struct RunningServer {
     addr: SocketAddr,
+    base_url: Option<String>,
     stop: tokio_util::sync::CancellationToken,
     finished: tokio::sync::oneshot::Receiver<anyhow::Result<()>>,
 }
@@ -65,9 +66,11 @@ impl RunningServer {
         self.addr
     }
 
-    /// The base URL for clients on this machine, for example `http://127.0.0.1:7890`.
+    /// The configured HTTPS origin, or the local HTTP listener when serving locally.
     pub fn url(&self) -> String {
-        format!("http://{}", self.addr)
+        self.base_url
+            .clone()
+            .unwrap_or_else(|| format!("http://{}", self.addr))
     }
 
     /// Stops the server as on SIGTERM (§10.1) and waits until it has ended.
@@ -121,6 +124,7 @@ pub async fn start(cfg: ServeConfig) -> anyhow::Result<RunningServer> {
     let addr = listener.local_addr()?;
     let stop = state.stop();
     let shutdown = stop.clone();
+    let base_url = state.config().base_url.clone();
     // Own the connection tasks. On grace expiry dropping this runtime closes
     // sockets even for clients stalled in a header, upload or response body.
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -146,6 +150,7 @@ pub async fn start(cfg: ServeConfig) -> anyhow::Result<RunningServer> {
     })?;
     let server = RunningServer {
         addr,
+        base_url,
         stop,
         finished,
     };

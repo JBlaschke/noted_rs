@@ -315,14 +315,40 @@ pub(crate) struct Auth {
 }
 
 impl Auth {
-    pub(crate) fn load(path: PathBuf) -> anyhow::Result<Self> {
+    pub(crate) fn load(path: PathBuf, users: &[crate::config::UserEntry]) -> anyhow::Result<Self> {
+        Self::load_with(path, users, noted_core::store::fsio::write_atomic)
+    }
+
+    fn load_with(
+        path: PathBuf,
+        users: &[crate::config::UserEntry],
+        persist: impl FnOnce(&std::path::Path, &[u8]) -> std::io::Result<()>,
+    ) -> anyhow::Result<Self> {
         let owner = crate::config::own_sessions(&path)?;
-        let sessions = match std::fs::read(&path) {
+        let mut sessions: HashMap<String, Session> = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|_| anyhow::anyhow!("invalid sessions.json"))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
             Err(e) => return Err(e.into()),
         };
+        let credentials: HashMap<_, _> = users
+            .iter()
+            .map(|u| (&u.name, digest(&u.password_hash)))
+            .collect();
+        let previous = sessions.len();
+        let now = jiff::Timestamp::now().as_second();
+        sessions.retain(|_, row| {
+            row.expires > now && credentials.get(&row.actor) == Some(&row.credential)
+        });
+        if sessions.len() != previous {
+            persist(&path, &serde_json::to_vec(&sessions)?)?;
+            #[cfg(unix)]
+            std::fs::File::open(
+                path.parent()
+                    .ok_or_else(|| anyhow::anyhow!("invalid session path"))?,
+            )?
+            .sync_all()?;
+        }
         Ok(Self {
             _owner: owner,
             session_updates: tokio::sync::watch::channel(()).0,
@@ -529,4 +555,35 @@ pub(crate) async fn page_session(
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_cannot_acquire_auth_state_if_revocation_write_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({"fake-session": {
+                "actor":"fixture", "credential":"fake-old-digest", "expires":i64::MAX
+            }}))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = Auth::load_with(path.clone(), &[], |_, bytes| {
+            assert_eq!(bytes, b"{}");
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        })
+        .err()
+        .unwrap();
+        assert_eq!(
+            err.downcast::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        let _auth = Auth::load(path.clone(), &[]).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"{}");
+    }
 }

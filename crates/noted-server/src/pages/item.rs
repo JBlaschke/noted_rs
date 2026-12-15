@@ -146,6 +146,17 @@ enum ResourceAction {
 }
 
 impl ResourceAction {
+    fn archive_slot(
+        &self,
+    ) -> Result<Option<tokio::sync::SemaphorePermit<'static>>, tokio::sync::TryAcquireError> {
+        static SLOTS: tokio::sync::Semaphore =
+            tokio::sync::Semaphore::const_new(noted_core::limits::ARCHIVE_MAX_CONCURRENT);
+        match self {
+            Self::Add(f) if f.archive.is_none() => Ok(None),
+            _ => SLOTS.try_acquire().map(Some),
+        }
+    }
+
     fn submitted(&self) -> Html {
         match self {
             Self::Add(form) => {
@@ -162,10 +173,18 @@ async fn resource_post(
     id: ItemId,
     action: ResourceAction,
 ) -> Result<Response, PageError> {
-    let allow_private = state.config().archive.allow_private;
+    let Ok(permit) = action.archive_slot() else {
+        return Ok((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "archive workers are busy; try again later",
+        )
+            .into_response());
+    };
+    let host = state.config().archive.clone();
     let fetcher = state.fetcher();
     let remote = state.has_remote();
     state.blocking(move |store, _| {
+        let _permit = permit;
         let raw_hash = match &action {
             ResourceAction::Add(f) => &f.hash,
             ResourceAction::Archive(_, f) => &f.hash,
@@ -210,8 +229,9 @@ async fn resource_post(
                     (rid.clone(), r.url.as_str(), current)
                 }
             };
-            let mut options = noted_archive::ArchiveOptions::from_config(&store.config()?.archive, allow_private);
-            if !allow_private {
+            let mut options = noted_archive::ArchiveOptions::from_config(&store.config()?.archive, host.allow_private);
+            options.max_bytes = options.max_bytes.min(host.max_bytes.unwrap_or(noted_core::limits::ARCHIVE_MAX_BYTES));
+            if !host.allow_private {
                 options.command.clear();
             }
             let archived = noted_archive::archive_url_with(store, url, &options, fetcher.as_ref())?;
@@ -981,4 +1001,33 @@ pub async fn delete(
             )
         })
         .await
+}
+
+#[cfg(test)]
+mod archive_admission {
+    use super::*;
+
+    #[test]
+    fn archive_forms_share_slots_and_plain_links_do_not_need_one() {
+        let archive = ResourceAction::Archive("fixture".into(), ArchiveForm::default());
+        let add = ResourceAction::Add(ResourceForm {
+            archive: Some("on".into()),
+            ..Default::default()
+        });
+        let plain = ResourceAction::Add(ResourceForm::default());
+        let permits: Vec<_> = (0..noted_core::limits::ARCHIVE_MAX_CONCURRENT)
+            .map(|_| archive.archive_slot().unwrap().unwrap())
+            .collect();
+        assert!(matches!(
+            add.archive_slot(),
+            Err(tokio::sync::TryAcquireError::NoPermits)
+        ));
+        assert!(matches!(
+            archive.archive_slot(),
+            Err(tokio::sync::TryAcquireError::NoPermits)
+        ));
+        assert!(plain.archive_slot().unwrap().is_none());
+        drop(permits);
+        assert!(add.archive_slot().unwrap().is_some());
+    }
 }
