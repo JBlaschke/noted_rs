@@ -822,7 +822,22 @@ impl Run<'_> {
                     self.report.pending.push(p.clone());
                     return Ok(());
                 }
-                Err(e) => return Err(transfer_error(p, e)),
+                Err(e) => {
+                    // V1 rejects these requests before mutating the doc. Only the current
+                    // checkpoint is discharged; an earlier unanswered request can still arrive.
+                    if matches!(
+                        e,
+                        RemoteError::Unauthorized
+                            | RemoteError::Rejected {
+                                status: 400 | 401 | 403 | 404 | 412 | 413 | 422 | 428,
+                                ..
+                            }
+                    ) && let Err(cleanup) = Checkpoint::clear(self.store)
+                    {
+                        tracing::warn!(path = %p, error = %cleanup, "could not remove refused write checkpoint");
+                    }
+                    return Err(transfer_error(p, e));
+                }
             }
             if self.at_risk(p, planned) {
                 self.preserve_match(p, bytes)?;

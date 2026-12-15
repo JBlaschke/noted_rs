@@ -989,6 +989,162 @@ fn matching_phone_put_and_delete_remain_recoverable_after_another_push() {
 }
 
 #[test]
+fn definitive_write_refusals_leave_no_pending_attempt_after_a_reversion() {
+    let site = Site::new();
+    let path = DocPath::events(&ItemId::generate());
+    let base = b"original\n";
+    write(&site.server, &path, base);
+    let laptop = site.clone("laptop");
+    let head = site.server.head_seq();
+    for (status_code, code) in [
+        (400, proto::code::BAD_REQUEST),
+        (401, proto::code::UNAUTHORIZED),
+        (403, ""),
+        (404, proto::code::NOT_FOUND),
+        (413, proto::code::TOO_LARGE),
+        (422, proto::code::INVALID),
+        (428, proto::code::PRECONDITION_REQUIRED),
+    ] {
+        let before = SyncState::load(&laptop).unwrap();
+        let request = if status_code == 428 {
+            laptop.delete(&path, Expect::Any, "laptop").unwrap();
+            Call::Delete(path.clone())
+        } else {
+            write(&laptop, &path, b"refused\xff");
+            Call::Put(path.clone())
+        };
+        let working = laptop.read(&path).unwrap();
+        let refused = Probe::new(&site.remote, |c, _, after| {
+            if !after && *c == request {
+                return Err(if status_code == 401 {
+                    RemoteError::Unauthorized
+                } else {
+                    RemoteError::Rejected {
+                        status: status_code,
+                        code: code.into(),
+                        message: "write refused".into(),
+                    }
+                });
+            }
+            Ok(())
+        });
+        let error = sync(&laptop, &refused, &options()).unwrap_err();
+        if status_code == 401 {
+            assert!(matches!(
+                error,
+                SyncError::Remote(RemoteError::Unauthorized)
+            ));
+        } else {
+            assert!(
+                matches!(error,SyncError::Remote(RemoteError::Rejected{status,code:reason,..}) if status==status_code && reason==code)
+            );
+        }
+        assert_eq!(laptop.read(&path).unwrap(), working);
+        assert_eq!(SyncState::load(&laptop).unwrap(), before);
+        assert_eq!(
+            read_base(&laptop, &path).unwrap().as_deref(),
+            Some(base.as_slice())
+        );
+        write(&laptop, &path, base);
+        assert!(status(&laptop).unwrap().pending.is_empty());
+        let idle = sync(&laptop, &site.remote, &options()).unwrap();
+        assert!(idle.pending.is_empty() && idle.actions.is_empty());
+        assert_eq!(site.server.head_seq(), head);
+    }
+}
+
+#[test]
+fn refusing_a_retry_does_not_retire_an_earlier_unanswered_request() {
+    for same_target in [false, true] {
+        let site = Site::new();
+        let path = DocPath::events(&ItemId::generate());
+        let base = b"base\n";
+        let first = b"first\xff";
+        write(&site.server, &path, base);
+        let laptop = site.clone("laptop");
+        write(&laptop, &path, first);
+        let unanswered = Probe::new(&site.remote, |c, _, after| {
+            if !after && *c == Call::Put(path.clone()) {
+                return Err(RemoteError::Transport("queued".into()));
+            }
+            Ok(())
+        });
+        assert!(sync(&laptop, &unanswered, &options()).is_err());
+        if !same_target {
+            write(&laptop, &path, b"second draft");
+        }
+        let refused = Probe::new(&site.remote, |c, _, after| {
+            if !after && *c == Call::Put(path.clone()) {
+                return Err(RemoteError::Unauthorized);
+            }
+            Ok(())
+        });
+        assert!(matches!(
+            sync(&laptop, &refused, &options()),
+            Err(SyncError::Remote(RemoteError::Unauthorized))
+        ));
+        write(&laptop, &path, base);
+        let idle = sync(&laptop, &site.remote, &options()).unwrap();
+        assert_eq!(idle.pending, std::slice::from_ref(&path));
+        site.remote
+            .put_doc(&path, first, Expect::Hash(Hash::of(base)))
+            .unwrap();
+        let done = sync(&laptop, &site.remote, &options()).unwrap();
+        assert!(done.pending.is_empty());
+        assert_eq!(done.pushed, 1);
+        assert_eq!(bytes(&site.server, &path), base);
+        assert_eq!(
+            fs::read(
+                laptop
+                    .state_dir()
+                    .join("conflicts/unacknowledged")
+                    .join(path.as_str())
+                    .join(Hash::of(first).to_string())
+            )
+            .unwrap(),
+            first
+        );
+    }
+}
+
+#[test]
+fn a_server_error_or_malformed_success_does_not_prove_write_refusal() {
+    for malformed in [false, true] {
+        let site = Site::new();
+        let path = DocPath::events(&ItemId::generate());
+        let base = b"base\n";
+        write(&site.server, &path, base);
+        let laptop = site.clone("laptop");
+        write(&laptop, &path, b"accepted\n");
+        let uncertain = Probe::new(&site.remote, |c, _, after| {
+            if after && *c == Call::Put(path.clone()) {
+                return Err(if malformed {
+                    RemoteError::Protocol("invalid JSON response".into())
+                } else {
+                    RemoteError::Rejected {
+                        status: 500,
+                        code: proto::code::INTERNAL.into(),
+                        message: "journal reply unavailable".into(),
+                    }
+                });
+            }
+            Ok(())
+        });
+        assert!(sync(&laptop, &uncertain, &options()).is_err());
+        assert_eq!(bytes(&site.server, &path), b"accepted\n");
+        write(&laptop, &path, base);
+        assert_eq!(
+            status(&laptop).unwrap().pending,
+            std::slice::from_ref(&path)
+        );
+        let done = sync(&laptop, &site.remote, &options()).unwrap();
+        assert_eq!(done.pushed, 1);
+        assert!(done.pending.is_empty());
+        assert_eq!(bytes(&site.server, &path), base);
+    }
+}
+
+#[test]
 fn repeated_unanswered_writes_bound_attempts_and_deduplicate_recovery_bytes() {
     let site = Site::new();
     let path = DocPath::events(&ItemId::generate());

@@ -1844,7 +1844,11 @@ before the file system is touched.
    Dry-run projects resolution without creating, consuming or changing recovery files.
 3. **Push.** For each doc whose local hash differs from its base: `put_doc` with
    `Expect::Hash(B)` (`Absent` when there is no base) or `delete_doc`. On success base := the
-   pushed hash. On 412 remember the path. Order: blob bytes that the server lacks, then
+   pushed hash. A definitive pre-write refusal (bad request, authentication, forbidden host,
+   missing route, precondition, size or validation) retires only the request that was refused.
+   Report its error; for a valid 412 remember the stale path for the next round. Earlier
+   unanswered requests remain outstanding. A transport failure, malformed success or 5xx
+   does not establish refusal. Order: blob bytes that the server lacks, then
    `BlobMeta`, `Config`, `Workflow`, `Item`, `Events`. Check blobs referenced by changed items
    even when their descriptions are already agreed. A confirmed invalid or oversized stored
    blob (`422 invalid` or `413 too_large`) can be repaired with the ordinary verified PUT from
