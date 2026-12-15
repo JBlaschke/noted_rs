@@ -565,14 +565,14 @@ pub fn update_item(
     })
 }
 
-/// Saves the complete contents of an editor draft against its original item hash.
+/// Saves a full draft against its original hash, returning `None` for an identical valid draft.
 pub fn save_edited_item(
     store: &Store,
     id: &ItemId,
     bytes: &[u8],
     expected: Hash,
     actor: &str,
-) -> Result<Change, OpError> {
+) -> Result<Option<Change>, OpError> {
     let (original, _) = checked_item(store, id, Expect::Hash(expected))?;
     if bytes.len() as u64 > MAX_DOC_BYTES {
         return Err(StoreError::TooLarge {
@@ -582,7 +582,7 @@ pub fn save_edited_item(
     }
     if Hash::of(bytes) == expected {
         validate_item(&original)?;
-        return unchanged_item(store, &original, expected);
+        return Ok(None);
     }
     let mut edited = Item::parse(bytes).map_err(|e| invalid("document", e))?;
     if edited.id != *id {
@@ -593,34 +593,7 @@ pub fn save_edited_item(
     }
     let events = editor_events(&original, &edited);
     edited.updated = jiff::Timestamp::now();
-    save(store, &mut edited, Expect::Hash(expected), events, actor)
-}
-
-fn unchanged_item(store: &Store, item: &Item, expected: Hash) -> Result<Change, OpError> {
-    let path = DocPath::item(&item.id);
-    let mut cursor = 0;
-    loop {
-        let page = store.changes_since(cursor, crate::limits::MAX_CHANGE_PAGE)?;
-        if let Some(change) = page
-            .changes
-            .into_iter()
-            .find(|c| c.path == path && c.hash == Some(expected))
-        {
-            return Ok(change);
-        }
-        if !page.more {
-            break;
-        }
-        cursor = page.seq;
-    }
-    // A hand edit need not have a journal sequence until the next reconcile.
-    Ok(Change {
-        seq: 0,
-        path,
-        hash: Some(expected),
-        at: item.updated,
-        actor: crate::store::ACTOR_FS.into(),
-    })
+    save(store, &mut edited, Expect::Hash(expected), events, actor).map(Some)
 }
 
 fn editor_events(original: &Item, edited: &Item) -> Vec<EventKind> {

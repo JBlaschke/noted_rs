@@ -941,7 +941,7 @@ pub fn create_item(store: &Store, index: &Index, new: NewItem, actor: &str) -> R
 pub fn update_item(store: &Store, id: &ItemId, patch: ItemPatch, expect: Expect, actor: &str)
     -> Result<Change, OpError>;
 pub fn save_edited_item(store: &Store, id: &ItemId, bytes: &[u8], expected: Hash, actor: &str)
-    -> Result<Change, OpError>;
+    -> Result<Option<Change>, OpError>;
 pub fn move_item(store: &Store, index: &Index, id: &ItemId, to: Placement, expect: Expect, actor: &str)
     -> Result<Change, OpError>;
 pub fn delete_item(store: &Store, index: &Index, id: &ItemId, mode: DeleteMode, actor: &str)
@@ -1014,8 +1014,9 @@ Rules of the index:
 Rules of the ops:
 
 * `save_edited_item` accepts the complete edited item file and checks the source hash. A
-  byte-identical valid draft leaves even noncanonical source bytes, timestamps and the journal
-  untouched. A changed draft must keep the filename id; a changed parent must exist and its
+  byte-identical valid draft returns `Ok(None)` and leaves even noncanonical source bytes,
+  timestamps and the journal untouched. A saved edit returns `Ok(Some(change))` for the item
+  file. A changed draft must keep the filename id; a changed parent must exist and its
   live ancestor chain must be acyclic and exclude the edited item. Set `updated`, normalize and
   validate as for other writes. Preserve representable edited fields, including TOML extensions,
   and the exact body. Append the §4.6 events for retained stages whose status changed, todo state

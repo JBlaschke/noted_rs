@@ -81,7 +81,9 @@ fn editor_preserves_whole_draft_and_appends_semantic_events() {
         .replace("tags = [\"x\"]", "tags = [\"x\", \"a\", \"x\"]");
     s.write(&DocPath::events(&id), b"opaque\xff", Expect::Any, ACTOR)
         .unwrap();
-    let change = save_edited_item(&s, &id, bytes.as_bytes(), expected, ACTOR).unwrap();
+    let change = save_edited_item(&s, &id, bytes.as_bytes(), expected, ACTOR)
+        .unwrap()
+        .expect("changed draft");
     let (saved, hash) = load_item(&s, &id).unwrap();
     assert_eq!(change.hash, Some(hash));
     draft.tags.push("a".into());
@@ -126,16 +128,14 @@ fn unchanged_editor_save_leaves_even_unreconciled_bytes_and_journal_alone() {
     let (bytes, hash) = s.read(&path).unwrap().unwrap();
     let before = snapshot(&s);
     let change = save_edited_item(&s, &id, &bytes, hash, ACTOR).unwrap();
-    assert!(change.seq > 0);
-    assert_eq!(change.hash, Some(hash));
+    assert_eq!(change, None);
     assert_eq!(snapshot(&s), before);
     let bytes = [b"\xef\xbb\xbf".as_slice(), &bytes].concat();
     fs::write(s.dir().join(path.as_str()), &bytes).unwrap();
     let hash = Hash::of(&bytes);
     let before = snapshot(&s);
     let change = save_edited_item(&s, &id, &bytes, hash, ACTOR).unwrap();
-    assert_eq!(change.seq, 0);
-    assert_eq!(change.hash, Some(hash));
+    assert_eq!(change, None);
     assert_eq!(s.read(&path).unwrap().unwrap().0, bytes);
     assert_eq!(snapshot(&s), before);
 }
