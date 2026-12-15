@@ -157,7 +157,6 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
                 (fields) label { "Stage name" input name="text"; }
                 button name="action" value="add" { "Add stage" }
             }
-
         }
     }
 }
@@ -258,7 +257,7 @@ pub(super) fn overview(
     };
     let children = index.children(&entry.id);
     html! { article.card.todo-preview data-item=(entry.id) {
-        h2 { a href={"/items/" (entry.id)} { (&entry.title) } }
+        h2 { @if !board { (layout::kind_glyph(entry.kind)) " " } a href={"/items/" (entry.id)} { (&entry.title) } }
         div.todo-meta {
             @if !board && let Some(state) = layout::board_state(entry) { (layout::state_badge(state)) }
             (layout::progress(entry.progress))
