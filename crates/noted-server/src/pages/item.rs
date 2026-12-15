@@ -477,7 +477,10 @@ fn detail(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination: 
                 }
                 h2 { (&item.title) } p { (item.tags.join(", ")) }
                 @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
-                (layout::progress(index.rollup(&item.id)))
+                @let subtree = index.rollup(&item.id);
+                @if subtree.total != 0 {
+                    label.progress-label.subtree-progress { "This subtree: " (layout::progress(subtree)) }
+                }
                 (todos::stage_controls(user, item, hash))
                 section.markdown { (Html::from_already_escaped(markdown)) }
                 h2 { "Resources" }

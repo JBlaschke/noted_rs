@@ -80,6 +80,7 @@ form[action='/login'] { max-width: 24rem; margin: 2rem auto; }
 .tree-browser ul ul ul ul ul { padding: 0; border: 0; }
 summary { align-content: center; }
 .progress { display: inline-block; font-variant-numeric: tabular-nums; }
+.progress-label { display: inline; }
 progress { width: 4rem; accent-color: var(--accent); }
 .todo-stages .stage-row, .item-actions, .tree-sidebar {
   border-top: 1px solid var(--edge); padding-block: .5rem;

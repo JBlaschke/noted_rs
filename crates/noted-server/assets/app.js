@@ -82,7 +82,7 @@
       else article.remove();
     } else if (fresh) {
       // Keep protected forms connected, including their selection and observed hash.
-      for (const part of ['.item-actions', ':scope > .progress', '.todo-stages > p']) {
+      for (const part of ['.item-actions', ':scope > .subtree-progress', '.todo-stages > p']) {
         const old = article.querySelector(part);
         const replacement = fresh.querySelector(part);
         if (old && replacement && !holdsDraft(old)) old.replaceWith(replacement);

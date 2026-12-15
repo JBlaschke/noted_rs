@@ -2140,6 +2140,8 @@ allow_private = false
   and page fit the viewport, and links keep their touch targets (UI-3).
 * A stage is a row with a native `<select>` for the status and a one-tap "Done" button. Progress
   is a `<progress>` element with the text `3/5` beside it.
+  **Changed:** Label the item rollup “This subtree” and its own stage progress “This todo”,
+  including after an enhanced stage update (UI-10).
 * Colours come from CSS custom properties; `prefers-color-scheme` selects light or dark. Status
   is never shown by colour alone (glyph or text too).
 * Without JavaScript every action is a form post and a page load. With it: `/events` refreshes

@@ -110,7 +110,7 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
     let fields = version_fields(user, hash);
     html! {
         section.todo-stages {
-            p { (todo.derived_state()) " " (layout::progress(todo.progress())) }
+            p { (todo.derived_state()) " " label.progress-label { "This todo: " (layout::progress(todo.progress())) } }
             @for (i, stage) in todo.stages.iter().enumerate() {
                 @let url = format!("{stages}/{}", stage.id);
                 section.stage-row {

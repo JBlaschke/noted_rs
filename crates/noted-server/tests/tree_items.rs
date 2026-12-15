@@ -558,6 +558,14 @@ async fn fixture_item_links_resources_and_progress() {
         .find(|a| a.text().contains("Lovelace"))
         .unwrap();
     let page = b.get(&link.attr("href").unwrap()).await;
+    for (selector, label) in [
+        (".subtree-progress", "This subtree:"),
+        (".todo-stages .progress-label", "This todo:"),
+    ] {
+        let scope = page.select(selector);
+        assert!(scope.is("label") && scope.text().contains(label));
+        assert!(scope.select("progress").exists());
+    }
     let archive = "/blobs/4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78";
     for section in [".resources", ".markdown"] {
         assert!(

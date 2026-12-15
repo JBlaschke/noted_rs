@@ -211,13 +211,13 @@ try {
     stageName.value = 'Retain this stage draft'; stageName.dispatchEvent(new Event('input',{bubbles:true}));
     document.querySelector('.stage-row button[name=status]').click()`);
   await phone.until(`document.querySelector('.stage-row select')?.value === 'done' &&
-    document.querySelector('.item-content > .progress').textContent.trim() === '1/1'`);
+    document.querySelector('.subtree-progress').textContent.trim().replace(/\\s+/g, ' ') === 'This subtree: 1/1'`);
   const local = await phone.js(`({draft: stageName.value, connected: stageName.isConnected,
     originalHash: stageName.form.elements.hash.value === original,
     summary: document.querySelector('.todo-stages > p').textContent.trim().replace(/\\s+/g, ' '),
     savedHash: document.querySelector('.stage-row select').form.elements.hash.value !== original})`);
   assert.deepEqual(local, {draft: 'Retain this stage draft', connected: true, originalHash: true,
-    summary: 'done 1/1', savedHash: true});
+    summary: 'done This todo: 1/1', savedHash: true});
   console.log('390px local Done showed done and 1/1 while the add-stage form retained its draft and hash');
   const simple = await phone.js('location.pathname');
   await phone.go('/todos?view=done');
