@@ -1,16 +1,18 @@
 //! Items: the model of one `items/<ULID>.md` file, its validation and normalization (§4.2, §5.2).
 
-// Stub of WP-00: WP-11 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 use std::fmt;
 
+use jiff::{Timestamp, civil::Date};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use toml::{Table, Value};
 
+use crate::frontmatter;
 use crate::hash::Hash;
 use crate::id::ItemId;
+use crate::limits;
 use crate::position::PosKey;
-use crate::todo::Todo;
+use crate::todo::{Stage, Todo};
 
 /// What an item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -121,7 +123,46 @@ impl Item {
     /// Reads an item file. Tolerant (D21): fails only when the file cannot be understood at
     /// all; broken rules of §4.2 are reported by [`Item::validate`].
     pub fn parse(bytes: &[u8]) -> Result<Item, FormatError> {
-        todo!()
+        if bytes.len() as u64 > limits::MAX_DOC_BYTES {
+            return Err(field(
+                "document",
+                format!("exceeds {} bytes", limits::MAX_DOC_BYTES),
+            ));
+        }
+        let text = std::str::from_utf8(bytes).map_err(|_| FormatError::NotUtf8)?;
+        let (front, body) = frontmatter::split(text)?;
+        let table = front.parse::<Table>().map_err(|e| FormatError::Toml {
+            line: e.span().map(|span| {
+                2 + front
+                    .bytes()
+                    .take(span.start)
+                    .filter(|&b| b == b'\n')
+                    .count()
+            }),
+            message: e.message().into(),
+        })?;
+        let mut fields = Fields {
+            table,
+            prefix: String::new(),
+        };
+        Ok(Item {
+            id: fields.required("id")?,
+            kind: fields.required("kind")?,
+            title: fields.required("title")?,
+            parent: fields.optional("parent")?,
+            position: fields.required("position")?,
+            tags: fields.optional("tags")?.unwrap_or_default(),
+            created: fields.time("created")?.ok_or_else(|| missing("created"))?,
+            updated: fields.time("updated")?.ok_or_else(|| missing("updated"))?,
+            todo: fields
+                .table
+                .remove("todo")
+                .map(|v| read_todo(Fields::at("todo", v)?))
+                .transpose()?,
+            resources: fields.entries("resources", read_resource)?,
+            extra: fields.table,
+            body: body.into(),
+        })
     }
 
     /// Writes the canonical form of §4.2. `Item::parse(&x.to_bytes()) == Ok(x)`.
@@ -142,8 +183,157 @@ impl Item {
 
     /// The resource with the given id.
     pub fn resource(&self, id: &str) -> Option<&Resource> {
-        todo!()
+        self.resources.iter().find(|resource| resource.id == id)
     }
+}
+
+fn field(key: &str, reason: impl Into<String>) -> FormatError {
+    FormatError::Field {
+        key: key.into(),
+        reason: reason.into(),
+    }
+}
+
+fn missing(key: &str) -> FormatError {
+    field(key, "required key is missing")
+}
+
+// Remove only the fields understood by this schema. The remaining table becomes `extra`.
+struct Fields {
+    table: Table,
+    prefix: String,
+}
+
+impl Fields {
+    fn at(key: &str, value: Value) -> Result<Self, FormatError> {
+        let Value::Table(table) = value else {
+            return Err(field(key, "expected a table"));
+        };
+        Ok(Self {
+            table,
+            prefix: format!("{key}."),
+        })
+    }
+
+    fn optional<T: DeserializeOwned>(&mut self, key: &str) -> Result<Option<T>, FormatError> {
+        self.table
+            .remove(key)
+            .map(|v| {
+                v.try_into()
+                    .map_err(|e| field(&format!("{}{key}", self.prefix), e.message()))
+            })
+            .transpose()
+    }
+
+    fn required<T: DeserializeOwned>(&mut self, key: &str) -> Result<T, FormatError> {
+        self.optional(key)?
+            .ok_or_else(|| missing(&format!("{}{key}", self.prefix)))
+    }
+
+    fn entries<T>(
+        &mut self,
+        key: &str,
+        read: fn(Fields) -> Result<T, FormatError>,
+    ) -> Result<Vec<T>, FormatError> {
+        let Some(value) = self.table.remove(key) else {
+            return Ok(Vec::new());
+        };
+        let path = format!("{}{key}", self.prefix);
+        let Value::Array(entries) = value else {
+            return Err(field(&path, "expected an array of tables"));
+        };
+        entries
+            .into_iter()
+            .enumerate()
+            .map(|(i, entry)| read(Fields::at(&format!("{path}[{i}]"), entry)?))
+            .collect()
+    }
+
+    fn datetime(&mut self, key: &str) -> Result<Option<toml::value::Datetime>, FormatError> {
+        self.table
+            .remove(key)
+            .map(|v| match v {
+                Value::Datetime(dt) => Ok(dt),
+                Value::String(s) => s
+                    .parse()
+                    .map_err(|_| field(&format!("{}{key}", self.prefix), "invalid date or time")),
+                _ => Err(field(
+                    &format!("{}{key}", self.prefix),
+                    "expected a date or time",
+                )),
+            })
+            .transpose()
+    }
+
+    fn time(&mut self, key: &str) -> Result<Option<Timestamp>, FormatError> {
+        self.datetime(key)?
+            .map(|dt| {
+                dt.to_string().parse().map_err(|_| {
+                    field(
+                        &format!("{}{key}", self.prefix),
+                        "expected a timestamp with a UTC offset",
+                    )
+                })
+            })
+            .transpose()
+    }
+}
+
+fn read_todo(mut fields: Fields) -> Result<Todo, FormatError> {
+    let due = fields
+        .datetime("due")?
+        .map(|dt| {
+            if dt.time.is_some() {
+                return Err(field("todo.due", "expected a date without a time"));
+            }
+            dt.to_string()
+                .parse::<Date>()
+                .map_err(|_| field("todo.due", "invalid date"))
+        })
+        .transpose()?;
+    Ok(Todo {
+        workflow: fields.optional("workflow")?,
+        state: fields.required("state")?,
+        due,
+        stages: fields.entries("stages", read_stage)?,
+        extra: fields.table,
+    })
+}
+
+fn read_stage(mut fields: Fields) -> Result<Stage, FormatError> {
+    Ok(Stage {
+        id: fields.required("id")?,
+        name: fields.required("name")?,
+        status: fields.required("status")?,
+        note: fields.optional("note")?,
+        updated: fields.time("updated")?,
+        extra: fields.table,
+    })
+}
+
+fn read_resource(mut fields: Fields) -> Result<Resource, FormatError> {
+    let archive = fields
+        .optional::<String>("archive")?
+        .map(|s| {
+            s.strip_prefix("sha256:")
+                .and_then(|hex| hex.parse().ok())
+                .ok_or_else(|| {
+                    field(
+                        &format!("{}archive", fields.prefix),
+                        "expected sha256: followed by a SHA-256 hash",
+                    )
+                })
+        })
+        .transpose()?;
+    Ok(Resource {
+        id: fields.required("id")?,
+        url: fields.required("url")?,
+        title: fields.optional("title")?,
+        note: fields.optional("note")?,
+        archive,
+        archived_at: fields.time("archived_at")?,
+        extra: fields.table,
+    })
 }
 
 /// Whether `s` is a valid tag: `^[a-z0-9][a-z0-9_-]{0,31}$`.
