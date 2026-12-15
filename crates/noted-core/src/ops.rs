@@ -5,19 +5,19 @@
 //! saw (`Entry::hash`); a doc that changed since gives `OpError::Store(StoreError::Stale)` and
 //! changes nothing. The `Change` an op returns is the one of the item file.
 
-// Stub of WP-00: WP-16 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
+use crate::position::PosKey;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::events::{self, Event, EventKind};
 use crate::hash::Hash;
 use crate::id::ItemId;
 use crate::index::Index;
+use crate::item::Resource;
 use crate::item::{FormatError, Item, Kind, Problem};
+use crate::limits::MAX_DOC_BYTES;
 use crate::path::DocPath;
 use crate::store::{Change, Expect, Store, StoreError};
 use crate::todo::{Stage, StageStatus, Todo, TodoState};
-use crate::item::Resource;
-use crate::limits::MAX_DOC_BYTES;
 use crate::workflow::Workflow;
 
 /// Where an item goes in the tree.
@@ -197,12 +197,21 @@ pub fn load_item(store: &Store, id: &ItemId) -> Result<(Item, Hash), OpError> {
 }
 
 fn invalid(key: &str, message: impl ToString) -> OpError {
-    OpError::Invalid(vec![Problem { key: key.into(), message: message.to_string() }])
+    OpError::Invalid(vec![Problem {
+        key: key.into(),
+        message: message.to_string(),
+    }])
 }
 
 fn check(path: &DocPath, current: Option<Hash>, expect: Expect) -> Result<(), OpError> {
-    if expect == Expect::Any || expect == current.map_or(Expect::Absent, Expect::Hash) { return Ok(()); }
-    Err(StoreError::Stale { path: path.clone(), current }.into())
+    if expect == Expect::Any || expect == current.map_or(Expect::Absent, Expect::Hash) {
+        return Ok(());
+    }
+    Err(StoreError::Stale {
+        path: path.clone(),
+        current,
+    }
+    .into())
 }
 
 fn checked_item(store: &Store, id: &ItemId, expect: Expect) -> Result<(Item, Hash), OpError> {
@@ -211,7 +220,9 @@ fn checked_item(store: &Store, id: &ItemId, expect: Expect) -> Result<(Item, Has
     check(&path, doc.as_ref().map(|d| d.1), expect)?;
     let (bytes, hash) = doc.ok_or(OpError::NotFound(*id))?;
     let item = Item::parse(&bytes).map_err(|error| OpError::Unreadable { path, error })?;
-    if item.id != *id { return Err(invalid("id", "does not match filename")); }
+    if item.id != *id {
+        return Err(invalid("id", "does not match filename"));
+    }
     Ok((item, hash))
 }
 
@@ -224,71 +235,203 @@ struct Mutation {
 
 impl Mutation {
     fn write(path: DocPath, expect: Expect, bytes: Vec<u8>) -> Result<Self, OpError> {
-        if bytes.len() as u64 > MAX_DOC_BYTES { return Err(StoreError::TooLarge { limit: MAX_DOC_BYTES }.into()); }
-        Ok(Self { path, expect, bytes: Some(bytes) })
+        if bytes.len() as u64 > MAX_DOC_BYTES {
+            return Err(StoreError::TooLarge {
+                limit: MAX_DOC_BYTES,
+            }
+            .into());
+        }
+        Ok(Self {
+            path,
+            expect,
+            bytes: Some(bytes),
+        })
     }
 }
 
-fn prepare(store: &Store, item: &mut Item, expect: Expect, kinds: Vec<EventKind>, actor: &str) -> Result<Vec<Mutation>, OpError> {
+fn prepare(
+    store: &Store,
+    item: &mut Item,
+    expect: Expect,
+    kinds: Vec<EventKind>,
+    actor: &str,
+) -> Result<Vec<Mutation>, OpError> {
     item.normalize();
     let problems = item.validate();
-    if !problems.is_empty() { return Err(OpError::Invalid(problems)); }
-    let mut writes = vec![Mutation::write(DocPath::item(&item.id),expect,item.to_bytes())?];
+    if !problems.is_empty() {
+        return Err(OpError::Invalid(problems));
+    }
+    let mut writes = vec![Mutation::write(
+        DocPath::item(&item.id),
+        expect,
+        item.to_bytes(),
+    )?];
     if !kinds.is_empty() {
         let path = DocPath::events(&item.id);
-        let (mut bytes, expect) = store.read(&path)?.map_or((Vec::new(),Expect::Absent),|(b,h)| (b,Expect::Hash(h)));
+        let (mut bytes, expect) = store
+            .read(&path)?
+            .map_or((Vec::new(), Expect::Absent), |(b, h)| (b, Expect::Hash(h)));
         for kind in kinds {
-            let mut event = Event::new(kind,actor);
+            let mut event = Event::new(kind, actor);
             event.at = item.updated;
-            bytes = events::append(&bytes,&event);
+            bytes = events::append(&bytes, &event);
         }
-        writes.push(Mutation::write(path,expect,bytes)?);
+        writes.push(Mutation::write(path, expect, bytes)?);
     }
     Ok(writes)
 }
 
-fn apply(store: &Store, writes: Vec<Mutation>, actor: &str) -> Result<Vec<Change>,OpError> {
+fn apply(store: &Store, writes: Vec<Mutation>, actor: &str) -> Result<Vec<Change>, OpError> {
     let mut changes = Vec::new();
     for m in writes {
         let change = match m.bytes {
-            Some(bytes) => store.write(&m.path,&bytes,m.expect,actor)?,
-            None => store.delete(&m.path,m.expect,actor)?,
+            Some(bytes) => store.write(&m.path, &bytes, m.expect, actor)?,
+            None => store.delete(&m.path, m.expect, actor)?,
         };
-        if change.path.kind() == crate::path::DocKind::Item { changes.push(change); }
+        if change.path.kind() == crate::path::DocKind::Item {
+            changes.push(change);
+        }
     }
     Ok(changes)
 }
 
-fn save(store: &Store, item: &mut Item, expect: Expect, kinds: Vec<EventKind>, actor: &str) -> Result<Change,OpError> {
-    let writes = prepare(store,item,expect,kinds,actor)?;
-    apply(store,writes,actor)?.pop().ok_or(OpError::NotFound(item.id))
+fn save(
+    store: &Store,
+    item: &mut Item,
+    expect: Expect,
+    kinds: Vec<EventKind>,
+    actor: &str,
+) -> Result<Change, OpError> {
+    let writes = prepare(store, item, expect, kinds, actor)?;
+    apply(store, writes, actor)?
+        .pop()
+        .ok_or(OpError::NotFound(item.id))
 }
 
-fn change(store: &Store, id: &ItemId, expect: Expect, actor: &str, edit: impl FnOnce(&mut Item)->Result<Option<EventKind>,OpError>) -> Result<Change,OpError> {
-    let (mut item, hash) = checked_item(store,id,expect)?;
+fn change(
+    store: &Store,
+    id: &ItemId,
+    expect: Expect,
+    actor: &str,
+    edit: impl FnOnce(&mut Item) -> Result<Option<EventKind>, OpError>,
+) -> Result<Change, OpError> {
+    let (mut item, hash) = checked_item(store, id, expect)?;
     let before = item.todo.as_ref().map(Todo::derived_state);
     item.updated = jiff::Timestamp::now();
     let mut kinds: Vec<_> = edit(&mut item)?.into_iter().collect();
-    if let (Some(from),Some(to)) = (before,item.todo.as_ref().map(Todo::derived_state)) && from != to {
-        kinds.push(EventKind::State { from,to });
+    if let (Some(from), Some(to)) = (before, item.todo.as_ref().map(Todo::derived_state))
+        && from != to
+    {
+        kinds.push(EventKind::State { from, to });
     }
-    save(store,&mut item,Expect::Hash(hash),kinds,actor)
+    save(store, &mut item, Expect::Hash(hash), kinds, actor)
 }
 
-fn todo(item: &mut Item) -> Result<&mut Todo,OpError> {
-    if item.kind != Kind::Todo { return Err(OpError::NotATodo(item.id)); }
-    item.todo.as_mut().ok_or_else(|| invalid("todo","missing todo table"))
+fn todo(item: &mut Item) -> Result<&mut Todo, OpError> {
+    if item.kind != Kind::Todo {
+        return Err(OpError::NotATodo(item.id));
+    }
+    item.todo
+        .as_mut()
+        .ok_or_else(|| invalid("todo", "missing todo table"))
 }
 
-fn stage_index(id: ItemId, todo: &Todo, stage: &str) -> Result<usize,OpError> {
-    todo.stages.iter().position(|s| s.id == stage).ok_or_else(|| OpError::UnknownStage { item:id, stage:stage.into() })
+fn stage_index(id: ItemId, todo: &Todo, stage: &str) -> Result<usize, OpError> {
+    todo.stages
+        .iter()
+        .position(|s| s.id == stage)
+        .ok_or_else(|| OpError::UnknownStage {
+            item: id,
+            stage: stage.into(),
+        })
 }
 
 fn fresh_id(item: &Item) -> String {
     loop {
         let id = crate::id::short_id();
-        if item.resource(&id).is_none() && item.todo.as_ref().is_none_or(|t| t.stage(&id).is_none()) { return id; }
+        if item.resource(&id).is_none() && item.todo.as_ref().is_none_or(|t| t.stage(&id).is_none())
+        {
+            return id;
+        }
     }
+}
+
+type Slot = (PosKey, ItemId);
+
+fn gap(id: ItemId, left: Option<&Slot>, right: Option<&Slot>) -> Result<PosKey, OpError> {
+    let a = left.map(|s| &s.0);
+    let b = right.map(|s| &s.0);
+    let middle = PosKey::between(a, b);
+    for key in [Some(&middle), a, b].into_iter().flatten() {
+        let candidate = (key.clone(), id);
+        if left.is_none_or(|l| l < &candidate) && right.is_none_or(|r| &candidate < r) {
+            return Ok(key.clone());
+        }
+    }
+    Err(invalid("position", "no key fits between these siblings"))
+}
+
+fn siblings(index: &Index, parent: Option<ItemId>, exclude: ItemId) -> Vec<Slot> {
+    let mut slots: Vec<_> = index
+        .entries()
+        .into_iter()
+        .filter(|e| e.parent == parent && e.id != exclude)
+        .map(|e| (e.position.clone(), e.id))
+        .collect();
+    slots.sort();
+    slots
+}
+
+fn placement(
+    index: &Index,
+    id: ItemId,
+    to: Placement,
+) -> Result<(Option<ItemId>, PosKey), OpError> {
+    let parent = match to {
+        Placement::First(p) | Placement::Last(p) => p,
+        Placement::Before(peer) | Placement::After(peer) => {
+            index.get(&peer).ok_or(OpError::NotFound(peer))?.parent
+        }
+    };
+    let mut seen = BTreeSet::new();
+    let mut ancestor = parent;
+    while let Some(a) = ancestor {
+        if a == id || !seen.insert(a) {
+            return Err(OpError::Cycle { item: id });
+        }
+        ancestor = index.get(&a).ok_or(OpError::NotFound(a))?.parent;
+    }
+    let slots = siblings(index, parent, id);
+    let i = match to {
+        Placement::First(_) => 0,
+        Placement::Last(_) => slots.len(),
+        Placement::Before(peer) | Placement::After(peer) => {
+            slots
+                .iter()
+                .position(|s| s.1 == peer)
+                .ok_or_else(|| invalid("position", "cannot place an item beside itself"))?
+                + usize::from(matches!(to, Placement::After(_)))
+        }
+    };
+    let (left, right) = slots.split_at(i);
+    Ok((parent, gap(id, left.last(), right.first())?))
+}
+
+fn current_placement(
+    store: &Store,
+    index: &Index,
+    id: ItemId,
+    to: Placement,
+) -> Result<(Option<ItemId>, PosKey), OpError> {
+    let live = Index::build(store)?;
+    let current = placement(&live, id, to)?;
+    if placement(index, id, to)? != current {
+        return Err(invalid(
+            "position",
+            "neighbours changed since the index was built",
+        ));
+    }
+    Ok(current)
 }
 
 /// Creates an item with a fresh id. The index is used to find the position key.
@@ -298,7 +441,44 @@ pub fn create_item(
     new: NewItem,
     actor: &str,
 ) -> Result<(ItemId, Change), OpError> {
-    todo!()
+    let id = ItemId::generate();
+    let (parent, position) = current_placement(store, index, id, new.place)?;
+    let todo = if new.kind == Kind::Todo {
+        let slug = match new.workflow {
+            Some(slug) => slug,
+            None => store.config()?.todo.default_workflow,
+        };
+        let (workflow, _) =
+            load_workflow(store, &slug)?.ok_or_else(|| OpError::UnknownWorkflow(slug.clone()))?;
+        let mut t = Todo::new(Some(slug), workflow.instantiate());
+        t.due = new.due;
+        Some(t)
+    } else {
+        None
+    };
+    let now = jiff::Timestamp::now();
+    let mut item = Item {
+        id,
+        kind: new.kind,
+        title: new.title,
+        parent,
+        position,
+        tags: new.tags,
+        body: new.body,
+        todo,
+        created: now,
+        updated: now,
+        resources: Vec::new(),
+        extra: Default::default(),
+    };
+    let change = save(
+        store,
+        &mut item,
+        Expect::Absent,
+        vec![EventKind::Created],
+        actor,
+    )?;
+    Ok((id, change))
 }
 
 /// Changes title, tags, body or due date.
@@ -309,11 +489,19 @@ pub fn update_item(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    change(store,id,expect,actor,|item| {
-        if let Some(due) = patch.due { todo(item)?.due = due; }
-        if let Some(title) = patch.title { item.title = title; }
-        if let Some(tags) = patch.tags { item.tags = tags; }
-        if let Some(body) = patch.body { item.body = body; }
+    change(store, id, expect, actor, |item| {
+        if let Some(due) = patch.due {
+            todo(item)?.due = due;
+        }
+        if let Some(title) = patch.title {
+            item.title = title;
+        }
+        if let Some(tags) = patch.tags {
+            item.tags = tags;
+        }
+        if let Some(body) = patch.body {
+            item.body = body;
+        }
         Ok(None)
     })
 }
@@ -328,7 +516,40 @@ pub fn move_item(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    change(store, id, expect, actor, |item| {
+        let (parent, position) = current_placement(store, index, *id, to)?;
+        let moved = item.parent != parent || item.position != position;
+        item.parent = parent;
+        item.position = position;
+        Ok(moved.then_some(EventKind::Moved { parent }))
+    })
+}
+
+fn affected(
+    index: &Index,
+    root: ItemId,
+    mode: DeleteMode,
+) -> Result<BTreeMap<ItemId, Hash>, OpError> {
+    let mut children = BTreeMap::<ItemId, Vec<ItemId>>::new();
+    for entry in index.entries() {
+        if let Some(parent) = entry.parent {
+            children.entry(parent).or_default().push(entry.id);
+        }
+    }
+    let mut versions = BTreeMap::new();
+    let mut pending = vec![root];
+    while let Some(id) = pending.pop() {
+        let hash = index.get(&id).ok_or(OpError::NotFound(id))?.hash;
+        if versions.insert(id, hash).is_some() {
+            return Err(OpError::Cycle { item: root });
+        }
+        if (mode == DeleteMode::Subtree || id == root)
+            && let Some(kids) = children.get(&id)
+        {
+            pending.extend(kids);
+        }
+    }
+    Ok(versions)
 }
 
 /// Deletes an item and its event log, and its descendants or not as `mode` says. Returns the
@@ -340,7 +561,65 @@ pub fn delete_item(
     mode: DeleteMode,
     actor: &str,
 ) -> Result<Vec<Change>, OpError> {
-    todo!()
+    let expected = affected(index, *id, mode)?;
+    checked_item(store, id, Expect::Hash(expected[id]))?;
+    let live = Index::build(store)?;
+    let current = affected(&live, *id, mode)?;
+    for key in expected.keys().chain(current.keys()) {
+        if expected.get(key) != current.get(key) {
+            return Err(StoreError::Stale {
+                path: DocPath::item(key),
+                current: live.get(key).map(|e| e.hash),
+            }
+            .into());
+        }
+    }
+    let root = live.get(id).ok_or(OpError::NotFound(*id))?;
+    let mut writes = Vec::new();
+    let mut deleted = expected.clone();
+    if mode == DeleteMode::Reparent {
+        let peers = siblings(&live, root.parent, *id);
+        let split = peers.partition_point(|s| s < &(root.position.clone(), *id));
+        let (lower, upper) = peers.split_at(split);
+        let mut left = lower.last().cloned();
+        for (_, child) in siblings(&live, Some(*id), *id) {
+            let hash = expected[&child];
+            let (mut item, _) = checked_item(store, &child, Expect::Hash(hash))?;
+            if root.parent == Some(child) || live.ancestors(id).contains(&child) {
+                return Err(OpError::Cycle { item: child });
+            }
+            item.parent = root.parent;
+            item.position = gap(child, left.as_ref(), upper.first())?;
+            left = Some((item.position.clone(), child));
+            item.updated = jiff::Timestamp::now();
+            writes.extend(prepare(
+                store,
+                &mut item,
+                Expect::Hash(hash),
+                vec![EventKind::Moved {
+                    parent: root.parent,
+                }],
+                actor,
+            )?);
+            deleted.remove(&child);
+        }
+    }
+    for (key, hash) in deleted {
+        writes.push(Mutation {
+            path: DocPath::item(&key),
+            expect: Expect::Hash(hash),
+            bytes: None,
+        });
+        let path = DocPath::events(&key);
+        if let Some((_, h)) = store.read(&path)? {
+            writes.push(Mutation {
+                path,
+                expect: Expect::Hash(h),
+                bytes: None,
+            });
+        }
+    }
+    apply(store, writes, actor)
 }
 
 /// Sets the status of the stage with the id `stage`.
@@ -352,16 +631,22 @@ pub fn set_stage(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    change(store,id,expect,actor,|item| {
+    change(store, id, expect, actor, |item| {
         let at = item.updated;
         let todo = todo(item)?;
-        let i = stage_index(*id,todo,stage)?;
+        let i = stage_index(*id, todo, stage)?;
         let s = &mut todo.stages[i];
         let from = s.status;
-        if from == status { return Ok(None); }
+        if from == status {
+            return Ok(None);
+        }
         s.status = status;
         s.updated = Some(at);
-        Ok(Some(EventKind::Stage { stage:stage.into(), from,to:status }))
+        Ok(Some(EventKind::Stage {
+            stage: stage.into(),
+            from,
+            to: status,
+        }))
     })
 }
 
@@ -373,22 +658,43 @@ pub fn edit_stages(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    change(store,id,expect,actor,|item| {
+    change(store, id, expect, actor, |item| {
         let at = item.updated;
         if let StagesEdit::Add { name, after } = edit {
             let mut stage = Stage::new(&name);
             stage.id = fresh_id(item);
             stage.updated = Some(at);
             let t = todo(item)?;
-            let i = match after { Some(s) => stage_index(*id,t,&s)?+1, None => t.stages.len() };
-            t.stages.insert(i,stage);
+            let i = match after {
+                Some(s) => stage_index(*id, t, &s)? + 1,
+                None => t.stages.len(),
+            };
+            t.stages.insert(i, stage);
         } else {
             let t = todo(item)?;
             match edit {
-                StagesEdit::Rename { stage,name } => { let i = stage_index(*id,t,&stage)?; t.stages[i].name = name; t.stages[i].updated = Some(at); },
-                StagesEdit::SetNote { stage,note } => { let i = stage_index(*id,t,&stage)?; t.stages[i].note = note; t.stages[i].updated = Some(at); },
-                StagesEdit::Move { stage,to } => { let i = stage_index(*id,t,&stage)?; let s = t.stages.remove(i); t.stages.insert(to.min(t.stages.len()),s); },
-                StagesEdit::Remove { stage } => { let i = stage_index(*id,t,&stage)?; if t.stages.len()==1 { return Err(OpError::LastStage); } t.stages.remove(i); },
+                StagesEdit::Rename { stage, name } => {
+                    let i = stage_index(*id, t, &stage)?;
+                    t.stages[i].name = name;
+                    t.stages[i].updated = Some(at);
+                }
+                StagesEdit::SetNote { stage, note } => {
+                    let i = stage_index(*id, t, &stage)?;
+                    t.stages[i].note = note;
+                    t.stages[i].updated = Some(at);
+                }
+                StagesEdit::Move { stage, to } => {
+                    let i = stage_index(*id, t, &stage)?;
+                    let s = t.stages.remove(i);
+                    t.stages.insert(to.min(t.stages.len()), s);
+                }
+                StagesEdit::Remove { stage } => {
+                    let i = stage_index(*id, t, &stage)?;
+                    if t.stages.len() == 1 {
+                        return Err(OpError::LastStage);
+                    }
+                    t.stages.remove(i);
+                }
                 StagesEdit::Add { .. } => unreachable!(),
             }
         }
@@ -404,7 +710,14 @@ pub fn set_cancelled(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    change(store,id,expect,actor,|item| { todo(item)?.state = if cancelled { TodoState::Cancelled } else { TodoState::Open }; Ok(None) })
+    change(store, id, expect, actor, |item| {
+        todo(item)?.state = if cancelled {
+            TodoState::Cancelled
+        } else {
+            TodoState::Open
+        };
+        Ok(None)
+    })
 }
 
 /// Adds a resource to an item and returns its new id.
@@ -416,12 +729,20 @@ pub fn add_resource(
     actor: &str,
 ) -> Result<(String, Change), OpError> {
     let mut resource_id = String::new();
-    let change = change(store,id,expect,actor,|item| {
+    let change = change(store, id, expect, actor, |item| {
         resource_id = fresh_id(item);
-        item.resources.push(Resource { id:resource_id.clone(), url:new.url, title:new.title, note:new.note, archive:None, archived_at:None, extra:Default::default() });
+        item.resources.push(Resource {
+            id: resource_id.clone(),
+            url: new.url,
+            title: new.title,
+            note: new.note,
+            archive: None,
+            archived_at: None,
+            extra: Default::default(),
+        });
         Ok(None)
     })?;
-    Ok((resource_id,change))
+    Ok((resource_id, change))
 }
 
 /// Removes the resource with the id `resource`. The archived blob, if any, stays in the store.
@@ -432,15 +753,21 @@ pub fn remove_resource(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    change(store,id,expect,actor,|item| {
-        let i = resource_index(item,resource)?;
+    change(store, id, expect, actor, |item| {
+        let i = resource_index(item, resource)?;
         item.resources.remove(i);
         Ok(None)
     })
 }
 
-fn resource_index(item: &Item, resource: &str) -> Result<usize,OpError> {
-    item.resources.iter().position(|r| r.id == resource).ok_or_else(|| OpError::UnknownResource { item:item.id, resource:resource.into() })
+fn resource_index(item: &Item, resource: &str) -> Result<usize, OpError> {
+    item.resources
+        .iter()
+        .position(|r| r.id == resource)
+        .ok_or_else(|| OpError::UnknownResource {
+            item: item.id,
+            resource: resource.into(),
+        })
 }
 
 /// Records that `blob` is the archived copy of the resource: sets `archive` and
@@ -455,20 +782,31 @@ pub fn set_archive(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    change(store,id,expect,actor,|item| {
-        let i = resource_index(item,resource)?;
+    change(store, id, expect, actor, |item| {
+        let i = resource_index(item, resource)?;
         let r = &mut item.resources[i];
         r.archive = Some(*blob);
         r.archived_at = Some(item.updated);
-        if r.title.is_none() { r.title = title.map(str::to_owned); }
-        Ok(Some(EventKind::Archived { resource:resource.into() }))
+        if r.title.is_none() {
+            r.title = title.map(str::to_owned);
+        }
+        Ok(Some(EventKind::Archived {
+            resource: resource.into(),
+        }))
     })
 }
 
 /// Reads a workflow and its hash; `None` when the store has no workflow with this slug.
 pub fn load_workflow(store: &Store, slug: &str) -> Result<Option<(Workflow, Hash)>, OpError> {
     let path = DocPath::workflow(slug).map_err(|e| invalid("slug", e))?;
-    store.read(&path)?.map(|(bytes, hash)| Workflow::parse(&bytes).map(|w| (w,hash)).map_err(|error| OpError::Unreadable { path, error })).transpose()
+    store
+        .read(&path)?
+        .map(|(bytes, hash)| {
+            Workflow::parse(&bytes)
+                .map(|w| (w, hash))
+                .map_err(|error| OpError::Unreadable { path, error })
+        })
+        .transpose()
 }
 
 /// Every workflow of the store with its slug, in slug order. Files that do not parse are
@@ -477,14 +815,14 @@ pub fn list_workflows(store: &Store) -> Result<Vec<(String, Workflow)>, OpError>
     let mut result = Vec::new();
     for (path, _) in store.list()? {
         if let Some(slug) = path.workflow_slug() {
-            match load_workflow(store,slug) {
-                Ok(Some((workflow,_))) => result.push((slug.to_owned(),workflow)),
+            match load_workflow(store, slug) {
+                Ok(Some((workflow, _))) => result.push((slug.to_owned(), workflow)),
                 Ok(None) | Err(OpError::Unreadable { .. }) => (),
                 Err(err) => return Err(err),
             }
         }
     }
-    result.sort_by(|a,b| a.0.cmp(&b.0));
+    result.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(result)
 }
 
@@ -498,8 +836,13 @@ pub fn save_workflow(
 ) -> Result<Change, OpError> {
     let path = DocPath::workflow(slug).map_err(|e| invalid("slug", e))?;
     let current = store.read(&path)?.map(|d| d.1);
-    check(&path,current,expect)?;
+    check(&path, current, expect)?;
     let bytes = workflow.to_bytes();
     Workflow::parse(&bytes).map_err(|e| invalid("workflow", e))?;
-    Ok(store.write(&path,&bytes,current.map_or(Expect::Absent,Expect::Hash),actor)?)
+    Ok(store.write(
+        &path,
+        &bytes,
+        current.map_or(Expect::Absent, Expect::Hash),
+        actor,
+    )?)
 }
