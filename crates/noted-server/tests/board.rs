@@ -93,7 +93,7 @@ async fn done_column_lists_twenty_newest_and_links_to_full_count() {
     let page = Document::from(std::str::from_utf8(&bytes).unwrap());
     let column = page.select(".board-column:last-child");
     let titles = column
-        .select("article h2")
+        .select("article h2 a")
         .iter()
         .map(|h| h.text().to_string())
         .collect::<Vec<_>>();

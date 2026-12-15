@@ -213,7 +213,7 @@ async fn filters_and_sort_orders() {
         .finish();
     let filtered = browser.get(&format!("{}?{query}", filter.action)).await;
     assert_eq!(
-        filtered.select("article h2").text().as_ref(),
+        filtered.select("article h2 a").text().as_ref(),
         "Order a replacement PSU"
     );
     for (query, expected) in [
@@ -486,7 +486,7 @@ async fn board_columns_metadata_filters_and_options() {
                 .unwrap(),
             titles.len()
         );
-        let cards = column.select("article h2");
+        let cards = column.select("article h2 a");
         assert_eq!(cards.length(), titles.len());
         for (card, title) in cards.iter().zip(titles) {
             assert!(card.text().contains(title));
