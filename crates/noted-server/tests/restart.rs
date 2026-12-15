@@ -2,8 +2,12 @@
 
 use std::{fs::File, net::SocketAddr, time::Duration};
 
-use noted_core::Store;
-use noted_server::{ServeConfig, auth, config::UserEntry, start};
+use noted_core::{Hash, Store};
+use noted_server::{
+    ServeConfig, auth,
+    config::{TokenEntry, UserEntry},
+    start,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
@@ -15,12 +19,9 @@ async fn request(addr: SocketAddr, headers: &str) -> BufReader<TcpStream> {
     BufReader::new(stream)
 }
 
-async fn login(addr: SocketAddr) -> BufReader<TcpStream> {
-    let body = "name=fixture&password=fake-restart-password";
+async fn send_body(addr: SocketAddr, headers: &str, body: &str) -> BufReader<TcpStream> {
     let headers = format!(
-        "POST /login HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
-         Content-Type: application/x-www-form-urlencoded\r\nSec-Fetch-Site: same-origin\r\n\
-         Content-Length: {}\r\nExpect: 100-continue\r\n\r\n",
+        "{headers}\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\nExpect: 100-continue\r\n\r\n",
         body.len()
     );
     let mut stream = request(addr, &headers).await;
@@ -31,8 +32,13 @@ async fn login(addr: SocketAddr) -> BufReader<TcpStream> {
     stream
 }
 
+async fn login(addr: SocketAddr) -> BufReader<TcpStream> {
+    let body = "name=fixture&password=fake-restart-password";
+    send_body(addr, "POST /login HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\nSec-Fetch-Site: same-origin", body).await
+}
+
 #[tokio::test]
-async fn immediate_restart_with_abandoned_login_and_pending_store_read() {
+async fn immediate_restart_with_abandoned_login_and_pending_store_write() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = ServeConfig {
         store: Store::init(dir.path(), "restart").unwrap(),
@@ -45,6 +51,11 @@ async fn immediate_restart_with_abandoned_login_and_pending_store_read() {
         name: "fixture".into(),
         password_hash: auth::hash_password("fake-restart-password").unwrap(),
     });
+    cfg.config.tokens.push(TokenEntry {
+        name: "fixture".into(),
+        sha256: Hash::of(b"fake-restart-token").to_string(),
+    });
+    let marker = std::fs::read_to_string(dir.path().join("noted.toml")).unwrap();
     let mut server = start(cfg.clone()).await.unwrap();
     assert!(
         start(cfg.clone())
@@ -53,24 +64,24 @@ async fn immediate_restart_with_abandoned_login_and_pending_store_read() {
             .to_string()
             .contains("another server owns")
     );
-    let mut response = String::new();
-    login(server.local_addr())
-        .await
-        .read_to_string(&mut response)
-        .await
-        .unwrap();
-    let cookie = response
-        .lines()
-        .find_map(|line| line.strip_prefix("set-cookie: "))
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap();
-    let events_request =
-        format!("GET /events HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n\r\n");
-
     for _ in 0..200 {
         let addr = server.local_addr();
+        let mut response = String::new();
+        login(addr)
+            .await
+            .read_to_string(&mut response)
+            .await
+            .unwrap();
+        let cookie = response
+            .lines()
+            .find_map(|line| line.strip_prefix("set-cookie: "))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let events_request =
+            format!("GET /events HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n\r\n");
+
         let mut events = request(addr, &events_request).await;
         let mut line = String::new();
         while !line.contains("event: hello") {
@@ -84,9 +95,10 @@ async fn immediate_restart_with_abandoned_login_and_pending_store_read() {
         let pending_login = login(addr).await;
         let lock = File::open(cfg.store.state_dir().join("lock")).unwrap();
         fs4::FileExt::lock(&lock).unwrap();
-        let mut health = request(
+        let mut write = send_body(
             addr,
-            "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            "PUT /api/v1/docs/noted.toml HTTP/1.1\r\nAuthorization: Bearer fake-restart-token\r\nIf-None-Match: *",
+            &marker,
         )
         .await;
         // A disconnected login may still be verifying its password on the blocking pool.
@@ -99,9 +111,13 @@ async fn immediate_restart_with_abandoned_login_and_pending_store_read() {
         drop(lock);
         stop.await.unwrap().unwrap();
         server = start(cfg.clone()).await.unwrap();
+        let mut signed_in = request(server.local_addr(), &format!("GET /tree HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n")).await;
+        line.clear();
+        signed_in.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("HTTP/1.1 200"));
         let mut reply = String::new();
-        health.read_to_string(&mut reply).await.unwrap();
-        assert!(reply.starts_with("HTTP/1.1 200"));
+        write.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 412"), "{reply}");
     }
     server.shutdown().await.unwrap();
 }
