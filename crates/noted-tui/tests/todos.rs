@@ -394,10 +394,25 @@ fn due_today_becomes_overdue_on_the_next_tick() {
 
 #[test]
 fn overdue_depends_on_the_display_zone_at_the_same_tick() {
-    let (mut state, _, _dir) = common::fixture("store-basic");
-    state.shared.now = "2026-11-06T01:00:00Z".parse().unwrap();
-    let due = jiff::civil::date(2026, 11, 5);
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    keys(&mut state, &store, "2");
+    state.shared.theme.no_color = false;
+    drive(
+        &mut state,
+        &store,
+        [Msg::Tick("2026-12-21T01:00:00Z".parse().unwrap())],
+    );
+    let due = jiff::civil::date(2026, 12, 20);
+    let due_style = |state: &State| {
+        noted_tui::app::render_styled(state, 100, 30)
+            .lines()
+            .find(|l| l.contains("2026-12-20"))
+            .unwrap()
+            .to_owned()
+    };
     assert!(due < state.shared.today());
+    assert!(due_style(&state).contains("Red/Reset"));
     state.shared.zone = jiff::tz::TimeZone::get("America/Los_Angeles").unwrap();
     assert_eq!(due, state.shared.today());
+    assert!(due_style(&state).contains("Reset/Reset"));
 }

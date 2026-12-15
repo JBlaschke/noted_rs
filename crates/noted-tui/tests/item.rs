@@ -951,7 +951,13 @@ fn deleted_and_unreadable_items_disable_editing() {
 #[test]
 fn partial_progress_header_and_stage_labels() {
     let (mut state, store, _dir) = common::fixture("store-basic");
+    state.shared.zone = jiff::tz::TimeZone::get("America/Los_Angeles").unwrap();
     let id = open(&mut state, &store, TODO);
+    let initial = render_to_string(&state, 80, 32);
+    assert!(
+        initial.contains("new-user-account · 2026-12-14 02:02"),
+        "{initial}"
+    );
     phone_tick(&store, id);
     drive(&mut state, &store, [reload(&store)]);
     let frame = render_to_string(&state, 80, 32);

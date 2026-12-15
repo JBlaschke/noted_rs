@@ -249,7 +249,7 @@ impl Theme {
         match kind {
             Kind::Note if self.ascii => "*",
             Kind::Note => "•",
-            Kind::Todo => self.stage(StageStatus::NotStarted),
+            Kind::Todo => "",
         }
     }
 

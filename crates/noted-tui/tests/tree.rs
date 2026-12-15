@@ -369,5 +369,6 @@ fn one_glyph_per_board_state_and_note() {
             assert_eq!(glyph.style, theme.status(stage));
         }
         assert_eq!(theme.kind(noted_core::Kind::Note), note);
+        assert_eq!(theme.kind(noted_core::Kind::Todo), "");
     }
 }
