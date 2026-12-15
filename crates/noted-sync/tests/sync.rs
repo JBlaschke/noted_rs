@@ -262,7 +262,7 @@ fn one_manual_sync_after_ordinary_phone_form() {
         "laptop",
     )
     .unwrap();
-    let url = format!("{}/todos?view=all", site.remote.url());
+    let url = format!("{}/items/{id}", site.remote.url());
     let browser: ureq::Agent = ureq::Agent::config_builder()
         .max_redirects(0)
         .build()

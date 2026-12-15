@@ -1,7 +1,25 @@
-.progress-label { display: inline; }
-.todo-stages .stage-row, .item-actions {
-  border-top: 1px solid var(--line); padding-block: .5rem;
+.board-columns { display:grid; gap:.8rem; align-items:start; margin-block:1.2rem; }
+.board-column { min-width:0; padding:.65rem; background:color-mix(in srgb,var(--line) 42%,var(--bg)); border-radius:var(--radius); }
+.board-column > summary { padding:.15rem .25rem; color:var(--muted); }
+.column-count { float:right; font-size:.9rem; font-variant-numeric:tabular-nums; }
+.column-body { display:grid; gap:.55rem; padding-top:.65rem; }
+.empty-column { color:var(--muted); text-align:center; font-size:.85rem; }
+.todo-preview { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem .85rem; padding:.7rem .85rem; }
+.todo-preview h2 { font-size:1rem; margin:0; }
+.todo-preview h2 a { color:var(--fg); text-decoration:none; }
+.todo-preview h2 a:hover { text-decoration:underline; }
+.todo-preview form { margin:0; }
+.column-body .todo-preview { align-items:start; flex-direction:column; gap:.3rem; }
+.parent-ref,.todo-meta { color:var(--muted); font-size:.82rem; }
+.todo-meta { display:flex; flex-wrap:wrap; align-items:center; gap:.65rem; }
+[data-live=todos] article + article { margin-top:.4rem; }
+.todo-stages .progress-label { display:inline-flex; align-items:center; gap:.4rem; color:var(--fg); }
+.stage-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:baseline; gap:.4rem; padding:.35rem 0; border-bottom:1px solid var(--line); }
+.stage-row h3,.stage-row > form { margin:0; }
+.stage-row h3 { align-self:center; font-size:.95rem; }
+.stage-row details[open] { grid-column:1/-1; }
+@media (min-width:900px) {
+  .board-columns { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .board-column::details-content { content-visibility:visible; }
+  .board-column > summary { list-style:none; }
 }
-.stage-row > form { display: inline-flex; vertical-align: bottom; margin-inline-end: .35rem; max-width: 100%; }
-.stage-row [role=checkbox]::before { content: '☐ '; }
-.stage-row [role=checkbox][aria-checked=true]::before { content: '☑ '; }

@@ -193,7 +193,7 @@ impl Badge {
     }
 
     fn render(self) -> Html {
-        html! { span.badge class=(self.tone) { (self.glyph) " " (self.words) } }
+        html! { span class={"badge " (self.tone)} { (self.glyph) " " (self.words) } }
     }
 }
 
