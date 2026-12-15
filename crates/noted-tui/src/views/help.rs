@@ -102,7 +102,22 @@ fn lines_for(state: &State, width: u16) -> Vec<String> {
             push_wrapped(&mut lines, hint, width.into());
         }
     }
-    for binding in keymap::bindings_for(origin) {
+    let bindings = keymap::bindings_for(origin);
+    let first_global = bindings.partition_point(|binding| binding.scope != keymap::Scope::Global);
+    for (i, binding) in bindings.iter().enumerate() {
+        if i == first_global {
+            push_wrapped(&mut lines, "Help controls", width.into());
+            for control in keymap::bindings_for(ViewId::Help) {
+                if control.scope != keymap::Scope::Global && !bindings.contains(&control) {
+                    push_wrapped(
+                        &mut lines,
+                        &format!("{}: {}", control.keys, control.help),
+                        width.into(),
+                    );
+                }
+            }
+            push_wrapped(&mut lines, "Global keys", width.into());
+        }
         if origin == ViewId::Item && !state.item.shows_binding(binding.action) {
             continue;
         }

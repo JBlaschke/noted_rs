@@ -173,7 +173,7 @@ fn last_recovery_paths_remain_readable_after_an_idle_sync() {
         })
         .collect();
     for width in [80, 40] {
-        let height = 8;
+        let height = 10;
         let mut state = State::default();
         state.shared.store_name = "Field notebook".into();
         state.shared.sync = SyncIndicator::Unknown;
@@ -188,7 +188,7 @@ fn last_recovery_paths_remain_readable_after_an_idle_sync() {
         assert!(
             render_to_string(&state, width, height)
                 .lines()
-                .last()
+                .nth_back(1)
                 .unwrap()
                 .contains("S: recovery")
         );
@@ -196,19 +196,26 @@ fn last_recovery_paths_remain_readable_after_an_idle_sync() {
         fake.send(&mut state, ch('u'));
         fake.send(&mut state, ch('S')); // also refreshes status, with no parked conflicts
 
-        let body = usize::from(height - 1);
+        let body = noted_tui::app::body_area(&state);
+        let last_row = usize::from(body.bottom() - 1);
+        let unmark = |line: &str| line.trim_start_matches([' ', '›']).to_owned();
         let mut screen = render_to_string(&state, width, height);
         assert!(screen.contains("Recovery paths (4)"));
-        let mut seen: String = screen.lines().take(body).collect();
+        let mut seen: String = screen
+            .lines()
+            .skip(body.y.into())
+            .take(body.height.into())
+            .map(unmark)
+            .collect();
         let wrapped_rows: usize = paths
             .iter()
-            .map(|p| p.len().div_ceil(usize::from(width)))
+            .map(|p| p.len().div_ceil(usize::from(body.width - 2)))
             .sum();
         for _ in 0..wrapped_rows {
             fake.send(&mut state, key(KeyCode::Down));
             let next = render_to_string(&state, width, height);
             if next != screen {
-                seen.push_str(next.lines().nth(body - 1).unwrap());
+                seen.push_str(&unmark(next.lines().nth(last_row).unwrap()));
                 screen = next;
             }
         }

@@ -116,11 +116,18 @@ fn end_reaches_final_archive_row_above_wrapped_export_error() {
             },
         ],
     );
-    // Wide cells in the status prefix participate in the same wrapping as the error.
+    // The store name moves out of the error row; it is visible when the header fits.
     state.shared.store_name = "資料集資料集資料集".into();
     let end = Msg::Key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
     drive(&mut state, &store, [end.clone()]);
     assert!(render_to_string(&state, 32, 7).contains("account=p0042"));
+    assert!(
+        render_to_string(&state, 80, 24)
+            .lines()
+            .next()
+            .unwrap()
+            .contains("資料集資料集資料集")
+    );
     let exports = tempfile::tempdir().unwrap();
     let dest = exports.path().join("existing");
     std::fs::write(&dest, b"original").unwrap();
@@ -134,7 +141,9 @@ fn end_reaches_final_archive_row_above_wrapped_export_error() {
     let screen = render_to_string(&state, 32, 7);
     assert!(state.shared.message.as_ref().unwrap().error);
     assert!(
-        screen.contains("資料集資料集資料集") && !screen.contains("m: read error details"),
+        !screen.contains("資料集資料集資料集")
+            && screen.lines().any(|row| row.starts_with("! "))
+            && !screen.contains("m: read error details"),
         "{screen}"
     );
     assert!(screen.contains("account=p0042"), "{screen}");
@@ -289,6 +298,12 @@ fn newer_open_wins_even_when_an_older_request_finishes_first() {
 
 #[test]
 fn late_open_leaves_navigation_prompt_and_recovery_message_alone() {
+    // Completion changes only the busy indicator at the right of the header.
+    fn after_fetch(frame: &str) -> String {
+        let (header, rest) = frame.split_once('\n').unwrap();
+        let idle = header.strip_suffix("⠋ fetching").unwrap().trim_end();
+        format!("{idle}\n{rest}")
+    }
     let (mut state, store, _dir) = common::fixture("store-basic");
     let id = open(&mut state, &store, TODO);
     let (request, _) = requested_blob(keys(&mut state, &store, "\t\tjo"));
@@ -303,7 +318,7 @@ fn late_open_leaves_navigation_prompt_and_recovery_message_alone() {
             result: Ok("late archive".into()),
         }],
     );
-    assert_eq!(render_to_string(&state, 80, 32), before);
+    assert_eq!(render_to_string(&state, 80, 32), after_fetch(&before));
     keys(&mut state, &store, "\x1b");
     let (request, _) = requested_blob(keys(&mut state, &store, "o"));
     keys(&mut state, &store, "/query");
@@ -316,11 +331,11 @@ fn late_open_leaves_navigation_prompt_and_recovery_message_alone() {
             result: Err("abandoned retrieval".into()),
         }],
     );
-    assert_eq!(render_to_string(&state, 80, 32), search);
+    assert_eq!(render_to_string(&state, 80, 32), after_fetch(&search));
     keys(&mut state, &store, "\x1b");
     let (request, _) = requested_blob(keys(&mut state, &store, "o"));
     assert!(matches!(
-        keys(&mut state, &store, "e").as_slice(),
+        keys(&mut state, &store, "E").as_slice(),
         [Effect::Edit(..)]
     ));
     let draft = "draft retained at fixture/drafts/earlier-item.md";
@@ -653,7 +668,7 @@ fn stale_editor_draft_reports_and_reloads() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let id = open(&mut state, &store, TODO);
     let (draft, hash) = store.read(&DocPath::item(&id)).unwrap().unwrap();
-    assert_eq!(keys(&mut state, &store, "e"), [Effect::Edit(id, hash)]);
+    assert_eq!(keys(&mut state, &store, "E"), [Effect::Edit(id, hash)]);
     phone_tick(&store, id);
     let err = ops::save_edited_item(&store, &id, &draft, hash, "editor").unwrap_err();
     assert!(err.is_stale());
@@ -865,8 +880,8 @@ fn opens_resources_body_urls_and_noted_links() {
     }
     keys(&mut state, &store, "jo");
     assert_eq!(
-        render_to_string(&state, 80, 24).lines().next(),
-        Some("Onboarding")
+        render_to_string(&state, 80, 24).lines().nth(1),
+        Some(" Onboarding")
     );
 }
 
@@ -876,7 +891,7 @@ fn broken_body_link_is_visible_and_stays_on_the_item() {
     open(&mut state, &store, "01M6PDACVJ");
     keys(&mut state, &store, "\tjo");
     let frame = render_to_string(&state, 80, 24);
-    assert!(frame.starts_with("Storage quota"));
+    assert!(frame.lines().nth(1).unwrap().starts_with(" Storage quota"));
     assert!(frame.contains("broken link: noted:"));
 }
 
@@ -889,7 +904,10 @@ fn prompt_keeps_its_original_item_and_stage() {
     keys(&mut state, &store, "\n");
     let todo = ops::load_item(&store, &id).unwrap().0.todo.unwrap();
     assert_eq!(todo.stages[1].name, "Provision Slurm account updated");
-    assert!(render_to_string(&state, 80, 24).starts_with("Onboarding\n"));
+    assert_eq!(
+        render_to_string(&state, 80, 24).lines().nth(1),
+        Some(" Onboarding")
+    );
 }
 
 #[test]
@@ -903,8 +921,8 @@ fn late_loads_do_not_replace_the_current_revision() {
     open(&mut state, &store, NOTE);
     update(&mut state, late);
     assert_eq!(
-        render_to_string(&state, 80, 24).lines().next(),
-        Some("Onboarding")
+        render_to_string(&state, 80, 24).lines().nth(1),
+        Some(" Onboarding")
     );
 }
 

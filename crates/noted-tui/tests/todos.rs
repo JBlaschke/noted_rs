@@ -69,7 +69,7 @@ fn tick_last_and_manage_filtered_row() {
         item.todo.unwrap().next_stage().unwrap().status,
         StageStatus::InProgress
     );
-    assert_eq!(keys(&mut s, &store, "e"), [Effect::Edit(id, hash)]);
+    assert_eq!(keys(&mut s, &store, "E"), [Effect::Edit(id, hash)]);
     keys(&mut s, &store, " ");
     assert!(render_to_string(&s, 112, 12).contains("no matching todos"));
     assert_eq!(
@@ -152,7 +152,7 @@ fn wide_titles_and_progress_align_in_both_themes() {
         s.shared.theme.ascii = ascii;
         for width in [30, 81, 112] {
             let frame = render_to_string(&s, width, 12);
-            let mut lines = frame.lines().skip(1);
+            let mut lines = frame.lines().skip(2);
             let header = lines.next().unwrap();
             let row = lines.next().unwrap();
             assert!(row.contains(ellipsis));

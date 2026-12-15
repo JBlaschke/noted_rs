@@ -36,14 +36,15 @@ fn fixture_search_results_and_item_round_trip() {
     assert!(results.len() > 1);
     keys(&mut state, &store, [KeyCode::End]);
     let last = state.shared.index.get(&results.last().unwrap().id).unwrap();
-    assert!(render_to_string(&state, 80, 3).contains(&format!("> {}", last.title)));
+    assert!(render_to_string(&state, 80, 3).contains(&format!("› {}", last.title)));
     keys(&mut state, &store, [KeyCode::Home, KeyCode::Down]);
     assert_eq!(state.view, ViewId::Search);
     let frame = render_to_string(&state, 80, 10);
     assert!(frame.contains("F1 help") && !frame.contains("q quit"));
-    let hint = state.shared.message.take();
-    assert!(!render_to_string(&state, 80, 10).contains("F1 help"));
-    state.shared.message = hint;
+    state.shared.message = Some(noted_tui::app::Message::notice("searching"));
+    assert!(render_to_string(&state, 80, 10).contains("searching"));
+    state.shared.message = None;
+    assert!(render_to_string(&state, 80, 10).ends_with("F1 help"));
     keys(&mut state, &store, [KeyCode::F(1)]);
     assert!(render_to_string(&state, 80, 20).contains("Help: Search"));
     keys(&mut state, &store, [KeyCode::Esc]);
@@ -75,7 +76,7 @@ fn query_consumes_shortcuts_and_edits_unicode() {
     assert!(render_to_string(&state, 60, 6).contains("type to search"));
     keys(&mut state, &store, [KeyCode::Enter]);
     type_text(&mut state, &store, "q?12/jk界é");
-    assert!(render_to_string(&state, 60, 6).starts_with("/ q?12/jk界é\nno matches\n"));
+    assert!(render_to_string(&state, 60, 6).starts_with(" / q?12/jk界é\n no matches\n"));
     keys(
         &mut state,
         &store,
@@ -89,7 +90,7 @@ fn query_consumes_shortcuts_and_edits_unicode() {
         &store,
         [KeyCode::Right, KeyCode::Backspace, KeyCode::Enter],
     );
-    assert!(render_to_string(&state, 60, 6).starts_with("/ q?12/jk好\nno matches\n"));
+    assert!(render_to_string(&state, 60, 6).starts_with(" / q?12/jk好\n no matches\n"));
     assert!(
         render_to_string(&state, 7, 3)
             .lines()
@@ -119,7 +120,7 @@ fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
     .unwrap();
     reload(&mut state, &store);
     type_text(&mut state, &store, "/waypoint");
-    assert!(render_to_string(&state, 60, 6).contains("> Original result"));
+    assert!(render_to_string(&state, 60, 6).contains("› Original result"));
 
     ops::create_item(
         &store,
@@ -133,7 +134,7 @@ fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
     .unwrap();
     reload(&mut state, &store);
     let frame = render_to_string(&state, 60, 6);
-    assert!(frame.find("Waypoint\n").unwrap() < frame.find("> Original result").unwrap());
+    assert!(frame.find("Waypoint\n").unwrap() < frame.find("› Original result").unwrap());
     keys(&mut state, &store, [KeyCode::Enter]);
     assert_eq!(state.view, ViewId::Item);
     assert!(render_to_string(&state, 60, 6).contains("Original result"));
@@ -152,7 +153,7 @@ fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
     let frame = render_to_string(&state, 60, 6);
     assert!(frame.contains("Waypoint"));
     assert!(!frame.contains("Original result"));
-    assert!(!frame.contains("> Waypoint"));
+    assert!(!frame.contains("› Waypoint"));
     keys(&mut state, &store, [KeyCode::Up, KeyCode::Enter]);
     assert_eq!(state.view, ViewId::Item);
     assert!(render_to_string(&state, 60, 6).contains("Waypoint"));
@@ -181,12 +182,20 @@ fn generated_help_snapshots_cover_every_binding() {
             type_text(&mut state, &store, "?");
         }
         assert_eq!(state.view, ViewId::Help);
-        let frame = render_to_string(&state, 70, 35);
+        let frame = render_to_string(&state, 70, 48);
         let body = frame
             .lines()
-            .take(34)
+            .skip(1)
+            .take(46)
+            .map(str::trim_start)
             .filter(|line| !line.is_empty())
             .collect::<Vec<_>>();
+        let origin_keys: Vec<_> = body
+            .iter()
+            .copied()
+            .take_while(|&l| l != "Help controls")
+            .chain(body.iter().copied().skip_while(|&l| l != "Global keys"))
+            .collect();
         for binding in BINDINGS {
             let applies = match binding.scope {
                 Scope::Global => true,
@@ -194,7 +203,7 @@ fn generated_help_snapshots_cover_every_binding() {
             };
             if origin != ViewId::Search {
                 assert_eq!(
-                    body.contains(&format!("{}: {}", binding.keys, binding.help).as_str()),
+                    origin_keys.contains(&format!("{}: {}", binding.keys, binding.help).as_str()),
                     applies
                 );
             }
