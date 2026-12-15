@@ -399,6 +399,28 @@ fn add_stage(i: &mut Item, id: &str) {
 }
 
 #[test]
+fn reordered_stage_surviving_delete_vs_edit_keeps_its_position() {
+    let mut base = Item::parse(BASE.as_bytes()).unwrap();
+    add_stage(&mut base, "stage3");
+    let mut local = base.clone();
+    tick(&mut local);
+    stages(&mut local).swap(0, 1);
+    let mut remote = base.clone();
+    drop_first(&mut remote);
+    remote.title = "renamed".into();
+    let mut expected = local.clone();
+    expected.title = remote.title.clone();
+    assert_item(
+        "edited and moved survivor",
+        Some(&base.to_bytes()),
+        &local.to_bytes(),
+        &remote.to_bytes(),
+        expected,
+        &[],
+    );
+}
+
+#[test]
 fn named_entry_identity_and_order_cases() {
     type Edit = fn(&mut Item);
     let cases: &[(&str, Edit, Edit, Edit)] = &[
@@ -439,6 +461,33 @@ fn named_entry_identity_and_order_cases() {
             tick(i);
             rotate(i);
         }),
+        ("reordered locally and ticked remotely", rotate, tick, |i| {
+            tick(i);
+            rotate(i);
+        }),
+        ("same reorder on both sides", rotate, rotate, rotate),
+        (
+            "one-sided insertion keeps its position",
+            |i| {
+                add_stage(i, "local1");
+                stages(i).swap(1, 2);
+            },
+            tick,
+            |i| {
+                add_stage(i, "local1");
+                stages(i).swap(1, 2);
+                tick(i);
+            },
+        ),
+        (
+            "local reorder survives remote addition",
+            rotate,
+            |i| add_stage(i, "added1"),
+            |i| {
+                rotate(i);
+                add_stage(i, "added1");
+            },
+        ),
         (
             "new stages follow remote then local order",
             |i| {

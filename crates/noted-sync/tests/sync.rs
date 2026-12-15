@@ -701,6 +701,69 @@ fn surviving_item_keeps_opaque_history_across_pages_rescan_and_retry() {
 }
 
 #[test]
+fn checklist_reorder_merges_with_title_and_parks_incompatible_local_order() {
+    for competing in [false, true] {
+        let site = Site::new();
+        let mut base = Item::parse(NOTE).unwrap();
+        base.kind = Kind::Todo;
+        base.todo = Some(noted_core::Todo::new(
+            None,
+            ["first", "second", "third"]
+                .map(noted_core::Stage::new)
+                .to_vec(),
+        ));
+        let p = DocPath::item(&base.id);
+        write(&site.server, &p, &base.to_bytes());
+        let client = site.clone("client");
+        let mut local = base.clone();
+        local.todo.as_mut().unwrap().stages.swap(0, 1);
+        let original = String::from_utf8(local.to_bytes())
+            .unwrap()
+            .replacen("+++\n", "+++\n# handwritten\n", 1)
+            .into_bytes();
+        write(&client, &p, &original);
+        let mut remote = base;
+        remote.title = "phone title".into();
+        if competing {
+            remote.todo.as_mut().unwrap().stages.swap(1, 2);
+        }
+        write(&site.server, &p, &remote.to_bytes());
+        let before = tree(client.dir());
+        let dry = sync(
+            &client,
+            &site.remote,
+            &SyncOptions {
+                dry_run: true,
+                ..options()
+            },
+        )
+        .unwrap();
+        assert_eq!(tree(client.dir()), before);
+        let report = sync(&client, &site.remote, &options()).unwrap();
+        assert_eq!(report.actions, dry.actions);
+        assert_eq!(report.parked.len(), usize::from(competing));
+        let mut expected = remote.clone();
+        if competing {
+            let park = read_conflict(&client, &report.parked[0].id).unwrap();
+            assert_eq!(park.meta.conflicts.len(), 1);
+            assert_eq!(park.meta.conflicts[0].key, "todo.stages.order");
+            assert_eq!(park.local, original);
+            assert_eq!(park.remote, remote.to_bytes());
+        } else {
+            expected.todo = local.todo;
+        }
+        assert_eq!(bytes(&site.server, &p), expected.to_bytes());
+        assert_eq!(bytes(&client, &p), expected.to_bytes());
+        assert!(
+            sync(&client, &site.remote, &options())
+                .unwrap()
+                .actions
+                .is_empty()
+        );
+    }
+}
+
+#[test]
 fn stale_item_delete_does_not_send_matching_log_delete() {
     let site = Site::new();
     let (item, base) = note("initial");

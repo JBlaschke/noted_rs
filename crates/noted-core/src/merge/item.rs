@@ -273,15 +273,78 @@ fn merge_todo(v: Versions<&Todo>, conflicts: &mut Vec<Conflict>) -> Todo {
             .cloned(),
         due: fields.optional("due", v.map(|t| t.due.as_ref())).copied(),
         extra: fields.extra(v.map(|t| &t.extra)),
-        stages: entries(
-            "todo.stages",
-            v.map(|t| t.stages.as_slice()),
-            |s| &s.id,
-            same_stage,
-            merge_stage,
-            fields.conflicts,
-        ),
+        stages: merge_stages(v.map(|t| t.stages.as_slice()), fields.conflicts),
     }
+}
+
+fn stage_order<'a>(list: &'a [Stage], ids: &BTreeSet<&str>) -> Vec<&'a str> {
+    list.iter()
+        .map(|s| s.id.as_str())
+        .filter(|id| ids.contains(id))
+        .collect()
+}
+
+fn merge_stages(v: Versions<&[Stage]>, conflicts: &mut Vec<Conflict>) -> Vec<Stage> {
+    let mut stages = entries(
+        "todo.stages",
+        v,
+        |s| &s.id,
+        same_stage,
+        merge_stage,
+        conflicts,
+    );
+    if v.local
+        .iter()
+        .map(|s| &s.id)
+        .eq(v.remote.iter().map(|s| &s.id))
+    {
+        return stages;
+    }
+    let local_positions: BTreeMap<_, _> = v
+        .local
+        .iter()
+        .enumerate()
+        .map(|(i, stage)| (stage.id.as_str(), i))
+        .collect();
+    let shared: BTreeSet<_> = v
+        .remote
+        .iter()
+        .map(|s| s.id.as_str())
+        .filter(|id| local_positions.contains_key(id))
+        .collect();
+    let order = v.map(|list| stage_order(list, &shared));
+    let base = order.base.unwrap_or_default();
+    // Membership is merged by id above. Compare only ids present on both sides:
+    // a removal alone is not a competing reorder of the remaining checklist.
+    let local_first = if order.local == order.remote {
+        // An insertion or move of a local-only survivor can extend the agreed
+        // order. A deletion alone does not change the order of surviving ids.
+        let surviving: BTreeSet<_> = stages.iter().map(|s| s.id.as_str()).collect();
+        surviving.iter().all(|id| local_positions.contains_key(id))
+            && stage_order(v.local, &surviving)
+                != stage_order(v.base.unwrap_or_default(), &surviving)
+    } else if order.remote == base {
+        true
+    } else {
+        if order.local != base {
+            conflicts.push(Conflict {
+                key: "todo.stages.order".into(),
+                local: Some(order.local.join(", ")),
+                remote: Some(order.remote.join(", ")),
+            });
+        }
+        false
+    };
+    if local_first {
+        // Stable sort keeps the other side's exclusive survivors in their own order.
+        stages.sort_by_cached_key(|s| {
+            local_positions
+                .get(s.id.as_str())
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+    }
+    stages
 }
 
 fn ambiguous_entries(item: &Item) -> bool {
