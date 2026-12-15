@@ -36,7 +36,22 @@ jobs:
           rustup toolchain install stable --profile minimal --target "$TARGET" --no-self-update
           cargo +stable build --locked --release -p noted --target "$TARGET"
       - name: Package binary
-        run: tar -czf "noted-$TARGET.tar.gz" -C "target/$TARGET/release" noted
+        env:
+          COPYFILE_DISABLE: '1' # Suppress AppleDouble metadata on macOS.
+        run: |
+          archive="noted-$TARGET.tar.gz"
+          tar -czf "$archive" -C "target/$TARGET/release" noted
+          python3 - "$archive" <<'PY'
+          import sys
+          import tarfile
+
+          with tarfile.open(sys.argv[1], 'r:gz') as archive:
+              if archive.getnames() != ['noted']:
+                  sys.exit(f'unexpected archive members: {archive.getnames()}')
+              binary = archive.getmember('noted')
+              if not binary.isfile() or binary.mode & 0o111 != 0o111:
+                  sys.exit(f'expected a regular executable: type={binary.type!r}, mode={binary.mode:o}')
+          PY
       - name: Smoke test on clean Linux
         if: runner.os == 'Linux'
         run: |
