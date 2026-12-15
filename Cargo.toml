@@ -71,6 +71,7 @@ encoding_rs = "0.8"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 url = "2"
 dom_query = "0.30"
+cssparser = "0.38"
 regex = "1"
 
 # CLI, errors, logs

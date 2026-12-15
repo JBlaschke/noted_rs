@@ -170,6 +170,96 @@ fn recursive_css_imports_preserve_qualifiers_bases_charset_and_order() {
 }
 
 #[test]
+fn css_tokens_decode_references_and_keep_import_conditions_verbatim() {
+    use base64::prelude::*;
+
+    let (_dir, store) = store();
+    let mut net = Canned::default();
+    net.ok("/", "text/html", b"<link rel=stylesheet href='main.css'>");
+    net.redirect("/main.css", "/styles/main.css");
+    let qualifier = " /* gap */ layer(print)  supports((background-image: url(sample.png)) and (--label: 'x;y'))\n screen and (min-width: 1px);";
+    let sheet = format!(
+        r#"@import /* target */ "print\2e css"{qualifier}
+@import url( 'nested\2e css' ) print;
+@import url(third\2e css);
+/* url(comment.png) */ .example{{content:"url(literal.png)";--name:my-url(ident.png);background:image-set(url("real\2e png") 1x)}}"#
+    );
+    net.ok("/styles/main.css", "text/css", sheet.as_bytes());
+    net.ok("/styles/print.css", "text/css", b".print{}");
+    net.ok(
+        "/styles/nested.css",
+        "text/css",
+        br#".nested{background:url(deep\2e png)}"#,
+    );
+    net.ok("/styles/deep.png", "image/png", b"nested");
+    net.ok("/styles/third.css", "text/css", b".third{}");
+    net.ok("/styles/real.png", "image/png", b"following");
+
+    let page = archive_url_with(&store, ORIGIN, &Default::default(), &net).unwrap();
+    assert!(page.warnings.is_empty(), "{:?}", page.warnings);
+    let html = String::from_utf8(bytes(&store, &page.blob)).unwrap();
+    let embedded = |css: &str| {
+        format!(
+            "url(\"data:text/css;charset=utf-8;base64,{}\")",
+            BASE64_STANDARD.encode(css)
+        )
+    };
+    assert!(html.contains(&format!(
+        "@import /* target */ {}{qualifier}",
+        embedded(".print{}")
+    )));
+    assert!(html.contains(&format!(
+        "@import {} print;",
+        embedded(r#".nested{background:url("data:image/png;base64,bmVzdGVk")}"#)
+    )));
+    assert!(html.contains(&embedded(".third{}")));
+    assert!(html.contains(r#"image-set(url("data:image/png;base64,Zm9sbG93aW5n") 1x)"#));
+    for source in [
+        "/* url(comment.png) */",
+        r#"content:"url(literal.png)""#,
+        "my-url(ident.png)",
+    ] {
+        assert!(html.contains(source));
+    }
+    let requests = net.requests.lock().unwrap();
+    assert_eq!(
+        requests.iter().map(|r| r.url.path()).collect::<Vec<_>>(),
+        [
+            "/",
+            "/main.css",
+            "/styles/main.css",
+            "/styles/print.css",
+            "/styles/nested.css",
+            "/styles/deep.png",
+            "/styles/third.css",
+            "/styles/real.png"
+        ]
+    );
+}
+
+#[test]
+fn nested_css_functions_skip_import_conditions_but_visit_property_values() {
+    let (_dir, store) = store();
+    let mut net = Canned::default();
+    let open = "fn(".repeat(512);
+    let close = ")".repeat(512);
+    let qualifier = format!(" supports({open}url(condition.png){close});");
+    let page = format!(
+        "<style>@import 'sheet.css'{qualifier}p{{background:{open}url(real.png){close}}}</style>"
+    );
+    net.ok("/", "text/html", page.as_bytes());
+    net.ok("/sheet.css", "text/css", b"p{}");
+    net.ok("/real.png", "image/png", b"a");
+    let archived = archive_url_with(&store, ORIGIN, &Default::default(), &net).unwrap();
+    let html = String::from_utf8(bytes(&store, &archived.blob)).unwrap();
+    assert!(archived.warnings.is_empty());
+    assert!(html.contains(&qualifier));
+    assert!(html.contains(&format!(
+        r#"background:{open}url("data:image/png;base64,YQ=="){close}"#
+    )));
+}
+
+#[test]
 fn deep_css_imports_stop_before_fetching_the_next_sheet() {
     let (_dir, s) = store();
     let mut net = Canned::default();

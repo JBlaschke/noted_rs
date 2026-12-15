@@ -3,13 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::LazyLock;
 
 use base64::prelude::*;
+use cssparser::{Parser, Token, serialize_string};
 use dom_query::Document;
 use encoding_rs::{Encoding, UTF_8};
 use noted_core::limits::{ARCHIVE_MAX_ASSET_BYTES, MAX_BLOB_BYTES, MAX_REDIRECTS};
-use regex::{Captures, Regex};
 use url::Url;
 
 /// An asset that was fetched for inlining.
@@ -142,41 +141,50 @@ impl Assets<'_> {
     }
 
     fn css(&mut self, css: &str, base: &Url, encoding: &'static Encoding) -> String {
-        static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
-            // Consume complete comments and strings so that example URLs inside them stay text.
-            Regex::new(
-                r#"(?isx)
-                /\*.*?(?:\*/|$) |
-                (?P<import>@import\b(?:\s|/\*.*?\*/)*)?
-                (?: \burl\(\s*(?: "([^"\\]*)" | '([^'\\]*)' | ([^()'"\s]+) )\s*\)
-                  | "((?:\\.|[^"\\])*)" | '((?:\\.|[^'\\])*)' )"#,
-            )
-            .expect("constant CSS reference pattern")
-        });
-        REFERENCE
-            .replace_all(css, |caps: &Captures<'_>| {
-                let import = caps.name("import");
-                // Groups 2..=4 are url() arguments; 5 and 6 are standalone quoted strings.
-                let groups = if import.is_some() { 2..=6 } else { 2..=4 };
-                let Some(raw) = groups.filter_map(|i| caps.get(i)).next() else {
-                    return caps[0].to_owned();
-                };
-                let value = if import.is_some() {
-                    self.import(raw.as_str(), base, encoding)
-                } else {
-                    self.data(raw.as_str(), base)
-                };
-                value
-                    .map(|url| {
-                        format!(
-                            "{}url(\"{}\")",
-                            import.map_or("", |_| "@import "),
-                            url.replace('\\', "%5C").replace('"', "%22")
-                        )
-                    })
-                    .unwrap_or_else(|| caps[0].to_owned())
-            })
-            .into_owned()
+        let mut out = String::new();
+        let mut copied = 0;
+        let mut cursor = 0;
+        while cursor < css.len() {
+            // Start at each token boundary to visit the contents of ordinary blocks without
+            // recursive descent. Within an import, use the parser's balanced-block skipping.
+            let mut input = Parser::new(&css[cursor..]);
+            let state = input.state();
+            let Ok(token) = input.next_including_whitespace_and_comments() else {
+                break;
+            };
+            let replacement = match token {
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("import") => {
+                    input.skip_whitespace();
+                    let start = cursor + input.position().byte_index();
+                    let url = input
+                        .try_parse(Parser::expect_url_or_string)
+                        .ok()
+                        .and_then(|s| self.import(&s, base, encoding));
+                    let end = cursor + input.position().byte_index();
+                    skip_import_tail(&mut input);
+                    url.map(|url| (start..end, url))
+                }
+                Token::UnquotedUrl(raw) => self
+                    .data(raw, base)
+                    .map(|url| (cursor..cursor + input.position().byte_index(), url)),
+                Token::Function(name) if name.eq_ignore_ascii_case("url") => {
+                    input.reset(&state);
+                    let url = input.expect_url().ok().and_then(|s| self.data(&s, base));
+                    url.map(|url| (cursor..cursor + input.position().byte_index(), url))
+                }
+                _ => None,
+            };
+            if let Some((target, url)) = replacement {
+                out.push_str(&css[copied..target.start]);
+                out.push_str("url(");
+                serialize_string(&url, &mut out).expect("writing to a String is infallible");
+                out.push(')');
+                copied = target.end;
+            }
+            cursor += input.position().byte_index();
+        }
+        out.push_str(&css[copied..]);
+        out
     }
 
     fn import(&mut self, raw: &str, base: &Url, encoding: &'static Encoding) -> Option<String> {
@@ -271,6 +279,21 @@ impl Assets<'_> {
             }
         }
         out
+    }
+}
+
+fn skip_import_tail(input: &mut Parser<'_>) {
+    // next() skips balanced functions/blocks with an explicit stack. A semicolon inside
+    // supports(...) or a quoted string therefore cannot end this rule.
+    while let Ok(token) = input.next() {
+        match token {
+            Token::Semicolon | Token::CloseCurlyBracket => break,
+            Token::CurlyBracketBlock => {
+                input.skip_whitespace();
+                break;
+            }
+            _ => (),
+        }
     }
 }
 
