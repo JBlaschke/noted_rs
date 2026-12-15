@@ -50,12 +50,29 @@ struct CachedIndex {
 }
 
 impl CachedIndex {
+    // A scan or a racing read can already include some of this journal page.
+    // A missing entry may still be present in the list of unreadable files.
+    fn needs_item(&self, change: &Change) -> bool {
+        if change.path.kind() != DocKind::Item {
+            return false;
+        }
+        if let Some(entry) = change.path.item_id().and_then(|id| self.index.get(&id)) {
+            return Some(entry.hash) != change.hash;
+        }
+        change.hash.is_some()
+            || self
+                .index
+                .unreadable()
+                .iter()
+                .any(|bad| bad.path == change.path)
+    }
+
     fn refresh(&mut self, store: &Store) -> Result<(), StoreError> {
         let head = store.plan_head()?;
         while self.seq < head {
             let page = store.changes_since(self.seq, limits::MAX_CHANGE_PAGE)?;
             for change in page.changes {
-                if change.path.kind() == DocKind::Item {
+                if self.needs_item(&change) {
                     Arc::make_mut(&mut self.index).apply(store, &change)?;
                 }
                 self.seq = change.seq;
