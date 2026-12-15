@@ -170,10 +170,14 @@ pub fn sync(
         docs: BTreeMap::new(),
     });
     check_info(&info, Some(state.store_id))?;
-    if state.remote != url {
-        state.remote = url;
-        state.last_seq = 0;
+    let marker = store.state_dir().join("sync/rescan");
+    let rescan = marker.try_exists()? || state.remote != url || info.seq < state.last_seq;
+    if rescan && !opts.dry_run {
+        // Neither a newly saved per-doc base nor a growing rebuilt head may hide an
+        // interrupted rescan. The marker is retired only after committing its new cursor.
+        noted_core::store::fsio::write_atomic(&marker, b"")?;
     }
+    state.remote = url;
     let mut run = Run {
         store,
         remote,
@@ -189,10 +193,15 @@ pub fn sync(
     run.recover()?;
     for round in 1..=limits::MAX_SYNC_ROUNDS {
         run.report.rounds = round;
-        let seq = run.pull()?;
+        let rebuilding = rescan && round == 1;
+        let seq = run.pull(rebuilding)?;
         run.report.pending.clear();
         run.push()?;
         run.state.last_seq = seq;
+        if rebuilding && !opts.dry_run {
+            run.save()?;
+            std::fs::remove_file(&marker)?;
+        }
         if run.report.pending.is_empty() {
             break;
         }
@@ -369,6 +378,18 @@ fn hash(doc: &Doc) -> Option<Hash> {
     doc.as_ref().map(|(_, h)| *h)
 }
 
+fn inconsistent(attempts: &mut BTreeMap<DocPath, u32>, p: &DocPath) -> Result<(), SyncError> {
+    let count = attempts.entry(p.clone()).or_default();
+    *count += 1;
+    if *count >= limits::MAX_SYNC_ROUNDS {
+        return Err(protocol(format!(
+            "{p}: document repeatedly differs from the change feed"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 fn differences(local: &BTreeMap<DocPath, Hash>, state: Option<&SyncState>) -> BTreeSet<DocPath> {
     let Some(state) = state else {
         return local.keys().cloned().collect();
@@ -388,13 +409,23 @@ fn differences(local: &BTreeMap<DocPath, Hash>, state: Option<&SyncState>) -> BT
     pending
 }
 
-pub(crate) fn fetch(remote: &dyn Remote, path: &DocPath, id: ItemId) -> Result<Doc, SyncError> {
+fn read_remote(remote: &dyn Remote, path: &DocPath) -> Result<Doc, SyncError> {
     let doc = remote.get_doc(path).map_err(|e| transfer_error(path, e))?;
     if let Some((bytes, h)) = &doc {
-        validate(path, bytes, id)?;
+        if bytes.len() as u64 > limits::MAX_DOC_BYTES {
+            return Err(doc_error(path, "exceeds document size limit"));
+        }
         if Hash::of(bytes) != *h {
             return Err(doc_error(path, "remote bytes do not match their hash"));
         }
+    }
+    Ok(doc)
+}
+
+pub(crate) fn fetch(remote: &dyn Remote, path: &DocPath, id: ItemId) -> Result<Doc, SyncError> {
+    let doc = read_remote(remote, path)?;
+    if let Some((bytes, _)) = &doc {
+        validate(path, bytes, id)?;
     } else if path.kind() == DocKind::Config {
         return Err(doc_error(path, "server marker is missing"));
     }
@@ -480,9 +511,15 @@ impl Run<'_> {
         });
     }
 
-    fn pull(&mut self) -> Result<u64, SyncError> {
-        let mut cursor = self.state.last_seq;
-        loop {
+    fn pull(&mut self, rescan: bool) -> Result<u64, SyncError> {
+        let mut cursor = if rescan { 0 } else { self.state.last_seq };
+        let mut unseen: BTreeSet<_> = if rescan {
+            self.state.docs.keys().cloned().collect()
+        } else {
+            BTreeSet::new()
+        };
+        let mut mismatches = BTreeMap::new();
+        'feed: loop {
             let page = self.remote.changes(cursor, limits::MAX_CHANGE_PAGE)?;
             if page.changes.len() > limits::MAX_CHANGE_PAGE
                 || (page.more && page.changes.is_empty())
@@ -493,36 +530,57 @@ impl Run<'_> {
                 if change.seq <= cursor || change.seq > page.seq {
                     return Err(protocol("invalid sequence in change page").into());
                 }
+                if !self.pull_path(&change.path, change.hash)? {
+                    inconsistent(&mut mismatches, &change.path)?;
+                    continue 'feed;
+                }
+                mismatches.remove(&change.path);
+                unseen.remove(&change.path);
                 cursor = change.seq;
-                self.pull_path(&change.path, change.hash)?;
             }
             if page.seq != cursor {
                 return Err(protocol("invalid page cursor").into());
             }
             if !page.more {
+                // A disposable journal no longer has tombstones for all the saved bases.
+                // Confirm each such absence against the live document endpoint. A concurrent
+                // recreation has to appear in the feed before its bytes can become a base.
+                while let Some(p) = unseen.pop_first() {
+                    if !self.pull_path(&p, None)? {
+                        inconsistent(&mut mismatches, &p)?;
+                        unseen.insert(p);
+                        continue 'feed;
+                    }
+                    mismatches.remove(&p);
+                }
+                if let Some(p) = mismatches.keys().next() {
+                    return Err(
+                        protocol(format!("{p}: missing revision after inconsistent GET")).into(),
+                    );
+                }
                 return Ok(cursor);
             }
-            self.state.last_seq = cursor;
-            self.save()?;
+            if !rescan && mismatches.is_empty() {
+                self.state.last_seq = cursor;
+                self.save()?;
+            }
         }
     }
 
-    fn pull_path(&mut self, p: &DocPath, advertised: Option<Hash>) -> Result<(), SyncError> {
+    fn pull_path(&mut self, p: &DocPath, advertised: Option<Hash>) -> Result<bool, SyncError> {
         let base = self.base_hash(p);
         if advertised == base {
-            return Ok(());
+            return Ok(true);
         }
         let first = self.local(p)?;
-        let remote = if advertised.is_none() {
-            None
-        } else if advertised == hash(&first) {
+        let remote = if advertised.is_some() && advertised == hash(&first) {
             first
         } else {
-            fetch(self.remote, p, self.state.store_id)?
+            read_remote(self.remote, p)?
         };
         let r = hash(&remote);
-        if r == base {
-            return Ok(());
+        if r != advertised {
+            return Ok(false);
         }
         let bytes = remote.as_ref().map(|(b, _)| b.as_slice());
         if let Some(b) = bytes {
@@ -538,7 +596,8 @@ impl Run<'_> {
                 validate(p, b, self.state.store_id)?;
             }
             if l == r || (r.is_none() && l != base) {
-                return self.commit_base(p, bytes);
+                self.commit_base(p, bytes)?;
+                return Ok(true);
             }
             let mut parked = None;
             let (result, kind) = match (&local, bytes) {
@@ -607,7 +666,7 @@ impl Run<'_> {
                 self.report.parked.push(meta);
             }
             self.record(p, kind);
-            return Ok(());
+            return Ok(true);
         }
     }
 
