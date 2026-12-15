@@ -168,7 +168,7 @@ The three TUI helper crates were checked to build on `ratatui-core 0.1`, the cor
 | formats | `serde 1`, `toml 1.2`, `serde_json 1`, `pulldown-cmark 0.13` (feature `html` only), `base64 0.23` (`data:` URIs of the archiver, tokens) |
 | ids, time, hashing | `ulid 3`, `jiff 1.1` (feature `serde`), `sha2 0.11`, `rand 0.10` |
 | files | `tempfile 3` (atomic replace), `fs4 1.1` (advisory lock), `notify 8` + `notify-debouncer-mini 0.7` (the releases 9 and 0.8 need Rust 1.91), `directories 6` |
-| exact file names | `rustix 1.1` (safe native filesystem queries for store lookups; already used by `fs4`) |
+| native OS operations | `rustix 1.1` (exact file names for store lookups; `process` for archive helper groups on macOS and Linux) |
 | merge, search | `diffy 0.5` (three-way text merge), `nucleo-matcher 0.3` (fuzzy match) |
 | TUI | `ratatui 0.30`, `crossterm 0.29` (feature `osc52`), `tui-markdown 0.3` (no default features: its code highlighting needs the C library `onig`), `tui-input 0.15`, `unicode-width 0.2` (column widths) |
 | server | `axum 0.8` (feature `macros`), `tokio 1`, `tokio-stream 0.1` and `futures-util 0.3` (SSE streams), `tokio-util 0.7` (streaming blob bodies), `tower 0.5` (`ServiceExt::oneshot` in tests), `tower-http 0.7`, `maud 0.28` (feature `axum`), `ammonia 4`, `argon2 0.6`, `subtle 2`, `serde_html_form 0.4` (forms with repeated fields, as the workflow editor's) |
@@ -1155,7 +1155,7 @@ impl ArchiveOptions {
     pub fn from_config(config: &ArchiveConfig, allow_private: bool) -> ArchiveOptions;   // §8: use only host-approved argv
 }
 pub struct Archived { pub blob: Hash, pub media_type: String, pub title: Option<String>, pub warnings: Vec<String> }
-pub enum ArchiveError {                   // not Clone; nothing was stored
+pub enum ArchiveError {                   // not Clone; no successful archive, blob bytes may already exist
     BadUrl(String),                       // not an absolute http or https URL
     Forbidden { url: String, addr: std::net::IpAddr },     // the address rules of §8 step 1
     Resolve { host: String, reason: String },
@@ -1762,13 +1762,17 @@ bar, `noted status` and the Sync page show the number of parked conflicts.
 3. An enabled external command replaces the built-in HTTP download after the initial URL and
    address check. Run its argument vector directly, replacing the whole arguments `{url}` and
    `{out}` with the URL and a temporary HTML output path. Use the helper's single-file HTML as
-   written. Bound elapsed time and output size as for the built-in archiver.
+   written. Bound elapsed time and output size as for the built-in archiver. On Linux and
+   macOS the helper gets its own process group. Stop remaining members before reaping its
+   leader, including on timeout, excess output or failure. A program that deliberately
+   detaches from the group is outside this supervision.
 4. Otherwise, for `text/html`: parse; remove `<script>`, event-handler attributes and
    `<meta http-equiv=refresh>`; replace stylesheet links by `<style>` and CSS `url()`s, images
    and icons by `data:` URIs (each subject to the address rules, skipped with a warning when it
    fails or exceeds 5 MiB); add a comment with the source URL and time. Other media types are
    stored as fetched.
-5. `put_blob` and write the description doc; this is where `archive_url` returns. The caller
+5. `put_blob` and write the description doc; this is where `archive_url` returns. A failed
+   description write can leave unreferenced blob bytes; never delete these shared bytes on error. The caller
    then runs `ops::set_archive`, which sets `archive` and `archived_at` on the resource and
    appends an `archived` event.
 

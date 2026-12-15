@@ -79,7 +79,7 @@ pub struct Archived {
     pub warnings: Vec<String>,
 }
 
-/// Why a resource was not archived. Nothing was stored.
+/// Why no archive was returned. A failed description write can leave unreferenced blob bytes.
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveError {
     /// Not an absolute `http` or `https` URL.

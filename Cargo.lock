@@ -1854,6 +1854,7 @@ dependencies = [
  "noted-core",
  "proptest",
  "regex",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
