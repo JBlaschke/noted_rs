@@ -72,3 +72,52 @@ pub(crate) fn run(
     }
     result
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn command_timeout_removes_the_private_output_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("output-path");
+        let ready = dir.path().join("ready");
+        let script =
+            r#"printf started > "$1" && printf '%s' "$1" > "$2" && : > "$3" && exec sleep 30"#;
+        let argv = [
+            "/bin/sh",
+            "-c",
+            script,
+            "fixture",
+            "{out}",
+            record.to_str().unwrap(),
+            ready.to_str().unwrap(),
+        ]
+        .map(str::to_owned);
+        let timeout = noted_core::limits::ARCHIVE_TIMEOUT;
+        // Expire the injected clock only after the helper has written its output and path.
+        let result = run(
+            &argv,
+            &Url::parse("https://site.test/").unwrap(),
+            1024,
+            || {
+                if ready.exists() {
+                    Err(ArchiveError::Timeout(timeout))
+                } else {
+                    Ok(timeout)
+                }
+            },
+        );
+        assert!(
+            matches!(result, Err(ArchiveError::Timeout(_))),
+            "{script}: {result:?}"
+        );
+        let path = fs::read_to_string(record).unwrap();
+        let output_dir = Path::new(&path).parent().unwrap();
+        assert!(
+            !output_dir.exists(),
+            "{script}: {result:?} left {output_dir:?}"
+        );
+    }
+}

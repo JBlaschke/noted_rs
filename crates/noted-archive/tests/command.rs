@@ -3,7 +3,7 @@
 use std::io::Read;
 use std::net::IpAddr;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use noted_archive::{
     ArchiveError, ArchiveOptions, Fetch, FetchRequest, FetchResponse, archive_url_with,
@@ -90,46 +90,48 @@ fn host_approval_controls_the_public_entry_point() {
 }
 
 #[test]
-fn command_timeout_removes_the_private_output_directory() {
+fn slow_command_hits_the_public_deadline() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::init(dir.path(), "test").unwrap();
-    let record = dir.path().join("output-path");
-    let mut argv = command("printf '%s' \"$2\" > \"$3\"; printf started > \"$2\"; exec sleep 10");
-    argv.push(record.to_str().unwrap().into());
+    let script = "exec sleep 30";
     let opts = ArchiveOptions {
-        command: argv,
-        timeout: Duration::from_millis(500),
+        command: command(script),
+        timeout: Duration::from_millis(200),
         ..Default::default()
     };
-    assert!(matches!(
-        archive_url_with(&store, "https://site.test/", &opts, &BuiltIn),
-        Err(ArchiveError::Timeout(_))
-    ));
-    let path = std::fs::read_to_string(record).unwrap();
-    assert!(!std::path::Path::new(&path).parent().unwrap().exists());
+    let start = Instant::now();
+    let result = archive_url_with(&store, "https://site.test/", &opts, &BuiltIn);
+    let elapsed = start.elapsed();
+    assert!(
+        matches!(result, Err(ArchiveError::Timeout(_))),
+        "{script}: {result:?}"
+    );
+    assert!(
+        (opts.timeout..Duration::from_secs(15)).contains(&elapsed),
+        "{script}: {result:?} after {elapsed:?}"
+    );
 }
 
 #[test]
-fn failed_missing_oversized_and_timed_out_command_outputs() {
+fn failed_missing_and_oversized_command_outputs() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::init(dir.path(), "test").unwrap();
-    for script in [
-        "exit 23",
-        "true",
-        "printf 'too large' > \"$2\"",
-        "exec sleep 5",
-    ] {
+    for script in ["exit 23", "true", "printf 'too large' > \"$2\""] {
         let opts = ArchiveOptions {
             command: command(script),
             max_bytes: 5,
-            timeout: Duration::from_millis(200),
             ..Default::default()
         };
         let result = archive_url_with(&store, "https://site.test/", &opts, &BuiltIn);
         match script {
-            "exec sleep 5" => assert!(matches!(result, Err(ArchiveError::Timeout(_)))),
-            "exit 23" | "true" => assert!(matches!(result, Err(ArchiveError::Command(_)))),
-            _ => assert!(matches!(result, Err(ArchiveError::TooLarge { limit: 5 }))),
+            "exit 23" | "true" => assert!(
+                matches!(result, Err(ArchiveError::Command(_))),
+                "{script}: {result:?}"
+            ),
+            _ => assert!(
+                matches!(result, Err(ArchiveError::TooLarge { limit: 5 })),
+                "{script}: {result:?}"
+            ),
         }
     }
 }
