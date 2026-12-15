@@ -27,28 +27,35 @@ pub(super) fn merge<'a>(
         .enumerate()
         .map(|(i, id)| (id, i))
         .collect();
+    // For a shared base id this is its rank among inherited anchors. For a
+    // one-sided base id it is the gap that contained it before any edits.
+    let mut base_gaps = BTreeMap::new();
+    let mut inherited = 0;
+    for &id in base {
+        base_gaps.insert(id, inherited);
+        inherited += usize::from(shared.contains(id));
+    }
     let mut gaps = vec![Vec::new(); anchors.len() + 1];
+    let mut unplaced = Vec::new();
     // Independent additions to the same gap keep remote then local order.
     for (side, primary) in [(remote, anchors == r), (local, anchors != r)] {
-        let ids: BTreeSet<_> = side.iter().copied().collect();
-        let changed = !base.iter().filter(|id| ids.contains(**id)).eq(side.iter());
-        let mut gap = 0;
-        let mut needed = 0;
+        let mut base_prefix = Prefix::default();
+        let mut merged_prefix = Prefix::default();
         for &id in side {
-            if let Some(&i) = positions.get(id) {
-                gap += 1;
-                needed = needed.max(i + 1);
-            } else if primary || changed {
-                // All shared ids appear on both sides. This insertion's prefix must
-                // still be the same set of anchors, otherwise no such gap exists.
-                if needed > gap {
-                    return None;
+            let base_gap = base_gaps.get(id).copied();
+            if let Some(&rank) = positions.get(id) {
+                merged_prefix.include(rank);
+                if let Some(rank) = base_gap {
+                    base_prefix.include(rank);
                 }
-                gaps[gap].push(id);
-            } else {
-                // Retained against a deletion solely because its fields changed: no
-                // placement edit on this side. Keep the ordinary append rule.
-                gaps[anchors.len()].push(id);
+                continue;
+            }
+            let added_or_moved = base_gap.is_none() || base_gap != base_prefix.gap();
+            match merged_prefix.gap() {
+                Some(gap) if added_or_moved || primary => gaps[gap].push(id),
+                None if added_or_moved => return None,
+                // Retained against deletion only because its fields changed.
+                _ => unplaced.push(id),
             }
         }
     }
@@ -57,7 +64,27 @@ pub(super) fn merge<'a>(
         result.extend(gap);
         result.extend(anchors.get(i).copied());
     }
+    result.extend(unplaced);
     Some(result)
+}
+
+// A set of distinct anchor ranks describes a gap exactly when it is 0..count.
+// Its size and largest end suffice; the order within the prefix is immaterial.
+#[derive(Default)]
+struct Prefix {
+    count: usize,
+    end: usize,
+}
+
+impl Prefix {
+    fn include(&mut self, rank: usize) {
+        self.count += 1;
+        self.end = self.end.max(rank + 1);
+    }
+
+    fn gap(&self) -> Option<usize> {
+        (self.count == self.end).then_some(self.count)
+    }
 }
 
 fn shared_order<'a>(
@@ -178,6 +205,56 @@ mod tests {
             merge(&["a", "b"], &["a", "new", "b"], &["new", "a", "b"]),
             None
         );
+    }
+
+    #[test]
+    fn survivor_placement_matches_its_relations_to_inherited_anchors() {
+        let base_anchors = ["a", "b", "c"];
+        // This side deleted x and reversed every inherited pair, so these are
+        // the merged anchors for every permutation on the side that retained x.
+        let deleted = ["c", "b", "a"];
+        let same_set =
+            |a: &[&str], b: &[&str]| a.len() == b.len() && a.iter().all(|id| b.contains(id));
+        for order in [
+            ["a", "b", "c"],
+            ["a", "c", "b"],
+            ["b", "a", "c"],
+            ["b", "c", "a"],
+            ["c", "a", "b"],
+            ["c", "b", "a"],
+        ] {
+            for old_gap in 0..=3 {
+                let mut base = base_anchors.to_vec();
+                base.insert(old_gap, "x");
+                for gap in 0..=3 {
+                    let mut retained = order.to_vec();
+                    retained.insert(gap, "x");
+                    retained.push("new");
+
+                    // Enumerate the permitted outcomes using the actual sets on
+                    // each side of x, independently of the prefix-rank algorithm.
+                    let mut allowed = Vec::new();
+                    if same_set(&order[..gap], &deleted[..gap]) {
+                        let mut positioned = deleted.to_vec();
+                        positioned.insert(gap, "x");
+                        positioned.push("new");
+                        allowed.push(Some(positioned));
+                    }
+                    if same_set(&order[..gap], &base_anchors[..old_gap]) {
+                        allowed.push(Some(vec!["c", "b", "a", "new", "x"]));
+                    }
+                    if allowed.is_empty() {
+                        allowed.push(None);
+                    }
+                    for (l, r) in [(&retained[..], &deleted[..]), (&deleted[..], &retained[..])] {
+                        assert!(
+                            allowed.contains(&merge(&base, l, r)),
+                            "{base:?} {l:?} {r:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

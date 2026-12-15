@@ -1957,8 +1957,10 @@ TOML NaNs compare alike, including in item extensions: the canonical writer emit
   relative order of each pair of shared checklist ids with the base and take a change by
   either side. Jointly added ids must agree on their relative position. Place additions
   and explicitly repositioned survivors in their gaps between the shared ids; independent
-  additions to the same gap use remote then local order. An otherwise unpositioned survivor
-  retained against deletion only because its fields changed may follow the other entries.
+  additions to the same gap use remote then local order. A stage retained against deletion
+  has a placement edit only if it crossed an id present in all three checklists. Otherwise
+  its inherited gap is optional: it may follow all positioned entries, even if other stages
+  were added or removed on the side that retained it.
   Cyclic pair choices or incompatible gaps use remote order followed by local-only survivors,
   and report `todo.stages.order`, parking the complete local file. `todo.state`: `cancelled` follows
   the scalar rule, then `normalize()` derives the rest. Body: equal to the base on one side →
