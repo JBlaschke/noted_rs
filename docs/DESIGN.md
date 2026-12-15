@@ -81,7 +81,7 @@ is why this is a new tool and not an integration.
 
 | # | Decision |
 |---|---|
-| D1 | **Rust for everything that ships**: one static binary `noted` holding CLI, TUI, server and sync client. Edition 2024, MSRV 1.88, license BSD-3-Clause (as the repository's `LICENSE`). Julia is not on the runtime path; the file formats are the interface for it (WP-72). |
+| D1 | **Rust for everything that ships**: one executable `noted` holding CLI, TUI, server and sync client. **Changed:** CONF-9 clarifies release linkage: Linux/musl is statically linked; macOS uses only Apple system libraries and frameworks. Edition 2024, MSRV 1.88, license BSD-3-Clause (as the repository's `LICENSE`). Julia is not on the runtime path; the file formats are the interface for it (WP-72). |
 | D2 | **One tree of items.** A todo is an item with `kind = "todo"`, not a separate entity. Todos and notes nest freely. The Todos view is a query over the tree. |
 | D3 | **Flat layout, stable ids.** Each item is `items/<ULID>.md`. The tree is in the front matter (`parent`, `position`), not in directories. A move or rename therefore changes one file and never a path, which keeps links and sync simple. Rejected: directories that mirror the tree (a move renames many paths, and concurrent moves conflict). `noted export` can write a mirrored tree for reading (WP-71). |
 | D4 | **TOML front matter** between `+++` lines, then the Markdown body. `noted` writes front matter in a fixed key order with `serde` + `toml`. Unknown keys are kept. Comments inside front matter are lost when `noted` rewrites the file; the body is kept byte for byte. Rejected: `toml_edit` for format-preserving writes (three-way merge would need a second code path). |
@@ -457,7 +457,10 @@ file is an empty log.
 Frozen as of WP-00. The blocks below show the public items of each module as they are declared
 in the code: real signatures, bodies left out. How to read them:
 
-* Every type derives `Debug` and, unless a comment says otherwise, `Clone`. Plain data types
+**Changed:** CONF-5 aligns the interface descriptions with the declarations at
+`3f505320a86d056ee7740537725badc2068596ca`.
+
+* `Debug` and `Clone` are common on data types; consult the type declaration for its traits. Plain data types
   also derive `PartialEq` (and `Eq` when they hold no `toml::Table`); the small `Copy` enums and
   value types derive `Hash`; the types that are written as JSON or TOML derive `Serialize` and
   `Deserialize`. Error types derive `thiserror::Error`.
@@ -497,7 +500,9 @@ impl PosKey {
     pub fn between(a: Option<&PosKey>, b: Option<&PosKey>) -> PosKey;   // requires a < b when both given
     pub fn as_str(&self) -> &str;
 }
-// Guarantees: a < between(a, b) < b; the result is not empty and does not end in '0';
+// Strictly between the supplied bounds when a nonempty key not ending in '0' fits.
+// Otherwise (including unordered bounds) append 'U' to the lower bound, or return "U"
+// without a lower bound. For example, between(A, A0) == AU; placement handles this in §5.4.
 // between(None, None) == "U". FromStr accepts any non-empty string of the alphabet, also one
 // that ends in '0' (D21).
 
@@ -1152,7 +1157,7 @@ pub enum RemoteError {                    // not Clone
     Protocol(String),                     // an answer this client does not understand, or a call the protocol forbids
     Io(std::io::Error),                   // #[from]; reading the body to send or writing the received one
 }
-pub struct HttpRemote { /* url, token, ureq::Agent */ }
+pub struct HttpRemote { /* url, token, ureq::Agent */ }   // Clone; custom Debug prints only the URL
 impl HttpRemote {
     pub fn new(url: &str, token: Option<&str>) -> Result<HttpRemote, RemoteError>;   // connects to nothing yet
 }
@@ -1303,7 +1308,7 @@ pub trait Fetch: Send + Sync {
     fn get(&self, request: &FetchRequest) -> Result<FetchResponse, ArchiveError>;   // one GET; follows no redirect
     fn get_counted(&self, request: &FetchRequest) -> Result<FetchResponse, FetchFailure>; // default delegates to get
 }
-pub struct FetchFailure { pub error: ArchiveError, pub body_bytes: u64 }   // charge on failure
+pub struct FetchFailure { pub error: ArchiveError, pub body_bytes: u64 }   // Debug, not Clone; charge on failure
 pub struct HttpFetcher { /* private */ }  // Default; the system resolver and ureq
 impl HttpFetcher { pub fn new() -> HttpFetcher; }
 impl Fetch for HttpFetcher { /* … */ }
@@ -1414,12 +1419,13 @@ pub use crate::auth::BearerAuth as Bearer; // WP-41 opts in to dispatch with thi
 pub enum ApiError { Unauthorized, NotFound, PreconditionRequired, BadRequest(String),
                     Store(StoreError) }   // IntoResponse: the error body of §7.1
 pub async fn info(State<AppState>, Bearer) -> Result<Response, ApiError>;
-pub async fn changes(State<AppState>, Bearer, Query<ChangesQuery>) -> Result<Response, ApiError>;
-pub async fn get_doc(State<AppState>, Bearer, Path<String>) -> Result<Response, ApiError>;
-pub async fn put_doc(State<AppState>, Bearer, Path<String>, HeaderMap, Body) -> Result<Response, ApiError>;
-pub async fn delete_doc(State<AppState>, Bearer, Path<String>, HeaderMap) -> Result<Response, ApiError>;
-pub async fn get_blob(State<AppState>, Bearer, Path<String>, HeaderMap) -> Result<Response, ApiError>;   // GET and HEAD
-pub async fn put_blob(State<AppState>, Bearer, Path<String>, Body) -> Result<Response, ApiError>;
+type WirePath = Result<Path<String>, PathRejection>;   // rejected path → JSON 404
+pub async fn changes(State<AppState>, Bearer, Result<Query<ChangesQuery>, QueryRejection>) -> Result<Response, ApiError>; // rejected query → JSON 400
+pub async fn get_doc(State<AppState>, Bearer, WirePath) -> Result<Response, ApiError>;
+pub async fn put_doc(State<AppState>, Bearer, WirePath, HeaderMap, Body) -> Result<Response, ApiError>;
+pub async fn delete_doc(State<AppState>, Bearer, WirePath, HeaderMap) -> Result<Response, ApiError>;
+pub async fn get_blob(State<AppState>, Bearer, WirePath, Method, HeaderMap) -> Result<Response, ApiError>;   // GET and HEAD
+pub async fn put_blob(State<AppState>, Bearer, WirePath, Body) -> Result<Response, ApiError>;
 pub async fn events(State<AppState>, Bearer) -> Result<Response, ApiError>;
 
 // pages/layout.rs
@@ -1546,6 +1552,7 @@ pub struct OpFailed { pub stale: bool, pub message: String }
 pub struct JobFailed { pub offline: bool, pub message: String }
 pub enum ConflictAction { Show, Restore, Drop }                           // Copy
 pub enum Msg {                            // PartialEq
+    BlobReady(std::path::PathBuf),         // verified local copy; triggers OpenFile
     Key(crossterm::event::KeyEvent),
     Resize { width: u16, height: u16 },
     Tick(jiff::Timestamp),                // once a second
@@ -1572,7 +1579,8 @@ pub enum Effect {                         // PartialEq
     Op { owner: ViewId, request: Box<OpRequest> },   // answered with Msg::OpDone
     Edit(ItemId, Hash),                   // observed item hash; answered with Msg::Edited
     OpenUrl(String),
-    OpenBlob(Hash),
+    OpenFile(std::path::PathBuf),
+    OpenBlob(Hash),                       // submits Job::OpenBlob
     Copy(String),                         // OSC 52
     Job(Job),                             // the worker thread; answered with the message the Job names
 }
@@ -1592,6 +1600,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect);   // area: the frame 
 
 // worker.rs
 pub enum Job {
+    OpenBlob(noted_core::Hash),           // BlobReady on success, Failed on error
     Sync,                                 // answered with Msg::SyncStarted, then Msg::SyncDone
     Status,                               // Msg::SyncStatus
     Conflict { id: String, action: ConflictAction },                     // Msg::ConflictDone
