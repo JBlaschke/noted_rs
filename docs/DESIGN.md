@@ -2162,6 +2162,8 @@ allow_private = false
   recovered from the laptop (§7.4).
 * Server tests drive the router with `tower::ServiceExt::oneshot` and check status, headers and
   parsed HTML; they cover the Host check, CSRF, stale saves and the no-auth refusal.
+  **Changed:** The opt-in browser test waits for the dashboard script after native navigation
+  before exercising enhanced controls (UI-11).
 * TUI tests feed `Msg` sequences to `update` and snapshot `view` on ratatui's `TestBackend` with
   `insta`.
 * CLI tests use `assert_cmd` on a temporary store.

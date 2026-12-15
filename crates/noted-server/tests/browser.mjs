@@ -150,7 +150,8 @@ try {
   await phone.go('/items/new?kind=todo');
   await phone.js(`document.querySelector('[name=title]').value = 'Phone checklist';
     document.querySelector('.item-editor button').click()`);
-  await phone.until(`document.querySelector('.item-content h2')?.textContent === 'Phone checklist'`);
+  await phone.until(`document.querySelector('.item-content h2')?.textContent === 'Phone checklist' &&
+    document.readyState === 'complete' && document.querySelector('.live-message')`);
   await phone.js(`const stageName = document.querySelector('.todo-stages > form [name=text]');
     const original = stageName.form.elements.hash.value;
     stageName.value = 'Retain this stage draft'; stageName.dispatchEvent(new Event('input',{bubbles:true}));
