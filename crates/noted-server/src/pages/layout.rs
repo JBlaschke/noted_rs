@@ -1,9 +1,6 @@
 //! The shared page frame, the error page and the widgets that several pages use (§10.3).
 //!
-//! The class names that `app.css` and `app.js` rely on are listed here by WP-30.
-
-// Stub of WP-00: WP-30 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
+//! The frame has `.top-bar`, `.page-content`, `.tab-bar` and `.progress`.
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -47,18 +44,45 @@ pub struct Layout<'a> {
 
 /// A complete HTML document: the frame of §10.3 around `content`.
 pub fn page(layout: &Layout<'_>, content: Html) -> Html {
-    todo!()
+    let fourth = if layout.has_remote {
+        (Tab::Sync, "/sync", "Sync")
+    } else {
+        (Tab::Workflows, "/workflows", "Workflows")
+    };
+    html! {
+        (DOCTYPE) html lang="en" {
+            head {
+                meta charset="utf-8"; meta name="viewport" content="width=device-width, initial-scale=1";
+                title { (layout.title) " · noted" }
+                link rel="stylesheet" href="/static/app.css";
+                link rel="manifest" href="/static/manifest.webmanifest";
+                link rel="icon" href="/static/icon.svg";
+                @if layout.user.is_some() { script defer src="/static/app.js" {} }
+            }
+            body {
+                header.top-bar { h1 { (layout.title) }
+                    @if let Some(user) = layout.user { form method="post" action="/logout" { (csrf_field(user)) button type="submit" { "Sign out" } } }
+                }
+                main.page-content { (content) }
+                @if layout.user.is_some() { nav.tab-bar aria-label="Dashboard" {
+                    @for (tab, path, label) in [(Tab::Tree, "/tree", "Tree"), (Tab::Todos, "/todos", "Todos"), (Tab::Search, "/search", "Search"), fourth, (Tab::Add, "/items/new", "Add")] {
+                        a href=(path) aria-current=[(layout.tab == Some(tab)).then_some("page")] { (label) }
+                    }
+                } }
+            }
+        }
+    }
 }
 
 /// The hidden `csrf` field that every form of a signed-in page carries.
 pub fn csrf_field(user: &SignedIn) -> Html {
-    todo!()
+    html! { input type="hidden" name="csrf" value=(&user.csrf); }
 }
 
 /// A `<progress>` element with the text `done/total` beside it; nothing for an empty
 /// progress.
 pub fn progress(progress: Progress) -> Html {
-    todo!()
+    html! { @if progress.total != 0 { span.progress { progress value=(progress.done) max=(progress.total) {} " " (progress.done) "/" (progress.total) } } }
 }
 
 /// Why a page handler could not answer; becomes an error page in the shared frame. Stale
@@ -88,27 +112,29 @@ pub enum PageError {
 
 impl IntoResponse for PageError {
     fn into_response(self) -> Response {
-        todo!()
+        let (status, message) = match self {
+            Self::NotFound => (StatusCode::NOT_FOUND, "not found"),
+            Self::BadRequest(ref message) => (StatusCode::BAD_REQUEST, message.as_str()),
+            _ => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "could not complete the request",
+            ),
+        };
+        message_page(status, "Error", message)
     }
 }
 
 /// The answer of a handler that no work package has implemented yet: status 501.
 pub fn not_implemented(what: &str) -> Response {
-    let body = html! {
-        (DOCTYPE)
-        html lang="en" {
-            head {
-                meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
-                title { "noted" }
-            }
-            body {
-                main {
-                    h1 { (what) }
-                    p { "not implemented" }
-                }
-            }
-        }
+    message_page(StatusCode::NOT_IMPLEMENTED, what, "not implemented")
+}
+
+fn message_page(status: StatusCode, title: &str, message: &str) -> Response {
+    let layout = Layout {
+        title,
+        tab: None,
+        user: None,
+        has_remote: false,
     };
-    (StatusCode::NOT_IMPLEMENTED, body).into_response()
+    (status, page(&layout, html! { p { (message) } })).into_response()
 }

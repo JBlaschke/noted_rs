@@ -1,12 +1,9 @@
 //! The embedded assets, served from `/static/{name}` with a content-hash ETag and
 //! `Cache-Control: no-cache` (D14).
 
-// Stub of WP-00: WP-30 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 use axum::extract::Path;
-use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 
 /// One embedded file.
 #[derive(Debug, Clone, Copy)]
@@ -46,5 +43,27 @@ pub const ASSETS: [Asset; 4] = [
 /// `GET /static/{name}`: the asset, or 304 when `If-None-Match` holds its ETag, or 404.
 /// Needs no sign-in (the sign-in page uses the stylesheet).
 pub async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Response {
-    todo!()
+    let Some(asset) = ASSETS.iter().find(|a| a.name == name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let etag = format!("\"{}\"", noted_core::Hash::of(asset.bytes));
+    let cached = headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .map(str::trim)
+        .any(|s| s == "*" || s.trim_start_matches("W/") == etag);
+    let mut res = if cached {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        ([(header::CONTENT_TYPE, asset.media_type)], asset.bytes).into_response()
+    };
+    res.headers_mut()
+        .insert(header::ETAG, etag.parse().expect("quoted hex"));
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        "no-cache".parse().expect("static header"),
+    );
+    res
 }

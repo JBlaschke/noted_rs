@@ -1,8 +1,5 @@
 //! The server configuration file, by default `<store>/.noted/server.toml` (§10.1).
 
-// Stub of WP-00: WP-30 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 use std::path::{Path, PathBuf};
 
 use noted_core::FormatError;
@@ -70,27 +67,102 @@ pub struct ArchiveSection {
 impl ServerConfig {
     /// Reads the file. Unknown keys are errors that name the key.
     pub fn parse(bytes: &[u8]) -> Result<ServerConfig, FormatError> {
-        todo!()
+        let text = std::str::from_utf8(bytes).map_err(|_| FormatError::NotUtf8)?;
+        let config: Self = toml::from_str(text).map_err(|e: toml::de::Error| {
+            // Never include the TOML source line (it may contain a credential).
+            let message = e
+                .message()
+                .strip_prefix("unknown field `")
+                .and_then(|s| s.split_once('`'))
+                .map(|(key, _)| format!("unknown field `{key}`"))
+                .unwrap_or_else(|| "invalid server configuration".into());
+            FormatError::Toml {
+                message,
+                line: e.span().map(|s| {
+                    text.as_bytes()[..s.start]
+                        .iter()
+                        .filter(|&&b| b == b'\n')
+                        .count()
+                        + 1
+                }),
+            }
+        })?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), FormatError> {
+        let invalid = |key: &str, reason: &str| FormatError::Field {
+            key: key.into(),
+            reason: reason.into(),
+        };
+        let mut names = std::collections::HashSet::new();
+        for user in &self.users {
+            if user.name.trim().is_empty() || !names.insert(&user.name) {
+                return Err(invalid("users.name", "expected a unique, nonempty name"));
+            }
+            if !crate::auth::valid_password_hash(&user.password_hash) {
+                return Err(invalid(
+                    "users.password_hash",
+                    "use `noted server hash-password` to generate an argon2id hash",
+                ));
+            }
+        }
+        names.clear();
+        for token in &self.tokens {
+            if token.name.trim().is_empty() || !names.insert(&token.name) {
+                return Err(invalid("tokens.name", "expected a unique, nonempty name"));
+            }
+            if token.sha256.parse::<noted_core::Hash>().is_err() {
+                return Err(invalid("tokens.sha256", "expected a SHA-256 hash"));
+            }
+        }
+        Ok(())
     }
 
     /// Writes the file.
     pub fn to_bytes(&self) -> Vec<u8> {
-        todo!()
+        toml::to_string_pretty(self)
+            .expect("server configuration is TOML representable")
+            .into_bytes()
     }
 
     /// Reads `path`; a missing file gives the defaults (no users, no tokens).
     pub fn load(path: &Path) -> Result<ServerConfig, ConfigError> {
-        todo!()
+        match std::fs::read(path) {
+            Ok(bytes) => Self::parse(&bytes).map_err(|source| ConfigError::Format {
+                path: path.into(),
+                source,
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => {
+                Ok(Self::default())
+            }
+            Err(source) => Err(ConfigError::Io {
+                path: path.into(),
+                source,
+            }),
+        }
     }
 
     /// Writes `path` atomically with mode 0600.
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
-        todo!()
+        self.validate().map_err(|source| ConfigError::Format {
+            path: path.into(),
+            source,
+        })?;
+        noted_core::store::fsio::write_atomic(path, &self.to_bytes()).map_err(|source| {
+            ConfigError::Io {
+                path: path.into(),
+                source,
+            }
+        })
     }
 }
 
 /// The configuration file to use: `flag` (`--config`), else `env` (`NOTED_CONFIG`), else
 /// `<store>/.noted/server.toml`.
 pub fn resolve_path(flag: Option<&Path>, env: Option<&Path>, store_dir: &Path) -> PathBuf {
-    todo!()
+    flag.or(env)
+        .map(Path::to_owned)
+        .unwrap_or_else(|| store_dir.join(".noted").join(FILE_NAME))
 }

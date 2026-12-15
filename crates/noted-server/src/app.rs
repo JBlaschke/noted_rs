@@ -1,17 +1,21 @@
 //! The shared state of all handlers and the router with every route of §7.1 and §10.2.
 
-// Stub of WP-00: WP-30 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
-use std::sync::Arc;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::{
+    Arc, Mutex, RwLock,
+    atomic::{AtomicU64, Ordering},
+    mpsc,
+};
 
 use axum::Router;
 use axum::extract::State;
-use axum::response::{Redirect, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use noted_archive::Fetch;
-use noted_core::{Index, Store};
+use noted_core::{Change, DocKind, Index, Store, limits};
 use noted_sync::{Remote, SyncError};
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
 
 use crate::config::ServerConfig;
 use crate::pages::{blobs, item, login, search, sync, todos, tree, workflows};
@@ -21,18 +25,153 @@ use crate::{ServeConfig, api, assets, events};
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<Inner>,
+    remote: Option<Arc<dyn Remote + Send + Sync>>,
+    fetcher: Arc<dyn Fetch>,
 }
 
 struct Inner {
     store: Store,
     config: ServerConfig,
+    hosts: Vec<String>,
+    loopback: bool,
+    configured_remote: bool,
+    auth: crate::auth::Auth,
+    index: RwLock<Arc<Index>>,
+    pending: Mutex<Option<mpsc::Receiver<Change>>>,
+    events: broadcast::Sender<Change>,
+    seq: AtomicU64,
+    stop: CancellationToken,
 }
 
 impl AppState {
     /// Checks the configuration (D18: a non-loopback bind needs users), builds the index and
     /// loads the sessions. Starts no task and binds nothing, so router tests can use it.
     pub fn new(cfg: &ServeConfig) -> anyhow::Result<AppState> {
-        todo!()
+        Self::for_addr(cfg, resolve_bind(&cfg.bind)?)
+    }
+
+    pub(crate) fn for_addr(cfg: &ServeConfig, addr: SocketAddr) -> anyhow::Result<Self> {
+        let loopback = addr.ip().is_loopback();
+        anyhow::ensure!(
+            loopback || !cfg.config.users.is_empty(),
+            "non-loopback bind requires a [[users]] entry in server.toml; configure a password with `noted server hash-password` or bind to 127.0.0.1"
+        );
+        cfg.config.validate()?;
+        let mut hosts = cfg.config.allow_hosts.clone();
+        hosts.extend(cfg.allow_hosts.clone());
+        let bind = crate::guard::authority(&cfg.bind)
+            .ok_or_else(|| anyhow::anyhow!("invalid bind address"))?;
+        hosts.push(bind.host().to_owned());
+        if let Some(base) = &cfg.config.base_url {
+            let url = url::Url::parse(base).map_err(|_| anyhow::anyhow!("invalid base_url"))?;
+            anyhow::ensure!(
+                matches!(url.scheme(), "http" | "https")
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && url.path() == "/",
+                "base_url must be an HTTP or HTTPS origin"
+            );
+            hosts.push(
+                url.host_str()
+                    .ok_or_else(|| anyhow::anyhow!("base_url needs a host"))?
+                    .to_owned(),
+            );
+        }
+        anyhow::ensure!(
+            hosts.iter().all(|h| crate::guard::authority(h).is_some()),
+            "invalid allowed Host name"
+        );
+        let store = &cfg.store;
+        let auth = crate::auth::Auth::load(store.state_dir().join("sessions.json"))?;
+        let configured_remote = noted_core::config::LocalConfig::load(store.dir())?
+            .remote
+            .is_some();
+        // Subscribe before either snapshot. A write racing the index scan is queued.
+        let pending = store.subscribe();
+        let seq = store.plan_head()?;
+        let index = Index::build(store)?;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                store: store.clone(),
+                config: cfg.config.clone(),
+                hosts,
+                loopback,
+                auth,
+                configured_remote,
+                index: RwLock::new(Arc::new(index)),
+                pending: Mutex::new(Some(pending)),
+                events: broadcast::channel(limits::MAX_CHANGE_PAGE).0,
+                seq: AtomicU64::new(seq),
+                stop: CancellationToken::new(),
+            }),
+            remote: None,
+            fetcher: Arc::new(noted_archive::HttpFetcher::new()),
+        })
+    }
+
+    pub(crate) fn auth(&self) -> &crate::auth::Auth {
+        &self.inner.auth
+    }
+    pub(crate) fn loopback(&self) -> bool {
+        self.inner.loopback
+    }
+    pub(crate) fn hosts(&self) -> &[String] {
+        &self.inner.hosts
+    }
+    pub(crate) fn stop(&self) -> CancellationToken {
+        self.inner.stop.clone()
+    }
+    pub(crate) fn changes(&self) -> broadcast::Receiver<Change> {
+        self.inner.events.subscribe()
+    }
+    pub(crate) fn seq(&self) -> u64 {
+        self.inner.seq.load(Ordering::Acquire)
+    }
+
+    fn start_feed(&self) {
+        let Some(rx) = self.inner.pending.lock().expect("subscription lock").take() else {
+            return;
+        };
+        let weak = Arc::downgrade(&self.inner);
+        std::thread::spawn(move || {
+            loop {
+                let result = rx.recv_timeout(limits::RECONCILE_DEBOUNCE);
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                if inner.stop.is_cancelled() {
+                    break;
+                }
+                let first = match result {
+                    Ok(change) => change,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        inner.stop.cancel();
+                        break;
+                    }
+                };
+                let changes: Vec<_> = std::iter::once(first)
+                    .chain(rx.try_iter())
+                    .take(limits::MAX_CHANGE_PAGE)
+                    .collect();
+                if changes.iter().any(|c| c.path.kind() == DocKind::Item) {
+                    match Index::build(&inner.store) {
+                        Ok(index) => *inner.index.write().expect("index lock") = Arc::new(index),
+                        Err(_) => {
+                            tracing::error!("could not refresh the dashboard index");
+                            inner.stop.cancel();
+                            break;
+                        }
+                    }
+                }
+                for c in changes {
+                    inner.seq.fetch_max(c.seq, Ordering::Release);
+                    let _ = inner.events.send(c);
+                }
+            }
+        });
     }
 
     /// The store. Call it only inside [`AppState::blocking`].
@@ -47,7 +186,7 @@ impl AppState {
 
     /// The index at the newest change the server has seen.
     pub fn index(&self) -> Arc<Index> {
-        todo!()
+        self.inner.index.read().expect("index lock").clone()
     }
 
     /// Runs `f` with the store and the current index on a blocking thread (D19).
@@ -56,33 +195,50 @@ impl AppState {
         F: FnOnce(&Store, &Index) -> T + Send + 'static,
         T: Send + 'static,
     {
-        todo!()
+        let state = self.clone();
+        tokio::task::spawn_blocking(move || f(state.store(), &state.index()))
+            .await
+            .expect("blocking handler exited unexpectedly")
     }
 
     /// Whether the served store has a remote; decides whether the Sync pages exist.
     pub fn has_remote(&self) -> bool {
-        todo!()
+        self.remote.is_some() || self.inner.configured_remote
     }
 
     /// The remote of the served store, for the Sync page.
     pub fn remote(&self) -> Result<Arc<dyn Remote + Send + Sync>, SyncError> {
-        todo!()
+        if let Some(remote) = &self.remote {
+            return Ok(remote.clone());
+        }
+        if !self.inner.configured_remote {
+            return Err(SyncError::NoRemote);
+        }
+        Ok(Arc::new(noted_sync::open_remote(self.store())?))
     }
 
     /// The HTTP layer of the archiver.
     pub fn fetcher(&self) -> Arc<dyn Fetch> {
-        todo!()
+        self.fetcher.clone()
     }
 
     /// Replaces the remote; tests pass an in-process double.
-    pub fn with_remote(self, remote: Arc<dyn Remote + Send + Sync>) -> AppState {
-        todo!()
+    pub fn with_remote(mut self, remote: Arc<dyn Remote + Send + Sync>) -> AppState {
+        self.remote = Some(remote);
+        self
     }
 
     /// Replaces the HTTP layer of the archiver; tests pass canned responses.
-    pub fn with_fetcher(self, fetcher: Arc<dyn Fetch>) -> AppState {
-        todo!()
+    pub fn with_fetcher(mut self, fetcher: Arc<dyn Fetch>) -> AppState {
+        self.fetcher = fetcher;
+        self
     }
+}
+
+pub(crate) fn resolve_bind(bind: &str) -> anyhow::Result<SocketAddr> {
+    bind.to_socket_addrs()?
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("bind address did not resolve"))
 }
 
 /// Every route, without state and without the layers of §10.1.
@@ -139,8 +295,19 @@ pub fn routes() -> Router<AppState> {
 /// The complete application: [`routes`] with the state and the layers of §10.1 (Host check,
 /// response headers, body limits). Tests drive it with `tower::ServiceExt::oneshot`.
 pub fn router(state: AppState) -> Router {
-    // WP-30 adds the layers here.
-    routes().with_state(state)
+    use axum::middleware::{from_fn, from_fn_with_state};
+    state.start_feed();
+    routes()
+        .layer(axum::extract::DefaultBodyLimit::max(
+            limits::MAX_FORM_BYTES as usize,
+        ))
+        .layer(from_fn_with_state(
+            state.clone(),
+            crate::auth::local_session,
+        ))
+        .layer(from_fn_with_state(state.clone(), crate::guard::host_check))
+        .layer(from_fn(crate::guard::security_headers))
+        .with_state(state)
 }
 
 /// `GET /`: redirects to `/tree`.
@@ -150,7 +317,8 @@ pub async fn root() -> Redirect {
 
 /// `GET /healthz`: 200 and the store's `seq`. Needs no sign-in.
 pub async fn healthz(State(state): State<AppState>) -> Response {
-    todo!()
+    let seq = state.blocking(|s, _| s.head_seq()).await;
+    axum::Json(serde_json::json!({"seq": seq})).into_response()
 }
 
 #[cfg(test)]

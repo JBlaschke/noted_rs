@@ -1,36 +1,138 @@
 //! Checks and headers that apply to every request (§10.1): the Host allowlist, the
 //! cross-site check and the security headers.
 
-// Stub of WP-00: WP-30 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 use axum::extract::{Request, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, uri::Authority};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 
 use crate::app::AppState;
 
 /// Middleware: answers 403 unless the `Host` header is allowed (§10.1).
 pub async fn host_check(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    todo!()
+    if !single(req.headers(), "host")
+        .is_some_and(|h| host_allowed(h, state.hosts(), state.loopback()))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(req).await
 }
 
 /// Middleware: adds `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and
 /// `Content-Security-Policy` to every response that does not set them itself.
 pub async fn security_headers(req: Request, next: Next) -> Response {
-    todo!()
+    let mut response = next.run(req).await;
+    for (name, value) in [
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        ("referrer-policy", "same-origin"),
+        ("content-security-policy", "default-src 'self'"),
+    ] {
+        response
+            .headers_mut()
+            .entry(name)
+            .or_insert(HeaderValue::from_static(value));
+    }
+    response
 }
 
 /// Whether `host` (a `Host` header value, with or without port) may be served. `allowed`
 /// holds the bind host, the host of `base_url` and the extra names; on a loopback bind
 /// `localhost`, `127.0.0.1`, `[::1]` and `*.localhost` are allowed too.
 pub fn host_allowed(host: &str, allowed: &[String], loopback: bool) -> bool {
-    todo!()
+    let Some(authority) = authority(host) else {
+        return false;
+    };
+    let name = authority.host().to_ascii_lowercase();
+    (loopback
+        && (matches!(name.as_str(), "localhost" | "127.0.0.1" | "[::1]")
+            || name.ends_with(".localhost")))
+        || allowed.iter().filter_map(|a| self::authority(a)).any(|a| {
+            a.host().eq_ignore_ascii_case(&name)
+                && (a.port().is_none() || a.port_u16() == authority.port_u16())
+        })
+}
+
+pub(crate) fn authority(host: &str) -> Option<Authority> {
+    let a: Authority = host.parse().ok()?;
+    let suffix = host.strip_prefix(a.host())?;
+    if !(suffix.is_empty()
+        || suffix.strip_prefix(':').is_some_and(|s| {
+            !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u16>().is_ok()
+        }))
+    {
+        return None;
+    }
+    let h = a.host();
+    if let Some(ip) = h.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        ip.parse::<std::net::Ipv6Addr>().ok()?;
+    } else if !h.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) {
+        return None;
+    }
+    Some(a)
+}
+
+fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
 }
 
 /// Whether a request is not cross-site: `Sec-Fetch-Site` is `same-origin` or `none`, or,
 /// without that header, `Origin` matches `Host`.
 pub fn same_site(headers: &HeaderMap) -> bool {
-    todo!()
+    if headers.contains_key("sec-fetch-site") {
+        return matches!(
+            single(headers, "sec-fetch-site"),
+            Some("same-origin" | "none")
+        );
+    }
+    let Some(host) = single(headers, "host").and_then(authority) else {
+        return false;
+    };
+    let Some(origin) = single(headers, "origin") else {
+        return false;
+    };
+    let Some((scheme, from)) = origin.split_once("://") else {
+        return false;
+    };
+    let default_port = match scheme {
+        "http" => 80,
+        "https" => 443,
+        _ => return false,
+    };
+    authority(from).is_some_and(|from| {
+        from.host().eq_ignore_ascii_case(host.host())
+            && from.port_u16().unwrap_or(default_port) == host.port_u16().unwrap_or(default_port)
+    })
+}
+
+pub(crate) fn request_same_site(state: &AppState, headers: &HeaderMap) -> bool {
+    if !same_site(headers) {
+        return false;
+    }
+    if !headers.contains_key("origin") {
+        return true;
+    }
+    // If both browser signals are present, require both to agree. The public
+    // scheme is configured explicitly; forwarded headers are untrusted.
+    let mut origin_only = headers.clone();
+    origin_only.remove("sec-fetch-site");
+    let scheme = state
+        .config()
+        .base_url
+        .as_deref()
+        .and_then(|url| url.split_once(":"))
+        .map_or("http", |(s, _)| s);
+    same_site(&origin_only)
+        && single(headers, "origin")
+            .and_then(|v| v.split_once("://"))
+            .is_some_and(|(s, _)| s.eq_ignore_ascii_case(scheme))
 }
