@@ -127,7 +127,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let rows = search.hits.iter().filter_map(|hit| {
         let title = &state.shared.index.get(&hit.id)?.title;
         let row = match &hit.snippet {
-            Some(snippet) => format!("{title} — {snippet}"),
+            Some(snippet) => format!("{title} - {snippet}"),
             None => title.clone(),
         };
         // Tolerate hand-edited titles without turning a result into multiple rows.

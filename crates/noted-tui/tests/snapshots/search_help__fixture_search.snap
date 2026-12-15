@@ -5,7 +5,7 @@ expression: frame
 / slurm
   Slurm account policy
 > Read the "Slurm accounting" chapter
-  Onboard new user: A. Lovelace — Create the account with `sacctmgr`; see <https
+  Onboard new user: A. Lovelace - Create the account with `sacctmgr`; see <https
 
 
 
