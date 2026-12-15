@@ -1547,8 +1547,8 @@ so an export can report its outcome alongside an already displayed recovery erro
 ```rust
 // app.rs
 pub struct TuiOptions { pub ascii: bool, pub actor: String, pub no_auto_sync: bool }   // Default
-pub enum ViewId { Tree, Todos, Item, Search, Sync, Help }                // Copy, Default = Tree
-impl ViewId { pub const ALL: [ViewId; 6]; }                              // in the order above
+pub enum ViewId { Tree, Todos, Item, Editor, Search, Sync, Help }                // Copy, Default = Tree
+impl ViewId { pub const ALL: [ViewId; 7]; }                              // in the order above
 pub struct State {                        // Default
     pub shared: Shared,
     pub view: ViewId,                     // the view that is drawn and gets the keys
@@ -1556,6 +1556,7 @@ pub struct State {                        // Default
     pub prompt: Option<Prompt>,           // gets every key while it is open
     pub quit: bool,
     pub tree: views::tree::TreeState, pub todos: views::todos::TodosState,
+    pub editor: views::editor::EditorState,
     pub item: views::item::ItemState, pub search: views::search::SearchState,
     pub sync: views::sync::SyncState, pub help: views::help::HelpState,
 }
@@ -1594,8 +1595,11 @@ pub enum Msg {                            // PartialEq
     BlobOpened { request: u64, result: Result<String, String> }, // verified preview or failure for this request
     BlobSaved(Result<(), String>),        // outcome of an explicit export
     Key(crossterm::event::KeyEvent),
+    Paste(String),                        // one bracketed paste
+    OpenEditor(ItemId, Hash),             // the observed revision
+    DraftWritten(Result<std::path::PathBuf, String>),
     Resize { width: u16, height: u16 },
-    Tick(jiff::Timestamp),                // once a second
+    Tick(jiff::Timestamp),                // 120 ms while animating; also drives scheduled sync
     Reloaded(Box<Snapshot>),              // the store changed, or Effect::Reload was carried out
     Failed(String),                       // local effect error, shown on the status line
     ItemLoaded(Box<ItemLoaded>),
@@ -1617,6 +1621,7 @@ pub enum Effect {                         // PartialEq
     Reload,                               // answered with Msg::Reloaded
     LoadItem(ItemId),                     // answered with Msg::ItemLoaded
     Op { owner: ViewId, request: Box<OpRequest> },   // answered with Msg::OpDone
+    WriteDraft(String),                   // answered with DraftWritten; private, unsynced body
     Edit(ItemId, Hash),                   // observed item hash; answered with Msg::Edited
     OpenUrl(String),
     OpenBlob(Hash),                       // update assigns a request id and emits Job::OpenBlob

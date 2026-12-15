@@ -60,6 +60,8 @@ pub enum ViewId {
     Todos,
     /// One item.
     Item,
+    /// Body editor.
+    Editor,
     /// Search.
     Search,
     /// Sync state and parked conflicts.
@@ -70,10 +72,11 @@ pub enum ViewId {
 
 impl ViewId {
     /// Every view, in the order in which `update` offers messages to them.
-    pub const ALL: [ViewId; 6] = [
+    pub const ALL: [ViewId; 7] = [
         ViewId::Tree,
         ViewId::Todos,
         ViewId::Item,
+        ViewId::Editor,
         ViewId::Search,
         ViewId::Sync,
         ViewId::Help,
@@ -93,6 +96,8 @@ pub struct Destination {
 pub struct State {
     pub(crate) preview: Option<crate::widgets::archive::Preview>,
     open_request: u64,
+    fetches: usize,
+    spinner: usize,
     pending_blob: Option<Hash>,
     /// What every view reads.
     pub shared: Shared,
@@ -110,6 +115,8 @@ pub struct State {
     pub todos: views::todos::TodosState,
     /// State of the Item view.
     pub item: views::item::ItemState,
+    /// State of the body editor.
+    pub editor: views::editor::EditorState,
     /// State of the Search view.
     pub search: views::search::SearchState,
     /// State of the Sync view.
@@ -409,6 +416,12 @@ pub enum Msg {
     },
     /// Outcome of an explicitly requested archive export.
     BlobSaved(Result<(), String>),
+    /// Open the body editor on the selected revision.
+    OpenEditor(ItemId, Hash),
+    /// A bracketed paste, kept as one event.
+    Paste(String),
+    /// The path of the saved body draft or its write error.
+    DraftWritten(Result<std::path::PathBuf, String>),
     /// A key press.
     Key(KeyEvent),
     /// The terminal has a new size.
@@ -499,6 +512,8 @@ pub enum Effect {
     /// Edit a temporary full-file draft in `$VISUAL`, `$EDITOR` or `vi`, conditioned on
     /// the observed hash; answered with `Msg::Edited`.
     Edit(ItemId, Hash),
+    /// Save a private recovery copy outside the synced documents.
+    WriteDraft(String),
     /// Open a URL with the system's handler.
     OpenUrl(String),
     /// Request a verified terminal preview. `update` assigns the worker request id.
@@ -533,22 +548,40 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
         // A queued notification can predate the synchronous refresh after a local edit.
         Msg::Reloaded(s) if s.seq < state.shared.seq => return effects,
         Msg::Key(key) if key.kind == KeyEventKind::Release => return effects,
+        Msg::Paste(text) => {
+            if let Some(prompt) = state
+                .preview
+                .as_mut()
+                .and_then(|p| p.destination.as_mut())
+                .or(state.prompt.as_mut())
+            {
+                prompt.paste(text);
+            } else if state.view == ViewId::Editor {
+                effects = views::editor::handle(state, &msg).unwrap_or_default();
+            }
+        }
         Msg::Key(key) if state.preview.is_some() => {
             return crate::widgets::archive::key(state, *key);
         }
         Msg::Key(key) => {
             effects = if let Some(prompt) = &mut state.prompt {
                 if let Some(answer) = prompt::handle_key(prompt, *key) {
-                    let done = Msg::PromptDone {
-                        owner: prompt.owner,
-                        tag: prompt.tag,
-                        answer,
+                    let done = if let Some(key) = prompt.chosen_key(&answer) {
+                        Msg::Key(key)
+                    } else {
+                        Msg::PromptDone {
+                            owner: prompt.owner,
+                            tag: prompt.tag,
+                            answer,
+                        }
                     };
                     state.prompt = None;
                     vec![Effect::Msg(Box::new(done))]
                 } else {
                     vec![]
                 }
+            } else if state.view == ViewId::Editor {
+                handle(state.view, state, &msg).unwrap_or_default()
             } else {
                 handle(state.view, state, &msg).unwrap_or_else(|| global_key(state, *key))
             };
@@ -559,11 +592,19 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
                 Msg::Resize { width, height } => {
                     state.shared.size = (*width, *height);
                     if let Some(preview) = &mut state.preview {
-                        preview.resize(*width);
+                        preview.resize(content_area(Rect::new(0, 0, *width, *height)).width);
                     }
                 }
-                Msg::Tick(now) => state.shared.now = *now,
+                Msg::Tick(now) => {
+                    state.shared.now = *now;
+                    if state.animating() {
+                        state.spinner = state.spinner.wrapping_add(1);
+                    }
+                }
+                Msg::OpenEditor(..) => state.go(ViewId::Editor),
+                Msg::ArchiveDone { .. } => state.fetches = state.fetches.saturating_sub(1),
                 Msg::BlobOpened { request, result } => {
+                    state.fetches = state.fetches.saturating_sub(1);
                     if *request != state.open_request {
                         return effects;
                     }
@@ -578,7 +619,13 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
                             state.preview = Some(crate::widgets::archive::Preview::new(
                                 hash,
                                 text.clone(),
-                                state.shared.size.0,
+                                content_area(Rect::new(
+                                    0,
+                                    0,
+                                    state.shared.size.0,
+                                    state.shared.size.1,
+                                ))
+                                .width,
                             ));
                         }
                         Err(error) => state.shared.message = Some(Message::error(error)),
@@ -653,7 +700,12 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
     for effect in effects {
         match effect {
             Effect::Msg(msg) => work.extend(update(state, *msg)),
+            Effect::Job(Job::Archive { .. }) => {
+                state.fetches += 1;
+                work.push(effect);
+            }
             Effect::OpenBlob(hash) => {
+                state.fetches += 1;
                 state.open_request = state.open_request.wrapping_add(1);
                 state.pending_blob = Some(hash);
                 work.push(Effect::Job(Job::OpenBlob {
@@ -680,6 +732,10 @@ fn indicator(conflicts: usize, pending: usize) -> SyncIndicator {
 fn global_key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
     let msg = match keymap::global_action(key) {
         Some(Action::Back) => Msg::Back,
+        Some(Action::Palette) => {
+            state.prompt = Some(Prompt::palette(state));
+            return vec![];
+        }
         Some(Action::ViewTree) => Msg::Go(ViewId::Tree),
         Some(Action::ViewTodos) => Msg::Go(ViewId::Todos),
         Some(Action::ViewSearch) => Msg::Go(ViewId::Search),
@@ -704,6 +760,7 @@ fn handle(id: ViewId, state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         ViewId::Search => views::search::handle,
         ViewId::Sync => views::sync::handle,
         ViewId::Help => views::help::handle,
+        ViewId::Editor => views::editor::handle,
     };
     handler(state, msg)
 }
@@ -727,6 +784,7 @@ fn draw_body(state: &State, frame: &mut Frame, area: Rect) {
         ViewId::Item if views::item::ItemState::READY => views::item::draw,
         ViewId::Search if views::search::SearchState::READY => views::search::draw,
         ViewId::Sync if views::sync::SyncState::READY => views::sync::draw,
+        ViewId::Editor => views::editor::draw,
         ViewId::Help if views::help::HelpState::READY => views::help::draw,
         _ => draw_placeholder,
     };
@@ -744,97 +802,241 @@ pub fn view(state: &State, frame: &mut Frame) {
 
 pub(crate) struct FrameParts<'a> {
     pub(crate) body: Rect,
+    header: Rect,
     status: Rect,
+    hints: Rect,
+    composer: Rect,
     footer: Vec<Line<'a>>,
     pub(crate) details: Vec<Line<'a>>,
 }
 
+fn content_area(mut area: Rect) -> Rect {
+    if area.width >= 60 {
+        area.x += 1;
+        area.width -= 2;
+    }
+    area
+}
+
 pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
-    let shared = &state.shared;
-    let sync = match shared.sync {
-        SyncIndicator::Synced => "synced".to_string(),
-        SyncIndicator::Pending(n) => format!("{n} pending"),
-        SyncIndicator::Syncing if shared.theme.ascii => "syncing...".into(),
-        SyncIndicator::Syncing => "syncing…".into(),
-        SyncIndicator::Offline => "offline".into(),
-        SyncIndicator::Conflicts(n) => format!("{n} conflicts"),
-        SyncIndicator::NoRemote | SyncIndicator::Unknown => String::new(),
-    };
-    let mut spans = vec![Span::raw(&*shared.store_name)];
-    if !sync.is_empty() {
-        spans.extend([Span::raw(" | "), Span::raw(sync)]);
-    }
-    if let Some(msg) = &shared.message {
-        if let MessageDisplay::ErrorWithExport(outcome) = &msg.display {
-            spans.extend([Span::raw(" | "), Span::raw(outcome)]);
-        }
-        let text = if msg.display == MessageDisplay::Shortcuts && state.view == ViewId::Search {
-            "F1 help   Enter open   Esc back"
-        } else {
-            &msg.text
-        };
-        spans.extend([
-            Span::raw(" | "),
-            Span::styled(
-                text,
-                if msg.error {
-                    shared.theme.error()
-                } else {
-                    Default::default()
-                },
-            ),
-        ]);
-    }
-    let line = Line::from(spans);
-    let error = shared.message.as_ref().filter(|msg| msg.error);
-    let lines = if error.is_some() {
-        crate::theme::wrap(&line, area.width.max(1))
-    } else {
-        vec![line]
-    };
-    // The preview needs a controls row and a content row (or the two-line Save as prompt).
-    let (footer, details) = if let Some(preview) = &state.preview
-        && let Some(error) = error
-        && (preview.reading_details() || lines.len() > usize::from(area.height.saturating_sub(2)))
+    let area = content_area(area);
+    let theme = &state.shared.theme;
+    let mut footer = vec![];
+    let mut details = vec![];
+    if let Some(msg) = &state.shared.message
+        && msg.display != MessageDisplay::Shortcuts
     {
-        let hint = if preview.reading_details() {
-            Line::from("m / Esc: back to archive")
-        } else if let MessageDisplay::ErrorWithExport(outcome) = &error.display {
-            Line::from(vec![Span::raw("m: details | "), Span::raw(outcome)])
+        let marker = if msg.error {
+            Span::styled("! ", theme.error())
         } else {
-            Line::from("m: read error details")
+            Span::styled(
+                if theme.ascii { "ok " } else { "✓ " },
+                theme.status(noted_core::StageStatus::Done),
+            )
         };
-        (vec![hint], lines)
-    } else {
-        (lines, vec![])
-    };
-    let height = footer.len().min(usize::from(area.height)) as u16;
-    let [body, status] =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(height)]).areas(area);
+        let mut line = Line::from(marker);
+        if let MessageDisplay::ErrorWithExport(outcome) = &msg.display {
+            line.push_span(outcome.as_str());
+            line.push_span(" | ");
+        }
+        line.push_span(msg.text.as_str());
+        footer = if msg.error {
+            crate::theme::wrap(&line, area.width)
+        } else {
+            vec![line]
+        };
+        if let Some(preview) = &state.preview
+            && (preview.reading_details()
+                || footer.len() > usize::from(area.height.saturating_sub(2)))
+        {
+            details = footer;
+            footer = vec![if preview.reading_details() {
+                Line::from("m / Esc: back to archive")
+            } else if let MessageDisplay::ErrorWithExport(outcome) = &msg.display {
+                Line::from(vec![Span::raw("m: details | "), Span::raw(outcome)])
+            } else {
+                Line::from("m: read error details")
+            }];
+        }
+    }
+    let status_height = u16::try_from(footer.len())
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let space = area.height - status_height;
+    let hints_height = u16::from(space >= 6);
+    let header_height = u16::from(space >= 7);
+    let composer_height = state
+        .prompt
+        .as_ref()
+        .map_or(0, Prompt::height)
+        .min(space - header_height - hints_height);
+    let [header, body, status, composer, hints] = Layout::vertical([
+        Constraint::Length(header_height),
+        Constraint::Fill(1),
+        Constraint::Length(status_height),
+        Constraint::Length(composer_height),
+        Constraint::Length(hints_height),
+    ])
+    .areas(area);
     FrameParts {
         body,
+        header,
         status,
+        composer,
+        hints,
         footer,
         details,
     }
 }
 
-fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame, Rect)) {
-    let shared = &state.shared;
-    let parts = frame_parts(state, frame.area());
-    let body = parts.body;
-    if let Some(preview) = &state.preview {
-        preview.draw(&shared.theme, frame, body, &parts.details);
+fn header(state: &State, frame: &mut Frame, area: Rect) {
+    let theme = &state.shared.theme;
+    let phase = if theme.ascii {
+        ["|", "/", "-", "\\"]
     } else {
-        body_view(state, frame, body);
-        if let Some(prompt) = &state.prompt {
-            prompt::draw(prompt, &shared.theme, frame, body);
-        }
-    }
+        ["⠋", "⠙", "⠹", "⠸"]
+    };
+    let sync = match state.shared.sync {
+        SyncIndicator::Syncing => format!("{} syncing", phase[state.spinner % phase.len()]),
+        _ if state.fetches > 0 => format!("{} fetching", phase[state.spinner % phase.len()]),
+        SyncIndicator::Synced => format!("{} synced", if theme.ascii { "+" } else { "✓" }),
+        SyncIndicator::Pending(n) => format!("{} {n} pending", if theme.ascii { "^" } else { "↑" }),
+        SyncIndicator::Offline => format!("{} offline", if theme.ascii { "o" } else { "○" }),
+        SyncIndicator::Conflicts(n) => format!("! {n} conflicts"),
+        SyncIndicator::NoRemote | SyncIndicator::Unknown => String::new(),
+    };
+    let right = Line::from(sync);
+    let width = area
+        .width
+        .saturating_sub(right.width() as u16 + u16::from(right.width() > 0));
+    let mut left = Line::from(vec![
+        Span::styled(
+            "noted",
+            theme.accent().add_modifier(ratatui::style::Modifier::BOLD),
+        ),
+        Span::styled(format!("  {}  ", state.shared.store_name), theme.dim()),
+    ]);
+    let location = match state.view {
+        ViewId::Todos => format!("Todos{}{:?}", theme.separator(), state.todos.tab()),
+        ViewId::Item => state.item.title().map_or_else(
+            || "Item".to_string(),
+            |t| format!("Item{}{t}", theme.separator()),
+        ),
+        view => format!("{view:?}"),
+    };
+    left.push_span(location);
+    let clipped = left.width() > usize::from(width);
     frame.render_widget(
-        Paragraph::new(parts.footer).style(shared.theme.selected()),
-        parts.status,
+        left,
+        Rect {
+            width: width.saturating_sub(u16::from(clipped)),
+            ..area
+        },
     );
+    if clipped && width > 0 {
+        frame.render_widget(
+            Line::from(theme.ellipsis()),
+            Rect::new(area.x + width - 1, area.y, 1, area.height),
+        );
+    }
+    frame.render_widget(right.right_aligned(), area);
+}
+
+fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
+    if let Some(p) = state
+        .prompt
+        .as_ref()
+        .or_else(|| state.preview.as_ref()?.destination.as_ref())
+    {
+        return if matches!(p.kind, prompt::PromptKind::Confirm) {
+            vec![("y", "yes"), ("enter", "no"), ("esc", "cancel")]
+        } else {
+            vec![("enter", "accept"), ("esc", "cancel")]
+        };
+    }
+    if state.preview.is_some() {
+        return vec![("j/k", "scroll"), ("s", "save"), ("esc", "back")];
+    }
+    if state.view == ViewId::Editor {
+        return views::editor::hints(state);
+    }
+    let available = keymap::available(state);
+    let priority = [
+        (Action::AddSibling, "add"),
+        (Action::AddStage, "add stage"),
+        (Action::AddTodo, "todo"),
+        (Action::Edit, "edit"),
+        (Action::Tick, "tick"),
+        (Action::Open, "open"),
+        (Action::ViewSearch, "search"),
+        (Action::Back, "back"),
+        (Action::Palette, "commands"),
+        (Action::ViewHelp, "help"),
+    ];
+    priority
+        .into_iter()
+        .filter_map(|(action, label)| {
+            let (_, key) = available.iter().find(|(b, _)| b.action == action)?;
+            let key = match *key {
+                "Space" => "space",
+                "Enter" => "enter",
+                "Esc" => "esc",
+                "Ctrl-P" => "ctrl-p",
+                key => key,
+            };
+            Some((key, label))
+        })
+        .collect()
+}
+
+fn hint_line(state: &State, width: u16) -> Line<'static> {
+    let theme = &state.shared.theme;
+    let mut entries = hint_entries(state);
+    let last = entries.pop();
+    let mut line = Line::default();
+    let sep = theme.separator();
+    let reserved = last.map_or(0, |(k, v)| k.len() + 1 + v.len() + 3);
+    for (key, label) in entries {
+        let size = line.width()
+            + usize::from(!line.spans.is_empty()) * 3
+            + key.len()
+            + 1
+            + label.len()
+            + reserved;
+        if size > usize::from(width) {
+            break;
+        }
+        if !line.spans.is_empty() {
+            line.push_span(Span::styled(sep, theme.dim()));
+        }
+        line.push_span(key);
+        line.push_span(Span::styled(format!(" {label}"), theme.dim()));
+    }
+    if let Some((key, label)) = last
+        && key.len() + label.len() + 1 <= usize::from(width)
+    {
+        if !line.spans.is_empty() {
+            line.push_span(Span::styled(sep, theme.dim()));
+        }
+        line.push_span(key);
+        line.push_span(Span::styled(format!(" {label}"), theme.dim()));
+    }
+    line
+}
+
+fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame, Rect)) {
+    let parts = frame_parts(state, frame.area());
+    header(state, frame, parts.header);
+    if let Some(preview) = &state.preview {
+        preview.draw(&state.shared.theme, frame, parts.body, &parts.details);
+    } else {
+        body_view(state, frame, parts.body);
+    }
+    if let Some(prompt) = &state.prompt {
+        prompt::draw(prompt, &state.shared.theme, frame, parts.composer);
+    }
+    frame.render_widget(Paragraph::new(parts.footer), parts.status);
+    frame.render_widget(hint_line(state, parts.hints.width), parts.hints);
 }
 
 /// Opens the terminal and runs the event loop until the user quits. The terminal is restored
@@ -892,7 +1094,14 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
         {
             store_io.changed(seq);
         }
-        if tick.elapsed() >= Duration::from_secs(1) {
+        let cadence = if state.animating() {
+            Duration::from_millis(120)
+        } else {
+            Duration::from_secs(1)
+        };
+        if (state.animating() || state.shared.auto_sync_interval.is_some())
+            && tick.elapsed() >= cadence
+        {
             messages.push_back(Msg::Tick(jiff::Timestamp::now()));
             tick = Instant::now();
         }
@@ -966,13 +1175,21 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
                 {
                     messages.push_back(Msg::Quit)
                 }
+                Event::Paste(text) => messages.push_back(Msg::Paste(text)),
                 Event::Key(k) => messages.push_back(Msg::Key(k)),
                 Event::Resize(width, height) => messages.push_back(Msg::Resize { width, height }),
                 _ => (),
             }
         }
     }
+    let draft = (state.view == ViewId::Editor)
+        .then(|| views::editor::unsaved_text(&state.editor))
+        .flatten()
+        .map(|text| term::write_draft(&store, &text));
     term.suspend()?;
+    if let Some(path) = draft {
+        eprintln!("draft retained at {}", path?.display());
+    }
     Ok(())
 }
 
@@ -984,10 +1201,11 @@ fn process_messages(
     mut external: impl FnMut(Effect) -> io::Result<Option<Msg>>,
 ) -> io::Result<bool> {
     store_io.poll(now, messages)?;
-    let redraw = !messages.is_empty();
+    let redraw = messages.iter().any(|m| !matches!(m, Msg::Tick(_)))
+        || (!messages.is_empty() && state.animating());
     for msg in messages.drain(..) {
         dispatch(state, msg, |effect| match effect {
-            Effect::Reload | Effect::LoadItem(_) | Effect::Op { .. } => {
+            Effect::Reload | Effect::LoadItem(_) | Effect::WriteDraft(_) | Effect::Op { .. } => {
                 store_io.submit(effect)?;
                 Ok(None)
             }
@@ -1127,6 +1345,9 @@ fn edit_draft(
 }
 
 impl State {
+    fn animating(&self) -> bool {
+        self.shared.sync == SyncIndicator::Syncing || self.fetches > 0
+    }
     /// The first state for a store: the snapshot, the options, every view in its default.
     pub fn new(snapshot: Snapshot, opts: &TuiOptions, has_remote: bool) -> State {
         let mut state = Self::with_options(opts, has_remote);
@@ -1204,6 +1425,9 @@ pub fn snapshot(store: &Store) -> anyhow::Result<Snapshot> {
 /// its answer; `None` for every other effect. Used by the event loop and by tests.
 pub fn perform(store: &Store, actor: &str, effect: &Effect) -> Option<Msg> {
     match effect {
+        Effect::WriteDraft(text) => Some(Msg::DraftWritten(
+            term::write_draft(store, text).map_err(|e| e.to_string()),
+        )),
         Effect::Reload => Some(match snapshot(store) {
             Ok(s) => Msg::Reloaded(Box::new(s)),
             Err(e) => Msg::Failed(e.to_string()),

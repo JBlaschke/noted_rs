@@ -1,0 +1,121 @@
+//! Render store Markdown as themed, wrapped terminal rows without resolving external resources.
+
+use noted_core::Index;
+use ratatui::{
+    style::{Modifier, Style},
+    text::Line,
+};
+use tui_markdown::{
+    AlertKind, Options, StyleSheet,
+    pulldown_cmark::{Event, LinkType, Options as ParseOptions, Parser, Tag, TagEnd},
+};
+
+use crate::theme::{Theme, wrap_indented};
+
+impl StyleSheet for Theme {
+    fn heading(&self, _: u8) -> Style {
+        self.selected()
+    }
+    fn code(&self) -> Style {
+        self.dim()
+    }
+    fn link(&self) -> Style {
+        self.accent().add_modifier(Modifier::UNDERLINED)
+    }
+    fn blockquote(&self) -> Style {
+        self.dim()
+    }
+    fn metadata_block(&self) -> Style {
+        self.dim()
+    }
+    fn math_inline(&self) -> Style {
+        Style::default()
+    }
+    fn math_display(&self) -> Style {
+        Style::default()
+    }
+    fn alert(&self, _: AlertKind) -> Style {
+        self.selected()
+    }
+    fn alert_icon(&self, _: AlertKind) -> &str {
+        ""
+    }
+    fn table_header(&self) -> Style {
+        self.selected()
+    }
+    fn table_border(&self) -> Style {
+        self.dim()
+    }
+    fn list_marker(&self) -> Style {
+        self.dim()
+    }
+    // Preformatted link labels enter the renderer as literal inline spans (see below).
+    fn html(&self) -> Style {
+        self.link()
+    }
+}
+
+/// Render a body against the currently displayed index at the available display width.
+pub fn render(body: &str, index: &Index, theme: &Theme, width: u16) -> Vec<Line<'static>> {
+    let mut parsed = Parser::new_ext(
+        body,
+        ParseOptions::all() - ParseOptions::ENABLE_SMART_PUNCTUATION,
+    );
+    let mut events = Vec::new();
+    while let Some(event) = parsed.next() {
+        match event {
+            Event::Start(Tag::Link {
+                ref dest_url,
+                link_type,
+                ..
+            }) => {
+                let label = if let Some(target) = dest_url.strip_prefix("noted:") {
+                    let title = target
+                        .parse()
+                        .ok()
+                        .and_then(|id| index.get(&id))
+                        .map(|e| e.title.clone())
+                        .unwrap_or_else(|| format!("missing {target}"));
+                    Some(format!("{} {title}", if theme.ascii { "->" } else { "→" }))
+                } else if matches!(link_type, LinkType::Autolink | LinkType::Email) {
+                    Some(dest_url.to_string())
+                } else {
+                    None
+                };
+                if let Some(label) = label {
+                    // Consume this link's original label. A literal inline event bypasses
+                    // tui-markdown's automatic ` (destination)` suffix, including in tables.
+                    parsed.by_ref().find(|e| *e == Event::End(TagEnd::Link));
+                    events.push(Event::InlineHtml(label.into()));
+                } else {
+                    events.push(event);
+                }
+            }
+            Event::InlineHtml(text) | Event::Html(text) => events.push(Event::Text(text)),
+            _ => events.push(event),
+        }
+    }
+    let text = Options::new(*theme)
+        .table_width(width.max(1))
+        .render_events(events);
+    text.lines
+        .into_iter()
+        .flat_map(|line| {
+            let mut indent = 0;
+            for span in &line.spans {
+                let part = span.content.trim();
+                if !(part.is_empty()
+                    || part == ">"
+                    || part == "-"
+                    || part
+                        .strip_suffix('.')
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+                {
+                    break;
+                }
+                indent += span.width();
+            }
+            wrap_indented(&line, width, indent)
+        })
+        .collect()
+}

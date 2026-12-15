@@ -35,6 +35,8 @@ pub enum Action {
     Rename,
     /// Open the item in the editor.
     Edit,
+    /// Open the full file in the external editor.
+    ExternalEdit,
     /// Tick the selected stage or, on a todo row, its next open stage.
     Tick,
     /// Choose a status for the selected stage.
@@ -77,6 +79,8 @@ pub enum Action {
     ViewSync,
     /// Show the Help view.
     ViewHelp,
+    /// Filter the actions available here.
+    Palette,
     /// Quit.
     Quit,
 }
@@ -171,7 +175,13 @@ pub const BINDINGS: &[Binding] = &[
         Scope::Views(ITEM),
         "rename the selected stage",
     ),
-    bind("e", Action::Edit, Scope::Views(ITEMS), "edit in $EDITOR"),
+    bind("e", Action::Edit, Scope::Views(ITEMS), "edit body"),
+    bind(
+        "E",
+        Action::ExternalEdit,
+        Scope::Views(ITEMS),
+        "edit in $EDITOR",
+    ),
     bind(
         "Space",
         Action::Tick,
@@ -294,6 +304,7 @@ pub const BINDINGS: &[Binding] = &[
         Scope::Views(&[ViewId::Search]),
         "help",
     ),
+    bind("Ctrl-P", Action::Palette, Scope::Global, "command palette"),
     bind("q", Action::Quit, Scope::Global, "quit"),
 ];
 
@@ -315,11 +326,13 @@ pub fn global_action(key: KeyEvent) -> Option<Action> {
 }
 
 fn lookup(key: KeyEvent, applies: impl Fn(Scope) -> bool) -> Option<Action> {
-    if key.kind == KeyEventKind::Release || !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
+    if key.kind == KeyEventKind::Release {
         return None;
     }
     let mut buf = [0; 4];
     let name = match key.code {
+        KeyCode::Char('p') if key.modifiers == KeyModifiers::CONTROL => "Ctrl-P",
+        _ if !(key.modifiers - KeyModifiers::SHIFT).is_empty() => return None,
         KeyCode::Char(' ') => "Space",
         KeyCode::Char(c) => c.encode_utf8(&mut buf),
         KeyCode::Down => "Down",
@@ -348,6 +361,45 @@ pub fn bindings_for(view: ViewId) -> Vec<&'static Binding> {
         .filter(|b| matches!(b.scope, Scope::Views(views) if views.contains(&view)))
         .chain(BINDINGS.iter().filter(|b| b.scope == Scope::Global))
         .collect()
+}
+
+/// Bindings with an executable key, after the current input and selection take their keys.
+pub fn available(state: &crate::State) -> Vec<(&'static Binding, &'static str)> {
+    if state.view == ViewId::Editor {
+        return vec![];
+    }
+    bindings_for(state.view)
+        .into_iter()
+        .filter(|b| state.view != ViewId::Item || state.item.shows_binding(b.action))
+        .filter_map(|binding| {
+            let key = binding.keys.split_whitespace().find(|k| {
+                state.view != ViewId::Search || (k.chars().count() > 1 && *k != "Space")
+            })?;
+            Some((binding, key))
+        })
+        .collect()
+}
+
+/// Convert a keymap spelling to the press used when executing a palette choice.
+pub fn press(key: &str) -> Option<KeyEvent> {
+    let code = match key {
+        "Ctrl-P" => return Some(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)),
+        "Space" => KeyCode::Char(' '),
+        "Enter" => KeyCode::Enter,
+        "Esc" => KeyCode::Esc,
+        "Up" => KeyCode::Up,
+        "Down" => KeyCode::Down,
+        "Home" => KeyCode::Home,
+        "End" => KeyCode::End,
+        "Left" => KeyCode::Left,
+        "Right" => KeyCode::Right,
+        "Tab" => KeyCode::Tab,
+        "S-Tab" => KeyCode::BackTab,
+        "F1" => KeyCode::F(1),
+        k if k.chars().count() == 1 => KeyCode::Char(k.chars().next()?),
+        _ => return None,
+    };
+    Some(KeyEvent::new(code, KeyModifiers::NONE))
 }
 
 pub(crate) fn navigation_hint() -> String {

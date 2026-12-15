@@ -19,7 +19,7 @@ pub(crate) struct Preview {
     rows: Vec<Line<'static>>,
     offset: usize,
     details_offset: Option<usize>,
-    destination: Option<Prompt>,
+    pub(crate) destination: Option<Prompt>,
 }
 
 impl Preview {

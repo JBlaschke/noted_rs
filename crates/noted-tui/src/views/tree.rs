@@ -273,7 +273,8 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
             }
         }
         Action::Open => return vec![Effect::Msg(Box::new(Msg::OpenItem(id)))],
-        Action::Edit => return vec![Effect::Edit(id, entry.hash)],
+        Action::Edit => return vec![Effect::Msg(Box::new(Msg::OpenEditor(id, entry.hash)))],
+        Action::ExternalEdit => return vec![Effect::Edit(id, entry.hash)],
         Action::CopyLink => return vec![Effect::Copy(format!("noted:{id}"))],
         Action::Rename => ask(
             state,
@@ -406,7 +407,12 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
                 }
             }
             content.push(Line::default());
-            content.extend(tui_markdown::from_str(&detail.item.body).lines);
+            content.extend(crate::widgets::markdown::render(
+                &detail.item.body,
+                &state.shared.index,
+                &state.shared.theme,
+                preview.width.saturating_sub(1),
+            ));
         }
         let mut border = ratatui::symbols::border::PLAIN;
         if state.shared.theme.ascii {
@@ -464,12 +470,11 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
                 progress::label(total)
             ));
         }
-        let mut line = Line::from(prefix + &entry.title);
+        let line = Line::from(prefix + &entry.title);
         if selected == Some(id) {
             cursor = lines.len();
-            line = line.style(theme.selected());
         }
-        lines.push(line);
+        lines.push(theme.row(selected == Some(id), line));
     }
     if lines.is_empty() {
         lines.push(Line::from("empty tree - a: add item"));

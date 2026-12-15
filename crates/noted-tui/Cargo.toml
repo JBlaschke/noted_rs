@@ -15,6 +15,7 @@ noted-core.workspace = true
 noted-sync.workspace = true
 noted-archive.workspace = true
 ratatui.workspace = true
+ratatui-textarea.workspace = true
 crossterm.workspace = true
 tui-markdown.workspace = true
 tui-input.workspace = true

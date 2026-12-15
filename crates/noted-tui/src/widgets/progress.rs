@@ -52,7 +52,14 @@ mod tests {
                 // Keep both empty strings visible in the snapshot.
                 rows.push(format!(
                     "{done}/{total}: {:?} {:?}",
-                    bar(p, CELLS, &Theme { ascii }),
+                    bar(
+                        p,
+                        CELLS,
+                        &Theme {
+                            ascii,
+                            ..Default::default()
+                        }
+                    ),
                     label(p)
                 ));
             }

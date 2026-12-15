@@ -394,7 +394,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             .take(height)
             .map(|(i, text)| {
                 if i == first + sync.selected {
-                    Line::styled(text, state.shared.theme.selected())
+                    state.shared.theme.row(true, Line::from(text))
                 } else {
                     Line::from(text)
                 }
