@@ -1153,7 +1153,7 @@ pub enum RemoteError {                    // not Clone
     Protocol(String),                     // an answer this client does not understand, or a call the protocol forbids
     Io(std::io::Error),                   // #[from]; reading the body to send or writing the received one
 }
-pub struct HttpRemote { /* url, token, ureq::Agent */ }   // Clone, no Debug
+pub struct HttpRemote { /* url, token, ureq::Agent */ }   // Clone; custom Debug prints only the URL
 impl HttpRemote {
     pub fn new(url: &str, token: Option<&str>) -> Result<HttpRemote, RemoteError>;   // connects to nothing yet
 }
@@ -1416,7 +1416,7 @@ pub enum ApiError { Unauthorized, NotFound, PreconditionRequired, BadRequest(Str
                     Store(StoreError) }   // IntoResponse: the error body of §7.1
 pub async fn info(State<AppState>, Bearer) -> Result<Response, ApiError>;
 type WirePath = Result<Path<String>, PathRejection>;   // rejected path → JSON 404
-pub async fn changes(State<AppState>, Bearer, Result<Query<ChangesQuery>, QueryRejection>) -> Result<Response, ApiError>;
+pub async fn changes(State<AppState>, Bearer, Result<Query<ChangesQuery>, QueryRejection>) -> Result<Response, ApiError>; // rejected query → JSON 400
 pub async fn get_doc(State<AppState>, Bearer, WirePath) -> Result<Response, ApiError>;
 pub async fn put_doc(State<AppState>, Bearer, WirePath, HeaderMap, Body) -> Result<Response, ApiError>;
 pub async fn delete_doc(State<AppState>, Bearer, WirePath, HeaderMap) -> Result<Response, ApiError>;
