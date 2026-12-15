@@ -319,6 +319,18 @@ fn parked_show_restore_drop_and_offline_status() {
             Item::parse(&r).unwrap().title
         );
         let id = &result.parked[0].id;
+        let disk: serde_json::Value = serde_json::from_slice(
+            &fs::read(
+                store
+                    .state_dir()
+                    .join("conflicts")
+                    .join(id)
+                    .join("meta.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(disk.get("id").is_none());
         let record = read_conflict(&store, id).unwrap();
         assert_eq!(record.local, l);
         assert_eq!(record.remote, r);

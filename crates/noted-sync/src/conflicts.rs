@@ -75,8 +75,12 @@ fn meta(store: &Store, id: &str) -> Result<Parked, SyncError> {
         return Err(SyncError::NoSuchConflict(id.into()));
     }
     let path = dir.join("meta.json");
-    let record: Parked =
+    let mut fields: serde_json::Map<String, serde_json::Value> =
         state::read_json(&path)?.ok_or_else(|| invalid(&path, "missing conflict metadata"))?;
+    // The directory name is the record id (§7.4). Also accept a description with an
+    // explicit matching id, as returned by the public report and status APIs.
+    fields.entry("id").or_insert_with(|| id.into());
+    let record: Parked = serde_json::from_value(fields.into()).map_err(|e| invalid(&path, e))?;
     if record.id != id {
         return Err(invalid(&path, "conflict id does not match directory"));
     }
@@ -95,7 +99,12 @@ pub(crate) fn park(
     let stage = tempfile::tempdir_in(root)?;
     write_atomic(&stage.path().join("local"), local)?;
     write_atomic(&stage.path().join("remote"), remote)?;
-    state::write_json(&stage.path().join("meta.json"), record)?;
+    let path = stage.path().join("meta.json");
+    let mut fields = serde_json::to_value(record).map_err(|e| invalid(&path, e))?;
+    if let Some(fields) = fields.as_object_mut() {
+        fields.remove("id");
+    }
+    state::write_json(&path, &fields)?;
     fs::rename(stage.path(), dir)?;
     Ok(())
 }
