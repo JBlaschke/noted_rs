@@ -589,9 +589,11 @@ fn detail(
             header.item-heading data-item-heading {
                 (layout::breadcrumb(index,&item.id,&item.title))
                 h1 { (&item.title) }
-                div.item-toolbar { (layout::kind_glyph(item.kind))
-                @if let Some(state) = index.get(&item.id).and_then(layout::board_state) { (layout::state_badge(state)) }
-                a.btn.secondary href={"/items/" (item.id) "/edit"} { "Edit" } }
+                div.item-toolbar {
+                    (layout::kind_glyph(item.kind))
+                    @if let Some(state) = index.get(&item.id).and_then(layout::board_state) { (layout::state_badge(state)) }
+                    a.btn.secondary href={"/items/" (item.id) "/edit"} { "Edit" }
+                }
             }
             div.item-columns {
                 @if item.todo.is_some() { div.item-stages.card { (todos::stage_controls(user,item,hash)) } }
@@ -632,11 +634,11 @@ fn detail(
                     dt { "Created" } dd { (layout::timestamp(item.created)) } dt { "Last change" } dd { (layout::timestamp(item.updated)) }
                 }
                     @if let Some(todo) = &item.todo {
-            form data-state-form method="post" action=(format!("/items/{}/state", item.id)) {
-                (fields(user,hash))
-                @if todo.state == noted_core::TodoState::Cancelled { button.btn.secondary name="action" value="reopen" { "Reopen" } }
-                @else { button.btn.secondary name="action" value="cancel" { "Cancel todo" } }
-            }
+                        form data-state-form method="post" action=(format!("/items/{}/state", item.id)) {
+                            (fields(user,hash))
+                            @if todo.state == noted_core::TodoState::Cancelled { button.btn.secondary name="action" value="reopen" { "Reopen" } }
+                            @else { button.btn.secondary name="action" value="cancel" { "Cancel todo" } }
+                        }
                     }
                     details data-protect-open { summary { "Edit attributes" }
                         form method="post" action={"/items/" (item.id)} {
