@@ -2,6 +2,7 @@
 
 pub mod item;
 pub mod jsonl;
+mod stage_order;
 pub mod toml;
 
 use serde::{Deserialize, Serialize};

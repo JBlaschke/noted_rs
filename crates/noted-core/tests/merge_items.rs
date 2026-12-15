@@ -415,9 +415,23 @@ fn reordered_stage_surviving_delete_vs_edit_keeps_its_position() {
         Some(&base.to_bytes()),
         &local.to_bytes(),
         &remote.to_bytes(),
-        expected,
+        expected.clone(),
         &[],
     );
+    let mut extra = stages(&mut base)[0].clone();
+    extra.id = "added1".into();
+    stages(&mut remote).push(extra.clone());
+    stages(&mut expected).push(extra);
+    for (mine, theirs) in [(&local, &remote), (&remote, &local)] {
+        assert_item(
+            "moved survivor and other-side addition",
+            Some(&base.to_bytes()),
+            &mine.to_bytes(),
+            &theirs.to_bytes(),
+            expected.clone(),
+            &[],
+        );
+    }
 }
 
 #[test]

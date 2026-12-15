@@ -300,48 +300,25 @@ fn merge_stages(v: Versions<&[Stage]>, conflicts: &mut Vec<Conflict>) -> Vec<Sta
     {
         return stages;
     }
-    let local_positions: BTreeMap<_, _> = v
-        .local
-        .iter()
-        .enumerate()
-        .map(|(i, stage)| (stage.id.as_str(), i))
-        .collect();
-    let shared: BTreeSet<_> = v
-        .remote
-        .iter()
-        .map(|s| s.id.as_str())
-        .filter(|id| local_positions.contains_key(id))
-        .collect();
-    let order = v.map(|list| stage_order(list, &shared));
-    let base = order.base.unwrap_or_default();
-    // Membership is merged by id above. Compare only ids present on both sides:
-    // a removal alone is not a competing reorder of the remaining checklist.
-    let local_first = if order.local == order.remote {
-        // An insertion or move of a local-only survivor can extend the agreed
-        // order. A deletion alone does not change the order of surviving ids.
-        let surviving: BTreeSet<_> = stages.iter().map(|s| s.id.as_str()).collect();
-        surviving.iter().all(|id| local_positions.contains_key(id))
-            && stage_order(v.local, &surviving)
-                != stage_order(v.base.unwrap_or_default(), &surviving)
-    } else if order.remote == base {
-        true
+    let surviving: BTreeSet<_> = stages.iter().map(|s| s.id.as_str()).collect();
+    let order = v.map(|list| stage_order(list, &surviving));
+    if let Some(merged) = super::stage_order::merge(
+        order.base.as_deref().unwrap_or_default(),
+        &order.local,
+        &order.remote,
+    ) {
+        let positions: BTreeMap<_, _> = merged
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i))
+            .collect();
+        stages.sort_by_cached_key(|s| positions[s.id.as_str()]);
     } else {
-        if order.local != base {
-            conflicts.push(Conflict {
-                key: "todo.stages.order".into(),
-                local: Some(order.local.join(", ")),
-                remote: Some(order.remote.join(", ")),
-            });
-        }
-        false
-    };
-    if local_first {
-        // Stable sort keeps the other side's exclusive survivors in their own order.
-        stages.sort_by_cached_key(|s| {
-            local_positions
-                .get(s.id.as_str())
-                .copied()
-                .unwrap_or(usize::MAX)
+        // entries() already emitted remote order followed by local-only survivors.
+        conflicts.push(Conflict {
+            key: "todo.stages.order".into(),
+            local: Some(order.local.join(", ")),
+            remote: Some(order.remote.join(", ")),
         });
     }
     stages

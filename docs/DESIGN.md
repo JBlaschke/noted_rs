@@ -1952,12 +1952,13 @@ TOML NaNs compare alike, including in item extensions: the canonical writer emit
   side; an entry changed on both merges key by key; an entry removed on one side and unchanged on
   the other is removed; removed on one side and changed on the other is kept. Resource order
   is remote first, then local-only entries in local order. **Changed:** SYNC-3: compare the
-  checklist order of ids shared by local and remote against the base projected onto those ids.
-  Take a one-sided reorder; if both reorder differently, use remote order and report a
-  `todo.stages.order` conflict, parking the complete local file. Emit the chosen side's
-  surviving stages, then the other side's exclusive survivors in their own order. Default
-  to remote order on a tie; if the local sequence covers every survivor and changed their
-  order or inserted stages, it can extend the agreed shared order. `todo.state`: `cancelled` follows
+  relative order of each pair of shared checklist ids with the base and take a change by
+  either side. Jointly added ids must agree on their relative position. Place additions
+  and explicitly repositioned survivors in their gaps between the shared ids; independent
+  additions to the same gap use remote then local order. An otherwise unpositioned survivor
+  retained against deletion only because its fields changed may follow the other entries.
+  Cyclic pair choices or incompatible gaps use remote order followed by local-only survivors,
+  and report `todo.stages.order`, parking the complete local file. `todo.state`: `cancelled` follows
   the scalar rule, then `normalize()` derives the rest. Body: equal to the base on one side →
   the other side; else `diffy::merge(base, local, remote)`; if that reports a conflict the body
   is the remote body and a `Conflict` is added. If any version does not parse as an item, the
