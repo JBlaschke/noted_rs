@@ -12,6 +12,12 @@ const chrome = spawn(process.env.CHROME_BIN || '/Applications/Google Chrome.app/
 ], {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']});
 const pending = new Map();
 const closed = new Promise(resolve => chrome.once('close', resolve));
+function disconnected(error) {
+  for (const settle of pending.values()) settle({error: {message: error.message}});
+}
+chrome.on('error', disconnected);
+chrome.stdio[3].on('error', disconnected);
+chrome.on('exit', () => disconnected(Error('Chrome exited')));
 let serial = 0;
 let buffer = '';
 chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
@@ -55,6 +61,7 @@ async function tab() {
     const nav = await send('Page.navigate', {url: origin + path});
     assert.ok(!nav.errorText, `${origin}${path}: ${nav.errorText}`);
     await until(`location.pathname + location.search === ${JSON.stringify(path)} && document.readyState === 'complete'`);
+    assert.equal(await js(`performance.getEntriesByType('navigation')[0].responseStatus`), 200, path);
   }
   return {js, until, go, send};
 }
@@ -95,6 +102,10 @@ try {
   assert.ok(originalBody.startsWith('\nleft\0') && originalBody.includes('\rsolo\r\n'));
   const bodyPath = '/items/' + bodyId;
   await phone.go(bodyPath + '/edit');
+  await phone.js(`document.querySelector('textarea').value = '**Unsaved preview**'; document.querySelector('button[value=preview]').click()`);
+  await phone.until(`[...document.querySelectorAll('section strong')].some(el => el.textContent === 'Unsaved preview')`);
+  assert.equal(await storedBody(), originalBody);
+  await phone.go(bodyPath + '/edit');
   await phone.js(`document.querySelector('[name=title]').value = 'Body byte check'; document.querySelector('form[data-draft] button').click()`);
   await phone.until(`document.querySelector('main h1')?.textContent === 'Body byte check'`);
   assert.equal(await storedBody(), originalBody);
@@ -123,14 +134,14 @@ try {
   })()`);
   assert.ok(table.viewport === 320 && table.markdown === 0 && table.moved > 0 && table.focused && table.hint && table.columns === 8 && table.reachable, JSON.stringify(table));
   console.log(`320px native table: ${table.visible}px visible, ${table.content}px of columns; last link reachable`);
-  for (const width of [320, 390, 768, 1280]) {
+  for (const width of [320, 390, 768, 899, 900, 1280]) {
     for (const scheme of ['light', 'dark']) {
       await phone.send('Emulation.setDeviceMetricsOverride', {width, height: 844, deviceScaleFactor: 1, mobile: true});
       await phone.send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: scheme}]});
       for (const touch of [false, true]) {
         await phone.send('Emulation.setTouchEmulationEnabled', {enabled: touch});
         const minimum = touch ? 44 : 24;
-        for (const path of ['/login', '/board', '/tree', '/todos', '/search', '/workflows/new-user-account', item + '/edit', item]) {
+        for (const path of ['/login', '/board', '/tree', '/todos', '/search?q=account', '/workflows', '/workflows/new-user-account', '/sync', item + '/edit', item]) {
           await phone.go(path);
           if (capture.has(path) && ((width === 390 && touch) || (width === 1280 && !touch))) {
             const {data} = await phone.send('Page.captureScreenshot');
@@ -169,6 +180,52 @@ try {
 
   const list = await tab();
   const edit = await tab();
+  await phone.go('/items/new?kind=todo');
+  await phone.js(`document.querySelector('[name=title]').value='Native actions'; document.querySelector('[data-draft] button').click()`);
+  await phone.until(`document.querySelector('main h1')?.textContent === 'Native actions'`);
+  const nativePath = await phone.js('location.pathname');
+  await phone.js(`const childForm = document.querySelector('form[action="/items"]'); childForm.closest('details').open=true;
+    childForm.elements.title.value='Native child'; childForm.querySelector('button').click()`);
+  await phone.until(`[...document.querySelectorAll('main a')].some(el => el.textContent === 'Native child')`);
+  await phone.js(`const add = document.querySelector('[data-stages] button[value=add]'); add.form.elements.text.value='Final check'; add.click()`);
+  await phone.until(`document.querySelector('[role=checkbox][aria-label="Final check"]')`);
+  await phone.js(`document.querySelector('[role=checkbox][aria-label="Final check"]').click()`);
+  await phone.until(`document.querySelector('[role=checkbox][aria-label="Final check"][aria-checked=true]')`);
+  const nativeButton = `document.querySelector('form[action="${nativePath}/advance"] button')`;
+  for (const path of ['/todos?view=open','/board']) {
+    if (path === '/board') {
+      await phone.go(nativePath);
+      await phone.js(`document.querySelector('[role=checkbox]').click()`);
+      await phone.until(`document.querySelector('[role=checkbox][aria-checked=false]')`);
+    }
+    await phone.go(path);
+    const before = await phone.js('performance.timeOrigin');
+    await phone.js(`${nativeButton}.click()`);
+    await phone.until(`performance.timeOrigin !== ${before} && document.readyState === 'complete' && location.pathname+location.search === '${path}' && !${nativeButton}`);
+    await phone.go(nativePath);
+    assert.equal(await phone.js(`document.querySelector('[data-stages] progress').value`), 2);
+  }
+  const reader = '01M9FFQXW3BXVFA0N05TY65W3N';
+  const column = `document.querySelector('[data-item="${reader}"]').closest('details').querySelector('summary').textContent`;
+  for (const page of [list,edit]) {
+    await page.go('/board');
+    await page.until(`document.querySelector('[data-message]') && ${column}.includes('Not started')`);
+  }
+  const boardOrigins = await Promise.all([list,edit].map(page => page.js('performance.timeOrigin')));
+  await list.send('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await list.send('Emulation.setTouchEmulationEnabled', {enabled:true});
+  const point = await list.js(`(() => {
+    const button = document.querySelector('[data-item="${reader}"] [data-advance-form] button');
+    button.scrollIntoView({block:'center'});
+    const r = button.getBoundingClientRect();
+    return {x:r.x + r.width/2, y:r.y + r.height/2};
+  })()`);
+  await list.send('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[point]});
+  await list.send('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
+  for (const [i,page] of [list,edit].entries()) {
+    await page.until(`${column}.includes('Done')`);
+    assert.equal(await page.js('performance.timeOrigin'), boardOrigins[i]);
+  }
   await list.go('/todos?view=active');
   const card = `document.querySelector('[data-item="${item.split('/').pop()}"]')`;
   await list.until(card);

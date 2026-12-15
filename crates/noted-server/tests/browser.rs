@@ -24,6 +24,12 @@ async fn dashboard_screenshots() {
     let temp = tempfile::tempdir().unwrap();
     copy_tree(&root.join("../../tests/fixtures/store-basic"), temp.path());
     let store = Store::open(temp.path()).unwrap();
+    // Expose the Sync page; viewing its status does not contact the remote.
+    fs::write(
+        store.state_dir().join("local.toml"),
+        "device='browser'\n[remote]\nurl='http://127.0.0.1:1'\nauto_sync=false\n",
+    )
+    .unwrap();
     let mut parent = "01M9SY6DNVZS8JAG15ZS5YMNRZ".parse().unwrap();
     for depth in 0..8 {
         let child = ops::NewItem {
