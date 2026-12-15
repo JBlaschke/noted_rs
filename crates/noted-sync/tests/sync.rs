@@ -1007,13 +1007,29 @@ fn wrong_identity_writes_nothing_and_credentials_stay_private() {
 
 #[test]
 fn repair_corrupt_blob_before_pushing_a_new_reference_to_agreed_metadata() {
+    check_blob_repair(|raw| fs::write(raw, b"damaged").unwrap());
+}
+
+#[test]
+fn repair_oversized_blob_before_pushing_a_new_reference_to_agreed_metadata() {
+    check_blob_repair(|raw| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(raw)
+            .unwrap()
+            .set_len(limits::MAX_BLOB_BYTES + 1)
+            .unwrap();
+    });
+}
+
+fn check_blob_repair(damage: impl FnOnce(&Path)) {
     let site = Site::new();
     let content = b"verified original";
     let h = blob(&site.server, content);
     let laptop = site.clone("laptop");
     let meta = DocPath::blob_meta(&h);
     let raw = site.server.dir().join(meta.as_str()).with_extension("");
-    fs::write(&raw, b"damaged").unwrap();
+    damage(&raw);
     let (path, bytes) = note("reference\n");
     let mut item = Item::parse(&bytes).unwrap();
     item.resources.push(noted_core::Resource {

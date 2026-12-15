@@ -371,15 +371,20 @@ impl Remote for HttpRemote {
     }
 
     fn has_blob(&self, h: &Hash) -> Result<bool, RemoteError> {
-        let res = self.send(self.request("HEAD", &format!("/blobs/{h}")), ())?;
-        if res.status() == 422 {
-            // HEAD suppresses the error body. Confirm the protocol's invalid-blob answer
-            // before allowing a repair; the blob might also have been repaired meanwhile.
-            return match self.get_blob(h, &mut io::sink()) {
+        let route = format!("/blobs/{h}");
+        let mut res = self.send(self.request("HEAD", &route), ())?;
+        if matches!(res.status().as_u16(), 413 | 422) {
+            // HEAD has no diagnostic body. GET verifies the file before sending headers;
+            // if already repaired we need only its status, never the successful body.
+            res = self.send(self.request("GET", &route), ())?;
+            return match self.checked(res, None, &[200, 404]) {
+                Err(RemoteError::Rejected {
+                    status: 413, code, ..
+                }) if code == proto::code::TOO_LARGE => Ok(false),
                 Err(RemoteError::Rejected {
                     status: 422, code, ..
                 }) if code == proto::code::INVALID => Ok(false),
-                other => other,
+                other => other.map(|r| r.status() == 200),
             };
         }
         Ok(self.checked(res, None, &[200, 404])?.status() == 200)
