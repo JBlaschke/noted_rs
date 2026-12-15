@@ -115,6 +115,7 @@ try {
   const timeOrigin = await phone.js('performance.timeOrigin');
   await phone.js(`document.querySelector('form[action="${action}"] button[name=status]').click()`);
   await phone.until(`${select}?.value === 'done'`);
+  await phone.until(`document.querySelector('.tree-sidebar progress').value === 9`);
   await list.until(`${select} === null`);
   assert.equal(await phone.js('performance.timeOrigin'), timeOrigin);
   assert.ok(await phone.js(`Array.from(document.querySelectorAll('.item-content input[name=hash]')).every(el => el.value === ${select}.form.elements.hash.value && el.value !== '${observed}')`));
@@ -145,6 +146,55 @@ try {
   await phone.until(`document.querySelector('[role=status]').textContent.includes('changed elsewhere')`);
   assert.ok(await phone.js(`note.isConnected && note.value === 'Inline draft' && confirm.open && confirm.isConnected && confirm.querySelector('[name=hash]').value === note.form.elements.hash.value && ${select}.value === 'done'`));
   console.log('Intervening inline edit and open delete confirmation survived an in-flight refresh');
+
+  await phone.go('/items/new?kind=todo');
+  await phone.js(`document.querySelector('[name=title]').value = 'Phone checklist';
+    document.querySelector('.item-editor button').click()`);
+  await phone.until(`document.querySelector('.item-content h2')?.textContent === 'Phone checklist'`);
+  await phone.js(`const stageName = document.querySelector('.todo-stages > form [name=text]');
+    const original = stageName.form.elements.hash.value;
+    stageName.value = 'Retain this stage draft'; stageName.dispatchEvent(new Event('input',{bubbles:true}));
+    document.querySelector('.stage-row button[name=status]').click()`);
+  await phone.until(`document.querySelector('.stage-row select')?.value === 'done' &&
+    document.querySelector('.item-content > .progress').textContent.trim() === '1/1'`);
+  const local = await phone.js(`({draft: stageName.value, connected: stageName.isConnected,
+    originalHash: stageName.form.elements.hash.value === original,
+    summary: document.querySelector('.todo-stages > p').textContent.trim().replace(/\\s+/g, ' '),
+    savedHash: document.querySelector('.stage-row select').form.elements.hash.value !== original})`);
+  assert.deepEqual(local, {draft: 'Retain this stage draft', connected: true, originalHash: true,
+    summary: 'done 1/1', savedHash: true});
+  console.log('390px local Done showed done and 1/1 while the add-stage form retained its draft and hash');
+  const simple = await phone.js('location.pathname');
+  await phone.go('/todos?view=done');
+  await phone.js(`const filter = document.querySelector('[name=q]'); filter.value = 'Pending filter';
+    filter.dispatchEvent(new Event('input', {bubbles:true}));
+    const stage = document.querySelector('form[action^="${simple}/stages/"] select');
+    stage.value = 'not_started'; stage.form.requestSubmit()`);
+  await phone.until(`!document.querySelector('form[action^="${simple}/stages/"]')`);
+  assert.equal(await phone.js(`document.querySelector('[name=q]').value`), 'Pending filter');
+
+  await list.go('/todos?view=open');
+  await list.js(`const send = window.fetch; let posts = 0;
+    window.fetch = async (...args) => {
+      if (args[1]?.method !== 'POST') return send(...args);
+      ++posts;
+      const result = await send(...args);
+      if (posts === 1) await new Promise(resolve => window.finishPost = resolve);
+      return result;
+    };
+    function unfinished(article) {
+      return [...article.querySelectorAll('.stage-row')].find(row => row.querySelector('select').value !== 'done').querySelector('button[name=status]');
+    }
+    const [first, second] = [...document.querySelectorAll('article')].slice(0,2).map(unfinished);
+    const firstAction = first.form.getAttribute('action'), secondAction = second.form.getAttribute('action');
+    first.click(); second.click()`);
+  await list.until(`typeof window.finishPost === 'function'`);
+  assert.ok(await list.js(`posts === 1 && second.disabled && document.querySelector('[role=status]').textContent === 'saving stage…'`));
+  await list.js('window.finishPost()');
+  await list.until(`document.querySelector('form[action="' + firstAction + '"] select')?.value === 'done' || !document.querySelector('form[action="' + firstAction + '"]')`);
+  await list.js(`document.querySelector('form[action="' + secondAction + '"] button[name=status]').click()`);
+  await list.until(`posts === 2 && (document.querySelector('form[action="' + secondAction + '"] select')?.value === 'done' || !document.querySelector('form[action="' + secondAction + '"]'))`);
+  console.log('A delayed first POST disabled the second todo action with feedback; its next enabled click saved');
 } finally {
   chrome.kill();
 }
