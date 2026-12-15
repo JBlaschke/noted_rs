@@ -1016,11 +1016,18 @@ Rules of the ops:
   log. An op that has no matching event type (a new title, a stage rename) appends none. A stale
   `expect` gives `OpError::Store(StoreError::Stale { .. })` and changes nothing.
 * `create_item` and `move_item` take the index to find the position key between the new
-  neighbours. `create_item` has no `expect`: the id is fresh.
+  neighbours. `create_item` has no `expect`: the id is fresh. Check the resulting order by
+  `(position, id)`, excluding the moved item when finding its neighbours. With tied or
+  hand-written keys, using a neighbour's key may still put the item in the exact place by id.
+  If no valid key can put that id there without reordering other items, return `Invalid` for
+  `position` before writing. Do not silently place the item elsewhere.
 * `move_item` refuses to put an item under itself or a descendant (`Cycle`). `delete_item` with
   `DeleteMode::Subtree` deletes descendants too; `DeleteMode::Reparent` moves the children to
   the deleted item's parent, in its place, first. Both also delete the event logs. The returned
-  changes are those of every item file the op touched (deleted or moved).
+  changes are those of every item file the op touched (deleted or moved). `delete_item` gets
+  the root's expected hash from the supplied `Index` entry. A form or view with its own saved
+  hash checks it against that same snapshot before calling. Check the affected item versions
+  before changing children or logs; a stale delete must leave the subtree intact.
 * `set_cancelled(false)` reopens a todo; its state is then derived again (§4.3).
 * `remove_resource` leaves an archived blob in the store. `set_archive` sets `archive` and
   `archived_at`, and the resource's title to `title` when it has none.
