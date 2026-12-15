@@ -16,38 +16,48 @@ pub(super) struct DirectoryCookies(HashMap<PathBuf, HashMap<OsString, u64>>);
 
 impl DirectoryCookies {
     pub(super) fn contains(&mut self, dir: &Path, name: &OsStr) -> io::Result<bool> {
-        let mut file = File::open(dir)?;
-        let offsets = self
-            .0
-            .entry(dir.to_owned())
-            .or_insert_with(|| offsets(&file));
-        if let Some(offset) = offsets.get(name)
-            && file.seek(SeekFrom::Start(*offset)).is_ok()
+        if let Some(&offset) = self.0.get(dir).and_then(|hints| hints.get(name))
+            && matches_at(dir, offset, name)?
         {
-            let mut buf = [MaybeUninit::uninit(); 512];
-            if let Some(Ok(entry)) = RawDir::new(file, &mut buf).next()
-                && entry.file_name().to_bytes() == name.as_bytes()
+            return Ok(true);
+        }
+        // Reopen by path: a replaced or reorganized directory may invalidate every hint.
+        // Even a newly populated table only tells us where to make the live observation.
+        let file = File::open(dir)?;
+        #[cfg(test)]
+        super::lookup_scans::record(dir);
+        if let Ok(hints) = offsets(&file) {
+            let offset = hints.get(name).copied();
+            self.0.insert(dir.to_owned(), hints);
+            if let Some(offset) = offset
+                && matches_at(dir, offset, name)?
             {
                 return Ok(true);
             }
         }
-        // The directory may have changed, been replaced, or not support seeking. Neither
-        // a missing hint nor an obsolete position tells us the name is absent.
         super::listed_name(dir, name)
     }
 }
 
-fn offsets(file: &File) -> HashMap<OsString, u64> {
+fn matches_at(dir: &Path, offset: u64, name: &OsStr) -> io::Result<bool> {
+    let mut file = File::open(dir)?;
+    let mut buf = [MaybeUninit::uninit(); 512];
+    Ok(file.seek(SeekFrom::Start(offset)).is_ok()
+        && matches!(RawDir::new(file, &mut buf).next(), Some(Ok(entry)) if entry.file_name().to_bytes() == name.as_bytes()))
+}
+
+fn offsets(file: &File) -> io::Result<HashMap<OsString, u64>> {
     let mut hints = HashMap::new();
     let mut buf = [MaybeUninit::uninit(); 8192];
-    let mut entries = RawDir::new(file, &mut buf);
     let mut offset = 0;
-    while let Some(Ok(entry)) = entries.next() {
+    let mut entries = RawDir::new(file, &mut buf);
+    while let Some(entry) = entries.next() {
+        let entry = entry?;
         let name = OsStr::from_bytes(entry.file_name().to_bytes());
         hints.insert(name.to_owned(), offset);
         offset = entry.next_entry_cookie();
     }
-    hints
+    Ok(hints)
 }
 
 #[cfg(test)]

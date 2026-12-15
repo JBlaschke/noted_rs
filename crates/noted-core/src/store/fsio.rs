@@ -28,12 +28,38 @@ fn unexpected(path: &Path) -> io::Error {
 }
 
 fn listed_name(dir: &Path, name: &OsStr) -> io::Result<bool> {
+    #[cfg(all(test, target_os = "linux"))]
+    lookup_scans::record(dir);
     for entry in fs::read_dir(dir)? {
         if entry?.file_name() == name {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) mod lookup_scans {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    type Counts = BTreeMap<PathBuf, usize>;
+    thread_local! { static COUNTS: RefCell<Option<Counts>> = const { RefCell::new(None) }; }
+
+    pub(super) fn record(dir: &Path) {
+        COUNTS.with_borrow_mut(|counts| {
+            if let Some(counts) = counts {
+                *counts.entry(dir.to_owned()).or_default() += 1;
+            }
+        });
+    }
+
+    pub(in crate::store) fn measure(f: impl FnOnce()) -> Counts {
+        COUNTS.set(Some(Counts::new()));
+        f();
+        COUNTS.take().unwrap()
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -113,20 +139,49 @@ fn open_candidate(path: Option<PathBuf>) -> io::Result<Option<File>> {
     }
 }
 
-/// Linux directory cookies locate a fresh name observation without rescanning all siblings.
-pub(super) fn bulk_opener(root: &Path) -> impl FnMut(&Path) -> io::Result<Option<File>> {
+/// Reuse Linux directory positions, never a previously observed spelling or file type.
+#[derive(Default)]
+pub(super) struct ExactNames {
     #[cfg(target_os = "linux")]
-    {
-        let mut cookies = dir_cookies::DirectoryCookies::default();
-        move |relative| {
-            let path = checked_path(root, relative, false, |dir, name| {
-                cookies.contains(dir, name)
-            })?;
-            open_candidate(path)
+    cookies: Option<dir_cookies::DirectoryCookies>,
+}
+
+impl ExactNames {
+    pub(super) fn for_bulk(bulk: bool) -> Self {
+        #[cfg(not(target_os = "linux"))]
+        let _ = bulk;
+        Self {
+            #[cfg(target_os = "linux")]
+            cookies: bulk.then(dir_cookies::DirectoryCookies::default),
         }
     }
-    #[cfg(not(target_os = "linux"))]
-    move |relative| open_exact(root, relative)
+
+    pub(super) fn candidate(
+        &mut self,
+        root: &Path,
+        relative: &Path,
+    ) -> io::Result<Option<PathBuf>> {
+        #[cfg(target_os = "linux")]
+        if let Some(cookies) = &mut self.cookies {
+            return checked_path(root, relative, false, |dir, name| {
+                cookies.contains(dir, name)
+            });
+        }
+        candidate(root, relative)
+    }
+
+    pub(super) fn file_path(&mut self, root: &Path, relative: &Path) -> io::Result<PathBuf> {
+        self.candidate(root, relative)?.ok_or_else(alias)
+    }
+
+    pub(super) fn open(&mut self, root: &Path, relative: &Path) -> io::Result<Option<File>> {
+        open_candidate(self.candidate(root, relative)?)
+    }
+}
+
+pub(super) fn bulk_opener(root: &Path) -> impl FnMut(&Path) -> io::Result<Option<File>> {
+    let mut names = ExactNames::for_bulk(true);
+    move |relative| names.open(root, relative)
 }
 
 fn alias() -> io::Error {
@@ -141,9 +196,13 @@ pub(super) fn file_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
 }
 
 pub(super) fn create_dir(root: &Path, relative: &Path) -> io::Result<PathBuf> {
-    let dir = checked_path(root, relative, true, listed_name)?.ok_or_else(alias)?;
+    let dir = dir_path(root, relative)?;
     fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+pub(super) fn dir_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+    checked_path(root, relative, true, listed_name)?.ok_or_else(alias)
 }
 
 pub(super) fn read_dir_exact(root: &Path, relative: &Path) -> io::Result<Option<fs::ReadDir>> {
