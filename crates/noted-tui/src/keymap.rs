@@ -1,0 +1,298 @@
+//! The keys of §9 as data. The Help view is generated from [`BINDINGS`], so it cannot drift.
+
+// Stub of WP-00: WP-20 implements this file and removes this attribute.
+#![allow(unused_variables, dead_code)]
+
+use crossterm::event::KeyEvent;
+
+use crate::app::ViewId;
+
+/// What a key asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Action {
+    /// Move the selection up.
+    Up,
+    /// Move the selection down.
+    Down,
+    /// Collapse the row, or go to its parent.
+    Collapse,
+    /// Expand the row.
+    Expand,
+    /// Go to the first row.
+    First,
+    /// Go to the last row.
+    Last,
+    /// Open the selected item, link or conflict.
+    Open,
+    /// Return to the view before this one, or close what is open.
+    Back,
+    /// Add a note as a sibling of the selected item.
+    AddSibling,
+    /// Add a note as a child of the selected item.
+    AddChild,
+    /// Add a todo (asks for a workflow).
+    AddTodo,
+    /// Rename the selected item or stage.
+    Rename,
+    /// Open the item in the editor.
+    Edit,
+    /// Tick the selected stage or, on a todo row, its next open stage.
+    Tick,
+    /// Choose a status for the selected stage.
+    SetStatus,
+    /// Move the item to a new parent.
+    Move,
+    /// Move the item or stage one place down among its siblings.
+    ReorderDown,
+    /// Move the item or stage one place up among its siblings.
+    ReorderUp,
+    /// Delete the selected item, stage or resource (asks first).
+    Delete,
+    /// Open the selected resource or link.
+    OpenLink,
+    /// Copy a `noted:` link to the item.
+    CopyLink,
+    /// Run sync now.
+    SyncNow,
+    /// Go to the next tab or pane.
+    NextTab,
+    /// Go to the previous tab or pane.
+    PrevTab,
+    /// Change the sort order (Todos).
+    Sort,
+    /// Filter by a tag (Todos).
+    FilterTag,
+    /// Archive the selected resource (Item).
+    Archive,
+    /// Restore the selected parked conflict (Sync).
+    Restore,
+    /// Show the Tree view.
+    ViewTree,
+    /// Show the Todos view.
+    ViewTodos,
+    /// Show the Search view.
+    ViewSearch,
+    /// Show the Sync view.
+    ViewSync,
+    /// Show the Help view.
+    ViewHelp,
+    /// Quit.
+    Quit,
+}
+
+/// Where a binding applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// In every view, after the view itself did not use the key.
+    Global,
+    /// In the views listed.
+    Views(&'static [ViewId]),
+}
+
+/// One line of the keymap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Binding {
+    /// The keys as the help shows them, separated by spaces: `j`, `Down`, `Enter`, `Space`,
+    /// `Esc`, `Tab`, `S-Tab`. A single character is that character key, case included.
+    pub keys: &'static str,
+    /// What they ask for.
+    pub action: Action,
+    /// Where.
+    pub scope: Scope,
+    /// The help text.
+    pub help: &'static str,
+}
+
+const LISTS: &[ViewId] = &[
+    ViewId::Tree,
+    ViewId::Todos,
+    ViewId::Item,
+    ViewId::Search,
+    ViewId::Sync,
+];
+const TREE: &[ViewId] = &[ViewId::Tree];
+const TODOS: &[ViewId] = &[ViewId::Todos];
+const ITEM: &[ViewId] = &[ViewId::Item];
+const SYNC: &[ViewId] = &[ViewId::Sync];
+const ITEMS: &[ViewId] = &[ViewId::Tree, ViewId::Todos, ViewId::Item];
+const TREE_ITEM: &[ViewId] = &[ViewId::Tree, ViewId::Item];
+const TODOS_ITEM: &[ViewId] = &[ViewId::Todos, ViewId::Item];
+
+const fn bind(keys: &'static str, action: Action, scope: Scope, help: &'static str) -> Binding {
+    Binding {
+        keys,
+        action,
+        scope,
+        help,
+    }
+}
+
+/// The keymap of §9. In the Search view the text field takes every character key, so only
+/// the bindings on named keys apply there.
+pub const BINDINGS: &[Binding] = &[
+    bind("j Down", Action::Down, Scope::Views(LISTS), "move down"),
+    bind("k Up", Action::Up, Scope::Views(LISTS), "move up"),
+    bind("g Home", Action::First, Scope::Views(LISTS), "first row"),
+    bind("G End", Action::Last, Scope::Views(LISTS), "last row"),
+    bind(
+        "h Left",
+        Action::Collapse,
+        Scope::Views(TREE),
+        "collapse, or go to the parent",
+    ),
+    bind("l Right", Action::Expand, Scope::Views(TREE), "expand"),
+    bind("Enter", Action::Open, Scope::Views(LISTS), "open"),
+    bind("Esc", Action::Back, Scope::Global, "back"),
+    bind(
+        "a",
+        Action::AddSibling,
+        Scope::Views(TREE),
+        "add a note after this one",
+    ),
+    bind(
+        "A",
+        Action::AddChild,
+        Scope::Views(TREE_ITEM),
+        "add a note below this one",
+    ),
+    bind(
+        "t",
+        Action::AddTodo,
+        Scope::Views(TREE_ITEM),
+        "add a todo (asks for a workflow)",
+    ),
+    bind("r", Action::Rename, Scope::Views(ITEMS), "rename"),
+    bind("e", Action::Edit, Scope::Views(ITEMS), "edit in $EDITOR"),
+    bind(
+        "Space",
+        Action::Tick,
+        Scope::Views(ITEMS),
+        "tick the stage, or the next open stage",
+    ),
+    bind(
+        "s",
+        Action::SetStatus,
+        Scope::Views(TODOS_ITEM),
+        "choose a stage status",
+    ),
+    bind(
+        "m",
+        Action::Move,
+        Scope::Views(TREE),
+        "move to a new parent",
+    ),
+    bind(
+        "J",
+        Action::ReorderDown,
+        Scope::Views(TREE_ITEM),
+        "move down among siblings",
+    ),
+    bind(
+        "K",
+        Action::ReorderUp,
+        Scope::Views(TREE_ITEM),
+        "move up among siblings",
+    ),
+    bind(
+        "d",
+        Action::Delete,
+        Scope::Views(ITEMS),
+        "delete (asks first)",
+    ),
+    bind(
+        "o",
+        Action::OpenLink,
+        Scope::Views(TREE_ITEM),
+        "open a resource or link",
+    ),
+    bind(
+        "y",
+        Action::CopyLink,
+        Scope::Views(ITEMS),
+        "copy a noted: link",
+    ),
+    bind(
+        "Tab",
+        Action::NextTab,
+        Scope::Views(TODOS_ITEM),
+        "next tab or section",
+    ),
+    bind(
+        "S-Tab",
+        Action::PrevTab,
+        Scope::Views(TODOS_ITEM),
+        "previous tab or section",
+    ),
+    bind(
+        "z",
+        Action::Sort,
+        Scope::Views(TODOS),
+        "change the sort order",
+    ),
+    bind("#", Action::FilterTag, Scope::Views(TODOS), "filter by tag"),
+    bind(
+        "x",
+        Action::Archive,
+        Scope::Views(ITEM),
+        "archive the selected link",
+    ),
+    bind(
+        "R",
+        Action::Restore,
+        Scope::Views(SYNC),
+        "restore the parked version",
+    ),
+    bind(
+        "d",
+        Action::Delete,
+        Scope::Views(SYNC),
+        "drop the parked version (asks first)",
+    ),
+    bind("u", Action::SyncNow, Scope::Global, "sync now"),
+    bind("1", Action::ViewTree, Scope::Global, "tree"),
+    bind("2", Action::ViewTodos, Scope::Global, "todos"),
+    bind("/", Action::ViewSearch, Scope::Global, "search"),
+    bind("S", Action::ViewSync, Scope::Global, "sync"),
+    bind("?", Action::ViewHelp, Scope::Global, "help"),
+    bind("q", Action::Quit, Scope::Global, "quit"),
+];
+
+/// The action of a key in a view: the first binding of [`BINDINGS`] whose scope names the
+/// view and whose keys include it; global bindings are not looked at.
+pub fn action(view: ViewId, key: KeyEvent) -> Option<Action> {
+    todo!()
+}
+
+/// The action of a key in the global bindings.
+pub fn global_action(key: KeyEvent) -> Option<Action> {
+    todo!()
+}
+
+/// The bindings that apply in a view, its own first, then the global ones; what Help lists.
+pub fn bindings_for(view: ViewId) -> Vec<&'static Binding> {
+    todo!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_view_binds_a_key_twice() {
+        for view in ViewId::ALL {
+            let mut seen = Vec::new();
+            for binding in BINDINGS {
+                let Scope::Views(views) = binding.scope else {
+                    continue;
+                };
+                if !views.contains(&view) {
+                    continue;
+                }
+                for key in binding.keys.split(' ') {
+                    assert!(!seen.contains(&key), "{view:?} binds {key} twice");
+                    seen.push(key);
+                }
+            }
+        }
+    }
+}
