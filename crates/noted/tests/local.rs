@@ -84,17 +84,21 @@ fn archive_selectors_partial_failure_and_identical_refresh() {
         c.env("NOTED_ARCHIVE_COMMAND", &argv);
         c
     };
-    let good = "https://1.1.1.1/page";
-    let refused = "http://127.0.0.1/refused";
+    let good = "https://1.1.1.1/page?fixture=synthetic-choice";
+    let refused = "http://127.0.0.1/refused?fixture=synthetic-choice";
     run(&["link", id, refused, "--archive"])
         .assert()
         .failure()
         .stderr(contains("added; archiving failed"));
     run(&["link", id, good]).assert().success();
-    run(&["archive", id])
+    let partial = run(&["-vvv", "archive", id])
         .assert()
         .failure()
         .stderr(contains("1 of 2 links archived"));
+    let output = partial.get_output();
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("synthetic-choice"));
+    }
     let store = noted_core::Store::open(d).unwrap();
     let id_value = id.parse().unwrap();
     let snapshot = || noted_core::ops::load_item(&store, &id_value).unwrap();

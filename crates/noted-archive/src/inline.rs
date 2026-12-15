@@ -75,13 +75,16 @@ impl Assets<'_> {
         if let Some(cached) = self.cache.get(url) {
             return cached.clone();
         }
-        let result = (self.fetch)(url).and_then(|fetched| {
-            if fetched.asset.body.len() as u64 > ARCHIVE_MAX_ASSET_BYTES {
-                Err(format!("asset exceeds {ARCHIVE_MAX_ASSET_BYTES} bytes"))
-            } else {
-                Ok(Rc::new(fetched))
-            }
-        });
+        let result = crate::guard::validate_url(url)
+            .map_err(|err| err.to_string())
+            .and_then(|()| (self.fetch)(url))
+            .and_then(|fetched| {
+                if fetched.asset.body.len() as u64 > ARCHIVE_MAX_ASSET_BYTES {
+                    Err(format!("asset exceeds {ARCHIVE_MAX_ASSET_BYTES} bytes"))
+                } else {
+                    Ok(Rc::new(fetched))
+                }
+            });
         let cached = match result {
             Ok(asset) => {
                 if asset.url != *url {
@@ -92,7 +95,8 @@ impl Assets<'_> {
                 Some(asset)
             }
             Err(reason) => {
-                self.warnings.push(format!("{url}: {reason}"));
+                self.warnings
+                    .push(format!("{}: {reason}", crate::guard::display_url(url)));
                 None
             }
         };
@@ -211,7 +215,8 @@ impl Assets<'_> {
 
     fn warn_import(&mut self, url: &Url, reason: &str) {
         if self.warned_imports.insert(url.clone()) {
-            self.warnings.push(format!("{url}: {reason}"));
+            self.warnings
+                .push(format!("{}: {reason}", crate::guard::display_url(url)));
         }
     }
 
@@ -254,8 +259,7 @@ impl Assets<'_> {
             Ok(url) if url.scheme() != "data" => Ok(Some(url)),
             Ok(_) => Ok(None),
             Err(err) => {
-                self.warnings
-                    .push(format!("invalid asset URL {raw}: {err}"));
+                self.warnings.push(format!("invalid asset URL: {err}"));
                 Err(())
             }
         }
@@ -401,7 +405,7 @@ pub(crate) fn inline_resolved(
         let candidates = node.attr("srcset").unwrap_or_default();
         node.set_attr("srcset", &assets.srcset(&candidates, &base));
     }
-    let comment_url = source.as_str().replace('>', "%3E");
+    let comment_url = crate::guard::display_url(source).replace('>', "%3E");
     Inlined {
         html: format!(
             "{}\n<!-- archived from {comment_url} at {at} -->",

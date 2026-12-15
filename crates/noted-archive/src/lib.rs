@@ -83,7 +83,7 @@ pub struct Archived {
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveError {
     /// Not an absolute `http` or `https` URL.
-    #[error("{0:?} is not an http or https URL")]
+    #[error("invalid archive URL: {0}")]
     BadUrl(String),
     /// The host resolves to an address that the address rules refuse (§8 step 1).
     #[error("{url} is at {addr}, which is not a public address")]
@@ -147,7 +147,11 @@ pub fn archive_url(
     url: &str,
     opts: &ArchiveOptions,
 ) -> Result<Archived, ArchiveError> {
-    archive_url_with(store, url, opts, &HttpFetcher::new())
+    // Protocol and HTML parser traces can include the request target and original markup.
+    // Only the archiver's diagnostics are suitable for forwarding to the user.
+    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
+        archive_url_with(store, url, opts, &HttpFetcher::new())
+    })
 }
 
 /// As [`archive_url`], with the HTTP layer given by the caller; tests pass canned responses.
@@ -163,7 +167,8 @@ pub fn archive_url_with(
         opts,
         fetcher,
     };
-    let url = Url::parse(url).map_err(|_| ArchiveError::BadUrl(url.into()))?;
+    let mut url = Url::parse(url).map_err(|err| ArchiveError::BadUrl(err.to_string()))?;
+    url.set_fragment(None);
     let (url, mut asset, title, warnings) = if opts.command.is_empty() {
         let inline::Fetched {
             url,
@@ -293,14 +298,12 @@ impl Download<'_> {
 
     fn addresses(&self, url: &Url) -> Result<Vec<IpAddr>, ArchiveError> {
         let timeout = self.time_left()?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(ArchiveError::BadUrl(url.to_string()));
-        }
+        guard::validate_url(url)?;
         let addrs = match url.host() {
             Some(Host::Domain(host)) => self.fetcher.resolve_with_timeout(host, timeout)?,
             Some(Host::Ipv4(ip)) => vec![ip.into()],
             Some(Host::Ipv6(ip)) => vec![ip.into()],
-            None => return Err(ArchiveError::BadUrl(url.to_string())),
+            None => return Err(ArchiveError::BadUrl("missing host".into())),
         };
         guard::check(url, &addrs, self.opts.allow_private)?;
         Ok(addrs)
@@ -345,16 +348,17 @@ impl Download<'_> {
                         return Err(ArchiveError::TooManyRedirects);
                     }
                     let location = response.location.ok_or_else(|| ArchiveError::Fetch {
-                        url: url.to_string(),
+                        url: guard::display_url(&url),
                         reason: "redirect without location".into(),
                     })?;
                     url = url
                         .join(&location)
-                        .map_err(|_| ArchiveError::BadUrl(location))?;
+                        .map_err(|err| ArchiveError::BadUrl(err.to_string()))?;
+                    url.set_fragment(None);
                 }
                 status => {
                     return Err(ArchiveError::Http {
-                        url: url.to_string(),
+                        url: guard::display_url(&url),
                         status,
                     });
                 }

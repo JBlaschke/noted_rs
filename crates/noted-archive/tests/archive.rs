@@ -74,6 +74,86 @@ fn bytes(s: &Store, hash: &Hash) -> Vec<u8> {
 }
 
 #[test]
+fn request_queries_are_preserved_but_generated_provenance_and_errors_are_minimal() {
+    let (_dir, s) = store();
+    let mut net = Canned::default();
+    net.redirect("/entry", "/page?pick=synthetic-page#synthetic-fragment");
+    net.ok("/page", "text/html", br#"<img src='art?pick=synthetic-image'><img src='missing?pick=synthetic-missing'><a href='read?section=original#part'>read</a>"#);
+    net.ok("/art", "image/png", b"fixture");
+    net.route("/missing", 404, None, "text/plain", b"");
+    let page = archive_url_with(
+        &s,
+        "https://site.test/entry?pick=synthetic-entry",
+        &Default::default(),
+        &net,
+    )
+    .unwrap();
+    let queries: Vec<_> = net
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            assert!(r.url.fragment().is_none());
+            r.url.query().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(
+        queries,
+        [
+            "pick=synthetic-entry",
+            "pick=synthetic-page",
+            "pick=synthetic-image",
+            "pick=synthetic-missing"
+        ]
+    );
+    let html = String::from_utf8(bytes(&s, &page.blob)).unwrap();
+    assert!(html.contains("archived from https://site.test/page at"));
+    assert!(html.contains("href=\"read?section=original#part\""));
+    assert!(html.contains("data:image/png;base64,"));
+    assert_eq!(page.warnings.len(), 1);
+    assert!(page.warnings[0].contains("/missing answered 404"));
+    assert!(!html.contains("synthetic-"));
+    assert!(!page.warnings[0].contains("synthetic-"));
+}
+
+#[test]
+fn userinfo_is_refused_at_entry_redirect_and_asset_before_get() {
+    let (_dir, s) = store();
+    let mut net = Canned::default();
+    let private =
+        "https://synthetic-user:synthetic-pass@site.test/art?synthetic-query#synthetic-fragment";
+    net.redirect("/", private);
+    for (url, count) in [(private, 0), (ORIGIN, 1)] {
+        let error = archive_url_with(&s, url, &Default::default(), &net)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("userinfo"));
+        assert!(!error.contains("synthetic-"));
+        assert_eq!(net.requests.lock().unwrap().len(), count);
+    }
+    net.ok(
+        "/",
+        "text/html",
+        format!("<link rel='stylesheet' href='{private}'><img src='bounce'>").as_bytes(),
+    );
+    net.redirect("/bounce", private);
+    let page = archive_url_with(&s, ORIGIN, &Default::default(), &net).unwrap();
+    assert_eq!(net.requests.lock().unwrap().len(), 3);
+    assert_eq!(page.warnings.len(), 2);
+    assert!(
+        page.warnings
+            .iter()
+            .all(|w| w.contains("userinfo") && !w.contains("synthetic-"))
+    );
+    assert!(
+        !String::from_utf8(bytes(&s, &page.blob))
+            .unwrap()
+            .contains("synthetic-")
+    );
+}
+
+#[test]
 fn redirected_html_and_stylesheet_use_effective_bases_and_deduplicate() {
     let (_dir, s) = store();
     let mut net = Canned::default();
