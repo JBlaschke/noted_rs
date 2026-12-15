@@ -11,6 +11,7 @@ use noted_core::{Expect, Index, ItemId, Kind, StageStatus, TodoState};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
+    style::Stylize,
     text::Line,
     widgets::{Block, Borders, Paragraph, Wrap},
 };
@@ -189,6 +190,7 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
     let observed = ObservedIndex(state.shared.index.clone());
     let index = &observed.0;
     let selected = selection(state);
+    state.tree.selected = selected;
     if matches!(
         action,
         Action::AddSibling | Action::AddChild | Action::AddTodo
@@ -209,6 +211,10 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
                 .iter()
                 .map(|(slug, _)| slug.clone())
                 .collect();
+            if options.is_empty() {
+                state.shared.message = Some(Message::error("no readable workflows"));
+                return vec![];
+            }
             let default = options
                 .iter()
                 .position(|s| s == &state.shared.default_workflow)
@@ -317,12 +323,26 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
             }
         }
         Action::Tick | Action::OpenLink => {
-            let Some(detail) = &state.tree.detail else {
+            let Some(detail) = state
+                .tree
+                .detail
+                .as_ref()
+                .filter(|d| d.item.id == id && d.hash == entry.hash)
+            else {
                 state.shared.message = Some(Message::info("loading item; try again"));
                 return vec![Effect::LoadItem(id)];
             };
             if action == Action::OpenLink {
-                return open_link(state);
+                let (labels, actions) = links(detail);
+                if actions.len() <= 1 {
+                    return actions;
+                }
+                ask(
+                    state,
+                    Prompt::choice(TREE, "link", "open link", labels, 0),
+                    Pending::Links(actions),
+                );
+                return vec![];
             }
             if let Some(todo) = &detail.item.todo
                 && todo.derived_state() != TodoState::Cancelled
@@ -341,10 +361,7 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
     vec![]
 }
 
-fn open_link(state: &mut State) -> Vec<Effect> {
-    let Some(detail) = &state.tree.detail else {
-        return vec![];
-    };
+fn links(detail: &ItemDetail) -> (Vec<String>, Vec<Effect>) {
     let item = &detail.item;
     let body = noted_core::index::links::extract(&item.body);
     let mut labels = vec![];
@@ -366,16 +383,7 @@ fn open_link(state: &mut State) -> Vec<Effect> {
         labels.push(format!("noted:{id}"));
         actions.push(Effect::Msg(Box::new(Msg::OpenItem(id))));
     }
-    if actions.len() > 1 {
-        ask(
-            state,
-            Prompt::choice(TREE, "link", "open link", labels, 0),
-            Pending::Links(actions),
-        );
-        vec![]
-    } else {
-        actions
-    }
+    (labels, actions)
 }
 
 /// Draws visible rows, keeping the selected row on screen, and an optional item preview.
@@ -398,10 +406,17 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             content.push(Line::default());
             content.extend(tui_markdown::from_str(&detail.item.body).lines);
         }
+        let mut border = ratatui::symbols::border::PLAIN;
+        if state.shared.theme.ascii {
+            border.vertical_left = "|";
+        }
         frame.render_widget(
-            Paragraph::new(content)
-                .wrap(Wrap { trim: false })
-                .block(Block::default().borders(Borders::LEFT).title("Preview")),
+            Paragraph::new(content).wrap(Wrap { trim: false }).block(
+                Block::default()
+                    .borders(Borders::LEFT)
+                    .border_set(border)
+                    .title("Preview"),
+            ),
             preview,
         );
         tree
@@ -463,4 +478,3 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         tree_area,
     );
 }
-use ratatui::style::Stylize;

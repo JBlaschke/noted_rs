@@ -1,0 +1,24 @@
+---
+source: crates/noted-tui/tests/tree.rs
+expression: narrow
+---
+v * ##... 8/15 Cluster operations
+  v * ##... 7/12 Onboarding
+    > [~] #.... 1/4 Onboard new user: A. Lovelace
+      [!] ##... 2/4 Onboard new user: G. Hopper
+      [x] ##### 4/4 Onboard new user: K. Johnson
+  > [~] #.... 1/3 Maintenance window in January
+> * Reading list
+  [ ] ..... 0/1 Read the "Slurm accounting" chapte
+
+
+
+
+
+
+
+
+
+
+
+Cluster notes | 1 tree   2 todos   / search   S sy
