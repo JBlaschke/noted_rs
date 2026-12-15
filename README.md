@@ -153,7 +153,7 @@ or `@words` matching exactly one title. Quote references with spaces.
 Notes and todos can both contain child notes or todos. The tree rolls up the stages of
 non-cancelled todos in each subtree. Done and skipped stages count toward completion; a todo
 with all stages done or skipped is complete. The TUI's Todos view (`2`) lists todos from across
-the tree, and `?` shows the current view's keys.
+the tree. Press `?` for the current view's keys, or `F1` in Search, where `?` is part of the query.
 
 Create a reusable checklist with `noted workflow new trip`. In the editor that opens, replace
 the draft with this TOML and save:
@@ -183,7 +183,9 @@ Stage names are yours to choose; stage statuses are `not_started`, `in_progress`
 todos only. Without a custom workflow, a new store uses `simple`, with one stage named **Done**.
 
 Use `noted edit REF` or the TUI's `e` to edit an item's Markdown body in `$VISUAL`, `$EDITOR` or
-`vi`. Use a Markdown link like `[trip notes](noted:ITEM_ID)` to link to another item by its stable
+`vi`. If the item changes while the editor is open, the save reports a private draft path. You can
+open that file to recover your edits; the same applies to `noted workflow edit`. Use a Markdown
+link like `[trip notes](noted:ITEM_ID)` to link to another item by its stable
 ID. To attach an external link and save a copy, for example:
 
 ```sh
