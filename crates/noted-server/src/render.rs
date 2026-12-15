@@ -1,9 +1,9 @@
 //! Markdown to sanitized HTML for the pages (D15, end of §10.2).
 
-// Stub of WP-00: WP-31 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
+use std::collections::HashMap;
 
-use noted_core::{Index, Resource};
+use noted_core::{Hash, Index, ItemId, Resource};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 
 /// What rendering needs to know about the item whose body is rendered.
 #[derive(Debug, Clone, Copy)]
@@ -19,5 +19,80 @@ pub struct RenderCtx<'a> {
 /// `noted:` links rewritten to `/items/{id}` (class `broken` when unknown); the result
 /// passed through `ammonia`.
 pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
-    todo!()
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_FOOTNOTES;
+    let mut archives = HashMap::new();
+    for resource in ctx.resources {
+        if let Some(hash) = resource.archive
+            && let Some((scheme, _)) = resource.url.split_once("://")
+            && (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        {
+            archives.entry(resource.url.as_str()).or_insert(hash);
+        }
+    }
+    let mut companion = None;
+    let mut image_depth = 0;
+    let events = Parser::new_ext(body, options).flat_map(|mut event| {
+        let mut after = None;
+        match &mut event {
+            Event::Start(Tag::Image { .. }) => image_depth += 1,
+            Event::End(TagEnd::Image) => image_depth -= 1,
+            _ if image_depth != 0 => {} // Image descriptions are plain text.
+            Event::Start(Tag::Link {
+                dest_url, title, ..
+            }) => {
+                companion = archives.get(dest_url.as_ref()).copied();
+                if let Some(id) = dest_url
+                    .strip_prefix("noted:")
+                    .and_then(|s| s.parse::<ItemId>().ok())
+                {
+                    let href = format!("/items/{id}");
+                    if ctx.index.get(&id).is_none() {
+                        let title = (!title.is_empty()).then_some(title.as_ref());
+                        let attrs =
+                            maud::html! { a.broken href=(href) title=[title] {} }.into_string();
+                        event = Event::Html(attrs.trim_end_matches("</a>").to_owned().into());
+                    } else {
+                        *dest_url = href.into();
+                    }
+                }
+            }
+            Event::End(TagEnd::Link) => {
+                if let Some(hash) = companion.take() {
+                    after = Some(Event::Html(
+                        format!(" <a href=\"/blobs/{hash}\">archived copy</a>").into(),
+                    ));
+                }
+            }
+            Event::Start(Tag::FootnoteDefinition(name)) | Event::FootnoteReference(name) => {
+                *name = format!("noted-fn-{}", Hash::of(name.as_bytes())).into();
+            }
+            _ => {}
+        }
+        std::iter::once(event).chain(after)
+    });
+    let mut rendered = String::new();
+    html::push_html(&mut rendered, events);
+    ammonia::Builder::default()
+        .add_allowed_classes("a", &["broken"])
+        .add_tags(&["input"])
+        .set_tag_attribute_value("input", "type", "checkbox")
+        .set_tag_attribute_value("input", "disabled", "")
+        .add_tag_attribute_values("input", "checked", &[""])
+        .add_tag_attributes("div", &["id"])
+        .attribute_filter(|_, attr, value| {
+            if attr == "id"
+                && !value
+                    .strip_prefix("noted-fn-")
+                    .is_some_and(|s| s.parse::<Hash>().is_ok())
+            {
+                None
+            } else {
+                Some(value.into())
+            }
+        })
+        .clean(&rendered)
+        .to_string()
 }
