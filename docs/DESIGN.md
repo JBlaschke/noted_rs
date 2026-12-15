@@ -2452,7 +2452,9 @@ allow_private = false
 * **Item reference.** Wherever a page names another item (a parent, a child, a link, a
   backlink, a card, a search hit) it shows the same element: the kind glyph, for a todo its
   state as a badge, the title as a link, and the progress when the item or its subtree has
-  stages. No page shows an item id as text.
+  stages. Board cards and todo rows use the parent's linked title and one progress bar for
+  the todo's own stages; on the board the column supplies the state and every card is a todo.
+  No page shows an item id as text.
 * **Board** (`/board`). The column of a todo follows from its index entry (`TodoSummary` and
   `Entry::progress`, §5.4), by the first line that holds:
   1. **Done**: its derived state is done;
@@ -2465,7 +2467,7 @@ allow_private = false
   function of the entry. A column header has the name and the number of cards. Not started,
   In progress and Blocked are ordered by due date (none last), then tree order. Done shows the
   20 most recently changed, then a link to `/todos?view=done` with the full number.
-  * A card: the title, the parent as an item reference when there is one, the name of the
+  * A card: the title, the parent's linked title when there is one, the name of the
     current stage, the progress of its own stages, the number of children with their roll-up
     when it has any, the due date (with the word "overdue" when it is past) and the tags.
   * A card that is not done has one button, labelled with the current stage, that posts to
