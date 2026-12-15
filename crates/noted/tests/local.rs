@@ -183,6 +183,122 @@ fn link_archive_rejects_an_intervening_edit_and_can_retry() {
 
 #[cfg(unix)]
 #[test]
+fn archive_transfers_between_clones_and_opens_offline() {
+    use noted_core::{
+        DocPath, Store,
+        config::{BlobPolicy, LocalConfig},
+        ops,
+    };
+    use noted_server::ServeConfig;
+    use noted_sync::{HttpRemote, SyncOptions, clone_store, sync};
+    use noted_tui::{
+        Msg,
+        worker::{Job, Jobs, StoreJobs},
+    };
+    use std::io::{Read, Write};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let start = |store| {
+        runtime
+            .block_on(noted_server::start(ServeConfig {
+                store,
+                config: Default::default(),
+                bind: "127.0.0.1:0".into(),
+                allow_hosts: vec![],
+                open_browser: false,
+            }))
+            .unwrap()
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let server = Store::init(&temp.path().join("server"), "archive").unwrap();
+    let upstream = start(server.clone());
+    let remote = HttpRemote::new(&upstream.url(), None).unwrap();
+    let writer = clone_store(&remote, &temp.path().join("writer"), "writer").unwrap();
+    let reader = clone_store(&remote, &temp.path().join("reader"), "reader").unwrap();
+    let mut local = LocalConfig::load(reader.dir()).unwrap();
+    let settings = local.remote.as_mut().unwrap();
+    settings.auto_sync = false;
+    settings.blobs = BlobPolicy::Lazy;
+    local.save(reader.dir()).unwrap();
+    let bytes = b"<p>cross-clone archive</p>";
+    let page = temp.path().join("canned.html");
+    fs::write(&page, bytes).unwrap();
+    let argv = serde_json::json!(["cp", page, "{out}"]).to_string();
+    let mut config = writer.config().unwrap();
+    config.archive.command = serde_json::from_str(&argv).unwrap();
+    writer
+        .write(
+            &DocPath::config(),
+            &config.to_bytes(),
+            noted_core::Expect::Any,
+            "fixture",
+        )
+        .unwrap();
+    let id = ok(writer.dir(), &["add", "Archive transfer"]);
+    cmd(
+        writer.dir(),
+        &["link", id.trim(), "https://1.1.1.1/canned", "--archive"],
+    )
+    .env("NOTED_ARCHIVE_COMMAND", argv)
+    .assert()
+    .success();
+    let id = id.trim().parse().unwrap();
+    let history = |s: &Store| s.read(&DocPath::events(&id)).unwrap().unwrap().0;
+    let original = history(&writer);
+    let opts = SyncOptions {
+        dry_run: false,
+        actor: "fixture".into(),
+        blobs: BlobPolicy::Lazy,
+    };
+    sync(&writer, &remote, &opts).unwrap();
+    sync(&reader, &remote, &opts).unwrap();
+    let hash = ops::load_item(&reader, &id).unwrap().0.resources[0]
+        .archive
+        .unwrap();
+    assert!(!reader.has_blob(&hash));
+    assert!(reader.blob_meta(&hash).unwrap().is_some());
+    let dashboard = start(reader.clone());
+    let get = || {
+        let mut stream = std::net::TcpStream::connect(dashboard.local_addr()).unwrap();
+        write!(
+            stream,
+            "GET /blobs/{hash} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    };
+    let hex = hash.to_string();
+    let path = |s: &Store| s.dir().join("blobs").join(&hex[..2]).join(&hex);
+    let open = || {
+        StoreJobs::new(reader.clone(), "fixture")
+            .run(Job::OpenBlob(hash), &std::sync::mpsc::channel().0)
+    };
+    fs::remove_file(path(&server)).unwrap();
+    assert!(get().starts_with("HTTP/1.1 404"));
+    assert!(matches!(open(), Msg::Failed(_)));
+    assert!(!path(&reader).exists());
+    fs::write(path(&server), b"corrupt").unwrap();
+    assert!(matches!(open(), Msg::Failed(_)));
+    assert!(!get().starts_with("HTTP/1.1 200"));
+    assert!(!path(&reader).exists());
+    fs::write(path(&server), bytes).unwrap();
+    assert!(get().ends_with(std::str::from_utf8(bytes).unwrap()));
+    fs::remove_file(path(&reader)).unwrap();
+    assert!(matches!(open(),Msg::BlobReady(file) if fs::read(&file).unwrap()==bytes));
+    runtime.block_on(upstream.shutdown()).unwrap();
+    assert!(get().ends_with(std::str::from_utf8(bytes).unwrap()));
+    assert!(matches!(open(),Msg::BlobReady(file) if fs::read(&file).unwrap()==bytes));
+    assert_eq!(history(&reader), original);
+    assert_eq!(history(&server), original);
+    runtime.block_on(dashboard.shutdown()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn offline_commands() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();

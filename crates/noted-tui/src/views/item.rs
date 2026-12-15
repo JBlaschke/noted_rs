@@ -144,6 +144,9 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             }
         }
         Msg::Resize { .. } if state.item.detail.is_some() => rebuild(state),
+        Msg::BlobReady(_) if state.view == OWNER => {
+            return Some(vec![Effect::LoadItem(state.item.id?)]);
+        }
         Msg::ArchiveDone { id, result, .. } if Some(*id) == state.item.id => {
             state.shared.message = Some(match result {
                 Ok(warnings) if warnings.is_empty() => Message::info("link archived"),

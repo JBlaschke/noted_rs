@@ -361,6 +361,24 @@ fn canned_archive_runs_on_worker_and_opens_cached_bytes() {
 }
 
 #[test]
+fn uncached_copy_and_original_remain_separately_selectable() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = state.shared.index.resolve(TODO).unwrap();
+    let item = ops::load_item(&store, &id).unwrap().0;
+    let resource = &item.resources[0];
+    let hash = resource.archive.unwrap();
+    let hex = hash.to_string();
+    std::fs::remove_file(store.dir().join("blobs").join(&hex[..2]).join(hex)).unwrap();
+    open(&mut state, &store, TODO);
+    assert_eq!(
+        keys(&mut state, &store, "\t\to"),
+        [Effect::OpenUrl(resource.url.clone())]
+    );
+    assert_eq!(keys(&mut state, &store, "jo"), [Effect::OpenBlob(hash)]);
+    assert!(!store.has_blob(&hash));
+}
+
+#[test]
 fn opens_resources_body_urls_and_noted_links() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let id = open(&mut state, &store, TODO);
