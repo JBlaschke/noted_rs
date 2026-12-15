@@ -1344,6 +1344,7 @@ pub async fn healthz(State(state): State<AppState>) -> Response;         // GET 
 pub const SESSION_COOKIE: &str = "noted_session";
 pub const CSRF_FIELD: &str = "csrf";
 pub struct SignedIn { pub actor: String, pub csrf: String }              // extractor (FromRequestParts)
+pub struct BearerAuth { pub actor: String }                              // shared API identity extractor; rejection 401
 pub struct CsrfForm<T>(pub T);                                           // extractor (FromRequest), T: DeserializeOwned
 pub struct NoFields {}                                                   // the T of a form with no field but csrf
 pub struct AuthError(pub String);
@@ -1370,7 +1371,7 @@ pub async fn page_events(State(state): State<AppState>, user: SignedIn) -> Respo
 pub fn stream(state: &AppState, with_paths: bool) -> Response;           // the SSE response of both event routes
 
 // api.rs: one handler per route of §7.1
-pub struct Bearer { pub actor: String }   // extractor; rejection: 401
+pub struct Bearer { pub actor: String }   // WP-41 adapts BearerAuth; rejection: ApiError::Unauthorized
 pub enum ApiError { Unauthorized, NotFound, PreconditionRequired, BadRequest(String),
                     Store(StoreError) }   // IntoResponse: the error body of §7.1
 pub async fn info(State<AppState>, Bearer) -> Result<Response, ApiError>;

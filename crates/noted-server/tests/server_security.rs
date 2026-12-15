@@ -673,3 +673,21 @@ async fn shutdown_closes_events_and_drains_or_bounds_pending_requests() {
         }
     }
 }
+
+#[test]
+fn running_server_leaves_the_callers_blocking_pool_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let server = noted_server::start(config(dir.path())).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), tokio::task::spawn_blocking(|| ()))
+            .await
+            .unwrap()
+            .unwrap();
+        server.shutdown().await.unwrap();
+    });
+}

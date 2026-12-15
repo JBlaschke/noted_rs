@@ -56,7 +56,7 @@ pub struct ServeConfig {
 pub struct RunningServer {
     addr: SocketAddr,
     stop: tokio_util::sync::CancellationToken,
-    task: tokio::task::JoinHandle<anyhow::Result<()>>,
+    finished: tokio::sync::oneshot::Receiver<anyhow::Result<()>>,
 }
 
 impl RunningServer {
@@ -78,7 +78,7 @@ impl RunningServer {
 
     /// Waits until the server ends by itself (a signal or an error).
     pub async fn wait(mut self) -> anyhow::Result<()> {
-        (&mut self.task).await?
+        (&mut self.finished).await?
     }
 }
 
@@ -107,7 +107,8 @@ pub async fn start(cfg: ServeConfig) -> anyhow::Result<RunningServer> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let task = tokio::task::spawn_blocking(move || {
+    let (done, finished) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new().name("noted-http".into()).spawn(move || {
         let result = runtime.block_on(async move {
             use std::future::IntoFuture;
             let listener = tokio::net::TcpListener::from_std(listener)?;
@@ -122,9 +123,13 @@ pub async fn start(cfg: ServeConfig) -> anyhow::Result<RunningServer> {
             Ok(())
         });
         runtime.shutdown_background();
-        result
-    });
-    let server = RunningServer { addr, stop, task };
+        let _ = done.send(result);
+    })?;
+    let server = RunningServer {
+        addr,
+        stop,
+        finished,
+    };
     tracing::info!("listening on {addr}");
     if browser {
         let url = server.url();
