@@ -6,7 +6,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 use jiff::Timestamp;
 use noted_core::limits::AUTO_SYNC_IDLE;
 use noted_sync::{ParkedContent, SyncStatus};
-use ratatui::{Frame, layout::Rect, widgets::Paragraph};
+use ratatui::{Frame, layout::Rect, text::Line, widgets::Paragraph};
 
 use crate::app::{ConflictAction, Effect, Message, Msg, State, SyncIndicator, ViewId};
 use crate::keymap::{self, Action};
@@ -17,8 +17,10 @@ use crate::worker::Job;
 #[derive(Debug, Clone, Default)]
 pub struct SyncState {
     status: Option<SyncStatus>,
+    recovery: Vec<String>,
+    // Row relative to the start of the parked list; recovery rows follow it.
     selected: usize,
-    scroll: u16,
+    scroll: usize,
     column: u16,
     detail: Option<Box<ParkedContent>>,
     confirming: Option<String>,
@@ -152,10 +154,25 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 if report.pulled > 0 || report.merged > 0 {
                     sync.after_pull = Some(report.pending.clone());
                 }
-                state.shared.message = Some(Message::info(format!(
+                let counts = format!(
                     "pulled {}, merged {}, pushed {}",
                     report.pulled, report.merged, report.pushed
-                )));
+                );
+                let summary = if report.recovery.is_empty() {
+                    counts
+                } else {
+                    sync.recovery = report
+                        .recovery
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect();
+                    if sync.selected_id().is_none() {
+                        sync.selected = sync.status.as_ref().map_or(0, |s| s.parked.len());
+                        sync.scroll = 0;
+                    }
+                    format!("S: recovery; {counts}")
+                };
+                state.shared.message = Some(Message::info(summary));
                 // Only Status counts all open conflicts. Do not present this run's count as the total.
                 state.shared.sync = SyncIndicator::Unknown;
             } else {
@@ -169,8 +186,16 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 let selected = sync
                     .selected_id()
                     .and_then(|id| status.parked.iter().position(|c| c.id == id));
-                sync.selected = selected
-                    .unwrap_or_else(|| sync.selected.min(status.parked.len().saturating_sub(1)));
+                let recovery_row = sync
+                    .status
+                    .as_ref()
+                    .and_then(|s| sync.selected.checked_sub(s.parked.len()));
+                sync.selected = match recovery_row {
+                    Some(row) if !sync.recovery.is_empty() => status.parked.len() + row,
+                    _ => selected.unwrap_or_else(|| {
+                        sync.selected.min(status.parked.len().saturating_sub(1))
+                    }),
+                };
                 sync.status = Some(status.clone());
                 if sync
                     .detail
@@ -239,6 +264,9 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
 }
 
 fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
+    let (width, height) = state.shared.size;
+    let body_height = usize::from(height.saturating_sub(1).max(1));
+    let page = body_height.saturating_sub(1).max(1);
     let sync = &mut state.sync;
     match key.code {
         KeyCode::Esc if sync.detail.take().is_some() => {
@@ -253,31 +281,57 @@ fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
             sync.column = sync.column.saturating_sub(state.shared.size.0 / 2);
             return Some(vec![]);
         }
-        KeyCode::PageUp => {
-            sync.scroll = sync
-                .scroll
-                .saturating_sub(state.shared.size.1.saturating_sub(2));
-            return Some(vec![]);
-        }
-        KeyCode::PageDown => {
-            sync.scroll = sync
-                .scroll
-                .saturating_add(state.shared.size.1.saturating_sub(2));
+        KeyCode::PageUp | KeyCode::PageDown => {
+            let down = key.code == KeyCode::PageDown;
+            if sync.detail.is_some() {
+                sync.scroll = if down {
+                    sync.scroll.saturating_add(page)
+                } else {
+                    sync.scroll.saturating_sub(page)
+                };
+            } else {
+                let (lines, first) = overview(sync, state.shared.sync, width);
+                let last_scroll = lines.len().saturating_sub(body_height);
+                let scroll = sync.scroll.min(last_scroll);
+                sync.scroll = if down {
+                    (scroll + page).min(last_scroll)
+                } else {
+                    scroll.saturating_sub(page)
+                };
+                // Keep the selection on screen when paging from conflicts into read-only paths.
+                sync.selected = (first + sync.selected)
+                    .clamp(sync.scroll, sync.scroll + body_height - 1)
+                    .saturating_sub(first);
+            }
             return Some(vec![]);
         }
         _ => (),
     }
     let action = keymap::action(ViewId::Sync, key)?;
-    let id = sync.selected_id()?.to_owned();
-    let last = sync.status.as_ref()?.parked.len() - 1;
     match action {
-        Action::Up => sync.selected = sync.selected.saturating_sub(1),
-        Action::Down => sync.selected = (sync.selected + 1).min(last),
-        Action::First => sync.selected = 0,
-        Action::Last => sync.selected = last,
-        Action::Open => return Some(sync.conflict(id, ConflictAction::Show)),
-        Action::Restore => return Some(sync.conflict(id, ConflictAction::Restore)),
+        Action::Up | Action::Down | Action::First | Action::Last => {
+            let (lines, first) = overview(sync, state.shared.sync, width);
+            let last = lines.len().saturating_sub(first + 1);
+            let selected = sync.selected.min(last);
+            sync.selected = match action {
+                Action::Up => selected.saturating_sub(1),
+                Action::Down => (selected + 1).min(last),
+                Action::First => 0,
+                _ => last,
+            };
+            sync.scroll = (first + sync.selected).saturating_sub(body_height - 1);
+        }
+        Action::Open | Action::Restore => {
+            let id = sync.selected_id()?.to_owned();
+            let action = if action == Action::Open {
+                ConflictAction::Show
+            } else {
+                ConflictAction::Restore
+            };
+            return Some(sync.conflict(id, action));
+        }
         Action::Delete => {
+            let id = sync.selected_id()?.to_owned();
             state.prompt = Some(Prompt::confirm(
                 ViewId::Sync,
                 "drop",
@@ -288,18 +342,14 @@ fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
         _ => return None,
     }
     sync.detail = None;
-    let row = 5 + sync.status.as_ref()?.pending.len() + sync.selected;
-    sync.scroll = u16::try_from(row)
-        .unwrap_or(u16::MAX)
-        .saturating_sub(state.shared.size.1.saturating_sub(2));
     Some(vec![])
 }
 
 /// Draws the local status and the two versions of an opened conflict.
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let sync = &state.sync;
-    let mut lines = vec!["Sync".to_string()];
     if let Some(c) = &sync.detail {
+        let mut lines = vec!["Sync".to_string()];
         lines.push(format!("{}  {}", c.meta.path, c.meta.id));
         lines.push(format!("Parked at: {}", c.meta.at));
         lines.push(format!(
@@ -326,7 +376,40 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             "Remote (winner):\n{}",
             String::from_utf8_lossy(&c.remote)
         ));
-    } else if let Some(status) = &sync.status {
+        let text = lines.join("\n");
+        let last = text
+            .lines()
+            .count()
+            .saturating_sub(usize::from(area.height));
+        let scroll = u16::try_from(sync.scroll.min(last)).unwrap_or(u16::MAX);
+        frame.render_widget(Paragraph::new(text).scroll((scroll, sync.column)), area);
+    } else {
+        let (lines, first) = overview(sync, state.shared.sync, area.width);
+        let height = usize::from(area.height);
+        let scroll = sync.scroll.min(lines.len().saturating_sub(height));
+        let rows: Vec<_> = lines
+            .into_iter()
+            .enumerate()
+            .skip(scroll)
+            .take(height)
+            .map(|(i, text)| {
+                if i == first + sync.selected {
+                    Line::styled(text, state.shared.theme.selected())
+                } else {
+                    Line::from(text)
+                }
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(rows), area);
+    }
+}
+
+// The first selectable row starts the parked list. The same physical rows drive
+// navigation and drawing, including continuations of long recovery paths.
+fn overview(sync: &SyncState, indicator: SyncIndicator, width: u16) -> (Vec<String>, usize) {
+    let mut lines = vec!["Sync".to_string()];
+    let first;
+    if let Some(status) = &sync.status {
         lines.push(format!(
             "Remote: {}",
             status.remote.as_deref().unwrap_or("none")
@@ -343,6 +426,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             "Parked conflicts ({})  Enter show  R restore  d drop",
             status.parked.len()
         ));
+        first = lines.len();
         for (i, c) in status.parked.iter().enumerate() {
             lines.push(format!(
                 "{} {}  {}",
@@ -353,29 +437,26 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         }
     } else {
         lines.push(
-            if state.shared.sync == SyncIndicator::NoRemote {
+            if indicator == SyncIndicator::NoRemote {
                 "No remote configured"
             } else {
                 "Reading local status…"
             }
             .into(),
         );
+        first = lines.len();
     }
-    let text = lines.join("\n");
-    let last = text
-        .lines()
-        .count()
-        .saturating_sub(usize::from(area.height));
-    let scroll = sync.scroll.min(u16::try_from(last).unwrap_or(u16::MAX));
-    frame.render_widget(
-        Paragraph::new(text).scroll((
-            scroll,
-            if sync.detail.is_some() {
-                sync.column
-            } else {
-                0
-            },
-        )),
-        area,
-    );
+    if !sync.recovery.is_empty() {
+        lines.push(format!(
+            "Recovery paths ({})  j/k scroll",
+            sync.recovery.len()
+        ));
+        for path in &sync.recovery {
+            // Engine-generated store-relative paths are ASCII: each byte occupies one cell.
+            for row in path.as_bytes().chunks(usize::from(width.max(1))) {
+                lines.push(String::from_utf8_lossy(row).into_owned());
+            }
+        }
+    }
+    (lines, first)
 }

@@ -736,6 +736,10 @@ impl Store {
     pub fn visit_items(&self, visit: impl FnMut(DocPath, Result<(Vec<u8>, Hash), StoreError>) -> Result<(), StoreError>) -> Result<(), StoreError>;
     pub fn write(&self, path: &DocPath, bytes: &[u8], expect: Expect, actor: &str) -> Result<Change, StoreError>;
     pub fn delete(&self, path: &DocPath, expect: Expect, actor: &str) -> Result<Change, StoreError>;
+    // **Changed:** SYNC-1: rename slot held under the sync lock (§7.2).
+    pub fn pull_stage(&self) -> PathBuf;
+    pub fn pull_receipt(&self) -> PathBuf;
+    pub fn install_pull(&self, path: &DocPath, result: Option<Hash>, expect: Expect, actor: &str) -> Result<Change, StoreError>;
     pub fn plan_head(&self) -> Result<u64, StoreError>;
     pub fn apply_batch(&self, expected_head: Option<u64>, docs: &[BatchDoc], actor: &str)
         -> Result<Option<Vec<Change>>, StoreError>;
@@ -1175,6 +1179,7 @@ pub struct SyncReport {                   // Default; serde
     pub pushed: usize,
     pub merged: usize,
     pub parked: Vec<Parked>,              // the local versions that lost a conflict in this run
+    pub recovery: BTreeSet<PathBuf>,      // **Changed:** SYNC-2: store-relative recovery locations
     pub rounds: u32,
     pub pending: Vec<DocPath>,            // local/base differences, active unacknowledged or stale writes
     pub actions: Vec<SyncAction>,         // what happened per doc, in order
@@ -1859,6 +1864,23 @@ before the file system is touched.
    | `L == null`, `R != null` (deleted here, edited there) | restore the remote file, base := R |
    | otherwise (both changed) | fetch the remote bytes, `merge3(kind, base bytes, local, remote)`, write the result, base := R; park the local bytes if `conflicts` is not empty |
 
+   **Changed:** SYNC-2: an item deletion includes its event log. When an edited item survives
+   a server delete, keep its local log for the conditional push, even if unchanged from base.
+   Decide event tombstones after item changes, including missing paths in a rescan; do not
+   commit a cursor past a deferred tombstone. When a remote item edit reverses a local item
+   deletion, restore a still-missing log from its exact base bytes before restoring the item.
+   Newer log revisions still use the table above. A stale item DELETE defers its companion
+   log DELETE. An uncontested item deletion still removes both live documents. **Changed:**
+   SYNC-2: protocol 1 cannot condition a log DELETE on item absence. Before sending it,
+   save and report the exact confirmed log under `.noted/conflicts/deleted-events/STORE-ID/PATH/HASH`.
+   Retain all versions; `latest.json` identifies a candidate for a companion deletion, retired
+   on agreement on a present log or an explicit standalone local log deletion. If an incoming
+   item restores a missing item and log after the base was removed, recover that copy.
+   A log tombstone arriving while the item is live can be a delayed companion DELETE even
+   if the item already agreed with the server: save and report that clone's copies before
+   clearing its base (the deleting client may be older), and conditionally republish a live log.
+   This conservative rule also covers a standalone remote log deletion for a live item.
+
    When a GET disagrees with the advertised hash (including absence), discard the observation
    and re-read the feed from before the unresolved change. A newer journaled revision may
    supersede it. Do not adopt the mismatched bytes or commit a cursor past the unresolved path;
@@ -1870,7 +1892,30 @@ before the file system is touched.
    save enough information to recognize the planned merge result and finish adopting its remote
    base after an interruption. Re-merging an already merged body against the old base can give
    different bytes or a spurious conflict. Recovery must also preserve edits made after the
-   interruption. Record the page's `seq` only after every change on that page succeeds.
+   interruption. **Changed:** SYNC-1: before publishing a pull checkpoint, stage the exact
+   result (or clear the slot for a delete). Under the ordinary store checks and writer lock,
+   rename the staged file into place, or rename the deleted doc into the slot. Only this
+   delete-slot appearance establishes the deletion. **Changed:** SYNC-1: for a write, clear
+   any old receipt before publishing its plan. Under the store lock, publish the receipt
+   after the checked rename (or checked identical write) and before the journal append.
+   **Changed:** SYNC-1: a matching receipt for this plan proves the write even if an obsolete
+   file occupies the slot. If the receipt is missing or mismatched, or a slot contradicts it,
+   preserve and report the current version, confirmed base, checkpoint remote version (absence
+   distinct from empty), any verified staged result and any published park. With a receipt,
+   adopt the remote base and keep later live edits. Without one, a result already live needs
+   no second write; otherwise re-plan from the confirmed base. To finish an unchanged parked
+   draft, reuse only staged bytes with the planned hash, or recompute and verify that result
+   from the park and base. The slot and document must be on
+   the same filesystem. For legacy pull plans that lack this witness, save the base, current
+   local and checkpoint remote bytes (or absence) as recovery copies before applying the old
+   recovery rules. Preview inspects the same evidence without consuming it.
+   **Changed:** SYNC-1: a pulled deletion confirms its rename before moving the original
+   inode from staging to `.noted/conflicts/deleted-files/STORE-ID/PATH/ID`. Compare its
+   bytes with the pre-delete hash and report the recovery file for a changed version,
+   or its directory for an unchanged or legacy inode. Keep the inode even on a match: an
+   already-open editor can still save through it. A separately recreated live file is
+   never overwritten by either edit. Recovery files may be removed by the user.
+   Record the page's `seq` only after every change on that page succeeds.
    A published park retains its id on recovery. If the process stopped between parking and
    writing and the draft has since changed, keep the parked copy and evaluate the new draft.
    An unacknowledged PUT or DELETE records the canonical endpoint and completed pull cursor.
@@ -1953,8 +1998,17 @@ TOML NaNs compare alike, including in item extensions: the canonical writer emit
   `tags`: a set; apply both sides' additions and removals. `updated`: the later one.
   `todo.stages` and `resources`: match entries by `id`; an entry changed on one side takes that
   side; an entry changed on both merges key by key; an entry removed on one side and unchanged on
-  the other is removed; removed on one side and changed on the other is kept; order = the remote
-  order, then entries only the local side has, in local order. `todo.state`: `cancelled` follows
+  the other is removed; removed on one side and changed on the other is kept. Resource order
+  is remote first, then local-only entries in local order. **Changed:** SYNC-3: compare the
+  relative order of each pair of shared checklist ids with the base and take a change by
+  either side. Jointly added ids must agree on their relative position. Place additions
+  and explicitly repositioned survivors in their gaps between the shared ids; independent
+  additions to the same gap use remote then local order. A stage retained against deletion
+  has a placement edit only if it crossed an id present in all three checklists. Otherwise
+  its inherited gap is optional: it may follow all positioned entries, even if other stages
+  were added or removed on the side that retained it.
+  Cyclic pair choices or incompatible gaps use remote order followed by local-only survivors,
+  and report `todo.stages.order`, parking the complete local file. `todo.state`: `cancelled` follows
   the scalar rule, then `normalize()` derives the rest. Body: equal to the base on one side →
   the other side; else `diffy::merge(base, local, remote)`; if that reports a conflict the body
   is the remote body and a `Conflict` is added. If any version does not parse as an item, the
@@ -2076,7 +2130,7 @@ outcome alongside an existing error without replacing its recovery path.
 | **Todos** (`2`) | table: status glyph, title, progress bar, `done/total`, current stage name, due date, tags; tabs Active, Blocked, Open, Done, All; sort by due date, updated or tree order |
 | **Item** (`Enter`) | title, path in the tree, tags; stages with status; body; resources with archive state; backlinks; children |
 | **Search** (`/`) | fuzzy match over titles, then tags and body text; `Enter` opens |
-| **Sync** (`S`) | remote, last sync, pending docs, parked conflicts with show, restore and drop |
+| **Sync** (`S`) | remote, last sync, pending docs, parked conflicts with show, restore and drop, and retained recovery paths |
 | **Help** (`?`) | key list for the current view |
 
 **Changed:** (UI-4) Search keeps printable characters, including `?`, in the query. `F1`
@@ -2091,6 +2145,12 @@ stage, due date and tags below the list when there is room for three detail line
 
 **Changed:** (UI-9) Item Help directs title rename and whole-item deletion to Tree. It lists
 stage creation for todos and stage mutations for a selected stage, with their stage scope explicit.
+
+**Changed:** SYNC-1, SYNC-2: a sync that reports recovery locations points to `S` in the status
+line. Below the parked conflicts, `S` lists every store-relative path from the last nonempty
+recovery report in this session. Long paths wrap and scroll with the arrow or page keys.
+Refreshing status or running an idle sync keeps the list. The paths are read-only; show,
+restore and drop apply only to parked conflicts.
 
 Keys: `j`/`k` and arrows move; `h`/`l` collapse and expand; `g`/`G` first and last; `a` add
 sibling, `A` add child, `t` add todo (asks for a workflow); `r` rename; `e` open in `$EDITOR`

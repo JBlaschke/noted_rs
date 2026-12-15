@@ -136,6 +136,9 @@ pub fn sync(ctx: &Context, args: &cli::SyncArgs) -> anyhow::Result<()> {
     for action in &report.actions {
         println!("{:?} {}", action.kind, action.path);
     }
+    for path in &report.recovery {
+        println!("recovery copy: {}", path.display());
+    }
     println!(
         "{} pulled, {} pushed, {} merged, {} pending",
         report.pulled,

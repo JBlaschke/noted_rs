@@ -182,6 +182,9 @@ fn sync_report(report: &SyncReport) -> Html {
                 dt { "Parked" } dd { (report.parked.len()) }
                 dt { "Rounds" } dd { (report.rounds) }
             }
+            @for path in &report.recovery {
+                p { "Recovery copy: " code { (path.display()) } }
+            }
             @if !report.actions.is_empty() {
                 ul {
                     @for action in &report.actions {
