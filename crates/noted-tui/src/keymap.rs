@@ -117,6 +117,7 @@ const ITEM: &[ViewId] = &[ViewId::Item];
 const SYNC: &[ViewId] = &[ViewId::Sync];
 const ITEMS: &[ViewId] = &[ViewId::Tree, ViewId::Todos, ViewId::Item];
 const TREE_ITEM: &[ViewId] = &[ViewId::Tree, ViewId::Item];
+const TREE_TODOS: &[ViewId] = &[ViewId::Tree, ViewId::Todos];
 const TODOS_ITEM: &[ViewId] = &[ViewId::Todos, ViewId::Item];
 
 const fn bind(keys: &'static str, action: Action, scope: Scope, help: &'static str) -> Binding {
@@ -163,13 +164,25 @@ pub const BINDINGS: &[Binding] = &[
         Scope::Views(TREE_ITEM),
         "add a todo (asks for a workflow)",
     ),
-    bind("r", Action::Rename, Scope::Views(ITEMS), "rename"),
+    bind("r", Action::Rename, Scope::Views(TREE_TODOS), "rename"),
+    bind(
+        "r",
+        Action::Rename,
+        Scope::Views(ITEM),
+        "rename the selected stage",
+    ),
     bind("e", Action::Edit, Scope::Views(ITEMS), "edit in $EDITOR"),
     bind(
         "Space",
         Action::Tick,
-        Scope::Views(ITEMS),
+        Scope::Views(TREE_TODOS),
         "tick the stage, or the next open stage",
+    ),
+    bind(
+        "Space",
+        Action::Tick,
+        Scope::Views(ITEM),
+        "mark the selected stage done",
     ),
     bind(
         "s",
@@ -186,20 +199,38 @@ pub const BINDINGS: &[Binding] = &[
     bind(
         "J",
         Action::ReorderDown,
-        Scope::Views(TREE_ITEM),
+        Scope::Views(TREE),
         "move down among siblings",
     ),
     bind(
         "K",
         Action::ReorderUp,
-        Scope::Views(TREE_ITEM),
+        Scope::Views(TREE),
         "move up among siblings",
+    ),
+    bind(
+        "J",
+        Action::ReorderDown,
+        Scope::Views(ITEM),
+        "move the selected stage down",
+    ),
+    bind(
+        "K",
+        Action::ReorderUp,
+        Scope::Views(ITEM),
+        "move the selected stage up",
     ),
     bind(
         "d",
         Action::Delete,
-        Scope::Views(ITEMS),
+        Scope::Views(TREE_TODOS),
         "delete (asks first)",
+    ),
+    bind(
+        "d",
+        Action::Delete,
+        Scope::Views(ITEM),
+        "delete the selected stage (asks first)",
     ),
     bind(
         "o",

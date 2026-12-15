@@ -143,6 +143,26 @@ fn cancelled_creations_and_stale_sibling_placement_write_nothing() {
 }
 
 #[test]
+fn help_distinguishes_notes_todos_and_selected_stages() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    open(&mut state, &store, NOTE);
+    keys(&mut state, &store, "?");
+    let note = render_to_string(&state, 80, 40);
+    assert!(note.contains("Use Tree (1) to rename or delete the item itself"));
+    assert!(!note.contains("stage"));
+    keys(&mut state, &store, "\x1b");
+    open(&mut state, &store, TODO);
+    keys(&mut state, &store, "?");
+    let todo = render_to_string(&state, 80, 40);
+    assert!(todo.contains("r: rename the selected stage"));
+    assert!(todo.contains("d: delete the selected stage"));
+    keys(&mut state, &store, "\x1b\t?");
+    let body = render_to_string(&state, 80, 40);
+    assert!(body.contains("a: add a stage"));
+    assert!(!body.contains("rename the selected stage"));
+}
+
+#[test]
 fn add_stage_ignores_notes_and_key_release() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let note = open(&mut state, &store, NOTE);

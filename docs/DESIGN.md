@@ -2022,6 +2022,9 @@ loads its current version and restores the selection if still present; another `
 **Changed:** (UI-8) Below 80 columns Todos uses compact rows and shows the selected row's
 stage, due date and tags below the list when there is room for three detail lines.
 
+**Changed:** (UI-9) Item Help directs title rename and whole-item deletion to Tree. It lists
+stage creation for todos and stage mutations for a selected stage, with their stage scope explicit.
+
 Keys: `j`/`k` and arrows move; `h`/`l` collapse and expand; `g`/`G` first and last; `a` add
 sibling, `A` add child, `t` add todo (asks for a workflow); `r` rename; `e` open in `$EDITOR`
 (the TUI suspends); `space` tick the selected stage or, on a todo row, its next open stage; `s`

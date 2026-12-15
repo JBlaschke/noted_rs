@@ -60,6 +60,7 @@ q: quit
 
 Help: Item
 Up/Down: scroll
+Use Tree (1) to rename or delete the item itself
 j Down: move down
 k Up: move up
 g Home: first row
@@ -68,13 +69,13 @@ Enter: open
 a: add a stage
 A: add a note below this one
 t: add a todo (asks for a workflow)
-r: rename
+r: rename the selected stage
 e: edit in $EDITOR
-Space: tick the stage, or the next open stage
+Space: mark the selected stage done
 s: choose a stage status
-J: move down among siblings
-K: move up among siblings
-d: delete (asks first)
+J: move the selected stage down
+K: move the selected stage up
+d: delete the selected stage (asks first)
 o: open a resource or link
 y: copy a noted: link
 Tab: next tab or section

@@ -166,7 +166,12 @@ fn generated_help_snapshots_cover_every_binding() {
         ViewId::Sync,
         ViewId::Search,
     ] {
-        drive(&mut state, &store, [Msg::Go(origin)]);
+        if origin == ViewId::Item {
+            let todo = state.shared.index.resolve("01M9SY6DNV").unwrap();
+            drive(&mut state, &store, [Msg::OpenItem(todo)]);
+        } else {
+            drive(&mut state, &store, [Msg::Go(origin)]);
+        }
         if origin == ViewId::Search {
             keys(&mut state, &store, [KeyCode::F(1)]);
         } else {

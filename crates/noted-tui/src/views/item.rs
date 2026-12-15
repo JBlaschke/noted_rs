@@ -85,6 +85,21 @@ impl ItemState {
         self.rows.get(self.cursor)?.target.as_ref()
     }
 
+    pub(crate) fn shows_binding(&self, action: Action) -> bool {
+        match action {
+            Action::AddStage => self.detail.as_ref().is_some_and(|d| d.item.todo.is_some()),
+            Action::Rename
+            | Action::Delete
+            | Action::ReorderUp
+            | Action::ReorderDown
+            | Action::SetStatus
+            | Action::Tick => {
+                matches!(self.target(), Some(Target::Stage(_))) && self.detail.is_some()
+            }
+            _ => true,
+        }
+    }
+
     pub(crate) fn location(&self) -> Option<ItemLocation> {
         let selection = self
             .rows
