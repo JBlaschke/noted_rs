@@ -70,8 +70,10 @@ pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
                     }
                 }
             }
-            Event::Text(text) if autolink_label.is_some() => {
-                if let Some(label) = autolink_label.take() { *text = label.into(); }
+            Event::Text(text) => {
+                if let Some(label) = autolink_label.take() {
+                    *text = label.into();
+                }
             }
             Event::End(TagEnd::Link) => {
                 if let Some(hash) = companion.take() {

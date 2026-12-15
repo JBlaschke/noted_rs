@@ -268,7 +268,7 @@ async fn resource_post(
         Ok(page(layout::Tab::Tree, &item.title, &user, dashboard, issue.0, html!{
             p role="alert" { @if added {"link added; "} (issue.1) }
             h2 {"Submitted"} (submitted) p {"Version: " (raw_hash.as_deref().unwrap_or_default())}
-            h2 {"Current"} (detail(store, index, &item, hash, &user, &item.parent.map(|p| p.to_string()).unwrap_or_default())?)
+            h2 {"Current"} (detail(store, index, &item, hash, &user, &item.parent.map(|p| p.to_string()).unwrap_or_default(), false)?)
         }))
     }).await
 }
@@ -562,6 +562,7 @@ fn detail(
     hash: Hash,
     user: &SignedIn,
     destination: &str,
+    include_title: bool,
 ) -> Result<Html, PageError> {
     let workflows = WorkflowOptions::load(store)?;
     let today = layout::today();
@@ -588,7 +589,7 @@ fn detail(
         article.item-content data-item=(item.id) {
             header.item-heading data-item-heading {
                 (layout::breadcrumb(index,&item.id,&item.title))
-                h1 { (&item.title) }
+                @if include_title { h1 { (&item.title) } }
                 div.item-toolbar {
                     (layout::kind_glyph(item.kind))
                     @if let Some(state) = index.get(&item.id).and_then(layout::board_state) { (layout::state_badge(state)) }
@@ -677,6 +678,7 @@ pub async fn show(
                     hash,
                     &user,
                     &item.parent.map(|p| p.to_string()).unwrap_or_default(),
+                    true,
                 )?,
             )
             .into_response())
@@ -1105,7 +1107,7 @@ fn action_error(
         user,
         dashboard,
         error.issue.0,
-        html! {p role="alert"{(error.issue.1)} p {"Submitted: " (error.submitted)} (detail(s,index,&item,hash,user,error.destination)?)},
+        html! {p role="alert"{(error.issue.1)} p {"Submitted: " (error.submitted)} (detail(s,index,&item,hash,user,error.destination,false)?)},
     ))
 }
 fn save_move(
