@@ -797,7 +797,7 @@ async fn item_reference_and_badges_share_the_board_vocabulary() {
     let time = doc.select("time");
     assert_eq!(time.attr("title"), time.attr("datetime"));
     assert_eq!(time.attr("datetime").unwrap().as_ref(), now.to_string());
-    assert_eq!(time.text().as_ref(), now.to_zoned(jiff::tz::TimeZone::system()).strftime("%-d %b %Y, %H:%M").to_string());
+    assert_eq!(time.text().as_ref(), jiff::tz::TimeZone::system().to_datetime(now).strftime("%-d %b %Y, %H:%M").to_string());
     let due = "2026-01-01".parse().unwrap();
     assert!(
         !layout::due_date(Some(due), due)

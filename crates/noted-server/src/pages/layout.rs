@@ -240,7 +240,7 @@ pub fn today() -> jiff::civil::Date {
 
 /// A local timestamp with the exact instant in its tooltip and machine-readable value.
 pub fn timestamp(at: jiff::Timestamp) -> Html {
-    let local = at.to_zoned(jiff::tz::TimeZone::system());
+    let local = jiff::tz::TimeZone::system().to_datetime(at);
     html! { time datetime=(at) title=(at) { (local.strftime("%-d %b %Y, %H:%M")) } }
 }
 
