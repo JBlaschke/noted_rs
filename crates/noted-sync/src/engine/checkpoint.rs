@@ -129,6 +129,29 @@ impl Run<'_> {
                 }
             }
         };
+        if matches!(cp.step, Step::Push | Step::PushSince { .. }) {
+            // Save the complete original precondition: a future return to that version can
+            // let a delayed conditional request succeed even after a retry was acknowledged.
+            self.preserve(&cp.path, self.base_bytes(&cp.path)?.as_deref())?;
+            let live = self.local(&cp.path)?;
+            if hash(&live) != cp.target {
+                self.preserve(&cp.path, live.as_ref().map(|(b, _)| b.as_slice()))?;
+            }
+            if !applied {
+                let position = match &cp.step {
+                    Step::PushSince { remote, seq }
+                        if same_timeline_head.is_some()
+                            && remote == &self.state.remote
+                            && *seq == self.state.last_seq =>
+                    {
+                        Some((remote.clone(), *seq))
+                    }
+                    _ => None,
+                };
+                // Publish before freeing the shared slot. An empty feed only says "not yet".
+                self.remember(&cp.path, position, cp.target)?;
+            }
+        }
         if applied {
             let bytes = cp
                 .target
@@ -225,6 +248,13 @@ impl Run<'_> {
         self.record(path, ActionKind::Parked);
         Ok(true)
     }
+}
+
+pub(super) fn unacknowledged_path(store: &Store) -> Result<Option<DocPath>, SyncError> {
+    let cp: Option<Checkpoint> = state::read_json(&store.state_dir().join(INTENT))?;
+    Ok(cp
+        .filter(|c| matches!(c.step, Step::Push | Step::PushSince { .. }))
+        .map(|c| c.path))
 }
 
 pub(crate) fn ensure_park_complete(store: &Store, id: &str) -> Result<(), SyncError> {

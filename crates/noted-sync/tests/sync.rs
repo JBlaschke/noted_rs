@@ -781,6 +781,122 @@ fn changing_url_for_same_store_rescans_even_with_a_larger_head() {
 }
 
 #[test]
+fn late_put_and_delete_keep_a_local_reversion_in_this_or_a_later_pull() {
+    for delete in [false, true] {
+        for across_runs in [false, true] {
+            let site = Site::new();
+            let path = DocPath::events(&ItemId::generate());
+            let base = b"base\n\xff\n";
+            let sent = b"attempted\n\xfe\n";
+            write(&site.server, &path, base);
+            let laptop = site.clone("laptop");
+            let request = if delete {
+                laptop.delete(&path, Expect::Any, "laptop").unwrap();
+                Call::Delete(path.clone())
+            } else {
+                write(&laptop, &path, sent);
+                Call::Put(path.clone())
+            };
+            let delayed = Probe::new(&site.remote, |c, _, after| {
+                if !after && *c == request {
+                    return Err(RemoteError::Transport("request still queued".into()));
+                }
+                Ok(())
+            });
+            assert!(sync(&laptop, &delayed, &options()).is_err());
+            write(&laptop, &path, base);
+            let deliver = || {
+                let original = Expect::Hash(Hash::of(base));
+                if delete {
+                    site.remote.delete_doc(&path, original).unwrap();
+                } else {
+                    site.remote.put_doc(&path, sent, original).unwrap();
+                }
+            };
+            if across_runs {
+                let empty = sync(&laptop, &site.remote, &options()).unwrap();
+                assert!(empty.actions.is_empty());
+                assert_eq!(empty.pending, std::slice::from_ref(&path));
+                let other = DocPath::events(&ItemId::generate());
+                write(&laptop, &other, b"unrelated\n");
+                assert_eq!(sync(&laptop, &site.remote, &options()).unwrap().pushed, 1);
+                assert_eq!(bytes(&site.server, &other), b"unrelated\n");
+                // Consume the unrelated echo, advancing past the original request's cursor.
+                sync(&laptop, &site.remote, &options()).unwrap();
+                assert_eq!(
+                    status(&laptop).unwrap().pending,
+                    std::slice::from_ref(&path)
+                );
+                deliver();
+                let before = tree(laptop.dir());
+                let head = site.server.head_seq();
+                let dry = sync(
+                    &laptop,
+                    &site.remote,
+                    &SyncOptions {
+                        dry_run: true,
+                        ..options()
+                    },
+                )
+                .unwrap();
+                assert_eq!(dry.pushed, 1);
+                assert!(dry.pending.is_empty());
+                assert_eq!(tree(laptop.dir()), before);
+                assert_eq!(site.server.head_seq(), head);
+            }
+            let remote = Probe::new(&site.remote, |c, _, after| {
+                if !across_runs && *c == Call::Info && after {
+                    deliver();
+                }
+                Ok(())
+            });
+            let reopened = Store::open(laptop.dir()).unwrap();
+            let done = sync(&reopened, &remote, &options()).unwrap();
+            assert_eq!(done.pushed, 1);
+            assert!(done.pending.is_empty());
+            assert!(done.parked.is_empty());
+            assert_eq!(bytes(&reopened, &path), base);
+            assert_eq!(bytes(&site.server, &path), base);
+            assert!(
+                sync(&reopened, &site.remote, &options())
+                    .unwrap()
+                    .actions
+                    .is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn coalesced_revision_preserves_the_complete_unattributed_recreation() {
+    let site = Site::new();
+    let path = DocPath::events(&ItemId::generate());
+    let base = b"\xff exact preimage without newline";
+    write(&site.server, &path, base);
+    let laptop = site.clone("laptop");
+    laptop.delete(&path, Expect::Any, "laptop").unwrap();
+    let failed = Probe::new(&site.remote, |call, _, after| {
+        if *call == Call::Delete(path.clone()) && after {
+            return Err(RemoteError::Transport("no reply".into()));
+        }
+        Ok(())
+    });
+    assert!(sync(&laptop, &failed, &options()).is_err());
+    write(&laptop, &path, base);
+    write(&site.server, &path, b"independent newer value\n");
+    let done = sync(&laptop, &site.remote, &options()).unwrap();
+    assert!(done.pending.is_empty());
+    assert_eq!(done.pushed, 0);
+    assert_eq!(bytes(&laptop, &path), b"independent newer value\n");
+    let evidence = laptop
+        .state_dir()
+        .join("conflicts/unacknowledged")
+        .join(path.as_str())
+        .join(Hash::of(base).to_string());
+    assert_eq!(fs::read(evidence).unwrap(), base);
+}
+
+#[test]
 fn unsent_put_and_delete_retry_despite_transient_matching_get() {
     for delete in [false, true] {
         let site = Site::new();

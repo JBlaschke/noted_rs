@@ -15,6 +15,7 @@ use crate::remote::{Remote, RemoteError, protocol};
 use crate::state::{self, DocState, SyncState, invalid};
 
 mod checkpoint;
+mod waiting;
 pub(crate) use checkpoint::ensure_park_complete;
 use checkpoint::{Checkpoint, Step};
 
@@ -183,6 +184,7 @@ pub fn sync(
         remote,
         opts,
         state,
+        waiting: waiting::load(store)?,
         projected: BTreeMap::new(),
         bases: BTreeMap::new(),
         report: SyncReport {
@@ -190,6 +192,9 @@ pub fn sync(
             ..Default::default()
         },
     };
+    if rescan {
+        run.invalidate_positions()?;
+    }
     run.recover((!rescan).then_some(info.seq))?;
     for round in 1..=limits::MAX_SYNC_ROUNDS {
         run.report.rounds = round;
@@ -214,6 +219,7 @@ pub fn sync(
     }
     let mut remaining = differences(&run.local_hashes()?, Some(&run.state));
     remaining.extend(run.report.pending.drain(..));
+    remaining.extend(run.waiting.keys().cloned());
     run.report.pending = remaining.into_iter().collect();
     if !opts.dry_run {
         run.state.last_sync = Some(jiff::Timestamp::now());
@@ -233,7 +239,11 @@ pub fn status(store: &Store) -> Result<SyncStatus, SyncError> {
     })?;
     let state = SyncState::load(store)?;
     let local = store.list()?.into_iter().collect();
-    let pending = differences(&local, state.as_ref());
+    let mut pending = differences(&local, state.as_ref());
+    pending.extend(waiting::load(store)?.into_keys());
+    if let Some(path) = checkpoint::unacknowledged_path(store)? {
+        pending.insert(path);
+    }
     Ok(SyncStatus {
         remote: cfg
             .remote
@@ -439,6 +449,7 @@ struct Run<'a> {
     remote: &'a dyn Remote,
     opts: &'a SyncOptions,
     state: SyncState,
+    waiting: waiting::Waiting,
     // Only dry runs retain projected bytes. A subsequent page or push sees the simulated writes.
     projected: BTreeMap<DocPath, Doc>,
     bases: BTreeMap<DocPath, Option<Vec<u8>>>,
@@ -490,7 +501,8 @@ impl Run<'_> {
         checkpoint::check(checkpoint::Point::Base)?;
         self.set_base_hash(p, bytes.map(Hash::of));
         self.save()?;
-        checkpoint::check(checkpoint::Point::State)
+        checkpoint::check(checkpoint::Point::State)?;
+        self.retire(p)
     }
 
     fn set_base_hash(&mut self, p: &DocPath, h: Option<Hash>) {
@@ -542,7 +554,7 @@ impl Run<'_> {
         'feed: loop {
             let page = self.changes_after(cursor)?;
             for change in &page.changes {
-                if !self.pull_path(&change.path, change.hash)? {
+                if !self.pull_path(&change.path, change.hash, Some(change.seq))? {
                     inconsistent(&mut mismatches, &change.path)?;
                     continue 'feed;
                 }
@@ -555,7 +567,7 @@ impl Run<'_> {
                 // Confirm each such absence against the live document endpoint. A concurrent
                 // recreation has to appear in the feed before its bytes can become a base.
                 while let Some(p) = unseen.pop_first() {
-                    if !self.pull_path(&p, None)? {
+                    if !self.pull_path(&p, None, None)? {
                         inconsistent(&mut mismatches, &p)?;
                         unseen.insert(p);
                         continue 'feed;
@@ -576,7 +588,12 @@ impl Run<'_> {
         }
     }
 
-    fn pull_path(&mut self, p: &DocPath, advertised: Option<Hash>) -> Result<bool, SyncError> {
+    fn pull_path(
+        &mut self,
+        p: &DocPath,
+        advertised: Option<Hash>,
+        seq: Option<u64>,
+    ) -> Result<bool, SyncError> {
         let base = self.base_hash(p);
         if advertised == base {
             return Ok(true);
@@ -596,6 +613,12 @@ impl Run<'_> {
             validate(p, b, self.state.store_id)?;
         } else if p.kind() == DocKind::Config {
             return Err(doc_error(p, "cannot delete store marker"));
+        }
+        if self.matches_attempt(p, seq, r) {
+            // The server journal now contains the attempted version. Only move the base:
+            // even an exact local reversion to the old base represents a subsequent edit.
+            self.commit_base(p, bytes)?;
+            return Ok(true);
         }
         loop {
             // Read after GET; the conditional local write below also protects the remainder of planning.
@@ -632,6 +655,9 @@ impl Run<'_> {
             };
             if let Some(b) = &result {
                 validate(p, b, self.state.store_id)?;
+            }
+            if self.waiting.contains_key(p) && l != result.as_deref().map(Hash::of) {
+                self.preserve(p, local.as_ref().map(|(b, _)| b.as_slice()))?;
             }
             if self.opts.dry_run {
                 self.projected.insert(
@@ -774,6 +800,9 @@ impl Run<'_> {
             return Err(doc_error(p, "cannot delete store marker"));
         }
         if !self.opts.dry_run {
+            if self.waiting.contains_key(p) {
+                self.preserve(p, bytes)?;
+            }
             let step = Step::PushSince {
                 remote: self.state.remote.clone(),
                 seq: self.state.last_seq,
@@ -799,6 +828,7 @@ impl Run<'_> {
             Checkpoint::clear(self.store)?;
         } else {
             self.set_base_hash(p, planned);
+            self.retire(p)?;
         }
         self.record(
             p,
