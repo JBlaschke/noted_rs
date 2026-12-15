@@ -25,6 +25,8 @@ pub enum Action {
     Back,
     /// Add a note as a sibling of the selected item.
     AddSibling,
+    /// Add a stage to the current todo.
+    AddStage,
     /// Add a note as a child of the selected item.
     AddChild,
     /// Add a todo (asks for a workflow).
@@ -146,6 +148,7 @@ pub const BINDINGS: &[Binding] = &[
         Scope::Views(TREE),
         "add a note after this one",
     ),
+    bind("a", Action::AddStage, Scope::Views(ITEM), "add a stage"),
     bind(
         "A",
         Action::AddChild,
@@ -309,6 +312,27 @@ pub fn bindings_for(view: ViewId) -> Vec<&'static Binding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lowercase_a_is_scoped_to_tree_and_item() {
+        let press = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+        let release = KeyEvent {
+            kind: KeyEventKind::Release,
+            ..press
+        };
+        for view in ViewId::ALL {
+            let expected = match view {
+                ViewId::Tree => Some(Action::AddSibling),
+                ViewId::Item => Some(Action::AddStage),
+                _ => None,
+            };
+            assert_eq!(action(view, press), expected);
+            assert_eq!(action(view, release), None);
+            let mut listed = bindings_for(view).into_iter().filter(|b| b.keys == "a");
+            assert_eq!(listed.next().map(|b| b.action), expected);
+            assert!(listed.next().is_none());
+        }
+    }
 
     #[test]
     fn no_view_binds_a_key_twice() {
