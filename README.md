@@ -196,9 +196,10 @@ noted archive '@Trip planning' --url https://example.org/
 Archiving fetches the URL from the machine running the command; it requires network access.
 The built-in archiver removes scripts from HTML; other media such as PDFs are saved as fetched.
 The original URL stays attached, and the saved copy can sync with the item. In the TUI's Item
-view, select **archived copy** under Resources and press `o`. Press `s` in the preview to save the complete
-file to a new path. A laptop configured for lazy blobs needs a connection the first time it
-opens a copy; after that it can reopen it offline.
+view, select **archived copy** under Resources and press `o`. Press `s` in the preview to save
+the complete file to a new path. On a small terminal, press `m` when prompted to read a long
+error or draft recovery path; `Esc` returns to the same archive row. A laptop configured for
+lazy blobs needs a connection on the first open and can reopen the cached copy offline.
 
 ## Files in a store
 

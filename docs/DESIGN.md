@@ -140,7 +140,7 @@ crates/noted-server/          config.rs, app.rs (state, router), auth.rs, guard.
                               assets.rs, pages/{layout,tree,item,todos,workflows,search,sync,login,blobs}.rs
     assets/                   app.css, app.js, manifest.webmanifest, icon.svg
 crates/noted-tui/             app.rs (State, Msg, update), term.rs, keymap.rs, theme.rs, worker.rs,
-                              views/{tree,todos,item,search,sync,help}.rs, widgets/{progress,prompt}.rs
+                              views/{tree,todos,item,search,sync,help}.rs, widgets/{archive,progress,prompt}.rs
 crates/noted/                 the binary: main.rs, cli.rs (clap),
                               cmd/{init,items,todo,workflow,doctor,sync,archive,tui,serve,server_admin}.rs
 tests/fixtures/               committed sample stores and their README (§11)
