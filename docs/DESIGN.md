@@ -1509,6 +1509,12 @@ Rules of the server:
 
 #### `noted-tui`
 
+**Changed:** SEC-5, CONF-5, DATA-1. An archive open job and its success or failure carry the
+same request id. Only the latest still-pending open may present its result. Another key,
+navigation, an editor outcome or a reported local failure abandons the pending presentation;
+it does not cancel verification or cache repair. A successful preview retains the footer,
+including an editor's recovery path.
+
 ```rust
 // app.rs
 pub struct TuiOptions { pub ascii: bool, pub actor: String, pub no_auto_sync: bool }   // Default
@@ -1556,7 +1562,7 @@ pub struct OpFailed { pub stale: bool, pub message: String }
 pub struct JobFailed { pub offline: bool, pub message: String }
 pub enum ConflictAction { Show, Restore, Drop }                           // Copy
 pub enum Msg {                            // PartialEq
-    BlobReady { hash: Hash, text: String }, // verified, bounded archive preview
+    BlobOpened { request: u64, result: Result<String, String> }, // verified preview or failure for this request
     BlobSaved,                            // explicit export completed
     Key(crossterm::event::KeyEvent),
     Resize { width: u16, height: u16 },
@@ -1584,7 +1590,7 @@ pub enum Effect {                         // PartialEq
     Op { owner: ViewId, request: Box<OpRequest> },   // answered with Msg::OpDone
     Edit(ItemId, Hash),                   // observed item hash; answered with Msg::Edited
     OpenUrl(String),
-    OpenBlob(Hash),                       // submits Job::OpenBlob
+    OpenBlob(Hash),                       // update assigns a request id and emits Job::OpenBlob
     Copy(String),                         // OSC 52
     Job(Job),                             // the worker thread; answered with the message the Job names
 }
@@ -1604,7 +1610,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect);   // area: the frame 
 
 // worker.rs
 pub enum Job {
-    OpenBlob(Hash),                       // verify locally or fetch and verify; return BlobReady
+    OpenBlob { request: u64, hash: Hash }, // verify locally or fetch and verify; return BlobOpened
     SaveBlob(Hash, PathBuf),              // write verified bytes to a new destination
     Sync,                                 // answered with Msg::SyncStarted, then Msg::SyncDone
     Status,                               // Msg::SyncStatus
@@ -2054,7 +2060,8 @@ before presentation. Text archives have a scrollable terminal preview; HTML is r
 body text without resolving links or assets. The preview reads the first 32 KiB and indicates
 truncation. Other types are save-only. `s` in the preview asks for a new path and exports the
 complete verified bytes without overwriting a file or launching a viewer. `Esc` returns to
-the underlying view. The original link remains separately selectable.
+the underlying view. The original link remains separately selectable. Scrolling uses the rows
+available below the controls and above the actual footer, including wrapped errors.
 
 | View | Content |
 |---|---|

@@ -327,15 +327,29 @@ fn archive_transfers_between_clones_and_opens_offline() {
     let hex = hash.to_string();
     let path = |s: &Store| s.dir().join("blobs").join(&hex[..2]).join(&hex);
     let open = || {
-        StoreJobs::new(reader.clone(), "fixture")
-            .run(Job::OpenBlob(hash), &std::sync::mpsc::channel().0)
+        StoreJobs::new(reader.clone(), "fixture").run(
+            Job::OpenBlob { request: 1, hash },
+            &std::sync::mpsc::channel().0,
+        )
     };
     fs::remove_file(path(&server)).unwrap();
     assert!(get().starts_with("HTTP/1.1 404"));
-    assert!(matches!(open(), Msg::Failed(_)));
+    assert!(matches!(
+        open(),
+        Msg::BlobOpened {
+            request: 1,
+            result: Err(_)
+        }
+    ));
     assert!(!path(&reader).exists());
     fs::write(path(&server), b"corrupt").unwrap();
-    assert!(matches!(open(), Msg::Failed(_)));
+    assert!(matches!(
+        open(),
+        Msg::BlobOpened {
+            request: 1,
+            result: Err(_)
+        }
+    ));
     assert!(!get().starts_with("HTTP/1.1 200"));
     assert!(!path(&reader).exists());
     fs::write(path(&server), bytes).unwrap();
@@ -346,13 +360,13 @@ fn archive_transfers_between_clones_and_opens_offline() {
     assert_eq!(fs::read(path(&reader)).unwrap(), bytes);
     fs::write(path(&reader), vec![0; bytes.len()]).unwrap();
     assert!(
-        matches!(open(), Msg::BlobReady { hash: h, text } if h == hash && text.trim() == "cross-clone archive")
+        matches!(open(), Msg::BlobOpened { request: 1, result: Ok(text) } if text.trim() == "cross-clone archive")
     );
     assert_eq!(fs::read(path(&reader)).unwrap(), bytes);
     runtime.block_on(upstream.shutdown()).unwrap();
     assert!(get().ends_with(std::str::from_utf8(bytes).unwrap()));
     assert!(
-        matches!(open(), Msg::BlobReady { hash: h, text } if h == hash && text.trim() == "cross-clone archive")
+        matches!(open(), Msg::BlobOpened { request: 1, result: Ok(text) } if text.trim() == "cross-clone archive")
     );
     assert_eq!(history(&reader), original);
     assert_eq!(history(&server), original);

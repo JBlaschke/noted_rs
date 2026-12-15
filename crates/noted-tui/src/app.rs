@@ -92,6 +92,8 @@ pub struct Destination {
 #[derive(Debug, Clone, Default)]
 pub struct State {
     pub(crate) preview: Option<crate::widgets::archive::Preview>,
+    open_request: u64,
+    pending_blob: Option<Hash>,
     /// What every view reads.
     pub shared: Shared,
     /// The view that is drawn and gets the keys.
@@ -390,12 +392,12 @@ pub enum ConflictAction {
 /// Everything that can happen.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
-    /// Verified archive ready for read-only terminal presentation.
-    BlobReady {
-        /// The verified content hash, used for an explicit export.
-        hash: Hash,
-        /// Inert preview text, or an explanation for a save-only type.
-        text: String,
+    /// Completion of one requested archive preview, including retrieval failures.
+    BlobOpened {
+        /// The open request this result answers.
+        request: u64,
+        /// Inert preview text, or why the archive could not be opened.
+        result: Result<String, String>,
     },
     /// An explicitly requested archive export completed.
     BlobSaved,
@@ -491,7 +493,7 @@ pub enum Effect {
     Edit(ItemId, Hash),
     /// Open a URL with the system's handler.
     OpenUrl(String),
-    /// Open the bytes of a local blob with the system's handler.
+    /// Request a verified terminal preview. `update` assigns the worker request id.
     OpenBlob(Hash),
     /// Put text on the clipboard with OSC 52.
     Copy(String),
@@ -503,6 +505,21 @@ pub enum Effect {
 /// no file and no terminal.
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
     let mut effects = Vec::new();
+    // Abandon only the presentation. A worker already verifying or repairing the cache
+    // still finishes. A new OpenBlob effect below can establish a fresh intent.
+    if matches!(&msg, Msg::Key(key) if key.kind != KeyEventKind::Release)
+        || matches!(
+            msg,
+            Msg::Go(_)
+                | Msg::OpenItem(_)
+                | Msg::Back
+                | Msg::Edited { .. }
+                | Msg::Failed(_)
+                | Msg::Quit
+        )
+    {
+        state.pending_blob = None;
+    }
     match &msg {
         // A queued notification can predate the synchronous refresh after a local edit.
         Msg::Reloaded(s) if s.seq < state.shared.seq => return effects,
@@ -537,13 +554,26 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
                     }
                 }
                 Msg::Tick(now) => state.shared.now = *now,
-                Msg::BlobReady { hash, text } if state.preview.is_none() => {
-                    state.preview = Some(crate::widgets::archive::Preview::new(
-                        *hash,
-                        text.clone(),
-                        state.shared.size.0,
-                    ));
-                    state.shared.message = None;
+                Msg::BlobOpened { request, result } => {
+                    if *request != state.open_request {
+                        return effects;
+                    }
+                    let Some(hash) = state.pending_blob.take() else {
+                        return effects;
+                    };
+                    if state.prompt.is_some() || state.quit {
+                        return effects;
+                    }
+                    match result {
+                        Ok(text) => {
+                            state.preview = Some(crate::widgets::archive::Preview::new(
+                                hash,
+                                text.clone(),
+                                state.shared.size.0,
+                            ));
+                        }
+                        Err(error) => state.shared.message = Some(Message::error(error)),
+                    }
                 }
                 Msg::BlobSaved => state.shared.message = Some(Message::info("archive saved")),
                 Msg::Reloaded(snapshot) => state.shared.reload(snapshot),
@@ -600,6 +630,14 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
     for effect in effects {
         match effect {
             Effect::Msg(msg) => work.extend(update(state, *msg)),
+            Effect::OpenBlob(hash) => {
+                state.open_request = state.open_request.wrapping_add(1);
+                state.pending_blob = Some(hash);
+                work.push(Effect::Job(Job::OpenBlob {
+                    request: state.open_request,
+                    hash,
+                }));
+            }
             other => work.push(other),
         }
     }
@@ -840,10 +878,6 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
                 }
                 Effect::Job(job) => {
                     worker.submit(job);
-                    Ok(None)
-                }
-                Effect::OpenBlob(hash) => {
-                    worker.submit(Job::OpenBlob(hash));
                     Ok(None)
                 }
                 other => Ok(terminal_effect(other)
