@@ -7,11 +7,11 @@ each one, in which order, and where it stands. Only the orchestrator edits this 
 
 | Tier | Model and effort | Used for |
 |---|---|---|
-| **H+** | `sllm/claude/claude-fable-5-2#xhigh` | The three WPs where a subtle mistake loses data: store (WP-12), merge (WP-40), sync engine (WP-42) |
-| **H** | `sllm/claude/claude-fable-5-2#high` | Other tier-H WPs: skeleton, item format, TUI and server architecture, archiver, end-to-end tests |
-| **M** | `sllm/claude/claude-sonnet-5-5#medium` | Tier-M WPs: views, pages, ops, commands, styles |
-| **L** | `sllm/claude/claude-haiku-5-5#medium` | Tier-L WPs: small parsers, plumbing, documentation |
-| **R** | `sllm/claude/claude-opus-5-5#high` | Reviews (WP-60) and the second look at H+ WPs: a different model from the one that wrote the code |
+| **H+** | `sllm/codex/gpt-6.2-astra#xhigh` | The three WPs where a subtle mistake loses data: store (WP-12), merge (WP-40), sync engine (WP-42) |
+| **H** | `sllm/codex/gpt-6.2-astra#high` | Other tier-H WPs: skeleton, item format, TUI and server architecture, archiver, end-to-end tests |
+| **M** | `sllm/codex/gpt-6.2-astra#medium` | Tier-M WPs: views, pages, ops, commands, styles |
+| **L** | `sllm/codex/gpt-6.2-sol#medium` | Tier-L WPs: small parsers, plumbing, documentation |
+| **R** | `sllm/codex/gpt-6.2-sol#high` | Reviews (WP-60) and the second look at H+ WPs: a different model from the one that wrote the code |
 
 Escalation: a WP that comes back PARTIAL or BLOCKED for a reason other than a missing
 dependency or a contract question is sent again one tier higher, with the first report attached.
@@ -86,10 +86,10 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 |---|---|---|---|---|---|
 | WP-00 | Workspace skeleton and contract freeze | H | all | merged | `c598910`. One run was cut off by a connection timeout and resumed. Gates re-run by the orchestrator: ok (13 tests). |
 | WP-10 | Ids, position keys, hashes, paths | M | §4.1, §5.1 | merged | `74995a4`. Gates re-run by the orchestrator: ok (48 tests). `PosKey::between` with no key between its bounds (`"A"`, `"A0"`) or with `a >= b` returns `a` + `U`: valid, but not below `b`; callers in WP-16 must not rely on it. |
-| WP-11 | Item format | H | §4.2, §4.3, §5.2 | running | dispatched 2026-12-15 |
+| WP-11 | Item format | H | §4.2, §4.3, §5.2 | running | Resumed on GPT-6.2-Astra (high) in the existing `wp/11` worktree after the Claude credit limit. |
 | WP-12 | Store | H+ | §4.1, §4.6, §5.3 | todo | |
 | WP-13 | Index | M | §5.4, §4.2, §4.3 | todo | |
-| WP-14 | Workflows and configuration | L | §4.4, §4.5 | running | dispatched 2026-12-15. Builds `Stage` values directly (`Stage::new` is WP-11's stub). |
+| WP-14 | Workflows and configuration | L | §4.4, §4.5 | running | Resumed on GPT-6.2-Sol (medium) in the existing `wp/14` worktree after the Claude credit limit. Builds `Stage` values directly (`Stage::new` is WP-11's stub). |
 | WP-15 | Event log | L | §4.6 | merged | Gates re-run by the orchestrator: ok (66 tests). `to_line` writes `at` in whole seconds; a `moved` line without a `parent` key is skipped; extra keys of a known type are ignored. |
 | WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | todo | |
 | WP-17 | Local commands | M | §6, §9 (glyphs) | todo | |
@@ -134,3 +134,4 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 |---|---|
 | 2026-12-14 | The owner asked for implementation without answering Q1–Q8 of `DESIGN.md` §12, so the defaults stated there are used. Q1 (stages are checklist steps) is the costly one to change later. |
 | 2026-12-14 | Q7: the Ticket Tracker's `AGENTS.md` is in a private repository and was not copied. `AGENTS.md` here was written for this project by the orchestrator, so WP-00 does not own it. |
+| 2026-12-15 | At the owner's request, use the OpenAI models above for resumed and future WPs and reviews. WP-00, WP-10 and WP-15 had already merged under the previous assignments. |
