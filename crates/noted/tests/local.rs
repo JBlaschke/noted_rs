@@ -168,6 +168,97 @@ fn workflow_editor_rejects_concurrent_change() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn workflow_noop_preserves_source_and_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    ok(d, &["init"]);
+    let script = editor(d, "cp \"$1\" shown.toml");
+    cmd(d, &["workflow", "new", "paper"])
+        .env("VISUAL", &script)
+        .assert()
+        .success();
+    let path = d.join("workflows/paper.toml");
+    assert!(path.is_file());
+    let source = b"# editor notes\nname  =  'Paper'\n\n[[stages]]\nname = 'Review' # final check\n";
+    fs::write(&path, source).unwrap();
+    ok(d, &["workflow", "ls"]);
+    let journal = d.join(".noted/changes.jsonl");
+    let before = fs::read(&journal).unwrap();
+    cmd(d, &["workflow", "edit", "paper"])
+        .env("VISUAL", script)
+        .assert()
+        .success();
+    assert_eq!(fs::read(d.join("shown.toml")).unwrap(), source);
+    assert_eq!(fs::read(path).unwrap(), source);
+    assert_eq!(fs::read(journal).unwrap(), before);
+}
+
+#[test]
+fn tree_distinguishes_own_progress_and_subtree_including_cancelled_todos() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    ok(d, &["init"]);
+    fs::write(
+        d.join("workflows/paper.toml"),
+        "name='Paper'\n[[stages]]\nname='Draft'\n[[stages]]\nname='Review'\n",
+    )
+    .unwrap();
+    let note = ok(d, &["add", "Notes"]);
+    let parent = ok(
+        d,
+        &[
+            "add",
+            "--parent",
+            note.trim(),
+            "--workflow",
+            "paper",
+            "Main paper",
+        ],
+    );
+    let child = ok(
+        d,
+        &[
+            "add",
+            "--parent",
+            parent.trim(),
+            "--workflow",
+            "paper",
+            "Appendix",
+        ],
+    );
+    ok(d, &["todo", "tick", parent.trim()]);
+    for (ascii, half, empty) in [(false, "▰▰▱▱▱", "▱▱▱▱▱"), (true, "##...", ".....")]
+    {
+        fs::write(
+            d.join(".noted/local.toml"),
+            format!("device='test'\n[ui]\nascii={ascii}\n"),
+        )
+        .unwrap();
+        let tree = ok(d, &["tree"]);
+        assert!(tree.contains(&format!("Main paper {half} 1/2 (subtree 1/4)")));
+        assert!(
+            tree.lines()
+                .any(|l| l.contains("Notes") && l.ends_with("1/4"))
+        );
+        ok(d, &["todo", "cancel", child.trim()]);
+        let tree = ok(d, &["tree"]);
+        assert!(
+            tree.lines()
+                .any(|l| l.ends_with(&format!("Appendix {empty} 0/2")))
+        );
+        assert!(
+            tree.lines()
+                .any(|l| l.ends_with(&format!("Main paper {half} 1/2")))
+        );
+        let rows: Vec<Value> = serde_json::from_str(&ok(d, &["tree", "--json"])).unwrap();
+        assert_eq!(rows[2]["progress"]["total"], 2);
+        assert_eq!(rows[2]["rollup"]["total"], 0);
+        ok(d, &["todo", "reopen", child.trim()]);
+    }
+}
+
 #[test]
 fn doctor_reports_damaged_documents() {
     let dir = fixture("store-damaged");

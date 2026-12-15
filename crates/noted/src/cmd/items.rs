@@ -128,7 +128,16 @@ fn list(ctx: &Context, args: &cli::ListArgs, recursive: bool) -> anyhow::Result<
                 value["rollup"] = serde_json::to_value(p)?;
                 rows.push(value);
             } else {
-                println!("{}{}", "  ".repeat(depth), row(e, p, ascii));
+                let progress = if e.todo.is_some() { e.progress } else { p };
+                let mut line = row(e, progress, ascii);
+                if e.todo.is_some()
+                    && !index.children(&id).is_empty()
+                    && p.total > 0
+                    && p != progress
+                {
+                    line.push_str(&format!(" (subtree {}/{})", p.done, p.total));
+                }
+                println!("{}{line}", "  ".repeat(depth));
             }
             if recursive {
                 stack.extend(index.children(&id).iter().rev().map(|id| (*id, depth + 1)));
