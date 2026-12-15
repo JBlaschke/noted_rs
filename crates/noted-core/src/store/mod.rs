@@ -471,6 +471,48 @@ impl Store {
         Ok(())
     }
 
+    /// Private rename slot for a pull, exclusively owned by the holder of the sync lock.
+    pub fn pull_stage(&self) -> PathBuf {
+        self.state_dir().join("sync/inflight.install")
+    }
+
+    /// Conditionally installs a staged pull (or moves a deleted doc into the empty slot).
+    pub fn install_pull(
+        &self,
+        path: &DocPath,
+        result: Option<Hash>,
+        expect: Expect,
+        actor: &str,
+    ) -> Result<Change, StoreError> {
+        let stage = self.pull_stage();
+        let bytes = fsio::optional(File::open(&stage))?
+            .map(fsio::read_bytes)
+            .transpose()?;
+        if bytes.as_deref().map(Hash::of) != result {
+            return Err(invalid(path, "incorrect staged pull"));
+        }
+        self.validate_mutation(path, bytes.as_deref())?;
+        self.transaction(|journal, file| {
+            let checked = self.check_doc(path, expect, result, &mut fsio::ExactNames::default())?;
+            let change = checked.apply_with(self, journal, file, actor, |dest| {
+                if result.is_some() {
+                    if let Some(parent) = dest.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    fs::rename(&stage, dest)
+                } else {
+                    fs::rename(dest, &stage)
+                }
+            })?;
+            // A merge can already equal the local document. Complete its checked no-op
+            // without replacing the inode or appending another journal entry.
+            if checked.current == result && result.is_some() {
+                fs::remove_file(stage)?;
+            }
+            Ok(change)
+        })
+    }
+
     fn check_doc<'a>(
         &self,
         path: &'a DocPath,
@@ -641,6 +683,20 @@ impl CheckedDoc<'_> {
         bytes: Option<&[u8]>,
         actor: &str,
     ) -> Result<Change, StoreError> {
+        self.apply_with(store, journal, file, actor, |dest| match bytes {
+            Some(bytes) => fsio::write_atomic(dest, bytes),
+            None => fs::remove_file(dest),
+        })
+    }
+
+    fn apply_with(
+        &self,
+        store: &Store,
+        journal: &mut Journal,
+        file: &mut File,
+        actor: &str,
+        install: impl FnOnce(&Path) -> std::io::Result<()>,
+    ) -> Result<Change, StoreError> {
         journal.observe(file, self.path, self.current, ACTOR_FS)?;
         if let Some(dest) = &self.dest
             && self.current != self.proposed
@@ -648,10 +704,7 @@ impl CheckedDoc<'_> {
             let record = (self.path.kind() == DocKind::Item)
                 .then(|| operation::track_item(store, self.path))
                 .transpose()?;
-            match bytes {
-                Some(bytes) => fsio::write_atomic(dest, bytes)?,
-                None => fs::remove_file(dest)?,
-            }
+            install(dest)?;
             #[cfg(test)]
             crash_test::after_replace();
             journal.observe(file, self.path, self.proposed, actor)?;

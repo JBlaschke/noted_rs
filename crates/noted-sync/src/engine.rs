@@ -648,21 +648,27 @@ impl Run<'_> {
                 );
                 self.adopt(p, bytes)?;
             } else {
-                let step = Step::Pull {
-                    result: result.as_deref().map(Hash::of),
-                    since: self.store.plan_head()?,
+                let result_hash = result.as_deref().map(Hash::of);
+                let step = Step::Install {
+                    result: result_hash,
                     parked: parked.as_ref().map(|m| m.id.clone()),
                 };
+                // Initialize the rename slot before publishing the descriptor, including
+                // after a crash that left an orphan from an earlier pull.
+                if let Some(data) = &result {
+                    noted_core::store::fsio::write_atomic(&self.store.pull_stage(), data)?;
+                } else {
+                    state::optional(std::fs::remove_file(self.store.pull_stage()))?;
+                }
                 let mut cp = Checkpoint::prepare(self.store, self.state.store_id, p, bytes, step)?;
                 if let (Some(meta), Some((local, _)), Some(remote)) = (&parked, &local, bytes) {
                     crate::conflicts::park(self.store, meta, local, remote)?;
                 }
                 checkpoint::check(checkpoint::Point::Park)?;
                 let expect = l.map_or(Expect::Absent, Expect::Hash);
-                let write = match result {
-                    Some(b) => self.store.write(p, &b, expect, &self.opts.actor),
-                    None => self.store.delete(p, expect, &self.opts.actor),
-                };
+                let write = self
+                    .store
+                    .install_pull(p, result_hash, expect, &self.opts.actor);
                 match write {
                     Ok(_) => (),
                     Err(StoreError::Stale { .. }) => {

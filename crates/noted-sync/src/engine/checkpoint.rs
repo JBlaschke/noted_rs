@@ -16,10 +16,17 @@ const PAYLOAD: &str = "sync/inflight.bytes";
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Step {
-    // Between staging and confirming the conditional local write.
+    // Legacy pull: neither a plan nor an observed hash proves installation.
     Pull {
         result: Option<Hash>,
         since: u64,
+        parked: Option<String>,
+    },
+    // Write: the staged result disappears in the installing rename. Delete: the live
+    // document appears in the previously empty slot in the deleting rename.
+    Install {
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        result: Option<Hash>,
         parked: Option<String>,
     },
     // Legacy descriptor without a feed position. Re-plan from the last confirmed base.
@@ -42,6 +49,19 @@ pub(super) struct Checkpoint {
 }
 
 impl Checkpoint {
+    fn payload(&self, store: &Store) -> Result<Option<Vec<u8>>, SyncError> {
+        self.target
+            .map(|h| {
+                let path = store.state_dir().join(PAYLOAD);
+                let bytes = state::bounded(File::open(&path)?, &path)?;
+                if Hash::of(&bytes) != h {
+                    return Err(invalid(&path, "checkpoint payload hash mismatch"));
+                }
+                Ok(bytes)
+            })
+            .transpose()
+    }
+
     pub(super) fn prepare(
         store: &Store,
         store_id: ItemId,
@@ -70,11 +90,12 @@ impl Checkpoint {
     pub(super) fn clear(store: &Store) -> Result<(), SyncError> {
         optional(fs::remove_file(store.state_dir().join(INTENT)))?;
         optional(fs::remove_file(store.state_dir().join(PAYLOAD)))?;
+        optional(fs::remove_file(store.pull_stage()))?;
         Ok(())
     }
 
     pub(super) fn cancel(&self, store: &Store) -> Result<(), SyncError> {
-        if let Step::Pull {
+        if let Step::Install {
             parked: Some(id), ..
         } = &self.step
         {
@@ -102,6 +123,15 @@ impl Run<'_> {
         let applied = match &cp.step {
             Step::Adopt => true,
             Step::Push | Step::PushSince { .. } => self.recover_push(&cp, same_timeline_head)?,
+            Step::Install { result, parked } => {
+                if self.store.pull_stage().try_exists()? == result.is_none() {
+                    true
+                } else if let Some(id) = parked {
+                    self.resume_park(id, &cp, *result)?
+                } else {
+                    false
+                }
+            }
             Step::Pull {
                 result,
                 since,
@@ -109,6 +139,8 @@ impl Run<'_> {
             } => {
                 // A later edit may have replaced the result (even with the original bytes).
                 // The coalesced change feed would hide our intermediate write in that case.
+                self.preserve(&cp.path, self.base_bytes(&cp.path)?.as_deref())?;
+                self.preserve_match(&cp.path, cp.payload(self.store)?.as_deref())?;
                 let live = hash(&self.local(&cp.path)?);
                 if live == *result
                     || state::observed(self.store, &cp.path, *since, *result)?.is_some_and(
@@ -117,27 +149,17 @@ impl Run<'_> {
                 {
                     true
                 } else if let Some(id) = parked {
-                    self.resume_park(id, &cp, live, *result)?
+                    self.resume_park(id, &cp, *result)?
                 } else {
                     false
                 }
             }
         };
         if applied {
-            let bytes = cp
-                .target
-                .map(|h| {
-                    let path = dir.join(PAYLOAD);
-                    let bytes = state::bounded(File::open(&path)?, &path)?;
-                    if Hash::of(&bytes) != h {
-                        return Err(invalid(&path, "checkpoint payload hash mismatch"));
-                    }
-                    Ok(bytes)
-                })
-                .transpose()?;
+            let bytes = cp.payload(self.store)?;
             // A recovered Adopt may already have been confirmed by an older client, which
             // did not record whether it inferred that confirmation from matching hashes.
-            if !matches!(cp.step, Step::Pull { .. }) {
+            if !matches!(cp.step, Step::Pull { .. } | Step::Install { .. }) {
                 self.preserve_match(&cp.path, bytes.as_deref())?;
             }
             if !self.opts.dry_run {
@@ -203,7 +225,6 @@ impl Run<'_> {
         &mut self,
         id: &str,
         cp: &Checkpoint,
-        live: Option<Hash>,
         result: Option<Hash>,
     ) -> Result<bool, SyncError> {
         let record = match crate::conflicts::content(self.store, id) {
@@ -211,17 +232,29 @@ impl Run<'_> {
             Err(SyncError::NoSuchConflict(_)) => return Ok(false), // interrupted before publication
             Err(e) => return Err(e),
         };
-        if live != Some(record.meta.local) {
+        if hash(&self.local(&cp.path)?) != Some(record.meta.local) {
             return Ok(false);
         }
         let path = &cp.path;
-        let merged = noted_core::merge3(
-            path.kind(),
-            self.base_bytes(path)?.as_deref(),
-            &record.local,
-            &record.remote,
-        );
-        let h = Hash::of(&merged.bytes);
+        let staged = matches!(cp.step, Step::Install { .. });
+        let bytes = if staged {
+            let stage = self.store.pull_stage();
+            state::bounded(File::open(&stage)?, &stage)?
+        } else {
+            noted_core::merge3(
+                path.kind(),
+                self.base_bytes(path)?.as_deref(),
+                &record.local,
+                &record.remote,
+            )
+            .bytes
+        };
+        let h = Hash::of(&bytes);
+        if !staged && Some(h) != result {
+            // A newer merge implementation need not reproduce a legacy plan. Leave
+            // its published park intact and evaluate today's inputs normally.
+            return Ok(false);
+        }
         if path != &record.meta.path || cp.target != Some(record.meta.remote) || Some(h) != result {
             return Err(invalid(
                 &self.store.state_dir().join(INTENT),
@@ -229,14 +262,16 @@ impl Run<'_> {
             ));
         }
         if self.opts.dry_run {
-            self.projected.insert(path.clone(), Some((merged.bytes, h)));
+            self.projected.insert(path.clone(), Some((bytes, h)));
         } else {
-            match self.store.write(
-                path,
-                &merged.bytes,
-                noted_core::Expect::Hash(record.meta.local),
-                &self.opts.actor,
-            ) {
+            let expect = noted_core::Expect::Hash(record.meta.local);
+            let write = if staged {
+                self.store
+                    .install_pull(path, result, expect, &self.opts.actor)
+            } else {
+                self.store.write(path, &bytes, expect, &self.opts.actor)
+            };
+            match write {
                 Ok(_) => (),
                 Err(noted_core::StoreError::Stale { .. }) => return Ok(false),
                 Err(e) => return Err(e.into()),
@@ -258,10 +293,15 @@ pub(super) fn unacknowledged_path(store: &Store) -> Result<Option<DocPath>, Sync
 pub(crate) fn ensure_park_complete(store: &Store, id: &str) -> Result<(), SyncError> {
     let path = store.state_dir().join(INTENT);
     if let Some(Checkpoint {
-        step: Step::Pull {
-            parked: Some(inflight),
-            ..
-        },
+        step:
+            Step::Pull {
+                parked: Some(inflight),
+                ..
+            }
+            | Step::Install {
+                parked: Some(inflight),
+                ..
+            },
         ..
     }) = state::read_json(&path)?
         && inflight == id
@@ -335,8 +375,16 @@ mod tests {
                 hash: c.hash,
             })
         }
-        fn delete_doc(&self, _: &DocPath, _: Expect) -> Result<proto::Written, RemoteError> {
-            unreachable!("scenario only writes items and events")
+        fn delete_doc(
+            &self,
+            path: &DocPath,
+            expect: Expect,
+        ) -> Result<proto::Written, RemoteError> {
+            let change = self.0.delete(path, expect, "laptop").unwrap();
+            Ok(proto::Written {
+                seq: change.seq,
+                hash: None,
+            })
         }
         fn has_blob(&self, _: &Hash) -> Result<bool, RemoteError> {
             unreachable!("scenario has no blobs")
@@ -481,6 +529,174 @@ mod tests {
                 scenario(Some(Point::Local), conflict, true),
                 scenario(None, conflict, true)
             );
+        }
+    }
+
+    #[test]
+    fn uninstalled_plan_does_not_claim_an_outside_writers_journal_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = Peer(Store::init(&dir.path().join("server"), "test").unwrap());
+        let path = DocPath::events(&ItemId::generate());
+        peer.0.write(&path, b"", Expect::Absent, "seed").unwrap();
+        let client = clone_store(&peer, &dir.path().join("client"), "test").unwrap();
+        let opts = SyncOptions {
+            actor: "test".into(),
+            dry_run: false,
+            blobs: BlobPolicy::Lazy,
+        };
+        peer.0
+            .write(&path, b"remote", Expect::Any, "phone")
+            .unwrap();
+        INTERRUPT.set(Some(Point::Park));
+        assert!(sync(&client, &peer, &opts).is_err());
+        client.write(&path, b"remote", Expect::Any, "test").unwrap();
+        client.write(&path, b"", Expect::Any, "test").unwrap();
+        let preview = sync(
+            &client,
+            &peer,
+            &SyncOptions {
+                dry_run: true,
+                ..opts.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!((preview.pulled, preview.pushed), (1, 0));
+        assert_eq!(
+            sync(&client, &peer, &opts).unwrap().actions,
+            preview.actions
+        );
+        assert_eq!(client.read(&path).unwrap().unwrap().0, b"remote");
+    }
+
+    #[test]
+    fn legacy_pull_preserves_ambiguous_empty_and_absent_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = Peer(Store::init(&dir.path().join("server"), "test").unwrap());
+        let path = DocPath::events(&ItemId::generate());
+        let client = clone_store(&peer, &dir.path().join("client"), "test").unwrap();
+        let opts = SyncOptions {
+            actor: "test".into(),
+            dry_run: false,
+            blobs: BlobPolicy::Lazy,
+        };
+        peer.0.write(&path, b"", Expect::Absent, "phone").unwrap();
+        Checkpoint::prepare(
+            &client,
+            client.config().unwrap().id,
+            &path,
+            Some(b""),
+            Step::Pull {
+                result: Some(Hash::of(b"")),
+                since: client.head_seq(),
+                parked: None,
+            },
+        )
+        .unwrap();
+        let copies = client
+            .state_dir()
+            .join("conflicts/unacknowledged")
+            .join(path.as_str());
+        let preview = sync(
+            &client,
+            &peer,
+            &SyncOptions {
+                dry_run: true,
+                ..opts.clone()
+            },
+        )
+        .unwrap();
+        assert!(!copies.exists());
+        assert_eq!(
+            sync(&client, &peer, &opts).unwrap().actions,
+            preview.actions
+        );
+        assert_eq!(fs::read(copies.join("absent")).unwrap(), b"");
+        assert_eq!(
+            fs::read(copies.join(Hash::of(b"").to_string())).unwrap(),
+            b""
+        );
+        assert!(sync(&client, &peer, &opts).unwrap().actions.is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn journal_append_failure_then_outside_reversion() {
+        const ROOT: &str = "NOTED_TEST_PULL_LIMIT_ROOT";
+        let opts = SyncOptions {
+            actor: "pull-test".into(),
+            dry_run: false,
+            blobs: BlobPolicy::Lazy,
+        };
+        if let Some(root) = std::env::var_os(ROOT) {
+            let root = std::path::PathBuf::from(root);
+            let peer = Peer(Store::open(&root.join("server")).unwrap());
+            let client = Store::open(&root.join("client")).unwrap();
+            assert!(sync(&client, &peer, &opts).is_err());
+            return;
+        }
+        for (before, after) in [
+            (Some(b"old".as_slice()), Some(b"new".as_slice())),
+            (None, Some(b"")),
+            (Some(b""), None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let peer = Peer(Store::init(&dir.path().join("server"), "test").unwrap());
+            let p = DocPath::events(&ItemId::generate());
+            if let Some(before) = before {
+                peer.0.write(&p, before, Expect::Absent, "seed").unwrap();
+            }
+            let client = clone_store(&peer, &dir.path().join("client"), "test").unwrap();
+            // Make the journal the only sync output large enough to hit the child's file limit.
+            let filler = DocPath::events(&ItemId::generate());
+            client
+                .write(&filler, b"padding", Expect::Any, &"a".repeat(9000))
+                .unwrap();
+            client.delete(&filler, Expect::Any, "test").unwrap();
+            let journal = client.state_dir().join("changes.jsonl");
+            let old_journal = fs::read(&journal).unwrap();
+            assert!(old_journal.len() > 8192);
+            if let Some(after) = after {
+                peer.0.write(&p, after, Expect::Any, "edit").unwrap();
+            } else {
+                peer.0.delete(&p, Expect::Any, "edit").unwrap();
+            }
+            let status = std::process::Command::new("sh")
+                .args(["-c", "trap '' XFSZ && ulimit -f 8 && exec \"$@\"", "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "engine::checkpoint::tests::journal_append_failure_then_outside_reversion",
+                ])
+                .env(ROOT, dir.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(fs::read(&journal).unwrap(), old_journal);
+            assert_eq!(client.read(&p).unwrap().map(|(b, _)| b).as_deref(), after);
+            let live = client.dir().join(p.as_str());
+            match before {
+                Some(b) => fs::write(live, b).unwrap(),
+                None => fs::remove_file(live).unwrap(),
+            }
+            let preview = Store::open_for_preview(client.dir()).unwrap();
+            let predicted = sync(
+                &preview,
+                &peer,
+                &SyncOptions {
+                    dry_run: true,
+                    ..opts.clone()
+                },
+            )
+            .unwrap();
+            assert!(client.state_dir().join(INTENT).exists());
+            assert_eq!(predicted.pushed, 1);
+            assert_eq!(predicted.pulled, 0);
+            assert_eq!(fs::read(&journal).unwrap(), old_journal);
+            let client = Store::open(client.dir()).unwrap();
+            let report = sync(&client, &peer, &opts).unwrap();
+            assert_eq!(report.actions, predicted.actions);
+            assert_eq!(peer.0.read(&p).unwrap().map(|(b, _)| b).as_deref(), before);
+            assert!(sync(&client, &peer, &opts).unwrap().actions.is_empty());
         }
     }
 }

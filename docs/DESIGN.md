@@ -727,6 +727,9 @@ impl Store {
     pub fn visit_items(&self, visit: impl FnMut(DocPath, Result<(Vec<u8>, Hash), StoreError>) -> Result<(), StoreError>) -> Result<(), StoreError>;
     pub fn write(&self, path: &DocPath, bytes: &[u8], expect: Expect, actor: &str) -> Result<Change, StoreError>;
     pub fn delete(&self, path: &DocPath, expect: Expect, actor: &str) -> Result<Change, StoreError>;
+    // **Changed:** SYNC-1: rename slot held under the sync lock (§7.2).
+    pub fn pull_stage(&self) -> PathBuf;
+    pub fn install_pull(&self, path: &DocPath, result: Option<Hash>, expect: Expect, actor: &str) -> Result<Change, StoreError>;
     pub fn plan_head(&self) -> Result<u64, StoreError>;
     pub fn apply_batch(&self, expected_head: Option<u64>, docs: &[BatchDoc], actor: &str)
         -> Result<Option<Vec<Change>>, StoreError>;
@@ -1827,7 +1830,16 @@ before the file system is touched.
    save enough information to recognize the planned merge result and finish adopting its remote
    base after an interruption. Re-merging an already merged body against the old base can give
    different bytes or a spurious conflict. Recovery must also preserve edits made after the
-   interruption. Record the page's `seq` only after every change on that page succeeds.
+   interruption. **Changed:** SYNC-1: before publishing a pull checkpoint, stage the exact
+   result (or clear the slot for a delete). Under the ordinary store checks and writer lock,
+   rename the staged file into place, or rename the deleted doc into the slot. Only this
+   transition establishes installation, even if the subsequent journal append failed. On
+   restart adopt the installed pull's remote base without modifying the live path; otherwise
+   re-evaluate the local edit or finish the published park. The slot and document must be on
+   the same filesystem. For legacy pull plans that lack this witness, save the base, current
+   local and checkpoint remote bytes (or absence) as recovery copies before applying the old
+   recovery rules. Preview inspects the same evidence without consuming it.
+   Record the page's `seq` only after every change on that page succeeds.
    A published park retains its id on recovery. If the process stopped between parking and
    writing and the draft has since changed, keep the parked copy and evaluate the new draft.
    An unacknowledged PUT or DELETE records the canonical endpoint and completed pull cursor.
