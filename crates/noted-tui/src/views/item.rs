@@ -180,7 +180,9 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         Action::CopyLink => return Some(vec![Effect::Copy(format!("noted:{id}"))]),
         Action::Open | Action::OpenLink => {
             let effect = match item.target()? {
-                Target::Item(id) => Effect::Msg(Box::new(Msg::OpenItem(*id))),
+                Target::Item(id) if state.shared.index.get(id).is_some() => {
+                    Effect::Msg(Box::new(Msg::OpenItem(*id)))
+                }
                 Target::Url(url) => Effect::OpenUrl(url.clone()),
                 _ => return None,
             };
@@ -318,7 +320,7 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
         index
             .get(id)
             .map(|e| e.title.clone())
-            .unwrap_or_else(|| format!("noted:{id}"))
+            .unwrap_or_else(|| format!("broken link: noted:{id}"))
     };
     let mut rows = Vec::new();
     let mut push = |section, target, line| {
@@ -329,10 +331,15 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
         })
     };
     push("header", None, Line::from(item.title.clone()));
-    let path = index
-        .ancestors(&item.id)
-        .iter()
-        .map(title)
+    let ancestors = index.ancestors(&item.id);
+    let root = ancestors.first().unwrap_or(&item.id);
+    let lost = index
+        .lost()
+        .contains(root)
+        .then_some("Lost and found".to_owned());
+    let path = lost
+        .into_iter()
+        .chain(ancestors.iter().map(title))
         .chain([item.title.clone()])
         .collect::<Vec<_>>()
         .join(" / ");

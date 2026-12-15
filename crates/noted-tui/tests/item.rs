@@ -172,6 +172,16 @@ fn opens_resources_body_urls_and_noted_links() {
 }
 
 #[test]
+fn broken_body_link_is_visible_and_stays_on_the_item() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    open(&mut state, &store, "01M6PDACVJ");
+    keys(&mut state, &store, "\tjo");
+    let frame = render_to_string(&state, 80, 24);
+    assert!(frame.starts_with("Storage quota"));
+    assert!(frame.contains("broken link: noted:"));
+}
+
+#[test]
 fn prompt_keeps_its_original_item_and_stage() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let id = open(&mut state, &store, TODO);
