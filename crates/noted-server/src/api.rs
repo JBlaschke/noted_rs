@@ -88,7 +88,7 @@ pub async fn info(State(state): State<AppState>, _: Bearer) -> Result<Response, 
                 store_id: config.id,
                 name: config.name,
                 schema: config.schema,
-                seq: store.head_seq(),
+                seq: store.plan_head()?,
                 version: env!("CARGO_PKG_VERSION").into(),
             })
             .into_response())
@@ -311,7 +311,13 @@ pub async fn put_blob(
     let receive = async move {
         let mut chunks = body.into_data_stream();
         let mut size = 0;
-        while let Some(chunk) = chunks.next().await {
+        loop {
+            // A disk error closes the receiver even if the client never sends more data.
+            let chunk = tokio::select! {
+                _ = tx.closed() => return Ok(()),
+                chunk = chunks.next() => chunk,
+            };
+            let Some(chunk) = chunk else { break };
             let chunk = chunk.map_err(body_error)?;
             if chunk.len() as u64 > limits::MAX_BLOB_BYTES - size {
                 return Err(ApiError::Store(StoreError::TooLarge {
@@ -332,12 +338,11 @@ pub async fn put_blob(
             match chunk {
                 Some(bytes) => writer.write_all(&bytes).map_err(StoreError::Io)?,
                 None => {
-                    let present = store.has_blob(&hash);
-                    writer.finish(Some(&hash))?;
-                    return Ok(if present {
-                        StatusCode::OK
-                    } else {
+                    let (_, installed) = writer.finish_with_status(Some(&hash))?;
+                    return Ok(if installed {
                         StatusCode::CREATED
+                    } else {
+                        StatusCode::OK
                     });
                 }
             }

@@ -272,6 +272,64 @@ fn oversized(limit: u64) -> Body {
 }
 
 #[tokio::test]
+async fn concurrent_first_uploads_create_once() {
+    let (_dir, app) = service(false);
+    let data = Bytes::from(vec![42; 256 * 1024]);
+    let path = format!("/api/v1/blobs/{}", Hash::of(&data));
+    let ready = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    let upload = || {
+        let ready = ready.clone();
+        let data = data.clone();
+        let body = Body::from_stream(stream::once(async move {
+            ready.wait().await;
+            Ok::<_, std::io::Error>(data)
+        }));
+        app.clone()
+            .oneshot(request("PUT", &path).body(body).unwrap())
+    };
+    let (a, b) = tokio::join!(upload(), upload());
+    let mut statuses = [a.unwrap().status().as_u16(), b.unwrap().status().as_u16()];
+    statuses.sort();
+    assert_eq!(statuses, [200, 201]);
+    assert_eq!(
+        bytes(send(&app, request("GET", &path), "", 200).await).await,
+        data
+    );
+}
+
+#[tokio::test]
+async fn writer_start_error_returns_while_body_is_pending() {
+    let (dir, app) = service(false);
+    let blobs = dir.path().join("blobs");
+    std::fs::remove_dir(&blobs).unwrap();
+    std::fs::write(blobs, b"not a directory").unwrap();
+    let path = format!("/api/v1/blobs/{}", Hash::of(b"expected"));
+    let body = Body::from_stream(stream::pending::<Result<Bytes, std::io::Error>>());
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        send(&app, request("PUT", &path), body, 500),
+    )
+    .await
+    .unwrap();
+    assert_eq!(json::<ErrorBody>(response).await.error.code, "internal");
+}
+
+#[tokio::test]
+async fn info_requires_readable_journal() {
+    use std::io::Write;
+    let (dir, app) = service(false);
+    let journal = dir.path().join(".noted/changes.jsonl");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(journal)
+        .unwrap()
+        .write_all(b"invalid journal entry\n")
+        .unwrap();
+    let response = send(&app, request("GET", "/api/v1/info"), "", 500).await;
+    assert_eq!(json::<ErrorBody>(response).await.error.code, "internal");
+}
+
+#[tokio::test]
 async fn streamed_limits_mismatch_and_disconnect_leave_no_files() {
     let (dir, app) = service(false);
     let path = format!("/api/v1/blobs/{}", Hash::of(b"expected"));
