@@ -4,16 +4,34 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::{ACTOR_FS, Change, CheckedDoc, Expect, Journal, Store, StoreError, fsio};
+use crate::path::DocKind;
 use crate::{DocPath, Hash, ItemId};
 
 const INTENT: &str = ".noted/operation.json";
 const FILES: &str = ".noted/operation-files";
 const COMMITTED: &str = "committed";
+
+// A single item rename needs no undo bytes, but its journal entry (and thus the topology
+// guard) must catch up before another planner can commit, even on an already-open handle.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Pending {
+    Item(DocPath),
+    Batch(Intent),
+}
+
+pub(super) fn track_item(store: &Store, path: &DocPath) -> io::Result<PathBuf> {
+    let record = intent_path(store)?;
+    fsio::write_atomic(&record, &serde_json::to_vec(path)?)?;
+    Ok(record)
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -154,12 +172,16 @@ fn clean_files(dir: &Path) -> io::Result<()> {
 }
 
 fn stage(dir: &Path, mutations: &[Mutation<'_>]) -> Result<(), StoreError> {
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
     let changed = mutations
         .iter()
         .filter(|(doc, _)| doc.current != doc.proposed);
     for (n, (doc, bytes)) in changed.enumerate() {
         if let Some(bytes) = bytes {
-            let mut new = File::create_new(payload(dir, "new", n)?)?;
+            let mut new = options.open(payload(dir, "new", n)?)?;
             new.write_all(bytes)?;
             new.sync_all()?;
             if doc.current.is_some() {
@@ -173,7 +195,7 @@ fn stage(dir: &Path, mutations: &[Mutation<'_>]) -> Result<(), StoreError> {
                         current: None,
                     })?;
                 let old = payload(dir, "old", n)?;
-                let mut backup = File::create_new(&old)?;
+                let mut backup = options.open(&old)?;
                 io::copy(&mut source, &mut backup)?;
                 backup.sync_all()?;
                 let hash = fsio::hash_file(File::open(old)?)?;
@@ -219,9 +241,19 @@ fn undo(store: &Store, dir: &Path, edits: &[Edit]) -> Result<(), StoreError> {
         {
             continue;
         }
-        let Some(dest) = fsio::candidate(store.dir(), Path::new(edit.path.as_str()))? else {
-            continue;
+        // A non-file, symlink, differently spelled name or removed parent is also an
+        // intervening edit; do not follow or recreate it while restoring bytes.
+        let dest = match fsio::candidate(store.dir(), Path::new(edit.path.as_str())) {
+            Ok(Some(p)) => p,
+            Ok(None) => continue,
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
+            Err(e) => return Err(e.into()),
         };
+        if let Some(parent) = dest.parent()
+            && !parent.try_exists()?
+        {
+            continue;
+        }
         let current = fsio::optional(File::open(&dest))?
             .map(fsio::hash_file)
             .transpose()?;
@@ -244,6 +276,8 @@ fn finish(journal: &mut Journal, file: &mut File, intent: &Intent) -> io::Result
     let head = journal.head;
     for change in intent.changes.iter().filter(|c| c.seq > head) {
         journal.append(file, change)?;
+        #[cfg(test)]
+        super::crash_test::after_operation_line();
     }
     file.sync_data()
 }
@@ -266,7 +300,20 @@ pub(super) fn recover(
     let Some(saved) = fsio::optional(File::open(&path))? else {
         return Ok(());
     };
-    let intent: Intent = serde_json::from_reader(BufReader::new(saved)).map_err(io::Error::from)?;
+    let record = serde_json::from_reader(BufReader::new(saved)).map_err(io::Error::from)?;
+    let intent = match record {
+        Pending::Item(item) if item.kind() == DocKind::Item => {
+            let existing = match fsio::open_exact(store.dir(), Path::new(item.as_str())) {
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => None,
+                other => other?,
+            };
+            let current = existing.map(fsio::hash_file).transpose()?;
+            journal.observe(file, &item, current, ACTOR_FS)?;
+            return Ok(fs::remove_file(path)?);
+        }
+        Pending::Item(_) => return Err(damaged("expected an item path").into()),
+        Pending::Batch(intent) => intent,
+    };
     intent.verify(store, journal)?;
     let dir = fsio::dir_path(store.dir(), Path::new(FILES))?;
     if !dir.try_exists()? {
@@ -296,7 +343,10 @@ pub(super) fn commit(
     }
     let dir = fsio::dir_path(store.dir(), Path::new(FILES))?;
     clean_files(&dir)?;
-    fs::create_dir(&dir)?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(&dir)?;
     let path = intent_path(store)?;
     let prepare = || -> Result<(), StoreError> {
         stage(&dir, mutations)?;

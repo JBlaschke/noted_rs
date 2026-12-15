@@ -358,7 +358,7 @@ impl Store {
         self.validate_mutation(path, bytes)?;
         self.transaction(|journal, file| {
             let checked = self.check_doc(path, expect, bytes.map(Hash::of))?;
-            checked.apply(journal, file, bytes, actor)
+            checked.apply(self, journal, file, bytes, actor)
         })
     }
 
@@ -539,6 +539,7 @@ struct CheckedDoc<'a> {
 impl CheckedDoc<'_> {
     fn apply(
         &self,
+        store: &Store,
         journal: &mut Journal,
         file: &mut File,
         bytes: Option<&[u8]>,
@@ -548,6 +549,9 @@ impl CheckedDoc<'_> {
         if let Some(dest) = &self.dest
             && self.current != self.proposed
         {
+            let record = (self.path.kind() == DocKind::Item)
+                .then(|| operation::track_item(store, self.path))
+                .transpose()?;
             match bytes {
                 Some(bytes) => fsio::write_atomic(dest, bytes)?,
                 None => fs::remove_file(dest)?,
@@ -555,6 +559,9 @@ impl CheckedDoc<'_> {
             #[cfg(test)]
             crash_test::after_replace();
             journal.observe(file, self.path, self.proposed, actor)?;
+            if let Some(record) = record {
+                fs::remove_file(record)?;
+            }
         }
         Ok(self.result(journal, actor))
     }

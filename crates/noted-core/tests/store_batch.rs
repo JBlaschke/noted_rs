@@ -217,3 +217,120 @@ fn tree_guard_replans_for_an_unobserved_new_child_but_keeps_explicit_stale_error
         matches!(store.apply_batch(Some(head), &plan,"planner"),Err(StoreError::Stale {path,current}) if path==parent && current==Some(Hash::of(&changed)))
     );
 }
+
+#[test]
+fn late_stale_descendant_preserves_the_whole_subtree_and_its_logs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::init(tmp.path(), "test").unwrap();
+    let root = ItemId::generate();
+    let child = ItemId::generate();
+    let old_child = note(child, Some(root), "child");
+    let docs = [
+        (DocPath::item(&root), note(root, None, "root")),
+        (DocPath::events(&root), b"root log\xff".to_vec()),
+        (DocPath::events(&child), b"child log".to_vec()),
+        (DocPath::item(&child), old_child.clone()),
+    ];
+    let deletes: Vec<_> = docs
+        .iter()
+        .map(|(p, b)| {
+            store.write(p, b, Expect::Absent, "setup").unwrap();
+            doc(p, Some(b), BatchAction::Delete)
+        })
+        .collect();
+    let head = store.plan_head().unwrap();
+    let edited = note(child, Some(root), "later");
+    store
+        .write(
+            &docs[3].0,
+            &edited,
+            Expect::Hash(Hash::of(&old_child)),
+            "editor",
+        )
+        .unwrap();
+    let before = journal(&store);
+    assert!(
+        matches!(store.apply_batch(Some(head), &deletes, "delete"), Err(StoreError::Stale {path, current}) if path == docs[3].0 && current == Some(Hash::of(&edited)))
+    );
+    assert_eq!(journal(&store), before);
+    for (path, bytes) in &docs[..3] {
+        assert_eq!(&store.read(path).unwrap().unwrap().0, bytes);
+    }
+    assert_eq!(store.read(&docs[3].0).unwrap().unwrap().0, edited);
+}
+
+#[test]
+fn competing_processes_cannot_move_two_roots_under_each_other() {
+    use std::process::Command;
+    const CHILD_DIR: &str = "NOTED_WP12_MOVE_DIR";
+    let a: ItemId = "00000000000000000000000001".parse().unwrap();
+    let b: ItemId = "00000000000000000000000002".parse().unwrap();
+    // Distinct write sets. A path-only CAS would allow both independent moves.
+    let plan = |child, parent| {
+        [
+            doc(
+                &DocPath::item(&child),
+                Some(&note(child, None, "root")),
+                BatchAction::Write(note(child, Some(parent), "root")),
+            ),
+            doc(
+                &DocPath::events(&child),
+                None,
+                BatchAction::Write(b"moved\n".to_vec()),
+            ),
+        ]
+    };
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        let writer = Store::open(std::path::Path::new(&dir)).unwrap();
+        let head = std::env::var("NOTED_WP12_MOVE_HEAD")
+            .unwrap()
+            .parse()
+            .unwrap();
+        writer
+            .apply_batch(Some(head), &plan(b, a), "second")
+            .unwrap();
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::init(tmp.path(), "test").unwrap();
+    for id in [a, b] {
+        store
+            .write(
+                &DocPath::item(&id),
+                &note(id, None, "root"),
+                Expect::Absent,
+                "setup",
+            )
+            .unwrap();
+    }
+    let head = store.plan_head().unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "competing_processes_cannot_move_two_roots_under_each_other",
+        ])
+        .env(CHILD_DIR, tmp.path())
+        .env("NOTED_WP12_MOVE_HEAD", head.to_string())
+        .spawn()
+        .unwrap();
+    let first_won = store
+        .apply_batch(Some(head), &plan(a, b), "first")
+        .unwrap()
+        .is_some();
+    assert!(child.wait().unwrap().success());
+    let (moved, root) = if first_won { (a, b) } else { (b, a) };
+    assert_eq!(
+        store.read(&DocPath::item(&moved)).unwrap().unwrap().0,
+        note(moved, Some(root), "root")
+    );
+    assert_eq!(
+        store.read(&DocPath::item(&root)).unwrap().unwrap().0,
+        note(root, None, "root")
+    );
+    assert!(store.read(&DocPath::events(&root)).unwrap().is_none());
+    assert_eq!(
+        store.read(&DocPath::events(&moved)).unwrap().unwrap().0,
+        b"moved\n"
+    );
+    assert_eq!(store.plan_head().unwrap(), head + 2);
+}

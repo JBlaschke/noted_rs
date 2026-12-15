@@ -64,6 +64,9 @@ impl Store {
             if expected_head.is_some_and(|seq| seq != journal.head) {
                 return Ok(None);
             }
+            if let [(doc, bytes)] = mutations.as_slice() {
+                return Ok(Some(vec![doc.apply(self, journal, file, *bytes, actor)?]));
+            }
             super::operation::commit(self, journal, file, &mutations, actor)?;
             let changes = mutations
                 .iter()

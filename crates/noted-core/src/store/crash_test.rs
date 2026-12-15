@@ -10,32 +10,49 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use super::{ACTOR_FS, Expect, Store};
-use crate::{DocPath, Hash, Workflow};
+use super::{ACTOR_FS, BatchAction, BatchDoc, Expect, Store, StoreError};
+use crate::{DocPath, Hash, ItemId, Workflow};
 
-thread_local! { static PAUSE: Cell<bool> = const { Cell::new(false) }; }
+thread_local! {
+    static RENAMES: Cell<usize> = const { Cell::new(0) };
+    static JOURNAL: Cell<bool> = const { Cell::new(false) };
+}
 const READY: &str = "document replaced while locked";
+const CHILD_DIR: &str = "NOTED_WP12_CRASH_TEST_CHILD_DIR";
+const MODE: &str = "NOTED_WP12_CRASH_TEST_MODE";
 
 pub(super) fn after_replace() {
-    if PAUSE.get() {
-        let mut out = io::stdout().lock();
-        writeln!(out, "\n{READY}").unwrap();
-        out.flush().unwrap();
-        // A live parent keeps stdin open until it kills us; parent exit closes the pipe.
-        let _ = io::stdin().read_exact(&mut [0]);
-        panic!("the parent released the writer without killing it");
+    if let Some(remaining) = RENAMES.get().checked_sub(1) {
+        RENAMES.set(remaining);
+        if remaining == 0 {
+            pause();
+        }
     }
+}
+
+pub(super) fn after_operation_line() {
+    if JOURNAL.get() {
+        pause();
+    }
+}
+
+fn pause() {
+    let mut out = io::stdout().lock();
+    writeln!(out, "\n{READY}").unwrap();
+    out.flush().unwrap();
+    // A live parent keeps stdin open until it kills us; parent exit closes the pipe.
+    let _ = io::stdin().read_exact(&mut [0]);
+    panic!("the parent released the writer without killing it");
 }
 
 #[test]
 fn killed_writer_releases_lock_and_reopen_repairs_rename() {
-    const CHILD_DIR: &str = "NOTED_WP12_CRASH_TEST_CHILD_DIR";
     let doc = DocPath::workflow("simple").unwrap();
     let bytes = [Workflow::simple().to_bytes().as_slice(), b"# changed\n"].concat();
     if let Some(dir) = std::env::var_os(CHILD_DIR) {
         let writer = Store::open(Path::new(&dir)).unwrap();
         let (_, hash) = writer.read(&doc).unwrap().unwrap();
-        PAUSE.set(true);
+        RENAMES.set(1);
         writer
             .write(&doc, &bytes, Expect::Hash(hash), "writer")
             .unwrap();
@@ -52,35 +69,16 @@ fn killed_writer_releases_lock_and_reopen_repairs_rename() {
         .write(true)
         .open(store.state_dir().join("lock"))
         .unwrap();
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "store::crash_test::killed_writer_releases_lock_and_reopen_repairs_rename",
-            "--nocapture",
-        ])
-        .env(CHILD_DIR, dir.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let (tx, rx) = mpsc::channel();
-    let pipe = thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if line == READY {
-                let _ = tx.send(());
-                break;
-            }
-        }
-    });
-    let ready = rx.recv_timeout(Duration::from_secs(10));
+    let mut child = paused_writer(
+        dir.path(),
+        "killed_writer_releases_lock_and_reopen_repairs_rename",
+        "single",
+    );
     let held = fs4::FileExt::try_lock(&lock);
     let replaced = fs::read(dir.path().join(doc.as_str()));
     let unappended = fs::read(&journal);
     child.kill().unwrap();
     let exit = child.wait().unwrap();
-    pipe.join().unwrap();
-    ready.expect("writer reached the rename-before-append boundary");
     assert!(!exit.success());
     assert!(matches!(held, Err(fs4::TryLockError::WouldBlock)));
     assert_eq!(replaced.unwrap(), bytes);
@@ -96,4 +94,209 @@ fn killed_writer_releases_lock_and_reopen_repairs_rename() {
     assert_eq!(changes[0].actor, ACTOR_FS);
     assert_eq!(changes[0].hash, Some(Hash::of(&bytes)));
     assert!(store.reconcile().unwrap().is_empty());
+}
+
+fn paused_writer(dir: &Path, test: &str, mode: &str) -> std::process::Child {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("store::crash_test::{test}"),
+            "--nocapture",
+        ])
+        .env(CHILD_DIR, dir)
+        .env(MODE, mode)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let pipe = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if line == READY {
+                let _ = tx.send(());
+                break;
+            }
+        }
+    });
+    if let Err(error) = rx.recv_timeout(Duration::from_secs(10)) {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("writer did not reach {mode}: {error}");
+    }
+    pipe.join().unwrap();
+    child
+}
+
+fn kill_at(dir: &Path, test: &str, mode: &str) {
+    let mut child = paused_writer(dir, test, mode);
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+}
+
+fn crash_plan() -> Vec<BatchDoc> {
+    let simple = Workflow::simple().to_bytes();
+    let log = DocPath::events(&"00000000000000000000000001".parse().unwrap());
+    vec![
+        BatchDoc {
+            path: DocPath::workflow("simple").unwrap(),
+            expected: Some(Hash::of(&simple)),
+            action: BatchAction::Delete,
+        },
+        BatchDoc {
+            path: log,
+            expected: Some(Hash::of(b"prior\xff\n")),
+            action: BatchAction::Write(b"prior\xff\nevent\n".to_vec()),
+        },
+        BatchDoc {
+            path: DocPath::workflow("created").unwrap(),
+            expected: None,
+            action: BatchAction::Write(simple.clone()),
+        },
+        BatchDoc {
+            path: DocPath::workflow("last").unwrap(),
+            expected: None,
+            action: BatchAction::Write(simple),
+        },
+    ]
+}
+
+#[test]
+fn killed_batch_rolls_back_or_completes_journal_without_replaying_edits() {
+    let batch = crash_plan();
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        let writer = Store::open(Path::new(&dir)).unwrap();
+        if std::env::var(MODE).unwrap() == "journal" {
+            JOURNAL.set(true);
+        } else {
+            RENAMES.set(3);
+        }
+        writer.apply_batch(None, &batch, "writer").unwrap();
+        panic!("missed interruption point");
+    }
+    for mode in ["rollback", "edited", "journal"] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "test").unwrap();
+        let log = &batch[1].path;
+        store
+            .write(log, b"prior\xff\n", Expect::Absent, "setup")
+            .unwrap();
+        let head = store.plan_head().unwrap();
+        let journal = store.state_dir().join("changes.jsonl");
+        let saved = fs::read(&journal).unwrap();
+        kill_at(
+            dir.path(),
+            "killed_batch_rolls_back_or_completes_journal_without_replaying_edits",
+            mode,
+        );
+        assert!(store.read(&batch[0].path).unwrap().is_none());
+        assert_eq!(store.read(log).unwrap().unwrap().0, b"prior\xff\nevent\n");
+        assert!(store.read(&batch[2].path).unwrap().is_some());
+        if mode != "rollback" {
+            fs::write(store.dir().join(log.as_str()), b"outside edit").unwrap();
+        }
+        if mode == "journal" {
+            // Exactly one line made it to disk. A second, torn line is also retryable.
+            assert_eq!(
+                fs::read(&journal).unwrap()[saved.len()..]
+                    .iter()
+                    .filter(|&&b| b == b'\n')
+                    .count(),
+                1
+            );
+            File::options()
+                .append(true)
+                .open(&journal)
+                .unwrap()
+                .write_all(b"{\"seq\":")
+                .unwrap();
+            let reopened = Store::open(dir.path()).unwrap();
+            let entries: Vec<super::Change> = BufReader::new(File::open(&journal).unwrap())
+                .lines()
+                .skip(head as usize)
+                .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+                .collect();
+            assert_eq!(entries.len(), batch.len() + 1);
+            for (i, (change, doc)) in entries.iter().zip(&batch).enumerate() {
+                assert_eq!(change.seq, head + 1 + i as u64);
+                assert_eq!(change.path, doc.path);
+                assert_eq!(change.actor, "writer");
+            }
+            assert_eq!(entries.last().unwrap().actor, ACTOR_FS);
+            assert_eq!(reopened.read(log).unwrap().unwrap().0, b"outside edit");
+            assert!(matches!(
+                store.apply_batch(None, &batch, "retry"),
+                Err(StoreError::Stale { .. })
+            ));
+            assert_eq!(store.plan_head().unwrap(), head + 5);
+        } else {
+            // Use an already-open handle: recovery must precede the next writer, not just open().
+            assert_eq!(store.plan_head().unwrap(), head);
+            assert_eq!(fs::read(&journal).unwrap(), saved);
+            assert_eq!(
+                store.read(&batch[0].path).unwrap().unwrap().0,
+                Workflow::simple().to_bytes()
+            );
+            assert!(
+                batch[2..]
+                    .iter()
+                    .all(|d| store.read(&d.path).unwrap().is_none())
+            );
+            if mode == "edited" {
+                assert_eq!(store.read(log).unwrap().unwrap().0, b"outside edit");
+                assert!(
+                    matches!(store.apply_batch(None,&batch,"retry"), Err(StoreError::Stale{path,..}) if path==*log)
+                );
+            } else {
+                assert_eq!(store.read(log).unwrap().unwrap().0, b"prior\xff\n");
+                assert_eq!(
+                    store
+                        .apply_batch(None, &batch, "retry")
+                        .unwrap()
+                        .unwrap()
+                        .len(),
+                    batch.len()
+                );
+                assert_eq!(store.read(log).unwrap().unwrap().0, b"prior\xff\nevent\n");
+                assert!(store.apply_batch(None, &batch, "retry").is_err());
+                assert_eq!(store.plan_head().unwrap(), head + 4);
+            }
+        }
+        assert!(!store.state_dir().join("operation.json").exists());
+        assert!(!store.state_dir().join("operation-files").exists());
+    }
+}
+
+#[test]
+fn killed_single_item_rename_invalidates_an_open_planners_head() {
+    let id: ItemId = "00000000000000000000000001".parse().unwrap();
+    let item = DocPath::item(&id);
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        let writer = Store::open(Path::new(&dir)).unwrap();
+        RENAMES.set(1);
+        writer.delete(&item, Expect::Any, "writer").unwrap();
+        panic!("missed delete");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let planner = Store::init(dir.path(), "test").unwrap();
+    let bytes = format!(
+        "+++\nid = \"{id}\"\nkind = \"note\"\ntitle = \"item\"\nposition = \"U\"\ncreated = \"1970-01-01T00:00:00Z\"\nupdated = \"1970-01-01T00:00:00Z\"\n+++\n"
+    );
+    planner
+        .write(&item, bytes.as_bytes(), Expect::Absent, "setup")
+        .unwrap();
+    let head = planner.plan_head().unwrap();
+    kill_at(
+        dir.path(),
+        "killed_single_item_rename_invalidates_an_open_planners_head",
+        "item",
+    );
+    assert_eq!(
+        planner.apply_batch(Some(head), &[], "planner").unwrap(),
+        None
+    );
+    let changes = planner.changes_since(head, 2).unwrap().changes;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].path, item);
+    assert_eq!(changes[0].hash, None);
 }
