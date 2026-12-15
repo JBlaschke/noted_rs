@@ -1,0 +1,234 @@
+mod common;
+
+use std::sync::mpsc::{self, Sender};
+use std::time::Duration;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use noted_core::{DocPath, Hash, ops};
+use noted_sync::{Parked, ParkedContent, SyncReport, SyncStatus};
+use noted_tui::app::{ConflictAction, JobFailed, SyncIndicator, drive, render_to_string, snapshot};
+use noted_tui::worker::{Job, Jobs};
+use noted_tui::{Effect, Msg, State, ViewId, update};
+
+fn tick(sec: i64) -> Msg {
+    Msg::Tick(jiff::Timestamp::from_second(sec).unwrap())
+}
+fn key(code: KeyCode) -> Msg {
+    Msg::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+fn ch(c: char) -> Msg {
+    key(KeyCode::Char(c))
+}
+
+struct Fake {
+    status: SyncStatus,
+    result: Result<SyncReport, JobFailed>,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        Self {
+            status: SyncStatus {
+                remote: Some("https://notes.example".into()),
+                last_sync: Some(jiff::Timestamp::UNIX_EPOCH),
+                last_seq: 3,
+                pending: vec![],
+                parked: vec![],
+            },
+            result: Ok(Default::default()),
+        }
+    }
+}
+impl Jobs for Fake {
+    fn run(&mut self, job: Job, progress: &Sender<Msg>) -> Msg {
+        match job {
+            Job::Status => Msg::SyncStatus(Box::new(Ok(self.status.clone()))),
+            Job::Sync => {
+                progress.send(Msg::SyncStarted).unwrap();
+                Msg::SyncDone(Box::new(self.result.clone()))
+            }
+            Job::Conflict { id, action } => {
+                let i = self.status.parked.iter().position(|c| c.id == id).unwrap();
+                let content = match action {
+                    ConflictAction::Show => Some(Box::new(ParkedContent {
+                        meta: self.status.parked[i].clone(),
+                        local: b"offline title".to_vec(),
+                        remote: b"phone title".to_vec(),
+                    })),
+                    ConflictAction::Restore => {
+                        self.status.pending.push(self.status.parked.remove(i).path);
+                        None
+                    }
+                    ConflictAction::Drop => {
+                        self.status.parked.remove(i);
+                        None
+                    }
+                };
+                Msg::ConflictDone {
+                    id,
+                    action,
+                    result: Ok(content),
+                }
+            }
+            Job::Archive { .. } => unreachable!(),
+        }
+    }
+}
+impl Fake {
+    fn reply(&mut self, state: &mut State, effects: Vec<Effect>) {
+        for effect in effects {
+            let Effect::Job(job) = effect else {
+                panic!("unexpected {effect:?}")
+            };
+            let (tx, rx) = mpsc::channel();
+            let reply = self.run(job, &tx);
+            for msg in rx.try_iter().chain([reply]) {
+                let effects = update(state, msg);
+                self.reply(state, effects);
+            }
+        }
+    }
+    fn send(&mut self, state: &mut State, msg: Msg) {
+        let effects = update(state, msg);
+        self.reply(state, effects);
+    }
+}
+fn parked(id: &str) -> Parked {
+    Parked {
+        id: id.into(),
+        path: DocPath::workflow(id).unwrap(),
+        at: jiff::Timestamp::UNIX_EPOCH,
+        base: None,
+        local: Hash::of(b"offline title"),
+        remote: Hash::of(b"phone title"),
+        conflicts: vec![],
+    }
+}
+
+#[test]
+fn local_status_and_conflict_actions() {
+    let (mut state, _store, _dir) = common::fixture("store-basic");
+    state.shared.sync = SyncIndicator::Unknown;
+    state.shared.message = None;
+    let mut fake = Fake::default();
+    fake.send(&mut state, Msg::Go(ViewId::Sync));
+    insta::assert_snapshot!("synced", render_to_string(&state, 80, 14));
+    fake.status.pending.push(DocPath::config());
+    fake.send(&mut state, Msg::Go(ViewId::Sync));
+    insta::assert_snapshot!("pending", render_to_string(&state, 80, 14));
+    let jobs = update(&mut state, ch('u'));
+    assert_eq!(jobs, [Effect::Job(Job::Sync)]);
+    let (tx, rx) = mpsc::channel();
+    fake.result = Err(JobFailed {
+        offline: true,
+        message: "connection failed".into(),
+    });
+    let reply = fake.run(Job::Sync, &tx);
+    update(&mut state, rx.recv().unwrap());
+    insta::assert_snapshot!("syncing", render_to_string(&state, 80, 14));
+    fake.status.parked = vec![parked("first"), parked("second")];
+    fake.send(&mut state, reply);
+    assert_eq!(state.shared.sync, SyncIndicator::Offline);
+    insta::assert_snapshot!("offline", render_to_string(&state, 80, 14));
+    fake.result = Ok(Default::default()); // Neither open conflict is newly parked.
+    fake.send(&mut state, ch('u'));
+    assert_eq!(state.shared.sync, SyncIndicator::Conflicts(2));
+    insta::assert_snapshot!("conflicts", render_to_string(&state, 80, 14));
+    fake.send(&mut state, ch('j'));
+    fake.send(&mut state, key(KeyCode::Enter));
+    let detail = render_to_string(&state, 80, 14);
+    assert!(
+        detail.contains("second")
+            && detail.contains("offline title")
+            && detail.contains("phone title")
+    );
+    fake.send(&mut state, ch('R'));
+    assert_eq!(fake.status.parked, [parked("first")]);
+    assert!(
+        fake.status
+            .pending
+            .contains(&DocPath::workflow("second").unwrap())
+    );
+    let jobs = update(&mut state, tick(999));
+    assert!(!jobs.contains(&Effect::Job(Job::Sync)));
+    fake.reply(&mut state, jobs);
+    fake.send(&mut state, ch('d'));
+    fake.send(&mut state, ch('n'));
+    assert_eq!(fake.status.parked.len(), 1);
+    fake.send(&mut state, ch('d'));
+    fake.send(&mut state, ch('y'));
+    assert!(fake.status.parked.is_empty());
+}
+
+#[test]
+fn manual_sync_failure_leaves_tree_editable() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    state.shared.sync = SyncIndicator::Unknown;
+    let mut fake = Fake {
+        result: Err(JobFailed {
+            offline: true,
+            message: "transport failed".into(),
+        }),
+        ..Default::default()
+    };
+    assert_eq!(update(&mut state, tick(0)), [Effect::Job(Job::Status)]);
+    fake.reply(&mut state, vec![Effect::Job(Job::Status)]);
+    assert!(update(&mut state, tick(600)).is_empty());
+    let jobs = drive(&mut state, &store, [ch('u')]);
+    assert_eq!(jobs, [Effect::Job(Job::Sync)]);
+    fake.reply(&mut state, jobs);
+    let id = state.shared.index.roots()[0];
+    let effects = drive(&mut state, &store, [ch('r'), ch('!'), key(KeyCode::Enter)]);
+    fake.reply(&mut state, effects);
+    assert!(ops::load_item(&store, &id).unwrap().0.title.ends_with('!'));
+    assert_eq!(state.shared.sync, SyncIndicator::Offline);
+    assert!(update(&mut state, tick(900)).is_empty());
+    fake.result = Err(JobFailed {
+        offline: false,
+        message: "server refused the token".into(),
+    });
+    fake.send(&mut state, ch('u'));
+    assert_ne!(state.shared.sync, SyncIndicator::Offline);
+    assert!(state.shared.message.unwrap().text.contains("token"));
+}
+
+#[test]
+fn ticks_schedule_start_interval_and_last_change_without_refresh_loops() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let mut fake = Fake::default();
+    state.shared.sync = SyncIndicator::Unknown;
+    state.shared.auto_sync_interval = Some(Duration::from_secs(60));
+    let jobs = update(&mut state, tick(0));
+    assert_eq!(jobs, [Effect::Job(Job::Status), Effect::Job(Job::Sync)]);
+    assert!(update(&mut state, tick(1)).is_empty());
+    fake.reply(&mut state, jobs);
+    fake.send(&mut state, tick(50));
+    fake.send(&mut state, Msg::Go(ViewId::Sync));
+    assert!(update(&mut state, tick(59)).is_empty());
+    let jobs = update(&mut state, tick(60));
+    assert_eq!(jobs, [Effect::Job(Job::Sync)]);
+    fake.result = Ok(SyncReport {
+        pulled: 1,
+        ..Default::default()
+    });
+    fake.reply(&mut state, jobs);
+    let mut snap = snapshot(&store).unwrap();
+    snap.seq += 1;
+    let jobs = drive(&mut state, &store, [Msg::Reloaded(Box::new(snap.clone()))]);
+    fake.reply(&mut state, jobs);
+    assert!(update(&mut state, tick(72)).is_empty());
+    fake.status.pending.push(DocPath::config());
+    snap.seq += 1;
+    let jobs = drive(&mut state, &store, [Msg::Reloaded(Box::new(snap.clone()))]);
+    fake.reply(&mut state, jobs);
+    fake.send(&mut state, tick(79));
+    snap.seq += 1;
+    let jobs = drive(&mut state, &store, [Msg::Reloaded(Box::new(snap.clone()))]);
+    fake.reply(&mut state, jobs);
+    assert!(update(&mut state, tick(82)).is_empty());
+    snap.seq -= 1;
+    assert!(update(&mut state, Msg::Reloaded(Box::new(snap))).is_empty());
+    fake.send(&mut state, Msg::Go(ViewId::Sync));
+    assert!(update(&mut state, tick(88)).is_empty());
+    assert_eq!(update(&mut state, tick(89)), [Effect::Job(Job::Sync)]);
+}
