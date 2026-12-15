@@ -261,34 +261,43 @@ fn late_stale_descendant_preserves_the_whole_subtree_and_its_logs() {
 
 #[test]
 fn competing_processes_cannot_move_two_roots_under_each_other() {
-    use std::process::Command;
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
     const CHILD_DIR: &str = "NOTED_WP12_MOVE_DIR";
     let a: ItemId = "00000000000000000000000001".parse().unwrap();
     let b: ItemId = "00000000000000000000000002".parse().unwrap();
     // Distinct write sets. A path-only CAS would allow both independent moves.
-    let plan = |child, parent| {
-        [
-            doc(
-                &DocPath::item(&child),
-                Some(&note(child, None, "root")),
-                BatchAction::Write(note(child, Some(parent), "root")),
-            ),
-            doc(
-                &DocPath::events(&child),
-                None,
-                BatchAction::Write(b"moved\n".to_vec()),
-            ),
-        ]
+    let plan = |store: &Store, child, parent| {
+        let head = store.plan_head().unwrap();
+        for id in [child, parent] {
+            assert_eq!(
+                store.read(&DocPath::item(&id)).unwrap().unwrap().0,
+                note(id, None, "root")
+            );
+        }
+        (
+            head,
+            [
+                doc(
+                    &DocPath::item(&child),
+                    Some(&note(child, None, "root")),
+                    BatchAction::Write(note(child, Some(parent), "root")),
+                ),
+                doc(
+                    &DocPath::events(&child),
+                    None,
+                    BatchAction::Write(b"moved\n".to_vec()),
+                ),
+            ],
+        )
     };
     if let Some(dir) = std::env::var_os(CHILD_DIR) {
         let writer = Store::open(std::path::Path::new(&dir)).unwrap();
-        let head = std::env::var("NOTED_WP12_MOVE_HEAD")
-            .unwrap()
-            .parse()
-            .unwrap();
-        writer
-            .apply_batch(Some(head), &plan(b, a), "second")
-            .unwrap();
+        let (head, batch) = plan(&writer, b, a);
+        fs::write(writer.dir().join("move.ready"), b"").unwrap();
+        std::io::stdin().read_exact(&mut [0]).unwrap();
+        writer.apply_batch(Some(head), &batch, "second").unwrap();
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -303,18 +312,27 @@ fn competing_processes_cannot_move_two_roots_under_each_other() {
             )
             .unwrap();
     }
-    let head = store.plan_head().unwrap();
+    let (head, batch) = plan(&store, a, b);
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "competing_processes_cannot_move_two_roots_under_each_other",
         ])
         .env(CHILD_DIR, tmp.path())
-        .env("NOTED_WP12_MOVE_HEAD", head.to_string())
+        .stdin(Stdio::piped())
         .spawn()
         .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !tmp.path().join("move.ready").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "second planner did not reach the barrier"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.stdin.take().unwrap().write_all(b"+").unwrap();
     let first_won = store
-        .apply_batch(Some(head), &plan(a, b), "first")
+        .apply_batch(Some(head), &batch, "first")
         .unwrap()
         .is_some();
     assert!(child.wait().unwrap().success());

@@ -241,6 +241,7 @@ impl Store {
         store.with_journal(|journal, file| {
             // Undo may have restored the marker that preceded an interrupted repair.
             store.config()?;
+            operation::clean_inactive(&store)?;
             reconcile::run(&store, journal, file)
         })?;
         Ok(store)

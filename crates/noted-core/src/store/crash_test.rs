@@ -40,9 +40,10 @@ fn pause() {
     let mut out = io::stdout().lock();
     writeln!(out, "\n{READY}").unwrap();
     out.flush().unwrap();
-    // A live parent keeps stdin open until it kills us; parent exit closes the pipe.
-    let _ = io::stdin().read_exact(&mut [0]);
-    panic!("the parent released the writer without killing it");
+    // Parent exit closes the pipe. Only the I/O-failure test explicitly resumes the writer.
+    let mut signal = [0];
+    io::stdin().read_exact(&mut signal).unwrap();
+    assert_eq!(signal, *b"+");
 }
 
 #[test]
@@ -112,19 +113,21 @@ fn paused_writer(dir: &Path, test: &str, mode: &str) -> std::process::Child {
     let stdout = child.stdout.take().unwrap();
     let (tx, rx) = mpsc::channel();
     let pipe = thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        let mut reader = BufReader::new(stdout);
+        for line in (&mut reader).lines().map_while(Result::ok) {
             if line == READY {
                 let _ = tx.send(());
                 break;
             }
         }
+        reader.into_inner()
     });
     if let Err(error) = rx.recv_timeout(Duration::from_secs(10)) {
         let _ = child.kill();
         let _ = child.wait();
         panic!("writer did not reach {mode}: {error}");
     }
-    pipe.join().unwrap();
+    child.stdout = Some(pipe.join().unwrap());
     child
 }
 
@@ -159,6 +162,55 @@ fn crash_plan() -> Vec<BatchDoc> {
             action: BatchAction::Write(simple),
         },
     ]
+}
+
+#[test]
+fn late_filesystem_failure_undoes_installed_renames_before_returning() {
+    let batch = crash_plan();
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        let writer = Store::open(Path::new(&dir)).unwrap();
+        RENAMES.set(3);
+        assert!(matches!(
+            writer.apply_batch(None, &batch, "writer"),
+            Err(StoreError::Io(_))
+        ));
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path(), "test").unwrap();
+    store
+        .write(&batch[1].path, b"prior\xff\n", Expect::Absent, "setup")
+        .unwrap();
+    let journal = store.state_dir().join("changes.jsonl");
+    let saved = fs::read(&journal).unwrap();
+    let mut child = paused_writer(
+        dir.path(),
+        "late_filesystem_failure_undoes_installed_renames_before_returning",
+        "io",
+    );
+    let last = store.dir().join(batch[3].path.as_str());
+    fs::create_dir(&last).unwrap();
+    child.stdin.take().unwrap().write_all(b"+").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(fs::read(&journal).unwrap(), saved);
+    assert_eq!(
+        store.read(&batch[0].path).unwrap().unwrap().0,
+        Workflow::simple().to_bytes()
+    );
+    assert_eq!(
+        store.read(&batch[1].path).unwrap().unwrap().0,
+        b"prior\xff\n"
+    );
+    assert!(store.read(&batch[2].path).unwrap().is_none());
+    fs::remove_dir(last).unwrap();
+    assert_eq!(
+        store
+            .apply_batch(None, &batch, "retry")
+            .unwrap()
+            .unwrap()
+            .len(),
+        4
+    );
 }
 
 #[test]

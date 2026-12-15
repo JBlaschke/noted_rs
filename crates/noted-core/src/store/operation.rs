@@ -171,6 +171,11 @@ fn clean_files(dir: &Path) -> io::Result<()> {
     fs::remove_dir(dir)
 }
 
+/// Once recovery has retired the authoritative intent, abandoned payloads can be reclaimed.
+pub(super) fn clean_inactive(store: &Store) -> io::Result<()> {
+    clean_files(&fsio::dir_path(store.dir(), Path::new(FILES))?)
+}
+
 fn stage(dir: &Path, mutations: &[Mutation<'_>]) -> Result<(), StoreError> {
     let mut options = File::options();
     options.write(true).create_new(true);
