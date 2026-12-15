@@ -103,7 +103,7 @@ is why this is a new tool and not an integration.
 | D20 | **One mutation path.** CLI, TUI and web call the functions in `noted_core::ops` (create, move, set stage status, …). No front end edits an `Item` and saves it on its own. Each op loads, changes, normalizes, saves with `Expect::Hash` and appends an event. |
 | D21 | **Tolerant reading, strict writing.** A store that was edited by hand or merged may contain a missing parent, a cycle or a stale derived field. Reading never fails for these: such items are shown under "Lost and found" and `noted doctor` reports them. Writers always normalize. |
 | D22 | **Resource bounds**, each with a message: doc 1 MiB, blob 64 MiB, change page 1000 entries, request body = the matching bound, archive fetch 50 MiB and 30 s, at most 5 redirects, at most 5 sync rounds. All are constants in one module and configurable where §4 says so. |
-| D23 | **Front-end look and structure (v1.1).** The dashboard takes its visual language from the Ticket Tracker (the colour tokens, cards, pill badges, pill filters, button variants, a top header with the navigation) and its structure from GitLab's boards and issue pages (a board of cards; an item page with the body in the main column and the attributes in a sidebar; a child-items widget; linked items). D14 still holds: server-rendered, no framework, no build step, usable without JavaScript. The TUI gets a header with the views, bordered panels, colour and key hints for the current view (§9). The findings behind this are in [`review/ui-rework.md`](review/ui-rework.md). |
+| D23 | **Front-end look and structure (v1.1).** The dashboard takes its visual language from the Ticket Tracker (the colour tokens, cards, pill badges, pill filters, button variants, a top header with the navigation) and its structure from GitLab's boards and issue pages (a board of cards; an item page with the body in the main column and the attributes in a sidebar; a child-items widget; linked items). D14 still holds: server-rendered, no framework, no build step, usable without JavaScript. The TUI takes its look and feel from the terminal interfaces of Codex, Claude Code and OpenCode: almost no chrome, structure by space, weight and one accent colour, a dim hint row with the keys of the current view, prompts and the editor as a rounded composer, and a command palette (§9). Rejected: a tab bar and a bordered panel around every region (the first v1.1 draft), and OpenCode's background fills, which need to know the terminal's background. The findings behind this are in [`review/ui-rework.md`](review/ui-rework.md). |
 | D24 | **The board is a query, not a model.** Its columns are Not started, In progress, Blocked and Done, each derived from the stages of the todo (§10.2). Stages stay checklist steps of one todo (D6–D8, Q1); a card changes column because its stages changed, and no board position is stored or synced. Rejected for now: one column per workflow stage with drag and drop, which needs stage ids in workflow templates and a new operation (WP-90). |
 | D25 | **The TUI edits bodies itself** in a multi-line editor built on `ratatui-textarea` (§9). It saves only the body, through `ops::update_item` with the hash it loaded. `$VISUAL`/`$EDITOR` stays available for the whole file. This answers Q6. |
 | D26 | **Touch sizes follow the pointer.** Controls are at least 44 × 44 CSS px where the primary pointer is coarse (`@media (pointer: coarse)`), and at least 24 × 24 CSS px elsewhere, so that the desktop layout can be dense (§10.3). |
@@ -2177,27 +2177,62 @@ restore and drop apply only to parked conflicts.
 **Changed (v1.1, D23):** the frame and the look. The content of each view stays as the table
 says; this is how it is drawn.
 
-* **Frame.** The first row is a header: the views as tabs (`1 Tree  2 Todos  / Search  S Sync
-  ? Help`) with the current one marked, and right-aligned the store name and the sync state.
-  The last row lists the keys of the current view, taken from the keymap, the most useful
-  first, cut at the width; `?` is always the last entry. A message has its own row above the
-  key row, so a message never hides the keys. The header and the key row are dropped, in that
-  order, when the body would otherwise have fewer than five rows; the rules for the archive
-  preview and for wrapped errors (SEC-5) hold on what remains.
-* **Panels.** A region of a view has a border with its name in it: rounded corners, and `+`,
-  `-`, `|` with `ui.ascii`. The panel that has the keys has an accented border and a bold
-  name. Below 60 columns a panel has only its top rule, so no column is lost to side borders.
-  Tree: "Tree" and the preview panel named after the selected item. Item: a header (title in
-  bold, the state, the path in the tree, then one line with tags, due date, workflow and last
-  change) and the panels Stages, Body, Children, Links and Resources; `Tab` moves between
-  them. A child or linked item is shown with its state glyph, title and progress.
-* **Rows.** A tree row is built from styled parts: fold marker, kind glyph, for a todo its
-  state glyph, title, progress bar with `3/5`, and as far as the width allows the due date and
-  the tags. The Todos table has a header row.
+* **Model.** The look and feel are those of the terminal interfaces of Codex, Claude Code and
+  OpenCode: almost no chrome. Space, weight (bold and dim) and one accent colour give the
+  structure, not boxes. A border, always rounded, is drawn only around what takes typed text
+  or floats above a view: a prompt, the command palette, the editor. Secondary text (paths,
+  dates, counts, hints) is dim. Nothing is drawn in reverse video across a whole row.
+* **Frame.** From 60 columns the content keeps one empty column at the left and the right.
+  * The first row is the header: `noted` in the accent colour and bold, the store name dim,
+    then where the user is (`Tree`, `Todos · Active`, `Item · ` and the title, cut with `…`);
+    right-aligned the sync state with its glyph: `✓ synced`, `↑ 3 pending`, `○ offline`,
+    `! 2 conflicts`, and while a sync runs a spinner and `syncing`. There is no tab bar.
+  * The last row is the hint row, dim, the keys themselves in normal weight:
+    `a add · t todo · e edit · space tick · / search · ? help`. Its entries come from the
+    keymap for the current view and what has the keys, the most useful first; it is cut at
+    the width between two entries, and `? help` is always the last one.
+  * A message has its own row above the hint row, so it never hides the hints. It starts
+    with `✓` (green) for something done, `!` (red) for an error and `•` otherwise.
+  * The header and the hint row are dropped, in that order, when the body would otherwise
+    have fewer than five rows; the rules for the archive preview and for wrapped errors
+    (SEC-5) hold on what remains.
+  * The spinner advances on a tick of 120 ms that runs only while a sync or a fetch is in
+    flight; an idle TUI redraws nothing. With `ui.ascii` it is `| / - \`.
+* **Prompts.** A one-line input, a confirmation and a choice are drawn as a composer: a
+  rounded box across the width, directly above the hint row, with the question in its top
+  border and `› ` before the typed text. The choices of a choice prompt are listed in the
+  box above the input line, filtered by what is typed, the selected one marked as a selected
+  row. While a prompt is open the hint row shows its keys (`enter accept · esc cancel`).
+* **Command palette.** `Ctrl-P` opens a choice prompt of every action that the current view
+  binds, each with its key, dim, at the right. Typing filters by the action's name; `Enter`
+  does what the key would have done; `Esc` closes. The editor has no palette (its keys are
+  text and movement). The palette is built from the keymap, so it cannot name an action that
+  a key does not have.
+* **Regions.** A region of a view has no border. It has a heading line, its name in bold with
+  a dim count where there is one (`Stages 2/4`), its rows indented by two columns under it,
+  and an empty row before the next region. The region that has the keys has its heading in
+  the accent colour; the others are dim. Two regions side by side (the tree and its preview)
+  are separated by one dim vertical line. `Tab` and `Shift-Tab` move between the regions of
+  the Item view; in Todos they change the tab as in v1.
+  Tree: the tree, and the preview headed by the title of the selected item. Item: the title
+  in bold, under it one dim line with the state, the path in the tree, the due date, the
+  tags, the workflow and the last change, then the regions Stages, Body, Children, Links and
+  Resources. A child or linked item is shown with its state glyph, title and progress. A
+  detail that belongs to the row above it starts with a dim `└` (`` `- `` with `ui.ascii`).
+* **Rows.** The selected row has `›` in the accent colour in its first column and its title in
+  bold (`>` with `ui.ascii`); every other row has a space there. A tree row is built from
+  styled parts: selection mark, fold marker, kind glyph, for a todo its state glyph, title,
+  progress bar with `3/5`, and as far as the width allows the due date and the tags, both
+  dim. The Todos table has a dim header row, and its tabs are one line of words separated by
+  ` · `, the current one bold in the accent colour.
+* **Empty views.** A view with nothing to show says what is missing and which key adds it
+  (`No todos yet · t adds one`), dim, in the middle of the body.
 * **Colour.** Only the sixteen named terminal colours, so that the terminal's own palette
-  decides the shades: in progress blue, blocked red, done green, skipped and cancelled dim, an
-  overdue date red, the accent (current tab, focused border, links) cyan. With a non-empty
-  `NO_COLOR` no colour is sent, only bold, dim, underline and reverse. Nothing is told by
+  decides the shades, and no background colour at all, because the terminal's background is
+  not known: in progress blue, blocked red, done green, skipped and cancelled dim, an
+  overdue date red, the accent (the name `noted`, the selection mark, the heading of the
+  region with the keys, the current tab, links, the border of an open prompt) cyan. With a
+  non-empty `NO_COLOR` no colour is sent, only bold, dim and underline. Nothing is told by
   colour alone: the glyph or the text says it too, and every snapshot has to be readable
   without styles.
 * **Text.** Text is wrapped between words by display width; a word longer than the line is
@@ -2212,8 +2247,10 @@ as `e` did in v1 (the TUI suspends).
 
 * The editor is multi-line with soft word wrap, undo and redo, selection, bracketed paste and
   the movement and deletion keys of `ratatui-textarea`. While it is open it gets every key, so
-  `q`, `1`, `/` and the other global keys are text. Its header shows the item title, a mark
-  when the text differs from the stored body, and the line and column.
+  `q`, `1`, `/` and the other global keys are text. It is drawn as a large composer: the
+  text in a rounded box that fills the body, the item title in the top border, a `●` after
+  the title when the text differs from the stored body, and the line and column dim in the
+  bottom border. The hint row shows the editor's keys.
 * `Ctrl-S` saves and stays. `Esc` leaves; with unsaved text it first asks: save, discard or
   keep editing. `F2` shows the rendered body beside the text from 100 columns and in its place
   below that.
@@ -2227,8 +2264,8 @@ as `e` did in v1 (the TUI suspends).
   is written; the text stays in the editor, the message says so, and `Ctrl-O` writes the text
   to a draft file in the draft directory and shows its path. A rejected save (the doc would
   exceed its bound) leaves the text in the editor with the reason.
-* A change of the item elsewhere while the editor is open never replaces the text; the header
-  shows `changed elsewhere`.
+* A change of the item elsewhere while the editor is open never replaces the text; the top
+  border shows `changed elsewhere`.
 * Unsaved text is never dropped without a word: on Ctrl-C and on SIGINT it is written to a
   draft file and the path is printed after the terminal is restored.
 

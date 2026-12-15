@@ -101,7 +101,8 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
   each page WP edits only its own file under `assets/css/`, takes components from `base.css`
   and helpers from `pages/layout.rs`, gets the index from `AppState` (no `Index::build` in a
   page) and marks what `app.js` enhances with the `data-` attributes of `DESIGN.md` §10.3. In
-  the TUI, panels, colours and wrapped text come from `theme.rs` and `widgets/`.
+  the TUI, region headings, rows, colours and wrapped text come from `theme.rs` and
+  `widgets/`; a view draws no border and no reversed row (`DESIGN.md` §9 "Model").
 * **Server.** Fill in handler bodies in your page module. Form structs do not declare `csrf`
   (`CsrfForm<T>` checks it). A stale save (409) or invalid input (422) renders the form again
   and is not a `PageError`. Store, sync and archive calls go inside `AppState::blocking`. Use

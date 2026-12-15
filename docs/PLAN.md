@@ -70,6 +70,7 @@ M7  optional: WP-70 … WP-74, WP-90
 M8  WP-61 → WP-80 → WP-81 | WP-82 | WP-83 → WP-84
     WP-61 → WP-85 → WP-86 | WP-87
     WP-84 + WP-86 + WP-87 → WP-88 → WP-89
+    WP-61 → WP-91   (the fix for the first hosted CI run; independent of the rework)
 ```
 
 * M2 (TUI) and M3 (web) are independent of each other and can run at the same time.
@@ -88,7 +89,7 @@ M8  WP-61 → WP-80 → WP-81 | WP-82 | WP-83 → WP-84
 | M4 | `noted clone` from a server, edits on two offline clones, `noted sync` on both: all three stores are byte-identical and a deliberate conflict is parked. |
 | M5 | `noted archive` stores a web page; it opens from the TUI and the dashboard without network. |
 | M6 | The review findings are fixed; a release binary runs behind a reverse proxy from the README alone. |
-| M8 | `noted serve` opens on a board of cards in four columns; a tap on a card's button moves it; an item page shows its parent, child items and linked items as such, in the look of the Ticket Tracker. `noted tui` has a header, panels and colour, and `e` edits a body without leaving it. |
+| M8 | `noted serve` opens on a board of cards in four columns; a tap on a card's button moves it; an item page shows its parent, child items and linked items as such, in the look of the Ticket Tracker. `noted tui` looks and feels like the Codex, Claude Code and OpenCode terminal interfaces (little chrome, a dim hint row, composer prompts, a command palette), and `e` edits a body without leaving it. |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -554,10 +555,14 @@ rules hold for every WP of this milestone, besides those of §2:
   it creates `views/editor.rs` (a stub) and `widgets/markdown.rs`. In the other views: only
   the lines that a changed helper or the `e`/`E` keys force.
 * Do:
-  * §9 "Frame", "Panels" (the helper that draws one; the views use it in WP-87), "Colour" and
-    "Text": the header, the key row from the keymap, the message row, the palette with
-    `NO_COLOR`, word wrapping, and `widgets::markdown` in the place of the two direct
-    `tui_markdown` calls.
+  * §9 "Model", "Frame", "Prompts", "Command palette", "Colour" and "Text": the header, the
+    hint row from the keymap, the message row, the spinner on the tick, prompts as a composer,
+    the palette on `Ctrl-P`, the colours with `NO_COLOR`, word wrapping, and
+    `widgets::markdown` in the place of the two direct `tui_markdown` calls.
+  * The vocabulary of §9 "Regions", "Rows" and "Empty views" as helpers in `theme.rs` and
+    `widgets/` (a region heading, a selected-row mark, a row from styled parts, a detail
+    line, an empty-view hint), which the views use in WP-87. Until then the views keep their
+    content inside the new frame, with the selection drawn by the new helper.
   * The editor's place in the architecture, so that WP-86 touches only `views/editor.rs`:
     `ratatui-textarea` in the workspace (§3); `ViewId::Editor`; `e` opens it and `E` keeps the
     v1 external editor, in the keymap and in the three views; the editor gets every key while
@@ -567,8 +572,13 @@ rules hold for every WP of this milestone, besides those of §2:
   * Update §5.6 for `ViewId`, `Msg` and `Effect`.
 * Accept: text and styled snapshots of the frame at 120×40, 80×24 and 40×12, also with
   `ui.ascii` and with `NO_COLOR`; at 32×7 the archive preview of SEC-5 still reaches its last
-  row; the key row of every view names only keys that the keymap binds in that view, and a
-  message does not remove it; Markdown tests: a `noted:` link shows the target's title, a
+  row; the hint row of every view names only keys that the keymap binds in that view, and a
+  message does not remove it; no frame holds a cell in reverse video or with a background
+  colour; snapshots of each kind of prompt as a composer; the palette lists exactly the
+  bindings of the current view, a typed filter narrows it, `Enter` has the effect of the key
+  (shown for one action in each of Tree, Todos and Item), and `Ctrl-P` in the editor does not
+  open it; the spinner advances with `Msg::Tick` only while a sync is in flight; Markdown
+  tests: a `noted:` link shows the target's title, a
   missing target shows `missing`, an autolink appears once, no line is cut inside a word that
   fits a line, a list item's continuation is indented; every v1 `Msg` script passes;
   `Cargo.lock` gains exactly `ratatui-textarea`, and the Rust 1.88 build of the board's
@@ -592,14 +602,39 @@ rules hold for every WP of this milestone, besides those of §2:
 **WP-87 — Views in the new look** · Tier **M** · After: WP-85
 * Owns: `noted-tui/src/views/{tree,todos,item,search,sync,help}.rs`,
   `noted-tui/tests/{tree,todos,item,search_help,sync}.rs` and their snapshots
-* Do: §9 "Panels" and "Rows" in every view: the tree rows from styled parts, the preview
-  panel, the Todos header row and colours, the Item header and its five panels with `Tab`,
-  children and linked items with state and progress, Search with the matched characters
-  marked, Help grouped by where a key applies. What each view shows and does stays (§9 table).
-* Accept: text and styled snapshots of each view at 100×30 and 50×20; an ASCII frame of each
+* Do: §9 "Regions", "Rows" and "Empty views" in every view: the tree rows from styled parts,
+  the preview region, the Todos tab line, header row and colours, the Item header and its five
+  regions with `Tab`, children and linked items with state and progress, Search with the
+  matched characters marked, Help grouped by where a key applies. What each view shows and
+  does stays (§9 table).
+* Accept: text and styled snapshots of each view at 100×30 and 50×20; no view draws a border
+  or a reversed row; an empty store shows the hint of each view; an ASCII frame of each
   view holds no character outside ASCII; the `NO_COLOR` snapshot of each view still tells
   every state apart; an overdue date is styled as one and a date of today is not; every v1
   `Msg` script of these views passes; closes UX-22, UX-23.
+
+**WP-91 — A stopped server releases the store's web sessions** · Tier **M** · After: WP-61
+* Reason: the first hosted CI run (`main` at `37caa4e`, 2026-12-15) failed in the Ubuntu test
+  job: `clone_edit_sync_then_inspect_restore_and_drop` (`crates/noted/tests/sync_commands.rs`)
+  stops a server and starts one on the same store at once, and the second `start` answered
+  "another server owns this store's web sessions". The other three jobs passed. The likely
+  cause: `RunningServer::shutdown` returns while a task of the server's runtime
+  (`shutdown_background`) still holds the `AppState` and with it the lock file of
+  `config::own_sessions`.
+* Owns: `noted-server/src/auth.rs`, `noted-server/src/config.rs` (`own_sessions`), in
+  `noted-server/src/lib.rs` only `start`, `serve` and `RunningServer` (WP-80 has the rest of
+  that file and leaves these alone), `noted-server/tests/restart.rs` (new)
+* Do: confirm the cause with a test that fails before the change; then make `shutdown` and
+  `wait` return only when the session ownership is released, whatever still holds the state,
+  without lengthening the shutdown of §10.1 and without weakening the rule that two running
+  servers never share one store's sessions. Do not change the failing test.
+* Accept: a test that starts a server, signs in, leaves a request and a blocking store call
+  in flight, shuts down and starts again on the same store, 200 times in a row, failing
+  before and passing after; a second `start` while the first server still runs is refused as
+  before; the session file a stopped server leaves is read by the next one (a signed-in
+  cookie still works); `cargo test -p noted --test sync_commands` passes 100 times in a row
+  on this Mac and 100 times in a Linux container (`podman`), or the report says plainly that
+  the Linux run was not possible.
 
 **WP-88 — Front-end review** · Tier **H** · After: WP-84, WP-86, WP-87
 * Owns: `docs/review/ui-2.md` (findings only; no code changes)

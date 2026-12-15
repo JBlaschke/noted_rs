@@ -11,6 +11,9 @@ Targets named by the owner: the look of the Ticket Tracker (cards, pill badges, 
 header with the navigation), and GitLab's boards and issue pages (cards in columns; parent,
 child items and linked items shown as such).
 
+For the TUI the owner named the terminal interfaces of Codex, Claude Code and OpenCode as the
+look and feel to aim for (D23, `DESIGN.md` §9 "Model").
+
 Decisions of the owner: a status board first (D24); a text-area dependency for the TUI editor
 (D25); the 44 px rule only for touch (D26).
 
@@ -52,7 +55,7 @@ The todo used below is `01M9SY6DNVZS8JAG15ZS5YMNRZ` ("Onboard new user: A. Lovel
 | Id | Where | Finding | Closed by |
 |---|---|---|---|
 | UX-20 | body | No editor: `e` suspends to `$VISUAL`/`$EDITOR`/`vi` on a draft of the whole file. Prompts are one line. | WP-85, WP-86 |
-| UX-21 | theme | `Theme` has reverse, dim and three colours. No header, no panels, no borders besides the divider of the tree preview; the current view is not shown anywhere. | WP-85 |
+| UX-21 | theme | `Theme` has reverse, dim and three colours. No header and no visual hierarchy: nothing is bold or dim on purpose, the selection is a reversed row, and the current view is not shown anywhere. | WP-85 |
 | UX-22 | Tree | A row is one unstyled string, so the status colours never appear in the tree. | WP-87 |
 | UX-23 | Item | A flat run of lines: the section names ("Body", "Resources", "Links") look like content, the title is not bold, sections have no space between them. Links and children are ids or bare titles without state. | WP-87 |
 | UX-24 | Markdown | A `noted:` link shows the raw ULID, an autolink is printed twice ("url (url)"), and lines are cut in the middle of a word (`theme::wrap`). | WP-85 |
