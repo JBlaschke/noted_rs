@@ -2,6 +2,7 @@
 source: crates/noted-tui/src/app.rs
 expression: "render_frame(&state, 40, 12, placeholder)"
 ---
+noted  Notebook  Tree
 Tree
 
 
@@ -12,5 +13,4 @@ Tree
 
 
 
-
-Notebook | 1 tree   2 todos   / search
+a add · t todo · e edit · ? help
