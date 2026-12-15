@@ -9,7 +9,12 @@ use super::{Conflict, Merged, choose, unmergeable};
 use crate::workflow::{decode, utf8_text};
 
 /// Merges three versions of a TOML doc; the shortcuts on equal bytes were already taken.
-pub(crate) fn merge(base: Option<&[u8]>, local: &[u8], remote: &[u8]) -> Merged {
+pub(crate) fn merge<T>(
+    base: Option<&[u8]>,
+    local: &[u8],
+    remote: &[u8],
+    read_doc: fn(&[u8]) -> Result<T, crate::FormatError>,
+) -> Merged {
     let (Some(base), Some(local_table), Some(remote_table)) = (
         base.map_or(Some(Table::new()), parse),
         parse(local),
@@ -20,11 +25,11 @@ pub(crate) fn merge(base: Option<&[u8]>, local: &[u8], remote: &[u8]) -> Merged 
     let mut conflicts = Vec::new();
     let table = merge_keys("", Some(&base), &local_table, &remote_table, &mut conflicts);
     match ::toml::to_string(&table) {
-        Ok(text) => Merged {
+        Ok(text) if read_doc(text.as_bytes()).is_ok() => Merged {
             bytes: text.into_bytes(),
             conflicts,
         },
-        Err(_) => unmergeable(local, remote),
+        _ => unmergeable(local, remote),
     }
 }
 
@@ -105,7 +110,9 @@ pub(super) fn same_table(a: &Table, b: &Table) -> bool {
 
 fn same_value(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
+        (Value::Float(a), Value::Float(b)) => {
+            a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+        }
         (Value::Array(a), Value::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_value(a, b))
         }

@@ -1,9 +1,14 @@
-use noted_core::{Conflict, DocKind, Merged, item::Item, limits::MAX_DOC_BYTES, merge3};
+use noted_core::{
+    Conflict, DocKind, Merged, Workflow, config::StoreConfig, item::Item, limits::MAX_DOC_BYTES,
+    merge3,
+};
 use serde_json::Value;
 use toml::Table;
 
 const ITEM: &[u8] =
     include_bytes!("../../../tests/fixtures/store-basic/items/01M8S1XAQ5Y1WSVDHG0MDZ67K9.md");
+const CONFIG: &str = include_str!("../../../tests/fixtures/store-basic/noted.toml");
+const WORKFLOW: &str = include_str!("../../../tests/fixtures/store-basic/workflows/simple.toml");
 const DAMAGED: &[u8] = include_bytes!(
     "../../../tests/fixtures/store-damaged/items/01M7W4N5KC22H31HE5DX1YX394.events.jsonl"
 );
@@ -65,8 +70,16 @@ fn raw_shortcuts_precede_parsing_and_normalization() {
 fn item_and_toml_parse_failures_preserve_remote_and_signal_parking() {
     for (kind, good, other) in [
         (DocKind::Item, ITEM, [ITEM, b"text"].concat()),
-        (DocKind::Workflow, &b"name='a'\n"[..], b"name='b'".to_vec()),
-        (DocKind::Config, &b"x=1\n"[..], b"x=2".to_vec()),
+        (
+            DocKind::Workflow,
+            WORKFLOW.as_bytes(),
+            WORKFLOW.replace("Simple", "Other").into_bytes(),
+        ),
+        (
+            DocKind::Config,
+            CONFIG.as_bytes(),
+            CONFIG.replace("Cluster notes", "Other").into_bytes(),
+        ),
     ] {
         for bad in [&b"\xff"[..], &b"[unclosed"[..]] {
             whole_conflict(kind, Some(bad), good, &other);
@@ -110,8 +123,10 @@ fn oversized_structural_result_is_parked() {
 
 #[test]
 fn named_toml_key_cases() {
+    use DocKind::{Config, Workflow as Flow};
     type Row<'a> = (
         &'a str,
+        DocKind,
         Option<&'a str>,
         &'a str,
         &'a str,
@@ -121,114 +136,203 @@ fn named_toml_key_cases() {
     let cases: &[Row] = &[
         (
             "independent scalar keys",
-            Some("a=1\nb=2"),
-            "a=2\nb=2",
-            "a=1\nb=3",
-            "a=2\nb=3",
+            Flow,
+            Some("name='a'\ndescription='b'"),
+            "name='l'\ndescription='b'",
+            "name='a'\ndescription='r'",
+            "name='l'\ndescription='r'",
             &[],
         ),
         (
             "concurrent edits",
-            Some("a=1"),
-            "a=2",
-            "a=3",
-            "a=3",
-            &[("a", Some("2"), Some("3"))],
+            Flow,
+            Some("name='a'"),
+            "name='l'",
+            "name='r'",
+            "name='r'",
+            &[("name", Some("l"), Some("r"))],
         ),
         (
             "removed against unchanged",
-            Some("a=1"),
-            "",
-            "a=1\nb=2",
-            "b=2",
+            Flow,
+            Some("name='a'\ndescription='b'"),
+            "name='a'",
+            "name='r'\ndescription='b'",
+            "name='r'",
             &[],
         ),
         (
             "edited against removed",
-            Some("a=1"),
-            "a=2",
-            "",
-            "",
-            &[("a", Some("2"), None)],
+            Flow,
+            Some("name='a'\ndescription='b'"),
+            "name='a'\ndescription='l'",
+            "name='a'",
+            "name='a'",
+            &[("description", Some("l"), None)],
         ),
         (
             "removed against edited",
-            Some("a=1"),
-            "",
-            "a=2",
-            "a=2",
-            &[("a", None, Some("2"))],
+            Flow,
+            Some("name='a'\ndescription='b'"),
+            "name='a'",
+            "name='a'\ndescription='r'",
+            "name='a'\ndescription='r'",
+            &[("description", None, Some("r"))],
         ),
         (
             "concurrent additions without base",
+            Config,
             None,
-            "name='l'\nx=true",
-            "name='r'\ny=2026-12-01",
-            "name='r'\nx=true\ny=2026-12-01",
+            "name='l'\n[archive]\nmax_bytes=2",
+            "name='r'\n[todo]\ndefault_workflow='simple'",
+            "name='r'\n[archive]\nmax_bytes=2\n[todo]\ndefault_workflow='simple'",
             &[("name", Some("l"), Some("r"))],
         ),
         (
             "whole config table",
-            Some("[archive]\na=1\nb=1"),
-            "[archive]\na=2\nb=1",
-            "[archive]\na=1\nb=2",
-            "[archive]\na=1\nb=2",
+            Config,
+            Some("name='a'\n[archive]\nmax_bytes=1\ncommand=[]"),
+            "name='a'\n[archive]\nmax_bytes=2\ncommand=[]",
+            "name='a'\n[archive]\nmax_bytes=1\ncommand=['test']",
+            "name='a'\n[archive]\nmax_bytes=1\ncommand=['test']",
             &[(
                 "archive",
-                Some("{ a = 2, b = 1 }"),
-                Some("{ a = 1, b = 2 }"),
+                Some("{ command = [], max_bytes = 2 }"),
+                Some("{ command = [\"test\"], max_bytes = 1 }"),
             )],
         ),
         (
             "workflow stages are one value",
-            Some("[[stages]]\nname='a'"),
-            "[[stages]]\nname='l'",
-            "[[stages]]\nname='r'",
-            "[[stages]]\nname='r'",
+            Flow,
+            Some("name='wf'\n[[stages]]\nname='a'"),
+            "name='wf'\n[[stages]]\nname='l'",
+            "name='wf'\n[[stages]]\nname='r'",
+            "name='wf'\n[[stages]]\nname='r'",
             &[(
                 "stages",
-                Some("[{ name = \"l\" }]"),
-                Some("[{ name = \"r\" }]"),
+                Some("[{ name = \"l\" }, { name = \"Done\" }]"),
+                Some("[{ name = \"r\" }, { name = \"Done\" }]"),
             )],
         ),
         (
             "BOM CRLF and equivalent number spelling",
-            Some("x=16"),
-            "\u{feff}x=0x10\r\ny = 1",
-            "x=17",
-            "x=17\ny=1",
+            Config,
+            Some("name='a'\n[archive]\nmax_bytes=16"),
+            "name='l'\n[archive]\nmax_bytes=0x10",
+            "name='a'\n[archive]\nmax_bytes=17",
+            "name='l'\n[archive]\nmax_bytes=17",
             &[],
         ),
     ];
-    for kind in [DocKind::Config, DocKind::Workflow] {
-        for &(name, b, l, r, expected, texts) in cases {
-            let merged = merge3(kind, b.map(str::as_bytes), l.as_bytes(), r.as_bytes());
-            let parse = |bytes: &[u8]| -> Table { toml::from_slice(bytes).unwrap() };
-            assert_eq!(parse(&merged.bytes), parse(expected.as_bytes()), "{name}");
-            let conflicts: Vec<_> = texts
-                .iter()
-                .map(|&(key, l, r)| Conflict {
-                    key: key.into(),
-                    local: l.map(str::to_owned),
-                    remote: r.map(str::to_owned),
-                })
-                .collect();
-            assert_eq!(merged.conflicts, conflicts, "{name}");
+    for &(name, kind, b, l, r, expected, texts) in cases {
+        let doc = |fields: &str| match kind {
+            Config => format!("schema=1\nid='00000000000000000000000001'\n{fields}"),
+            Flow => format!("{fields}\n[[stages]]\nname='Done'"),
+            _ => unreachable!(),
+        };
+        let b = b.map(doc);
+        let l = format!("\u{feff}{}", doc(l).replace('\n', "\r\n"));
+        let r = doc(r);
+        let expected = doc(expected);
+        let merged = merge3(
+            kind,
+            b.as_deref().map(str::as_bytes),
+            l.as_bytes(),
+            r.as_bytes(),
+        );
+        for bytes in b
+            .iter()
+            .chain([&l, &r, &expected])
+            .map(|s| s.as_bytes())
+            .chain([merged.bytes.as_slice()])
+        {
+            match kind {
+                Config => {
+                    StoreConfig::parse(bytes).unwrap();
+                }
+                Flow => {
+                    Workflow::parse(bytes).unwrap();
+                }
+                _ => unreachable!(),
+            }
         }
+        let parse = |bytes: &[u8]| -> Table { toml::from_slice(bytes).unwrap() };
+        assert_eq!(parse(&merged.bytes), parse(expected.as_bytes()), "{name}");
+        let conflicts: Vec<_> = texts
+            .iter()
+            .map(|&(key, l, r)| Conflict {
+                key: key.into(),
+                local: l.map(str::to_owned),
+                remote: r.map(str::to_owned),
+            })
+            .collect();
+        assert_eq!(merged.conflicts, conflicts, "{name}");
     }
 }
 
 #[test]
-fn semantic_nan_equality_in_nested_toml() {
-    let b = b"x={nested=[nan]}";
-    let l = b"x = { nested=[nan] }\nlocal = true";
-    let r = b"remote = true";
-    let merged = merge3(DocKind::Config, Some(b), l, r);
-    assert!(merged.conflicts.is_empty());
+fn workflow_without_surviving_stages_preserves_exact_remote() {
+    let local = "name = \"Simple\"\n# stages removed\n";
+    let remote = WORKFLOW.replace("\"Simple\"", "'Remote name' # keep spelling");
     assert_eq!(
-        toml::from_slice::<Table>(&merged.bytes).unwrap(),
-        toml::from_str::<Table>("local=true\nremote=true").unwrap()
+        Workflow::parse(WORKFLOW.as_bytes()).unwrap().stages.len(),
+        1
     );
+    assert!(Workflow::parse(local.as_bytes()).is_err());
+    assert!(Workflow::parse(b"name='Remote name'").is_err());
+    assert_eq!(
+        Workflow::parse(remote.as_bytes()).unwrap().name,
+        "Remote name"
+    );
+    whole_conflict(
+        DocKind::Workflow,
+        Some(WORKFLOW.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+    );
+}
+
+#[test]
+fn config_with_unknown_archive_key_preserves_exact_remote() {
+    let local = format!("{CONFIG}unknown_key = true\n");
+    let remote = CONFIG.replace("\"Cluster notes\"", "'Remote name' # keep spelling");
+    StoreConfig::parse(CONFIG.as_bytes()).unwrap();
+    assert!(StoreConfig::parse(local.as_bytes()).is_err());
+    assert!(StoreConfig::parse(format!("{remote}unknown_key = true\n").as_bytes()).is_err());
+    assert_eq!(
+        StoreConfig::parse(remote.as_bytes()).unwrap().name,
+        "Remote name"
+    );
+    whole_conflict(
+        DocKind::Config,
+        Some(CONFIG.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+    );
+}
+
+#[test]
+fn semantic_nan_equality_in_nested_toml() {
+    let remote = CONFIG.replace("52428800", "1024");
+    let expected = remote.replace("Cluster notes", "Renamed");
+    for nan in ["nan", "-nan"] {
+        let base = format!("x={{nested=[nan]}}\n{CONFIG}");
+        let local = format!(
+            "x={{nested=[{nan}]}}\n{}",
+            CONFIG.replace("Cluster notes", "Renamed")
+        );
+        let merged = merge3(
+            DocKind::Config,
+            Some(base.as_bytes()),
+            local.as_bytes(),
+            remote.as_bytes(),
+        );
+        assert!(merged.conflicts.is_empty());
+        assert_eq!(
+            StoreConfig::parse(&merged.bytes).unwrap(),
+            StoreConfig::parse(expected.as_bytes()).unwrap()
+        );
+    }
 }
 
 #[test]
@@ -237,7 +341,7 @@ fn extension_table_cannot_turn_into_a_datetime_during_toml_merge() {
         "[extension]\n'$__toml_private_datetime'='2026-01-01'",
         r#"extension=[{"\u0024__toml_private_datetime"='2026-01-01'}]"#,
     ] {
-        whole_conflict(DocKind::Config, None, l.as_bytes(), b"name='r'");
+        whole_conflict(DocKind::Config, None, l.as_bytes(), CONFIG.as_bytes());
     }
 }
 

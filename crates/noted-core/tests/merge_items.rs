@@ -597,6 +597,25 @@ fn special_table_keys_in_item_conflicts_retain_their_type() {
 }
 
 #[test]
+fn item_extra_nan_sign_is_not_an_edit_against_removal() {
+    let base = edit(&[("weight = 10", "weight = {nested = [-nan]}")]);
+    let local = base
+        .replace("[-nan]", "[nan]")
+        .replace("title = 'base'", "title = 'local'");
+    let remote = edit(&[("weight = 10\n", ""), ("last\0", "remote body")]);
+    let mut expected = Item::parse(remote.as_bytes()).unwrap();
+    expected.title = "local".into();
+    assert_item(
+        "NaN spelling",
+        Some(base.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+        expected,
+        &[],
+    );
+}
+
+#[test]
 fn removing_a_todo_while_its_stages_change_keeps_the_remote_shape() {
     let mut note = Item::parse(BASE.as_bytes()).unwrap();
     convert(&mut note);

@@ -6,8 +6,10 @@ pub mod toml;
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::StoreConfig;
 use crate::limits::MAX_DOC_BYTES;
 use crate::path::DocKind;
+use crate::workflow::Workflow;
 
 /// The result of a merge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +46,8 @@ pub fn merge3(kind: DocKind, base: Option<&[u8]>, local: &[u8], remote: &[u8]) -
     }
     let merged = match kind {
         DocKind::Item => item::merge(base, local, remote),
-        DocKind::Config | DocKind::Workflow => toml::merge(base, local, remote),
+        DocKind::Config => toml::merge(base, local, remote, StoreConfig::parse),
+        DocKind::Workflow => toml::merge(base, local, remote, Workflow::parse),
         DocKind::Events => jsonl::merge(base, local, remote),
         DocKind::BlobMeta => return clean(remote),
     };

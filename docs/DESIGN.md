@@ -1641,6 +1641,7 @@ parsed. With `base == None` the base is treated as empty. A value that both side
 differently takes the **remote** value and adds a `Conflict`. If a structural merge cannot
 represent the result without loss, including exceeding `MAX_DOC_BYTES`, return the original
 remote bytes and one `*` conflict so the sync engine parks the original local bytes.
+TOML NaNs compare alike, including in item extensions: the canonical writer emits `nan`.
 
 * **Item.** Parse the three versions. For scalar keys (`title`, `parent`, `position`, `kind`,
   `todo.workflow`, `todo.due`, each key of `extra`): take the side that differs from the base.
@@ -1663,7 +1664,8 @@ remote bytes and one `*` conflict so the sync engine parks the original local by
   Append distinct nonempty lines without a readable id and time in byte order; readers still
   skip them. Union uses LF line separators.
 * **Config and Workflow (TOML).** Top-level keys follow the scalar rule (`[[stages]]` of a
-  workflow counts as one value). Unreadable TOML uses the same `*` fallback as an unreadable item.
+  workflow counts as one value). Unreadable TOML or a merged result rejected by the matching
+  `StoreConfig::parse` or `Workflow::parse` uses the `*` fallback.
 * **BlobMeta.** Immutable; if the two differ, the remote bytes, no conflict.
 
 ### 7.4 Parked conflicts
