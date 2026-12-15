@@ -160,7 +160,7 @@ async fn signed_in_search_ranks_hits_and_links_to_items() {
     );
     assert_eq!(
         doc.select("main ol li:nth-child(3) p").text().as_ref(),
-        "quartz <em> & body"
+        "quartz  & body"
     );
     assert!(!doc.select("main ol em").exists());
     let item = text(get(&app, &links[0].0, cookie).await).await;

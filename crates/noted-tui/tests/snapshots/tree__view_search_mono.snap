@@ -6,7 +6,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
  / slurm
  › Slurm account policy
    Read the "Slurm accounting" chapter
-   Onboard new user: A. Lovelace - Create the account with `sacctmgr`; see <https://slurm.schedmd.…
+   Onboard new user: A. Lovelace - Create the account with sacctmgr; see https://slurm.schedmd.com…
 
 
 
@@ -47,9 +47,9 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 3:13..18 Reset/Reset UNDERLINED "Slurm"
 3:18..100 Reset/Reset NONE " accounting\" chapter"
 4:0..35 Reset/Reset NONE "   Onboard new user: A. Lovelace -"
-4:35..84 Reset/Reset DIM "Create the account with `sacctmgr`; see <https://"
-4:84..89 Reset/Reset UNDERLINED "slurm"
-4:89..99 Reset/Reset DIM ".schedmd.…"
+4:35..81 Reset/Reset DIM "Create the account with sacctmgr; see https://"
+4:81..86 Reset/Reset UNDERLINED "slurm"
+4:86..99 Reset/Reset DIM ".schedmd.com…"
 4:99..100 Reset/Reset NONE ""
 5:0..100 Reset/Reset NONE ""
 6:0..100 Reset/Reset NONE ""

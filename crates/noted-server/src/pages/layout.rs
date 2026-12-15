@@ -17,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 use maud::{DOCTYPE, Html, html};
 use noted_archive::ArchiveError;
 use noted_core::ops::OpError;
-use noted_core::{Entry, Index, ItemId, Kind, Progress, StageStatus, StoreError, TodoState};
+use noted_core::{Entry, Index, ItemId, Kind, Progress, StageStatus, StoreError};
 use noted_sync::SyncError;
 use std::sync::Arc;
 
@@ -132,32 +132,7 @@ pub fn progress(progress: Progress) -> Html {
     html! { @if progress.total != 0 { span.progress { progress value=(progress.done) max=(progress.total) {} " " (progress.done) "/" (progress.total) } } }
 }
 
-/// The board state of a todo, including explicitly cancelled todos.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BoardState {
-    /// Every stage is still waiting.
-    NotStarted,
-    /// Work has begun or a stage is complete.
-    InProgress,
-    /// A stage is blocked and none is active.
-    Blocked,
-    /// All stages are complete.
-    Done,
-    /// Explicitly cancelled; omitted from board columns.
-    Cancelled,
-}
-
-/// Classifies an entry by the board rule; a note has no state.
-pub fn board_state(entry: &Entry) -> Option<BoardState> {
-    let todo = entry.todo.as_ref()?;
-    Some(match todo.state {
-        TodoState::Cancelled => BoardState::Cancelled,
-        TodoState::Done => BoardState::Done,
-        TodoState::Open if todo.blocked => BoardState::Blocked,
-        TodoState::Open if todo.active || entry.progress.done > 0 => BoardState::InProgress,
-        TodoState::Open => BoardState::NotStarted,
-    })
-}
+pub use noted_core::{BoardState, board_state};
 
 // Keep the words in native selects and column headings identical to their badges.
 struct Badge {

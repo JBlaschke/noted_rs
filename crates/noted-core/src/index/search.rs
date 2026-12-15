@@ -51,6 +51,57 @@ pub fn title_match_positions(title: &str, query: &str) -> Option<Vec<usize>> {
     )
 }
 
+fn body_snippet(index: &super::Index, line: &str, folded: &str) -> String {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+
+    let mut text = String::new();
+    let mut link = None;
+    let mut hidden_match = None;
+    for event in Parser::new(line) {
+        match event {
+            Event::Start(Tag::Link { dest_url, .. }) => link = Some((text.len(), dest_url)),
+            Event::End(TagEnd::Link) => {
+                if let Some((start, address)) = link.take() {
+                    if let Some(target) = address.strip_prefix("noted:") {
+                        let entry = target.parse().ok().and_then(|id| index.get(&id));
+                        text.truncate(start);
+                        text.push_str(entry.map_or(target, |e| e.title.as_str()));
+                    }
+                    if hidden_match.is_none() && address.to_lowercase().contains(folded) {
+                        hidden_match = Some((text.len(), address));
+                    }
+                }
+            }
+            Event::Text(s) | Event::Code(s) => text.push_str(&s),
+            _ => (),
+        }
+    }
+    if !text.to_lowercase().contains(folded)
+        && let Some((end, address)) = hidden_match
+    {
+        text.insert_str(end, &format!(" ({address})"));
+    }
+
+    // Prefer the beginning unless that would cut off the match. Lowercasing
+    // can expand characters, so a byte offset in the folded text isn't a source offset.
+    let prefix: String = text.chars().take(120).collect();
+    if prefix.len() == text.len() || prefix.to_lowercase().contains(folded) {
+        return prefix;
+    }
+    let Some(offset) = text.to_lowercase().find(folded) else {
+        return prefix;
+    };
+    let mut bytes = 0;
+    let start = text.char_indices().find(|(_, c)| {
+        bytes += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+        bytes > offset
+    });
+    text[start.map_or(0, |(i, _)| i)..]
+        .chars()
+        .take(120)
+        .collect()
+}
+
 pub(super) fn query(index: &super::Index, query: &str, limit: usize) -> Vec<SearchHit> {
     let query = query.trim();
     if limit == 0 || query.is_empty() {
@@ -71,7 +122,7 @@ pub(super) fn query(index: &super::Index, query: &str, limit: usize) -> Vec<Sear
                 .lines()
                 .find(|l| l.to_lowercase().contains(&folded))
             {
-                (HitField::Body, 0, Some(line.chars().take(120).collect()))
+                (HitField::Body, 0, Some(body_snippet(index, line, &folded)))
             } else {
                 continue;
             };
@@ -151,6 +202,14 @@ mod tests {
         )
         .unwrap();
         let index = Index::build(&store).unwrap();
+        assert!(index.search("slurm", usize::MAX).iter().any(|hit| hit.field == HitField::Body && hit.snippet.as_deref() == Some("Create the account with sacctmgr; see https://slurm.schedmd.com/sacctmgr.html.")));
+        let target = index.entries()[0];
+        for link in [
+            format!("<noted:{}>", target.id),
+            format!("[other](noted:{})", target.id),
+        ] {
+            assert_eq!(body_snippet(&index, &link, "absent"), target.title);
+        }
         let mut fields = Vec::new();
         for q in ["SlRm", "hpc", "sacctmgr", "東京", "cafe", "absent-zzzz"] {
             let hits = index.search(q, usize::MAX);
@@ -178,6 +237,38 @@ mod tests {
         for entry in index.entries() {
             assert_eq!(title_match_positions(&entry.title, "absent-zzzz"), None);
         }
+    }
+
+    #[test]
+    fn plain_body_snippets_preserve_the_reason_for_a_hit() {
+        let index = Index::default();
+        for (line, query, expected) in [
+            ("***one `two`***", "two", "one two"),
+            ("a `literal", "literal", "a `literal"),
+            ("---", "-", ""),
+            (
+                "[label](https://example.org)",
+                "example",
+                "label (https://example.org)",
+            ),
+            (
+                "[label](https://example.org) example",
+                "example",
+                "label example",
+            ),
+            (
+                "<noted:01M9SY6DNVZS8JAG15ZS5YMNRZ>",
+                "01m",
+                "01M9SY6DNVZS8JAG15ZS5YMNRZ",
+            ),
+        ] {
+            assert_eq!(body_snippet(&index, line, query), expected);
+        }
+        let line = format!("İ{}***MATCH***{}", "界".repeat(121), "é".repeat(120));
+        assert_eq!(
+            body_snippet(&index, &line, "match"),
+            format!("MATCH{}", "é".repeat(115))
+        );
     }
 
     #[test]
