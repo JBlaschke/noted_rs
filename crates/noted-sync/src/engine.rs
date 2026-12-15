@@ -617,10 +617,9 @@ impl Run<'_> {
         } else if p.kind() == DocKind::Config {
             return Err(doc_error(p, "cannot delete store marker"));
         }
-        if self.matches_attempt(p, seq, r) {
+        if self.observe_attempt(p, seq, r, bytes)? {
             // The server journal now contains the attempted version. Only move the base:
             // even an exact local reversion to the old base represents a subsequent edit.
-            self.preserve_match(p, bytes)?;
             self.commit_base(p, bytes)?;
             return Ok(true);
         }

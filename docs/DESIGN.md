@@ -1835,8 +1835,10 @@ before the file system is touched.
    Before adopting an apparent acknowledgment, preserve **both** the verified remote version
    and the current local version under `.noted/conflicts/unacknowledged/PATH/SHA256`. This
    keeps an independent writer's identical bytes recoverable even after a later push replaces
-   them. The same directory holds the original precondition and working bytes displaced or
-   acknowledged while at risk. A DELETE or a missing local file is represented by `absent`,
+   them. A target matching under a different precondition is also preserved, but the normal
+   merge and conflict-parking rules still apply. The directory also holds the original
+   precondition and working bytes displaced or acknowledged while at risk. A DELETE or a
+   missing local file is represented by `absent`,
    an empty marker distinct from the hash of a zero-byte document. Copies are bounded by the
    document limit and identical versions share one file.
    These are recovery copies, not parked merge conflicts. To restore one, copy it back to its

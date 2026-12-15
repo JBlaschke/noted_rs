@@ -110,20 +110,30 @@ impl Run<'_> {
         self.save_waiting()
     }
 
-    pub(super) fn matches_attempt(
+    pub(super) fn observe_attempt(
         &self,
         path: &DocPath,
         seq: Option<u64>,
         hash: Option<Hash>,
-    ) -> bool {
-        self.waiting.get(path).into_iter().flatten().any(|a| {
+        bytes: Option<&[u8]>,
+    ) -> Result<bool, SyncError> {
+        let Some(attempts) = self.waiting.get(path) else {
+            return Ok(false);
+        };
+        if !attempts.iter().any(|a| a.target == hash) {
+            return Ok(false);
+        }
+        // Even a match that cannot be attributed (e.g. its precondition no longer holds)
+        // can be displaced by a normal merge and push. Preserve it without changing §7.2.
+        self.preserve_match(path, bytes)?;
+        Ok(attempts.iter().any(|a| {
             a.store_id == self.state.store_id
                 && a.expected == self.base_hash(path)
                 && a.target == hash
                 && a.position.as_ref().is_some_and(|(url, since)| {
                     *url == self.state.remote && seq.is_some_and(|n| n > *since)
                 })
-        })
+        }))
     }
 
     pub(super) fn at_risk(&self, path: &DocPath, remote: Option<Hash>) -> bool {

@@ -989,6 +989,47 @@ fn matching_phone_put_and_delete_remain_recoverable_after_another_push() {
 }
 
 #[test]
+fn matching_an_old_target_under_a_new_precondition_still_parks_the_local_conflict() {
+    let site = Site::new();
+    let laptop = site.clone("laptop");
+    let path = DocPath::config();
+    let target = name("phone title");
+    write(&laptop, &path, &target);
+    let delayed = Probe::new(&site.remote, |c, _, after| {
+        if !after && *c == Call::Put(path.clone()) {
+            return Err(RemoteError::Transport("not delivered".into()));
+        }
+        Ok(())
+    });
+    assert!(sync(&laptop, &delayed, &options()).is_err());
+    let agreed = name("new agreed title");
+    write(&laptop, &path, &agreed);
+    assert_eq!(sync(&laptop, &site.remote, &options()).unwrap().pushed, 1);
+
+    let later = name("local title");
+    write(&laptop, &path, &later);
+    site.server
+        .write(&path, &target, Expect::Hash(Hash::of(&agreed)), "phone")
+        .unwrap();
+    let report = sync(&laptop, &site.remote, &options()).unwrap();
+    assert_eq!(report.parked.len(), 1);
+    assert_eq!(site.server.config().unwrap().name, "phone title");
+    let park = read_conflict(&laptop, &report.parked[0].id).unwrap();
+    assert_eq!(park.local, later);
+    assert_eq!(park.remote, target);
+    let evidence = laptop
+        .state_dir()
+        .join("conflicts/unacknowledged")
+        .join(path.as_str());
+    for bytes in [target, later] {
+        assert_eq!(
+            fs::read(evidence.join(Hash::of(&bytes).to_string())).unwrap(),
+            bytes
+        );
+    }
+}
+
+#[test]
 fn definitive_write_refusals_leave_no_pending_attempt_after_a_reversion() {
     let site = Site::new();
     let path = DocPath::events(&ItemId::generate());
