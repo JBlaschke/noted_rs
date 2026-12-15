@@ -1,6 +1,7 @@
 //! The sync API `/api/v1` (§7.1): thin handlers over the store.
 
 use std::io::{Seek, SeekFrom, Write};
+use std::sync::mpsc;
 
 use axum::Json;
 use axum::body::Body;
@@ -323,61 +324,115 @@ pub async fn put_blob(
     Ok(status.into_response())
 }
 
+struct UploadFile {
+    writer: noted_core::BlobWriter,
+    // Field drop order matters: the temporary file is closed and removed before readmission.
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+/// Disposes of abandoned writers outside the HTTP runtime, including during runtime shutdown.
+#[derive(Clone)]
+pub(crate) struct UploadCleanup(mpsc::Sender<UploadFile>);
+
+impl UploadCleanup {
+    pub(crate) fn start() -> std::io::Result<Self> {
+        Self::start_with(drop)
+    }
+
+    fn start_with(discard: impl FnMut(UploadFile) + Send + 'static) -> std::io::Result<Self> {
+        // At most MAX_BLOB_UPLOADS files can be in flight or queued. This receiver exits only
+        // after every sender is dropped, draining even if Tokio no longer accepts blocking jobs.
+        let (send, jobs) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("noted-upload-cleanup".into())
+            .spawn(move || jobs.into_iter().for_each(discard))?;
+        Ok(Self(send))
+    }
+}
+
+struct Upload {
+    file: Option<UploadFile>,
+    cleanup: UploadCleanup,
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.take() {
+            self.cleanup
+                .0
+                .send(file)
+                .expect("upload cleanup receiver outlives its senders");
+        }
+    }
+}
+
+impl Upload {
+    // Only these blocking operations take ownership of the unguarded file.
+    fn append(mut self, chunk: &[u8]) -> Result<Self, ApiError> {
+        let mut file = self.file.take().expect("unfinished upload");
+        if chunk.len() as u64 > limits::MAX_BLOB_BYTES - file.writer.size() {
+            return Err(StoreError::TooLarge {
+                limit: limits::MAX_BLOB_BYTES,
+            }
+            .into());
+        }
+        file.writer.write_all(chunk).map_err(StoreError::Io)?;
+        self.file = Some(file);
+        Ok(self)
+    }
+
+    fn finish(
+        mut self,
+        received: Result<(), ApiError>,
+        hash: Hash,
+    ) -> Result<StatusCode, ApiError> {
+        let file = self.file.take().expect("unfinished upload");
+        received?;
+        let (_, installed) = file.writer.finish_with_status(Some(&hash))?;
+        Ok(if installed {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        })
+    }
+}
+
 async fn receive_blob(
     state: &AppState,
     hash: Hash,
     body: Body,
     deadline: impl Future<Output = ()>,
 ) -> Result<StatusCode, ApiError> {
-    struct Upload {
-        writer: noted_core::BlobWriter,
-        // Moves with disk work: cancelling the handler cannot release capacity early.
-        _slot: tokio::sync::OwnedSemaphorePermit,
-    }
     let slot = state.upload_slot().map_err(|_| ApiError::UploadBusy)?;
+    let cleanup = state.upload_cleanup.clone();
     let mut upload = state
         .blocking(move |store, _| {
             store.blob_writer().map(|writer| Upload {
-                writer,
-                _slot: slot,
+                file: Some(UploadFile {
+                    writer,
+                    _slot: slot,
+                }),
+                cleanup,
             })
         })
         .await?;
     let mut chunks = body.into_data_stream();
     tokio::pin!(deadline);
-    loop {
+    let received = loop {
         let chunk = tokio::select! {
             biased;
-            () = &mut deadline => return Err(ApiError::UploadTimeout),
+            () = &mut deadline => break Err(ApiError::UploadTimeout),
             chunk = chunks.next() => chunk,
         };
-        let Some(chunk) = chunk else { break };
-        let chunk = chunk.map_err(body_error)?;
-        if chunk.len() as u64 > limits::MAX_BLOB_BYTES - upload.writer.size() {
-            return Err(StoreError::TooLarge {
-                limit: limits::MAX_BLOB_BYTES,
-            }
-            .into());
+        match chunk {
+            None => break Ok(()),
+            Some(Err(err)) => break Err(body_error(err)),
+            Some(Ok(chunk)) => upload = state.blocking(move |_, _| upload.append(&chunk)).await?,
         }
-        upload = state
-            .blocking(move |_, _| {
-                upload.writer.write_all(&chunk).map_err(StoreError::Io)?;
-                Ok::<_, StoreError>(upload)
-            })
-            .await?;
-    }
-    let installed = state
-        .blocking(move |_, _| {
-            let Upload { writer, _slot } = upload;
-            writer.finish_with_status(Some(&hash))
-        })
-        .await?
-        .1;
-    Ok(if installed {
-        StatusCode::CREATED
-    } else {
-        StatusCode::OK
-    })
+    };
+    state
+        .blocking(move |_, _| upload.finish(received, hash))
+        .await
 }
 
 /// `GET /api/v1/events`: SSE `hello {seq}`, then `changed {seq}`.
@@ -391,17 +446,33 @@ mod tests {
     use futures_util::stream;
     use tokio::sync::oneshot;
 
-    #[test]
-    fn pending_blob_keeps_one_slot_but_no_worker_and_deadline_discards_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = crate::ServeConfig {
-            store: noted_core::Store::init(dir.path(), "fixture").unwrap(),
+    fn upload_state(dir: &std::path::Path) -> AppState {
+        AppState::new(&crate::ServeConfig {
+            store: noted_core::Store::init(dir, "fixture").unwrap(),
             bind: "127.0.0.1:0".into(),
             config: Default::default(),
             allow_hosts: vec![],
             open_browser: false,
-        };
-        let state = AppState::new(&cfg).unwrap();
+        })
+        .unwrap()
+    }
+
+    fn pending_body() -> (Body, oneshot::Receiver<()>) {
+        let (pending, waiting) = oneshot::channel();
+        let chunks = stream::once(async {
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"fixture"))
+        })
+        .chain(stream::once(async move {
+            pending.send(()).unwrap();
+            std::future::pending().await
+        }));
+        (Body::from_stream(chunks), waiting)
+    }
+
+    #[test]
+    fn pending_blob_keeps_one_slot_but_no_worker_and_deadline_discards_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = upload_state(dir.path());
         let hash = Hash::of(b"fixture");
         let files = || dir.path().join("blobs").read_dir().unwrap().count();
         tokio::runtime::Builder::new_current_thread()
@@ -413,44 +484,101 @@ mod tests {
                 let _reserved: Vec<_> = (1..limits::MAX_BLOB_UPLOADS)
                     .map(|_| state.upload_slot().unwrap())
                     .collect();
-                let (pending, waiting) = oneshot::channel();
+                let (body, waiting) = pending_body();
                 let (expire, expired) = oneshot::channel();
-                let body = Body::from_stream(
-                    stream::once(async {
-                        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"fixture"))
-                    })
-                    .chain(stream::once(async move {
-                        pending.send(()).unwrap();
-                        std::future::pending().await
-                    })),
-                );
                 let receive = receive_blob(&state, hash, body, async { expired.await.unwrap() });
-                let inspect = async {
-                    waiting.await.unwrap();
-                    assert_eq!(files(), 1);
-                    let denied =
-                        receive_blob(&state.clone(), hash, Body::empty(), std::future::pending())
-                            .await;
-                    assert!(matches!(denied, Err(ApiError::UploadBusy)));
-                    assert_eq!(files(), 1);
-                    tokio::time::timeout(
-                        std::time::Duration::from_secs(2),
-                        state.blocking(|store, _| store.feed_info()),
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap();
-                    expire.send(()).unwrap();
-                };
-                let (result, ()) = tokio::join!(receive, inspect);
+                tokio::pin!(receive);
+                tokio::select! {
+                    result = &mut receive => panic!("pending upload returned {result:?}"),
+                    result = waiting => result.unwrap(),
+                }
+                assert_eq!(files(), 1);
+                let denied =
+                    receive_blob(&state.clone(), hash, Body::empty(), std::future::pending()).await;
+                assert!(matches!(denied, Err(ApiError::UploadBusy)));
+                assert_eq!(files(), 1);
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    state.blocking(|store, _| store.feed_info()),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                // Occupy the sole blocking worker, then poll the timeout to its cleanup step.
+                let (entered, ready) = oneshot::channel();
+                let (release, gate) = mpsc::channel::<()>();
+                let worker = tokio::task::spawn_blocking(move || {
+                    entered.send(()).unwrap();
+                    let _ = gate.recv();
+                });
+                ready.await.unwrap();
+                expire.send(()).unwrap();
+                assert!(futures_util::poll!(&mut receive).is_pending());
+                assert_eq!(files(), 1);
+                assert!(state.upload_slot().is_err());
+                release.send(()).unwrap();
+                worker.await.unwrap();
+                let result = receive.await;
                 assert!(matches!(result, Err(ApiError::UploadTimeout)));
                 assert_eq!(files(), 0);
-                assert!(!cfg.store.has_blob(&hash));
-                let status =
-                    receive_blob(&state, hash, Body::from("fixture"), std::future::pending())
-                        .await
-                        .unwrap();
-                assert_eq!(status, StatusCode::CREATED);
+                assert!(!state.store().has_blob(&hash));
+                for expected in [StatusCode::CREATED, StatusCode::OK] {
+                    let status =
+                        receive_blob(&state, hash, Body::from("fixture"), std::future::pending())
+                            .await
+                            .unwrap();
+                    assert_eq!(status, expected);
+                    assert!(state.store().has_blob(&hash));
+                    assert_eq!(files(), 1); // only the installed blob's shard directory
+                }
             });
+    }
+
+    #[test]
+    fn cancelled_blob_is_unlinked_off_reactor_before_its_slot_is_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = upload_state(dir.path());
+        let hash = Hash::of(b"fixture");
+        let (entered, started) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let (done, cleaned) = mpsc::channel();
+        state.upload_cleanup = UploadCleanup::start_with(move |file| {
+            entered.send(std::thread::current().id()).unwrap();
+            let _ = gate.recv_timeout(std::time::Duration::from_secs(5));
+            drop(file);
+            let _ = done.send(());
+        })
+        .unwrap();
+        let _reserved: Vec<_> = (1..limits::MAX_BLOB_UPLOADS)
+            .map(|_| state.upload_slot().unwrap())
+            .collect();
+        let (body, waiting) = pending_body();
+        let request_state = state.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let request = tokio::spawn(async move {
+                receive_blob(&request_state, hash, body, std::future::pending()).await
+            });
+            waiting.await.unwrap();
+            request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+        });
+        drop(runtime);
+        let timeout = std::time::Duration::from_secs(2);
+        assert_ne!(
+            started.recv_timeout(timeout).unwrap(),
+            std::thread::current().id()
+        );
+        let files = || dir.path().join("blobs").read_dir().unwrap().count();
+        assert_eq!(files(), 1);
+        assert!(state.upload_slot().is_err());
+        release.send(()).unwrap();
+        cleaned.recv_timeout(timeout).unwrap();
+        assert_eq!(files(), 0);
+        assert!(!state.store().has_blob(&hash));
+        assert!(state.upload_slot().is_ok());
     }
 }

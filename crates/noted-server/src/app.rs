@@ -21,6 +21,7 @@ use crate::{ServeConfig, api, assets, events};
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<Inner>,
+    pub(crate) upload_cleanup: api::UploadCleanup,
     auth: Arc<crate::auth::Auth>,
     remote: Option<Arc<dyn Remote + Send + Sync>>,
     fetcher: Arc<dyn Fetch>,
@@ -101,6 +102,7 @@ impl AppState {
         let mut config = cfg.config.clone();
         config.base_url = origin.as_ref().map(|a| format!("https://{a}"));
         Ok(Self {
+            upload_cleanup: api::UploadCleanup::start()?,
             auth: Arc::new(auth),
             inner: Arc::new(Inner {
                 store: store.clone(),

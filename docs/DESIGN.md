@@ -1789,7 +1789,9 @@ Errors are `{"error":{"code":"…","message":"…"}}`.
 writer (503 `upload_busy` if full). The body has a five-minute absolute deadline (408
 `upload_timeout`); between chunks no blocking worker waits for the network. Only a complete,
 hash-verified body is installed. On error or cancellation the temporary writer is discarded;
-in-flight disk work retains its slot through cleanup.
+in-flight disk work retains its slot through cleanup. Closing and unlinking an unfinished file
+run off the HTTP reactor. Cancellation hands the file and its slot to a per-server cleanup
+thread whose lifetime includes draining abandoned uploads at HTTP runtime shutdown.
 
 `info` and `changes` use `Store::feed_info` and `feed_changes`: short shared observations
 that refuse pending store operations and leave private files untouched. They sync unread
