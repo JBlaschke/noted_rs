@@ -92,6 +92,8 @@ pub struct Destination {
 #[derive(Debug, Clone, Default)]
 pub struct State {
     pub(crate) preview: Option<crate::widgets::archive::Preview>,
+    open_request: u64,
+    pending_blob: Option<Hash>,
     /// What every view reads.
     pub shared: Shared,
     /// The view that is drawn and gets the keys.
@@ -172,8 +174,16 @@ pub struct Message {
     pub text: String,
     /// Whether it reports a failure.
     pub error: bool,
-    // Only the initial key hint varies with the view. None means the footer was cleared.
-    shortcuts: bool,
+    display: MessageDisplay,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MessageDisplay {
+    Normal,
+    Shortcuts,
+    ArchiveExport,
+    // Keep the current error (e.g. a draft path) alongside only the latest export result.
+    ErrorWithExport(String),
 }
 
 impl Message {
@@ -182,7 +192,7 @@ impl Message {
         Message {
             text: text.into(),
             error: false,
-            shortcuts: false,
+            display: MessageDisplay::Normal,
         }
     }
 
@@ -191,7 +201,7 @@ impl Message {
         Message {
             text: text.into(),
             error: true,
-            shortcuts: false,
+            display: MessageDisplay::Normal,
         }
     }
 }
@@ -390,15 +400,15 @@ pub enum ConflictAction {
 /// Everything that can happen.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
-    /// Verified archive ready for read-only terminal presentation.
-    BlobReady {
-        /// The verified content hash, used for an explicit export.
-        hash: Hash,
-        /// Inert preview text, or an explanation for a save-only type.
-        text: String,
+    /// Completion of one requested archive preview, including retrieval failures.
+    BlobOpened {
+        /// The open request this result answers.
+        request: u64,
+        /// Inert preview text, or why the archive could not be opened.
+        result: Result<String, String>,
     },
-    /// An explicitly requested archive export completed.
-    BlobSaved,
+    /// Outcome of an explicitly requested archive export.
+    BlobSaved(Result<(), String>),
     /// A key press.
     Key(KeyEvent),
     /// The terminal has a new size.
@@ -491,7 +501,7 @@ pub enum Effect {
     Edit(ItemId, Hash),
     /// Open a URL with the system's handler.
     OpenUrl(String),
-    /// Open the bytes of a local blob with the system's handler.
+    /// Request a verified terminal preview. `update` assigns the worker request id.
     OpenBlob(Hash),
     /// Put text on the clipboard with OSC 52.
     Copy(String),
@@ -503,6 +513,22 @@ pub enum Effect {
 /// no file and no terminal.
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
     let mut effects = Vec::new();
+    // Abandon only the presentation. A worker already verifying or repairing the cache
+    // still finishes. A new OpenBlob effect below can establish a fresh intent.
+    if matches!(&msg, Msg::Key(key) if key.kind != KeyEventKind::Release)
+        || matches!(
+            msg,
+            Msg::Go(_)
+                | Msg::OpenItem(_)
+                | Msg::Back
+                | Msg::Edited { .. }
+                | Msg::Failed(_)
+                | Msg::BlobSaved(Err(_))
+                | Msg::Quit
+        )
+    {
+        state.pending_blob = None;
+    }
     match &msg {
         // A queued notification can predate the synchronous refresh after a local edit.
         Msg::Reloaded(s) if s.seq < state.shared.seq => return effects,
@@ -537,15 +563,42 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
                     }
                 }
                 Msg::Tick(now) => state.shared.now = *now,
-                Msg::BlobReady { hash, text } if state.preview.is_none() => {
-                    state.preview = Some(crate::widgets::archive::Preview::new(
-                        *hash,
-                        text.clone(),
-                        state.shared.size.0,
-                    ));
-                    state.shared.message = None;
+                Msg::BlobOpened { request, result } => {
+                    if *request != state.open_request {
+                        return effects;
+                    }
+                    let Some(hash) = state.pending_blob.take() else {
+                        return effects;
+                    };
+                    if state.prompt.is_some() || state.quit {
+                        return effects;
+                    }
+                    match result {
+                        Ok(text) => {
+                            state.preview = Some(crate::widgets::archive::Preview::new(
+                                hash,
+                                text.clone(),
+                                state.shared.size.0,
+                            ));
+                        }
+                        Err(error) => state.shared.message = Some(Message::error(error)),
+                    }
                 }
-                Msg::BlobSaved => state.shared.message = Some(Message::info("archive saved")),
+                Msg::BlobSaved(result) => {
+                    let mut outcome = match result {
+                        Ok(()) => Message::info("archive saved"),
+                        Err(err) => Message::error(err),
+                    };
+                    if let Some(current) = &mut state.shared.message
+                        && current.error
+                        && current.display != MessageDisplay::ArchiveExport
+                    {
+                        current.display = MessageDisplay::ErrorWithExport(outcome.text);
+                    } else {
+                        outcome.display = MessageDisplay::ArchiveExport;
+                        state.shared.message = Some(outcome);
+                    }
+                }
                 Msg::Reloaded(snapshot) => state.shared.reload(snapshot),
                 Msg::Failed(error) => state.shared.message = Some(Message::error(error)),
                 Msg::Go(view) => state.go(*view),
@@ -600,6 +653,14 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
     for effect in effects {
         match effect {
             Effect::Msg(msg) => work.extend(update(state, *msg)),
+            Effect::OpenBlob(hash) => {
+                state.open_request = state.open_request.wrapping_add(1);
+                state.pending_blob = Some(hash);
+                work.push(Effect::Job(Job::OpenBlob {
+                    request: state.open_request,
+                    hash,
+                }));
+            }
             other => work.push(other),
         }
     }
@@ -681,7 +742,14 @@ pub fn view(state: &State, frame: &mut Frame) {
     draw_frame(state, frame, draw_body);
 }
 
-fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame, Rect)) {
+pub(crate) struct FrameParts<'a> {
+    pub(crate) body: Rect,
+    status: Rect,
+    footer: Vec<Line<'a>>,
+    pub(crate) details: Vec<Line<'a>>,
+}
+
+pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
     let shared = &state.shared;
     let sync = match shared.sync {
         SyncIndicator::Synced => "synced".to_string(),
@@ -697,7 +765,10 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
         spans.extend([Span::raw(" | "), Span::raw(sync)]);
     }
     if let Some(msg) = &shared.message {
-        let text = if msg.shortcuts && state.view == ViewId::Search {
+        if let MessageDisplay::ErrorWithExport(outcome) = &msg.display {
+            spans.extend([Span::raw(" | "), Span::raw(outcome)]);
+        }
+        let text = if msg.display == MessageDisplay::Shortcuts && state.view == ViewId::Search {
             "F1 help   Enter open   Esc back"
         } else {
             &msg.text
@@ -715,23 +786,55 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
         ]);
     }
     let line = Line::from(spans);
-    let lines = if shared.message.as_ref().is_some_and(|m| m.error) {
-        crate::theme::wrap(&line, frame.area().width.max(1))
+    let error = shared.message.as_ref().filter(|msg| msg.error);
+    let lines = if error.is_some() {
+        crate::theme::wrap(&line, area.width.max(1))
     } else {
         vec![line]
     };
-    let height = lines.len().min(usize::from(frame.area().height)) as u16;
+    // The preview needs a controls row and a content row (or the two-line Save as prompt).
+    let (footer, details) = if let Some(preview) = &state.preview
+        && let Some(error) = error
+        && (preview.reading_details() || lines.len() > usize::from(area.height.saturating_sub(2)))
+    {
+        let hint = if preview.reading_details() {
+            Line::from("m / Esc: back to archive")
+        } else if let MessageDisplay::ErrorWithExport(outcome) = &error.display {
+            Line::from(vec![Span::raw("m: details | "), Span::raw(outcome)])
+        } else {
+            Line::from("m: read error details")
+        };
+        (vec![hint], lines)
+    } else {
+        (lines, vec![])
+    };
+    let height = footer.len().min(usize::from(area.height)) as u16;
     let [body, status] =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(height)]).areas(frame.area());
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(height)]).areas(area);
+    FrameParts {
+        body,
+        status,
+        footer,
+        details,
+    }
+}
+
+fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame, Rect)) {
+    let shared = &state.shared;
+    let parts = frame_parts(state, frame.area());
+    let body = parts.body;
     if let Some(preview) = &state.preview {
-        preview.draw(&shared.theme, frame, body);
+        preview.draw(&shared.theme, frame, body, &parts.details);
     } else {
         body_view(state, frame, body);
         if let Some(prompt) = &state.prompt {
             prompt::draw(prompt, &shared.theme, frame, body);
         }
     }
-    frame.render_widget(Paragraph::new(lines).style(shared.theme.selected()), status);
+    frame.render_widget(
+        Paragraph::new(parts.footer).style(shared.theme.selected()),
+        parts.status,
+    );
 }
 
 /// Opens the terminal and runs the event loop until the user quits. The terminal is restored
@@ -833,10 +936,6 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
                 }
                 Effect::Job(job) => {
                     worker.submit(job);
-                    Ok(None)
-                }
-                Effect::OpenBlob(hash) => {
-                    worker.submit(Job::OpenBlob(hash));
                     Ok(None)
                 }
                 other => Ok(terminal_effect(other)
@@ -1040,7 +1139,7 @@ impl State {
         state.shared.actor.clone_from(&opts.actor);
         state.shared.theme.ascii = opts.ascii;
         state.shared.message = Some(Message {
-            shortcuts: true,
+            display: MessageDisplay::Shortcuts,
             ..Message::info(keymap::navigation_hint())
         });
         if has_remote {

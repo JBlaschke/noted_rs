@@ -76,7 +76,7 @@ fn rename_staged_todo_offline() {
     assert_eq!(keys(&mut state, &store, "e"), [Effect::Edit(id, hash)]);
     assert!(matches!(
         keys(&mut state, &store, "o\n").as_slice(),
-        [Effect::OpenBlob(_)]
+        [Effect::Job(noted_tui::worker::Job::OpenBlob { .. })]
     ));
     keys(&mut state, &store, " ");
     assert_eq!(

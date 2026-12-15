@@ -119,7 +119,12 @@ impl StoreIo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Job {
     /// Verify or fetch the selected archived copy for opening.
-    OpenBlob(noted_core::Hash),
+    OpenBlob {
+        /// Identifies this open even if another open asks for the same bytes.
+        request: u64,
+        /// The selected archive.
+        hash: noted_core::Hash,
+    },
     /// Export verified archive bytes to a new, explicitly named file.
     SaveBlob(noted_core::Hash, PathBuf),
     /// `noted_sync::sync`; answered with `Msg::SyncStarted`, then `Msg::SyncDone`.
@@ -189,7 +194,7 @@ impl StoreJobs {
             .ok_or_else(|| anyhow::anyhow!("blob {hash} is not available locally"))
     }
 
-    fn preview_blob(&self, hash: noted_core::Hash) -> anyhow::Result<Msg> {
+    fn preview_blob(&self, hash: noted_core::Hash) -> anyhow::Result<String> {
         use noted_core::{StoreError, limits::ARCHIVE_PREVIEW_BYTES};
         let file = self.open_blob(hash)?;
         let meta = match self.store.blob_meta(&hash) {
@@ -230,10 +235,10 @@ impl StoreJobs {
         } else {
             "no text preview for this file type".into()
         };
-        Ok(Msg::BlobReady { hash, text })
+        Ok(text)
     }
 
-    fn save_blob(&self, hash: noted_core::Hash, path: &Path) -> anyhow::Result<Msg> {
+    fn save_blob(&self, hash: noted_core::Hash, path: &Path) -> anyhow::Result<()> {
         use noted_core::limits::MAX_BLOB_BYTES;
         let source = self.open_blob(hash)?;
         let parent = path
@@ -257,7 +262,7 @@ impl StoreJobs {
         anyhow::ensure!(digest.finish() == hash, "archive changed while saving");
         output.as_file().sync_all()?;
         output.persist_noclobber(path)?;
-        Ok(Msg::BlobSaved)
+        Ok(())
     }
     /// Jobs on `store`, with `actor` as the name of every change.
     pub fn new(store: Store, actor: &str) -> StoreJobs {
@@ -317,12 +322,13 @@ impl Jobs for StoreJobs {
             message: error.to_string(),
         };
         match job {
-            Job::OpenBlob(hash) => self
-                .preview_blob(hash)
-                .unwrap_or_else(|e| Msg::Failed(e.to_string())),
-            Job::SaveBlob(hash, path) => self
-                .save_blob(hash, &path)
-                .unwrap_or_else(|e| Msg::Failed(e.to_string())),
+            Job::OpenBlob { request, hash } => Msg::BlobOpened {
+                request,
+                result: self.preview_blob(hash).map_err(|err| err.to_string()),
+            },
+            Job::SaveBlob(hash, path) => {
+                Msg::BlobSaved(self.save_blob(hash, &path).map_err(|e| e.to_string()))
+            }
             Job::Sync => {
                 let _ = progress.send(Msg::SyncStarted);
                 Msg::SyncDone(Box::new(self.sync().map_err(failed)))

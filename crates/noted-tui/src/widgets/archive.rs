@@ -7,7 +7,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
-use crate::app::{Effect, State};
+use crate::app::{Effect, State, frame_parts};
 use crate::theme::Theme;
 use crate::widgets::prompt::{self, Answer, Prompt};
 use crate::worker::Job;
@@ -18,6 +18,7 @@ pub(crate) struct Preview {
     text: String,
     rows: Vec<Line<'static>>,
     offset: usize,
+    details_offset: Option<usize>,
     destination: Option<Prompt>,
 }
 
@@ -27,6 +28,7 @@ impl Preview {
             hash,
             text,
             offset: 0,
+            details_offset: None,
             rows: vec![],
             destination: None,
         };
@@ -42,22 +44,28 @@ impl Preview {
             .collect();
     }
 
-    fn last_offset(&self, height: u16) -> usize {
-        self.rows.len().saturating_sub(height.into())
+    pub(crate) fn reading_details(&self) -> bool {
+        self.details_offset.is_some()
     }
 
-    pub(crate) fn draw(&self, theme: &Theme, frame: &mut Frame, area: Rect) {
-        let [heading, body] =
-            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
-        let controls = if area.width >= 52 {
+    pub(crate) fn draw(&self, theme: &Theme, frame: &mut Frame, area: Rect, details: &[Line<'_>]) {
+        let [heading, body] = preview_panels(area);
+        let reading = self.reading_details() && !details.is_empty();
+        let controls = if reading {
+            "error details | j/k scroll"
+        } else if area.width >= 52 {
             "archive preview | s save as | Esc close | j/k scroll"
         } else {
             "s save | Esc close | j/k scroll"
         };
         frame.render_widget(Paragraph::new(controls), heading);
-        let offset = self.offset.min(self.last_offset(body.height));
-        let visible: Vec<_> = self
-            .rows
+        let (rows, offset) = if reading {
+            (details, self.details_offset.unwrap_or_default())
+        } else {
+            (self.rows.as_slice(), self.offset)
+        };
+        let offset = offset.min(rows.len().saturating_sub(body.height.into()));
+        let visible: Vec<_> = rows
             .iter()
             .skip(offset)
             .take(body.height.into())
@@ -70,7 +78,15 @@ impl Preview {
     }
 }
 
+fn preview_panels(area: Rect) -> [Rect; 2] {
+    Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area)
+}
+
 pub(crate) fn key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
+    let (width, height) = state.shared.size;
+    let parts = frame_parts(state, Rect::new(0, 0, width, height));
+    let [_, content] = preview_panels(parts.body);
+    let details_len = parts.details.len();
     let Some(preview) = &mut state.preview else {
         return vec![];
     };
@@ -88,13 +104,24 @@ pub(crate) fn key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
     if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
         return vec![];
     }
-    let (_, height) = state.shared.size;
-    let height = height.saturating_sub(2).max(1);
-    let last = preview.last_offset(height);
-    let offset = preview.offset.min(last);
+    let height = content.height;
+    if details_len == 0 {
+        preview.details_offset = None;
+    }
     match key.code {
+        KeyCode::Char('m') if details_len > 0 => {
+            preview.details_offset = if preview.reading_details() {
+                None
+            } else {
+                Some(0)
+            }
+        }
+        KeyCode::Esc | KeyCode::Char('q') if preview.reading_details() => {
+            preview.details_offset = None
+        }
         KeyCode::Esc | KeyCode::Char('q') => state.preview = None,
         KeyCode::Char('s') => {
+            preview.details_offset = None;
             preview.destination = Some(Prompt::line(
                 state.view,
                 "archive-save",
@@ -102,13 +129,23 @@ pub(crate) fn key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
                 "",
             ))
         }
-        KeyCode::Down | KeyCode::Char('j') => preview.offset = offset.saturating_add(1).min(last),
-        KeyCode::Up | KeyCode::Char('k') => preview.offset = offset.saturating_sub(1),
-        KeyCode::PageDown => preview.offset = offset.saturating_add(height.into()).min(last),
-        KeyCode::PageUp => preview.offset = offset.saturating_sub(height.into()),
-        KeyCode::Home => preview.offset = 0,
-        KeyCode::End => preview.offset = last,
-        _ => (),
+        code => {
+            let (offset, count) = match &mut preview.details_offset {
+                Some(offset) => (offset, details_len),
+                None => (&mut preview.offset, preview.rows.len()),
+            };
+            let last = count.saturating_sub(height.into());
+            let current = (*offset).min(last);
+            *offset = match code {
+                KeyCode::Down | KeyCode::Char('j') => current.saturating_add(1).min(last),
+                KeyCode::Up | KeyCode::Char('k') => current.saturating_sub(1),
+                KeyCode::PageDown => current.saturating_add(height.into()).min(last),
+                KeyCode::PageUp => current.saturating_sub(height.into()),
+                KeyCode::Home => 0,
+                KeyCode::End => last,
+                _ => current,
+            };
+        }
     }
     vec![]
 }
