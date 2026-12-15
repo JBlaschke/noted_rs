@@ -594,6 +594,150 @@ fn every_pull_row_and_paginated_coalescing() {
 }
 
 #[test]
+fn surviving_item_keeps_opaque_history_across_pages_rescan_and_retry() {
+    for rescan in [false, true] {
+        let mut site = Site::new();
+        let ids = [(); 4].map(|_| ItemId::generate());
+        let [local_edit, remote_edit, local_delete, remote_delete] = ids;
+        let history = b"\nopaque\xff\r\n{\"future\":true}\nno final LF";
+        let edited = |id, title: &str| {
+            let mut item = Item::parse(NOTE).unwrap();
+            item.id = id;
+            item.title = title.into();
+            item.to_bytes()
+        };
+        for id in ids {
+            write(&site.server, &DocPath::events(&id), history);
+            write(&site.server, &DocPath::item(&id), &edited(id, "base"));
+        }
+        let client = site.clone("client");
+        for id in [remote_edit, local_delete] {
+            ops::delete_item(
+                &client,
+                &Index::build(&client).unwrap(),
+                &id,
+                ops::DeleteMode::Subtree,
+                "client",
+            )
+            .unwrap();
+        }
+        write(
+            &client,
+            &DocPath::item(&local_edit),
+            &edited(local_edit, "client"),
+        );
+        // Tombstones for logs arrive before the corresponding item tombstones.
+        for id in [local_edit, remote_delete] {
+            for path in [DocPath::events(&id), DocPath::item(&id)] {
+                site.server.delete(&path, Expect::Any, "server").unwrap();
+            }
+        }
+        write(
+            &site.server,
+            &DocPath::item(&remote_edit),
+            &edited(remote_edit, "server"),
+        );
+        if rescan {
+            site.rebuild_server(|_| {});
+            assert!(site.remote.info().unwrap().seq < status(&client).unwrap().last_seq);
+        }
+        let mut paged = Probe::new(&site.remote, |_, _, _| Ok(()));
+        paged.limit = 1;
+        let before = tree(client.dir());
+        let server_before = docs(&site.server);
+        let preview = sync(
+            &client,
+            &paged,
+            &SyncOptions {
+                dry_run: true,
+                ..options()
+            },
+        )
+        .unwrap();
+        assert_eq!(tree(client.dir()), before);
+        assert_eq!(docs(&site.server), server_before);
+        assert!(preview.pending.is_empty() && preview.parked.is_empty());
+        for (id, kind) in [
+            (local_edit, ActionKind::Pushed),
+            (remote_edit, ActionKind::Pulled),
+            (local_delete, ActionKind::DeletedRemote),
+            (remote_delete, ActionKind::DeletedLocal),
+        ] {
+            assert!(preview.actions.contains(&SyncAction {
+                path: DocPath::events(&id),
+                kind
+            }));
+        }
+        let mut interrupted = Probe::new(&site.remote, |call, _, after| {
+            if !after && call == &Call::Get(DocPath::events(&local_edit)) {
+                return Err(RemoteError::Transport("interrupted log decision".into()));
+            }
+            Ok(())
+        });
+        interrupted.limit = 1;
+        assert!(sync(&client, &interrupted, &options()).is_err());
+        let client = Store::open(client.dir()).unwrap();
+        sync(&client, &paged, &options()).unwrap();
+        for (id, title) in [(local_edit, "client"), (remote_edit, "server")] {
+            let log = DocPath::events(&id);
+            assert_eq!(bytes(&client, &DocPath::item(&id)), edited(id, title));
+            assert_eq!(bytes(&client, &log), history);
+            assert_eq!(read_base(&client, &log).unwrap().unwrap(), history);
+        }
+        for id in [local_delete, remote_delete] {
+            for p in [DocPath::item(&id), DocPath::events(&id)] {
+                assert!(client.read(&p).unwrap().is_none());
+                assert!(read_base(&client, &p).unwrap().is_none());
+            }
+        }
+        assert_eq!(docs(&client), docs(&site.server));
+        assert!(
+            sync(&client, &paged, &options())
+                .unwrap()
+                .actions
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn stale_item_delete_does_not_send_matching_log_delete() {
+    let site = Site::new();
+    let (item, base) = note("initial");
+    let id = item.item_id().unwrap();
+    let log = DocPath::events(&id);
+    write(&site.server, &item, &base);
+    write(&site.server, &log, b"\xffhistory");
+    let client = site.clone("client");
+    ops::delete_item(
+        &client,
+        &Index::build(&client).unwrap(),
+        &id,
+        ops::DeleteMode::Subtree,
+        "client",
+    )
+    .unwrap();
+    let probe = Probe::new(&site.remote, |call, _, after| {
+        if !after && call == &Call::Delete(item.clone()) {
+            write(&site.server, &item, &note("late edit").1);
+        }
+        Ok(())
+    });
+    let report = sync(&client, &probe, &options()).unwrap();
+    assert_eq!(report.rounds, 2);
+    assert!(!probe.calls.take().contains(&Call::Delete(log.clone())));
+    assert_eq!(bytes(&client, &log), b"\xffhistory");
+    assert_eq!(bytes(&client, &item), note("late edit").1);
+    assert_eq!(docs(&client), docs(&site.server));
+    assert!(
+        sync(&client, &probe, &options())
+            .unwrap()
+            .actions
+            .is_empty()
+    );
+}
+
+#[test]
 fn stale_pushes_stop_after_five_rounds() {
     let site = Site::new();
     let p = DocPath::events(&ItemId::generate());

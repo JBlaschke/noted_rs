@@ -1819,6 +1819,14 @@ before the file system is touched.
    | `L == null`, `R != null` (deleted here, edited there) | restore the remote file, base := R |
    | otherwise (both changed) | fetch the remote bytes, `merge3(kind, base bytes, local, remote)`, write the result, base := R; park the local bytes if `conflicts` is not empty |
 
+   **Changed:** SYNC-2: an item deletion includes its event log. When an edited item survives
+   a server delete, keep its local log for the conditional push, even if unchanged from base.
+   Decide event tombstones after item changes, including missing paths in a rescan; do not
+   commit a cursor past a deferred tombstone. When a remote item edit reverses a local item
+   deletion, restore a still-missing log from its exact base bytes before restoring the item.
+   Newer log revisions still use the table above. A stale item DELETE defers its companion
+   log DELETE. An uncontested item deletion still removes both documents.
+
    When a GET disagrees with the advertised hash (including absence), discard the observation
    and re-read the feed from before the unresolved change. A newer journaled revision may
    supersede it. Do not adopt the mismatched bytes or commit a cursor past the unresolved path;

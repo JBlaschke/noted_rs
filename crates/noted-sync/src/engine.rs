@@ -530,12 +530,19 @@ impl Run<'_> {
             BTreeSet::new()
         };
         let mut mismatches = BTreeMap::new();
+        // An event tombstone can precede the item decision, even by a page (or the
+        // rebuilt feed may have neither tombstone). Never save a cursor past deferred work.
+        let mut log_deletes = BTreeMap::new();
         'feed: loop {
             let page = self.changes_after(cursor)?;
             for change in &page.changes {
-                if !self.pull_path(&change.path, change.hash, Some(change.seq))? {
+                if change.path.kind() == DocKind::Events && change.hash.is_none() {
+                    log_deletes.insert(change.path.clone(), Some(change.seq));
+                } else if !self.pull_path(&change.path, change.hash, Some(change.seq))? {
                     inconsistent(&mut mismatches, &change.path)?;
                     continue 'feed;
+                } else {
+                    log_deletes.remove(&change.path);
                 }
                 mismatches.remove(&change.path);
                 unseen.remove(&change.path);
@@ -546,9 +553,21 @@ impl Run<'_> {
                 // Confirm each such absence against the live document endpoint. A concurrent
                 // recreation has to appear in the feed before its bytes can become a base.
                 while let Some(p) = unseen.pop_first() {
+                    if p.kind() == DocKind::Events {
+                        log_deletes.insert(p, None);
+                        continue;
+                    }
                     if !self.pull_path(&p, None, None)? {
                         inconsistent(&mut mismatches, &p)?;
                         unseen.insert(p);
+                        continue 'feed;
+                    }
+                    mismatches.remove(&p);
+                }
+                while let Some((p, seq)) = log_deletes.pop_first() {
+                    if !self.pull_path(&p, None, seq)? {
+                        inconsistent(&mut mismatches, &p)?;
+                        log_deletes.insert(p, seq);
                         continue 'feed;
                     }
                     mismatches.remove(&p);
@@ -560,7 +579,7 @@ impl Run<'_> {
                 }
                 return Ok(cursor);
             }
-            if !rescan && mismatches.is_empty() {
+            if !rescan && mismatches.is_empty() && log_deletes.is_empty() {
                 self.state.last_seq = cursor;
                 self.save()?;
             }
@@ -606,9 +625,16 @@ impl Run<'_> {
             if let Some((b, _)) = &local {
                 validate(p, b, self.state.store_id)?;
             }
-            if l == r || (r.is_none() && l != base) {
+            if l == r || (r.is_none() && (l != base || self.log_of_surviving_item(p)?)) {
                 self.commit_base(p, bytes)?;
                 return Ok(true);
+            }
+            if p.kind() == DocKind::Item && l.is_none() && r.is_some() {
+                // The remote edit restores a locally deleted item. Its log may never
+                // appear in this feed: an item-only edit did not revise the remote log.
+                if !self.restore_deleted_history(p)? {
+                    continue;
+                }
             }
             let mut parked = None;
             let (result, kind) = match (&local, bytes) {
@@ -701,6 +727,54 @@ impl Run<'_> {
         Ok(())
     }
 
+    fn log_of_surviving_item(&self, p: &DocPath) -> Result<bool, SyncError> {
+        let Some(id) = p.item_id().filter(|_| p.kind() == DocKind::Events) else {
+            return Ok(false);
+        };
+        let item = DocPath::item(&id);
+        Ok(self.base_hash(&item).is_none() && self.local(&item)?.is_some())
+    }
+
+    // Restore only the confirmed ancestor. If a newer log revision exists the ordinary
+    // feed rules still apply. Do this before installing the item, so a retry cannot lose
+    // the fact that the missing log belonged to a local item deletion.
+    fn restore_deleted_history(&mut self, item: &DocPath) -> Result<bool, SyncError> {
+        let Some(id) = item.item_id() else {
+            return Ok(true);
+        };
+        let log = DocPath::events(&id);
+        if self.base_hash(&log).is_none() || self.local(&log)?.is_some() {
+            return Ok(true);
+        }
+        if let Some(bytes) = self.base_bytes(&log)? {
+            if self.opts.dry_run {
+                let h = Hash::of(&bytes);
+                self.projected.insert(log.clone(), Some((bytes, h)));
+            } else {
+                use noted_core::store::{BatchAction, BatchDoc};
+                let docs = [
+                    BatchDoc {
+                        path: item.clone(),
+                        expected: None,
+                        action: BatchAction::Check,
+                    },
+                    BatchDoc {
+                        path: log.clone(),
+                        expected: None,
+                        action: BatchAction::Write(bytes),
+                    },
+                ];
+                match self.store.apply_batch(None, &docs, &self.opts.actor) {
+                    Ok(_) => (),
+                    Err(StoreError::Stale { .. }) => return Ok(false),
+                    Err(e) => return Err(doc_error(&log, e)),
+                }
+            }
+            self.record(&log, ActionKind::Pulled);
+        }
+        Ok(true)
+    }
+
     fn local_hashes(&self) -> Result<BTreeMap<DocPath, Hash>, SyncError> {
         let mut local: BTreeMap<_, _> = if let Some(snapshot) = &self.snapshot {
             snapshot.docs.clone()
@@ -749,6 +823,16 @@ impl Run<'_> {
             self.upload_blob(p, h)?;
         }
         for p in pending {
+            // A conditional item DELETE may have met an unseen edit (412). The log
+            // DELETE would still match its own base; wait for the item decision first.
+            if p.kind() == DocKind::Events
+                && !local.contains_key(&p)
+                && let Some(item) = p.item_id().map(|id| DocPath::item(&id))
+                && !local.contains_key(&item)
+                && self.base_hash(&item).is_some()
+            {
+                continue;
+            }
             self.push_path(&p, local.get(&p).copied())?;
         }
         Ok(())
