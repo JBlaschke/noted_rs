@@ -903,6 +903,56 @@ fn settling_one_late_write_does_not_acknowledge_a_different_queued_write() {
 }
 
 #[test]
+fn repeated_unanswered_writes_bound_attempts_and_deduplicate_recovery_bytes() {
+    let site = Site::new();
+    let path = DocPath::events(&ItemId::generate());
+    let base = b"original\xff";
+    write(&site.server, &path, base);
+    let laptop = site.clone("laptop");
+    let unanswered = Probe::new(&site.remote, |c, _, after| {
+        if *c == Call::Put(path.clone()) && !after {
+            return Err(RemoteError::Transport("unanswered".into()));
+        }
+        Ok(())
+    });
+    for n in 0..limits::MAX_SYNC_ROUNDS + 2 {
+        write(&laptop, &path, format!("different draft {n}").as_bytes());
+        assert!(sync(&laptop, &unanswered, &options()).is_err());
+    }
+    write(&laptop, &path, base);
+    let idle = sync(&laptop, &site.remote, &options()).unwrap();
+    assert_eq!(idle.pending, std::slice::from_ref(&path));
+    let records: serde_json::Value = serde_json::from_slice(
+        &fs::read(laptop.state_dir().join("sync/unacknowledged.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        records[path.as_str()].as_array().unwrap().len(),
+        limits::MAX_SYNC_ROUNDS as usize
+    );
+    let versions = laptop
+        .state_dir()
+        .join("conflicts/unacknowledged")
+        .join(path.as_str());
+    assert_eq!(
+        tree(&versions),
+        BTreeMap::from([(Hash::of(base).to_string(), base.to_vec())])
+    );
+    // This late arrival is outside the retained positions and indistinguishable from an
+    // independent edit. Normal pull takes the server version; the reversion remains exact.
+    site.remote
+        .put_doc(&path, b"different draft 0", Expect::Hash(Hash::of(base)))
+        .unwrap();
+    let done = sync(&laptop, &site.remote, &options()).unwrap();
+    assert_eq!(done.pushed, 0);
+    assert_eq!(bytes(&laptop, &path), b"different draft 0");
+    assert_eq!(
+        fs::read(versions.join(Hash::of(base).to_string())).unwrap(),
+        base
+    );
+}
+
+#[test]
 fn coalesced_revision_preserves_the_complete_unattributed_recreation() {
     let site = Site::new();
     let path = DocPath::events(&ItemId::generate());

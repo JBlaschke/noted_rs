@@ -1834,8 +1834,8 @@ before the file system is touched.
 
    For recovery in these ambiguous cases, keep exact preimages under
    `.noted/conflicts/unacknowledged/PATH/SHA256`: the original precondition, a later working
-   version found during recovery, and working bytes about to be displaced or pushed while at
-   risk. `absent` is an empty marker for a missing file, distinct from the hash of an empty
+   version when recovery recognizes a write, and working bytes displaced or subsequently
+   acknowledged while at risk. `absent` is an empty marker for a missing file, distinct from the hash of an empty
    document. Copies are bounded by the document limit and identical versions share one file.
    These are recovery copies, not parked merge conflicts. To restore one, copy it back to its
    document path (or delete that document for `absent`) and sync the resulting local edit.

@@ -163,11 +163,12 @@ impl Run<'_> {
         // A future return to the original precondition can let a delayed request succeed
         // even after a retry was acknowledged. Retain exact bytes, including recreations.
         self.preserve(&cp.path, self.base_bytes(&cp.path)?.as_deref())?;
-        let live = self.local(&cp.path)?;
-        if hash(&live) != cp.target {
-            self.preserve(&cp.path, live.as_ref().map(|(b, _)| b.as_slice()))?;
-        }
-        if !observed {
+        if observed {
+            let live = self.local(&cp.path)?;
+            if hash(&live) != cp.target {
+                self.preserve(&cp.path, live.as_ref().map(|(b, _)| b.as_slice()))?;
+            }
+        } else {
             // Publish before freeing the shared slot. An empty feed only says "not yet".
             self.remember(&cp.path, position, cp.target)?;
         }

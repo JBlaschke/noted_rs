@@ -803,9 +803,6 @@ impl Run<'_> {
             return Err(doc_error(p, "cannot delete store marker"));
         }
         if !self.opts.dry_run {
-            if self.at_risk(p, planned) {
-                self.preserve(p, bytes)?;
-            }
             let step = Step::PushSince {
                 remote: self.state.remote.clone(),
                 seq: self.state.last_seq,
@@ -825,6 +822,9 @@ impl Run<'_> {
                     return Ok(());
                 }
                 Err(e) => return Err(transfer_error(p, e)),
+            }
+            if self.at_risk(p, planned) {
+                self.preserve(p, bytes)?;
             }
             cp.confirm(self.store)?;
             self.adopt(p, bytes)?;
