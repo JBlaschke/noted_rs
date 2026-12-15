@@ -452,10 +452,14 @@ fn overview(sync: &SyncState, indicator: SyncIndicator, width: u16) -> (Vec<Stri
                 .last_sync
                 .map_or_else(|| "never".into(), |t| t.to_string())
         ));
-        lines.push(String::new());
+        if sync.recovery.is_empty() {
+            lines.push(String::new());
+        }
         lines.push(format!("Pending documents ({})", status.pending.len()));
         lines.extend(status.pending.iter().map(ToString::to_string));
-        lines.push(String::new());
+        if sync.recovery.is_empty() {
+            lines.push(String::new());
+        }
         lines.push(format!(
             "Parked conflicts ({})  Enter show  R restore  d drop",
             status.parked.len()

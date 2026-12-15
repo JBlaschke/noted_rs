@@ -3,7 +3,7 @@ source: crates/noted-tui/tests/todos.rs
 expression: "render_to_string(&s, 112, 12)"
 ---
  noted  Cluster notes  Todos · Done
- Active Blocked Open [Done] All  sort: due
+ Active · Blocked · Open · Done · All  sort: due
      Title                                Bar   Done    Stage              Due        Tags
  › ● Onboard new user: K. Johnson         ▰▰▰▰▰ 4/4                                   onboarding
 

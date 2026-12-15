@@ -4,24 +4,24 @@ expression: "render_to_string(&state, 80, 24)"
 ---
  noted  Cluster notes  Item · Onboarding
  Onboarding
- Cluster operations / Onboarding
- #hpc #onboarding
- Body
+ Cluster operations / Onboarding · #hpc #onboarding · 2026-11-05T18:10:00Z
+
+ Body 3
  › Every new user gets a todo from the workflow new-user-account.
 
    Accounts follow the → Slurm account policy.
- Links
-   Slurm account policy
- Backlinks
-   Cluster operations
-   Onboard new user: A. Lovelace
- Children
-   Onboard new user: A. Lovelace
-   Onboard new user: G. Hopper
-   Onboard new user: K. Johnson
 
+ Links 1
+   • Slurm account policy
 
+ Backlinks 2
+   • Cluster operations ▰▰▱▱▱ 8/15
+   ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4
 
+ Children 3
+   ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4
+   ⊘ Onboard new user: G. Hopper ▰▰▱▱▱ 2/4
+   ● Onboard new user: K. Johnson ▰▰▰▰▰ 4/4
 
 
 

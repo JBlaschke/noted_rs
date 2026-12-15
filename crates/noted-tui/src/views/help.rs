@@ -87,6 +87,10 @@ fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
     let theme = &state.shared.theme;
     let mut lines = Vec::new();
     let push_wrapped = |lines: &mut Vec<Line<'static>>, text: &str, width: u16| {
+        if width < 16 {
+            lines.extend(crate::theme::wrap(&Line::from(text), width));
+            return;
+        }
         lines.extend(
             crate::theme::wrap(&Line::from(text), width.saturating_sub(2))
                 .into_iter()

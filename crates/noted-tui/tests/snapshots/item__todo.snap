@@ -4,33 +4,33 @@ expression: "render_to_string(&state, 80, 32)"
 ---
  noted  Cluster notes  Item · Onboard new user: A. Lovelace
  Onboard new user: A. Lovelace
- Cluster operations / Onboarding / Onboard new user: A. Lovelace
- #hpc #onboarding
- Stages: open  ▰▱▱▱▱ 1/4  (a: add)
+ open · Cluster operations / Onboarding / Onboard new user: A. Lovelace · 2026…
+
+ Stages 1/4 ▰▱▱▱▱
  › ● Request Okta PAM OPA  done
    ◐ Provision Slurm account  in_progress
    ○ Set storage quota  not_started
    ○ Send welcome mail  not_started
- Body
+
+ Body 4
    Account request from the → Onboarding.
 
    Create the account with sacctmgr; see
    https://slurm.schedmd.com/sacctmgr.html.
- Resources
+
+ Resources 3
    [archived locally] sacctmgr manual
-     archived copy
+     └ archived copy
    [not archived] https://example.org/hpc/onboarding-checklist
- Links
+
+ Links 2
    https://slurm.schedmd.com/sacctmgr.html
-   Onboarding
- Backlinks
-   Storage quota – notes
- Children
-   Project code request
+   • Onboarding ▰▰▱▱▱ 7/12
 
+ Backlinks 1
+   • Storage quota – notes
 
-
-
-
+ Children 1
+   • Project code request
 
  e edit · space tick · tab region · o open · esc back · ? help
