@@ -45,10 +45,12 @@ pub fn archive_resource(
     store: &Store,
     id: &ItemId,
     rid: &str,
+    expected: Hash,
 ) -> anyhow::Result<()> {
     let (item, hash) = ops::load_item(store, id)?;
+    ensure!(hash == expected, "item changed before archiving");
     let resource = item.resource(rid).context("added link no longer exists")?;
-    save(ctx, store, id, resource, hash)?;
+    save(ctx, store, id, resource, expected)?;
     Ok(())
 }
 
@@ -64,27 +66,61 @@ fn save(
     for warning in archived.warnings {
         tracing::warn!("{warning}");
     }
-    let next = if resource.archive == Some(archived.blob) {
-        ensure!(
-            ops::load_item(store, id)?.1 == expected,
-            "item changed during archive"
-        );
-        expected
-    } else {
-        ops::set_archive(
-            store,
-            id,
-            &resource.id,
-            &archived.blob,
-            archived.title.as_deref(),
-            Expect::Hash(expected),
-            &ctx.actor(store)?,
-        )?
-        .hash
-        .context("missing archived item version")?
-    };
+    let next = ops::set_archive(
+        store,
+        id,
+        &resource.id,
+        &archived.blob,
+        archived.title.as_deref(),
+        Expect::Hash(expected),
+        &ctx.actor(store)?,
+    )?
+    .hash
+    .context("missing archived item version")?;
     if !ctx.global.quiet {
         println!("{} {}", resource.url, archived.blob);
     }
     Ok(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_hook_refuses_a_revision_changed_before_fetch() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "Fixture").unwrap();
+        let (id, created) = ops::create_item(
+            &store,
+            &noted_core::Index::build(&store).unwrap(),
+            ops::NewItem {
+                title: "Link".into(),
+                ..Default::default()
+            },
+            "fixture",
+        )
+        .unwrap();
+        let (rid, added) = ops::add_resource(
+            &store,
+            &id,
+            ops::NewResource {
+                url: "http://127.0.0.1/original".into(),
+                ..Default::default()
+            },
+            Expect::Hash(created.hash.unwrap()),
+            "fixture",
+        )
+        .unwrap();
+        let (mut item, hash) = ops::load_item(&store, &id).unwrap();
+        item.resources[0].url = "http://127.0.0.1/newer".into();
+        ops::save_edited_item(&store, &id, &item.to_bytes(), hash, "other").unwrap();
+        let before = ops::load_item(&store, &id).unwrap();
+        let ctx = Context {
+            global: Default::default(),
+        };
+        let err = archive_resource(&ctx, &store, &id, &rid, added.hash.unwrap()).unwrap_err();
+        assert_eq!(err.to_string(), "item changed before archiving");
+        assert_eq!(ops::load_item(&store, &id).unwrap(), before);
+    }
 }

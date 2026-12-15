@@ -1,6 +1,9 @@
 //! Offline local commands, exercised through the binary.
 
 use assert_cmd::Command;
+#[cfg(unix)]
+#[path = "../../../tests/archive_history.rs"]
+mod archive_history;
 use predicates::str::contains;
 use serde_json::Value;
 use std::{fs, path::Path};
@@ -98,14 +101,28 @@ fn archive_selectors_partial_failure_and_identical_refresh() {
     let before = snapshot();
     assert!(before.0.resources[0].archive.is_none());
     assert!(before.0.resources[1].archive.is_some());
+    let rid = &before.0.resources[1].id;
+    let events = archive_history::backdate_archive(&store, &id_value, rid);
     run(&["archive", id, "--url", good]).assert().success();
-    assert_eq!(snapshot(), before);
+    let refreshed = snapshot();
+    assert_eq!(
+        refreshed.0.resources[1].archive,
+        before.0.resources[1].archive
+    );
+    assert_eq!(
+        archive_history::archive_events(&store, &id_value, rid),
+        events + 1
+    );
     fs::write(page, "changed page").unwrap();
     run(&["archive", id])
         .assert()
         .failure()
         .stderr(contains("0 of 1 links archived"));
-    assert_eq!(snapshot(), before);
+    assert_eq!(snapshot(), refreshed);
+    assert_eq!(
+        archive_history::archive_events(&store, &id_value, rid),
+        events + 1
+    );
     run(&["archive", id, "--all"])
         .assert()
         .failure()
