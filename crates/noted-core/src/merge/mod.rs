@@ -73,18 +73,17 @@ fn unmergeable(local: &[u8], remote: &[u8]) -> Merged {
 }
 
 /// The scalar rule, also used for optional keys (where absence is itself a value).
-fn choose<T>(
+fn choose<T: Copy>(
+    base: Option<T>,
     local: T,
     remote: T,
-    equal: bool,
-    local_at_base: bool,
-    remote_at_base: bool,
+    equal: impl Fn(T, T) -> bool,
     conflict: impl FnOnce(),
 ) -> T {
-    if equal || local_at_base {
+    if equal(local, remote) || base.is_some_and(|b| equal(b, local)) {
         return remote;
     }
-    if remote_at_base {
+    if base.is_some_and(|b| equal(b, remote)) {
         return local;
     }
     conflict();

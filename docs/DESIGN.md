@@ -1638,7 +1638,9 @@ Properties the tests must show (§11):
 `merge3` is pure and never fails. Three shortcuts on the raw bytes come first: `local == remote`
 → that; `remote == base` → `local`; `local == base` → `remote`. Only then are the versions
 parsed. With `base == None` the base is treated as empty. A value that both sides changed
-differently takes the **remote** value and adds a `Conflict`.
+differently takes the **remote** value and adds a `Conflict`. If a structural merge cannot
+represent the result without loss, including exceeding `MAX_DOC_BYTES`, return the original
+remote bytes and one `*` conflict so the sync engine parks the original local bytes.
 
 * **Item.** Parse the three versions. For scalar keys (`title`, `parent`, `position`, `kind`,
   `todo.workflow`, `todo.due`, each key of `extra`): take the side that differs from the base.
@@ -1650,11 +1652,17 @@ differently takes the **remote** value and adds a `Conflict`.
   the scalar rule, then `normalize()` derives the rest. Body: equal to the base on one side →
   the other side; else `diffy::merge(base, local, remote)`; if that reports a conflict the body
   is the remote body and a `Conflict` is added. If any version does not parse as an item, the
-  result is the remote bytes with a `Conflict`.
-* **Events (`.jsonl`).** The union of lines by event `id`, sorted by (`at`, `id`). Never a
-  conflict.
+  result is the remote bytes with a `Conflict`. Different item ids or ambiguous short ids are
+  unmergeable. `created` follows the scalar rule. Merge the presence of cancellation (absent
+  in an empty base), not the derived `open`/`done` values. Removing `[todo]` versus editing
+  it conflicts on `todo`: the remote kind and table stay together.
+* **Events (`.jsonl`).** The union of the three logs by event `id`, sorted by (`at` as an
+  instant, `id`). No per-event conflicts. For duplicate ids take the last line in base, local,
+  remote traversal order. Keep the winning line's contents, including unknown types and keys.
+  Append distinct nonempty lines without a readable id and time in byte order; readers still
+  skip them. Union uses LF line separators.
 * **Config and Workflow (TOML).** Top-level keys follow the scalar rule (`[[stages]]` of a
-  workflow counts as one value).
+  workflow counts as one value). Unreadable TOML uses the same `*` fallback as an unreadable item.
 * **BlobMeta.** Immutable; if the two differ, the remote bytes, no conflict.
 
 ### 7.4 Parked conflicts
@@ -1821,7 +1829,9 @@ allow_private = false
   are `#[ignore]` and say why.
 * Property tests (`proptest`): `PosKey::between` ordering; `Item::parse(to_bytes(x)) == x`;
   `Item::parse` never panics on arbitrary bytes; `merge3` laws: `merge3(b, x, b) == x`,
-  `merge3(b, b, y) == y`, `merge3(b, x, x) == x`, and the result always parses.
+  `merge3(b, b, y) == y`, `merge3(b, x, x) == x` on arbitrary bytes, without conflicts;
+  for readable versions of the same doc kind the result always parses. A shortcut or `*`
+  fallback can deliberately return unreadable input bytes unchanged.
 * Store tests: stale writes, two threads and two processes writing, a kill between rename and
   journal append, reconcile after an outside edit.
 * Sync tests run against a real `noted-server` on port 0 in the same process, and against a

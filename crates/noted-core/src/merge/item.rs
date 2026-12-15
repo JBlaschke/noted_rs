@@ -7,6 +7,7 @@ use toml::Table;
 
 use super::toml::{merge_keys, same_table};
 use super::{Conflict, Merged, choose, unmergeable};
+use crate::frontmatter;
 use crate::item::{Item, Resource};
 use crate::todo::{Stage, Todo, TodoState};
 
@@ -77,17 +78,25 @@ struct Fields<'a> {
 
 impl Fields<'_> {
     fn scalar<T: Copy + PartialEq + Serialize>(&mut self, key: &str, v: Versions<T>) -> T {
+        self.formatted(key, v, scalar_text)
+    }
+
+    fn formatted<T: Copy + PartialEq>(
+        &mut self,
+        key: &str,
+        v: Versions<T>,
+        text: impl Fn(T) -> Option<String>,
+    ) -> T {
         choose(
+            v.base,
             v.local,
             v.remote,
-            v.local == v.remote,
-            v.base == Some(v.local),
-            v.base == Some(v.remote),
+            |a, b| a == b,
             || {
                 self.conflicts.push(Conflict {
                     key: format!("{}{key}", self.prefix),
-                    local: scalar_text(v.local),
-                    remote: scalar_text(v.remote),
+                    local: text(v.local),
+                    remote: text(v.remote),
                 });
             },
         )
@@ -98,17 +107,22 @@ impl Fields<'_> {
         key: &str,
         v: Versions<Option<&'v T>>,
     ) -> Option<&'v T> {
-        self.scalar(
-            key,
-            Versions {
-                base: Some(v.base.flatten()),
-                ..v
-            },
-        )
+        self.scalar(key, v.with_absence())
     }
 
     fn extra(&mut self, v: Versions<&Table>) -> Table {
         merge_keys(self.prefix, v.base, v.local, v.remote, self.conflicts)
+    }
+}
+
+impl<T: Copy> Versions<Option<T>> {
+    // An absent ancestor has no optional keys. Thus an addition on one side
+    // and absence on the other is always a clean addition, even on creation.
+    fn with_absence(self) -> Self {
+        Self {
+            base: Some(self.base.flatten()),
+            ..self
+        }
     }
 }
 
@@ -120,9 +134,9 @@ fn scalar_text<T: Serialize>(value: T) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn combine(v: Versions<&Item>, fields: &mut Fields<'_>) -> Item {
+fn kind_and_todo(v: Versions<&Item>, fields: &mut Fields<'_>) -> (crate::Kind, Option<Todo>) {
     let todos = v.map(|i| i.todo.as_ref());
-    let (kind, todo) = match (todos.local, todos.remote) {
+    match (todos.local, todos.remote) {
         (Some(l), Some(r)) => {
             let todo = merge_todo(
                 Versions {
@@ -145,27 +159,44 @@ fn combine(v: Versions<&Item>, fields: &mut Fields<'_>) -> Item {
             if changed {
                 fields.conflicts.push(Conflict {
                     key: "todo".into(),
-                    local: l.map(|t| format!("{t:?}")),
-                    remote: r.map(|t| format!("{t:?}")),
+                    local: todo_text(v.local),
+                    remote: todo_text(v.remote),
                 });
                 (v.remote.kind, r.cloned())
             } else {
-                let todo = if todos.base.flatten().is_some() {
-                    None
-                } else {
-                    l.or(r).cloned()
-                };
                 let kind = fields.scalar("kind", v.map(|i| i.kind));
                 // Concurrent creation of a note and a todo: the remote kind wins.
                 let todo = if v.base.is_none() && v.local.kind != v.remote.kind {
-                    r.cloned()
+                    r
+                } else if todos.base.flatten().is_some() {
+                    None
                 } else {
-                    todo
+                    l.or(r)
                 };
-                (kind, todo)
+                (kind, todo.cloned())
             }
         }
-    };
+    }
+}
+
+// Only needed for a conflict over removal of the entire table. Use the item
+// writer's table, including derived state, stage order and all extension keys.
+fn todo_text(item: &Item) -> Option<String> {
+    item.todo.as_ref()?;
+    let mut normalized = item.clone();
+    normalized.normalize();
+    let bytes = normalized.to_bytes();
+    let front = frontmatter::split(std::str::from_utf8(&bytes).ok()?)
+        .ok()?
+        .0;
+    if let Some(table) = super::toml::parse(front.as_bytes()) {
+        return table.get("todo").map(ToString::to_string);
+    }
+    normalized.todo.map(|t| format!("{t:?}"))
+}
+
+fn combine(v: Versions<&Item>, fields: &mut Fields<'_>) -> Item {
+    let (kind, todo) = kind_and_todo(v, fields);
     Item {
         id: v.remote.id,
         kind,
@@ -175,7 +206,7 @@ fn combine(v: Versions<&Item>, fields: &mut Fields<'_>) -> Item {
             .optional("parent", v.map(|i| i.parent.as_ref()))
             .copied(),
         position: fields.scalar("position", v.map(|i| &i.position)).clone(),
-        created: fields.scalar("created", v.map(|i| i.created)),
+        created: fields.formatted("created", v.map(|i| i.created), |t| Some(format!("{t:.0}"))),
         updated: v.local.updated.max(v.remote.updated),
         tags: merge_tags(v.map(|i| &i.tags)),
         resources: entries(
@@ -348,9 +379,9 @@ fn merge_stage(v: Versions<&Stage>, f: &mut Fields<'_>) -> Stage {
         name: f.scalar("name", v.map(|s| &s.name)).clone(),
         status: f.scalar("status", v.map(|s| s.status)),
         note: f.optional("note", v.map(|s| s.note.as_ref())).cloned(),
-        updated: f
-            .optional("updated", v.map(|s| s.updated.as_ref()))
-            .copied(),
+        updated: f.formatted("updated", v.map(|s| s.updated).with_absence(), |t| {
+            t.map(|t| format!("{t:.0}"))
+        }),
         extra: f.extra(v.map(|s| &s.extra)),
     }
 }
@@ -361,12 +392,14 @@ fn merge_resource(v: Versions<&Resource>, f: &mut Fields<'_>) -> Resource {
         url: f.scalar("url", v.map(|r| &r.url)).clone(),
         title: f.optional("title", v.map(|r| r.title.as_ref())).cloned(),
         note: f.optional("note", v.map(|r| r.note.as_ref())).cloned(),
-        archive: f
-            .optional("archive", v.map(|r| r.archive.as_ref()))
-            .copied(),
-        archived_at: f
-            .optional("archived_at", v.map(|r| r.archived_at.as_ref()))
-            .copied(),
+        archive: f.formatted("archive", v.map(|r| r.archive).with_absence(), |h| {
+            h.map(|h| format!("sha256:{h}"))
+        }),
+        archived_at: f.formatted(
+            "archived_at",
+            v.map(|r| r.archived_at).with_absence(),
+            |t| t.map(|t| format!("{t:.0}")),
+        ),
         extra: f.extra(v.map(|r| &r.extra)),
     }
 }

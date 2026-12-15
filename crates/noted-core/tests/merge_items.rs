@@ -531,3 +531,111 @@ fn no_base_merges_required_and_optional_fields_separately() {
         &[("title", Some("local"), Some("base"))],
     );
 }
+
+#[test]
+fn special_table_keys_in_item_conflicts_retain_their_type() {
+    let l = edit(&[("weight = 10", "weight = {'$__toml_private_datetime' = 1}")]);
+    let r = edit(&[("weight = 10", "weight = {'$__toml_private_datetime' = 2}")]);
+    let result = merge3(
+        DocKind::Item,
+        Some(BASE.as_bytes()),
+        l.as_bytes(),
+        r.as_bytes(),
+    );
+    assert_eq!(
+        Item::parse(&result.bytes).unwrap().extra,
+        Item::parse(r.as_bytes()).unwrap().extra
+    );
+    assert_eq!(result.conflicts.len(), 1);
+    let c = &result.conflicts[0];
+    assert_eq!(c.key, "weight");
+    for (text, n) in [(&c.local, "1"), (&c.remote, "2")] {
+        let text = text.as_ref().unwrap();
+        assert!(
+            text.contains("$__toml_private_datetime") && text.contains(n),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn removing_a_todo_while_its_stages_change_keeps_the_remote_shape() {
+    let mut note = Item::parse(BASE.as_bytes()).unwrap();
+    convert(&mut note);
+    note.title = "separate edit".into();
+    let mut edited = Item::parse(BASE.as_bytes()).unwrap();
+    tick(&mut edited);
+    edited.body = "another edit".into();
+    for (local, remote) in [(&note, &edited), (&edited, &note)] {
+        let result = merge3(
+            DocKind::Item,
+            Some(BASE.as_bytes()),
+            &local.to_bytes(),
+            &remote.to_bytes(),
+        );
+        let mut expected = remote.clone();
+        expected.title.clone_from(&note.title);
+        expected.body.clone_from(&edited.body);
+        expected.normalize();
+        assert_eq!(result.bytes, expected.to_bytes());
+        assert_eq!(result.conflicts.len(), 1);
+        let conflict = &result.conflicts[0];
+        assert_eq!(conflict.key, "todo");
+        for (side, text) in [(local, &conflict.local), (remote, &conflict.remote)] {
+            let mut side = side.clone();
+            side.normalize();
+            let bytes = side.to_bytes();
+            let (front, _) =
+                noted_core::frontmatter::split(std::str::from_utf8(&bytes).unwrap()).unwrap();
+            let table: toml::Table = toml::from_str(front).unwrap();
+            assert_eq!(*text, table.get("todo").map(ToString::to_string));
+        }
+    }
+}
+
+#[test]
+fn archive_and_timestamp_conflicts_name_the_written_values() {
+    let lhash = format!("sha256:{}", "1".repeat(64));
+    let rhash = format!("sha256:{}", "2".repeat(64));
+    let link =
+        |hash: &str, stamp: &str| format!("size = 8\narchive = '{hash}'\narchived_at = '{stamp}'");
+    let lt = "1969-12-31T23:59:59.9Z";
+    let rt = "2026-01-01T00:00:00.9Z";
+    let local = edit(&[("size = 8", &link(&lhash, lt))]);
+    let remote = edit(&[("size = 8", &link(&rhash, rt))]);
+    assert_item(
+        "archive fields",
+        Some(BASE.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+        Item::parse(remote.as_bytes()).unwrap(),
+        &[
+            ("resources[res001].archive", Some(&lhash), Some(&rhash)),
+            (
+                "resources[res001].archived_at",
+                Some("1969-12-31T23:59:59Z"),
+                Some("2026-01-01T00:00:00Z"),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn concurrent_creations_of_different_kinds_keep_the_winning_kind_and_table() {
+    let todo = Item::parse(BASE.as_bytes()).unwrap();
+    let mut note = todo.clone();
+    convert(&mut note);
+    for (l, r, lt, rt) in [
+        (&note, &todo, "note", "todo"),
+        (&todo, &note, "todo", "note"),
+    ] {
+        assert_item(
+            "kind collision",
+            None,
+            &l.to_bytes(),
+            &r.to_bytes(),
+            r.clone(),
+            &[("kind", Some(lt), Some(rt))],
+        );
+    }
+}

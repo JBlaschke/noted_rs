@@ -232,6 +232,32 @@ fn semantic_nan_equality_in_nested_toml() {
 }
 
 #[test]
+fn extension_table_cannot_turn_into_a_datetime_during_toml_merge() {
+    for l in [
+        "[extension]\n'$__toml_private_datetime'='2026-01-01'",
+        r#"extension=[{"\u0024__toml_private_datetime"='2026-01-01'}]"#,
+    ] {
+        whole_conflict(DocKind::Config, None, l.as_bytes(), b"name='r'");
+    }
+}
+
+#[test]
+fn event_union_that_cannot_fit_a_doc_signals_parking() {
+    let event = |n: u8| {
+        format!(
+            r#"{{"id":"{n:026}","at":"2026-01-01T00:00:00Z","actor":"test","type":"comment","text":"{}"}}"#,
+            "x".repeat(MAX_DOC_BYTES as usize / 2)
+        )
+    };
+    whole_conflict(
+        DocKind::Events,
+        None,
+        event(1).as_bytes(),
+        event(2).as_bytes(),
+    );
+}
+
+#[test]
 fn events_union_includes_base_and_sorts_by_instant_then_id() {
     let event = |n: u8, at: &str, text: &str| {
         format!(r#"{{"id":"{n:026}","at":"{at}","actor":"test","type":"comment","text":"{text}"}}"#)

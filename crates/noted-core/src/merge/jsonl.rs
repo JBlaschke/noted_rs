@@ -24,7 +24,10 @@ pub(crate) fn merge(base: Option<&[u8]>, local: &[u8], remote: &[u8]) -> Merged 
             if line.is_empty() {
                 continue;
             }
-            if let Ok(header) = serde_json::from_slice::<Header>(line) {
+            if let Some(header) = std::str::from_utf8(line)
+                .ok()
+                .and_then(|s| serde_json::from_str::<Header>(s).ok())
+            {
                 by_id.insert(header.id, (header.at, line));
             } else {
                 opaque.insert(line);

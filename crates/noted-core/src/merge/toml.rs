@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use ::toml::de::{DeTable, DeValue};
 use ::toml::{Table, Value};
 
 use super::{Conflict, Merged, choose, unmergeable};
@@ -9,20 +10,15 @@ use crate::workflow::{decode, utf8_text};
 
 /// Merges three versions of a TOML doc; the shortcuts on equal bytes were already taken.
 pub(crate) fn merge(base: Option<&[u8]>, local: &[u8], remote: &[u8]) -> Merged {
-    let parse = |bytes| decode::<Table>(utf8_text(bytes)?);
-    let (Ok(base), Ok(local_table), Ok(remote_table)) =
-        (base.map(parse).transpose(), parse(local), parse(remote))
-    else {
+    let (Some(base), Some(local_table), Some(remote_table)) = (
+        base.map_or(Some(Table::new()), parse),
+        parse(local),
+        parse(remote),
+    ) else {
         return unmergeable(local, remote);
     };
     let mut conflicts = Vec::new();
-    let table = merge_keys(
-        "",
-        base.as_ref(),
-        &local_table,
-        &remote_table,
-        &mut conflicts,
-    );
+    let table = merge_keys("", Some(&base), &local_table, &remote_table, &mut conflicts);
     match ::toml::to_string(&table) {
         Ok(text) => Merged {
             bytes: text.into_bytes(),
@@ -30,6 +26,32 @@ pub(crate) fn merge(base: Option<&[u8]>, local: &[u8], remote: &[u8]) -> Merged 
         },
         Err(_) => unmergeable(local, remote),
     }
+}
+
+const DATETIME_KEY: &str = "$__toml_private_datetime";
+
+pub(super) fn parse(bytes: &[u8]) -> Option<Table> {
+    let text = utf8_text(bytes).ok()?;
+    // Serde's datetime encoding aliases a literal table with this key. Such a
+    // table is outside both schema-1 formats; park it rather than change its type.
+    // A quoted key might also spell the dollar sign with a Unicode escape.
+    if text.contains(['$', '\\']) && reserved_table(&DeTable::parse(text).ok()?.into_inner()) {
+        return None;
+    }
+    decode(text).ok()
+}
+
+fn reserved_table(table: &DeTable<'_>) -> bool {
+    fn reserved_value(value: &DeValue<'_>) -> bool {
+        match value {
+            DeValue::Table(table) => reserved_table(table),
+            DeValue::Array(array) => array.iter().any(|v| reserved_value(v.get_ref())),
+            _ => false,
+        }
+    }
+    table
+        .iter()
+        .any(|(k, v)| k.get_ref() == DATETIME_KEY || reserved_value(v.get_ref()))
 }
 
 pub(super) fn merge_keys(
@@ -52,7 +74,7 @@ pub(super) fn merge_keys(
             (None, None) => true,
             _ => false,
         };
-        let value = choose(l, r, same(l, r), same(l, b), same(r, b), || {
+        let value = choose(Some(b), l, r, same, || {
             conflicts.push(Conflict {
                 key: format!("{prefix}{key}"),
                 local: l.map(text),
