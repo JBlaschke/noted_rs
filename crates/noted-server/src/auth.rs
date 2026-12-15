@@ -303,7 +303,7 @@ struct Session {
 }
 
 pub(crate) struct Auth {
-    _owner: std::fs::File,
+    owner: Mutex<Option<std::fs::File>>,
     session_updates: tokio::sync::watch::Sender<()>,
     local_actor: String,
     local_key: String,
@@ -350,7 +350,7 @@ impl Auth {
             .sync_all()?;
         }
         Ok(Self {
-            _owner: owner,
+            owner: Mutex::new(Some(owner)),
             session_updates: tokio::sync::watch::channel(()).0,
             path,
             sessions: RwLock::new(Arc::new(sessions)),
@@ -387,6 +387,13 @@ impl Auth {
         })
     }
 
+    pub(crate) fn release_sessions(&self) -> std::io::Result<()> {
+        if let Some(owner) = self.owner.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            fs4::FileExt::unlock(&owner)?;
+        }
+        Ok(())
+    }
+
     // Commit the snapshot to disk before publishing it to concurrent requests.
     fn update(&self, f: impl FnOnce(&mut HashMap<String, Session>)) -> Result<(), StatusCode> {
         let _writer = self
@@ -402,9 +409,29 @@ impl Auth {
         let now = jiff::Timestamp::now().as_second();
         next.retain(|_, row| row.expires > now);
         f(&mut next);
-        let bytes = serde_json::to_vec(&next).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        noted_core::store::fsio::write_atomic(&self.path, &bytes)
+        // Prepare and sync without holding up shutdown. Only the atomic rename
+        // needs to exclude ownership handoff to the next server.
+        let parent = self
+            .path
+            .parent()
+            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let bytes = serde_json::to_vec(&next).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        std::io::Write::write_all(&mut tmp, &bytes)
+            .and_then(|()| tmp.as_file().sync_all())
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        {
+            let owner = self
+                .owner
+                .lock()
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            if owner.is_none() {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            tmp.persist(&self.path)
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        }
         *self
             .sessions
             .write()
@@ -560,6 +587,33 @@ pub(crate) async fn page_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_session_writer_cannot_publish_after_handoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.json");
+        let old = Auth::load(path.clone(), &[]).unwrap();
+        old.release_sessions().unwrap();
+        let current = Auth::load(path.clone(), &[]).unwrap();
+        current
+            .update(|rows| {
+                rows.insert(
+                    "fake-session".into(),
+                    Session {
+                        actor: "fixture".into(),
+                        credential: "fake-credential".into(),
+                        expires: i64::MAX,
+                    },
+                );
+            })
+            .unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        assert_eq!(
+            old.logout("fake-old-cookie"),
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        );
+        assert_eq!(std::fs::read(path).unwrap(), saved);
+    }
 
     #[test]
     fn server_cannot_acquire_auth_state_if_revocation_write_fails() {

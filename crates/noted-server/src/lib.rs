@@ -132,6 +132,7 @@ pub async fn start(cfg: ServeConfig) -> anyhow::Result<RunningServer> {
         .build()?;
     let (done, finished) = tokio::sync::oneshot::channel();
     std::thread::Builder::new().name("noted-http".into()).spawn(move || {
+        let session_state = state.clone();
         let result = runtime.block_on(async move {
             use std::future::IntoFuture;
             let listener = DashboardListener { socket: tokio::net::TcpListener::from_std(listener)?, _streams_end: state.streams_end().drop_guard() };
@@ -146,7 +147,8 @@ pub async fn start(cfg: ServeConfig) -> anyhow::Result<RunningServer> {
             Ok(())
         });
         runtime.shutdown_background();
-        let _ = done.send(result);
+        let released = session_state.auth().release_sessions();
+        let _ = done.send(result.and(released.map_err(Into::into)));
     })?;
     let server = RunningServer {
         addr,
