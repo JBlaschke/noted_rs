@@ -25,14 +25,30 @@ mod supervision {
 
     pub(super) fn stop(child: &mut Child) -> std::io::Result<()> {
         // Check that the leader is still our child before addressing its group.
-        let leader_exited = exited(child)?;
+        exited(child)?;
         match rustix::io::retry_on_intr(|| kill_process_group(Pid::from_child(child), Signal::KILL))
         {
             Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
-            // Darwin reports EPERM when the group contains only its zombie leader.
-            Err(rustix::io::Errno::PERM) if cfg!(target_os = "macos") && leader_exited => Ok(()),
+            #[cfg(target_os = "macos")]
+            Err(rustix::io::Errno::PERM) => verify_denied_group_kill(child),
             Err(err) => Err(err.into()),
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn verify_denied_group_kill(child: &mut Child) -> std::io::Result<()> {
+        // The leader may have exited between waitid and kill. Darwin reports EPERM
+        // for a zombie-only group, but also for live members we cannot signal.
+        if exited(child)? {
+            let group = Pid::from_child(child);
+            child.wait()?;
+            // Only query after reaping: the ID is no longer ours to signal. If the
+            // group disappeared with the leader, there is nothing left to stop.
+            if rustix::process::getpriority_pgrp(Some(group)) == Err(rustix::io::Errno::SRCH) {
+                return Ok(());
+            }
+        }
+        Err(rustix::io::Errno::PERM.into())
     }
 }
 
@@ -89,10 +105,8 @@ pub(crate) fn run(
             std::thread::sleep(remaining.min(Duration::from_millis(10)));
         }
     })();
-    let stopped = supervision::stop(&mut child);
-    let status = child.wait();
-    stopped?;
-    let status = status?;
+    supervision::stop(&mut child)?;
+    let status = child.wait()?;
     result?;
     if !status.success() {
         return Err(ArchiveError::Command(status.to_string()));
