@@ -182,6 +182,7 @@ fn generated_help_snapshots_cover_every_binding() {
         } else {
             drive(&mut state, &store, [Msg::Go(origin)]);
         }
+        state.shared.sync = noted_tui::app::SyncIndicator::Synced;
         if origin == ViewId::Search {
             keys(&mut state, &store, [KeyCode::F(1)]);
         } else {
@@ -204,7 +205,7 @@ fn generated_help_snapshots_cover_every_binding() {
             .collect();
         for binding in BINDINGS {
             let applies = match binding.scope {
-                Scope::Global => !(origin == ViewId::Sync && binding.keys == "u"),
+                Scope::Global => true,
                 Scope::Views(views) => views.contains(&origin),
             };
             if origin != ViewId::Search {
@@ -299,5 +300,20 @@ fn fuzzy_marks_stay_on_the_visible_characters_after_truncation() {
             .collect();
         assert_eq!(marks.len(), 1, "{styled}");
         assert!(marks[0].ends_with("\"X\""), "{styled}");
+    }
+}
+
+#[test]
+fn help_omits_manual_sync_without_a_remote_in_every_view() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    for origin in [ViewId::Tree, ViewId::Todos, ViewId::Item, ViewId::Sync] {
+        drive(&mut state, &store, [Msg::Go(origin)]);
+        type_text(&mut state, &store, "?");
+        let frame = render_to_string(&state, 100, 70);
+        assert!(
+            frame.contains("Global keys") && !frame.contains("u: sync now"),
+            "{frame}"
+        );
+        keys(&mut state, &store, [KeyCode::Esc]);
     }
 }

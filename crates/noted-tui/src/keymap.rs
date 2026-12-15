@@ -423,14 +423,12 @@ pub fn bindings_for(view: ViewId) -> Vec<&'static Binding> {
 pub fn available(state: &crate::State) -> Vec<(&'static Binding, &'static str)> {
     executable(state)
         .into_iter()
-        .filter(|(binding, _)| visible_in_help(state, state.view, binding))
+        .filter(|(binding, _)| state.view != ViewId::Sync || visible_in_help(state, binding))
         .collect()
 }
 
-pub(crate) fn visible_in_help(state: &crate::State, view: ViewId, binding: &Binding) -> bool {
-    !(view == ViewId::Sync
-        && binding.action == Action::SyncNow
-        && state.shared.sync == crate::app::SyncIndicator::NoRemote)
+pub(crate) fn visible_in_help(state: &crate::State, binding: &Binding) -> bool {
+    !(binding.action == Action::SyncNow && state.shared.sync == crate::app::SyncIndicator::NoRemote)
 }
 
 pub(crate) fn executable(state: &crate::State) -> Vec<(&'static Binding, &'static str)> {

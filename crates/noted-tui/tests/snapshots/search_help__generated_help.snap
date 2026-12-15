@@ -141,6 +141,7 @@ Home: first line
 End: last line
 Global keys
 Esc: back
+u: sync now
 1: tree
 2: todos
 /: search
