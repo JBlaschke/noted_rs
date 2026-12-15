@@ -668,6 +668,9 @@ impl Run<'_> {
                 self.preserve(p, local.as_ref().map(|(b, _)| b.as_slice()))?;
             }
             if self.opts.dry_run {
+                if result.is_none() {
+                    self.report.recovery.insert(self.removal_directory(p));
+                }
                 self.projected.insert(
                     p.clone(),
                     result.map(|b| {
@@ -681,6 +684,7 @@ impl Run<'_> {
                 let step = Step::Install {
                     result: result_hash,
                     parked: parked.as_ref().map(|m| m.id.clone()),
+                    removal: result_hash.is_none().then(|| checkpoint::Removal::new(l)),
                 };
                 // Initialize the rename slot before publishing the descriptor, including
                 // after a crash that left an orphan from an earlier pull.
@@ -708,6 +712,7 @@ impl Run<'_> {
                 }
                 checkpoint::check(checkpoint::Point::Local)?;
                 cp.confirm(self.store)?;
+                self.retain_removal(&cp)?;
                 self.adopt(p, bytes)?;
                 Checkpoint::clear(self.store)?;
             }

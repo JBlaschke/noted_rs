@@ -1855,6 +1855,12 @@ before the file system is touched.
    the same filesystem. For legacy pull plans that lack this witness, save the base, current
    local and checkpoint remote bytes (or absence) as recovery copies before applying the old
    recovery rules. Preview inspects the same evidence without consuming it.
+   **Changed:** SYNC-1: a pulled deletion confirms its rename before moving the original
+   inode from staging to `.noted/conflicts/deleted-files/STORE-ID/PATH/ID`. Compare its
+   bytes with the pre-delete hash and report the recovery file for a changed version,
+   or its directory for an unchanged or legacy inode. Keep the inode even on a match: an
+   already-open editor can still save through it. A separately recreated live file is
+   never overwritten by either edit. Recovery files may be removed by the user.
    Record the page's `seq` only after every change on that page succeeds.
    A published park retains its id on recovery. If the process stopped between parking and
    writing and the draft has since changed, keep the parked copy and evaluate the new draft.

@@ -14,6 +14,21 @@ use crate::state::{self, invalid, optional};
 const INTENT: &str = "sync/inflight.json";
 const PAYLOAD: &str = "sync/inflight.bytes";
 
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Removal {
+    id: ItemId,
+    before: Option<Hash>,
+}
+
+impl Removal {
+    pub(super) fn new(before: Option<Hash>) -> Self {
+        Self {
+            id: ItemId::generate(),
+            before,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) enum Step {
     // Legacy pull: neither a plan nor an observed hash proves installation.
@@ -28,6 +43,8 @@ pub(super) enum Step {
         #[serde(deserialize_with = "Deserialize::deserialize")]
         result: Option<Hash>,
         parked: Option<String>,
+        #[serde(default)]
+        removal: Option<Removal>,
     },
     // Legacy descriptor without a feed position. Re-plan from the last confirmed base.
     Push,
@@ -38,6 +55,8 @@ pub(super) enum Step {
     },
     // Only the base and state remain. Never replay the local or HTTP write.
     Adopt,
+    // The delete committed; move its inode to the recovery name before freeing the slot.
+    AdoptRemoval(Removal),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -83,8 +102,23 @@ impl Checkpoint {
     }
 
     pub(super) fn confirm(&mut self, store: &Store) -> Result<(), SyncError> {
-        self.step = Step::Adopt;
+        self.confirm_step();
         state::write_json(&store.state_dir().join(INTENT), self)
+    }
+
+    fn confirm_step(&mut self) {
+        match &self.step {
+            Step::AdoptRemoval(_) => (),
+            Step::Install {
+                result: None,
+                removal,
+                ..
+            } => {
+                self.step =
+                    Step::AdoptRemoval(removal.clone().unwrap_or_else(|| Removal::new(None)));
+            }
+            _ => self.step = Step::Adopt,
+        }
     }
 
     pub(super) fn clear(store: &Store) -> Result<(), SyncError> {
@@ -109,6 +143,45 @@ impl Checkpoint {
 }
 
 impl Run<'_> {
+    pub(super) fn removal_directory(&self, path: &DocPath) -> std::path::PathBuf {
+        std::path::Path::new(noted_core::config::STATE_DIR)
+            .join("conflicts/deleted-files")
+            .join(self.state.store_id.to_string())
+            .join(path.as_str())
+    }
+
+    pub(super) fn retain_removal(&mut self, cp: &Checkpoint) -> Result<(), SyncError> {
+        let Step::AdoptRemoval(removal) = &cp.step else {
+            return Ok(());
+        };
+        let directory = self.removal_directory(&cp.path);
+        let copy = directory.join(removal.id.to_string());
+        let kept = self.store.dir().join(&copy);
+        let slot = self.store.pull_stage();
+        let file = if slot.try_exists()? {
+            let file = File::open(&slot)?;
+            if !self.opts.dry_run {
+                fs::create_dir_all(self.store.dir().join(&directory))?;
+                fs::rename(&slot, &kept)?;
+            }
+            file
+        } else {
+            File::open(&kept)? // retry after the rename but before adopting the tombstone
+        };
+        // An editor can still be holding the deleted inode. Even if the comparison
+        // matches today, keep the inode itself: a later descriptor save follows it.
+        let changed = file.metadata()?.len() > noted_core::limits::MAX_DOC_BYTES
+            || Some(Hash::of(&state::bounded(file, &kept)?)) != removal.before;
+        self.report
+            .recovery
+            .insert(if changed && removal.before.is_some() {
+                copy
+            } else {
+                directory
+            });
+        Ok(())
+    }
+
     pub(super) fn recover(&mut self, same_timeline_head: Option<u64>) -> Result<(), SyncError> {
         let dir = self.store.state_dir();
         let Some(mut cp): Option<Checkpoint> = state::read_json(&dir.join(INTENT))? else {
@@ -121,9 +194,9 @@ impl Run<'_> {
             ));
         }
         let applied = match &cp.step {
-            Step::Adopt => true,
+            Step::Adopt | Step::AdoptRemoval(_) => true,
             Step::Push | Step::PushSince { .. } => self.recover_push(&cp, same_timeline_head)?,
-            Step::Install { result, parked } => {
+            Step::Install { result, parked, .. } => {
                 if self.store.pull_stage().try_exists()? == result.is_none() {
                     true
                 } else if let Some(id) = parked {
@@ -162,9 +235,19 @@ impl Run<'_> {
             if !matches!(cp.step, Step::Pull { .. } | Step::Install { .. }) {
                 self.preserve_match(&cp.path, bytes.as_deref())?;
             }
-            if !self.opts.dry_run {
+            if matches!(cp.step, Step::Adopt)
+                && cp.target.is_none()
+                && self.store.pull_stage().try_exists()?
+            {
+                // A previous binary could confirm the deletion without retiring its slot.
+                cp.step = Step::AdoptRemoval(Removal::new(None));
+            }
+            if self.opts.dry_run {
+                cp.confirm_step();
+            } else {
                 cp.confirm(self.store)?;
             }
+            self.retain_removal(&cp)?;
             self.adopt(&cp.path, bytes.as_deref())?;
             if !self.opts.dry_run {
                 Checkpoint::clear(self.store)?;
@@ -620,6 +703,92 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
+    fn interrupted_pull_delete_keeps_saves_through_open_workflow_inode() {
+        let opts = SyncOptions {
+            actor: "pull-test".into(),
+            dry_run: false,
+            blobs: BlobPolicy::Lazy,
+        };
+        for recreated in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let peer = Peer(Store::init(&dir.path().join("server"), "test").unwrap());
+            let p = DocPath::workflow("simple").unwrap();
+            let client = clone_store(&peer, &dir.path().join("client"), "test").unwrap();
+            let live = client.dir().join(p.as_str());
+            let old = fs::read(&live).unwrap();
+            let mut writer = fs::OpenOptions::new().append(true).open(&live).unwrap();
+            peer.0.delete(&p, Expect::Any, "server").unwrap();
+            fail_journal_append(dir.path(), &client);
+            assert!(!live.exists());
+            writer.write_all(b"# saved through open fd\n").unwrap();
+            let changed = [old.as_slice(), b"# saved through open fd\n"].concat();
+            let other = [old.as_slice(), b"# recreated live\n"].concat();
+            if recreated {
+                fs::write(&live, &other).unwrap();
+            }
+            let preview = sync(
+                &Store::open_for_preview(client.dir()).unwrap(),
+                &peer,
+                &SyncOptions {
+                    dry_run: true,
+                    ..opts.clone()
+                },
+            )
+            .unwrap();
+            assert_eq!(fs::read(client.pull_stage()).unwrap(), changed);
+            let copy = client.dir().join(preview.recovery.first().unwrap());
+            assert!(!copy.exists());
+            let report = sync(&Store::open(client.dir()).unwrap(), &peer, &opts).unwrap();
+            assert_eq!(preview.recovery, report.recovery);
+            assert_eq!(preview.actions, report.actions);
+            assert_eq!(fs::read(&copy).unwrap(), changed);
+            assert_eq!(
+                client.read(&p).unwrap().map(|d| d.0),
+                recreated.then_some(other)
+            );
+            writer.write_all(b"# later save\n").unwrap();
+            assert_eq!(
+                fs::read(copy).unwrap(),
+                [changed.as_slice(), b"# later save\n"].concat()
+            );
+            assert!(sync(&client, &peer, &opts).unwrap().actions.is_empty());
+        }
+    }
+
+    #[cfg(unix)]
+    fn fail_journal_append(root: &std::path::Path, client: &Store) -> Vec<u8> {
+        // Make the journal the only sync output large enough to hit the child's file limit.
+        let filler = DocPath::events(&ItemId::generate());
+        client
+            .write(&filler, b"padding", Expect::Any, &"a".repeat(9000))
+            .unwrap();
+        client.delete(&filler, Expect::Any, "test").unwrap();
+        let journal = client.state_dir().join("changes.jsonl");
+        let old = fs::read(&journal).unwrap();
+        assert!(old.len() > 8192);
+        // Pipe stdout/stderr: an inherited CI log can itself exceed the file size limit.
+        let child = std::process::Command::new("sh")
+            .args(["-c", "trap '' XFSZ && ulimit -f 8 && exec \"$@\"", "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "engine::checkpoint::tests::journal_append_failure_then_outside_reversion",
+            ])
+            .env("NOTED_TEST_PULL_LIMIT_ROOT", root)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert_eq!(fs::read(journal).unwrap(), old);
+        old
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn journal_append_failure_then_outside_reversion() {
         const ROOT: &str = "NOTED_TEST_PULL_LIMIT_ROOT";
         let opts = SyncOptions {
@@ -646,39 +815,13 @@ mod tests {
                 peer.0.write(&p, before, Expect::Absent, "seed").unwrap();
             }
             let client = clone_store(&peer, &dir.path().join("client"), "test").unwrap();
-            // Make the journal the only sync output large enough to hit the child's file limit.
-            let filler = DocPath::events(&ItemId::generate());
-            client
-                .write(&filler, b"padding", Expect::Any, &"a".repeat(9000))
-                .unwrap();
-            client.delete(&filler, Expect::Any, "test").unwrap();
             let journal = client.state_dir().join("changes.jsonl");
-            let old_journal = fs::read(&journal).unwrap();
-            assert!(old_journal.len() > 8192);
             if let Some(after) = after {
                 peer.0.write(&p, after, Expect::Any, "edit").unwrap();
             } else {
                 peer.0.delete(&p, Expect::Any, "edit").unwrap();
             }
-            // Pipe the child's output: an inherited CI log file may itself be larger
-            // than the imposed limit, which would fail the child test harness's writes.
-            let child = std::process::Command::new("sh")
-                .args(["-c", "trap '' XFSZ && ulimit -f 8 && exec \"$@\"", "sh"])
-                .arg(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "engine::checkpoint::tests::journal_append_failure_then_outside_reversion",
-                ])
-                .env(ROOT, dir.path())
-                .output()
-                .unwrap();
-            assert!(
-                child.status.success(),
-                "{}{}",
-                String::from_utf8_lossy(&child.stdout),
-                String::from_utf8_lossy(&child.stderr)
-            );
-            assert_eq!(fs::read(&journal).unwrap(), old_journal);
+            let old_journal = fail_journal_append(dir.path(), &client);
             assert_eq!(client.read(&p).unwrap().map(|(b, _)| b).as_deref(), after);
             let live = client.dir().join(p.as_str());
             match before {
