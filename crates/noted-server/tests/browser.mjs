@@ -45,6 +45,8 @@ async function tab(newWindow = true) {
   const {targetId} = await call('Target.createTarget', {url: 'about:blank', newWindow});
   const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true});
   const send = (method, params) => call(method, params, sessionId);
+  // The simultaneous phone and laptop readers each have a visible viewport.
+  if (newWindow) await send('Emulation.setFocusEmulationEnabled', {enabled:true});
   async function js(expression) {
     const {result, exceptionDetails} = await send('Runtime.evaluate', {expression, returnByValue: true});
     if (exceptionDetails) throw Error(exceptionDetails.exception?.description || exceptionDetails.text);
