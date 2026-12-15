@@ -188,20 +188,28 @@ fn reconcile_publishes_a_failed_sync_only_after_a_durable_retry() {
     FAIL_SYNC.set(false);
     let journal = store.state_dir().join("changes.jsonl");
     let before_retry = fs::read(&journal).unwrap();
-    assert!(store.reconcile().unwrap().is_empty());
-    assert_eq!(fs::read(journal).unwrap(), before_retry);
-    assert_eq!(peer.plan_head().unwrap(), head + 2);
+    // An editor can change this path again before the retry. Deliver both versions.
+    fs::write(dir.path().join(created.as_str()), b"revised").unwrap();
+    let retried = store.reconcile().unwrap();
+    assert_eq!(retried.len(), 1);
+    assert_eq!(retried[0].seq, head + 3);
+    assert!(fs::read(journal).unwrap().starts_with(&before_retry));
+    assert_eq!(peer.plan_head().unwrap(), head + 3);
     let changes: Vec<_> = local.try_iter().collect();
     assert_eq!(changes, remote.try_iter().collect::<Vec<_>>());
-    assert_eq!(changes.len(), 2);
-    for (i, (path, hash)) in [(created, Some(Hash::of(b"external"))), (deleted, None)]
-        .into_iter()
-        .enumerate()
+    assert_eq!(changes.len(), 3);
+    for (i, (path, hash)) in [
+        (&created, Some(Hash::of(b"external"))),
+        (&deleted, None),
+        (&created, Some(Hash::of(b"revised"))),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let c = &changes[i];
         assert_eq!(
             (&c.path, c.hash, c.seq, c.actor.as_str()),
-            (&path, hash, head + 1 + i as u64, ACTOR_FS)
+            (path, hash, head + 1 + i as u64, ACTOR_FS)
         );
     }
     FAIL_SYNC.set(true);
