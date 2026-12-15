@@ -10,7 +10,6 @@ use predicates::prelude::*;
 /// Commands that still are stubs, each with the fewest arguments that parse.
 const NOT_IMPLEMENTED: &[&[&str]] = &[
     &[],
-    &["init"],
     &["clone", "http://127.0.0.1:1"],
     &["remote", "set", "http://127.0.0.1:1"],
     &["remote", "show"],
@@ -25,6 +24,15 @@ const NOT_IMPLEMENTED: &[&[&str]] = &[
     &["conflicts", "drop", "01JD0000000000000000000000"],
     &["tui"],
     &["serve"],
+    &["archive", "01JD00"],
+    &["server", "hash-password"],
+    &["server", "token", "create", "laptop"],
+    &["server", "token", "revoke", "laptop"],
+];
+
+/// Commands that a work package has implemented; only their `--help` is checked here.
+const IMPLEMENTED: &[&[&str]] = &[
+    &["init"],
     &["add", "A title"],
     &["ls"],
     &["tree"],
@@ -38,18 +46,11 @@ const NOT_IMPLEMENTED: &[&[&str]] = &[
     &["todo", "cancel", "01JD00"],
     &["todo", "reopen", "01JD00"],
     &["link", "01JD00", "https://example.org/"],
-    &["archive", "01JD00"],
     &["workflow", "ls"],
     &["workflow", "new", "paper"],
     &["workflow", "edit", "paper"],
     &["doctor"],
-    &["server", "hash-password"],
-    &["server", "token", "create", "laptop"],
-    &["server", "token", "revoke", "laptop"],
 ];
-
-/// Commands that a work package has implemented; only their `--help` is checked here.
-const IMPLEMENTED: &[&[&str]] = &[];
 
 /// The command groups, which have a `--help` of their own.
 const GROUPS: &[&[&str]] = &[
