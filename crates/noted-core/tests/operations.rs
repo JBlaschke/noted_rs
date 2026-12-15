@@ -55,6 +55,156 @@ fn log(s: &Store, id: &ItemId) -> Vec<u8> {
 }
 
 #[test]
+fn editor_preserves_whole_draft_and_appends_semantic_events() {
+    let (_dir, s, i) = fixture();
+    let id = i.roots()[2];
+    let parent = i.roots()[0];
+    let (mut draft, expected) = load_item(&s, &id).unwrap();
+    draft.parent = Some(parent);
+    draft.position = "A0".parse().unwrap();
+    draft.tags = vec!["x".into()];
+    draft.body = "\r\n+++\nexact\0body".into();
+    draft.extra.insert("editor".into(), 42.into());
+    let todo = draft.todo.as_mut().unwrap();
+    todo.stages[0].status = StageStatus::Done;
+    todo.stages[0].note = Some("stage note".into());
+    todo.stages[0].extra.insert("color".into(), "green".into());
+    let mut added = noted_core::todo::Stage::new("extra");
+    added.status = StageStatus::Skipped;
+    todo.stages.insert(0, added);
+    draft.resources[0].archive = Some(Hash::of(b"edited archive"));
+    draft.resources[0]
+        .extra
+        .insert("retained".into(), true.into());
+    let bytes = String::from_utf8(draft.to_bytes())
+        .unwrap()
+        .replace("tags = [\"x\"]", "tags = [\"x\", \"a\", \"x\"]");
+    s.write(&DocPath::events(&id), b"opaque\xff", Expect::Any, ACTOR)
+        .unwrap();
+    let change = save_edited_item(&s, &id, bytes.as_bytes(), expected, ACTOR).unwrap();
+    let (saved, hash) = load_item(&s, &id).unwrap();
+    assert_eq!(change.hash, Some(hash));
+    draft.tags.push("a".into());
+    draft.updated = saved.updated;
+    draft.normalize();
+    assert_eq!(saved, draft);
+    let history = log(&s, &id);
+    assert!(history.starts_with(b"opaque\xff\n"));
+    let records = events::parse(&history);
+    assert_eq!(records.len(), 4);
+    assert!(
+        matches!(&records[0].kind,EventKind::Stage{stage,from:StageStatus::NotStarted,to:StageStatus::Done} if stage==&saved.todo.as_ref().unwrap().stages[1].id)
+    );
+    assert!(matches!(
+        records[1].kind,
+        EventKind::State {
+            from: TodoState::Open,
+            to: TodoState::Done
+        }
+    ));
+    assert!(matches!(records[2].kind,EventKind::Moved{parent:p} if p==Some(parent)));
+    assert!(
+        matches!(&records[3].kind,EventKind::Archived{resource} if resource==&saved.resources[0].id)
+    );
+    assert!(
+        records
+            .iter()
+            .all(|e| e.at == saved.updated && e.actor == ACTOR)
+    );
+    draft.title = "new title".into();
+    draft.extra.remove("editor");
+    draft.body.clear();
+    save_edited_item(&s, &id, &draft.to_bytes(), hash, ACTOR).unwrap();
+    assert_eq!(log(&s, &id), history);
+}
+
+#[test]
+fn unchanged_editor_save_leaves_even_unreconciled_bytes_and_journal_alone() {
+    let (_dir, s, i) = fixture();
+    let id = i.roots()[0];
+    let path = DocPath::item(&id);
+    let (bytes, hash) = s.read(&path).unwrap().unwrap();
+    let before = snapshot(&s);
+    let change = save_edited_item(&s, &id, &bytes, hash, ACTOR).unwrap();
+    assert!(change.seq > 0);
+    assert_eq!(change.hash, Some(hash));
+    assert_eq!(snapshot(&s), before);
+    let bytes = [b"\xef\xbb\xbf".as_slice(), &bytes].concat();
+    fs::write(s.dir().join(path.as_str()), &bytes).unwrap();
+    let hash = Hash::of(&bytes);
+    let before = snapshot(&s);
+    let change = save_edited_item(&s, &id, &bytes, hash, ACTOR).unwrap();
+    assert_eq!(change.seq, 0);
+    assert_eq!(change.hash, Some(hash));
+    assert_eq!(s.read(&path).unwrap().unwrap().0, bytes);
+    assert_eq!(snapshot(&s), before);
+}
+
+#[test]
+fn editor_refuses_malformed_invalid_stale_and_cyclic_drafts_without_writing() {
+    let (_dir, s, i) = fixture();
+    let id = i.roots()[0];
+    let (mut item, hash) = load_item(&s, &id).unwrap();
+    let original = item.to_bytes();
+    assert!(matches!(
+        rejected(&s, || save_edited_item(&s, &id, b"garbage", hash, ACTOR)),
+        OpError::Invalid(_)
+    ));
+    item.id = i.roots()[1];
+    assert!(matches!(
+        rejected(&s, || save_edited_item(
+            &s,
+            &id,
+            &item.to_bytes(),
+            hash,
+            ACTOR
+        )),
+        OpError::Invalid(_)
+    ));
+    item.id = id;
+    item.parent = Some(i.children(&id)[0]);
+    assert!(matches!(
+        rejected(&s, || save_edited_item(
+            &s,
+            &id,
+            &item.to_bytes(),
+            hash,
+            ACTOR
+        )),
+        OpError::Cycle { .. }
+    ));
+    item.parent = Some(ItemId::generate());
+    assert!(matches!(
+        rejected(&s, || save_edited_item(
+            &s,
+            &id,
+            &item.to_bytes(),
+            hash,
+            ACTOR
+        )),
+        OpError::NotFound(_)
+    ));
+    item.parent = None;
+    item.title.clear();
+    assert!(matches!(
+        rejected(&s, || save_edited_item(
+            &s,
+            &id,
+            &item.to_bytes(),
+            hash,
+            ACTOR
+        )),
+        OpError::Invalid(_)
+    ));
+    item.title = "first editor".into();
+    let edited = item.to_bytes();
+    save_edited_item(&s, &id, &edited, hash, ACTOR).unwrap();
+    for stale in [&original, &edited] {
+        assert!(rejected(&s, || save_edited_item(&s, &id, stale, hash, ACTOR)).is_stale());
+    }
+}
+
+#[test]
 fn creation_copies_workflow_and_edits_preserve_body_and_opaque_history() {
     let (_dir, s, i) = fixture();
     let body = "line\r\n\0end";
