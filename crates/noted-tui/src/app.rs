@@ -126,7 +126,7 @@ pub struct State {
 }
 
 /// The part of the state that belongs to no view. Views read it; they write only `message`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Shared {
     /// The name of the store, for the status line.
     pub store_name: String,
@@ -1403,6 +1403,26 @@ fn edit_draft(
     }
 }
 
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            store_name: Default::default(),
+            index: Default::default(),
+            workflows: Default::default(),
+            default_workflow: Default::default(),
+            seq: Default::default(),
+            actor: Default::default(),
+            theme: Default::default(),
+            size: Default::default(),
+            now: Default::default(),
+            zone: jiff::tz::TimeZone::UTC,
+            sync: Default::default(),
+            auto_sync_interval: Default::default(),
+            message: Default::default(),
+        }
+    }
+}
+
 impl Shared {
     /// Today at the last tick in the display zone.
     pub fn today(&self) -> jiff::civil::Date {
@@ -1423,7 +1443,6 @@ impl State {
 
     fn with_options(opts: &TuiOptions, has_remote: bool) -> State {
         let mut state = State::default();
-        state.shared.zone = jiff::tz::TimeZone::UTC;
         state.shared.actor.clone_from(&opts.actor);
         state.shared.theme.ascii = opts.ascii;
         if has_remote {
