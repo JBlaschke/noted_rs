@@ -301,6 +301,14 @@ try {
     document.querySelector('form[data-draft] button').click()`);
   await phone.until(`document.querySelector('main h1')?.textContent === 'Phone checklist' &&
     document.readyState === 'complete' && document.querySelector('[data-message]')`);
+  const count = `Number(document.querySelector('[data-activity-count]').textContent.split('·')[1])`;
+  const last = `document.querySelector('[data-item-values] dd:last-child').innerHTML`;
+  const ticked = async (previous, state) => {
+    await phone.until(`document.querySelector('[data-item-heading]').innerText.includes('${state}') &&
+      ${count} > ${previous.count} && ${last} !== ${JSON.stringify(previous.last)}`);
+  };
+  const snapshot = () => phone.js(`({count:${count},last:${last}})`);
+  const initial = await snapshot();
   await phone.js(`const stageName = document.querySelector('[data-stages] > form [name=text]');
     const original = stageName.form.elements.hash.value;
     stageName.value = 'Retain this stage draft'; stageName.dispatchEvent(new Event('input',{bubbles:true}));
@@ -318,9 +326,23 @@ try {
   const header = await phone.js(`document.querySelector('[data-item] header').innerText`);
   if (!header.includes('● Done')) failures.add(`390px Phone checklist header after tick: expected ● Done alongside This todo: 1/1; got ${JSON.stringify(header)}`);
   const simple = await phone.js('location.pathname');
+  await ticked(initial, '● Done');
+  await list.go(simple);
+  const external = await snapshot();
+  await list.js(`document.querySelector('[role=checkbox]').click()`);
+  await ticked(external, '○ Not started');
+  assert.ok(await phone.js(`stageName.isConnected && stageName.form.elements.hash.value === original && stageName.value === 'Retain this stage draft'`));
   await phone.go(simple);
+  const open = await snapshot();
+  await phone.js(`const options = document.querySelector('[data-stage-row] details'); options.open = true;
+    document.querySelector('[role=checkbox]').click()`);
+  await ticked(open, '● Done');
+  assert.ok(await phone.js('options.isConnected && options.open'));
+  await phone.go(simple);
+  const closedOptions = await snapshot();
   await phone.js(`document.querySelector('[role=checkbox]').click()`);
   await phone.until(`document.querySelector('[role=checkbox]').getAttribute('aria-checked') === 'false'`);
+  await ticked(closedOptions, '○ Not started');
   await phone.go('/todos?view=open');
   await phone.js(`const filter = document.querySelector('[name=q]'); filter.value = 'Pending filter';
     filter.dispatchEvent(new Event('input', {bubbles:true}));

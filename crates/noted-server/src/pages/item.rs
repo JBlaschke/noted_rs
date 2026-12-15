@@ -539,8 +539,8 @@ fn activity(store: &Store, item: &Item) -> Result<Html, PageError> {
     events.sort_by_key(|e| std::cmp::Reverse((e.at, e.id)));
     Ok(html! {
         details.activity.card data-protect-open {
-            summary { "Activity · " (events.len()) }
-            ol { @for e in events { li {
+            summary data-activity-count { "Activity · " (events.len()) }
+            ol data-activity-list { @for e in events { li {
                 strong { (e.actor) } " · " time { (e.at) }
                 p { @match e.kind {
                     EventKind::Created => { "Created item" },
@@ -586,7 +586,7 @@ fn detail(
     let children = index.children(&item.id);
     Ok(html! {
         article.item-content data-item=(item.id) {
-            header.item-heading {
+            header.item-heading data-item-heading {
                 (layout::breadcrumb(index,&item.id,&item.title))
                 (layout::kind_glyph(item.kind))
                 @if let Some(state) = index.get(&item.id).and_then(layout::board_state) { (layout::state_badge(state)) }
@@ -621,7 +621,8 @@ fn detail(
                     (resources(item,hash,user))
                     (activity(store,item)?)
                 }
-                aside.attributes.card { h2 { "Attributes" } dl.values {
+                aside.attributes.card { h2 { "Attributes" } dl.values data-item-values {
+                    @if let Some(state) = index.get(&item.id).and_then(layout::board_state) { dt { "State" } dd { (layout::state_badge(state)) } }
                     dt { "Parent" } dd { @if let Some(p) = item.parent.and_then(|p| index.get(&p)) { (layout::item_ref(index,p)) } @else { "Root" } }
                     @if let Some(todo) = &item.todo { dt { "Due date" } dd { @if todo.due.is_some() { (layout::due_date(todo.due,today)) } @else { "None" } }
                         dt { "Workflow" } dd { (workflow_name) } }

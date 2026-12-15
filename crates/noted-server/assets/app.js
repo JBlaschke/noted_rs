@@ -68,7 +68,7 @@
       else article.remove();
     } else if (fresh) {
       // Keep protected forms connected, including their selection and observed hash.
-      for (const part of ['[data-item-actions]', '[data-subtree-progress]', '[data-stages] > p']) {
+      for (const part of ['[data-item-heading]', '[data-item-values]', '[data-activity-count]', '[data-activity-list]', '[data-item-actions]', '[data-subtree-progress]', '[data-stages] > p']) {
         const old = article.querySelector(part);
         const replacement = fresh.querySelector(part);
         if (old && replacement && !holdsDraft(old)) old.replaceWith(replacement);
@@ -97,7 +97,8 @@
     pending = true;
     if (reading || writing || leaving) return;
     pending = false;
-    if (protectedPage() && !acknowledged.size) { message.textContent = changed; return; }
+    const detail = main.querySelector(':scope > [data-item]');
+    if (protectedPage() && !acknowledged.size && !detail) { message.textContent = changed; return; }
     reading = true;
     const url = location.href;
     const before = revision;
@@ -107,7 +108,7 @@
       const page = new DOMParser().parseFromString(await response.text(), 'text/html');
       if (leaving || comparisonOpen || location.href !== url || writing || pending) return;
       const protect = protectedPage() || before !== revision;
-      if (protect && (!acknowledged.size || response.redirected)) { message.textContent = changed; return; }
+      if (protect && ((!acknowledged.size && !detail) || response.redirected)) { message.textContent = changed; return; }
       if (response.redirected) { location.assign(response.url); return; }
       const next = page.querySelector('main');
       if (!ok || !next || !page.querySelector('script[src="/static/app.js"]')) throw Error();
@@ -125,17 +126,19 @@
         if (fresh) region.replaceWith(fresh.cloneNode(true));
       }
       if (protect) {
-        for (const path of acknowledged) refreshItem(path, next);
+        if (detail) refreshItem(location.pathname, next);
+        else for (const path of acknowledged) refreshItem(path, next);
       } else {
         if (!regions.length && main.hasAttribute('data-live')) main.replaceChildren(...next.childNodes);
         document.title = page.title;
         const csrf = page.querySelector('header [name=csrf]');
         if (csrf) for (const field of document.querySelectorAll('header [name=csrf]')) field.value = csrf.value;
       }
+      const saved = acknowledged.size > 0;
       acknowledged.clear();
       if (key && !active.isConnected) [...main.querySelectorAll(controls)].find(el => focusKey(el) === key)?.focus({preventScroll: true});
       main.scrollTop = top;
-      message.textContent = protect ? 'stage saved — open forms kept their original versions' : '';
+      message.textContent = protect ? (saved ? 'stage saved — open forms kept their original versions' : changed) : '';
     } catch {
       nativeStages = true;
       message.textContent = 'could not refresh — reload to check the current version';
