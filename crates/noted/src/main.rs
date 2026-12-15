@@ -41,9 +41,6 @@ pub struct Context {
     pub global: Global,
 }
 
-// The commands are stubs that use none of this yet. The first work package that calls these
-// methods removes this attribute.
-#[allow(dead_code)]
 impl Context {
     /// The store directory by the rules of §4.5: `--store`, `NOTED_STORE`, the nearest
     /// ancestor of the current directory with a `noted.toml`, `default_store`.
@@ -72,6 +69,82 @@ impl Context {
     pub fn actor(&self, store: &Store) -> anyhow::Result<String> {
         let local = LocalConfig::load(store.dir())?;
         Ok(config::actor(&local.device))
+    }
+}
+
+fn ascii(store: &Store) -> anyhow::Result<bool> {
+    Ok(config::resolve_ascii(
+        false,
+        &LocalConfig::load(store.dir())?,
+        &UserConfig::load()?,
+    ))
+}
+
+fn resolve(index: &Index, reference: &str) -> anyhow::Result<noted_core::ItemId> {
+    match index.resolve(reference) {
+        Err(noted_core::RefError::Ambiguous { candidates, .. }) => anyhow::bail!(
+            "ambiguous reference {reference:?}: {}",
+            candidates
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        result => Ok(result?),
+    }
+}
+
+fn json(value: &impl serde::Serialize) -> anyhow::Result<()> {
+    println!("{}", serde_json::to_string(value)?);
+    Ok(())
+}
+
+fn edit_draft(
+    bytes: &[u8],
+    filename: &str,
+    mut save: impl FnMut(&[u8]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    use noted_core::limits::MAX_DOC_BYTES;
+    use std::io::{Read, Write};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(filename);
+    std::fs::write(&path, bytes)?;
+    let editor = ["VISUAL", "EDITOR"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .find(|v| !v.is_empty())
+        .unwrap_or_else(|| "vi".into());
+    loop {
+        anyhow::ensure!(
+            std::process::Command::new(&editor)
+                .arg(&path)
+                .status()?
+                .success(),
+            "editor failed"
+        );
+        let mut draft = Vec::new();
+        std::fs::File::open(&path)?
+            .take(MAX_DOC_BYTES + 1)
+            .read_to_end(&mut draft)?;
+        let result = if draft.len() as u64 > MAX_DOC_BYTES {
+            Err(anyhow::anyhow!("document exceeds {MAX_DOC_BYTES} bytes"))
+        } else {
+            save(&draft)
+        };
+        let Err(error) = result else { return Ok(()) };
+        if error
+            .downcast_ref::<noted_core::ops::OpError>()
+            .is_some_and(|e| e.is_stale())
+        {
+            return Err(error);
+        }
+        eprint!("noted: error: {error}\nreopen draft? [y/N] ");
+        std::io::stderr().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            return Err(error);
+        }
     }
 }
 
