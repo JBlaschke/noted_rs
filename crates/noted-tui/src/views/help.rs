@@ -5,8 +5,8 @@
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
-use unicode_width::UnicodeWidthChar;
 
 use crate::app::{Effect, Msg, State, ViewId};
 use crate::keymap;
@@ -54,7 +54,8 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let origin = origin(state);
     let [heading, body] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
-    frame.render_widget(Paragraph::new(format!("Help: {origin:?}")), heading);
+    let title = format!("Help: {origin:?}");
+    frame.render_widget(state.shared.theme.heading(&title, None, true), heading);
 
     let lines = lines_for(state, body.width);
     let height = usize::from(body.height);
@@ -63,8 +64,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         .into_iter()
         .skip(offset)
         .take(height)
-        .collect::<Vec<_>>()
-        .join("\n");
+        .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(text), body);
 }
 
@@ -79,18 +79,26 @@ fn last_offset(state: &State) -> usize {
         .saturating_sub(usize::from(area.height.saturating_sub(1).max(1)))
 }
 
-fn lines_for(state: &State, width: u16) -> Vec<String> {
+fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
     let origin = origin(state);
     if width == 0 {
         return Vec::new();
     }
+    let theme = &state.shared.theme;
     let mut lines = Vec::new();
-    push_wrapped(&mut lines, "Up/Down: scroll", width.into());
+    let push_wrapped = |lines: &mut Vec<Line<'static>>, text: &str, width: u16| {
+        lines.extend(
+            crate::theme::wrap(&Line::from(text), width.saturating_sub(2))
+                .into_iter()
+                .map(|l| theme.row(false, l)),
+        );
+    };
+    push_wrapped(&mut lines, "Up/Down: scroll", width);
     if origin == ViewId::Item {
         push_wrapped(
             &mut lines,
             "Use Tree (1) to rename or delete the item itself",
-            width.into(),
+            width,
         );
     }
     if origin == ViewId::Search {
@@ -99,24 +107,26 @@ fn lines_for(state: &State, width: u16) -> Vec<String> {
             "Left Right: move the query cursor",
             "Backspace Delete: edit the query",
         ] {
-            push_wrapped(&mut lines, hint, width.into());
+            push_wrapped(&mut lines, hint, width);
         }
     }
     let bindings = keymap::bindings_for(origin);
     let first_global = bindings.partition_point(|binding| binding.scope != keymap::Scope::Global);
     for (i, binding) in bindings.iter().enumerate() {
         if i == first_global {
-            push_wrapped(&mut lines, "Help controls", width.into());
+            lines.push(Line::default());
+            lines.push(theme.heading("Help controls", None, false));
             for control in keymap::bindings_for(ViewId::Help) {
                 if control.scope != keymap::Scope::Global && !bindings.contains(&control) {
                     push_wrapped(
                         &mut lines,
                         &format!("{}: {}", control.keys, control.help),
-                        width.into(),
+                        width,
                     );
                 }
             }
-            push_wrapped(&mut lines, "Global keys", width.into());
+            lines.push(Line::default());
+            lines.push(theme.heading("Global keys", None, false));
         }
         if origin == ViewId::Item && !state.item.shows_binding(binding.action) {
             continue;
@@ -128,43 +138,8 @@ fn lines_for(state: &State, width: u16) -> Vec<String> {
             .collect::<Vec<_>>()
             .join(" ");
         if !keys.is_empty() {
-            push_wrapped(
-                &mut lines,
-                &format!("{keys}: {}", binding.help),
-                width.into(),
-            );
+            push_wrapped(&mut lines, &format!("{keys}: {}", binding.help), width);
         }
     }
     lines
-}
-
-// Wrap first at word boundaries, splitting long tokens only when they cannot fit on one line.
-fn push_wrapped(lines: &mut Vec<String>, text: &str, width: usize) {
-    use unicode_width::UnicodeWidthStr;
-
-    let mut line = String::new();
-    let mut columns = 0;
-    for word in text.split_whitespace() {
-        if !line.is_empty() {
-            if columns + 1 + word.width() > width {
-                lines.push(std::mem::take(&mut line));
-                columns = 0;
-            } else {
-                line.push(' ');
-                columns += 1;
-            }
-        }
-        for ch in word.chars() {
-            let columns_needed = ch.width().unwrap_or(0);
-            if !line.is_empty() && columns + columns_needed > width {
-                lines.push(std::mem::take(&mut line));
-                columns = 0;
-            }
-            line.push(ch);
-            columns += columns_needed;
-        }
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
 }
