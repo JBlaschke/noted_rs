@@ -271,6 +271,15 @@ mod tests {
         let mut store = StoreIo::connected(tx, rx);
         let mut messages = VecDeque::new();
         let now = Instant::now();
+        store.poll(now, &mut messages).unwrap();
+        assert_eq!(jobs.try_recv(), Ok(Effect::Reload));
+        results.send(reloaded(6)).unwrap();
+        store.poll(now, &mut messages).unwrap();
+        let mut ui = crate::State::default();
+        crate::update(&mut ui, messages.pop_front().unwrap());
+        assert_eq!(ui.shared.store_name, "revision 6");
+        assert!(jobs.try_recv().is_err());
+
         store.changed(7);
         store.poll(now, &mut messages).unwrap();
         assert_eq!(jobs.try_recv(), Ok(Effect::Reload));
@@ -289,9 +298,8 @@ mod tests {
         store
             .poll(now + Duration::from_secs(2), &mut messages)
             .unwrap();
-        assert!(
-            matches!(messages.pop_front(),Some(Msg::Reloaded(s)) if s.store_name == "revision 7")
-        );
+        crate::update(&mut ui, messages.pop_front().unwrap());
+        assert_eq!(ui.shared.store_name, "revision 7");
         assert!(jobs.try_recv().is_err());
     }
 
