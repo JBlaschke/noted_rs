@@ -258,10 +258,9 @@ fn prepare(
     {
         // Position keys are ASCII alphanumerics in an unescaped TOML string. Replacing
         // the key changes the normalized document length by exactly the key-length delta.
-        let overhead = bytes.len() - item.position.as_str().len();
-        let budget = (MAX_DOC_BYTES as usize).saturating_sub(overhead);
+        let budget = key_budget(item, bytes.len());
         item.position = window
-            .bounded_key(item.id, budget)
+            .least_key(item.id, budget)
             .ok_or(StoreError::TooLarge {
                 limit: MAX_DOC_BYTES,
             })?;
@@ -409,13 +408,18 @@ fn fresh_id(item: &Item) -> String {
 
 type Slot = (PosKey, ItemId);
 
+fn key_budget(item: &Item, normalized_bytes: usize) -> usize {
+    (MAX_DOC_BYTES as usize).saturating_sub(normalized_bytes - item.position.as_str().len())
+}
+
+#[derive(Clone)]
 struct PositionWindow {
     left: Option<Slot>,
     right: Option<Slot>,
 }
 
 impl PositionWindow {
-    fn bounded_key(&self, id: ItemId, budget: usize) -> Option<PosKey> {
+    fn least_key(&self, id: ItemId, budget: usize) -> Option<PosKey> {
         if budget == 0 {
             return None;
         }
@@ -425,10 +429,10 @@ impl PositionWindow {
                 && self.left.as_ref().is_none_or(|(k, i)| (k, *i) < slot)
                 && self.right.as_ref().is_none_or(|(k, i)| slot < (k, *i))
         };
-        for (key, _) in self.left.iter().chain(self.right.iter()) {
-            if fits(key) {
-                return Some(key.clone());
-            }
+        if let Some((key, _)) = &self.left
+            && fits(key)
+        {
+            return Some(key.clone());
         }
         // Find the least key strictly above the lower boundary within the budget. If
         // even this key exceeds the upper boundary, no bounded interior key can fit.
@@ -853,6 +857,47 @@ fn affected(
     Ok(versions)
 }
 
+struct ReparentChild {
+    item: Item,
+    hash: Hash,
+    budget: usize,
+    kinds: Vec<EventKind>,
+}
+
+fn position_children(
+    children: &mut [ReparentChild],
+    initial: &PositionWindow,
+) -> Result<(), OpError> {
+    // Prefer fractional keys. If a later child cannot fit, restart at the original
+    // lower boundary. Choosing the least feasible slot at every step leaves every
+    // subsequent child at least as much room as any other assignment would.
+    let mut assign = |prefer_midpoint: bool| {
+        let mut window = initial.clone();
+        for child in &mut *children {
+            let id = child.item.id;
+            let preferred = if prefer_midpoint {
+                Some(gap(id, window.left.as_ref(), window.right.as_ref())?)
+                    .filter(|key| key.as_str().len() <= child.budget)
+            } else {
+                None
+            };
+            let Some(key) = preferred.or_else(|| window.least_key(id, child.budget)) else {
+                // Distinguish a completely empty interval from one that only admits
+                // keys too large for this document.
+                gap(id, window.left.as_ref(), window.right.as_ref())?;
+                return Err(StoreError::TooLarge {
+                    limit: MAX_DOC_BYTES,
+                }
+                .into());
+            };
+            window.left = Some((key.clone(), id));
+            child.item.position = key;
+        }
+        Ok(())
+    };
+    assign(true).or_else(|_| assign(false))
+}
+
 /// Deletes an item and its event log, and its descendants or not as `mode` says. Returns the
 /// changes of all item files it touched.
 pub fn delete_item(
@@ -889,17 +934,19 @@ pub fn delete_item(
             let peers = siblings(live, root.parent, *id);
             let split = peers.partition_point(|s| s < &(root.position.clone(), *id));
             let (lower, upper) = peers.split_at(split);
-            let mut window = PositionWindow {
+            let window = PositionWindow {
                 left: lower.last().cloned(),
                 right: upper.first().cloned(),
             };
+            let mut children = Vec::new();
             for (_, child) in siblings(live, Some(*id), *id) {
                 let hash = expected[&child];
                 let (mut item, _) = checked_item(store, &child, Expect::Hash(hash))?;
                 check_parent(live, child, root.parent)?;
                 item.parent = root.parent;
-                item.position = gap(child, window.left.as_ref(), window.right.as_ref())?;
                 item.updated = jiff::Timestamp::now();
+                // Measure after changing parent and normalizing, but retain the old state
+                // transition for the event log when normalization repairs stored data.
                 let mut kinds = vec![EventKind::Moved {
                     parent: root.parent,
                 }];
@@ -907,16 +954,27 @@ pub fn delete_item(
                     item.todo.as_ref().map(|t| (t.state, t.derived_state())),
                     &item,
                 ));
+                item.normalize();
+                validate_item(&item)?;
+                let budget = key_budget(&item, item.to_bytes().len());
+                children.push(ReparentChild {
+                    item,
+                    hash,
+                    budget,
+                    kinds,
+                });
+                deleted.remove(&child);
+            }
+            position_children(&mut children, &window)?;
+            for mut child in children {
                 writes.extend(prepare(
                     store,
-                    &mut item,
-                    Some(hash),
-                    kinds,
+                    &mut child.item,
+                    Some(child.hash),
+                    child.kinds,
                     actor,
-                    Some(&window),
+                    None,
                 )?);
-                window.left = Some((item.position.clone(), child));
-                deleted.remove(&child);
             }
         }
         for (key, hash) in deleted {
@@ -1649,6 +1707,83 @@ mod tests {
     }
 
     #[test]
+    fn reparent_assigns_size_limited_children_as_a_group() {
+        for feasible in [true, false] {
+            let (_dir, s) = setup();
+            let parent = add(&s, None);
+            let root = add(&s, Some(parent));
+            let mut ids = std::array::from_fn::<_, 4, _>(|_| add(&s, Some(parent)));
+            ids.sort();
+            let [right, second, low, high] = ids;
+            let (left, first) = if feasible { (low, high) } else { (high, low) };
+            for (id, p, key, full) in [
+                (left, parent, "A", false),
+                (root, parent, "B", false),
+                (right, parent, "C", false),
+                (first, root, "A", true),
+                (second, root, "C", true),
+            ] {
+                let (mut item, hash) = load_item(&s, &id).unwrap();
+                item.parent = Some(p);
+                item.position = key.parse().unwrap();
+                if full {
+                    item.body = "x".into();
+                    let extra = MAX_DOC_BYTES as usize - item.to_bytes().len();
+                    item.body.push_str(&"x".repeat(extra));
+                }
+                s.write(
+                    &DocPath::item(&id),
+                    &item.to_bytes(),
+                    Expect::Hash(hash),
+                    "fixture",
+                )
+                .unwrap();
+            }
+            let index = Index::build(&s).unwrap();
+            assert_eq!(index.children(&parent), &[left, root, right]);
+            assert_eq!(index.children(&root), &[first, second]);
+            let before = s.list().unwrap();
+            let head = s.plan_head().unwrap();
+            let histories =
+                [first, second].map(|id| s.read(&DocPath::events(&id)).unwrap().unwrap().0);
+            let result = delete_item(&s, &index, &root, DeleteMode::Reparent, "reparent");
+            if !feasible {
+                assert!(matches!(
+                    result,
+                    Err(OpError::Store(StoreError::TooLarge { .. }))
+                ));
+                assert_eq!(s.list().unwrap(), before);
+                assert_eq!(s.plan_head().unwrap(), head);
+                continue;
+            }
+            let changes = result.unwrap();
+            assert_eq!(
+                changes.iter().map(|c| c.path.clone()).collect::<Vec<_>>(),
+                [first, second, root].map(|id| DocPath::item(&id))
+            );
+            let live = Index::build(&s).unwrap();
+            assert_eq!(live.children(&parent), &[left, first, second, right]);
+            for (id, key, history) in [(first, "A", &histories[0]), (second, "B", &histories[1])] {
+                let (item, _) = load_item(&s, &id).unwrap();
+                assert_eq!(item.parent, Some(parent));
+                assert_eq!(item.position.as_str(), key);
+                assert_eq!(item.to_bytes().len() as u64, MAX_DOC_BYTES);
+                let log = s.read(&DocPath::events(&id)).unwrap().unwrap().0;
+                let appended = log.strip_prefix(history.as_slice()).unwrap();
+                let events = crate::events::parse(appended);
+                assert_eq!(events.len(), 1);
+                assert!(matches!(events[0].kind,EventKind::Moved{parent:p} if p==Some(parent)));
+            }
+            assert!(s.read(&DocPath::item(&root)).unwrap().is_none());
+            assert!(s.read(&DocPath::events(&root)).unwrap().is_none());
+            for id in [left, right, parent] {
+                assert_eq!(index.get(&id).unwrap().hash, live.get(&id).unwrap().hash);
+            }
+            assert_eq!(s.plan_head().unwrap(), head + 6);
+        }
+    }
+
+    #[test]
     fn bounded_key_can_shorten_an_interior_key_when_neither_neighbour_fits() {
         let window = PositionWindow {
             left: Some(slot("9zz", 5)),
@@ -1656,11 +1791,22 @@ mod tests {
         };
         assert_eq!(
             window
-                .bounded_key(ItemId::from_parts(0, 3), 1)
+                .least_key(ItemId::from_parts(0, 3), 1)
                 .unwrap()
                 .as_str(),
             "A"
         );
+    }
+
+    #[test]
+    fn least_slot_prefers_an_interior_key_to_a_legal_upper_tie() {
+        let window = PositionWindow {
+            left: Some(slot("A", 5)),
+            right: Some(slot("C", 4)),
+        };
+        let id = ItemId::from_parts(0, 3);
+        assert_eq!(window.least_key(id, 1).unwrap().as_str(), "B");
+        assert_eq!(window.least_key(id, 2).unwrap().as_str(), "A0");
     }
 
     #[test]
