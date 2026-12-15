@@ -212,26 +212,42 @@ impl Store {
     /// Stores a blob and returns its hash. Idempotent and atomic. Does not write the
     /// description doc.
     pub fn put_blob(&self, bytes: &[u8]) -> Result<Hash, StoreError> {
-        todo!()
+        use std::io::Write;
+        let limit = crate::limits::MAX_BLOB_BYTES;
+        if bytes.len() as u64 > limit { return Err(StoreError::TooLarge { limit }); }
+        let mut writer = self.blob_writer()?;
+        writer.write_all(bytes)?;
+        writer.finish(None)
     }
 
     /// Starts a blob that arrives in pieces (an upload, a download).
     pub fn blob_writer(&self) -> Result<BlobWriter, StoreError> {
-        todo!()
+        Ok(BlobWriter::new(self.dir())?)
     }
 
     /// Whether the bytes of the blob are in the store.
     pub fn has_blob(&self, h: &Hash) -> bool {
-        todo!()
+        matches!(self.open_blob(h), Ok(Some(_)))
     }
 
     /// Opens the bytes of a blob for reading; `None` when they are not in the store.
     pub fn open_blob(&self, h: &Hash) -> Result<Option<std::fs::File>, StoreError> {
-        todo!()
+        Ok(fsio::optional(std::fs::File::open(blobs::blob_path(self.dir(), h)?))?)
     }
 
     /// The description doc of a blob; `None` when there is none.
     pub fn blob_meta(&self, h: &Hash) -> Result<Option<BlobMeta>, StoreError> {
-        todo!()
+        let path = DocPath::blob_meta(h);
+        self.read(&path)?.map(|(bytes, _)| parse_blob_meta(&path, &bytes)).transpose()
     }
+}
+
+fn parse_blob_meta(path: &DocPath, bytes: &[u8]) -> Result<BlobMeta, StoreError> {
+    let meta = BlobMeta::parse(bytes).map_err(|e| invalid(path, e))?;
+    if Some(meta.sha256) != path.blob_hash() { return Err(invalid(path, "sha256 must match the file name")); }
+    Ok(meta)
+}
+
+fn invalid(path: &DocPath, reason: impl std::fmt::Display) -> StoreError {
+    StoreError::Invalid { path: path.clone(), reason: reason.to_string() }
 }
