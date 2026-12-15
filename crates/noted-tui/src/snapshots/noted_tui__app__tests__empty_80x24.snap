@@ -1,0 +1,28 @@
+---
+source: crates/noted-tui/src/app.rs
+expression: "render_frame(&state, 80, 24, placeholder)"
+---
+Tree
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Notebook | 1 tree   2 todos   / search   S sync   ? help   q quit

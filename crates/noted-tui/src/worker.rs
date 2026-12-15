@@ -1,13 +1,114 @@
 //! The worker thread: sync, conflicts and archiving, which may wait for the network (D19).
 
-// Stub of WP-00: WP-20 implements this file (WP-44 the sync parts) and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
-use std::sync::mpsc::Sender;
+use std::collections::VecDeque;
+use std::io;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
 
 use noted_core::{Expect, ItemId, Store};
 
-use crate::app::{ConflictAction, Msg};
+use crate::app::{ConflictAction, Effect, JobFailed, Msg};
+
+/// Serialized local I/O. Only snapshot reads can be retried. Dropping the handle does not
+/// join a thread that may be waiting for another process to release the store lock.
+pub(crate) struct StoreIo {
+    requests: Sender<Effect>,
+    replies: Receiver<Msg>,
+    reading: bool,
+    dirty: bool,
+    through: u64,
+    retry_at: Option<Instant>,
+}
+
+impl StoreIo {
+    pub(crate) fn spawn(mut perform: impl FnMut(Effect) -> Msg + Send + 'static) -> Self {
+        let (requests, jobs) = mpsc::channel();
+        let (results, replies) = mpsc::channel();
+        std::thread::spawn(move || {
+            for job in jobs {
+                if results.send(perform(job)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self::connected(requests, replies)
+    }
+
+    fn connected(requests: Sender<Effect>, replies: Receiver<Msg>) -> Self {
+        Self {
+            requests,
+            replies,
+            dirty: true,
+            reading: false,
+            through: 0,
+            retry_at: None,
+        }
+    }
+
+    pub(crate) fn changed(&mut self, seq: u64) {
+        self.through = self.through.max(seq);
+        if !self.reading {
+            self.dirty = true;
+        }
+    }
+
+    pub(crate) fn submit(&mut self, effect: Effect) -> io::Result<()> {
+        if matches!(effect, Effect::Reload) {
+            self.dirty = true;
+            Ok(())
+        } else {
+            self.send(effect)
+        }
+    }
+
+    fn send(&self, effect: Effect) -> io::Result<()> {
+        self.requests
+            .send(effect)
+            .map_err(|_| io::Error::other("store worker stopped"))
+    }
+
+    pub(crate) fn poll(&mut self, now: Instant, messages: &mut VecDeque<Msg>) -> io::Result<()> {
+        loop {
+            let msg = match self.replies.try_recv() {
+                Ok(msg) => msg,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(io::Error::other("store worker stopped"));
+                }
+            };
+            match msg {
+                Msg::Reloaded(ref s) => {
+                    self.reading = false;
+                    self.dirty |= s.seq < self.through;
+                    // The in-flight read may predate a change or outcome we already saw.
+                    if !self.dirty {
+                        messages.push_back(msg);
+                    }
+                }
+                Msg::Failed(_) => {
+                    // Only a snapshot answers with Failed; OpDone/ItemLoaded own their errors.
+                    self.reading = false;
+                    self.dirty = true;
+                    self.retry_at = Some(now + Duration::from_secs(1));
+                    messages.push_back(msg);
+                }
+                other => {
+                    if matches!(other, Msg::OpDone(_)) {
+                        self.dirty = true;
+                    }
+                    messages.push_back(other);
+                }
+            }
+        }
+        if self.dirty && !self.reading && self.retry_at.is_none_or(|t| now >= t) {
+            self.send(Effect::Reload)?;
+            self.dirty = false;
+            self.reading = true;
+            self.retry_at = None;
+        }
+        Ok(())
+    }
+}
 
 /// Work for the worker thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,11 +158,68 @@ impl StoreJobs {
             actor: actor.to_string(),
         }
     }
+
+    fn archive(&self, id: &ItemId, resource: &str, expect: Expect) -> anyhow::Result<Vec<String>> {
+        let (item, hash) = noted_core::ops::load_item(&self.store, id)?;
+        anyhow::ensure!(
+            expect == Expect::Hash(hash),
+            "item changed; reload before archiving"
+        );
+        let link = item
+            .resources
+            .iter()
+            .find(|r| r.id == resource)
+            .ok_or_else(|| anyhow::anyhow!("resource {resource} not found"))?;
+        let options =
+            noted_archive::ArchiveOptions::from_config(&self.store.config()?.archive, false);
+        let archived = noted_archive::archive_url(&self.store, &link.url, &options)?;
+        noted_core::ops::set_archive(
+            &self.store,
+            id,
+            resource,
+            &archived.blob,
+            archived.title.as_deref(),
+            expect,
+            &self.actor,
+        )?;
+        Ok(archived.warnings)
+    }
 }
 
 impl Jobs for StoreJobs {
     fn run(&mut self, job: Job, progress: &Sender<Msg>) -> Msg {
-        todo!()
+        // WP-44 supplies the remote-backed arms here. Do not resolve a remote on startup.
+        let unavailable = || JobFailed {
+            offline: false,
+            message: "sync is not available yet".into(),
+        };
+        match job {
+            Job::Sync => {
+                let _ = progress.send(Msg::SyncStarted);
+                Msg::SyncDone(Box::new(Err(unavailable())))
+            }
+            Job::Status => Msg::SyncStatus(Box::new(Err(unavailable()))),
+            Job::Conflict { id, action } => Msg::ConflictDone {
+                id,
+                action,
+                result: Err(unavailable()),
+            },
+            Job::Archive {
+                id,
+                resource,
+                expect,
+            } => {
+                let result = self.archive(&id, &resource, expect).map_err(|e| JobFailed {
+                    offline: false,
+                    message: e.to_string(),
+                });
+                Msg::ArchiveDone {
+                    id,
+                    resource,
+                    result,
+                }
+            }
+        }
     }
 }
 
@@ -73,12 +231,129 @@ pub struct Worker {
 
 impl Worker {
     /// Starts the thread; every answer is sent to `results`.
-    pub fn spawn(jobs: Box<dyn Jobs>, results: Sender<Msg>) -> Worker {
-        todo!()
+    pub fn spawn(mut jobs: Box<dyn Jobs>, results: Sender<Msg>) -> Worker {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            for job in receiver {
+                let answer = jobs.run(job, &results);
+                if results.send(answer).is_err() {
+                    break;
+                }
+            }
+        });
+        Worker { jobs: sender }
     }
 
     /// Queues a job. Jobs run one after the other.
     pub fn submit(&self, job: Job) {
-        todo!()
+        let _ = self.jobs.send(job);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reloaded(seq: u64) -> Msg {
+        Msg::Reloaded(Box::new(crate::app::Snapshot {
+            store_name: format!("revision {seq}"),
+            seq,
+            index: Default::default(),
+            workflows: vec![],
+            default_workflow: "simple".into(),
+        }))
+    }
+
+    #[test]
+    fn failed_read_retries_without_another_notification() {
+        let (tx, jobs) = mpsc::channel();
+        let (results, rx) = mpsc::channel();
+        let mut store = StoreIo::connected(tx, rx);
+        let mut messages = VecDeque::new();
+        let now = Instant::now();
+        store.poll(now, &mut messages).unwrap();
+        assert_eq!(jobs.try_recv(), Ok(Effect::Reload));
+        results.send(reloaded(6)).unwrap();
+        store.poll(now, &mut messages).unwrap();
+        let mut ui = crate::State::default();
+        crate::update(&mut ui, messages.pop_front().unwrap());
+        assert_eq!(ui.shared.store_name, "revision 6");
+        assert!(jobs.try_recv().is_err());
+
+        store.changed(7);
+        store.poll(now, &mut messages).unwrap();
+        assert_eq!(jobs.try_recv(), Ok(Effect::Reload));
+        results.send(Msg::Failed("read failed".into())).unwrap();
+        store.poll(now, &mut messages).unwrap();
+        assert!(matches!(messages.pop_front(), Some(Msg::Failed(_))));
+        store
+            .poll(now + Duration::from_millis(950), &mut messages)
+            .unwrap();
+        assert!(jobs.try_recv().is_err());
+        store
+            .poll(now + Duration::from_secs(1), &mut messages)
+            .unwrap();
+        assert_eq!(jobs.try_recv(), Ok(Effect::Reload));
+        results.send(reloaded(7)).unwrap();
+        store
+            .poll(now + Duration::from_secs(2), &mut messages)
+            .unwrap();
+        crate::update(&mut ui, messages.pop_front().unwrap());
+        assert_eq!(ui.shared.store_name, "revision 7");
+        assert!(jobs.try_recv().is_err());
+    }
+
+    #[test]
+    fn changes_during_a_read_are_coalesced_through_the_latest_sequence() {
+        let (tx, jobs) = mpsc::channel();
+        let (results, rx) = mpsc::channel();
+        let mut store = StoreIo::connected(tx, rx);
+        let mut messages = VecDeque::new();
+        let now = Instant::now();
+        store.poll(now, &mut messages).unwrap();
+        assert_eq!(jobs.try_recv(), Ok(Effect::Reload));
+        for seq in 2..10 {
+            store.changed(seq);
+            store.poll(now, &mut messages).unwrap();
+        }
+        assert!(jobs.try_recv().is_err());
+        results.send(reloaded(1)).unwrap();
+        store.poll(now, &mut messages).unwrap();
+        assert!(messages.is_empty());
+        assert_eq!(jobs.try_recv(), Ok(Effect::Reload));
+        results.send(reloaded(9)).unwrap();
+        store.poll(now, &mut messages).unwrap();
+        assert!(matches!(messages.pop_front(),Some(Msg::Reloaded(s)) if s.seq==9));
+        assert!(jobs.try_recv().is_err());
+    }
+
+    #[test]
+    fn worker_delivers_progress_and_results_in_submission_order() {
+        struct Fake;
+        impl Jobs for Fake {
+            fn run(&mut self, job: Job, progress: &Sender<Msg>) -> Msg {
+                match job {
+                    Job::Sync => {
+                        progress.send(Msg::SyncStarted).unwrap();
+                        Msg::SyncDone(Box::new(Ok(Default::default())))
+                    }
+                    Job::Status => Msg::Quit,
+                    _ => unreachable!(),
+                }
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let worker = Worker::spawn(Box::new(Fake), tx);
+        worker.submit(Job::Sync);
+        worker.submit(Job::Status);
+        drop(worker);
+        assert_eq!(
+            rx.into_iter().collect::<Vec<_>>(),
+            [
+                Msg::SyncStarted,
+                Msg::SyncDone(Box::new(Ok(Default::default()))),
+                Msg::Quit
+            ]
+        );
     }
 }

@@ -9,7 +9,6 @@ use predicates::prelude::*;
 
 /// Commands that still are stubs, each with the fewest arguments that parse.
 const NOT_IMPLEMENTED: &[&[&str]] = &[
-    &[],
     &["clone", "http://127.0.0.1:1"],
     &["remote", "set", "http://127.0.0.1:1"],
     &["remote", "show"],
@@ -22,7 +21,6 @@ const NOT_IMPLEMENTED: &[&[&str]] = &[
     &["conflicts", "show", "01JD0000000000000000000000"],
     &["conflicts", "restore", "01JD0000000000000000000000"],
     &["conflicts", "drop", "01JD0000000000000000000000"],
-    &["tui"],
     &["serve"],
     &["archive", "01JD00"],
     &["server", "hash-password"],
@@ -32,6 +30,8 @@ const NOT_IMPLEMENTED: &[&[&str]] = &[
 
 /// Commands that a work package has implemented; only their `--help` is checked here.
 const IMPLEMENTED: &[&[&str]] = &[
+    &[],
+    &["tui"],
     &["init"],
     &["add", "A title"],
     &["ls"],
