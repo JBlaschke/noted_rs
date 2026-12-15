@@ -247,7 +247,8 @@ pub fn link(ctx: &Context, args: &cli::LinkArgs) -> anyhow::Result<()> {
         &ctx.actor(&store)?,
     )?;
     if args.archive {
-        super::archive::archive_resource(ctx, &store, &id, &resource)?;
+        super::archive::archive_resource(ctx, &store, &id, &resource)
+            .with_context(|| format!("link {resource} added; archiving failed"))?;
     }
     Ok(())
 }

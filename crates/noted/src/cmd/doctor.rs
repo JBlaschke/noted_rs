@@ -46,10 +46,10 @@ pub fn doctor(ctx: &Context, args: &cli::DoctorArgs) -> anyhow::Result<()> {
         }
     }
     for (path, _) in store.list()? {
-        if let Some(slug) = path.workflow_slug() {
-            if let Err(error) = ops::load_workflow(&store, slug) {
-                problems.push(error.to_string());
-            }
+        if let Some(slug) = path.workflow_slug()
+            && let Err(error) = ops::load_workflow(&store, slug)
+        {
+            problems.push(error.to_string());
         }
     }
     if args.json {

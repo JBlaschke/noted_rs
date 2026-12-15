@@ -1,0 +1,247 @@
+//! Offline local commands, exercised through the binary.
+
+use assert_cmd::Command;
+use predicates::str::contains;
+use serde_json::Value;
+use std::{fs, path::Path};
+
+fn cmd(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::cargo_bin("noted").unwrap();
+    cmd.current_dir(dir)
+        .env("HOME", dir)
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env_remove("NOTED_STORE")
+        .env_remove("VISUAL")
+        .args(args);
+    cmd
+}
+fn ok(dir: &Path, args: &[&str]) -> String {
+    String::from_utf8(
+        cmd(dir, args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap()
+}
+fn copy_tree(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for e in fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        let target = dst.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_tree(&e.path(), &target);
+        } else {
+            fs::copy(e.path(), target).unwrap();
+        }
+    }
+}
+fn fixture(name: &str) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures")
+            .join(name),
+        d.path(),
+    );
+    d
+}
+
+#[cfg(unix)]
+fn editor(dir: &Path, script: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join("editor");
+    fs::write(&p, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
+    p
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    ok(d, &["init", "--name", "Example"]);
+    let root = ok(d, &["add", "Parent"]);
+    let root = root.trim();
+    let script = editor(d, "sed 's/Done/Review/' \"$1\" > tmp && mv tmp \"$1\"");
+    cmd(d, &["workflow", "new", "review"])
+        .env("EDITOR", &script)
+        .assert()
+        .success();
+    cmd(d, &["workflow", "edit", "review"])
+        .env("EDITOR", &script)
+        .assert()
+        .success();
+    assert!(ok(d, &["workflow", "ls", "--json"]).contains("Review"));
+    let id = ok(
+        d,
+        &[
+            "add",
+            "--parent",
+            root,
+            "--workflow",
+            "review",
+            "--tag",
+            "work",
+            "Example",
+        ],
+    );
+    let id = id.trim();
+    assert!(ok(d, &["ls", root, "--json"]).contains(id));
+    assert!(ok(d, &["tree"]).contains("▱▱▱▱▱ 0/1"));
+    ok(d, &["todo", "set", id, "rev", "blocked"]);
+    assert!(ok(d, &["todo", "ls", "--view", "blocked", "--tag", "work"]).contains("⊘"));
+    ok(d, &["todo", "tick", "@exam"]);
+    assert!(ok(d, &["tree"]).contains("▰▰▰▰▰ 1/1"));
+    ok(d, &["todo", "cancel", id]);
+    ok(d, &["todo", "reopen", id]);
+    ok(d, &["link", id, "https://example.org"]);
+    let script = editor(d, "printf '\\nbody from editor\\n' >> \"$1\"");
+    cmd(d, &["edit", id])
+        .env("EDITOR", script)
+        .assert()
+        .success();
+    let shown: Value = serde_json::from_str(&ok(d, &["show", id, "--json"])).unwrap();
+    assert!(shown["body"].as_str().unwrap().contains("body from editor"));
+    assert_eq!(shown["resources"][0]["url"], "https://example.org");
+    assert_eq!(ok(d, &["doctor", "--json"]).trim(), "[]");
+    cmd(d, &["rm", root]).assert().code(1);
+    ok(d, &["mv", id, "--root"]);
+    ok(d, &["mv", id, "--parent", root]);
+    ok(d, &["rm", root, "-r"]);
+    assert_eq!(ok(d, &["tree", "--json"]).trim(), "[]");
+}
+
+#[test]
+fn ambiguous_ref_and_bad_usage() {
+    let dir = fixture("store-basic");
+    cmd(dir.path(), &["show", "01M6PD"])
+        .assert()
+        .code(1)
+        .stderr(contains("01M6PD0RJ7"))
+        .stderr(contains("01M6PDA7KK"))
+        .stderr(contains("01M6PDACVJ"));
+    cmd(dir.path(), &["mv", "01M6PD"]).assert().code(2);
+}
+
+#[test]
+fn stage_references_and_ascii_progress() {
+    let dir = fixture("store-basic");
+    let d = dir.path();
+    let id = "01M9SY6DNV";
+    let show = || serde_json::from_str::<Value>(&ok(d, &["show", id, "--json"])).unwrap();
+    let shown = show();
+    let stage_id = shown["todo"]["stages"][0]["id"].as_str().unwrap();
+    ok(d, &["todo", "set", id, stage_id, "not-started"]);
+    ok(d, &["todo", "tick", id, "1"]);
+    assert_eq!(show()["todo"]["stages"][0]["status"], "done");
+    fs::write(
+        d.join(".noted/local.toml"),
+        "device = 'test'\n[ui]\nascii = true\n",
+    )
+    .unwrap();
+    assert!(ok(d, &["tree", id]).contains("[~]"));
+    assert!(ok(d, &["todo", "ls"]).contains("#.... 1/4"));
+}
+
+#[cfg(unix)]
+#[test]
+fn workflow_editor_rejects_concurrent_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    ok(d, &["init"]);
+    let script = editor(
+        d,
+        "printf '\\n# concurrent edit\\n' >> workflows/simple.toml",
+    );
+    cmd(d, &["workflow", "edit", "simple"])
+        .env("EDITOR", script)
+        .assert()
+        .code(1);
+    assert!(
+        fs::read_to_string(d.join("workflows/simple.toml"))
+            .unwrap()
+            .contains("# concurrent edit")
+    );
+}
+
+#[test]
+fn doctor_reports_damaged_documents() {
+    let dir = fixture("store-damaged");
+    for args in [
+        vec!["doctor"],
+        vec!["doctor", "--json"],
+        vec!["doctor", "--json", "--fix"],
+    ] {
+        let result = cmd(dir.path(), &args).assert().code(1);
+        let out = String::from_utf8_lossy(&result.get_output().stdout);
+        for id in [
+            "01M7YRRV47",
+            "01M81EKCZ9",
+            "01M81GWN9J",
+            "01M83PPHJ9",
+            "01M86CH475",
+            "01M86FYZEZ",
+            "01M86KCVBV",
+            "01M88YXV21",
+            "01M892BPMG",
+        ] {
+            assert!(out.contains(id), "{id}: {out}");
+        }
+        if args.contains(&"--json") {
+            assert_eq!(serde_json::from_str::<Vec<String>>(&out).unwrap().len(), 9);
+        }
+    }
+    let result = cmd(dir.path(), &["doctor", "--json"]).assert().code(1);
+    let remaining: Vec<String> = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(remaining.len(), 7);
+    assert!(remaining.iter().all(|p| !p.contains("todo.state")));
+}
+
+#[cfg(unix)]
+#[test]
+fn editor_preserves_source_and_retries_same_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    ok(d, &["init"]);
+    let id = ok(d, &["add", "Initial"]);
+    let id = id.trim();
+    let path = d.join(format!("items/{id}.md"));
+    let events = d.join(format!("items/{id}.events.jsonl"));
+    let original = fs::read(&path).unwrap();
+    let log = fs::read(&events).unwrap();
+    let script = editor(d, "echo draft > \"$1\"");
+    cmd(d, &["edit", id])
+        .env("EDITOR", script)
+        .assert()
+        .code(1)
+        .stderr(contains("document"));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read(&events).unwrap(), log);
+    let script = editor(
+        d,
+        "if grep -q '^draft$' \"$1\"; then cat original > \"$1\"; printf '\\nretained\\n' >> \"$1\"; else echo draft > \"$1\"; fi",
+    );
+    fs::write(d.join("original"), &original).unwrap();
+    cmd(d, &["edit", id])
+        .env("EDITOR", script)
+        .write_stdin("y\n")
+        .assert()
+        .success();
+    assert!(ok(d, &["show", id]).contains("retained"));
+    let script = editor(
+        d,
+        "printf '\\nintervening\\n' >> \"$REAL\"; printf '\\nwould overwrite\\n' >> \"$1\"",
+    );
+    cmd(d, &["edit", id])
+        .env("EDITOR", script)
+        .env("REAL", &path)
+        .assert()
+        .code(1);
+    let text = fs::read_to_string(path).unwrap();
+    assert!(text.contains("intervening"));
+    assert!(!text.contains("would overwrite"));
+}

@@ -101,13 +101,13 @@ fn json(value: &impl serde::Serialize) -> anyhow::Result<()> {
 
 fn edit_draft(
     bytes: &[u8],
-    suffix: &str,
+    filename: &str,
     mut save: impl FnMut(&[u8]) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     use noted_core::limits::MAX_DOC_BYTES;
     use std::io::{Read, Write};
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join(suffix);
+    let path = dir.path().join(filename);
     std::fs::write(&path, bytes)?;
     let editor = ["VISUAL", "EDITOR"]
         .iter()
