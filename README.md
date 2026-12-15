@@ -92,8 +92,8 @@ and press Enter to save. The laptop now has the new title but the stage is still
 On the **online phone** (or the local browser in the rehearsal), open **Todos** in the dashboard.
 Find **Book train** and press the **Done** button for its sole stage. This ordinary dashboard
 edit saves directly to the server. The phone still sees the old title; the laptop still has its
-own rename and no stage change. If the completed todo disappears from the open list, use Tree
-or the All filter to find it again.
+own rename and no stage change. If the completed todo disappears from the open list, choose
+`all` under **View** and press **Filter** to find it again.
 
 ### 3. Reconnect and sync once on the laptop
 
