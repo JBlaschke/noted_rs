@@ -347,6 +347,21 @@ async fn stage_edits_state_and_errors() {
                 form.set("text", 0, value)
             }
             b.post(&form, 303, json).await;
+            let conflict = Document::from(text(b.post(&form, 409, json).await).await);
+            let retry = conflict.select("form[data-draft]");
+            assert!(retry.select("input[type=hidden][name=action]").exists());
+            assert!(!retry.select("input:not([type=hidden])").exists());
+            let description = match action {
+                "add" => "You added stage",
+                "rename" => "You renamed",
+                "note" => "You edited the note",
+                "up" | "down" => "You moved",
+                "remove" => "You removed",
+                "cancel" => "You cancelled",
+                "reopen" => "You reopened",
+                _ => unreachable!(),
+            };
+            assert!(conflict.select("main").text().contains(description));
             let after = b.chapter_item().await;
             let rows = after
                 .select(".stage-row h3")
@@ -490,6 +505,13 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
     let template = "/workflows/simple";
     let page = b.get(template).await;
     let initial = Form::read(page.select("main"), "button");
+    let mut invalid_version = initial.clone();
+    invalid_version.set("hash", 0, "invalid");
+    assert!(
+        text(b.post(&invalid_version, 422, false).await)
+            .await
+            .contains("invalid workflow version")
+    );
     b.post(&initial, 303, false).await;
     assert_eq!(b.store.read(&path).unwrap().unwrap().1, Hash::of(&bytes));
     let chapter = b.chapter().await;
@@ -574,11 +596,13 @@ async fn board_columns_metadata_filters_and_options() {
         }
     }
     let lovelace = page.select("article[data-item='01M9SY6DNVZS8JAG15ZS5YMNRZ']");
+    assert_eq!(lovelace.select("progress").length(), 1);
+    assert!(!lovelace.select(".badge, .kind").exists());
     for value in [
         "Onboarding",
         "Provision Slurm account",
         "1/4",
-        "1 child",
+        "1 child · subtree 1/4",
         "2026-12-20",
         "hpc",
     ] {
@@ -619,6 +643,13 @@ async fn board_columns_metadata_filters_and_options() {
     }
     let list = browser.get("/todos?q=lovelace").await;
     assert_eq!(list.select("article").length(), 1);
+    assert_eq!(list.select("article progress").length(), 1);
+    assert!(list.select("article .badge").exists());
+    assert!(
+        list.select("article")
+            .text()
+            .contains("1 child · subtree 1/4")
+    );
     assert!(!list.select("select[name=status]").exists());
 }
 
@@ -657,6 +688,14 @@ async fn advance_versions_events_and_local_return() {
         let seq = b.store.head_seq();
         let stale = text(b.post(&form, 409, false).await).await;
         assert!(stale.contains("Current version"));
+        let doc = Document::from(stale);
+        assert!(
+            doc.select("[role=alert]")
+                .text()
+                .contains("This todo changed since the page was loaded")
+        );
+        assert!(doc.select("main").text().contains("You advanced the todo"));
+        assert!(doc.select("input[type=hidden][name=next]").exists());
         assert_eq!(seq, b.store.head_seq());
         assert!(
             b.get(path)

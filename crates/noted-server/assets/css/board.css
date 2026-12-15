@@ -10,7 +10,7 @@
 .todo-preview h2 a:hover { text-decoration:underline; }
 .todo-preview form { margin:0; }
 .column-body .todo-preview { align-items:start; flex-direction:column; gap:.3rem; }
-.parent-ref,.todo-meta { color:var(--muted); font-size:.82rem; }
+.todo-meta { color:var(--muted); font-size:.82rem; }
 .todo-meta { display:flex; flex-wrap:wrap; align-items:center; gap:.65rem; }
 [data-live=todos] article + article { margin-top:.4rem; }
 .todo-stages .progress-label { display:inline-flex; align-items:center; gap:.4rem; color:var(--fg); }
@@ -22,4 +22,13 @@
   .board-columns { grid-template-columns:repeat(4,minmax(0,1fr)); }
   .board-column::details-content { content-visibility:visible; }
   .board-column > summary { list-style:none; }
+}
+[data-live=todos] [data-advance-form] { max-width: 100%; }
+[data-live=todos] [data-advance-form] button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (min-width: 768px) {
+  [data-live=todos] .todo-preview {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 22% 28% min(12rem, 24%);
+  }
+  [data-live=todos] [data-advance-form] { justify-self: end; }
 }

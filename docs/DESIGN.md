@@ -2453,7 +2453,9 @@ allow_private = false
 * **Item reference.** Wherever a page names another item (a parent, a child, a link, a
   backlink, a card, a search hit) it shows the same element: the kind glyph, for a todo its
   state as a badge, the title as a link, and the progress when the item or its subtree has
-  stages. No page shows an item id as text.
+  stages. Board cards and todo rows use the parent's linked title and one progress bar for
+  the todo's own stages; on the board the column supplies the state and every card is a todo.
+  No page shows an item id as text.
 * **Board** (`/board`). The column of a todo follows from its index entry (`TodoSummary` and
   `Entry::progress`, §5.4), by the first line that holds:
   1. **Done**: its derived state is done;
@@ -2466,7 +2468,7 @@ allow_private = false
   function of the entry. A column header has the name and the number of cards. Not started,
   In progress and Blocked are ordered by due date (none last), then tree order. Done shows the
   20 most recently changed, then a link to `/todos?view=done` with the full number.
-  * A card: the title, the parent as an item reference when there is one, the name of the
+  * A card: the title, the parent's linked title when there is one, the name of the
     current stage, the progress of its own stages, the number of children with their roll-up
     when it has any, the due date (with the word "overdue" when it is past) and the tags.
   * A card that is not done has one button, labelled with the current stage, that posts to
@@ -2509,8 +2511,8 @@ allow_private = false
   order, indented, by title. The body field is at least 16 lines high in a monospace font.
   "Preview" is a second submit button of the edit and the new-item form: it saves nothing and
   shows the form again with the rendered body under it. Every form has "Cancel", a link back.
-* **Tree** (`/tree`). A row has the fold marker, the item reference, the due date, the tags
-  and a link that adds a child.
+* **Tree** (`/tree`). A row has the fold marker, the item reference, the due date and the tags.
+  The header offers New note and New todo for top-level items.
 * **Workflows.** One card per workflow: name, description, its stages in order and the number
   of todos made from it. A new workflow is created from a name; the page derives the slug.
 * **Index.** A page handler takes the index from `AppState` and never builds one. The index a
@@ -2591,7 +2593,12 @@ allow_private = false
   and `data-advance-form` (posted with `fetch`; the live regions of the page are then fetched
   again, so a card changes its column without a page load) and `data-autosubmit` (a filter
   `<select>` that submits its form on change; the form keeps its button for use without
-  JavaScript). `pages/layout.rs` lists the attributes in its module comment.
+  JavaScript). On an item, `data-item-heading`, `data-item-values`, `data-activity-count`,
+  `data-activity-list`, `data-item-body`, `data-child-items`, `data-linked-items`,
+  `data-resource-list` and `data-state-form` refresh alongside the stages. Kept
+  forms retain their original versions. Hidden tabs close their event stream; on return they
+  reconnect and refresh through the same path as a change elsewhere.
+  `pages/layout.rs` lists the attributes in its module comment.
 * A web manifest and icon allow "Add to Home Screen". There is no service worker in v1.
 
 ---------------------------------------------------------------------------------------------------

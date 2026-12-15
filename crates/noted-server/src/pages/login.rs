@@ -38,11 +38,12 @@ pub async fn login_form(
     State(state): State<AppState>,
     Query(query): Query<LoginQuery>,
 ) -> Result<Response, PageError> {
-    let next = destination(query.next.as_deref());
     if state.config().users.is_empty() {
+        let next = destination(query.next.as_deref(), "/board");
         return Ok(Redirect::to(next).into_response());
     }
-    Ok(form_page(state.dashboard(), next, None).into_response())
+    let next = destination(query.next.as_deref(), "/tree");
+    Ok(form_page(state.dashboard(), next, "", None).into_response())
 }
 
 /// `POST /login`: checks the password and starts a session. It has no CSRF token, only the
@@ -55,8 +56,8 @@ pub async fn login(State(state): State<AppState>, request: Request) -> Result<Re
         Ok(form) => form,
         Err(rejection) => return Ok(rejection.status().into_response()),
     };
-    let next = destination(form.next.as_deref());
-    match crate::auth::sign_in(state.clone(), form.name, form.password).await {
+    let next = destination(form.next.as_deref(), "/tree");
+    match crate::auth::sign_in(state.clone(), form.name.clone(), form.password).await {
         Ok(raw) => {
             let mut response = Redirect::to(next).into_response();
             response.headers_mut().insert(
@@ -71,7 +72,11 @@ pub async fn login(State(state): State<AppState>, request: Request) -> Result<Re
                 StatusCode::TOO_MANY_REQUESTS => "too many attempts; try again later",
                 _ => "could not sign in",
             };
-            Ok((status, form_page(state.dashboard(), next, Some(message))).into_response())
+            Ok((
+                status,
+                form_page(state.dashboard(), next, &form.name, Some(message)),
+            )
+                .into_response())
         }
     }
 }
@@ -102,17 +107,17 @@ pub async fn logout(
     Ok(response)
 }
 
-fn destination(next: Option<&str>) -> &str {
+fn destination<'a>(next: Option<&'a str>, fallback: &'a str) -> &'a str {
     next.filter(|s| {
         s.starts_with('/')
             && !s.starts_with("//")
             && !s.contains('\\')
             && s.bytes().all(|b| b.is_ascii_graphic())
     })
-    .unwrap_or("/tree")
+    .unwrap_or(fallback)
 }
 
-fn form_page(store: layout::Dashboard, next: &str, message: Option<&str>) -> Html {
+fn form_page(store: layout::Dashboard, next: &str, name: &str, message: Option<&str>) -> Html {
     let frame = layout::Layout {
         title: "Sign in",
         user: None,
@@ -125,7 +130,7 @@ fn form_page(store: layout::Dashboard, next: &str, message: Option<&str>) -> Htm
             form.card.sign-in method="post" action="/login" {
                 @if let Some(message) = message { p.errors role="alert" { (message) } }
                 input type="hidden" name="next" value=(next);
-                label { "Name" input name="name" autocomplete="username" required; }
+                label { "Name" input name="name" value=(name) autocomplete="username" required; }
                 label { "Password" input type="password" name="password" autocomplete="current-password" required; }
                 button.btn type="submit" { "Sign in" }
             }

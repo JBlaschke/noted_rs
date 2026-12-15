@@ -33,6 +33,7 @@ pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
         }
     }
     let mut companion = None;
+    let mut autolink_label = None;
     let mut image_depth = 0;
     let events = Parser::new_ext(body, options).flat_map(|mut event| {
         let mut before = None;
@@ -46,7 +47,7 @@ pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
             Event::End(TagEnd::Image) => image_depth -= 1,
             _ if image_depth != 0 => {} // Image descriptions are plain text.
             Event::Start(Tag::Link {
-                dest_url, title, ..
+                dest_url, title, link_type, ..
             }) => {
                 companion = archives.get(dest_url.as_ref()).copied();
                 if let Some(id) = dest_url
@@ -54,7 +55,12 @@ pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
                     .and_then(|s| s.parse::<ItemId>().ok())
                 {
                     let href = format!("/items/{id}");
-                    if ctx.index.get(&id).is_none() {
+                    let target = ctx.index.get(&id);
+                    if *link_type == pulldown_cmark::LinkType::Autolink {
+                        autolink_label = Some(target.map_or("missing item", |entry| entry.title.as_str()));
+                        if target.is_none() { *title = id.to_string().into(); }
+                    }
+                    if target.is_none() {
                         let title = (!title.is_empty()).then_some(title.as_ref());
                         let attrs =
                             maud::html! { a.broken href=(href) title=[title] {} }.into_string();
@@ -62,6 +68,11 @@ pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
                     } else {
                         *dest_url = href.into();
                     }
+                }
+            }
+            Event::Text(text) => {
+                if let Some(label) = autolink_label.take() {
+                    *text = label.into();
                 }
             }
             Event::End(TagEnd::Link) => {

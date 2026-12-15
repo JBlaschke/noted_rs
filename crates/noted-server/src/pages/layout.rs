@@ -10,6 +10,8 @@
 //! an open editor/confirmation or focused move form. The script sets `data-message`
 //! on its status region and `data-comparison` on a rejected POST's comparison.
 //! Acknowledged stage writes can refresh `data-stages`, `data-stage-row`,
+//! `data-item-body`, `data-child-items`, `data-linked-items`, `data-resource-list`,
+//! `data-state-form`, `data-item-heading`, `data-item-values`, `data-activity-count`, `data-activity-list`,
 //! `data-item-actions` and `data-subtree-progress` without disturbing open forms.
 
 use axum::http::StatusCode;
@@ -66,10 +68,15 @@ pub struct Layout<'a> {
 
 /// A complete HTML document: the frame of §10.3 around `content`.
 pub fn page(layout: &Layout<'_>, content: Html) -> Html {
-    document(layout, content, layout.user.is_some())
+    document(layout, content, layout.user.is_some(), true)
 }
 
-fn document(layout: &Layout<'_>, content: Html, live: bool) -> Html {
+/// The item header contains its own heading below the breadcrumb.
+pub(super) fn item_page(layout: &Layout<'_>, content: Html) -> Html {
+    document(layout, content, true, false)
+}
+
+fn document(layout: &Layout<'_>, content: Html, live: bool, heading: bool) -> Html {
     let link = |tab, path: &str, label: &str| {
         html! {
             a href=(path) aria-current=[(layout.tab == Some(tab)).then_some("page")] { (label) }
@@ -110,7 +117,7 @@ fn document(layout: &Layout<'_>, content: Html, live: bool) -> Html {
                     }
                 }
                 main.page-content.board-width[layout.tab == Some(Tab::Board)] data-live=[live.then_some("page")] {
-                    h1 { (layout.title) }
+                    @if heading { h1 { (layout.title) } }
                     (content)
                 }
                 @if layout.user.is_some() { nav.tab-bar aria-label="Dashboard" {
@@ -213,9 +220,9 @@ pub fn item_ref(index: &Index, entry: &Entry) -> Html {
 pub fn breadcrumb(index: &Index, id: &ItemId, title: &str) -> Html {
     html! { nav.breadcrumb aria-label="Breadcrumb" { a href="/tree" { "Tree" }
         @for ancestor in index.ancestors(id).iter().filter_map(|id| index.get(id)) {
-            span aria-hidden="true" { "/" } a href={"/items/" (ancestor.id)} { (&ancestor.title) }
+            " " span aria-hidden="true" { "/" } " " a href={"/items/" (ancestor.id)} { (&ancestor.title) }
         }
-        span aria-hidden="true" { "/" } span aria-current="page" { (title) }
+        " " span aria-hidden="true" { "/" } " " span aria-current="page" { (title) }
     } }
 }
 
@@ -225,6 +232,17 @@ pub fn tags(values: &[String]) -> Html {
         @let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("tag", tag).finish();
         a href={"/todos?" (query)} { (tag) }
     } } } }
+}
+
+/// Today's civil date in the server's time zone.
+pub fn today() -> jiff::civil::Date {
+    noted_core::todo::local_date(jiff::Timestamp::now())
+}
+
+/// A local timestamp with the exact instant in its tooltip and machine-readable value.
+pub fn timestamp(at: jiff::Timestamp) -> Html {
+    let local = jiff::tz::TimeZone::system().to_datetime(at);
+    html! { time datetime=(at) title=(at) { (local.strftime("%-d %b %Y, %H:%M")) } }
 }
 
 /// A due date with the word “overdue” when it is before today.
@@ -313,7 +331,7 @@ impl PendingPage {
         };
         (
             StatusCode::NOT_IMPLEMENTED,
-            document(&frame, html! { p { "not implemented" } }, false),
+            document(&frame, html! { p { "not implemented" } }, false, true),
         )
             .into_response()
     }

@@ -477,8 +477,12 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     let other = b.create("Second", parent).await;
     b.submit(&old, 409).await;
     let tree = b.get(&format!("/tree/{parent}")).await;
-    assert_eq!(tree.select(".tree-browser .item-ref a").length(), 3);
+    assert_eq!(tree.select(".tree-browser a.tree-title").length(), 3);
     let mut cycle = Form::read(&original, "button[value=to]");
+    assert!(!original.select(&format!("select[name=parent] option[value='{parent}'], select[name=parent] option[value='{kid}']")).exists());
+    assert!(original.select("select[name=parent]").text().contains("— "));
+    cycle.set("parent", parent);
+    b.submit(&cycle, 422).await;
     cycle.set("parent", kid);
     b.submit(&cycle, 422).await;
     let down = Form::read(&b.get(&child).await, ".item-actions button[value=down]");
@@ -536,6 +540,15 @@ async fn deleted_move_shows_destination_without_writing() {
 async fn damaged_tree_shows_lost_items_children_and_backlinks() {
     let b = Browser::new("store-damaged", false).await;
     let tree = b.get("/tree").await;
+    assert!(
+        tree.select(".tree-actions a[href='/items/new?kind=note']")
+            .exists()
+    );
+    assert!(
+        tree.select(".tree-actions a[href='/items/new?kind=todo']")
+            .exists()
+    );
+    assert!(!tree.select(".tree-row").text().contains("Add child"));
     let nav = tree.select(".tree-browser");
     for text in [
         "Lost and found",
@@ -586,6 +599,20 @@ async fn fixture_item_links_resources_and_progress() {
         assert!(scope.is("label") && scope.text().contains(label));
         assert!(scope.select("progress").exists());
     }
+    assert!(
+        page.select(".attributes button.btn.secondary[value=cancel]")
+            .exists()
+    );
+    assert!(!page.select("[data-stages] button[value=cancel]").exists());
+    assert!(
+        page.select(".item-heading nav + h1 + .item-toolbar .badge")
+            .exists()
+    );
+    assert!(
+        page.select(".resources button.btn.secondary.small")
+            .text()
+            .contains("Archive link")
+    );
     let archive = "/blobs/4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78";
     for section in [".resources", ".markdown"] {
         assert!(
@@ -660,6 +687,10 @@ async fn deleted_item_retains_the_open_edit_without_writing() {
 #[tokio::test]
 async fn dashboard_navigation_tracks_each_page() {
     let b = Browser::new("store-basic", false).await;
+    assert_eq!(
+        b.request("GET", "/login", "", 303).await.headers()[header::LOCATION],
+        "/board"
+    );
     let fixture_item = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ";
     let edit = format!("{fixture_item}/edit");
     for (page, section) in [
@@ -788,6 +819,19 @@ async fn item_reference_and_badges_share_the_board_vocabulary() {
         tags.select("a").attr("href").unwrap().as_ref(),
         "/todos?tag=a%26b+%2F+c"
     );
+    let now = jiff::Timestamp::now();
+    assert_eq!(layout::today(), noted_core::todo::local_date(now));
+    let doc = Document::from(layout::timestamp(now).into_string());
+    let time = doc.select("time");
+    assert_eq!(time.attr("title"), time.attr("datetime"));
+    assert_eq!(time.attr("datetime").unwrap().as_ref(), now.to_string());
+    assert_eq!(
+        time.text().as_ref(),
+        jiff::tz::TimeZone::system()
+            .to_datetime(now)
+            .strftime("%-d %b %Y, %H:%M")
+            .to_string()
+    );
     let due = "2026-01-01".parse().unwrap();
     assert!(
         !layout::due_date(Some(due), due)
@@ -842,7 +886,7 @@ async fn issue_relationships_child_creation_tree_rows_and_activity() {
     assert_eq!(events.length(), 4);
     let times: Vec<_> = events
         .iter()
-        .map(|li| li.select("time").text().to_string())
+        .map(|li| li.select("time").attr("datetime").unwrap().to_string())
         .collect();
     assert!(times.windows(2).all(|w| w[0] > w[1]));
     assert!(events.first().text().contains("In progress"));
@@ -878,6 +922,12 @@ async fn preview_retains_version_and_draft_without_writes() {
         todo.select("select[name=workflow] option[value=new-user-account]")
             .exists()
     );
+    assert_eq!(
+        todo.select("select[name=workflow] option[value='']")
+            .text()
+            .as_ref(),
+        "Default (Simple)"
+    );
     let path = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/edit";
     let edit = b.get(path).await;
     assert!(edit.select("input[type=date][name=due]").exists());
@@ -887,6 +937,12 @@ async fn preview_retains_version_and_draft_without_writes() {
     assert_eq!(
         Form::read(&rejected, ".item-editor button").values["due"],
         "not a date"
+    );
+    save.set("due", "2026-13-45");
+    let invalid = document(b.submit(&save, 422).await).await;
+    assert_eq!(
+        invalid.select("[role=alert]").text().as_ref(),
+        "due date: 2026-13-45 is not a date (use YYYY-MM-DD)"
     );
     save.set("due", "2027-01-01");
     b.submit(&save, 303).await;
@@ -904,4 +960,52 @@ async fn preview_retains_version_and_draft_without_writes() {
         assert_eq!(form.values["body"], "**preview only**");
     }
     assert_eq!(b.store.head_seq(), before);
+}
+
+#[tokio::test]
+async fn overdue_on_all_pages_uses_the_servers_civil_date() {
+    // Set TZ only in a child: other tests in this binary also use the system clock.
+    const CHILD: &str = "NOTED_TEST_OVERDUE_ZONE";
+    if std::env::var_os(CHILD).is_none() {
+        for zone in ["Etc/GMT+12", "Pacific/Kiritimati"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "overdue_on_all_pages_uses_the_servers_civil_date",
+                ])
+                .env("TZ", zone)
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    }
+    let b = Browser::new("store-basic", false).await;
+    let now = jiff::Timestamp::now();
+    let utc = jiff::tz::Offset::UTC.to_datetime(now).date();
+    let local = noted_core::todo::local_date(now);
+    let due = utc.min(local);
+    let path = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ";
+    let edit = b.get(&format!("{path}/edit")).await;
+    let mut form = Form::read(&edit, ".item-editor button");
+    form.set("due", &due.to_string());
+    b.submit(&form, 303).await;
+    for (page, container) in [
+        (path, ".attributes > dl"),
+        ("/board", "article"),
+        ("/todos", "article"),
+        ("/tree", ".tree-row"),
+        ("/items/01M6DPMPN23TA05G041K85P5Y0", ".children li"),
+    ] {
+        let doc = b.get(page).await;
+        let selector = if page == path {
+            format!("{container} .due")
+        } else {
+            format!("{container}:has(a[href='{path}']) .due")
+        };
+        let badge = doc.select(&selector);
+        assert_eq!(badge.length(), 1, "{page}");
+        assert_eq!(badge.text().contains("overdue"), due < local, "{page}");
+    }
 }

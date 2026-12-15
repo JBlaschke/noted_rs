@@ -142,7 +142,7 @@ fn render(
                 div.card {
                     dt.page-muted { "Last sync" }
                     dd {
-                        @if let Some(at) = status.last_sync { time datetime=(at) { (at) } }
+                        @if let Some(at) = status.last_sync { (layout::timestamp(at)) }
                         @else { "Never" }
                     }
                 }
@@ -163,11 +163,14 @@ fn render(
                     ul {
                         @for conflict in &status.parked {
                             li {
-                                code { (conflict.path) } " · " time datetime=(conflict.at) { (conflict.at) }
+                                code { (conflict.path) } " · " (layout::timestamp(conflict.at))
                                 form method="post" action=(format!("/sync/conflicts/{}", conflict.id)) {
                                     (layout::csrf_field(user))
                                     button.btn.secondary type="submit" name="action" value="restore" { "Restore locally" }
-                                    button.btn.secondary type="submit" name="action" value="drop" { "Drop" }
+                                    details data-protect-open { summary { "Drop" }
+                                        p { "Discard this parked version?" }
+                                        button.btn.danger type="submit" name="action" value="drop" { "Confirm: Drop" }
+                                    }
                                 }
                             }
                         }

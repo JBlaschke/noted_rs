@@ -31,7 +31,7 @@ chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
 function call(method, params = {}, sessionId) {
   const id = ++serial;
   return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(Error(`timeout: ${method}`)), 10000);
+    const timeout = setTimeout(() => reject(Error(`timeout: ${method} ${params.url || ''}`)), 10000);
     pending.set(id, packet => {
       clearTimeout(timeout);
       pending.delete(id);
@@ -41,10 +41,12 @@ function call(method, params = {}, sessionId) {
     chrome.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + '\0');
   });
 }
-async function tab() {
-  const {targetId} = await call('Target.createTarget', {url: 'about:blank'});
+async function tab(newWindow = true) {
+  const {targetId} = await call('Target.createTarget', {url: 'about:blank', newWindow});
   const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true});
   const send = (method, params) => call(method, params, sessionId);
+  // The simultaneous phone and laptop readers each have a visible viewport.
+  if (newWindow) await send('Emulation.setFocusEmulationEnabled', {enabled:true});
   async function js(expression) {
     const {result, exceptionDetails} = await send('Runtime.evaluate', {expression, returnByValue: true});
     if (exceptionDetails) throw Error(exceptionDetails.exception?.description || exceptionDetails.text);
@@ -63,7 +65,7 @@ async function tab() {
     await until(`location.pathname + location.search === ${JSON.stringify(path)} && document.readyState === 'complete'`);
     assert.equal(await js(`performance.getEntriesByType('navigation')[0].responseStatus`), 200, path);
   }
-  return {js, until, go, send};
+  return {js, until, go, send, targetId};
 }
 
 const measure = `(() => {
@@ -95,6 +97,9 @@ try {
   const phone = await tab();
   await phone.send('Emulation.setScriptExecutionDisabled', {value: true});
   await phone.go('/login');
+  await phone.js(`document.querySelector('[name=name]').value='browser'; document.querySelector('[name=password]').value='fake-invalid'; document.querySelector('button').click()`);
+  await phone.until(`document.querySelector('[role=alert]') && document.readyState === 'complete'`);
+  assert.ok(await phone.js(`document.querySelector('[name=name]').value === 'browser' && document.querySelector('[name=password]').value === ''`));
   await phone.js(`document.querySelector('[name=name]').value='browser'; document.querySelector('[name=password]').value='fake-test-password'; document.querySelector('button').click()`);
   await phone.until(`location.pathname === '/tree' && document.readyState === 'complete'`);
   const storedBody = async () => (await readFile(bodyFile, 'utf8')).split('\n+++\n\n')[1];
@@ -147,6 +152,34 @@ try {
             const {data} = await phone.send('Page.captureScreenshot');
             await writeFile(`${output}/${capture.get(path)}-${width}-${scheme}.png`, Buffer.from(data, 'base64'));
           }
+          if (path === '/tree') {
+            const row = await phone.js(`(() => {
+              const title = document.querySelector('nav[aria-label="Item tree"] a[href="${item}"]');
+              const t = title.getBoundingClientRect(), m = title.nextElementSibling.getBoundingClientRect();
+              return {sameLine: Math.abs(t.y+t.height/2-m.y-m.height/2) < 1,
+                below: m.top >= t.bottom && Math.abs(t.x-m.x) < 1};
+            })()`);
+            assert.ok(width >= 768 ? row.sameLine : row.below, `tree row at ${width}px: ${JSON.stringify(row)}`);
+          }
+          if (path === item && width <= 390) {
+            assert.ok(await phone.js(`(() => {
+              const path = document.querySelector('nav[aria-label=Breadcrumb]');
+              const title = path.nextElementSibling, bar = title.nextElementSibling;
+              const kind = bar.firstElementChild.getBoundingClientRect(), edit = bar.lastElementChild.getBoundingClientRect();
+              return title.matches('h1') && getComputedStyle(path).display === 'block' &&
+                Math.abs(kind.y+kind.height/2-edit.y-edit.height/2) < 1;
+            })()`));
+            if (touch) {
+              const indent = await phone.js(`(() => {
+                const tree = document.querySelector('nav[aria-label=Breadcrumb] a');
+                const text = document.createRange();
+                text.selectNodeContents(tree);
+                return text.getBoundingClientRect().left - document.querySelector('main h1').getBoundingClientRect().left;
+              })()`);
+              if (Math.abs(indent) > 1) failures.add(`breadcrumb text at ${width}px indented by ${indent}px`);
+            }
+          }
+          if (path === '/todos') assert.equal(await phone.js(`getComputedStyle(document.querySelector('[data-advance-form] button')).whiteSpace`), 'nowrap');
           if (path === '/board') {
             const columns = await phone.js(`[...document.querySelectorAll('[data-live=board] details')].map(el => {
               const {x,y,right,bottom} = el.getBoundingClientRect();
@@ -181,8 +214,9 @@ try {
   const list = await tab();
   const edit = await tab();
   await phone.go('/items/new?kind=todo');
-  await phone.js(`document.querySelector('[name=title]').value='Native actions'; document.querySelector('[data-draft] button').click()`);
-  await phone.until(`document.querySelector('main h1')?.textContent === 'Native actions'`);
+  const nativeTitle = 'Native actions on a todo with a title long enough to wrap across several lines of the desktop list';
+  await phone.js(`document.querySelector('[name=title]').value=${JSON.stringify(nativeTitle)}; document.querySelector('[data-draft] button').click()`);
+  await phone.until(`document.querySelector('main h1')?.textContent === ${JSON.stringify(nativeTitle)}`);
   const nativePath = await phone.js('location.pathname');
   await phone.js(`const childForm = document.querySelector('form[action="/items"]'); childForm.closest('details').open=true;
     childForm.elements.title.value='Native child'; childForm.querySelector('button').click()`);
@@ -199,6 +233,21 @@ try {
       await phone.until(`document.querySelector('[role=checkbox][aria-checked=false]')`);
     }
     await phone.go(path);
+    if (path === '/todos?view=open') {
+      assert.equal(await phone.js('innerWidth'), 1280);
+      const rows = await phone.js(`[...document.querySelectorAll('[data-live=todos] [data-item]')].map(row => {
+        const title = row.querySelector('h2 a'), state = row.querySelector('h2').nextElementSibling;
+        const text = document.createRange();
+        text.selectNodeContents(title);
+        return {path:title.pathname, lines:text.getClientRects().length, badge:state.firstElementChild.getBoundingClientRect().left,
+          meta:state.nextElementSibling.getBoundingClientRect().left, action:row.querySelector('[data-advance-form] button').getBoundingClientRect().right};
+      })`);
+      assert.ok(rows.length > 1 && rows.find(row => row.path === nativePath)?.lines > 1);
+      for (const edge of ['badge', 'meta', 'action']) {
+        const positions = rows.map(row => row[edge]);
+        if (Math.max(...positions) - Math.min(...positions) > 1) failures.add(`1280px todo ${edge} edges: ${positions.join(', ')}`);
+      }
+    }
     const before = await phone.js('performance.timeOrigin');
     await phone.js(`${nativeButton}.click()`);
     await phone.until(`performance.timeOrigin !== ${before} && document.readyState === 'complete' && location.pathname+location.search === '${path}' && !${nativeButton}`);
@@ -289,11 +338,18 @@ try {
     const comparison = document.querySelector('[data-comparison]');
     const retry = comparison.querySelector('form');
     return stagePosts === 1 && staleSelect.isConnected && staleSelect.value === 'skipped' &&
-      staleSelect.form.elements.hash.value === staleHash && comparison.textContent.includes(staleHash) &&
+      staleSelect.form.elements.hash.value === staleHash && !comparison.textContent.includes(staleHash) &&
+      comparison.textContent.includes('You set "Provision Slurm account" to ⊖ Skipped') &&
+      retry.elements.status.type === 'hidden' &&
       retry.elements.status.value === 'skipped' && retry.elements.hash.value !== staleHash &&
       comparison.querySelector('form[action="${action}"] select').value === 'blocked' &&
       note.isConnected && note.value === 'Edited during POST' && note.form.elements.hash.value === staleHash;
   })()`));
+  await phone.send('Emulation.setDeviceMetricsOverride', {width:320,height:844,deviceScaleFactor:1,mobile:true});
+  const comparisonSize = await phone.js(measure);
+  assert.equal(comparisonSize.width, 320);
+  assert.equal(comparisonSize.overflow, 0);
+  await phone.send('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
   console.log('First stale click showed both versions from one POST and retained the other open draft');
 
   await phone.go('/items/new?kind=todo');
@@ -301,6 +357,19 @@ try {
     document.querySelector('form[data-draft] button').click()`);
   await phone.until(`document.querySelector('main h1')?.textContent === 'Phone checklist' &&
     document.readyState === 'complete' && document.querySelector('[data-message]')`);
+  const count = `Number(document.querySelector('[data-activity-count]').textContent.split('·')[1])`;
+  const last = `document.querySelector('[data-item-values] dd:last-child time').dateTime`;
+  const ticked = async (previous, state) => {
+    await phone.until(`document.querySelector('[data-item-heading]').innerText.includes('${state}') &&
+      ${count} > ${previous.count} && ${last} !== ${JSON.stringify(previous.last)}`);
+  };
+  async function snapshot() {
+    const previous = await phone.js(`({count:${count},last:${last}})`);
+    // Stored timestamps have one-second precision. Cross that boundary before posting.
+    await delay(Math.max(0, Date.parse(previous.last) + 1001 - Date.now()));
+    return previous;
+  }
+  const initial = await snapshot();
   await phone.js(`const stageName = document.querySelector('[data-stages] > form [name=text]');
     const original = stageName.form.elements.hash.value;
     stageName.value = 'Retain this stage draft'; stageName.dispatchEvent(new Event('input',{bubbles:true}));
@@ -318,9 +387,23 @@ try {
   const header = await phone.js(`document.querySelector('[data-item] header').innerText`);
   if (!header.includes('● Done')) failures.add(`390px Phone checklist header after tick: expected ● Done alongside This todo: 1/1; got ${JSON.stringify(header)}`);
   const simple = await phone.js('location.pathname');
+  await ticked(initial, '● Done');
+  await list.go(simple);
+  const external = await snapshot();
+  await list.js(`document.querySelector('[role=checkbox]').click()`);
+  await ticked(external, '○ Not started');
+  assert.ok(await phone.js(`stageName.isConnected && stageName.form.elements.hash.value === original && stageName.value === 'Retain this stage draft'`));
   await phone.go(simple);
+  const open = await snapshot();
+  await phone.js(`const options = document.querySelector('[data-stage-row] details'); options.open = true;
+    document.querySelector('[role=checkbox]').click()`);
+  await ticked(open, '● Done');
+  assert.ok(await phone.js('options.isConnected && options.open'));
+  await phone.go(simple);
+  const closedOptions = await snapshot();
   await phone.js(`document.querySelector('[role=checkbox]').click()`);
   await phone.until(`document.querySelector('[role=checkbox]').getAttribute('aria-checked') === 'false'`);
+  await ticked(closedOptions, '○ Not started');
   await phone.go('/todos?view=open');
   await phone.js(`const filter = document.querySelector('[name=q]'); filter.value = 'Pending filter';
     filter.dispatchEvent(new Event('input', {bubbles:true}));
@@ -347,6 +430,38 @@ try {
   await list.until(`document.querySelector('form[action="' + firstAction + '"]')?.elements.hash.value !== firstHash`);
   await list.js(`document.querySelector('form[action="' + secondAction + '"] button').click()`);
   await list.until(`posts === 2 && document.querySelector('form[action="' + secondAction + '"]')?.elements.hash.value !== secondHash`);
+  for (const page of [phone, edit, tree]) await call('Target.closeTarget', {targetId:page.targetId});
+  await list.send('Page.navigate', {url:'about:blank'});
+  const tabs = [];
+  for (let i = 0; i < 8; ++i) {
+    const page = await tab(false);
+    await page.send('Page.enable');
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {source: `
+      window.EventSource = class extends EventSource {
+        constructor(...args) { super(...args); window.boardEvents = this; }
+      };`});
+    await page.send('Page.bringToFront');
+    if (i) await tabs[i-1].until('document.hidden && boardEvents.readyState === EventSource.CLOSED');
+    await page.go('/board');
+    await page.until(`window.boardEvents?.readyState === EventSource.OPEN`);
+    tabs.push(page);
+  }
+  assert.equal(await tabs[0].js('document.hidden'), true);
+  const lastTab = tabs.at(-1);
+  const formAction = await lastTab.js(`document.querySelector('[data-advance-form]').getAttribute('action')`);
+  const version = `document.querySelector('form[action="${formAction}"]')?.elements.hash.value`;
+  const id = formAction.split('/')[2];
+  const progress = `document.querySelector('[data-item="${id}"] progress').value`;
+  const beforeAdvance = await tabs[0].js(progress);
+  const old = await tabs[0].js(version);
+  await lastTab.js(`document.querySelector('form[action="${formAction}"] button').click()`);
+  await lastTab.until(`${version} !== ${JSON.stringify(old)} && ${progress} === ${beforeAdvance + 1}`);
+  assert.equal(await tabs[0].js(progress), beforeAdvance);
+  await tabs[0].send('Page.bringToFront');
+  await tabs[0].until(`${version} !== ${JSON.stringify(old)} && ${progress} === ${beforeAdvance + 1}`);
+  const resumed = await tabs[0].send('Page.captureScreenshot');
+  await writeFile(`${output}/board-resumed.png`, Buffer.from(resumed.data, 'base64'));
+  console.log('Eight board tabs loaded and the returning tab caught up');
   console.log('A delayed first POST disabled the second todo action with feedback; its next enabled click saved');
 } finally {
   chrome.kill();

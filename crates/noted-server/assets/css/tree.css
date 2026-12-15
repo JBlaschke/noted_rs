@@ -2,8 +2,19 @@
 .tree-browser ul ul { padding-inline-start: .75rem; border-inline-start: 1px solid var(--line); }
 /* Stop accumulating indentation for arbitrarily deep stores. */
 .tree-browser ul ul ul ul ul { padding: 0; border: 0; }
-.tree-row { display: inline-flex; width: calc(100% - 1.4rem); flex-wrap: wrap; align-items: center; gap: .4rem .75rem; vertical-align: middle; }
-.tree-row > .btn { margin-inline-start: auto; }
-.tree-browser li > .tree-row { margin-inline-start: 1.4rem; }
-.tree-browser li > .tree-row, .tree-browser summary { padding-block: .35rem; border-bottom: 1px solid var(--line); }
-.tree-browser .item-ref a { font-weight: 600; }
+.tree-actions, .tree-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.tree-actions { margin-bottom: .75rem; }
+.tree-row { display: grid; grid-template-columns: 1em minmax(0,1fr); align-items: baseline; column-gap: .4rem; }
+.tree-title { font-weight: 600; }
+.tree-meta { grid-column: 2; }
+.tree-meta:empty { display: none; }
+.tree-browser li > .tree-row, .tree-browser summary { padding: .25rem 0 .25rem 1.3rem; border-bottom: 1px solid var(--line); }
+.tree-browser summary { list-style: none; position: relative; }
+.tree-browser summary::-webkit-details-marker { display: none; }
+.tree-browser summary::before { content: "▸"; position: absolute; left: 0; line-height: var(--target); }
+.tree-browser details[open] > summary::before { content: "▾"; }
+@media (min-width: 768px) {
+  .tree-row { display: flex; align-items: center; }
+  .tree-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tree-meta { flex: 0 1 auto; }
+}
