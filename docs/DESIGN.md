@@ -1564,7 +1564,7 @@ impl Worker {
 }
 
 // keymap.rs: the one table that the views and Help read
-pub enum Action { Up, Down, Collapse, Expand, First, Last, Open, Back, AddSibling, AddChild, AddTodo,
+pub enum Action { Up, Down, Collapse, Expand, First, Last, Open, Back, AddSibling, AddStage, AddChild, AddTodo,
                   Rename, Edit, Tick, SetStatus, Move, ReorderDown, ReorderUp, Delete, OpenLink, CopyLink,
                   SyncNow, NextTab, PrevTab, Sort, FilterTag, Archive, Restore,
                   ViewTree, ViewTodos, ViewSearch, ViewSync, ViewHelp, Quit }   // Copy
