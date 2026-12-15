@@ -89,7 +89,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-11 | Item format | H | §4.2, §4.3, §5.2 | running | Resumed on GPT-6.2-Astra (high) in the existing `wp/11` worktree after the Claude credit limit. |
 | WP-12 | Store | H+ | §4.1, §4.6, §5.3 | todo | |
 | WP-13 | Index | M | §5.4, §4.2, §4.3 | todo | |
-| WP-14 | Workflows and configuration | L | §4.4, §4.5 | running | Resumed on GPT-6.2-Sol (medium) in the existing `wp/14` worktree after the Claude credit limit. Builds `Stage` values directly (`Stage::new` is WP-11's stub). |
+| WP-14 | Workflows and configuration | L | §4.4, §4.5 | sent back | GPT-6.2-Sol (medium). Orchestrator corrected the §4.5 example ULID on `wp/14` (`b6d0d3a`); the agent is verifying the published examples verbatim. |
 | WP-15 | Event log | L | §4.6 | merged | Gates re-run by the orchestrator: ok (66 tests). `to_line` writes `at` in whole seconds; a `moved` line without a `parent` key is skipped; extra keys of a known type are ignored. |
 | WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | todo | |
 | WP-17 | Local commands | M | §6, §9 (glyphs) | todo | |
