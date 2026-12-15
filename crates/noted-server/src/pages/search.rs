@@ -1,15 +1,13 @@
 //! The search page: `GET /search?q=`.
 
-// Stub of WP-00: WP-35 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 use axum::extract::{Query, State};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
+use maud::html;
 use serde::Deserialize;
 
 use crate::app::AppState;
 use crate::auth::SignedIn;
-use crate::pages::layout::{self, PageError};
+use crate::pages::layout::{Layout, PageError, Tab, page};
 
 /// The query of `GET /search`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -25,5 +23,54 @@ pub async fn search(
     user: SignedIn,
     Query(query): Query<SearchQuery>,
 ) -> Result<Response, PageError> {
-    Ok(layout::not_implemented("Search"))
+    let query = query.q.unwrap_or_default();
+    let empty = query.trim().is_empty();
+    let results = if empty {
+        Vec::new()
+    } else {
+        let query = query.clone();
+        state
+            .blocking(move |_, index| {
+                index
+                    .search(&query, usize::MAX)
+                    .into_iter()
+                    .filter_map(|hit| {
+                        let entry = index.get(&hit.id)?;
+                        Some((hit, entry.title.clone()))
+                    })
+                    .collect()
+            })
+            .await
+    };
+
+    let layout = Layout {
+        title: "Search",
+        tab: Some(Tab::Search),
+        user: Some(&user),
+        has_remote: state.has_remote(),
+    };
+    let content = html! {
+        form method="get" action="/search" role="search" {
+            label for="search-query" { "Search items" }
+            div { input type="search" id="search-query" name="q" value=(query); }
+            button type="submit" { "Search" }
+        }
+        @if !empty {
+            @if results.is_empty() {
+                p { "No matching items" }
+            } @else {
+                ol {
+                    @for (hit, title) in results {
+                        li {
+                            a href=(format!("/items/{}", hit.id)) { (title) }
+                            @if let Some(snippet) = hit.snippet {
+                                p { (snippet) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    Ok(page(&layout, content).into_response())
 }
