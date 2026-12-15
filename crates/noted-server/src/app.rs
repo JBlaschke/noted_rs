@@ -21,6 +21,7 @@ use crate::{ServeConfig, api, assets, events};
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<Inner>,
+    auth: Arc<crate::auth::Auth>,
     remote: Option<Arc<dyn Remote + Send + Sync>>,
     fetcher: Arc<dyn Fetch>,
 }
@@ -31,12 +32,12 @@ struct Inner {
     hosts: Vec<String>,
     loopback: bool,
     configured_remote: bool,
-    auth: crate::auth::Auth,
     index: RwLock<Arc<Index>>,
     pending: Mutex<Option<mpsc::Receiver<Change>>>,
     events: broadcast::Sender<Change>,
     seq: Mutex<u64>,
     stop: CancellationToken,
+    streams_end: CancellationToken,
 }
 
 impl AppState {
@@ -61,13 +62,13 @@ impl AppState {
         if let Some(base) = &cfg.config.base_url {
             let url = url::Url::parse(base).map_err(|_| anyhow::anyhow!("invalid base_url"))?;
             anyhow::ensure!(
-                matches!(url.scheme(), "http" | "https")
+                url.scheme() == "https"
                     && url.username().is_empty()
                     && url.password().is_none()
                     && url.query().is_none()
                     && url.fragment().is_none()
                     && url.path() == "/",
-                "base_url must be an HTTP or HTTPS origin"
+                "base_url must be an HTTPS origin; omit it to serve local HTTP"
             );
             hosts.push(
                 url.host_str()
@@ -93,18 +94,19 @@ impl AppState {
         let seq = store.plan_head()?;
         let index = Index::build(store)?;
         Ok(Self {
+            auth: Arc::new(auth),
             inner: Arc::new(Inner {
                 store: store.clone(),
                 config: cfg.config.clone(),
                 hosts,
                 loopback,
-                auth,
                 configured_remote,
                 index: RwLock::new(Arc::new(index)),
                 pending: Mutex::new(Some(pending)),
                 events: broadcast::channel(limits::MAX_CHANGE_PAGE).0,
                 seq: Mutex::new(seq),
                 stop: CancellationToken::new(),
+                streams_end: CancellationToken::new(),
             }),
             remote: None,
             fetcher: Arc::new(noted_archive::HttpFetcher::new()),
@@ -112,7 +114,7 @@ impl AppState {
     }
 
     pub(crate) fn auth(&self) -> &crate::auth::Auth {
-        &self.inner.auth
+        &self.auth
     }
     pub(crate) fn loopback(&self) -> bool {
         self.inner.loopback
@@ -122,6 +124,9 @@ impl AppState {
     }
     pub(crate) fn stop(&self) -> CancellationToken {
         self.inner.stop.clone()
+    }
+    pub(crate) fn streams_end(&self) -> CancellationToken {
+        self.inner.streams_end.clone()
     }
     pub(crate) fn changes(&self) -> (u64, broadcast::Receiver<Change>) {
         // Capture the initial sequence and subscribe between two publications.
@@ -310,13 +315,17 @@ fn api_routes() -> Router<AppState> {
 /// The complete application: [`routes`] with the state and the layers of §10.1 (Host check,
 /// response headers, body limits). Tests drive it with `tower::ServiceExt::oneshot`.
 pub fn router(state: AppState) -> Router {
+    router_with_api::<api::Bearer>(state, api_routes())
+}
+
+fn router_with_api<B: 'static>(state: AppState, api: Router<AppState>) -> Router {
     use axum::middleware::{from_fn, from_fn_with_state};
     state.start_feed();
-    // The WP-41 handler bodies and their extractor are still todo!(). Drop
-    // this layer when those bodies land; the route table is already complete.
-    let api = api_routes().route_layer(from_fn_with_state(state.clone(), crate::auth::pending_api));
     page_routes(state.has_remote())
-        .merge(api)
+        .merge(api.route_layer(from_fn_with_state(
+            state.clone(),
+            crate::auth::authorize_api::<B>,
+        )))
         .layer(axum::extract::DefaultBodyLimit::max(
             limits::MAX_FORM_BYTES as usize,
         ))
@@ -339,6 +348,57 @@ pub async fn healthz(State(state): State<AppState>) -> Response {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn implemented_bearer_route_receives_verified_actor_and_body() {
+        use super::*;
+        use crate::{auth::BearerAuth as Bearer, config::TokenEntry};
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Request, StatusCode},
+        };
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ServeConfig {
+            store: Store::init(dir.path(), "fixture").unwrap(),
+            bind: "127.0.0.1:0".into(),
+            config: ServerConfig {
+                tokens: vec![TokenEntry {
+                    name: "device".into(),
+                    sha256: noted_core::Hash::of(b"fake-token").to_string(),
+                }],
+                ..ServerConfig::default()
+            },
+            allow_hosts: vec![],
+            open_browser: false,
+        };
+        let route =
+            post(|user: Bearer, body: String| async move { format!("{}:{body}", user.actor) });
+        let app = router_with_api::<Bearer>(
+            AppState::new(&cfg).unwrap(),
+            Router::new().route("/api/v1/test", route),
+        );
+        let request = || Request::post("/api/v1/test").header("host", "localhost");
+        let denied = app
+            .clone()
+            .oneshot(request().body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        let response = app
+            .oneshot(
+                request()
+                    .header("authorization", "Bearer fake-token")
+                    .body(Body::from("fixture"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(response.into_body(), 100).await.unwrap(),
+            "device:fixture"
+        );
+    }
     #[test]
     fn route_table_has_no_conflicts() {
         // axum panics here when two routes overlap or a path is malformed.

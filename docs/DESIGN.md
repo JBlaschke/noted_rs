@@ -1367,11 +1367,11 @@ pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String;       // sani
 pub struct Asset { pub name: &'static str, pub media_type: &'static str, pub bytes: &'static [u8] }
 pub const ASSETS: [Asset; 4];             // app.css, app.js, manifest.webmanifest, icon.svg
 pub async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Response;            // GET /static/{name}
-pub async fn page_events(State(state): State<AppState>, user: SignedIn) -> Response;     // GET /events
+pub async fn page_events(State(state): State<AppState>, user: SignedIn, headers: HeaderMap) -> Response; // GET /events
 pub fn stream(state: &AppState, with_paths: bool) -> Response;           // the SSE response of both event routes
 
 // api.rs: one handler per route of §7.1
-pub struct Bearer { pub actor: String }   // WP-41 adapts BearerAuth; rejection: ApiError::Unauthorized
+pub use crate::auth::BearerAuth as Bearer; // WP-41 opts in to dispatch with this alias, replacing its stub struct and extractor
 pub enum ApiError { Unauthorized, NotFound, PreconditionRequired, BadRequest(String),
                     Store(StoreError) }   // IntoResponse: the error body of §7.1
 pub async fn info(State<AppState>, Bearer) -> Result<Response, ApiError>;
@@ -1404,7 +1404,7 @@ parses the values and answers a bad one with the form and status 422.
 | Module | Handler | Route | Further extractors |
 |---|---|---|---|
 | `pages::login` | `login_form` | `GET /login` | no `SignedIn`; `Query<LoginQuery>` (`next`) |
-| | `login` | `POST /login` | no `SignedIn`; `HeaderMap`, `axum::Form<LoginForm>` (`name`, `password`, `next`) |
+| | `login` | `POST /login` | no `SignedIn`; `Request` (check origin, then extract `axum::Form<LoginForm>`: `name`, `password`, `next`) |
 | | `logout` | `POST /logout` | `HeaderMap` (identifies the cookie to revoke), `CsrfForm<NoFields>` |
 | `pages::tree` | `tree` | `GET /tree` | |
 | | `subtree` | `GET /tree/{id}` | `Path<String>` |
@@ -1435,6 +1435,10 @@ Rules of the server:
 * `app::routes` names every handler. A work package fills in handler bodies in its own page
   module and never edits the route table. Until then a page handler answers
   `layout::not_implemented` (501).
+* The API route layer authenticates once, returns JSON 401 on failure, and supplies the
+  verified `BearerAuth` identity to each handler. While `api::Bearer` is the skeleton's
+  separate type, an authenticated API request returns 501. Once WP-41 implements its handlers,
+  its `Bearer` alias above enables dispatch without changing any other server module.
 * `SignedIn` rejects a `GET` with a redirect to `/login?next=<path>` and anything else with 401.
   Without configured users on a loopback bind every request is signed in as the OS user.
 * `CsrfForm<T>` reads a URL-encoded body of at most `limits::MAX_FORM_BYTES` with
@@ -1442,7 +1446,7 @@ Rules of the server:
   cross-site (`guard::same_site`) or the field `csrf` is not the session's token (compared in
   constant time), 401 without a session, 413 for a larger body and 422 when the fields do not
   fit `T`. `T` does not declare the `csrf` field. `POST /login` has no session yet, so it takes
-  `axum::Form` and checks `same_site` itself.
+  the request and checks `same_site` before extracting `axum::Form`.
 * Every form that changes an item carries `hash`, the hash of the item the page was made from;
   the handler passes it as `Expect::Hash`. A stale save is answered with the form again and
   status 409, an invalid input with 422; neither is a `PageError`.
@@ -1947,6 +1951,7 @@ allow_private = false
   identities are never promoted to password-authenticated sessions. API access without a
   bearer is allowed only on loopback when both users and tokens are empty. A non-loopback
   bind with no `[[users]]` refuses to start. Server configuration is loaded at startup.
+  A configured `base_url` must be an HTTPS origin; omitting it permits ordinary local HTTP.
 * Every request passes the Host check: on loopback the names `localhost`, `127.0.0.1`, `[::1]`,
   `*.localhost`; otherwise the bind host, the host of `base_url` and `allow_hosts`. Others get
   403.
@@ -1957,6 +1962,14 @@ allow_private = false
   work; ten failures lock a name for 15 minutes; a new session row per sign-in. Sessions last 30
   days and live in memory plus `.noted/sessions.json` (hashes only). Each row is bound to its
   configured credential, so removing the user or changing the hash invalidates it on restart.
+  Accepted PHCs use Argon2id v19 with exactly `m=19456,t=2,p=1`, a valid PHC salt, and a
+  32-byte output, as produced by `noted server hash-password`. Startup rejects other work
+  factors. Unknown names are checked against a configured PHC at the same cost.
+* Only one dashboard at a time owns a store's session file. An advisory lock on
+  `.noted/sessions.json.lock` covers the server lifetime. Token admin commands likewise
+  lock `CONFIG.lock` across their entire read/modify/save. The lock files persist; closing
+  the descriptor or process exit releases ownership. Other store writers need neither lock.
+  Logout and expiry end already-open authenticated browser event streams.
 * Every POST needs the session's CSRF token (compared in constant time) and must not be
   cross-site (`Sec-Fetch-Site`, when present, is `same-origin` or `none`; `Origin`, when
   present, matches `Host`, effective port and the configured public scheme, HTTP by default;

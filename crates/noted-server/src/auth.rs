@@ -53,10 +53,10 @@ impl FromRequestParts<AppState> for SignedIn {
         if let Some(user) = parts.extensions.get::<Self>() {
             return Ok(user.clone());
         }
-        if let Some(raw) = session_cookie(&parts.headers) {
-            if let Some(user) = state.auth().lookup(state, raw) {
-                return Ok(user);
-            }
+        if let Some(user) =
+            session_cookie(&parts.headers).and_then(|raw| state.auth().lookup(state, raw))
+        {
+            return Ok(user);
         }
         if state.config().users.is_empty() {
             // Safe requests receive a browser-specific cookie in local_session middleware.
@@ -150,19 +150,27 @@ pub fn hash_password(password: &str) -> Result<String, AuthError> {
 
 /// Whether `password` fits the PHC hash. A hash that does not parse fits nothing.
 pub fn verify_password(hash: &str, password: &str) -> bool {
-    hash.starts_with("$argon2id$")
-        && PasswordHash::new(hash).is_ok_and(|phc| {
-            Argon2::default()
-                .verify_password(password.as_bytes(), &phc)
-                .is_ok()
-        })
+    supported_hash(hash).is_some_and(|phc| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &phc)
+            .is_ok()
+    })
 }
 
-pub(crate) fn valid_password_hash(hash: &str) -> bool {
-    hash.starts_with("$argon2id$")
-        && PasswordHash::new(hash).is_ok_and(|phc| {
-            phc.salt.is_some() && phc.hash.is_some() && argon2::Params::try_from(&phc).is_ok()
-        })
+pub(crate) fn supported_hash(hash: &str) -> Option<PasswordHash> {
+    use argon2::Params;
+    let phc = PasswordHash::new(hash).ok()?;
+    let params = Params::try_from(&phc).ok()?;
+    (phc.algorithm.as_str() == "argon2id"
+        && phc.version == Some(19)
+        && phc.salt.is_some()
+        && params.output_len() == Some(Params::DEFAULT_OUTPUT_LEN)
+        && params.m_cost() == Params::DEFAULT_M_COST
+        && params.t_cost() == Params::DEFAULT_T_COST
+        && params.p_cost() == Params::DEFAULT_P_COST
+        && phc.params.iter().count() == 3
+        && ["m", "t", "p"].iter().all(|k| phc.params.get(*k).is_some()))
+    .then_some(phc)
 }
 
 /// A new API token: 32 random bytes in URL-safe base64 without padding, and its SHA-256 in
@@ -200,9 +208,12 @@ pub struct BearerAuth {
 }
 
 impl FromRequestParts<AppState> for BearerAuth {
-    type Rejection = StatusCode;
+    type Rejection = Response;
 
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, StatusCode> {
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
+        if let Some(verified) = parts.extensions.get::<Self>() {
+            return Ok(verified.clone());
+        }
         let mut values = parts.headers.get_all(header::AUTHORIZATION).iter();
         let token = match values.next() {
             None => None,
@@ -211,19 +222,19 @@ impl FromRequestParts<AppState> for BearerAuth {
                     .to_str()
                     .ok()
                     .and_then(|v| v.split_once(' '))
-                    .ok_or(StatusCode::UNAUTHORIZED)?;
+                    .ok_or_else(unauthorized)?;
                 if !scheme.eq_ignore_ascii_case("Bearer")
                     || token.is_empty()
                     || values.next().is_some()
                 {
-                    return Err(StatusCode::UNAUTHORIZED);
+                    return Err(unauthorized());
                 }
                 Some(token)
             }
         };
         check_token(state, token)
             .map(|actor| Self { actor })
-            .ok_or(StatusCode::UNAUTHORIZED)
+            .ok_or_else(unauthorized)
     }
 }
 
@@ -231,24 +242,26 @@ fn equal(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).into()
 }
 
-pub(crate) async fn pending_api(
-    identity: Result<BearerAuth, StatusCode>,
-    _: Request,
-    _: axum::middleware::Next,
-) -> Response {
-    let (status, code, message) = match identity {
-        Ok(_) => (
-            StatusCode::NOT_IMPLEMENTED,
-            "not_implemented",
-            "not implemented",
-        ),
-        Err(status) => (status, "unauthorized", "missing or unknown token"),
-    };
+fn unauthorized() -> Response {
     (
-        status,
-        axum::Json(serde_json::json!({"error": {"code": code, "message": message}})),
+        StatusCode::UNAUTHORIZED,
+        axum::Json(serde_json::json!({"error": {"code": "unauthorized", "message": "missing or unknown token"}})),
     )
         .into_response()
+}
+
+// WP-41 opts in by using `pub use crate::auth::BearerAuth as Bearer` in
+// api.rs. Until then neither its extractor nor its handlers can be invoked.
+pub(crate) async fn authorize_api<B: 'static>(
+    identity: BearerAuth,
+    mut req: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if std::any::TypeId::of::<B>() != std::any::TypeId::of::<BearerAuth>() {
+        return (StatusCode::NOT_IMPLEMENTED, axum::Json(serde_json::json!({"error": {"code": "not_implemented", "message": "not implemented"}}))).into_response();
+    }
+    req.extensions_mut().insert(identity);
+    next.run(req).await
 }
 fn digest(s: &str) -> String {
     Hash::of(s.as_bytes()).to_string()
@@ -290,6 +303,8 @@ struct Session {
 }
 
 pub(crate) struct Auth {
+    _owner: std::fs::File,
+    session_updates: tokio::sync::watch::Sender<()>,
     local_actor: String,
     local_key: String,
     path: PathBuf,
@@ -301,6 +316,7 @@ pub(crate) struct Auth {
 
 impl Auth {
     pub(crate) fn load(path: PathBuf) -> anyhow::Result<Self> {
+        let owner = crate::config::own_sessions(&path)?;
         let sessions = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|_| anyhow::anyhow!("invalid sessions.json"))?,
@@ -308,6 +324,8 @@ impl Auth {
             Err(e) => return Err(e.into()),
         };
         Ok(Self {
+            _owner: owner,
+            session_updates: tokio::sync::watch::channel(()).0,
             path,
             sessions: RwLock::new(Arc::new(sessions)),
             session_writer: Mutex::new(()),
@@ -365,7 +383,32 @@ impl Auth {
             .sessions
             .write()
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? = Arc::new(next);
+        self.session_updates.send_replace(());
         Ok(())
+    }
+
+    pub(crate) async fn session_ended(&self, hash: String) {
+        let mut updates = self.session_updates.subscribe();
+        loop {
+            let expires = self
+                .sessions
+                .read()
+                .ok()
+                .and_then(|rows| rows.get(&hash).map(|row| row.expires));
+            let Some(deadline) = expires.and_then(|s| {
+                std::time::UNIX_EPOCH
+                    .checked_add(std::time::Duration::from_secs(s.try_into().ok()?))
+            }) else {
+                return;
+            };
+            let Ok(remaining) = deadline.duration_since(std::time::SystemTime::now()) else {
+                return;
+            };
+            tokio::select! {
+                () = tokio::time::sleep(remaining) => return,
+                result = updates.changed() => if result.is_err() { return; },
+            }
+        }
     }
 
     pub(crate) fn logout(&self, raw: &str) -> Result<(), StatusCode> {

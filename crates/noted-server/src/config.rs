@@ -1,6 +1,7 @@
 //! The server configuration file, by default `<store>/.noted/server.toml` (§10.1).
 
 use std::path::{Path, PathBuf};
+use std::{fs::File, io};
 
 use noted_core::FormatError;
 use noted_core::config::ConfigError;
@@ -10,6 +11,39 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_BIND: &str = "127.0.0.1:7890";
 /// The name of the file inside `.noted/`.
 pub const FILE_NAME: &str = "server.toml";
+
+// Never lock the data file itself: atomic replacement changes its inode.
+fn open_lock(path: &Path) -> io::Result<File> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(name)
+}
+
+/// Serializes a configuration read/modify/save until the returned file is dropped.
+pub fn lock_config(path: &Path) -> io::Result<File> {
+    let file = open_lock(path)?;
+    fs4::FileExt::lock(&file)?;
+    Ok(file)
+}
+
+pub(crate) fn own_sessions(path: &Path) -> anyhow::Result<File> {
+    let file = open_lock(path)?;
+    match fs4::FileExt::try_lock(&file) {
+        Ok(()) => Ok(file),
+        Err(fs4::TryLockError::WouldBlock) => anyhow::bail!(
+            "another server owns this store's web sessions; stop it or choose a different store"
+        ),
+        Err(e) => Err(e.into()),
+    }
+}
 
 /// The content of the server configuration file. Unknown keys are rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -101,7 +135,7 @@ impl ServerConfig {
             if user.name.trim().is_empty() || !names.insert(&user.name) {
                 return Err(invalid("users.name", "expected a unique, nonempty name"));
             }
-            if !crate::auth::valid_password_hash(&user.password_hash) {
+            if crate::auth::supported_hash(&user.password_hash).is_none() {
                 return Err(invalid(
                     "users.password_hash",
                     "use `noted server hash-password` to generate an argon2id hash",

@@ -88,6 +88,25 @@ impl Drop for RunningServer {
     }
 }
 
+struct DashboardListener {
+    // Fields drop in declaration order: close the listening fd before waking SSE.
+    socket: tokio::net::TcpListener,
+    _streams_end: tokio_util::sync::DropGuard,
+}
+
+impl axum::serve::Listener for DashboardListener {
+    type Io = tokio::net::TcpStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        axum::serve::Listener::accept(&mut self.socket).await
+    }
+
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.socket.local_addr()
+    }
+}
+
 /// Checks the configuration, binds and starts serving; returns once the socket listens.
 /// Refuses a non-loopback bind without users (D18).
 pub async fn start(cfg: ServeConfig) -> anyhow::Result<RunningServer> {
@@ -111,7 +130,7 @@ pub async fn start(cfg: ServeConfig) -> anyhow::Result<RunningServer> {
     std::thread::Builder::new().name("noted-http".into()).spawn(move || {
         let result = runtime.block_on(async move {
             use std::future::IntoFuture;
-            let listener = tokio::net::TcpListener::from_std(listener)?;
+            let listener = DashboardListener { socket: tokio::net::TcpListener::from_std(listener)?, _streams_end: state.streams_end().drop_guard() };
             let serving = axum::serve(listener, router(state)).with_graceful_shutdown(shutdown.clone().cancelled_owned()).into_future();
             tokio::pin!(serving);
             tokio::select! {

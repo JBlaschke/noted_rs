@@ -30,17 +30,8 @@ pub fn server(ctx: &Context, args: &cli::ServerArgs) -> anyhow::Result<()> {
                 Some(path) => path.clone(),
                 None => resolve_path(None, None, &ctx.store_dir()?),
             };
-            // A competing admin must not replace our read/modify/write snapshot.
-            // A process killed mid-command leaves an explicit lock to inspect.
-            let mut lock_name = path.as_os_str().to_owned();
-            lock_name.push(".lock");
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let lock = PathBuf::from(lock_name);
-            let _file = std::fs::File::create_new(&lock)
-                .with_context(|| format!("cannot acquire configuration lock {}", lock.display()))?;
-            let _cleanup = LockFile(lock);
+            let _lock = noted_server::config::lock_config(&path)
+                .with_context(|| format!("cannot lock configuration {}", path.display()))?;
             let mut config = ServerConfig::load(&path)?;
             match command {
                 cli::TokenCommand::Create { name } => {
@@ -66,12 +57,4 @@ pub fn server(ctx: &Context, args: &cli::ServerArgs) -> anyhow::Result<()> {
         }
     }
     Ok(())
-}
-
-struct LockFile(PathBuf);
-
-impl Drop for LockFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
 }

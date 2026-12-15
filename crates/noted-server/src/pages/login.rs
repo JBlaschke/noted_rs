@@ -1,7 +1,7 @@
 //! The session pages: `GET /login`, `POST /login`, `POST /logout` (§10.1).
 
 use axum::Form;
-use axum::extract::{Query, State};
+use axum::extract::{FromRequest, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use maud::{Html, html};
@@ -47,14 +47,14 @@ pub async fn login_form(
 
 /// `POST /login`: checks the password and starts a session. It has no CSRF token, only the
 /// cross-site check.
-pub async fn login(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Form(form): Form<LoginForm>,
-) -> Result<Response, PageError> {
-    if !crate::guard::request_same_site(&state, &headers) {
+pub async fn login(State(state): State<AppState>, request: Request) -> Result<Response, PageError> {
+    if !crate::guard::request_same_site(&state, request.headers()) {
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
+    let Form(form) = match Form::<LoginForm>::from_request(request, &state).await {
+        Ok(form) => form,
+        Err(rejection) => return Ok(rejection.status().into_response()),
+    };
     let next = destination(form.next.as_deref());
     match crate::auth::sign_in(state.clone(), form.name, form.password).await {
         Ok(raw) => {
