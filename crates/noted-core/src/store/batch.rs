@@ -64,10 +64,11 @@ impl Store {
             if expected_head.is_some_and(|seq| seq != journal.head) {
                 return Ok(None);
             }
+            super::operation::commit(self, journal, file, &mutations, actor)?;
             let changes = mutations
                 .iter()
-                .map(|(doc, bytes)| doc.apply(journal, file, *bytes, actor))
-                .collect::<Result<_, _>>()?;
+                .map(|(doc, _)| doc.result(journal, actor))
+                .collect();
             Ok(Some(changes))
         })
     }

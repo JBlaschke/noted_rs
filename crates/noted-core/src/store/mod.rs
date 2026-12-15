@@ -7,6 +7,7 @@ pub mod blobs;
 mod crash_test;
 pub mod fsio;
 pub mod journal;
+mod operation;
 pub mod reconcile;
 mod watch;
 
@@ -237,7 +238,11 @@ impl Store {
         let marker = fsio::candidate(&root, marker)?.ok_or_else(missing)?;
         let config = parse_config(&fsio::read_doc(&marker)?.ok_or_else(missing)?)?;
         let store = Self::at(root, config.id);
-        store.with_journal(|journal, file| reconcile::run(&store, journal, file))?;
+        store.with_journal(|journal, file| {
+            // Undo may have restored the marker that preceded an interrupted repair.
+            store.config()?;
+            reconcile::run(&store, journal, file)
+        })?;
         Ok(store)
     }
 
@@ -276,6 +281,7 @@ impl Store {
             .lock()
             .map_err(|_| io::Error::other("journal mutex poisoned"))?;
         let mut file = journal.refresh(self.dir())?;
+        operation::recover(self, &mut journal, &mut file)?;
         f(&mut journal, &mut file)
     }
 
@@ -311,6 +317,9 @@ impl Store {
         mut visit: impl FnMut(DocPath, Result<(Vec<u8>, Hash), StoreError>) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
         let _lock = fsio::Lock::acquire(self.dir())?;
+        if operation::pending(self)? {
+            self.with_journal(|_, _| Ok(()))?;
+        }
         reconcile::visit_files(self.dir(), reconcile::Scope::Items, |path, file| {
             visit(path, read_hashed_doc(file))
         })

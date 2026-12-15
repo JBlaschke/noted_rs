@@ -1,0 +1,323 @@
+//! Multi-document commit under the store lock. Publish undo information before the first
+//! rename; after the commit decision only the journal (never document bytes) is replayed.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{self, BufReader, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::{ACTOR_FS, Change, CheckedDoc, Expect, Journal, Store, StoreError, fsio};
+use crate::{DocPath, Hash, ItemId};
+
+const INTENT: &str = ".noted/operation.json";
+const FILES: &str = ".noted/operation-files";
+const COMMITTED: &str = "committed";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Intent {
+    schema: u32,
+    store: ItemId,
+    head: u64,
+    edits: Vec<Edit>,
+    changes: Vec<Change>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    path: DocPath,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    before: Option<Hash>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    after: Option<Hash>,
+}
+
+fn damaged(reason: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("invalid pending operation: {reason}"),
+    )
+}
+
+fn intent_path(store: &Store) -> io::Result<PathBuf> {
+    fsio::file_path(store.dir(), Path::new(INTENT))
+}
+
+pub(super) fn pending(store: &Store) -> io::Result<bool> {
+    intent_path(store)?.try_exists()
+}
+
+type Mutation<'a> = (CheckedDoc<'a>, Option<&'a [u8]>);
+
+impl Intent {
+    fn new(
+        store: &Store,
+        journal: &Journal,
+        mutations: &[Mutation<'_>],
+        actor: &str,
+    ) -> io::Result<Self> {
+        let mut edits = Vec::new();
+        let mut changes = Vec::new();
+        let mut seq = journal.head;
+        let mut record = |path: &DocPath, hash, actor: &str| -> io::Result<()> {
+            seq = seq
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("journal sequence exhausted"))?;
+            changes.push(Change::new(seq, path, hash, actor));
+            Ok(())
+        };
+        for (doc, _) in mutations {
+            if journal.latest.get(doc.path).and_then(|c| c.hash) != doc.current {
+                record(doc.path, doc.current, ACTOR_FS)?;
+            }
+            if doc.current != doc.proposed {
+                record(doc.path, doc.proposed, actor)?;
+                edits.push(Edit {
+                    path: doc.path.clone(),
+                    before: doc.current,
+                    after: doc.proposed,
+                });
+            }
+        }
+        Ok(Self {
+            schema: 1,
+            store: store.inner.id,
+            head: journal.head,
+            edits,
+            changes,
+        })
+    }
+
+    fn verify(&self, store: &Store, journal: &Journal) -> io::Result<()> {
+        if self.schema != 1 || self.store != store.inner.id || self.head > journal.head {
+            return Err(damaged("store, schema or starting sequence does not match"));
+        }
+        let mut seq = self.head;
+        let mut prefix = BTreeMap::new();
+        for change in &self.changes {
+            if seq.checked_add(1) != Some(change.seq) {
+                return Err(damaged("nonconsecutive journal entries"));
+            }
+            seq = change.seq;
+            if seq <= journal.head {
+                prefix.insert(&change.path, change);
+            }
+        }
+        if journal.head > seq
+            || prefix
+                .into_iter()
+                .any(|(p, c)| journal.latest.get(p) != Some(c))
+        {
+            return Err(damaged("journal diverged from operation"));
+        }
+        let mut seen = BTreeSet::new();
+        for edit in &self.edits {
+            if edit.before == edit.after
+                || !seen.insert(&edit.path)
+                || (edit.path == DocPath::config() && edit.after.is_none())
+            {
+                return Err(damaged("invalid document edit"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn payload(dir: &Path, prefix: &str, n: usize) -> io::Result<PathBuf> {
+    fsio::file_path(dir, Path::new(&format!("{prefix}-{n}")))
+}
+
+// Without an intent, the staging files have no authority. Only reclaim reserved regular
+// files: an unexpected user entry must not be followed or recursively removed.
+fn clean_files(dir: &Path) -> io::Result<()> {
+    let Some(entries) = fsio::optional(fs::read_dir(dir))? else {
+        return Ok(());
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let known = name.to_str().is_some_and(|s| {
+            s == COMMITTED
+                || s.split_once('-').is_some_and(|(prefix, n)| {
+                    matches!(prefix, "old" | "new") && n.parse::<usize>().is_ok()
+                })
+        });
+        if !known || !entry.file_type()?.is_file() {
+            return Err(damaged("unexpected staging entry"));
+        }
+        fs::remove_file(entry.path())?;
+    }
+    fs::remove_dir(dir)
+}
+
+fn stage(dir: &Path, mutations: &[Mutation<'_>]) -> Result<(), StoreError> {
+    let changed = mutations
+        .iter()
+        .filter(|(doc, _)| doc.current != doc.proposed);
+    for (n, (doc, bytes)) in changed.enumerate() {
+        if let Some(bytes) = bytes {
+            let mut new = File::create_new(payload(dir, "new", n)?)?;
+            new.write_all(bytes)?;
+            new.sync_all()?;
+            if doc.current.is_some() {
+                let dest = doc
+                    .dest
+                    .as_ref()
+                    .ok_or_else(|| damaged("missing write destination"))?;
+                let mut source =
+                    fsio::optional(File::open(dest))?.ok_or_else(|| StoreError::Stale {
+                        path: doc.path.clone(),
+                        current: None,
+                    })?;
+                let old = payload(dir, "old", n)?;
+                let mut backup = File::create_new(&old)?;
+                io::copy(&mut source, &mut backup)?;
+                backup.sync_all()?;
+                let hash = fsio::hash_file(File::open(old)?)?;
+                if Some(hash) != doc.current {
+                    return Err(StoreError::Stale {
+                        path: doc.path.clone(),
+                        current: Some(hash),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn install(store: &Store, dir: &Path, edits: &[Edit]) -> Result<(), StoreError> {
+    for (n, edit) in edits.iter().enumerate() {
+        let expect = edit.before.map_or(Expect::Absent, Expect::Hash);
+        let doc = store.check_doc(&edit.path, expect, edit.after)?;
+        let dest = doc.dest.ok_or_else(|| damaged("destination disappeared"))?;
+        if edit.after.is_some() {
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::rename(payload(dir, "new", n)?, dest)?;
+        } else {
+            fs::rename(dest, payload(dir, "old", n)?)?;
+        }
+        #[cfg(test)]
+        super::crash_test::after_replace();
+    }
+    Ok(())
+}
+
+fn undo(store: &Store, dir: &Path, edits: &[Edit]) -> Result<(), StoreError> {
+    for (n, edit) in edits.iter().enumerate().rev() {
+        let old = payload(dir, "old", n)?;
+        let new = payload(dir, "new", n)?;
+        // A write consumes new-N; a delete produces old-N. The rename itself records
+        // progress, so an uninstalled edit cannot roll back an editor's coincident change.
+        if (edit.after.is_some() && new.try_exists()?)
+            || (edit.before.is_some() && !old.try_exists()?)
+        {
+            continue;
+        }
+        let Some(dest) = fsio::candidate(store.dir(), Path::new(edit.path.as_str()))? else {
+            continue;
+        };
+        let current = fsio::optional(File::open(&dest))?
+            .map(fsio::hash_file)
+            .transpose()?;
+        if current != edit.after {
+            continue;
+        } // Preserve a later edit or deletion in place.
+        if let Some(before) = edit.before {
+            if fsio::hash_file(File::open(&old)?)? != before {
+                return Err(damaged("undo bytes do not match their hash").into());
+            }
+            fs::rename(old, dest)?;
+        } else {
+            fs::rename(dest, new)?;
+        }
+    }
+    Ok(())
+}
+
+fn finish(journal: &mut Journal, file: &mut File, intent: &Intent) -> io::Result<()> {
+    let head = journal.head;
+    for change in intent.changes.iter().filter(|c| c.seq > head) {
+        journal.append(file, change)?;
+    }
+    file.sync_data()
+}
+
+fn retire(intent: &Path, dir: &Path) -> io::Result<()> {
+    fs::remove_file(intent)?;
+    // Cleanup is no longer a commit failure. Retry it before reusing this directory.
+    if let Err(e) = clean_files(dir) {
+        tracing::warn!(%e, "could not remove inactive operation files");
+    }
+    Ok(())
+}
+
+pub(super) fn recover(
+    store: &Store,
+    journal: &mut Journal,
+    file: &mut File,
+) -> Result<(), StoreError> {
+    let path = intent_path(store)?;
+    let Some(saved) = fsio::optional(File::open(&path))? else {
+        return Ok(());
+    };
+    let intent: Intent = serde_json::from_reader(BufReader::new(saved)).map_err(io::Error::from)?;
+    intent.verify(store, journal)?;
+    let dir = fsio::dir_path(store.dir(), Path::new(FILES))?;
+    if !dir.try_exists()? {
+        return Err(damaged("missing staging directory").into());
+    }
+    if fsio::file_path(&dir, Path::new(COMMITTED))?.try_exists()? {
+        finish(journal, file, &intent)?;
+    } else {
+        if journal.head != intent.head {
+            return Err(damaged("uncommitted operation has journal entries").into());
+        }
+        undo(store, &dir, &intent.edits)?;
+    }
+    Ok(retire(&path, &dir)?)
+}
+
+pub(super) fn commit(
+    store: &Store,
+    journal: &mut Journal,
+    file: &mut File,
+    mutations: &[Mutation<'_>],
+    actor: &str,
+) -> Result<(), StoreError> {
+    let intent = Intent::new(store, journal, mutations, actor)?;
+    if intent.changes.is_empty() {
+        return Ok(());
+    }
+    let dir = fsio::dir_path(store.dir(), Path::new(FILES))?;
+    clean_files(&dir)?;
+    fs::create_dir(&dir)?;
+    let path = intent_path(store)?;
+    let prepare = || -> Result<(), StoreError> {
+        stage(&dir, mutations)?;
+        fsio::write_atomic(
+            &path,
+            &serde_json::to_vec(&intent).map_err(io::Error::from)?,
+        )?;
+        Ok(())
+    };
+    if let Err(error) = prepare() {
+        clean_files(&dir)?;
+        return Err(error);
+    }
+    if let Err(error) = install(store, &dir, &intent.edits).and_then(|()| {
+        File::create_new(fsio::file_path(&dir, Path::new(COMMITTED))?)?;
+        Ok(())
+    }) {
+        undo(store, &dir, &intent.edits)?;
+        retire(&path, &dir)?;
+        return Err(error);
+    }
+    finish(journal, file, &intent)?;
+    Ok(retire(&path, &dir)?)
+}
