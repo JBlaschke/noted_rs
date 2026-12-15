@@ -158,22 +158,25 @@ pub(super) fn run(
     file: &mut File,
 ) -> Result<Vec<Change>, StoreError> {
     let cache = scan(store)?;
-    let deleted: Vec<_> = journal
+    let deleted = journal
         .latest
         .values()
         .filter(|c| c.hash.is_some() && !cache.files.contains_key(&c.path))
-        .map(|c| c.path.clone())
-        .collect();
+        .map(|c| (&c.path, None));
     let mut changes = Vec::new();
+    let mut seq = journal.head;
     for (doc, hash) in cache
         .files
-        .into_iter()
+        .iter()
         .map(|(p, s)| (p, Some(s.hash)))
-        .chain(deleted.into_iter().map(|p| (p, None)))
+        .chain(deleted)
     {
-        if let Some(change) = journal.observe(file, &doc, hash, ACTOR_FS)? {
+        if let Some(change) = journal.observation_after(seq, doc, hash, ACTOR_FS)? {
+            seq = change.seq;
             changes.push(change);
         }
     }
+    drop(cache); // Release the scan before populating journal.latest on a large import.
+    journal.append_group(file, &changes)?;
     Ok(changes)
 }

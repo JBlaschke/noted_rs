@@ -41,6 +41,11 @@ impl Journal {
                 "journal was truncated while the store was open",
             ));
         }
+        if meta.len() > self.offset {
+            // A writer can die or get a sync error after writing complete lines. Under the
+            // lock this tail is stable; make it durable before publishing any of its prefix.
+            sync_data(&file)?;
+        }
         file.seek(SeekFrom::Start(self.offset))?;
         let mut reader = BufReader::new(&mut file);
         let mut line = Vec::new();
@@ -59,17 +64,34 @@ impl Journal {
             if Some(change.seq) != self.head.checked_add(1) {
                 return Err(io::Error::other("journal sequence is not consecutive"));
             }
-            self.record(&change, n);
+            self.offset += n as u64;
+            self.record(&change);
         }
         Ok(file)
     }
 
-    fn record(&mut self, change: &Change, bytes: usize) {
-        self.offset += bytes as u64;
+    fn record(&mut self, change: &Change) {
         self.head = change.seq;
         self.latest.insert(change.path.clone(), change.clone());
         self.subscribers
             .retain(|tx| tx.send(change.clone()).is_ok());
+    }
+
+    /// Allocate a line for a distinct observed path if its state has changed.
+    pub(super) fn observation_after(
+        &self,
+        previous_seq: u64,
+        path: &DocPath,
+        hash: Option<Hash>,
+        actor: &str,
+    ) -> io::Result<Option<Change>> {
+        if self.latest.get(path).and_then(|c| c.hash) == hash {
+            return Ok(None);
+        }
+        let seq = previous_seq
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("journal sequence exhausted"))?;
+        Ok(Some(Change::new(seq, path, hash, actor)))
     }
 
     /// Append only when the observed state differs from the last journaled state.
@@ -80,28 +102,45 @@ impl Journal {
         hash: Option<Hash>,
         actor: &str,
     ) -> io::Result<Option<Change>> {
-        if self.latest.get(path).and_then(|c| c.hash) == hash {
+        let Some(change) = self.observation_after(self.head, path, hash, actor)? else {
             return Ok(None);
-        }
-        let seq = self
-            .head
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("journal sequence exhausted"))?;
-        let change = Change::new(seq, path, hash, actor);
+        };
         self.append(file, &change)?;
         Ok(Some(change))
     }
 
     /// Append the next change, including one already allocated by a committed operation.
     pub(super) fn append(&mut self, file: &mut File, change: &Change) -> io::Result<()> {
-        if Some(change.seq) != self.head.checked_add(1) {
-            return Err(io::Error::other("journal sequence is not consecutive"));
+        self.append_group(file, std::slice::from_ref(change))
+    }
+
+    /// Share one durability point. On error refresh resumes at the original offset, even
+    /// if the write left complete lines followed by a partial line.
+    pub(super) fn append_group(&mut self, file: &mut File, changes: &[Change]) -> io::Result<()> {
+        if changes.is_empty() {
+            return Ok(());
         }
-        let mut line = serde_json::to_vec(change)?;
-        line.push(b'\n');
-        file.write_all(&line)?;
-        file.sync_data()?;
-        self.record(change, line.len());
+        let mut end = self.offset;
+        let mut seq = self.head;
+        let mut line = Vec::new();
+        for change in changes {
+            if Some(change.seq) != seq.checked_add(1) {
+                return Err(io::Error::other("journal sequence is not consecutive"));
+            }
+            line.clear();
+            serde_json::to_writer(&mut line, change)?;
+            line.push(b'\n');
+            #[cfg(test)]
+            super::crash_test::interrupt_line(file, change.seq, &line)?;
+            file.write_all(&line)?;
+            end += line.len() as u64;
+            seq = change.seq;
+        }
+        sync_data(file)?;
+        self.offset = end;
+        for change in changes {
+            self.record(change);
+        }
         Ok(())
     }
 
@@ -119,6 +158,12 @@ impl Journal {
     }
 }
 
+fn sync_data(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    super::crash_test::check_journal_sync()?;
+    file.sync_data()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,7 +173,7 @@ mod tests {
         let mut journal = Journal::default();
         for n in 1..=MAX_CHANGE_PAGE + 1 {
             let path = DocPath::workflow(&format!("test-{n}")).unwrap();
-            journal.record(&Change::new(n as u64, &path, None, "test"), 0);
+            journal.record(&Change::new(n as u64, &path, None, "test"));
         }
         let first = journal.page(0, usize::MAX);
         assert_eq!(first.changes.len(), MAX_CHANGE_PAGE);
