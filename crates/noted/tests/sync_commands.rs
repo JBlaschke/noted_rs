@@ -1,6 +1,8 @@
 //! CLI sync against a real loopback server, including divergent local edits.
 
-use std::{fs, path::Path};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
 use noted_core::{Store, config::LocalConfig};
@@ -32,6 +34,94 @@ fn run(dir: &Path, args: &[&str], input: &str, code: i32) -> String {
 
 fn output(dir: &Path, args: &[&str]) -> String {
     run(dir, args, "", 0)
+}
+
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut entries = BTreeMap::new();
+    let mut dirs = vec![root.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let contents = if path.is_dir() {
+                dirs.push(path.clone());
+                None
+            } else {
+                Some(fs::read(&path).unwrap())
+            };
+            entries.insert(path.strip_prefix(root).unwrap().to_owned(), contents);
+        }
+    }
+    entries
+}
+
+#[test]
+fn preview_without_private_files_reports_no_remote_without_creating_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let cfg = noted_core::config::StoreConfig::new(noted_core::ItemId::generate(), "test");
+    fs::write(dir.join("noted.toml"), cfg.to_bytes()).unwrap();
+    let before = snapshot(dir);
+    noted(dir, &["sync", "--dry-run"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("no remote"));
+    assert_eq!(snapshot(dir), before);
+}
+
+#[test]
+fn preview_after_outside_edit_preserves_both_stores_and_predicts_real_push() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let server_dir = root.join("server");
+    let store = Store::init(&server_dir, "preview").unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let server = runtime
+        .block_on(noted_server::start(ServeConfig {
+            store: store.clone(),
+            bind: "127.0.0.1:0".into(),
+            config: Default::default(),
+            allow_hosts: vec![],
+            open_browser: false,
+        }))
+        .unwrap();
+    output(root, &["clone", &server.url(), "clone"]);
+    let local = root.join("clone");
+    let doc = "noted.toml";
+    let original = fs::read(local.join(doc)).unwrap();
+    let draft = [original.as_slice(), b"# from an editor\n"].concat();
+    fs::write(local.join(doc), &draft).unwrap();
+    let before = snapshot(root);
+    let preview = output(&local, &["sync", "--dry-run"]);
+    assert!(preview.contains("Pushed noted.toml"));
+    assert_eq!(snapshot(root), before);
+
+    // An interrupted base adoption must be projected without consuming its payload.
+    let sync_dir = local.join(".noted/sync");
+    let checkpoint = serde_json::json!({"store_id": store.config().unwrap().id,
+        "path": doc, "target": noted_core::Hash::of(&original), "step": "Adopt"});
+    fs::write(sync_dir.join("inflight.json"), checkpoint.to_string()).unwrap();
+    fs::write(sync_dir.join("inflight.bytes"), original).unwrap();
+    let before = snapshot(root);
+    assert_eq!(output(&local, &["sync", "--dry-run"]), preview);
+    assert_eq!(snapshot(root), before);
+    assert_eq!(
+        output(&local, &["sync"]),
+        preview.trim_start_matches("dry run\n")
+    );
+    assert_eq!(fs::read(server_dir.join(doc)).unwrap(), draft);
+    assert!(!sync_dir.join("inflight.json").exists());
+
+    runtime.block_on(server.shutdown()).unwrap();
+    fs::write(local.join(doc), [draft.as_slice(), b"# offline\n"].concat()).unwrap();
+    let before = snapshot(root);
+    noted(&local, &["sync", "--dry-run"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("cannot reach the server"));
+    assert_eq!(snapshot(root), before);
 }
 
 #[test]

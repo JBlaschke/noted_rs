@@ -717,6 +717,7 @@ pub struct Store { /* Arc */ }            // Send + Sync; cheap to clone
 impl Store {
     pub fn init(dir: &Path, name: &str) -> Result<Store, StoreError>;
     pub fn open(dir: &Path) -> Result<Store, StoreError>;      // runs reconcile()
+    pub fn open_for_preview(dir: &Path) -> Result<Store, StoreError>;
     pub fn discover(start: &Path) -> Option<PathBuf>;          // = config::find_store
     pub fn dir(&self) -> &Path;
     pub fn state_dir(&self) -> PathBuf;                        // <store>/.noted
@@ -765,6 +766,9 @@ Rules:
 
 * `init` creates `dir` when it is missing and refuses a directory that already holds a store. It
   writes `noted.toml` with a fresh id, `workflows/simple.toml`, `.gitignore` and `.noted/`.
+* `open_for_preview` opens without creating private files, recovering or reconciling. It
+  refuses a pending store operation that requires recovery by a normal open. `sync --dry-run`
+  uses this opening path and only read-only operations on the resulting store handle.
 * `write` validates the bytes for the doc's kind (an item must parse and its `id` must match the
   path), takes the advisory lock, checks `expect` against the file on disk, replaces the file
   atomically, appends the journal line and releases the lock. A write whose bytes equal the

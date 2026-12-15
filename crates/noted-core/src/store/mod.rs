@@ -224,6 +224,16 @@ impl Store {
 
     /// Opens the store in `dir` and runs [`Store::reconcile`].
     pub fn open(dir: &Path) -> Result<Store, StoreError> {
+        Self::open_inner(dir, false)
+    }
+
+    /// Opens for a preview without initializing, recovering or reconciling device state.
+    /// Subsequent calls must use read-only operations; this is an ordinary store handle.
+    pub fn open_for_preview(dir: &Path) -> Result<Store, StoreError> {
+        Self::open_inner(dir, true)
+    }
+
+    fn open_inner(dir: &Path, preview: bool) -> Result<Store, StoreError> {
         let root =
             fsio::optional(dir.canonicalize())?.ok_or_else(|| StoreError::NotAStore(dir.into()))?;
         let marker = Path::new("noted.toml");
@@ -234,10 +244,23 @@ impl Store {
         {
             return Err(missing());
         }
-        let _lock = fsio::Lock::acquire(&root)?;
+        let _lock = if preview {
+            fsio::Lock::acquire_existing(&root)?
+        } else {
+            Some(fsio::Lock::acquire(&root)?)
+        };
         let marker = fsio::candidate(&root, marker)?.ok_or_else(missing)?;
         let config = parse_config(&fsio::read_doc(&marker)?.ok_or_else(missing)?)?;
         let store = Self::at(root, config.id);
+        if preview {
+            if operation::pending(&store)? {
+                return Err(io::Error::other(
+                    "interrupted store operation needs recovery; open the store normally",
+                )
+                .into());
+            }
+            return Ok(store);
+        }
         store.with_journal(|journal, file| {
             // Undo may have restored the marker that preceded an interrupted repair.
             store.config()?;
