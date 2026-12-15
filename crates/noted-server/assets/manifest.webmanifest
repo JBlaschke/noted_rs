@@ -1,0 +1,7 @@
+{
+  "name": "noted",
+  "short_name": "noted",
+  "start_url": "/",
+  "display": "standalone",
+  "icons": [{ "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

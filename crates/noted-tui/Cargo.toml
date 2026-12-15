@@ -20,6 +20,7 @@ tui-markdown.workspace = true
 tui-input.workspace = true
 unicode-width.workspace = true
 jiff.workspace = true
+tempfile.workspace = true
 open.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
@@ -27,5 +28,4 @@ tracing.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-tempfile.workspace = true
 proptest.workspace = true

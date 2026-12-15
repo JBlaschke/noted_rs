@@ -219,6 +219,11 @@ pub fn default_device() -> String {
     todo!()
 }
 
+/// The name of the OS user, reduced to `[a-z0-9_-]`; `user` when it is not known.
+pub fn os_user() -> String {
+    todo!()
+}
+
 /// The actor name recorded in the journal and the event logs: `<OS user>@<device>`.
 pub fn actor(device: &str) -> String {
     todo!()
