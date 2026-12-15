@@ -459,13 +459,12 @@ fn check_parent(index: &Index, id: ItemId, parent: Option<ItemId>) -> Result<(),
 }
 
 fn current_placement(
-    store: &Store,
+    live: &Index,
     index: &Index,
     id: ItemId,
     to: Placement,
 ) -> Result<(Option<ItemId>, PosKey), OpError> {
-    let live = Index::build(store)?;
-    let current = placement(&live, id, to)?;
+    let current = placement(live, id, to)?;
     if placement(index, id, to)? != current {
         return Err(invalid(
             "position",
@@ -473,6 +472,60 @@ fn current_placement(
         ));
     }
     Ok(current)
+}
+
+fn dependency(path: DocPath, hash: Hash) -> BatchDoc {
+    BatchDoc {
+        path,
+        expected: Some(hash),
+        action: BatchAction::Check,
+    }
+}
+
+// The head detects cooperating writers that add a child outside the known set. Hash
+// checks also cover raw edits to the ancestors and siblings actually used for placement.
+fn tree_dependencies(
+    index: &Index,
+    id: ItemId,
+    parent: Option<ItemId>,
+    siblings: bool,
+) -> Vec<BatchDoc> {
+    let mut ids = BTreeSet::new();
+    if let Some(p) = parent {
+        ids.insert(p);
+        ids.extend(index.ancestors(&p));
+    }
+    if siblings {
+        ids.extend(
+            index
+                .entries()
+                .into_iter()
+                .filter(|e| e.parent == parent && e.id != id)
+                .map(|e| e.id),
+        );
+    }
+    ids.into_iter()
+        .filter_map(|key| index.get(&key))
+        .map(|e| dependency(DocPath::item(&e.id), e.hash))
+        .collect()
+}
+
+fn tree_commit(
+    store: &Store,
+    actor: &str,
+    mut plan: impl FnMut(&Index) -> Result<Vec<BatchDoc>, OpError>,
+) -> Result<Vec<Change>, OpError> {
+    loop {
+        let head = store.plan_head()?;
+        let live = Index::build(store)?;
+        let docs = plan(&live)?;
+        if let Some(changes) = store.apply_batch(Some(head), &docs, actor)? {
+            return Ok(changes
+                .into_iter()
+                .filter(|c| c.path.kind() == crate::path::DocKind::Item)
+                .collect());
+        }
+    }
 }
 
 /// Creates an item with a fresh id. The index is used to find the position key.
@@ -483,36 +536,64 @@ pub fn create_item(
     actor: &str,
 ) -> Result<(ItemId, Change), OpError> {
     let id = ItemId::generate();
-    let (parent, position) = current_placement(store, index, id, new.place)?;
-    let todo = if new.kind == Kind::Todo {
-        let slug = match new.workflow {
-            Some(slug) => slug,
-            None => store.config()?.todo.default_workflow,
+    let mut changes = tree_commit(store, actor, |live| {
+        let (parent, position) = current_placement(live, index, id, new.place)?;
+        let mut docs = tree_dependencies(live, id, parent, true);
+        let todo = if new.kind == Kind::Todo {
+            let slug = match &new.workflow {
+                Some(slug) => slug.clone(),
+                None => {
+                    let path = DocPath::config();
+                    let (bytes, hash) = store
+                        .read(&path)?
+                        .ok_or_else(|| StoreError::NotAStore(store.dir().into()))?;
+                    let config = crate::config::StoreConfig::parse(&bytes).map_err(|error| {
+                        OpError::Unreadable {
+                            path: path.clone(),
+                            error,
+                        }
+                    })?;
+                    docs.push(dependency(path, hash));
+                    config.todo.default_workflow
+                }
+            };
+            let (workflow, hash) = load_workflow(store, &slug)?
+                .ok_or_else(|| OpError::UnknownWorkflow(slug.clone()))?;
+            docs.push(dependency(
+                DocPath::workflow(&slug).map_err(|e| invalid("slug", e))?,
+                hash,
+            ));
+            let mut t = Todo::new(Some(slug), workflow.instantiate());
+            t.due = new.due;
+            Some(t)
+        } else {
+            None
         };
-        let (workflow, _) =
-            load_workflow(store, &slug)?.ok_or_else(|| OpError::UnknownWorkflow(slug.clone()))?;
-        let mut t = Todo::new(Some(slug), workflow.instantiate());
-        t.due = new.due;
-        Some(t)
-    } else {
-        None
-    };
-    let now = jiff::Timestamp::now();
-    let mut item = Item {
-        id,
-        kind: new.kind,
-        title: new.title,
-        parent,
-        position,
-        tags: new.tags,
-        body: new.body,
-        todo,
-        created: now,
-        updated: now,
-        resources: Vec::new(),
-        extra: Default::default(),
-    };
-    let change = save(store, &mut item, None, vec![EventKind::Created], actor)?;
+        let now = jiff::Timestamp::now();
+        let mut item = Item {
+            id,
+            kind: new.kind,
+            title: new.title.clone(),
+            parent,
+            position,
+            tags: new.tags.clone(),
+            body: new.body.clone(),
+            todo,
+            created: now,
+            updated: now,
+            resources: Vec::new(),
+            extra: Default::default(),
+        };
+        docs.extend(prepare(
+            store,
+            &mut item,
+            None,
+            vec![EventKind::Created],
+            actor,
+        )?);
+        Ok(docs)
+    })?;
+    let change = changes.pop().ok_or(OpError::NotFound(id))?;
     Ok((id, change))
 }
 
@@ -564,11 +645,23 @@ pub fn save_edited_item(
     if edited.id != *id {
         return Err(invalid("id", "does not match filename"));
     }
-    if edited.parent != original.parent {
-        check_parent(&Index::build(store)?, *id, edited.parent)?;
-    }
     let events = editor_events(&original, &edited);
     edited.updated = jiff::Timestamp::now();
+    if edited.parent != original.parent {
+        let mut changes = tree_commit(store, actor, |live| {
+            check_parent(live, *id, edited.parent)?;
+            let mut docs = tree_dependencies(live, *id, edited.parent, false);
+            docs.extend(prepare(
+                store,
+                &mut edited,
+                Some(expected),
+                events.clone(),
+                actor,
+            )?);
+            Ok(docs)
+        })?;
+        return changes.pop().map(Some).ok_or(OpError::NotFound(*id));
+    }
     save(store, &mut edited, Some(expected), events, actor).map(Some)
 }
 
@@ -617,13 +710,27 @@ pub fn move_item(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    change(store, id, expect, actor, |item| {
-        let (parent, position) = current_placement(store, index, *id, to)?;
+    let (original, hash) = checked_item(store, id, expect)?;
+    let mut changes = tree_commit(store, actor, |live| {
+        let mut item = original.clone();
+        let (parent, position) = current_placement(live, index, *id, to)?;
+        let mut docs = tree_dependencies(live, *id, parent, true);
         let moved = item.parent != parent;
         item.parent = parent;
         item.position = position;
-        Ok(moved.then_some(EventKind::Moved { parent }))
-    })
+        item.updated = jiff::Timestamp::now();
+        let mut kinds: Vec<_> = moved
+            .then_some(EventKind::Moved { parent })
+            .into_iter()
+            .collect();
+        kinds.extend(state_event(
+            original.todo.as_ref().map(|t| (t.state, t.derived_state())),
+            &item,
+        ));
+        docs.extend(prepare(store, &mut item, Some(hash), kinds, actor)?);
+        Ok(docs)
+    })?;
+    changes.pop().ok_or(OpError::NotFound(*id))
 }
 
 fn affected(
@@ -663,63 +770,62 @@ pub fn delete_item(
     actor: &str,
 ) -> Result<Vec<Change>, OpError> {
     let expected = affected(index, *id, mode)?;
-    checked_item(store, id, Expect::Hash(expected[id]))?;
-    let live = Index::build(store)?;
-    let current = affected(&live, *id, mode)?;
-    for key in expected.keys().chain(current.keys()) {
-        if expected.get(key) != current.get(key) {
-            return Err(StoreError::Stale {
-                path: DocPath::item(key),
-                current: live.get(key).map(|e| e.hash),
+    tree_commit(store, actor, |live| {
+        checked_item(store, id, Expect::Hash(expected[id]))?;
+        let current = affected(live, *id, mode)?;
+        for key in expected.keys().chain(current.keys()) {
+            if expected.get(key) != current.get(key) {
+                return Err(StoreError::Stale {
+                    path: DocPath::item(key),
+                    current: live.get(key).map(|e| e.hash),
+                }
+                .into());
             }
-            .into());
         }
-    }
-    let root = live.get(id).ok_or(OpError::NotFound(*id))?;
-    let mut writes = Vec::new();
-    let mut deleted = expected.clone();
-    if mode == DeleteMode::Reparent {
-        let peers = siblings(&live, root.parent, *id);
-        let split = peers.partition_point(|s| s < &(root.position.clone(), *id));
-        let (lower, upper) = peers.split_at(split);
-        let mut left = lower.last().cloned();
-        for (_, child) in siblings(&live, Some(*id), *id) {
-            let hash = expected[&child];
-            let (mut item, _) = checked_item(store, &child, Expect::Hash(hash))?;
-            check_parent(&live, child, root.parent)?;
-            item.parent = root.parent;
-            item.position = gap(child, left.as_ref(), upper.first())?;
-            left = Some((item.position.clone(), child));
-            item.updated = jiff::Timestamp::now();
-            let mut kinds = vec![EventKind::Moved {
-                parent: root.parent,
-            }];
-            kinds.extend(state_event(
-                item.todo.as_ref().map(|t| (t.state, t.derived_state())),
-                &item,
-            ));
-            writes.extend(prepare(store, &mut item, Some(hash), kinds, actor)?);
-            deleted.remove(&child);
+        let root = live.get(id).ok_or(OpError::NotFound(*id))?;
+        let mut writes = Vec::new();
+        let mut deleted = expected.clone();
+        if mode == DeleteMode::Reparent && expected.len() > 1 {
+            writes.extend(tree_dependencies(live, *id, root.parent, true));
+            let peers = siblings(live, root.parent, *id);
+            let split = peers.partition_point(|s| s < &(root.position.clone(), *id));
+            let (lower, upper) = peers.split_at(split);
+            let mut left = lower.last().cloned();
+            for (_, child) in siblings(live, Some(*id), *id) {
+                let hash = expected[&child];
+                let (mut item, _) = checked_item(store, &child, Expect::Hash(hash))?;
+                check_parent(live, child, root.parent)?;
+                item.parent = root.parent;
+                item.position = gap(child, left.as_ref(), upper.first())?;
+                left = Some((item.position.clone(), child));
+                item.updated = jiff::Timestamp::now();
+                let mut kinds = vec![EventKind::Moved {
+                    parent: root.parent,
+                }];
+                kinds.extend(state_event(
+                    item.todo.as_ref().map(|t| (t.state, t.derived_state())),
+                    &item,
+                ));
+                writes.extend(prepare(store, &mut item, Some(hash), kinds, actor)?);
+                deleted.remove(&child);
+            }
         }
-    }
-    for (key, hash) in deleted {
-        writes.push(BatchDoc {
-            path: DocPath::item(&key),
-            expected: Some(hash),
-            action: BatchAction::Delete,
-        });
-        let path = DocPath::events(&key);
-        let expected = store.read(&path)?.map(|(_, h)| h);
-        writes.push(BatchDoc {
-            path,
-            expected,
-            action: BatchAction::Delete,
-        });
-    }
-    Ok(apply(store, &writes, actor)?
-        .into_iter()
-        .filter(|c| c.path.kind() == crate::path::DocKind::Item)
-        .collect())
+        for (key, hash) in deleted {
+            writes.push(BatchDoc {
+                path: DocPath::item(&key),
+                expected: Some(hash),
+                action: BatchAction::Delete,
+            });
+            let path = DocPath::events(&key);
+            let expected = store.read(&path)?.map(|(_, h)| h);
+            writes.push(BatchDoc {
+                path,
+                expected,
+                action: BatchAction::Delete,
+            });
+        }
+        Ok(writes)
+    })
 }
 
 /// Sets the status of the stage with the id `stage`.
