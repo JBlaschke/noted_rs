@@ -13,6 +13,7 @@
 .parent-ref,.todo-meta { color:var(--muted); font-size:.82rem; }
 .todo-meta { display:flex; flex-wrap:wrap; align-items:center; gap:.65rem; }
 [data-live=todos] article + article { margin-top:.4rem; }
+.todo-stages .progress-label { display:inline-flex; align-items:center; gap:.4rem; color:var(--fg); }
 .stage-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:baseline; gap:.4rem; padding:.35rem 0; border-bottom:1px solid var(--line); }
 .stage-row h3,.stage-row > form { margin:0; }
 .stage-row h3 { align-self:center; font-size:.95rem; }
