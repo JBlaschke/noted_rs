@@ -228,7 +228,7 @@ pub(crate) fn inline_resolved(
         }
     }
     for node in doc.select("style").iter() {
-        node.set_text(&assets.css(&node.text(), &base).replace('<', "\\3c "));
+        node.set_text(&assets.css(&node.text(), &base).replace("</", "\\3c /"));
     }
     for node in doc.select("link[rel][href]").iter() {
         let rel = node.attr("rel").unwrap_or_default().to_ascii_lowercase();
@@ -248,7 +248,7 @@ pub(crate) fn inline_resolved(
                     node.set_attr("media", &media);
                 }
                 // Raw-text HTML elements do not escape a literal closing tag in CSS strings.
-                node.set_text(&css.replace('<', "\\3c "));
+                node.set_text(&css.replace("</", "\\3c /"));
             } else if assets.reserve(url.as_str().len()) {
                 node.set_attr("href", url.as_str());
             }
@@ -267,7 +267,7 @@ pub(crate) fn inline_resolved(
         let candidates = node.attr("srcset").unwrap_or_default();
         node.set_attr("srcset", &assets.srcset(&candidates, &base));
     }
-    let comment_url = source.as_str().replace("--", "%2D%2D");
+    let comment_url = source.as_str().replace('>', "%3E");
     Inlined {
         html: format!(
             "<!-- archived from {comment_url} at {at} -->\n{}",
