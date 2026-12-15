@@ -232,3 +232,63 @@ fn ticks_schedule_start_interval_and_last_change_without_refresh_loops() {
     assert!(update(&mut state, tick(88)).is_empty());
     assert_eq!(update(&mut state, tick(89)), [Effect::Job(Job::Sync)]);
 }
+
+#[test]
+fn store_jobs_show_restore_and_drop_without_a_server() {
+    use noted_core::ItemId;
+    use noted_tui::worker::StoreJobs;
+    use std::fs;
+
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    fs::write(
+        store.state_dir().join("local.toml"),
+        "device='laptop'\n[remote]\nurl='http://127.0.0.1:1'\nauto_sync=false\nblobs='lazy'\n",
+    )
+    .unwrap();
+    let path = DocPath::config();
+    let (remote, remote_hash) = store.read(&path).unwrap().unwrap();
+    let local = String::from_utf8(remote.clone())
+        .unwrap()
+        .replace("Cluster notes", "Recovered notebook")
+        .into_bytes();
+    assert_ne!(local, remote);
+    for _ in 0..2 {
+        let parked = store
+            .state_dir()
+            .join("conflicts")
+            .join(ItemId::generate().to_string());
+        fs::create_dir_all(&parked).unwrap();
+        fs::write(parked.join("meta.json"),format!(r#"{{"path":"{path}","at":"1970-01-01T00:00:00Z","base":null,"remote":"{remote_hash}","local":"{}","conflicts":[]}}"#, Hash::of(&local))).unwrap();
+        fs::write(parked.join("local"), &local).unwrap();
+        fs::write(parked.join("remote"), &remote).unwrap();
+    }
+    let mut worker = StoreJobs::new(store.clone(), "test@laptop");
+    let (tx, _rx) = mpsc::channel();
+    state.shared.sync = SyncIndicator::Unknown;
+    let mut send = |state: &mut State, msg| {
+        let mut effects = update(state, msg);
+        while let Some(effect) = effects.pop() {
+            let Effect::Job(job) = effect else {
+                panic!("unexpected {effect:?}")
+            };
+            assert_ne!(job, Job::Sync);
+            effects.extend(update(state, worker.run(job, &tx)));
+        }
+    };
+    send(&mut state, Msg::Go(ViewId::Sync));
+    assert_eq!(state.shared.sync, SyncIndicator::Conflicts(2));
+    send(&mut state, key(KeyCode::Enter));
+    assert!(render_to_string(&state, 100, 40).contains("Recovered notebook"));
+    let seq = store.head_seq();
+    send(&mut state, ch('R'));
+    let changes = store.changes_since(seq, 10).unwrap().changes;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].actor, "test@laptop");
+    assert_eq!(store.read(&path).unwrap().unwrap().0, local);
+    send(&mut state, ch('d'));
+    send(&mut state, ch('y'));
+    assert_eq!(store.head_seq(), changes[0].seq);
+    assert!(noted_sync::conflicts(&store).unwrap().is_empty());
+    send(&mut state, tick(100));
+    assert_eq!(update(&mut state, ch('u')), [Effect::Job(Job::Sync)]);
+}

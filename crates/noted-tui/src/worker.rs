@@ -374,6 +374,36 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_sync_requests_run_once_and_allow_a_retry() {
+        struct Paused(Receiver<()>);
+        impl Jobs for Paused {
+            fn run(&mut self, job: Job, progress: &Sender<Msg>) -> Msg {
+                if job == Job::Sync {
+                    progress.send(Msg::SyncStarted).unwrap();
+                    self.0.recv().unwrap();
+                    Msg::SyncDone(Box::new(Ok(Default::default())))
+                } else {
+                    Msg::Quit
+                }
+            }
+        }
+        let (resume, paused) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let worker = Worker::spawn(Box::new(Paused(paused)), tx);
+        worker.submit(Job::Sync);
+        assert_eq!(rx.recv().unwrap(), Msg::SyncStarted);
+        worker.submit(Job::Sync);
+        worker.submit(Job::Status);
+        resume.send(()).unwrap();
+        assert!(matches!(rx.recv().unwrap(), Msg::SyncDone(_)));
+        assert_eq!(rx.recv().unwrap(), Msg::Quit);
+        worker.submit(Job::Sync);
+        resume.send(()).unwrap();
+        assert_eq!(rx.recv().unwrap(), Msg::SyncStarted);
+        assert!(matches!(rx.recv().unwrap(), Msg::SyncDone(_)));
+    }
+
+    #[test]
     fn worker_delivers_progress_and_results_in_submission_order() {
         struct Fake;
         impl Jobs for Fake {

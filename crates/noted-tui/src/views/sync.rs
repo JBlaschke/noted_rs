@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent};
 use jiff::Timestamp;
 use noted_core::limits::AUTO_SYNC_IDLE;
 use noted_sync::{ParkedContent, SyncStatus};
@@ -19,6 +19,7 @@ pub struct SyncState {
     status: Option<SyncStatus>,
     selected: usize,
     scroll: u16,
+    column: u16,
     detail: Option<Box<ParkedContent>>,
     confirming: Option<String>,
     conflict_job: Option<(String, ConflictAction)>,
@@ -86,7 +87,10 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             let mut jobs = vec![];
             if !sync.initialized {
                 sync.initialized = true;
-                sync.seq = Some(state.shared.seq);
+                // The entry-point's initial snapshot may arrive after the first tick.
+                if !state.shared.store_name.is_empty() {
+                    sync.seq = Some(state.shared.seq);
+                }
                 jobs.extend(sync.refresh());
             }
             if state.shared.auto_sync_interval.is_some_and(|interval| {
@@ -104,12 +108,12 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         Msg::Reloaded(s) if remote => {
             let previous = sync.seq.replace(s.seq);
             let after_pull = sync.after_pull.take();
-            if previous == Some(s.seq) || previous.is_none() {
+            if previous == Some(s.seq) {
                 return None;
             }
             if let Some(pending) = after_pull {
                 sync.verify_change = Some((now, pending));
-            } else if !sync.busy {
+            } else if previous.is_some() && !sync.busy {
                 sync.changed = Some(now);
             }
             sync.refresh()
@@ -119,6 +123,8 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             vec![]
         }
         Msg::SyncStarted => {
+            sync.verify_change = None;
+            sync.after_pull = None;
             if !sync.busy {
                 sync.changed = None;
                 sync.last_run = Some(now);
@@ -177,53 +183,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 vec![]
             }
         }
-        Msg::Key(key) => {
-            match key.code {
-                KeyCode::Esc if sync.detail.take().is_some() => {
-                    sync.scroll = 0;
-                    return Some(vec![]);
-                }
-                KeyCode::PageUp => {
-                    sync.scroll = sync
-                        .scroll
-                        .saturating_sub(state.shared.size.1.saturating_sub(2));
-                    return Some(vec![]);
-                }
-                KeyCode::PageDown => {
-                    sync.scroll = sync
-                        .scroll
-                        .saturating_add(state.shared.size.1.saturating_sub(2));
-                    return Some(vec![]);
-                }
-                _ => (),
-            }
-            let action = keymap::action(ViewId::Sync, *key)?;
-            let id = sync.selected_id()?.to_owned();
-            let last = sync.status.as_ref()?.parked.len() - 1;
-            match action {
-                Action::Up => sync.selected = sync.selected.saturating_sub(1),
-                Action::Down => sync.selected = (sync.selected + 1).min(last),
-                Action::First => sync.selected = 0,
-                Action::Last => sync.selected = last,
-                Action::Open => return Some(sync.conflict(id, ConflictAction::Show)),
-                Action::Restore => return Some(sync.conflict(id, ConflictAction::Restore)),
-                Action::Delete => {
-                    state.prompt = Some(Prompt::confirm(
-                        ViewId::Sync,
-                        "drop",
-                        &format!("drop parked conflict {id}?"),
-                    ));
-                    sync.confirming = Some(id);
-                }
-                _ => return None,
-            }
-            sync.detail = None;
-            let row = 5 + sync.status.as_ref()?.pending.len() + sync.selected;
-            sync.scroll = u16::try_from(row)
-                .unwrap_or(u16::MAX)
-                .saturating_sub(state.shared.size.1.saturating_sub(2));
-            vec![]
-        }
+        Msg::Key(key) => return handle_key(state, *key),
         Msg::PromptDone {
             tag: "drop",
             answer,
@@ -244,6 +204,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             match result {
                 Ok(Some(c)) if Some(id.as_str()) == sync.selected_id() => {
                     sync.scroll = 0;
+                    sync.column = 0;
                     sync.detail = Some(c.clone())
                 }
                 Ok(None) => {
@@ -262,12 +223,78 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     })
 }
 
+fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
+    let sync = &mut state.sync;
+    match key.code {
+        KeyCode::Esc if sync.detail.take().is_some() => {
+            sync.scroll = 0;
+            return Some(vec![]);
+        }
+        KeyCode::Right if sync.detail.is_some() => {
+            sync.column = sync.column.saturating_add(state.shared.size.0 / 2);
+            return Some(vec![]);
+        }
+        KeyCode::Left if sync.detail.is_some() => {
+            sync.column = sync.column.saturating_sub(state.shared.size.0 / 2);
+            return Some(vec![]);
+        }
+        KeyCode::PageUp => {
+            sync.scroll = sync
+                .scroll
+                .saturating_sub(state.shared.size.1.saturating_sub(2));
+            return Some(vec![]);
+        }
+        KeyCode::PageDown => {
+            sync.scroll = sync
+                .scroll
+                .saturating_add(state.shared.size.1.saturating_sub(2));
+            return Some(vec![]);
+        }
+        _ => (),
+    }
+    let action = keymap::action(ViewId::Sync, key)?;
+    let id = sync.selected_id()?.to_owned();
+    let last = sync.status.as_ref()?.parked.len() - 1;
+    match action {
+        Action::Up => sync.selected = sync.selected.saturating_sub(1),
+        Action::Down => sync.selected = (sync.selected + 1).min(last),
+        Action::First => sync.selected = 0,
+        Action::Last => sync.selected = last,
+        Action::Open => return Some(sync.conflict(id, ConflictAction::Show)),
+        Action::Restore => return Some(sync.conflict(id, ConflictAction::Restore)),
+        Action::Delete => {
+            state.prompt = Some(Prompt::confirm(
+                ViewId::Sync,
+                "drop",
+                &format!("drop parked conflict {id}?"),
+            ));
+            sync.confirming = Some(id);
+        }
+        _ => return None,
+    }
+    sync.detail = None;
+    let row = 5 + sync.status.as_ref()?.pending.len() + sync.selected;
+    sync.scroll = u16::try_from(row)
+        .unwrap_or(u16::MAX)
+        .saturating_sub(state.shared.size.1.saturating_sub(2));
+    Some(vec![])
+}
+
 /// Draws the local status and the two versions of an opened conflict.
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let sync = &state.sync;
     let mut lines = vec!["Sync".to_string()];
     if let Some(c) = &sync.detail {
         lines.push(format!("{}  {}", c.meta.path, c.meta.id));
+        lines.push(format!("Parked at: {}", c.meta.at));
+        lines.push(format!(
+            "Base: {}",
+            c.meta
+                .base
+                .map_or_else(|| "absent".into(), |h| h.to_string())
+        ));
+        lines.push(format!("Local: {}", c.meta.local));
+        lines.push(format!("Remote: {}", c.meta.remote));
         for field in &c.meta.conflicts {
             lines.push(format!(
                 "{}: {} → {}",
@@ -325,5 +352,15 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         .count()
         .saturating_sub(usize::from(area.height));
     let scroll = sync.scroll.min(u16::try_from(last).unwrap_or(u16::MAX));
-    frame.render_widget(Paragraph::new(text).scroll((scroll, 0)), area);
+    frame.render_widget(
+        Paragraph::new(text).scroll((
+            scroll,
+            if sync.detail.is_some() {
+                sync.column
+            } else {
+                0
+            },
+        )),
+        area,
+    );
 }
