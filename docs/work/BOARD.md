@@ -112,7 +112,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-45 | Sync page | L | §10.2, §5.5 | todo | |
 | WP-46 | End-to-end scenarios | H | §6, §7 | todo | |
 | WP-50 | Blob serving | L | §8 | todo | |
-| WP-51 | Archiver | H | §8, §5.6 | sent back | `f021924` passed workspace gates but refused legacy-encoded plain text because ureq transcoded its bytes. Astra (high) is authorized to disable that transport feature and decode explicitly only when transforming HTML/CSS. Independent review before merge. |
+| WP-51 | Archiver | H | §8, §5.6 | sent back | `8624594` preserves legacy text and standalone CSS byte-for-byte. Sol is reviewing the implementation. The orchestrator's workspace run failed at `tests/command.rs:131`; the same tests passed alone. Astra is fixing the scheduler-sensitive helper test before merge. |
 | WP-52 | Archive in the front ends | M | §8, §6, §9, §10.2 | todo | The dashboard uses the built-in fetcher whenever private network access is disabled (§8). |
 | WP-60 | Review | R | all | todo | |
 | WP-61 | Fix wave | M or H | per finding | todo | |
