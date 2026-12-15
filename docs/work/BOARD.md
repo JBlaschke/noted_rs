@@ -97,7 +97,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-14 | Workflows and configuration | L | §4.4, §4.5 | merged | `d5aa3fd`; discovery fix `161df8a`. Both §4.5 examples parse. Discovery requires an exactly spelled regular `noted.toml`; a two-store probe with WP-12 confirmed discovery and open agree on a case-insensitive filesystem. On `main`: fmt, Clippy, docs, 192 tests and the locked Rust 1.88 macOS build passed. |
 | WP-15 | Event log | L | §4.6 | merged | Gates re-run by the orchestrator: ok (66 tests). `to_line` writes `at` in whole seconds; a `moved` line without a `parent` key is skipped; extra keys of a known type are ignored. |
 | WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | merged | `7ed6e01`, Sol approved `44380e9`. Version-checked item and history updates, full-file editor saves, stale sibling anchors, silent archive retries, and ordered reparenting of size-limited children. On integrated `main`: 301 distinct tests passed, two opt-ins ignored, fmt, Clippy, docs and a locked macOS build with confirmed rustc 1.88.0. |
-| WP-17 | Local commands | M | §6, §9 (glyphs) | running | `wp/17`, from `7ed6e01`. |
+| WP-17 | Local commands | M | §6, §9 (glyphs) | merged | `c6fc6bd`. The offline CLI milestone works through the real binary: init, custom workflows, nested notes/todos, stage edits, tree progress, resources, editor saves and doctor. Closing an unchanged workflow preserves hand-written TOML and the journal. On `main`: fmt, Clippy, docs and confirmed Rust 1.88 build passed; 311 distinct tests passed on each of macOS and arm64 Linux, two opt-ins ignored. |
 | WP-20 | TUI architecture | H | §5.6, §9 | running | `wp/20`, from `7ed6e01`. |
 | WP-21 | Tree view | M | §9 | todo | |
 | WP-22 | Todos view | M | §9 | todo | |
@@ -117,7 +117,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-45 | Sync page | L | §10.2, §5.5 | todo | |
 | WP-46 | End-to-end scenarios | H | §6, §7, §11 | todo | A core-only probe at `506b412` merged a laptop rename with a server stage tick (progress 1/1, both events retained); divergent titles produced one conflict with the server value. Still verify the §11 case through the TUI and web form: a single manual sync, matching stores, conflict parking and recovery. Needs the TUI views, WP-33 and WP-44. |
 | WP-50 | Blob serving | L | §8 | todo | |
-| WP-51 | Archiver | H | §8, §5.6 | merged | `95391f3`, Sol approved `a9f9d20`. Follow-up `wp/51-helper` in review at `dcf8311`: a short-lived macOS helper could mask the archive size error with `EPERM` during cleanup (3/80 runs on the old code). The owner verified the fix in 300 runs. |
+| WP-51 | Archiver | H | §8, §5.6 | merged | `95391f3`; helper-exit follow-up `c9a841c` (Sol approved `dcf8311`). The formerly intermittent oversize error passed 300 owner and 150 independent macOS runs, and ordinary wrapper workers were cleaned up on success and failure. At the follow-up merge, 303 workspace tests passed on each of macOS and arm64 Linux (two opt-ins ignored). |
 | WP-52 | Archive in the front ends | M | §8, §6, §9, §10.2 | todo | The dashboard uses the built-in fetcher whenever private network access is disabled (§8). |
 | WP-60 | Review | R | all | todo | |
 | WP-61 | Fix wave | M or H | per finding | todo | |
