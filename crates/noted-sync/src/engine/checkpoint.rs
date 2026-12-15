@@ -133,6 +133,11 @@ impl Run<'_> {
                     Ok(bytes)
                 })
                 .transpose()?;
+            // A recovered Adopt may already have been confirmed by an older client, which
+            // did not record whether it inferred that confirmation from matching hashes.
+            if !matches!(cp.step, Step::Pull { .. }) {
+                self.preserve_match(&cp.path, bytes.as_deref())?;
+            }
             if !self.opts.dry_run {
                 cp.confirm(self.store)?;
             }
@@ -163,12 +168,7 @@ impl Run<'_> {
         // A future return to the original precondition can let a delayed request succeed
         // even after a retry was acknowledged. Retain exact bytes, including recreations.
         self.preserve(&cp.path, self.base_bytes(&cp.path)?.as_deref())?;
-        if observed {
-            let live = self.local(&cp.path)?;
-            if hash(&live) != cp.target {
-                self.preserve(&cp.path, live.as_ref().map(|(b, _)| b.as_slice()))?;
-            }
-        } else {
+        if !observed {
             // Publish before freeing the shared slot. An empty feed only says "not yet".
             self.remember(&cp.path, position, cp.target)?;
         }

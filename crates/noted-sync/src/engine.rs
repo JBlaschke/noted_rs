@@ -620,6 +620,7 @@ impl Run<'_> {
         if self.matches_attempt(p, seq, r) {
             // The server journal now contains the attempted version. Only move the base:
             // even an exact local reversion to the old base represents a subsequent edit.
+            self.preserve_match(p, bytes)?;
             self.commit_base(p, bytes)?;
             return Ok(true);
         }
@@ -824,7 +825,7 @@ impl Run<'_> {
                 Err(e) => return Err(transfer_error(p, e)),
             }
             if self.at_risk(p, planned) {
-                self.preserve(p, bytes)?;
+                self.preserve_match(p, bytes)?;
             }
             cp.confirm(self.store)?;
             self.adopt(p, bytes)?;

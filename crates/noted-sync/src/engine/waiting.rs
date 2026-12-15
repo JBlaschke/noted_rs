@@ -149,6 +149,24 @@ impl Run<'_> {
         Ok(())
     }
 
+    // A match establishes identical bytes, not who wrote them. Save both versions before
+    // adopting the match can let the next conditional push replace the remote version.
+    pub(super) fn preserve_match(
+        &self,
+        path: &DocPath,
+        remote: Option<&[u8]>,
+    ) -> Result<(), SyncError> {
+        if !self.opts.dry_run {
+            self.preserve(path, remote)?;
+            let local = self.local(path)?;
+            let working = local.as_ref().map(|(b, _)| b.as_slice());
+            if working != remote {
+                self.preserve(path, working)?;
+            }
+        }
+        Ok(())
+    }
+
     // Protocol v1 has hashes, not request IDs. An independent identical write, overlapping
     // requests, or a return to the original precondition can make attribution impossible.
     // A content-addressed preimage also represents absence; it survives disposal of sync/.

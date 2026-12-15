@@ -903,6 +903,92 @@ fn settling_one_late_write_does_not_acknowledge_a_different_queued_write() {
 }
 
 #[test]
+fn matching_phone_put_and_delete_remain_recoverable_after_another_push() {
+    for deferred in [false, true] {
+        for delete in [false, true] {
+            let site = Site::new();
+            let path = DocPath::events(&ItemId::generate());
+            let base = b"original\n";
+            let phone = b"matching phone version\xff";
+            let local = b"subsequent local version\xfe";
+            write(&site.server, &path, base);
+            let laptop = site.clone("laptop");
+            let request = if delete {
+                laptop.delete(&path, Expect::Any, "laptop").unwrap();
+                Call::Delete(path.clone())
+            } else {
+                write(&laptop, &path, phone);
+                Call::Put(path.clone())
+            };
+            let unsent = Probe::new(&site.remote, |c, _, after| {
+                if !after && *c == request {
+                    return Err(RemoteError::Transport("not delivered".into()));
+                }
+                Ok(())
+            });
+            assert!(sync(&laptop, &unsent, &options()).is_err());
+            if deferred {
+                write(&laptop, &path, base);
+                assert_eq!(
+                    sync(&laptop, &site.remote, &options()).unwrap().pending,
+                    std::slice::from_ref(&path)
+                );
+            }
+            write(&laptop, &path, local);
+            let condition = Expect::Hash(Hash::of(base));
+            let evidence = laptop
+                .state_dir()
+                .join("conflicts/unacknowledged")
+                .join(path.as_str());
+            let matched = if delete {
+                site.server.delete(&path, condition, "phone").unwrap();
+                evidence.join("absent")
+            } else {
+                site.server.write(&path, phone, condition, "phone").unwrap();
+                evidence.join(Hash::of(phone).to_string())
+            };
+            let before = tree(laptop.dir());
+            let head = site.server.head_seq();
+            let dry = sync(
+                &laptop,
+                &site.remote,
+                &SyncOptions {
+                    dry_run: true,
+                    ..options()
+                },
+            )
+            .unwrap();
+            assert_eq!(tree(laptop.dir()), before);
+            assert_eq!(site.server.head_seq(), head);
+
+            // Failure to publish the matched version must precede adoption or a conditional push.
+            fs::create_dir_all(&matched).unwrap();
+            assert!(sync(&laptop, &site.remote, &options()).is_err());
+            assert_eq!(site.server.head_seq(), head);
+            assert_eq!(
+                read_base(&laptop, &path).unwrap().as_deref(),
+                Some(base.as_slice())
+            );
+            fs::remove_dir(&matched).unwrap();
+            let done = sync(&laptop, &site.remote, &options()).unwrap();
+            assert_eq!(done.actions, dry.actions);
+            assert!(done.parked.is_empty() && done.pending.is_empty());
+            assert_eq!(bytes(&site.server, &path), local);
+            write(&laptop, &path, b"next edit\n");
+            assert_eq!(sync(&laptop, &site.remote, &options()).unwrap().pushed, 1);
+            assert_eq!(
+                fs::read(matched).unwrap(),
+                if delete { &[] } else { phone.as_slice() }
+            );
+            assert_eq!(
+                fs::read(evidence.join(Hash::of(local).to_string())).unwrap(),
+                local
+            );
+        }
+    }
+}
+
+#[test]
 fn repeated_unanswered_writes_bound_attempts_and_deduplicate_recovery_bytes() {
     let site = Site::new();
     let path = DocPath::events(&ItemId::generate());

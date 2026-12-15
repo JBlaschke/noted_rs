@@ -1832,11 +1832,13 @@ before the file system is touched.
    evicted attempt, or from a legacy checkpoint without a position. Where attribution fails,
    use the last confirmed base and the ordinary merge rules.
 
-   For recovery in these ambiguous cases, keep exact preimages under
-   `.noted/conflicts/unacknowledged/PATH/SHA256`: the original precondition, a later working
-   version when recovery recognizes a write, and working bytes displaced or subsequently
-   acknowledged while at risk. `absent` is an empty marker for a missing file, distinct from the hash of an empty
-   document. Copies are bounded by the document limit and identical versions share one file.
+   Before adopting an apparent acknowledgment, preserve **both** the verified remote version
+   and the current local version under `.noted/conflicts/unacknowledged/PATH/SHA256`. This
+   keeps an independent writer's identical bytes recoverable even after a later push replaces
+   them. The same directory holds the original precondition and working bytes displaced or
+   acknowledged while at risk. A DELETE or a missing local file is represented by `absent`,
+   an empty marker distinct from the hash of a zero-byte document. Copies are bounded by the
+   document limit and identical versions share one file.
    These are recovery copies, not parked merge conflicts. To restore one, copy it back to its
    document path (or delete that document for `absent`) and sync the resulting local edit.
    Dry-run projects resolution without creating, consuming or changing recovery files.
