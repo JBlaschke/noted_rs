@@ -1,14 +1,12 @@
 //! Three-way merge of docs (§7.3). Pure and total: it reads no file and never fails.
 
-// Stub of WP-00: WP-40 implements this directory and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 pub mod item;
 pub mod jsonl;
 pub mod toml;
 
 use serde::{Deserialize, Serialize};
 
+use crate::limits::MAX_DOC_BYTES;
 use crate::path::DocKind;
 
 /// The result of a merge.
@@ -38,5 +36,57 @@ pub struct Conflict {
 /// Laws: `merge3(k, b, x, b) == x`, `merge3(k, b, b, y) == y`, `merge3(k, b, x, x) == x`, each
 /// without conflicts.
 pub fn merge3(kind: DocKind, base: Option<&[u8]>, local: &[u8], remote: &[u8]) -> Merged {
-    todo!()
+    if local == remote || Some(remote) == base {
+        return clean(local);
+    }
+    if Some(local) == base {
+        return clean(remote);
+    }
+    let merged = match kind {
+        DocKind::Item => item::merge(base, local, remote),
+        DocKind::Config | DocKind::Workflow => toml::merge(base, local, remote),
+        DocKind::Events => jsonl::merge(base, local, remote),
+        DocKind::BlobMeta => return clean(remote),
+    };
+    if merged.bytes.len() as u64 > MAX_DOC_BYTES {
+        return unmergeable(local, remote);
+    }
+    merged
+}
+
+fn clean(bytes: &[u8]) -> Merged {
+    Merged {
+        bytes: bytes.to_vec(),
+        conflicts: Vec::new(),
+    }
+}
+
+fn unmergeable(local: &[u8], remote: &[u8]) -> Merged {
+    Merged {
+        bytes: remote.to_vec(),
+        conflicts: vec![Conflict {
+            key: "*".into(),
+            local: Some(String::from_utf8_lossy(local).into_owned()),
+            remote: Some(String::from_utf8_lossy(remote).into_owned()),
+        }],
+    }
+}
+
+/// The scalar rule, also used for optional keys (where absence is itself a value).
+fn choose<T>(
+    local: T,
+    remote: T,
+    equal: bool,
+    local_at_base: bool,
+    remote_at_base: bool,
+    conflict: impl FnOnce(),
+) -> T {
+    if equal || local_at_base {
+        return remote;
+    }
+    if remote_at_base {
+        return local;
+    }
+    conflict();
+    remote
 }
