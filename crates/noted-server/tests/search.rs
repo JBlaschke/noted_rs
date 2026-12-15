@@ -166,7 +166,7 @@ async fn signed_in_search_ranks_hits_and_links_to_items() {
     let item = text(get(&app, &links[0].0, cookie).await).await;
     assert!(
         Document::from(item)
-            .select("header h1")
+            .select("main h1")
             .text()
             .contains("Quartz <plans>")
     );

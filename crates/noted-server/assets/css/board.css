@@ -2,6 +2,6 @@
 .todo-stages .stage-row, .item-actions {
   border-top: 1px solid var(--line); padding-block: .5rem;
 }
-.stage-row > form { display: inline-flex; max-width: 100%; }
+.stage-row > form { display: inline-flex; vertical-align: bottom; margin-inline-end: .35rem; max-width: 100%; }
 .stage-row [role=checkbox]::before { content: '☐ '; }
 .stage-row [role=checkbox][aria-checked=true]::before { content: '☑ '; }

@@ -448,7 +448,7 @@ fn actions(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination:
             a href={"/tree/" (item.id)} { "Browse subtree" }
             @for (action, peer) in ["up", "down"].into_iter().zip(peers(index, item)) {
                 @if let Some(peer) = peer {
-                    form method="post" action={(path) "/move"} {
+                    form data-protect-focus method="post" action={(path) "/move"} {
                         (fields(user, hash))
                         input type="hidden" name="neighbour" value=(peer);
                         input type="hidden" name="parent" value=(item.parent.map(|p| p.to_string()).unwrap_or_default());
@@ -456,14 +456,14 @@ fn actions(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination:
                     }
                 }
             }
-            form method="post" action={(path) "/move"} {
+            form data-protect-focus method="post" action={(path) "/move"} {
                 (fields(user, hash))
                 label { "New parent" (parent_select(index, destination)) }
                 button name="action" value="to" { "Move" }
             }
             @for (name, mode, caption) in confirmations {
                 @let ids = affected(index, item.id, mode);
-                details {
+                details data-protect-open {
                     summary { (caption) }
                     p { "Affected items:" } (links(index, &ids))
                     form method="post" action={(path) "/delete"} {
@@ -485,41 +485,33 @@ fn detail(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination: 
         },
     );
     html! {
-        div.tree-layout {
-            article.item-content data-item=(item.id) {
-                nav aria-label="Breadcrumb" {
-                    a href="/tree" { "Tree" }
-                    @for e in index.ancestors(&item.id).iter().filter_map(|id| index.get(id)) {
-                        " / " (tree::item_link(e))
-                    }
-                    " / " (&item.title)
-                }
-                h2 { (&item.title) } p { (item.tags.join(", ")) }
-                @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
-                @let subtree = index.rollup(&item.id);
-                @if subtree.total != 0 {
-                    label.progress-label.subtree-progress data-subtree-progress { "This subtree: " (layout::progress(subtree)) }
-                }
-                (todos::stage_controls(user, item, hash))
-                section.markdown { (Html::from_already_escaped(markdown)) }
-                h2 { "Resources" }
-                ul.resources { @for r in &item.resources {
-                    li {
-                        @if let Ok(url) = url::Url::parse(&r.url) && matches!(url.scheme(), "http" | "https") {
-                            a href=(url.as_str()) { (r.title.as_deref().unwrap_or(&r.url)) }
-                        } @else { (&r.url) }
-                        @if let Some(note) = &r.note { " " (note) }
-                        @if let Some(archive) = r.archive { " " a href={"/blobs/" (archive)} { "archived copy" } }
-                        form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/archive"} {
-                            (fields(user, hash)) button { "Archive link" }
-                        }
-                    }
-                } }
-                (resource_form(user, item.id, hash, &ResourceForm::default()))
-                section.backlinks { h2 { "Backlinks" } (links(index, index.backlinks(&item.id))) }
-                section.children { h2 { "Children" } (links(index, index.children(&item.id))) }
-                (actions(index, item, hash, user, destination))
+        article.item-content.card data-item=(item.id) {
+            (layout::breadcrumb(index, &item.id, &item.title))
+            p { (item.tags.join(", ")) }
+            @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
+            @let subtree = index.rollup(&item.id);
+            @if subtree.total != 0 {
+                label.progress-label.subtree-progress data-subtree-progress { "This subtree: " (layout::progress(subtree)) }
             }
+            (todos::stage_controls(user, item, hash))
+            section.markdown { (Html::from_already_escaped(markdown)) }
+            h2 { "Resources" }
+            ul.resources { @for r in &item.resources {
+                li {
+                    @if let Ok(url) = url::Url::parse(&r.url) && matches!(url.scheme(), "http" | "https") {
+                        a href=(url.as_str()) { (r.title.as_deref().unwrap_or(&r.url)) }
+                    } @else { (&r.url) }
+                    @if let Some(note) = &r.note { " " (note) }
+                    @if let Some(archive) = r.archive { " " a href={"/blobs/" (archive)} { "archived copy" } }
+                    form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/archive"} {
+                        (fields(user, hash)) button { "Archive link" }
+                    }
+                }
+            } }
+            (resource_form(user, item.id, hash, &ResourceForm::default()))
+            section.backlinks { h2 { "Backlinks" } (links(index, index.backlinks(&item.id))) }
+            section.children { h2 { "Children" } (links(index, index.children(&item.id))) }
+            (actions(index, item, hash, user, destination))
         }
     }
 }

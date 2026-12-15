@@ -58,6 +58,7 @@ label:has(input:is([type=checkbox],[type=radio])) { min-width: var(--target); mi
 .badge.ok { --tone: var(--ok); } .badge.warn { --tone: var(--warn); }
 .badge.info { --tone: var(--info); } .badge.bad { --tone: var(--bad); }
 .item-ref, .breadcrumb, .filters, .tags { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+.breadcrumb a { text-align: center; }
 .breadcrumb, .kind, .due { color: var(--muted); font-size: .85rem; }
 .overdue { color: var(--bad); }
 .filters a, .tags a { text-decoration: none; border: 1px solid var(--line); border-radius: 999px; background: var(--card); padding: .15rem .7rem; font-size: .85rem; }

@@ -6,13 +6,12 @@ import {tmpdir} from 'node:os';
 import {spawn} from 'node:child_process';
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 
-
 const [origin, out, ...specs] = process.argv.slice(2);
 if (!out || !specs.length) throw Error('expected URL OUTPUT and at least one shot; see usage at top');
 const shots = specs.map(spec => {
   const [name, path, w, h, ...flags] = spec.split('|');
   const width = Number(w), height = Number(h);
-  if (!/^[\w-]+$/.test(name) || !path?.startsWith('/') || new URL(path, origin).origin !== new URL(origin).origin ||
+  if (!name || /[/\\]/.test(name) || !path?.startsWith('/') || new URL(path, origin).origin !== new URL(origin).origin ||
       ![width, height].every(n => Number.isSafeInteger(n) && n > 0) || flags.some(f => !['dark','touch'].includes(f))) {
     throw Error(`invalid shot: ${spec}`);
   }

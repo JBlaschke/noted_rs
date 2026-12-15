@@ -125,7 +125,7 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
                         button { "Set status" }
                     }
                 };
-                section.stage-row data-stage-row {
+                section.stage-row data-stage-row=(&stage.id) {
                     h3 { (&stage.name) }
                     @if let Some(note) = &stage.note { p { (note) } }
                     @if !simple { (status_form) }
@@ -136,9 +136,9 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
                             role=[simple.then_some("checkbox")] aria-checked=[simple.then_some(checked)]
                             aria-label=[simple.then_some("Done")] { "Done" }
                     }
-                    details {
+                    details data-protect-open {
                         @if simple {
-                            summary { "Stage options: " span.stage-status-text data-status-text { (stage.status) } }
+                            summary { "Stage options: " span.stage-status-text { (stage.status) } }
                             (status_form)
                         } @else { summary { "Edit stage" } }
                         @for (action, label, text) in [("rename", "Name", stage.name.as_str()),

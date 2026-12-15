@@ -8,7 +8,7 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use noted_archive::Fetch;
-use noted_core::{Change, DocKind, Index, Store, limits};
+use noted_core::{Change, DocKind, Index, Store, StoreError, limits};
 use noted_sync::{Remote, SyncError};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -50,7 +50,7 @@ struct CachedIndex {
 }
 
 impl CachedIndex {
-    fn refresh(&mut self, store: &Store) -> Result<(), noted_core::StoreError> {
+    fn refresh(&mut self, store: &Store) -> Result<(), StoreError> {
         let head = store.plan_head()?;
         while self.seq < head {
             let page = store.changes_since(self.seq, limits::MAX_CHANGE_PAGE)?;
@@ -227,9 +227,17 @@ impl AppState {
         &self.inner.config
     }
 
-    /// The index at the newest change the server has seen.
-    pub fn index(&self) -> Arc<Index> {
-        self.inner.index.lock().expect("index lock").index.clone()
+    /// Returns a snapshot including every write accepted before this call.
+    pub async fn index(&self) -> Result<Arc<Index>, StoreError> {
+        let store = self.store().clone();
+        let cache = self.inner.index.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut cache = cache.lock().expect("index lock");
+            cache.refresh(&store)?;
+            Ok(cache.index.clone())
+        })
+        .await
+        .expect("index worker exited unexpectedly")
     }
 
     /// Runs `f` with the store and the current index on a blocking thread (D19).
@@ -382,15 +390,10 @@ async fn refresh_dashboard_index(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if !req.uri().path().starts_with("/static/") && req.uri().path() != "/healthz" {
-        let store = state.store().clone();
-        let cache = state.inner.index.clone();
-        let refreshed =
-            tokio::task::spawn_blocking(move || cache.lock().expect("index lock").refresh(&store))
-                .await;
-        if !matches!(refreshed, Ok(Ok(()))) {
-            return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
+    if req.extensions().get::<crate::SignedIn>().is_some()
+        && let Err(error) = state.index().await
+    {
+        return crate::pages::layout::PageError::Store(error).into_response();
     }
     next.run(req).await
 }

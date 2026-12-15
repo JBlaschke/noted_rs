@@ -90,7 +90,7 @@ try {
   const bodyPath = '/items/' + bodyId;
   await phone.go(bodyPath + '/edit');
   await phone.js(`document.querySelector('[name=title]').value = 'Body byte check'; document.querySelector('form[data-draft] button').click()`);
-  await phone.until(`document.querySelector('.item-content h2')?.textContent === 'Body byte check'`);
+  await phone.until(`document.querySelector('main h1')?.textContent === 'Body byte check'`);
   assert.equal(await storedBody(), originalBody);
   await phone.go(bodyPath + '/edit');
   await phone.js(`const body = document.querySelector('textarea'); body.value = body.value.replace('\\\\0', '�'); document.querySelector('form[data-draft] button').click()`);
@@ -139,7 +139,7 @@ try {
       const status = scheme === 'light' ? 'blocked' : 'in_progress';
       await phone.js(`${select}.value='${status}'; ${select}.form.querySelector('button').click()`);
       await phone.until(`${select}?.selectedOptions[0].defaultSelected && ${select}.value === '${status}'`);
-      console.log(`${width}/${scheme}: width ${width}, controls >=44x44, tabs reachable, native POST ${status}`);
+      console.log(`${width}/${scheme}: width ${width}, fine targets >=24x24, touch targets >=44x44, navigation reachable, native POST ${status}`);
     }
   }
 
@@ -216,7 +216,7 @@ try {
   await phone.go('/items/new?kind=todo');
   await phone.js(`document.querySelector('[name=title]').value = 'Phone checklist';
     document.querySelector('form[data-draft] button').click()`);
-  await phone.until(`document.querySelector('.item-content h2')?.textContent === 'Phone checklist' &&
+  await phone.until(`document.querySelector('main h1')?.textContent === 'Phone checklist' &&
     document.readyState === 'complete' && document.querySelector('[data-message]')`);
   await phone.js(`const stageName = document.querySelector('[data-stages] > form [name=text]');
     const original = stageName.form.elements.hash.value;

@@ -5,7 +5,11 @@
 //! `.values`, `.msgbox`, `.errors`, `.flash`, `.progress`, `.tags`, `.item-ref`, and tables.
 //! Enhancement hooks: `data-live` (refreshable region), `data-draft` (protected form),
 //! `data-stage-form`, `data-advance-form`, `data-autosubmit`, and `data-tree-node`.
-//! Acknowledged stage writes can refresh `data-stages`, `data-stage-row`, `data-status-text`,
+//! Give independent live regions stable, unique names. `data-item` is the item id,
+//! `data-stage-row` the stage id; `data-protect-open` and `data-protect-focus` guard
+//! an open editor/confirmation or focused move form. The script sets `data-message`
+//! on its status region and `data-comparison` on a rejected POST's comparison.
+//! Acknowledged stage writes can refresh `data-stages`, `data-stage-row`,
 //! `data-item-actions` and `data-subtree-progress` without disturbing open forms.
 
 use axum::http::StatusCode;
@@ -13,13 +17,13 @@ use axum::response::{IntoResponse, Response};
 use maud::{DOCTYPE, Html, html};
 use noted_archive::ArchiveError;
 use noted_core::ops::OpError;
-use noted_core::{Entry, Index, Kind, Progress, StageStatus, StoreError, TodoState};
+use noted_core::{Entry, Index, ItemId, Kind, Progress, StageStatus, StoreError, TodoState};
 use noted_sync::SyncError;
 use std::sync::Arc;
 
 use crate::auth::SignedIn;
 
-/// The entries of the tab bar.
+/// Dashboard destinations marked by the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     /// `/board`
@@ -32,7 +36,7 @@ pub enum Tab {
     Search,
     /// `/sync`; shown only when the store has a remote.
     Sync,
-    /// `/workflows`; shown in the place of Sync when the store has no remote.
+    /// `/workflows`
     Workflows,
     /// `/items/new`
     Add,
@@ -50,7 +54,7 @@ pub struct Dashboard {
 /// What the frame of a page needs.
 #[derive(Debug, Clone)]
 pub struct Layout<'a> {
-    /// The page title, shown in the top bar and in `<title>`.
+    /// The page title, shown in the content heading and in `<title>`.
     pub title: &'a str,
     /// The tab to mark as current.
     pub tab: Option<Tab>,
@@ -108,7 +112,6 @@ pub fn page(layout: &Layout<'_>, content: Html) -> Html {
                 @if layout.user.is_some() { nav.tab-bar aria-label="Dashboard" {
                     (primary) (link(Tab::Add, "/items/new", "New"))
                 } }
-
             }
         }
     }
@@ -152,30 +155,62 @@ pub fn board_state(entry: &Entry) -> Option<BoardState> {
     })
 }
 
-fn badge(tone: &str, text: &str) -> Html {
-    html! { span.badge class=(tone) { (text) } }
+// Keep the words in native selects and column headings identical to their badges.
+struct Badge {
+    tone: &'static str,
+    glyph: &'static str,
+    words: &'static str,
+}
+
+impl Badge {
+    fn stage(status: StageStatus) -> Self {
+        let (tone, glyph, words) = match status {
+            StageStatus::NotStarted => ("neutral", "○", "Not started"),
+            StageStatus::InProgress => ("info", "◐", "In progress"),
+            StageStatus::Blocked => ("bad", "⊘", "Blocked"),
+            StageStatus::Done => ("ok", "●", "Done"),
+            StageStatus::Skipped => ("warn", "⊖", "Skipped"),
+        };
+        Self { tone, glyph, words }
+    }
+
+    fn state(state: BoardState) -> Self {
+        match state {
+            BoardState::NotStarted => Self::stage(StageStatus::NotStarted),
+            BoardState::InProgress => Self::stage(StageStatus::InProgress),
+            BoardState::Blocked => Self::stage(StageStatus::Blocked),
+            BoardState::Done => Self::stage(StageStatus::Done),
+            BoardState::Cancelled => Self {
+                tone: "warn",
+                glyph: "⊖",
+                words: "Cancelled",
+            },
+        }
+    }
+
+    fn render(self) -> Html {
+        html! { span.badge class=(self.tone) { (self.glyph) " " (self.words) } }
+    }
+}
+
+/// The human-readable status for a stage selector.
+pub fn stage_words(status: StageStatus) -> &'static str {
+    Badge::stage(status).words
+}
+
+/// The human-readable todo state for a column heading.
+pub fn state_words(state: BoardState) -> &'static str {
+    Badge::state(state).words
 }
 
 /// Renders the glyph and human-readable stage status.
 pub fn stage_badge(status: StageStatus) -> Html {
-    match status {
-        StageStatus::NotStarted => badge("neutral", "○ Not started"),
-        StageStatus::InProgress => badge("info", "◐ In progress"),
-        StageStatus::Blocked => badge("bad", "⊘ Blocked"),
-        StageStatus::Done => badge("ok", "● Done"),
-        StageStatus::Skipped => badge("warn", "⊖ Skipped"),
-    }
+    Badge::stage(status).render()
 }
 
 /// Renders a todo's derived board state as a badge.
 pub fn state_badge(state: BoardState) -> Html {
-    match state {
-        BoardState::NotStarted => stage_badge(StageStatus::NotStarted),
-        BoardState::InProgress => stage_badge(StageStatus::InProgress),
-        BoardState::Blocked => stage_badge(StageStatus::Blocked),
-        BoardState::Done => stage_badge(StageStatus::Done),
-        BoardState::Cancelled => badge("warn", "⊖ Cancelled"),
-    }
+    Badge::state(state).render()
 }
 
 /// An accessible glyph for a note or a todo.
@@ -196,12 +231,12 @@ pub fn item_ref(index: &Index, entry: &Entry) -> Html {
 }
 
 /// A path of titles from Tree to the current item.
-pub fn breadcrumb(index: &Index, entry: &Entry) -> Html {
+pub fn breadcrumb(index: &Index, id: &ItemId, title: &str) -> Html {
     html! { nav.breadcrumb aria-label="Breadcrumb" { a href="/tree" { "Tree" }
-        @for ancestor in index.ancestors(&entry.id).iter().filter_map(|id| index.get(id)) {
+        @for ancestor in index.ancestors(id).iter().filter_map(|id| index.get(id)) {
             span aria-hidden="true" { "/" } a href={"/items/" (ancestor.id)} { (&ancestor.title) }
         }
-        span aria-hidden="true" { "/" } span aria-current="page" { (&entry.title) }
+        span aria-hidden="true" { "/" } span aria-current="page" { (title) }
     } }
 }
 
@@ -278,8 +313,7 @@ pub fn not_implemented(what: &str, tab: Tab, store: Dashboard) -> Response {
     response
 }
 
-// Stub handlers have no layout arguments. The page-session layer supplies the
-// normal signed-in frame until each page begins rendering its own content.
+// The page-session layer supplies the signed-in frame for a pending page.
 #[derive(Clone)]
 pub(crate) struct PendingPage {
     title: String,

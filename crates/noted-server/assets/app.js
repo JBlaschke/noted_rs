@@ -33,8 +33,8 @@
     if (event.target.matches('[data-autosubmit]')) event.target.form?.requestSubmit();
   });
   function protectedPage() {
-    return drafts.size || document.activeElement?.closest('form[action$="/move"]') ||
-      main.querySelector('[data-draft], details[open]:not([data-tree-node]), [role=alert]');
+    return drafts.size || document.activeElement?.closest('[data-protect-focus]') ||
+      main.querySelector('[data-draft], [data-protect-open][open], [role=alert]');
   }
 
   // Restore focus by the action and control, not the position of a row in a changing list.
@@ -54,7 +54,7 @@
 
   function holdsDraft(node) {
     return [...drafts.keys()].some(form => node.contains(form)) ||
-      node.matches('[data-draft]') || node.querySelector('[data-draft], details[open], form[action$="/move"] :focus');
+      node.matches('[data-draft]') || node.querySelector('[data-draft], [data-protect-open][open], [data-protect-focus] :focus');
   }
 
   // Reconcile the acknowledged item without touching filters or other items' drafts.
@@ -74,8 +74,7 @@
         if (old && replacement && !holdsDraft(old)) old.replaceWith(replacement);
       }
       for (const row of article.querySelectorAll('[data-stage-row]')) {
-        const action = row.querySelector('form').getAttribute('action');
-        const current = fresh.querySelector(`form[action="${CSS.escape(action)}"]`)?.closest('[data-stage-row]');
+        const current = fresh.querySelector(`[data-stage-row="${CSS.escape(row.dataset.stageRow)}"]`);
         if (!current) continue;
         if (!holdsDraft(row)) row.replaceWith(current);
         else {
@@ -91,7 +90,6 @@
         if (replacement && !drafts.has(control)) control.replaceWith(replacement);
       }
     }
-
   }
 
   async function refresh() {
@@ -105,27 +103,31 @@
     const before = revision;
     try {
       const response = await fetch(url, {cache: 'no-store'});
+      const {ok} = response;
       const page = new DOMParser().parseFromString(await response.text(), 'text/html');
       if (leaving || comparisonOpen || location.href !== url || writing || pending) return;
       const protect = protectedPage() || before !== revision;
       if (protect && (!acknowledged.size || response.redirected)) { message.textContent = changed; return; }
       if (response.redirected) { location.assign(response.url); return; }
       const next = page.querySelector('main');
-      if (!response.ok || !next || !page.querySelector('script[src="/static/app.js"]')) throw Error();
+      if (!ok || !next || !page.querySelector('script[src="/static/app.js"]')) throw Error();
       const active = document.activeElement;
       const controls = 'a[href], summary, input, button, textarea, select';
       const key = main.contains(active) ? focusKey(active) : null;
       const top = main.scrollTop;
+      restoreTree(next);
+      const regions = main.querySelectorAll('[data-live]');
+      for (const [index, region] of regions.entries()) {
+        if (protect && holdsDraft(region)) continue;
+        const fresh = region.dataset.live
+          ? next.querySelector(`[data-live="${CSS.escape(region.dataset.live)}"]`)
+          : next.querySelectorAll('[data-live]')[index];
+        if (fresh) region.replaceWith(fresh.cloneNode(true));
+      }
       if (protect) {
         for (const path of acknowledged) refreshItem(path, next);
       } else {
-        restoreTree(next);
-        const regions = main.querySelectorAll('[data-live]');
         if (!regions.length && main.hasAttribute('data-live')) main.replaceChildren(...next.childNodes);
-        else for (const region of regions) {
-          const fresh = next.querySelector(`[data-live="${CSS.escape(region.dataset.live)}"]`);
-          if (fresh) region.replaceWith(fresh);
-        }
         document.title = page.title;
         const csrf = page.querySelector('header [name=csrf]');
         if (csrf) for (const field of document.querySelectorAll('header [name=csrf]')) field.value = csrf.value;
@@ -162,13 +164,15 @@
     const submittedAt = ++revision;
     try {
       const response = await fetch(form.action, {method: 'POST', body, headers: {Accept: 'application/json'}});
+      const {ok} = response;
       if (leaving) return;
-      if (advance && response.redirected && response.ok && new URL(response.url).pathname !== '/login') {
-        drafts.delete(form);
+      if (advance && response.redirected && ok && new URL(response.url).pathname !== '/login') {
+        if (drafts.get(form) === draft) drafts.delete(form);
+        acknowledged.add(new URL(form.action).pathname.replace(/\/advance$/, ''));
         pending = true;
         return;
       }
-      if (response.redirected && !(advance && [409, 422].includes(response.status))) {
+      if (response.redirected) {
         nativeStages = true;
         if (protectedPage()) message.textContent = 'session changed — sign in again to submit';
         else location.assign(response.url);
@@ -192,13 +196,13 @@
         message.textContent = response.status === 409 ? 'stage changed — compare versions below' : 'review the invalid stage change below';
         return;
       }
-      if (!response.ok) throw Error();
-      const answer = await response.json();
-      if (answer.stage !== stage[2] || !answer.hash || !answer.status || !answer.state ||
-          !Number.isInteger(answer.progress?.done) || !Number.isInteger(answer.progress.total)) throw Error();
+      if (!ok) throw Error();
+      const {stage: saved, hash, status, state, progress} = await response.json();
+      if (saved !== stage[2] || !hash || !status || !state ||
+          !Number.isInteger(progress?.done) || !Number.isInteger(progress.total)) throw Error();
       if (drafts.get(form) === draft) drafts.delete(form);
       if (leaving) return;
-      const options = form.closest('details');
+      const options = form.closest('[data-protect-open]');
       if (options && revision === submittedAt && !holdsDraft(options) &&
           (!options.contains(document.activeElement) || form.contains(document.activeElement))) {
         options.open = false;
@@ -213,7 +217,7 @@
     } finally {
       writing = false;
       for (const button of buttons) button.disabled = false;
-      if (!leaving && document.activeElement === document.body && focusedButton?.matches('[data-stage-form] button')) {
+      if (!leaving && document.activeElement === document.body && focusedButton?.matches(':is([data-stage-form],[data-advance-form]) button')) {
         focusedButton.focus({preventScroll: true});
       }
       if (message.textContent === 'saving stage…') message.textContent = 'stage saved';
