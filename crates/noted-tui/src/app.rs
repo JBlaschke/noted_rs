@@ -737,6 +737,7 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
             messages.push_back(Msg::Tick(jiff::Timestamp::now()));
             tick = Instant::now();
         }
+        let mut editor_size = None;
         let redraw = process_messages(
             &mut state,
             &mut store_io,
@@ -745,13 +746,28 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
             |effect| match effect {
                 Effect::Edit(id, hash) => {
                     term.suspend()?;
-                    let result = edit_draft(&store, &id, hash, &opts.actor, term::run_editor);
-                    term.resume()?;
-                    terminal.clear()?;
-                    Ok(Some(Msg::Edited {
+                    let result =
+                        edit_draft(&store, &id, hash, &opts.actor, term::run_editor, |error| {
+                            term.resume()?;
+                            reset_editor_frame(&mut terminal)?;
+                            let choice = ask_reopen(&term, &mut terminal, error)?;
+                            if matches!(choice, DraftChoice::Reopen) {
+                                term.suspend()?;
+                            }
+                            Ok(choice)
+                        });
+                    if matches!(result, Ok(Msg::Quit)) || term.interrupted() {
+                        return Ok(Some(Msg::Quit));
+                    }
+                    if !term::is_active() {
+                        term.resume()?;
+                    }
+                    reset_editor_frame(&mut terminal)?;
+                    editor_size = Some(terminal.size()?);
+                    Ok(Some(result.unwrap_or_else(|e| Msg::Edited {
                         id,
-                        result: result.map_err(|e| e.to_string()),
-                    }))
+                        result: Err(e.to_string()),
+                    })))
                 }
                 Effect::Job(job) => {
                     worker.submit(job);
@@ -764,6 +780,14 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
         )?;
         if state.quit || term.interrupted() {
             break;
+        }
+        if let Some(size) = editor_size
+            && (size.width, size.height) != state.shared.size
+        {
+            messages.push_back(Msg::Resize {
+                width: size.width,
+                height: size.height,
+            });
         }
         if redraw {
             terminal.draw(|frame| view(&state, frame))?;
@@ -838,13 +862,74 @@ fn terminal_effect(store: &Store, effect: Effect) -> anyhow::Result<()> {
     Ok(())
 }
 
+enum DraftChoice {
+    Reopen,
+    Cancel,
+    Quit,
+}
+
+fn reset_editor_frame(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> {
+    // Invalidate the pre-editor frame without querying the cursor position (which can
+    // block on a terminal reply while the user is answering the prompt).
+    crossterm::execute!(
+        io::stdout(),
+        crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
+    )?;
+    *terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    Ok(())
+}
+
+fn ask_reopen(
+    term: &term::Term,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    error: &str,
+) -> io::Result<DraftChoice> {
+    loop {
+        terminal.draw(|frame| {
+            let [reason, question] =
+                Layout::vertical([Constraint::Fill(1), Constraint::Length(2)]).areas(frame.area());
+            frame.render_widget(
+                Paragraph::new(error).wrap(ratatui::widgets::Wrap { trim: false }),
+                reason,
+            );
+            frame.render_widget(
+                Paragraph::new("reopen this draft? [y] yes  [n] cancel  [q] quit")
+                    .wrap(ratatui::widgets::Wrap { trim: false }),
+                question,
+            );
+        })?;
+        loop {
+            if term.interrupted() {
+                return Ok(DraftChoice::Quit);
+            }
+            if !event::poll(Duration::from_millis(50))? {
+                continue;
+            }
+            match event::read()? {
+                Event::Resize(..) => break,
+                Event::Key(k) if k.kind == KeyEventKind::Press => match (k.code, k.modifiers) {
+                    (KeyCode::Char('c'), KeyModifiers::CONTROL)
+                    | (KeyCode::Char('q'), KeyModifiers::NONE) => return Ok(DraftChoice::Quit),
+                    (KeyCode::Char('y'), KeyModifiers::NONE) => return Ok(DraftChoice::Reopen),
+                    (KeyCode::Char('n') | KeyCode::Esc, KeyModifiers::NONE) => {
+                        return Ok(DraftChoice::Cancel);
+                    }
+                    _ => (),
+                },
+                _ => (),
+            }
+        }
+    }
+}
+
 fn edit_draft(
     store: &Store,
     id: &ItemId,
     expected: Hash,
     actor: &str,
-    editor: impl FnOnce(&std::path::Path) -> io::Result<()>,
-) -> anyhow::Result<()> {
+    mut editor: impl FnMut(&std::path::Path) -> io::Result<()>,
+    mut ask: impl FnMut(&str) -> io::Result<DraftChoice>,
+) -> anyhow::Result<Msg> {
     let (bytes, hash) = store
         .read(&noted_core::DocPath::item(id))?
         .ok_or_else(|| anyhow::anyhow!("item {id} not found"))?;
@@ -852,13 +937,36 @@ fn edit_draft(
     let dir = tempfile::tempdir()?;
     let path = dir.path().join(format!("{id}.md"));
     std::fs::write(&path, bytes)?;
-    editor(&path)?;
-    let mut draft = Vec::new();
-    std::fs::File::open(path)?
-        .take(noted_core::limits::MAX_DOC_BYTES + 1)
-        .read_to_end(&mut draft)?;
-    ops::save_edited_item(store, id, &draft, expected, actor)?;
-    Ok(())
+    loop {
+        editor(&path)?;
+        let mut draft = Vec::new();
+        std::fs::File::open(&path)?
+            .take(noted_core::limits::MAX_DOC_BYTES + 1)
+            .read_to_end(&mut draft)?;
+        let error = if draft.len() as u64 > noted_core::limits::MAX_DOC_BYTES {
+            anyhow::anyhow!(
+                "draft exceeds the {} byte limit",
+                noted_core::limits::MAX_DOC_BYTES
+            )
+        } else {
+            match ops::save_edited_item(store, id, &draft, expected, actor) {
+                Ok(_) => {
+                    return Ok(Msg::Edited {
+                        id: *id,
+                        result: Ok(()),
+                    });
+                }
+                Err(e @ (OpError::Invalid(_) | OpError::Cycle { .. })) => e.into(),
+                Err(OpError::NotFound(parent)) if parent != *id => OpError::NotFound(parent).into(),
+                Err(e) => return Err(e.into()),
+            }
+        };
+        match ask(&error.to_string())? {
+            DraftChoice::Reopen => continue,
+            DraftChoice::Cancel => return Err(error),
+            DraftChoice::Quit => return Ok(Msg::Quit),
+        }
+    }
 }
 
 impl State {
@@ -1162,38 +1270,160 @@ mod tests {
         .unwrap();
         let path = noted_core::DocPath::item(&id);
         let (original, hash) = store.read(&path).unwrap().unwrap();
-        edit_draft(&store, &id, hash, "editor", |draft| {
-            assert!(!draft.starts_with(store.dir()));
-            assert_eq!(std::fs::read(draft)?, original);
-            let updated = String::from_utf8(original.clone())
-                .unwrap()
-                .replace("Initial title", "New title")
-                .replace("original body", "new body");
-            std::fs::write(draft, updated)
-        })
+        edit_draft(
+            &store,
+            &id,
+            hash,
+            "editor",
+            |draft| {
+                assert!(!draft.starts_with(store.dir()));
+                assert_eq!(std::fs::read(draft)?, original);
+                let updated = String::from_utf8(original.clone())
+                    .unwrap()
+                    .replace("Initial title", "New title")
+                    .replace("original body", "new body");
+                std::fs::write(draft, updated)
+            },
+            |_| panic!("valid draft"),
+        )
         .unwrap();
         let (item, hash) = ops::load_item(&store, &id).unwrap();
         assert_eq!(item.title, "New title");
         assert_eq!(item.body, "new body\n");
-        let err = edit_draft(&store, &id, hash, "editor", |draft| {
-            ops::update_item(
-                &store,
-                &id,
-                ItemPatch {
-                    title: Some("Concurrent change".into()),
-                    ..Default::default()
-                },
-                Expect::Hash(hash),
-                "other",
-            )
-            .unwrap();
-            std::fs::write(draft, &original)
-        })
+        let err = edit_draft(
+            &store,
+            &id,
+            hash,
+            "editor",
+            |draft| {
+                ops::update_item(
+                    &store,
+                    &id,
+                    ItemPatch {
+                        title: Some("Concurrent change".into()),
+                        ..Default::default()
+                    },
+                    Expect::Hash(hash),
+                    "other",
+                )
+                .unwrap();
+                std::fs::write(draft, &original)
+            },
+            |_| panic!("a stale save is final"),
+        )
         .unwrap_err();
         assert!(err.downcast_ref::<OpError>().unwrap().is_stale());
         assert_eq!(
             ops::load_item(&store, &id).unwrap().0.title,
             "Concurrent change"
         );
+    }
+
+    #[test]
+    fn invalid_draft_can_be_corrected_declined_or_go_stale_between_attempts() {
+        for outcome in ["correct", "decline", "concurrent"] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::init(dir.path(), "notebook").unwrap();
+            let (id, _) = ops::create_item(
+                &store,
+                &Index::default(),
+                NewItem {
+                    title: "Before".into(),
+                    ..Default::default()
+                },
+                "test",
+            )
+            .unwrap();
+            let path = noted_core::DocPath::item(&id);
+            let history = noted_core::DocPath::events(&id);
+            let (original, hash) = store.read(&path).unwrap().unwrap();
+            let before_log = store.read(&history).unwrap();
+            let before_seq = store.head_seq();
+            let mut outside = None;
+            let mut previous = None;
+            let mut prompts = 0;
+            let result = edit_draft(
+                &store,
+                &id,
+                hash,
+                "editor",
+                |draft| {
+                    if let Some(first) = &previous {
+                        assert_eq!(draft, first);
+                        assert_eq!(std::fs::read(draft)?, b"unfinished paper notes\n");
+                        std::fs::write(
+                            draft,
+                            String::from_utf8(original.clone())
+                                .unwrap()
+                                .replace("Before", "Corrected"),
+                        )
+                    } else {
+                        previous = Some(draft.to_owned());
+                        std::fs::write(draft, b"unfinished paper notes\n")
+                    }
+                },
+                |error| {
+                    assert_eq!(prompts, 0, "unexpected second retry prompt: {error}");
+                    prompts += 1;
+                    assert_eq!(store.read(&path).unwrap().unwrap().0, original);
+                    assert_eq!(store.read(&history).unwrap(), before_log);
+                    assert_eq!(store.head_seq(), before_seq);
+                    if outcome == "concurrent" {
+                        ops::update_item(
+                            &store,
+                            &id,
+                            ItemPatch {
+                                title: Some("Outside".into()),
+                                ..Default::default()
+                            },
+                            Expect::Hash(hash),
+                            "other",
+                        )
+                        .unwrap();
+                        outside = Some((
+                            store.read(&path).unwrap(),
+                            store.read(&history).unwrap(),
+                            store.head_seq(),
+                        ));
+                    }
+                    Ok(if outcome == "decline" {
+                        DraftChoice::Cancel
+                    } else {
+                        DraftChoice::Reopen
+                    })
+                },
+            );
+            assert_eq!(prompts, 1);
+            assert!(!previous.unwrap().exists());
+            match outcome {
+                "correct" => {
+                    assert!(matches!(result, Ok(Msg::Edited { result: Ok(()), .. })));
+                    assert_eq!(ops::load_item(&store, &id).unwrap().0.title, "Corrected");
+                }
+                "decline" => {
+                    assert!(result.is_err());
+                    assert_eq!(store.head_seq(), before_seq);
+                    assert_eq!(store.read(&history).unwrap(), before_log);
+                    assert_eq!(store.read(&path).unwrap().unwrap().0, original);
+                }
+                _ => {
+                    assert!(
+                        result
+                            .unwrap_err()
+                            .downcast_ref::<OpError>()
+                            .unwrap()
+                            .is_stale()
+                    );
+                    assert_eq!(
+                        (
+                            store.read(&path).unwrap(),
+                            store.read(&history).unwrap(),
+                            store.head_seq()
+                        ),
+                        outside.unwrap()
+                    );
+                }
+            }
+        }
     }
 }
