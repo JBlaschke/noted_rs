@@ -769,9 +769,12 @@ Rules:
 * `changes_since(n, limit)` returns, per path, only the newest change with `seq > n`, ordered by
   `seq`, at most `limit` and at most `limits::MAX_CHANGE_PAGE`.
 * `reconcile` compares every doc on disk with the newest journal entry for its path and journals
-  the differences with actor `fs` (`ACTOR_FS`). `index.json` (size and mtime per file) lets it
-  skip hashing unchanged files. It runs at `open` and, debounced by 200 ms, when the file
-  watcher reports a change under the store. The watcher starts with the first `subscribe`.
+  the differences with actor `fs` (`ACTOR_FS`). `list` and `reconcile` hash the bytes of every
+  doc on each scan. Even size, inode and subsecond mtime and ctime together can stay unchanged
+  across an in-place edit. The schema-1 `index.json` records scan results; comparing it to the
+  fresh scan avoids an unnecessary cache rewrite. Reconcile runs at `open` and, debounced by
+  200 ms, when the file watcher reports a change under the store. The watcher starts with the
+  first `subscribe`.
 * `put_blob` and `BlobWriter::finish` are idempotent and atomic. Neither writes the description
   doc; the caller writes `DocPath::blob_meta(h)` with `Store::write`.
 * Several processes may use one store at once (TUI, `noted serve`, CLI). An individual write or
@@ -862,10 +865,8 @@ Details for store callers:
   from current directory entries; directory timestamps do not validate a spelling or a miss.
   On Linux, large batches reuse directory positions to check names of docs and staged files.
   Each existing component is checked live; a missing or obsolete position is not proof of absence.
-  The content hash cache is separate: files with whole-second mtimes are rehashed to catch
-  same-length in-place edits on HFS+. `list` and `reconcile` hash even malformed and oversized
-  docs; `read` returns the raw bytes up to the
-  doc limit, and `TooLarge` above it. A torn journal line without its final LF is discarded
+  `list` and `reconcile` hash even malformed and oversized docs; `read` returns the raw bytes
+  up to the doc limit, and `TooLarge` above it. A torn journal line without its final LF is discarded
   under the lock; an invalid complete line or sequence gap is an error. Only an explicit
   `"hash":null` is a tombstone; omitting `hash` is invalid.
   For other damaged docs, including changes advertised by reconcile, strict mutation returns
