@@ -205,7 +205,7 @@ pub struct ServeArgs {
     #[arg(long, value_name = "ADDR")]
     pub bind: Option<String>,
     /// The server configuration file [default: $NOTED_CONFIG, else
-    /// <store>/.noted/server.toml]
+    /// .noted/server.toml in the store]
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
     /// Accept this Host name too (reverse proxy, tunnel); may be repeated
@@ -502,7 +502,7 @@ pub struct DoctorArgs {
 #[derive(Debug, Args)]
 pub struct ServerArgs {
     /// The server configuration file [default: $NOTED_CONFIG, else
-    /// <store>/.noted/server.toml]
+    /// .noted/server.toml in the store]
     #[arg(long, global = true, value_name = "FILE")]
     pub config: Option<PathBuf>,
     /// What to do.
