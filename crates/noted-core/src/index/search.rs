@@ -4,6 +4,52 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::ItemId;
 
+pub(super) fn query(index: &super::Index, query: &str, limit: usize) -> Vec<SearchHit> {
+    use nucleo_matcher::{
+        Matcher, Utf32Str,
+        pattern::{Atom, AtomKind, CaseMatching, Normalization},
+    };
+    let query = query.trim();
+    if limit == 0 || query.is_empty() {
+        return Vec::new();
+    }
+    let atom = Atom::new(
+        query,
+        CaseMatching::Ignore,
+        Normalization::Smart,
+        AtomKind::Fuzzy,
+        false,
+    );
+    let folded = query.to_lowercase();
+    let mut matcher = Matcher::default();
+    let mut buf = Vec::new();
+    let mut hits = Vec::new();
+    for (&id, e) in &index.entries {
+        let (field, score, snippet) =
+            if let Some(score) = atom.score(Utf32Str::new(&e.title, &mut buf), &mut matcher) {
+                (HitField::Title, u32::from(score), None)
+            } else if let Some(tag) = e.tags.iter().find(|t| t.to_lowercase().contains(&folded)) {
+                (HitField::Tag, 0, Some(tag.clone()))
+            } else if let Some(line) = index.bodies[&id]
+                .lines()
+                .find(|l| l.to_lowercase().contains(&folded))
+            {
+                (HitField::Body, 0, Some(line.chars().take(120).collect()))
+            } else {
+                continue;
+            };
+        hits.push(SearchHit {
+            id,
+            field,
+            score,
+            snippet,
+        });
+    }
+    hits.sort_by_key(|h| (h.field as u8, std::cmp::Reverse(h.score), h.id));
+    hits.truncate(limit);
+    hits
+}
+
 /// Where a search hit was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
