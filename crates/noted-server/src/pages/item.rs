@@ -142,6 +142,17 @@ enum ResourceAction {
     Archive(String, ArchiveForm),
 }
 
+impl ResourceAction {
+    fn submitted(&self) -> Html {
+        match self {
+            Self::Add(form) => {
+                html! { fieldset { legend { "Submitted link" } (resource_inputs(form)) } }
+            }
+            Self::Archive(rid, _) => html! { p { "Archive resource: " (rid) } },
+        }
+    }
+}
+
 async fn resource_post(
     state: AppState,
     user: SignedIn,
@@ -152,14 +163,29 @@ async fn resource_post(
     let fetcher = state.fetcher();
     let remote = state.has_remote();
     state.blocking(move |store, _| {
-        let (item, current) = load(store, id)?;
         let raw_hash = match &action {
             ResourceAction::Add(f) => &f.hash,
             ResourceAction::Archive(_, f) => &f.hash,
         };
+        let missing = |added: bool| {
+            if !raw_hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) {
+                return Err(PageError::NotFound);
+            }
+            Ok(page(layout::Tab::Tree, "Deleted item", &user, remote, StatusCode::CONFLICT, html! {
+                p role="alert" {
+                    @if added { "Link added before deletion. " }
+                    "This item no longer exists. Copy the submitted data below to recover it."
+                }
+                (action.submitted()) p { "Version: " (raw_hash.as_deref().unwrap_or_default()) }
+            }))
+        };
+        let (item, current) = match load(store, id) {
+            Err(PageError::NotFound) => return missing(false),
+            result => result?,
+        };
         let mut added = false;
         let mut apply = || -> Result<(), PageError> {
-            let (rid, url, previous, hash) = match &action {
+            let (rid, url, hash) = match &action {
                 ResourceAction::Add(f) => {
                     let new = ops::NewResource {
                         url: f.url.clone(),
@@ -173,12 +199,12 @@ async fn resource_post(
                     if f.archive.is_none() {
                         return Ok(());
                     }
-                    (rid, f.url.as_str(), None, change.hash.ok_or(PageError::NotFound)?)
+                    (rid, f.url.as_str(), change.hash.ok_or(PageError::NotFound)?)
                 }
                 ResourceAction::Archive(rid, _) => {
                     let r = item.resource(rid)
                         .ok_or_else(|| PageError::BadRequest("unknown resource".into()))?;
-                    (rid.clone(), r.url.as_str(), r.archive, current)
+                    (rid.clone(), r.url.as_str(), current)
                 }
             };
             let mut options = noted_archive::ArchiveOptions::from_config(&store.config()?.archive, allow_private);
@@ -186,19 +212,10 @@ async fn resource_post(
                 options.command.clear();
             }
             let archived = noted_archive::archive_url_with(store, url, &options, fetcher.as_ref())?;
-            if previous != Some(archived.blob) {
-                ops::set_archive(
-                    store, &id, &rid, &archived.blob, archived.title.as_deref(),
-                    Expect::Hash(hash), &user.actor,
-                )?;
-            } else {
-                let (_, observed) = load(store, id)?;
-                if hash != observed {
-                    return Err(OpError::Store(noted_core::StoreError::Stale {
-                        path: noted_core::DocPath::item(&id), current: Some(observed),
-                    }).into());
-                }
-            }
+            ops::set_archive(
+                store, &id, &rid, &archived.blob, archived.title.as_deref(),
+                Expect::Hash(hash), &user.actor,
+            )?;
             Ok(())
         };
         let issue = match expected(raw_hash, current) {
@@ -211,11 +228,13 @@ async fn resource_post(
                 Err(e) => return Err(e),
             }
         };
-        let (item, hash) = load(store, id)?;
+        let (item, hash) = match load(store, id) {
+            Err(PageError::NotFound) => return missing(added),
+            result => result?,
+        };
         let submitted = match &action {
             ResourceAction::Add(f) if !added => resource_form(&user, id, hash, f),
-            ResourceAction::Add(f) => html!{p { "URL: " (&f.url) " Title: " (&f.title) " Archive: " (f.archive.is_some()) }},
-            ResourceAction::Archive(rid, _) => html!{p { "Archive resource: " (rid) }},
+            _ => action.submitted(),
         };
         Ok(page(layout::Tab::Tree, &item.title, &user, remote, issue.0, html!{
             p role="alert" { @if added {"link added; "} (issue.1) }
@@ -229,11 +248,17 @@ fn resource_form(user: &SignedIn, id: ItemId, hash: Hash, form: &ResourceForm) -
     html! {
         form method="post" action={"/items/" (id) "/resources"} {
             (fields(user, hash))
-            label { "URL" input name="url" type="url" value=(&form.url) required; }
-            label { "Title" input name="title" value=(&form.title); }
-            label { input type="checkbox" name="archive" checked[form.archive.is_some()]; "Archive now" }
+            (resource_inputs(form))
             button { "Add link" }
         }
+    }
+}
+
+fn resource_inputs(form: &ResourceForm) -> Html {
+    html! {
+        label { "URL" input name="url" type="url" value=(&form.url) required; }
+        label { "Title" input name="title" value=(&form.title); }
+        label { input type="checkbox" name="archive" checked[form.archive.is_some()]; "Archive now" }
     }
 }
 

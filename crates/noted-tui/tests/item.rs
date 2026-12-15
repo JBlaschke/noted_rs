@@ -1,3 +1,6 @@
+#[cfg(unix)]
+#[path = "../../../tests/archive_history.rs"]
+mod archive_history;
 mod common;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -339,6 +342,22 @@ fn canned_archive_runs_on_worker_and_opens_cached_bytes() {
         .read_to_string(&mut bytes)
         .unwrap();
     assert_eq!(bytes, "<p>offline fixture</p>");
+    let item = ops::load_item(&store, &id).unwrap().0;
+    let rid = &item.resources.last().unwrap().id;
+    let count = archive_history::backdate_archive(&store, &id, rid);
+    drive(&mut state, &store, [reload(&store)]);
+    assert_eq!(keys(&mut state, &store, "o"), [Effect::OpenBlob(*hash)]);
+    assert_eq!(archive_history::archive_events(&store, &id, rid), count);
+    let jobs = keys(&mut state, &store, "x");
+    let [Effect::Job(refresh)] = jobs.as_slice() else {
+        panic!("expected refresh job")
+    };
+    worker.submit(refresh.clone());
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Msg::ArchiveDone { result: Ok(_), .. }
+    ));
+    assert_eq!(archive_history::archive_events(&store, &id, rid), count + 1);
 }
 
 #[test]

@@ -1,4 +1,6 @@
 //! Browser form round trips through guard, session, router and core ops.
+#[path = "../../../tests/archive_history.rs"]
+mod archive_history;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -194,6 +196,7 @@ async fn resource_forms_recover_from_refusal_and_edit_during_download() {
     #[derive(Default)]
     struct Canned {
         edit: Mutex<Option<(Store, ItemId)>>,
+        delete: Mutex<Option<(Store, ItemId)>>,
         fail: std::sync::atomic::AtomicBool,
     }
     impl Fetch for Canned {
@@ -215,6 +218,16 @@ async fn resource_forms_recover_from_refusal_and_edit_during_download() {
                         ..Default::default()
                     },
                     noted_core::Expect::Hash(hash),
+                    "other",
+                )
+                .unwrap();
+            }
+            if let Some((store, id)) = self.delete.lock().unwrap().take() {
+                ops::delete_item(
+                    &store,
+                    &noted_core::Index::build(&store).unwrap(),
+                    &id,
+                    ops::DeleteMode::Subtree,
                     "other",
                 )
                 .unwrap();
@@ -270,10 +283,19 @@ async fn resource_forms_recover_from_refusal_and_edit_during_download() {
     assert!(item.resources[0].archive.is_none());
     b.submit(&Form::read(&stale, ".resources button"), 303)
         .await;
-    let doc = b.get(&path).await;
     let before = ops::load_item(&b.store, &id).unwrap();
+    let first = &before.0.resources[0];
+    let count = archive_history::backdate_archive(&b.store, &id, &first.id);
+    let doc = b.get(&path).await;
     b.submit(&Form::read(&doc, ".resources button"), 303).await;
-    assert_eq!(ops::load_item(&b.store, &id).unwrap(), before);
+    assert_eq!(
+        ops::load_item(&b.store, &id).unwrap().0.resources[0].archive,
+        first.archive
+    );
+    assert_eq!(
+        archive_history::archive_events(&b.store, &id, &first.id),
+        count + 1
+    );
     assert!(doc.select(&format!(".resources a[href='{URL}']")).exists());
     let blob = doc
         .select(".resources a[href^='/blobs/']")
@@ -283,6 +305,60 @@ async fn resource_forms_recover_from_refusal_and_edit_during_download() {
         .await
         .unwrap();
     assert_eq!(&bytes[..], b"offline bytes");
+    assert_eq!(
+        archive_history::archive_events(&b.store, &id, &first.id),
+        count + 1
+    );
+
+    let fresh = b.get(&path).await;
+    let mut add = Form::read(&fresh, "form[action$='/resources'] button");
+    add.set("url", URL);
+    add.set("title", "Draft title");
+    *fetch.delete.lock().unwrap() = Some((b.store.clone(), id));
+    let gone = document(b.submit(&add, 409).await).await;
+    assert!(
+        gone.select("[role=alert]")
+            .text()
+            .contains("Link added before deletion")
+    );
+    assert_eq!(
+        gone.select("fieldset input[name=url]")
+            .attr("value")
+            .unwrap()
+            .as_ref(),
+        URL
+    );
+    assert_eq!(
+        gone.select("fieldset input[name=title]")
+            .attr("value")
+            .unwrap()
+            .as_ref(),
+        "Draft title"
+    );
+    assert!(
+        gone.select("fieldset input[name=archive][checked]")
+            .exists()
+    );
+    assert!(!gone.select("form[action$='/resources']").exists());
+
+    let seq = b.store.head_seq();
+    let gone = document(
+        b.submit(&Form::read(&fresh, ".resources button"), 409)
+            .await,
+    )
+    .await;
+    assert!(gone.select("p").text().contains(&first.id));
+    add.values.remove("archive");
+    let gone = document(b.submit(&add, 409).await).await;
+    assert!(!gone.select("[role=alert]").text().contains("Link added"));
+    assert!(
+        gone.select("fieldset input[name=archive]:not([checked])")
+            .exists()
+    );
+    add.values.remove("hash");
+    b.submit(&add, 404).await;
+    b.request("GET", &path, "", 404).await;
+    assert_eq!(b.store.head_seq(), seq);
 }
 
 #[tokio::test]
