@@ -1855,11 +1855,14 @@ before the file system is touched.
    delete-slot appearance establishes the deletion. **Changed:** SYNC-1: for a write, clear
    any old receipt before publishing its plan. Under the store lock, publish the receipt
    after the checked rename (or checked identical write) and before the journal append.
-   A missing install slot alone proves nothing: with no matching receipt preserve and report
-   the current version, confirmed base and checkpoint remote version (absence distinct from
-   empty), then re-plan from the confirmed base unless the planned result is already live. On
-   restart adopt the installed pull's remote base without modifying the live path; otherwise
-   re-evaluate the local edit or finish the published park. The slot and document must be on
+   **Changed:** SYNC-1: a matching receipt for this plan proves the write even if an obsolete
+   file occupies the slot. If the receipt is missing or mismatched, or a slot contradicts it,
+   preserve and report the current version, confirmed base, checkpoint remote version (absence
+   distinct from empty), any verified staged result and any published park. With a receipt,
+   adopt the remote base and keep later live edits. Without one, a result already live needs
+   no second write; otherwise re-plan from the confirmed base. To finish an unchanged parked
+   draft, reuse only staged bytes with the planned hash, or recompute and verify that result
+   from the park and base. The slot and document must be on
    the same filesystem. For legacy pull plans that lack this witness, save the base, current
    local and checkpoint remote bytes (or absence) as recovery copies before applying the old
    recovery rules. Preview inspects the same evidence without consuming it.

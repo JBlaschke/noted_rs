@@ -3,16 +3,29 @@
 //! retire the descriptor first so an orphaned payload is harmless.
 
 use std::fs::{self, File};
+use std::io::Read;
+use std::path::Path;
 
 use noted_core::store::fsio::write_atomic;
 use noted_core::{DocPath, Hash, ItemId, Store};
 use serde::{Deserialize, Serialize};
 
 use super::{ActionKind, Run, SyncError, hash};
+use crate::conflicts::ParkedContent;
 use crate::state::{self, invalid, optional};
 
 const INTENT: &str = "sync/inflight.json";
 const PAYLOAD: &str = "sync/inflight.bytes";
+
+// Obsolete private files, including oversized ones, are not checkpoint evidence.
+fn candidate_bytes(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, SyncError> {
+    let Some(file) = optional(File::open(path))? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= limit).then_some(bytes))
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Removal {
@@ -70,6 +83,31 @@ pub(super) struct Checkpoint {
 }
 
 impl Checkpoint {
+    fn published_park(&self, store: &Store) -> Result<Option<ParkedContent>, SyncError> {
+        let (Step::Install {
+            parked: Some(id), ..
+        }
+        | Step::Pull {
+            parked: Some(id), ..
+        }) = &self.step
+        else {
+            return Ok(None);
+        };
+        match crate::conflicts::content(store, id) {
+            Ok(record)
+                if self.path == record.meta.path && self.target == Some(record.meta.remote) =>
+            {
+                Ok(Some(record))
+            }
+            Ok(_) => Err(invalid(
+                &store.state_dir().join(INTENT),
+                "parked merge does not match checkpoint",
+            )),
+            Err(SyncError::NoSuchConflict(_)) => Ok(None), // interrupted before publication
+            Err(e) => Err(e),
+        }
+    }
+
     fn payload(&self, store: &Store) -> Result<Option<Vec<u8>>, SyncError> {
         self.target
             .map(|h| {
@@ -207,46 +245,24 @@ impl Run<'_> {
                 "checkpoint belongs to a different store",
             ));
         }
+        let park = cp.published_park(self.store)?;
+        if let Some(record) = &park {
+            self.report.recovery.insert(
+                Path::new(noted_core::config::STATE_DIR)
+                    .join("conflicts")
+                    .join(&record.meta.id),
+            );
+        }
         let applied = match &cp.step {
             Step::Adopt | Step::AdoptRemoval(_) => true,
             Step::Push | Step::PushSince { .. } => self.recover_push(&cp, same_timeline_head)?,
+            Step::Install { result: None, .. } => self.store.pull_stage().try_exists()?,
             Step::Install {
-                result,
-                parked,
+                result: Some(result),
                 expects_receipt,
                 ..
-            } => {
-                let staged = self.store.pull_stage().try_exists()?;
-                if let Some(hash) = result
-                    && !staged
-                {
-                    let receipt = self.store.pull_receipt();
-                    let proof = optional(File::open(&receipt))?
-                        .map(|f| state::bounded(f, &receipt))
-                        .transpose()?;
-                    if *expects_receipt && proof.as_deref() == Some(hash.as_bytes()) {
-                        true
-                    } else {
-                        // Death between rename and receipt, a lost slot, or an older
-                        // checkpoint: absence alone cannot distinguish these outcomes.
-                        self.preserve_uncertain_pull(&cp)?;
-                        // Do not merge a live, already merged body a second time. With
-                        // differing bytes re-plan against the last confirmed ancestor.
-                        super::hash(&self.local(&cp.path)?) == Some(*hash)
-                    }
-                } else if result.is_none() {
-                    staged
-                } else if let Some(id) = parked {
-                    self.resume_park(id, &cp, *result)?
-                } else {
-                    false
-                }
-            }
-            Step::Pull {
-                result,
-                since,
-                parked,
-            } => {
+            } => self.recover_write(&cp, *result, *expects_receipt, park)?,
+            Step::Pull { result, since, .. } => {
                 // A later edit may have replaced the result (even with the original bytes).
                 // The coalesced change feed would hide our intermediate write in that case.
                 self.preserve_uncertain_pull(&cp)?;
@@ -257,8 +273,8 @@ impl Run<'_> {
                     )
                 {
                     true
-                } else if let Some(id) = parked {
-                    self.resume_park(id, &cp, *result)?
+                } else if let (Some(record), Some(result)) = (park, result) {
+                    self.resume_park(record, &cp, *result, None)?
                 } else {
                     false
                 }
@@ -294,6 +310,40 @@ impl Run<'_> {
             Checkpoint::clear(self.store)?;
         }
         Ok(())
+    }
+
+    fn recover_write(
+        &mut self,
+        cp: &Checkpoint,
+        result: Hash,
+        expects_receipt: bool,
+        park: Option<ParkedContent>,
+    ) -> Result<bool, SyncError> {
+        let confirmed = expects_receipt
+            && candidate_bytes(&self.store.pull_receipt(), result.as_bytes().len() as u64)?
+                .as_deref()
+                == Some(result.as_bytes());
+        let slot = self.store.pull_stage();
+        if confirmed && !slot.try_exists()? {
+            return Ok(true);
+        }
+
+        self.preserve_uncertain_pull(cp)?;
+        let staged = candidate_bytes(&slot, noted_core::limits::MAX_DOC_BYTES)?
+            .filter(|b| Hash::of(b) == result);
+        if let Some(bytes) = &staged {
+            // May be the only remaining copy of a compatible merge or checked no-op.
+            self.preserve(&cp.path, Some(bytes))?;
+        }
+        // A receipt certifies the write irrespective of what's now in the slot.
+        // An already-live result also needs no second merge or install.
+        if confirmed || hash(&self.local(&cp.path)?) == Some(result) {
+            Ok(true)
+        } else if let Some(record) = park {
+            self.resume_park(record, cp, result, staged)
+        } else {
+            Ok(false)
+        }
     }
 
     fn recover_push(&mut self, cp: &Checkpoint, head: Option<u64>) -> Result<bool, SyncError> {
@@ -342,51 +392,42 @@ impl Run<'_> {
 
     fn resume_park(
         &mut self,
-        id: &str,
+        record: ParkedContent,
         cp: &Checkpoint,
-        result: Option<Hash>,
+        result: Hash,
+        saved: Option<Vec<u8>>,
     ) -> Result<bool, SyncError> {
-        let record = match crate::conflicts::content(self.store, id) {
-            Ok(record) => record,
-            Err(SyncError::NoSuchConflict(_)) => return Ok(false), // interrupted before publication
-            Err(e) => return Err(e),
-        };
         if hash(&self.local(&cp.path)?) != Some(record.meta.local) {
             return Ok(false);
         }
         let path = &cp.path;
         let staged = matches!(cp.step, Step::Install { .. });
-        let bytes = if staged {
-            let stage = self.store.pull_stage();
-            state::bounded(File::open(&stage)?, &stage)?
+        let bytes = if let Some(bytes) = saved {
+            bytes
         } else {
-            noted_core::merge3(
+            let merged = noted_core::merge3(
                 path.kind(),
                 self.base_bytes(path)?.as_deref(),
                 &record.local,
                 &record.remote,
             )
-            .bytes
+            .bytes;
+            // A newer merge implementation need not reproduce a legacy plan.
+            if Hash::of(&merged) != result {
+                return Ok(false);
+            }
+            if staged && !self.opts.dry_run {
+                write_atomic(&self.store.pull_stage(), &merged)?;
+            }
+            merged
         };
-        let h = Hash::of(&bytes);
-        if !staged && Some(h) != result {
-            // A newer merge implementation need not reproduce a legacy plan. Leave
-            // its published park intact and evaluate today's inputs normally.
-            return Ok(false);
-        }
-        if path != &record.meta.path || cp.target != Some(record.meta.remote) || Some(h) != result {
-            return Err(invalid(
-                &self.store.state_dir().join(INTENT),
-                "parked merge does not match checkpoint",
-            ));
-        }
         if self.opts.dry_run {
-            self.projected.insert(path.clone(), Some((bytes, h)));
+            self.projected.insert(path.clone(), Some((bytes, result)));
         } else {
             let expect = noted_core::Expect::Hash(record.meta.local);
             let write = if staged {
                 self.store
-                    .install_pull(path, result, expect, &self.opts.actor)
+                    .install_pull(path, Some(result), expect, &self.opts.actor)
             } else {
                 self.store.write(path, &bytes, expect, &self.opts.actor)
             };
@@ -748,6 +789,206 @@ mod tests {
         assert_eq!(peer.0.read(&p).unwrap().unwrap().0, new);
         assert_eq!(client.read(&p).unwrap().unwrap().0, new);
         assert!(sync(&client, &peer, &opts).unwrap().actions.is_empty());
+    }
+
+    #[test]
+    fn checked_noop_receipt_belongs_to_the_plan_that_requested_it() {
+        for legacy in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let peer = Peer(Store::init(&dir.path().join("server"), "test").unwrap());
+            let path = DocPath::workflow("simple").unwrap();
+            let client = clone_store(&peer, &dir.path().join("client"), "test").unwrap();
+            let live = client.dir().join(path.as_str());
+            let base = fs::read_to_string(&live).unwrap();
+            let remote = base.replace("Done", "Ready");
+            let local = remote.replace("Simple", "Checklist");
+            let planned = noted_core::merge3(
+                path.kind(),
+                Some(base.as_bytes()),
+                local.as_bytes(),
+                remote.as_bytes(),
+            )
+            .bytes;
+            client
+                .write(&path, &planned, Expect::Any, "editor")
+                .unwrap();
+            peer.0
+                .write(&path, remote.as_bytes(), Expect::Any, "other")
+                .unwrap();
+            let journal = client.state_dir().join("changes.jsonl");
+            let before = fs::read(&journal).unwrap();
+            let opts = SyncOptions {
+                actor: "test".into(),
+                dry_run: false,
+                blobs: BlobPolicy::Lazy,
+            };
+            INTERRUPT.set(Some(if legacy { Point::Park } else { Point::Local }));
+            assert!(sync(&client, &peer, &opts).is_err());
+            assert_eq!(fs::read(journal).unwrap(), before);
+            if legacy {
+                let intent = client.state_dir().join(INTENT);
+                let mut old: serde_json::Value = state::read_json(&intent).unwrap().unwrap();
+                old["step"]["Install"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("expects_receipt");
+                state::write_json(&intent, &old).unwrap();
+                fs::write(client.pull_receipt(), Hash::of(&planned).as_bytes()).unwrap();
+            } else {
+                assert_eq!(
+                    fs::read(client.pull_receipt()).unwrap(),
+                    Hash::of(&planned).as_bytes()
+                );
+            }
+            fs::write(&live, &base).unwrap();
+            fs::write(client.pull_stage(), &planned).unwrap(); // even a matching slot cannot override a receipt
+            let report = sync(&client, &peer, &opts).unwrap();
+            let expected = if legacy { &remote } else { &base };
+            assert_eq!(fs::read(live).unwrap(), expected.as_bytes());
+            assert_eq!(peer.0.read(&path).unwrap().unwrap().0, expected.as_bytes());
+            let copies = client.dir().join(report.recovery.first().unwrap());
+            assert_eq!(
+                fs::read(copies.join(Hash::of(&planned).to_string())).unwrap(),
+                planned
+            );
+            assert!(sync(&client, &peer, &opts).unwrap().actions.is_empty());
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn stale_install_slot_preserves_workflow_edits_and_published_park() {
+        let opts = SyncOptions {
+            actor: "pull-test".into(),
+            dry_run: false,
+            blobs: BlobPolicy::Lazy,
+        };
+        for confirmed in [false, true] {
+            for live_version in ["parked", "reverted", "changed"] {
+                let dir = tempfile::tempdir().unwrap();
+                let peer = Peer(Store::init(&dir.path().join("server"), "test").unwrap());
+                let client = clone_store(&peer, &dir.path().join("client"), "test").unwrap();
+                let path = DocPath::workflow("simple").unwrap();
+                let live = client.dir().join(path.as_str());
+                let base = fs::read_to_string(&live).unwrap();
+                let draft = format!(
+                    "# handwritten draft\n{}",
+                    base.replace("Done", "Local done")
+                );
+                let remote = base.replace("Done", "Remote done");
+                client
+                    .write(&path, draft.as_bytes(), Expect::Any, "editor")
+                    .unwrap();
+                peer.0
+                    .write(&path, remote.as_bytes(), Expect::Any, "phone")
+                    .unwrap();
+                if confirmed {
+                    fail_journal_append(dir.path(), &client);
+                } else {
+                    // Same boundary as an installing rename denied after publishing the park.
+                    INTERRUPT.set(Some(Point::Park));
+                    assert!(sync(&client, &peer, &opts).is_err());
+                }
+                let (park, planned) =
+                    match state::read_json::<Checkpoint>(&client.state_dir().join(INTENT))
+                        .unwrap()
+                        .unwrap()
+                        .step
+                    {
+                        Step::Install {
+                            parked: Some(id),
+                            result: Some(hash),
+                            ..
+                        } => (id, hash),
+                        _ => panic!("missing parked write plan"),
+                    };
+                if confirmed {
+                    assert_eq!(fs::read(client.pull_receipt()).unwrap(), planned.as_bytes());
+                } else {
+                    assert!(!client.pull_receipt().exists());
+                    assert_eq!(Hash::of(&fs::read(client.pull_stage()).unwrap()), planned);
+                }
+                let working = match live_version {
+                    "parked" => draft.clone(),
+                    "reverted" => base.clone(),
+                    _ => format!(
+                        "# later outside edit\n{}",
+                        base.replace("Simple", "Renamed")
+                    ),
+                };
+                fs::write(&live, &working).unwrap();
+                fs::write(client.pull_stage(), b"unrelated obsolete slot").unwrap();
+
+                let before = file_tree(dir.path()); // includes both stores, journals and private files
+                let preview = sync(
+                    &Store::open_for_preview(client.dir()).unwrap(),
+                    &peer,
+                    &SyncOptions {
+                        dry_run: true,
+                        ..opts.clone()
+                    },
+                )
+                .unwrap();
+                assert_eq!(file_tree(dir.path()), before);
+                let done = sync(&Store::open(client.dir()).unwrap(), &peer, &opts).unwrap();
+                assert_eq!(preview.actions, done.actions);
+                assert_eq!(preview.recovery, done.recovery);
+                let expected = if confirmed {
+                    working.as_bytes().to_vec()
+                } else {
+                    noted_core::merge3(
+                        path.kind(),
+                        Some(base.as_bytes()),
+                        working.as_bytes(),
+                        remote.as_bytes(),
+                    )
+                    .bytes
+                };
+                assert_eq!(
+                    fs::read(&live).unwrap(),
+                    expected,
+                    "receipt={confirmed}, live={live_version}"
+                );
+                assert_eq!(peer.0.read(&path).unwrap().unwrap().0, expected);
+                assert!(!client.pull_stage().exists() && !client.pull_receipt().exists());
+                assert!(sync(&client, &peer, &opts).unwrap().actions.is_empty());
+                assert_eq!(fs::read(live).unwrap(), expected);
+                let root = Path::new(noted_core::config::STATE_DIR).join("conflicts");
+                assert!(done.recovery.contains(&root.join(&park)));
+                let parked = read_conflict(&client, &park).unwrap();
+                assert_eq!(
+                    (parked.local, parked.remote),
+                    (draft.into_bytes(), remote.as_bytes().to_vec())
+                );
+                assert_eq!(conflicts(&client).unwrap().len(), 1);
+                let copies = root.join("unacknowledged").join(path.as_str());
+                assert!(done.recovery.contains(&copies));
+                for candidate in [&base, &remote, &working] {
+                    let file = client
+                        .dir()
+                        .join(&copies)
+                        .join(Hash::of(candidate.as_bytes()).to_string());
+                    assert_eq!(fs::read(file).unwrap(), candidate.as_bytes());
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn file_tree(root: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path)
+                } else {
+                    files.insert(path.clone(), fs::read(path).unwrap());
+                }
+            }
+        }
+        files
     }
 
     #[test]
