@@ -149,7 +149,14 @@ fn load(store: &Store, id: ItemId) -> Result<(Item, Hash), PageError> {
 fn redirect(id: ItemId) -> Response {
     Redirect::to(&format!("/items/{id}")).into_response()
 }
-fn page(title: &str, user: &SignedIn, remote: bool, status: StatusCode, content: Html) -> Response {
+fn page(
+    tab: layout::Tab,
+    title: &str,
+    user: &SignedIn,
+    remote: bool,
+    status: StatusCode,
+    content: Html,
+) -> Response {
     (
         status,
         layout::page(
@@ -157,11 +164,7 @@ fn page(title: &str, user: &SignedIn, remote: bool, status: StatusCode, content:
                 title,
                 user: Some(user),
                 has_remote: remote,
-                tab: Some(if title == "New item" {
-                    layout::Tab::Add
-                } else {
-                    layout::Tab::Tree
-                }),
+                tab: Some(tab),
             },
             content,
         ),
@@ -182,6 +185,13 @@ impl Issue {
     fn op(e: OpError) -> Result<Self, PageError> {
         if e.is_stale() {
             Ok(Self::stale())
+        } else if matches!(
+            e,
+            OpError::Store(
+                noted_core::StoreError::TooLarge { .. } | noted_core::StoreError::Invalid { .. }
+            )
+        ) {
+            Ok(Self::invalid(e))
         } else if matches!(e, OpError::Store(_)) {
             Err(e.into())
         } else {
@@ -189,11 +199,17 @@ impl Issue {
         }
     }
 }
-fn expected(raw: &Option<String>) -> Result<Hash, Issue> {
-    raw.as_deref()
+fn expected(raw: &Option<String>, current: Hash) -> Result<Hash, Issue> {
+    let submitted = raw
+        .as_deref()
         .unwrap_or("")
         .parse()
-        .map_err(|_| Issue::invalid("invalid item version"))
+        .map_err(|_| Issue::invalid("invalid item version"))?;
+    if submitted == current {
+        Ok(submitted)
+    } else {
+        Err(Issue::stale())
+    }
 }
 fn parent(raw: &str) -> Result<Option<ItemId>, Issue> {
     if raw.is_empty() {
@@ -251,13 +267,66 @@ fn peers(index: &Index, item: &Item) -> [Option<ItemId>; 2] {
         siblings.get(at + 1).copied(),
     ]
 }
+fn parent_select(index: &Index, selected: &str) -> Html {
+    let entries = index.entries();
+    html! {
+        select name="parent" {
+            option value="" selected[selected.is_empty()] { "Root" }
+            @if !selected.is_empty() && !entries.iter().any(|e| e.id.to_string() == selected) {
+                option selected value=(selected) { (selected) }
+            }
+            @for entry in entries {
+                option value=(entry.id) selected[entry.id.to_string() == selected] { (&entry.title) " (" (entry.id) ")" }
+            }
+        }
+    }
+}
+
 fn actions(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination: &str) -> Html {
     let path = format!("/items/{}", item.id);
-    html! {section.item-actions {h2 {"Organize"} a href={(path) "/edit"}{"Edit item"} " " a href={"/items/new?parent=" (item.id)}{"Add child"} " " a href={"/tree/" (item.id)}{"Browse subtree"}
-    @for (action,peer) in ["up","down"].into_iter().zip(peers(index,item)){ @if let Some(peer)=peer{form method="post" action={(path) "/move"}{(fields(user,hash)) input type="hidden" name="neighbour" value=(peer); input type="hidden" name="parent" value=(item.parent.map(|p|p.to_string()).unwrap_or_default()); button name="action" value=(action){"Move " (action)}}}}
-    form method="post" action={(path) "/move"}{(fields(user,hash)) label {"New parent" select name="parent" {option value="" selected[destination.is_empty()]{"Root"} @if !destination.is_empty() && !index.entries().iter().any(|e|e.id.to_string()==destination){option selected value=(destination){(destination)}} @for e in index.entries(){option value=(e.id) selected[e.id.to_string()==destination]{(&e.title) " (" (e.id) ")"}}}} button name="action" value="to"{"Move"}}
-    @for (name,mode,caption) in [("subtree",DeleteMode::Subtree,"Delete subtree"),("reparent",DeleteMode::Reparent,"Delete and reparent children")]{@let ids=affected(index,item.id,mode); details {summary {(caption)} p {"Affected items:"} (links(index,&ids)) form method="post" action={(path) "/delete"}{(fields(user,hash)) input type="hidden" name="versions" value=(digest(index,&ids));button name="mode" value=(name){"Confirm: " (caption)}}}}
-    }}
+    let confirmations = [
+        ("subtree", DeleteMode::Subtree, "Delete subtree"),
+        (
+            "reparent",
+            DeleteMode::Reparent,
+            "Delete and reparent children",
+        ),
+    ];
+    html! {
+        section.item-actions {
+            h2 { "Organize" }
+            a href={(path) "/edit"} { "Edit item" } " "
+            a href={"/items/new?parent=" (item.id)} { "Add child" } " "
+            a href={"/tree/" (item.id)} { "Browse subtree" }
+            @for (action, peer) in ["up", "down"].into_iter().zip(peers(index, item)) {
+                @if let Some(peer) = peer {
+                    form method="post" action={(path) "/move"} {
+                        (fields(user, hash))
+                        input type="hidden" name="neighbour" value=(peer);
+                        input type="hidden" name="parent" value=(item.parent.map(|p| p.to_string()).unwrap_or_default());
+                        button name="action" value=(action) { "Move " (action) }
+                    }
+                }
+            }
+            form method="post" action={(path) "/move"} {
+                (fields(user, hash))
+                label { "New parent" (parent_select(index, destination)) }
+                button name="action" value="to" { "Move" }
+            }
+            @for (name, mode, caption) in confirmations {
+                @let ids = affected(index, item.id, mode);
+                details {
+                    summary { (caption) }
+                    p { "Affected items:" } (links(index, &ids))
+                    form method="post" action={(path) "/delete"} {
+                        (fields(user, hash))
+                        input type="hidden" name="versions" value=(digest(index, &ids));
+                        button name="mode" value=(name) { "Confirm: " (caption) }
+                    }
+                }
+            }
+        }
+    }
 }
 fn detail(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination: &str) -> Html {
     let markdown = render_markdown(
@@ -267,8 +336,38 @@ fn detail(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination: 
             resources: &item.resources,
         },
     );
-    html! {div.tree-layout{aside.tree-sidebar{(tree::browser(index,None))} article.item-content {nav aria-label="Breadcrumb" {a href="/tree"{"Tree"} @for e in index.ancestors(&item.id).iter().filter_map(|id|index.get(id)){" / " (tree::item_link(e))} " / " (&item.title)} h2 {(&item.title)} p {(item.tags.join(", "))} @if let Some(due)=item.todo.as_ref().and_then(|t|t.due){p {"Due " (due)}} (layout::progress(index.rollup(&item.id))) (todos::stage_controls(user,item,hash)) section.markdown {(Html::from_already_escaped(markdown))}
-    h2 {"Resources"} ul {@for r in &item.resources {li {@if let Ok(url)=url::Url::parse(&r.url) && matches!(url.scheme(),"http"|"https"){a href=(url.as_str()){(r.title.as_deref().unwrap_or(&r.url))}} @else {(&r.url)} @if let Some(note)=&r.note {" " (note)} @if let Some(archive)=r.archive {" " a href={"/blobs/" (archive)}{"archived copy"}}}}} h2 {"Backlinks"} (links(index,index.backlinks(&item.id))) h2 {"Children"} (links(index,index.children(&item.id))) (actions(index,item,hash,user,destination))}}}
+    html! {
+        div.tree-layout {
+            aside.tree-sidebar { (tree::browser(index, None)) }
+            article.item-content {
+                nav aria-label="Breadcrumb" {
+                    a href="/tree" { "Tree" }
+                    @for e in index.ancestors(&item.id).iter().filter_map(|id| index.get(id)) {
+                        " / " (tree::item_link(e))
+                    }
+                    " / " (&item.title)
+                }
+                h2 { (&item.title) } p { (item.tags.join(", ")) }
+                @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
+                (layout::progress(index.rollup(&item.id)))
+                (todos::stage_controls(user, item, hash))
+                section.markdown { (Html::from_already_escaped(markdown)) }
+                h2 { "Resources" }
+                ul.resources { @for r in &item.resources {
+                    li {
+                        @if let Ok(url) = url::Url::parse(&r.url) && matches!(url.scheme(), "http" | "https") {
+                            a href=(url.as_str()) { (r.title.as_deref().unwrap_or(&r.url)) }
+                        } @else { (&r.url) }
+                        @if let Some(note) = &r.note { " " (note) }
+                        @if let Some(archive) = r.archive { " " a href={"/blobs/" (archive)} { "archived copy" } }
+                    }
+                } }
+                section.backlinks { h2 { "Backlinks" } (links(index, index.backlinks(&item.id))) }
+                section.children { h2 { "Children" } (links(index, index.children(&item.id))) }
+                (actions(index, item, hash, user, destination))
+            }
+        }
+    }
 }
 /// Show an item with navigation and ordinary action forms.
 pub async fn show(
@@ -283,6 +382,7 @@ pub async fn show(
             let index = Index::build(store)?;
             let (item, hash) = load(store, id)?;
             Ok(page(
+                layout::Tab::Tree,
                 &item.title,
                 &user,
                 remote,
@@ -324,9 +424,36 @@ fn editor(
     let target = current.map_or_else(|| "/items".into(), |(i, _)| format!("/items/{}", i.id));
     let kind = form.kind.as_deref().unwrap_or("note");
     let parent = form.parent.as_deref().unwrap_or("");
-    html! {@if let Some(issue)=issue{p role="alert"{(&issue.1)} @if let Some((item,_))=current{section {h2 {"Current version"} p {(&item.title)} p {(item.tags.join(", "))} p {(edit_values(item,current.unwrap().1).due)} pre {(&item.body)}}}}
-    form.item-editor action=(target) method="post" {(layout::csrf_field(user)) @if let Some((_,hash))=current {input type="hidden" name="hash" value=(hash);} @else {label {"Kind" select name="kind" {@for k in ["note","todo"]{option selected[kind==k] value=(k){(k)}} @if !matches!(kind,"note"|"todo"){option selected value=(kind){(kind)}}}} label {"Parent" select name="parent" {option value="" selected[parent.is_empty()]{"Root"} @for e in index.entries(){option value=(e.id) selected[e.id.to_string()==parent]{(&e.title)}} @if !parent.is_empty() && !index.entries().iter().any(|e|e.id.to_string()==parent){option selected value=(parent){(parent)}}}} label {"Workflow (todo)" input name="workflow" value=(form.workflow.as_deref().unwrap_or(""));}}
-    label {"Title" input name="title" value=(&form.title) required;} label {"Tags" input name="tags" value=(&form.tags);} @if current.is_none_or(|(i,_)|i.kind==Kind::Todo)||!form.due.is_empty(){label {"Due (YYYY-MM-DD)" input name="due" value=(&form.due);}} label {"Markdown body" textarea name="body" {"\n" (&form.body)}} button type="submit" {"Save"}}}
+    html! {
+        @if let Some(issue) = issue {
+            p role="alert" { (&issue.1) }
+            @if let Some((item, _)) = current {
+                section { h2 { "Current version" } p { (&item.title) } p { (item.tags.join(", ")) }
+                    @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
+                    pre { (&item.body) }
+                }
+            }
+        }
+        form.item-editor action=(target) method="post" {
+            (layout::csrf_field(user))
+            @if let Some((_, hash)) = current { input type="hidden" name="hash" value=(hash); }
+            @else {
+                label { "Kind" select name="kind" {
+                    @for k in ["note", "todo"] { option selected[kind == k] value=(k) { (k) } }
+                    @if !matches!(kind, "note" | "todo") { option selected value=(kind) { (kind) } }
+                } }
+                label { "Parent" (parent_select(index, parent)) }
+                label { "Workflow (todo)" input name="workflow" value=(form.workflow.as_deref().unwrap_or("")); }
+            }
+            label { "Title" input name="title" value=(&form.title) required; }
+            label { "Tags" input name="tags" value=(&form.tags); }
+            @if current.is_none_or(|(i, _)| i.kind == Kind::Todo) || !form.due.is_empty() {
+                label { "Due (YYYY-MM-DD)" input name="due" value=(&form.due); }
+            }
+            label { "Markdown body" textarea name="body" { "\n" (&form.body) } }
+            button type="submit" { "Save" }
+        }
+    }
 }
 /// Display a new item form.
 pub async fn new_form(
@@ -341,6 +468,7 @@ pub async fn new_form(
         ..Default::default()
     };
     Ok(page(
+        layout::Tab::Add,
         "New item",
         &user,
         state.has_remote(),
@@ -357,6 +485,7 @@ pub async fn edit_form(
     let id = id(&raw)?;
     let (item, hash) = state.blocking(move |s, _| load(s, id)).await?;
     Ok(page(
+        layout::Tab::Tree,
         "Edit item",
         &user,
         state.has_remote(),
@@ -380,6 +509,11 @@ fn lf(body: &str) -> String {
     body.replace("\r\n", "\n").replace('\r', "\n")
 }
 fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
+    if form.kind.as_deref().unwrap_or("note") == "note"
+        && (!form.due.is_empty() || form.workflow.as_deref().is_some_and(|s| !s.is_empty()))
+    {
+        return Err(Issue::invalid("only a todo has a due date or workflow"));
+    }
     Ok(ops::NewItem {
         title: form.title.clone(),
         tags: tags(&form.tags),
@@ -416,6 +550,7 @@ pub async fn create(
                 Err(e) => e,
             };
             Ok(page(
+                layout::Tab::Add,
                 "New item",
                 &user,
                 remote,
@@ -450,22 +585,19 @@ pub async fn update(
     state
         .blocking(move |s, _| {
             let (item, hash) = load(s, id)?;
-            let issue = match expected(&form.hash).and_then(|h| {
-                if h == hash {
-                    patch(&form, &item)
-                } else {
-                    Err(Issue::stale())
+            let issue = match expected(&form.hash, hash).and_then(|h| Ok((h, patch(&form, &item)?)))
+            {
+                Ok((hash, patch)) => {
+                    match ops::update_item(s, &id, patch, Expect::Hash(hash), &user.actor) {
+                        Ok(_) => return Ok(redirect(id)),
+                        Err(e) => Issue::op(e)?,
+                    }
                 }
-            }) {
-                Ok(patch) => match ops::update_item(s, &id, patch, Expect::Hash(hash), &user.actor)
-                {
-                    Ok(_) => return Ok(redirect(id)),
-                    Err(e) => Issue::op(e)?,
-                },
                 Err(e) => e,
             };
             let (item, hash) = load(s, id)?;
             Ok(page(
+                layout::Tab::Tree,
                 "Edit item",
                 &user,
                 remote,
@@ -522,6 +654,7 @@ fn action_error(
     let (item, hash) = load(s, id)?;
     let index = Index::build(s)?;
     Ok(page(
+        layout::Tab::Tree,
         &item.title,
         user,
         remote,
@@ -542,14 +675,10 @@ pub async fn move_item(
         .blocking(move |s, _| {
             let index = Index::build(s)?;
             let (item, hash) = load(s, id)?;
-            let issue = match expected(&form.hash).and_then(|h| {
-                if h == hash {
-                    placement(&index, &item, &form)
-                } else {
-                    Err(Issue::stale())
-                }
-            }) {
-                Ok(place) => {
+            let issue = match expected(&form.hash, hash)
+                .and_then(|h| Ok((h, placement(&index, &item, &form)?)))
+            {
+                Ok((hash, place)) => {
                     match ops::move_item(s, &index, &id, place, Expect::Hash(hash), &user.actor) {
                         Ok(_) => return Ok(redirect(id)),
                         Err(e) => Issue::op(e)?,
@@ -594,9 +723,8 @@ pub async fn delete(
                     .versions
                     .parse()
                     .map_err(|_| Issue::invalid("invalid confirmation versions"))?;
-                if expected(&form.hash)? != entry.hash
-                    || versions != digest(&index, &affected(&index, id, m))
-                {
+                expected(&form.hash, entry.hash)?;
+                if versions != digest(&index, &affected(&index, id, m)) {
                     Err(Issue::stale())
                 } else {
                     Ok(m)

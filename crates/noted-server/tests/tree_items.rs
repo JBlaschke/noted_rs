@@ -1,0 +1,316 @@
+//! Browser form round trips through guard, session, router and core ops.
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, header},
+    response::Response,
+};
+use dom_query::Document;
+use noted_core::{ItemId, Store, limits, ops};
+use noted_server::{AppState, ServeConfig, ServerConfig, router};
+use std::{collections::BTreeMap, fs, path::Path};
+use tower::ServiceExt;
+
+fn copy(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for e in fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        let target = dst.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &target)
+        } else {
+            fs::copy(e.path(), target).unwrap();
+        }
+    }
+}
+struct Browser {
+    _dir: tempfile::TempDir,
+    store: Store,
+    app: Router,
+    cookie: String,
+}
+async fn document(r: Response) -> Document {
+    let bytes = to_bytes(r.into_body(), limits::MAX_FORM_BYTES as usize)
+        .await
+        .unwrap();
+    let doc = Document::from(std::str::from_utf8(&bytes).unwrap());
+    assert!(!doc.select("[style], style, script:not([src])").exists());
+    doc
+}
+impl Browser {
+    async fn new(fixture: &str, auth: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        copy(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures")
+                .join(fixture),
+            dir.path(),
+        );
+        let store = Store::open(dir.path()).unwrap();
+        let mut config = ServerConfig::default();
+        if auth {
+            config.users.push(noted_server::config::UserEntry {
+                name: "editor".into(),
+                password_hash: noted_server::auth::hash_password("fake-password").unwrap(),
+            });
+        }
+        let app = router(
+            AppState::new(&ServeConfig {
+                config,
+                store: store.clone(),
+                bind: "127.0.0.1:0".into(),
+                open_browser: false,
+                allow_hosts: vec![],
+            })
+            .unwrap(),
+        );
+        let mut b = Self {
+            _dir: dir,
+            store,
+            app,
+            cookie: String::new(),
+        };
+        let response = if auth {
+            b.request("POST", "/login", "name=editor&password=fake-password", 303)
+                .await
+        } else {
+            b.request("GET", "/tree", "", 200).await
+        };
+        b.cookie = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .into();
+        b
+    }
+    async fn request(&self, method: &str, path: &str, body: &str, status: u16) -> Response {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "localhost")
+            .header("origin", "http://localhost")
+            .header("cookie", &self.cookie)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let r = self.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(r.status(), status, "{method} {path}");
+        r
+    }
+    async fn get(&self, path: &str) -> Document {
+        document(self.request("GET", path, "", 200).await).await
+    }
+    async fn submit(&self, f: &Form, status: u16) -> Response {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(&f.values)
+            .finish();
+        self.request("POST", &f.action, &body, status).await
+    }
+    async fn create(&self, title: &str, parent: &str) -> String {
+        let mut form = Form::read(
+            &self.get(&format!("/items/new?parent={parent}")).await,
+            ".item-editor button",
+        );
+        form.set("title", title);
+        self.submit(&form, 303).await.headers()[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+#[derive(Clone)]
+struct Form {
+    action: String,
+    values: BTreeMap<String, String>,
+}
+impl Form {
+    fn read(doc: &Document, button: &str) -> Self {
+        let form = doc
+            .select("form")
+            .iter()
+            .find(|f| f.select(button).exists())
+            .expect("rendered form");
+        let mut values = BTreeMap::new();
+        for field in form
+            .select("input[name],select[name],textarea[name]")
+            .iter()
+        {
+            let value = if field.is("select") {
+                field
+                    .select("option[selected]")
+                    .attr("value")
+                    .unwrap()
+                    .to_string()
+            } else if field.is("textarea") {
+                field.text().to_string().replace('\n', "\r\n")
+            } else {
+                field.attr("value").unwrap_or_default().to_string()
+            };
+            values.insert(field.attr("name").unwrap().into(), value);
+        }
+        let btn = form.select(button);
+        if let Some(key) = btn.attr("name") {
+            values.insert(key.into(), btn.attr("value").unwrap().into());
+        }
+        Self {
+            action: form.attr("action").unwrap().into(),
+            values,
+        }
+    }
+    fn set(&mut self, key: &str, value: &str) {
+        *self.values.get_mut(key).expect("rendered control") = value.into();
+    }
+}
+#[tokio::test]
+async fn authenticated_editor_round_trip_and_stage_tick() {
+    let b = Browser::new("store-basic", true).await;
+    let mut new = Form::read(&b.get("/items/new?kind=todo").await, ".item-editor button");
+    let long = "界".repeat(201);
+    new.set("title", &long);
+    let invalid = document(b.submit(&new, 422).await).await;
+    let mut new = Form::read(&invalid, ".item-editor button");
+    assert_eq!(new.values["title"], long);
+    new.set("title", "Chapter");
+    new.set("body", "\r\n**body**\r\nline two\r\n");
+    let response = b.submit(&new, 303).await;
+    let path = response.headers()[header::LOCATION].to_str().unwrap();
+    let id: ItemId = path.strip_prefix("/items/").unwrap().parse().unwrap();
+    let item = b.get(path).await;
+    assert_eq!(item.select(".markdown strong").text().as_ref(), "body");
+    let tick = Form::read(&item, ".stage-row button[value=done]");
+    b.submit(&tick, 303).await;
+    assert!(
+        b.get(path)
+            .await
+            .select(".stage-row option[value=done][selected]")
+            .exists()
+    );
+    let mut edit = Form::read(&b.get(&format!("{path}/edit")).await, ".item-editor button");
+    let mut stale = edit.clone();
+    let body = ops::load_item(&b.store, &id).unwrap().0.body;
+    edit.set("title", "current title");
+    b.submit(&edit, 303).await;
+    assert_eq!(ops::load_item(&b.store, &id).unwrap().0.body, body);
+    stale.set("body", "submitted body");
+    let conflict = document(b.submit(&stale, 409).await).await;
+    assert!(conflict.select("section").text().contains("current title"));
+    let retry = Form::read(&conflict, ".item-editor button");
+    assert_eq!(retry.values["body"], "submitted body");
+    assert_ne!(retry.values["hash"], stale.values["hash"]);
+    b.submit(&retry, 303).await;
+}
+#[tokio::test]
+async fn tree_actions_respect_original_confirmations_and_neighbours() {
+    let b = Browser::new("store-basic", false).await;
+    let root = b.create("Parent", "").await;
+    let parent = root.strip_prefix("/items/").unwrap();
+    let child = b.create("First", parent).await;
+    let kid = child.strip_prefix("/items/").unwrap();
+    let original = b.get(&root).await;
+    let subtree = Form::read(&original, "button[value=subtree]");
+    let reparent = Form::read(&original, "button[value=reparent]");
+    let mut edit = Form::read(
+        &b.get(&format!("{child}/edit")).await,
+        ".item-editor button",
+    );
+    edit.set("title", "Edited child");
+    b.submit(&edit, 303).await;
+    for f in [&subtree, &reparent] {
+        let conflict = document(b.submit(f, 409).await).await;
+        assert!(conflict.select(".children").text().contains("Edited child"));
+    }
+    let fresh = b.get(&root).await;
+    let old = Form::read(&fresh, "button[value=subtree]");
+    let other = b.create("Second", parent).await;
+    b.submit(&old, 409).await;
+    let tree = b.get(&format!("/tree/{parent}")).await;
+    assert_eq!(tree.select(".tree-browser a").length(), 3);
+    let mut cycle = Form::read(&original, "button[value=to]");
+    cycle.set("parent", kid);
+    b.submit(&cycle, 422).await;
+    let down = Form::read(&b.get(&child).await, ".item-actions button[value=down]");
+    b.submit(&down, 303).await;
+    let up = Form::read(&b.get(&child).await, ".item-actions button[value=up]");
+    b.submit(&up, 303).await;
+    let stale = Form::read(&b.get(&child).await, ".item-actions button[value=down]");
+    let mut to = Form::read(&b.get(&other).await, "button[value=to]");
+    to.set("parent", "");
+    b.submit(&to, 303).await;
+    b.submit(&stale, 409).await;
+    let del = Form::read(&b.get(&root).await, "button[value=reparent]");
+    b.submit(&del, 303).await;
+    b.submit(&del, 404).await;
+    assert!(
+        ops::load_item(&b.store, &kid.parse().unwrap())
+            .unwrap()
+            .0
+            .parent
+            .is_none()
+    );
+    let subtree = Form::read(&b.get(&child).await, "button[value=subtree]");
+    b.submit(&subtree, 303).await;
+    b.request("GET", &child, "", 404).await;
+}
+#[tokio::test]
+async fn damaged_tree_shows_lost_items_children_and_backlinks() {
+    let b = Browser::new("store-damaged", false).await;
+    let tree = b.get("/tree").await;
+    let nav = tree.select(".tree-browser");
+    for text in [
+        "Lost and found",
+        "Child of the orphan",
+        "Unreadable items",
+        "Its own parent",
+    ] {
+        assert!(nav.text().contains(text));
+    }
+    let cycle = nav
+        .select("a")
+        .iter()
+        .find(|a| a.text().as_ref() == "Cycle, first half")
+        .unwrap();
+    let page = b.get(&cycle.attr("href").unwrap()).await;
+    assert!(
+        page.select(".backlinks a")
+            .text()
+            .contains("Cycle, second half")
+    );
+    assert!(
+        page.select(".children a")
+            .text()
+            .contains("Below the cycle")
+    );
+}
+
+#[tokio::test]
+async fn fixture_item_links_resources_and_progress() {
+    let b = Browser::new("store-basic", false).await;
+    let tree = b.get("/tree").await;
+    assert!(
+        tree.select(".tree-browser .progress")
+            .text()
+            .contains("8/15")
+    );
+    let link = tree
+        .select(".tree-browser a")
+        .iter()
+        .find(|a| a.text().contains("Lovelace"))
+        .unwrap();
+    let page = b.get(&link.attr("href").unwrap()).await;
+    let archive = "/blobs/4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78";
+    for section in [".resources", ".markdown"] {
+        assert!(
+            page.select(&format!("{section} a[href='{archive}']"))
+                .exists()
+        );
+    }
+    assert!(page.select(".markdown a[href^='/items/']").exists());
+    assert!(page.select(".resources a[href^='https://']").exists());
+    assert!(
+        page.select("nav[aria-label=Breadcrumb]")
+            .text()
+            .contains("Onboarding")
+    );
+}
