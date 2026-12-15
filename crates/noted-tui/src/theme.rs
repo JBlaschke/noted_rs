@@ -5,38 +5,206 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-/// Split a styled line at terminal-cell boundaries without breaking graphemes.
-pub(crate) fn wrap(line: &Line<'_>, width: u16) -> Vec<Line<'static>> {
-    let mut out = Vec::new();
+/// Word-wrap a styled line by display width, splitting long words only between graphemes.
+pub fn wrap(line: &Line<'_>, width: u16) -> Vec<Line<'static>> {
+    wrap_indented(line, width, 0)
+}
+
+pub(crate) fn wrap_indented(line: &Line<'_>, width: u16, indent: usize) -> Vec<Line<'static>> {
+    let width = usize::from(width.max(1));
+    let indent = indent.min(width.saturating_sub(1));
+    let glyphs: Vec<_> = line.styled_graphemes(Style::default()).collect();
+    let mut rows = Vec::new();
     let mut row = Line::default();
     let mut cells = 0;
-    for g in line.styled_graphemes(Style::default()) {
-        let w = g.symbol.width();
-        if cells > 0 && cells + w > usize::from(width) {
-            out.push(std::mem::take(&mut row));
-            cells = 0;
+    let mut i = 0;
+    while i < glyphs.len() {
+        let start = i;
+        while i < glyphs.len() && glyphs[i].symbol.trim().is_empty() {
+            i += 1;
         }
-        if let Some(last) = row.spans.last_mut()
-            && last.style == g.style
-        {
-            last.content.to_mut().push_str(g.symbol);
-        } else {
-            row.spans.push(Span::styled(g.symbol.to_owned(), g.style));
+        let word = i;
+        while i < glyphs.len() && !glyphs[i].symbol.trim().is_empty() {
+            i += 1;
         }
-        cells += w;
+        let word_width: usize = glyphs[word..i].iter().map(|g| g.symbol.width()).sum();
+        let spaces: usize = glyphs[start..word].iter().map(|g| g.symbol.width()).sum();
+        let long_word = word_width > width - indent;
+        let mut first = start;
+        if cells > 0 && cells + spaces + word_width > width && word < i && !long_word {
+            rows.push(std::mem::take(&mut row));
+            row = Line::from(" ".repeat(indent));
+            cells = indent;
+            first = word;
+        }
+        for (offset, g) in glyphs[first..i].iter().enumerate() {
+            let w = g.symbol.width();
+            // A recovery path can be much longer than the terminal. Prefer to keep each
+            // component readable, including the filename the user will need to recover.
+            let keep_together = if long_word && first + offset > word && g.symbol == "/" {
+                w + glyphs[first + offset + 1..i]
+                    .iter()
+                    .take_while(|g| g.symbol != "/")
+                    .map(|g| g.symbol.width())
+                    .sum::<usize>()
+            } else {
+                w
+            };
+            if cells > indent && cells + keep_together.min(width - indent) > width {
+                rows.push(std::mem::take(&mut row));
+                row = Line::from(" ".repeat(indent));
+                cells = indent;
+            }
+            if let Some(last) = row.spans.last_mut()
+                && last.style == g.style
+            {
+                last.content.to_mut().push_str(g.symbol);
+            } else {
+                row.spans.push(Span::styled(g.symbol.to_owned(), g.style));
+            }
+            cells += w;
+        }
     }
-    out.push(row);
-    out
+    rows.push(row);
+    rows
 }
 
 /// How to draw.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
     /// Use ASCII characters only (`ui.ascii`, `--ascii`).
     pub ascii: bool,
+    /// Suppress terminal colours while keeping weight and underlining.
+    pub no_color: bool,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self {
+            ascii: false,
+            no_color: std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
+        }
+    }
 }
 
 impl Theme {
+    /// Apply a named foreground colour unless NO_COLOR was set.
+    pub fn color(&self, color: Color) -> Style {
+        if self.no_color {
+            Style::default()
+        } else {
+            Style::default().fg(color)
+        }
+    }
+
+    /// Accent used for focus, links and the composer outline.
+    pub fn accent(&self) -> Style {
+        self.color(Color::Cyan)
+    }
+
+    /// Secondary date, emphasized when it is overdue.
+    pub fn due(&self, overdue: bool) -> Style {
+        if overdue { self.error() } else { self.dim() }
+    }
+
+    /// The text divider between two adjacent regions.
+    pub fn divider(&self) -> Span<'static> {
+        Span::styled(if self.ascii { "|" } else { "│" }, self.dim())
+    }
+
+    /// The text of a current or inactive tab.
+    pub fn tab<'a>(&self, label: &'a str, current: bool) -> Span<'a> {
+        Span::styled(
+            label,
+            if current {
+                self.accent().add_modifier(Modifier::BOLD)
+            } else {
+                self.dim()
+            },
+        )
+    }
+
+    /// Separator between compact labels.
+    pub fn separator(&self) -> &'static str {
+        if self.ascii { " | " } else { " · " }
+    }
+
+    /// Leading selection mark (also used by composers).
+    pub fn mark(&self, selected: bool) -> Span<'static> {
+        Span::styled(
+            if !selected {
+                "  "
+            } else if self.ascii {
+                "> "
+            } else {
+                "› "
+            },
+            self.accent(),
+        )
+    }
+
+    /// Add selection to a row assembled from styled parts.
+    pub fn row<'a>(&self, selected: bool, mut line: Line<'a>) -> Line<'a> {
+        if selected {
+            line = line.patch_style(self.selected());
+        }
+        line.spans.insert(0, self.mark(selected));
+        line
+    }
+
+    /// A region heading, with optional secondary count.
+    pub fn heading<'a>(&self, name: &'a str, count: Option<String>, focused: bool) -> Line<'a> {
+        let base = if focused { self.accent() } else { self.dim() };
+        let mut line = Line::from(Span::styled(name, base.add_modifier(Modifier::BOLD)));
+        if let Some(count) = count {
+            line.push_span(Span::styled(
+                format!(" {count}"),
+                self.dim().remove_modifier(Modifier::BOLD),
+            ));
+        }
+        line
+    }
+
+    /// A subordinate line below a region row.
+    pub fn detail<'a>(&self, text: impl Into<Span<'a>>) -> Line<'a> {
+        Line::from(vec![
+            Span::styled(if self.ascii { "  `- " } else { "  └ " }, self.dim()),
+            text.into(),
+        ])
+    }
+
+    /// Center an empty-view instruction in the body.
+    pub fn empty(&self, frame: &mut ratatui::Frame, area: ratatui::layout::Rect, hint: &str) {
+        let row = ratatui::layout::Rect::new(
+            area.x,
+            area.y + area.height / 2,
+            area.width,
+            area.height.min(1),
+        );
+        frame.render_widget(Line::styled(hint, self.dim()).centered(), row);
+    }
+
+    /// A composer outline, including its plain ASCII equivalent.
+    pub fn composer<'a>(&self, title: &'a str) -> ratatui::widgets::Block<'a> {
+        let mut block = ratatui::widgets::Block::bordered()
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(self.accent())
+            .title(title);
+        if self.ascii {
+            block = block.border_set(ratatui::symbols::border::Set {
+                top_left: "+",
+                top_right: "+",
+                bottom_left: "+",
+                bottom_right: "+",
+                horizontal_top: "-",
+                horizontal_bottom: "-",
+                vertical_left: "|",
+                vertical_right: "|",
+            });
+        }
+        block
+    }
+
     /// The glyph of a stage status: `○ ◐ ⊘ ● ⊖`, in ASCII `[ ] [~] [!] [x] [-]`.
     pub fn stage(&self, status: StageStatus) -> &'static str {
         let (unicode, ascii) = match status {
@@ -95,9 +263,30 @@ impl Theme {
         if self.ascii { "~" } else { "…" }
     }
 
+    /// Fit a label in a fixed number of columns, reserving the last cell for an ellipsis.
+    pub fn truncate(&self, text: &str, width: usize) -> String {
+        if text.width() <= width {
+            return text.to_owned();
+        }
+        if width == 0 {
+            return String::new();
+        }
+        let mut out = String::new();
+        let mut cells = 0;
+        for glyph in Line::from(text).styled_graphemes(Style::default()) {
+            cells += glyph.symbol.width();
+            if cells >= width {
+                break;
+            }
+            out.push_str(glyph.symbol);
+        }
+        out.push_str(self.ellipsis());
+        out
+    }
+
     /// The style of the selected row.
     pub fn selected(&self) -> Style {
-        Style::default().add_modifier(Modifier::REVERSED)
+        Style::default().add_modifier(Modifier::BOLD)
     }
 
     /// The style of secondary text (ids, dates, hints).
@@ -107,7 +296,7 @@ impl Theme {
 
     /// The style of an error message.
     pub fn error(&self) -> Style {
-        Style::default().fg(Color::LightRed)
+        self.color(Color::Red)
     }
 
     /// The style of a stage status.
@@ -115,8 +304,8 @@ impl Theme {
         match status {
             StageStatus::NotStarted | StageStatus::Skipped => self.dim(),
             StageStatus::Blocked => self.error(),
-            StageStatus::Done => Style::default().fg(Color::Green),
-            StageStatus::InProgress => Style::default().fg(Color::Yellow),
+            StageStatus::Done => self.color(Color::Green),
+            StageStatus::InProgress => self.color(Color::Blue),
         }
     }
 }

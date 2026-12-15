@@ -110,3 +110,267 @@ fn tree_actions_keep_the_index_that_prompted_the_choice() {
     }
     assert_eq!(store.head_seq(), seq);
 }
+
+#[test]
+fn frame_sizes_and_styles() {
+    use noted_tui::app::{Message, render_styled, render_to_string};
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    drive(
+        &mut state,
+        &store,
+        [Msg::Reloaded(Box::new(snapshot(&store).unwrap()))],
+    );
+    state.shared.sync = SyncIndicator::Pending(3);
+    state.shared.message = Some(Message::info("saved"));
+    for (width, height) in [(120, 40), (80, 24), (40, 12)] {
+        for (mode, ascii, no_color) in [
+            ("color", false, false),
+            ("ascii", true, false),
+            ("mono", false, true),
+        ] {
+            state.shared.theme.ascii = ascii;
+            state.shared.theme.no_color = no_color;
+            let text = render_to_string(&state, width, height);
+            let styles = render_styled(&state, width, height);
+            assert!(text.lines().last().unwrap().ends_with("? help"));
+            assert!(
+                text.lines()
+                    .nth(usize::from(height) - 2)
+                    .unwrap()
+                    .contains("saved")
+            );
+            assert!(!ascii || text.is_ascii());
+            assert!(!styles.contains("REVERSED"));
+            assert!(
+                styles
+                    .lines()
+                    .all(|l| l.split_whitespace().nth(1).unwrap().ends_with("/Reset"))
+            );
+            assert!(!no_color || styles.lines().all(|l| l.contains(" Reset/Reset ")));
+            insta::assert_snapshot!(
+                format!("frame_{width}x{height}_{mode}"),
+                format!("{text}\n\n{styles}")
+            );
+        }
+    }
+}
+
+#[test]
+fn composers_and_paste() {
+    use noted_tui::app::render_to_string;
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    for (name, prompt) in [
+        ("line", Prompt::line(state.view, "title", "Title", "old")),
+        (
+            "confirm",
+            Prompt::confirm(state.view, "delete", "Delete item?"),
+        ),
+        (
+            "choice",
+            Prompt::choice(
+                state.view,
+                "select",
+                "Workflow",
+                vec!["simple".into(), "onboarding".into()],
+                1,
+            ),
+        ),
+        ("palette", Prompt::palette(&state)),
+    ] {
+        state.prompt = Some(prompt);
+        insta::assert_snapshot!(format!("composer_{name}"), render_to_string(&state, 40, 12));
+    }
+    state.prompt = Some(Prompt::line(state.view, "paste", "Title", "ac"));
+    drive(
+        &mut state,
+        &store,
+        [key(KeyCode::Left), Msg::Paste("b\r\nB".into())],
+    );
+    assert!(
+        matches!(&state.prompt.as_ref().unwrap().kind,PromptKind::Line{text,cursor:4} if text=="ab Bc")
+    );
+}
+
+#[test]
+fn palette_replays_view_keys_and_the_editor_owns_input() {
+    use noted_tui::{app::render_to_string, keymap};
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = state.shared.index.roots()[0];
+    for (view, filter, direct) in [
+        (ViewId::Tree, "rename", 'r'),
+        (ViewId::Todos, "filter by tag", '#'),
+        (ViewId::Item, "edit item tags", '#'),
+    ] {
+        let dest = if view == ViewId::Item {
+            Msg::OpenItem(id)
+        } else {
+            Msg::Go(view)
+        };
+        drive(&mut state, &store, [dest]);
+        let mut expected = state.clone();
+        drive(&mut expected, &store, [key(KeyCode::Char(direct))]);
+        let actions: Vec<_> = keymap::available(&state)
+            .into_iter()
+            .map(|(b, k)| {
+                assert!(keymap::press(k).is_some());
+                b.help
+            })
+            .collect();
+        drive(
+            &mut state,
+            &store,
+            [Msg::Key(keymap::press("Ctrl-P").unwrap())],
+        );
+        assert!(
+            matches!(&state.prompt.as_ref().unwrap().kind,PromptKind::Choice{options,..} if *options==actions)
+        );
+        for c in filter.chars() {
+            drive(&mut state, &store, [key(KeyCode::Char(c))]);
+        }
+        let frame = render_to_string(&state, 50, 15);
+        assert!(frame.contains(filter) && !frame.contains("move down"));
+        drive(&mut state, &store, [key(KeyCode::Enter)]);
+        assert_eq!(state.prompt, expected.prompt);
+        drive(&mut state, &store, [key(KeyCode::Esc)]);
+        let external = drive(&mut state, &store, [key(KeyCode::Char('E'))]);
+        let [Effect::Edit(target, hash)] = external.as_slice() else {
+            panic!("no external edit")
+        };
+        assert_eq!(*hash, state.shared.index.get(target).unwrap().hash);
+        assert_eq!(
+            noted_tui::update(&mut state, key(KeyCode::Char('e'))),
+            [Effect::LoadItem(*target)]
+        );
+        assert_eq!(state.view, ViewId::Editor);
+        for msg in [
+            key(KeyCode::Char('q')),
+            key(KeyCode::Char('/')),
+            key(KeyCode::Char('1')),
+            Msg::Key(keymap::press("Ctrl-P").unwrap()),
+            Msg::Paste("one\ntwo".into()),
+        ] {
+            assert!(noted_tui::update(&mut state, msg).is_empty());
+            assert_eq!(state.view, ViewId::Editor);
+            assert!(!state.quit && state.prompt.is_none());
+        }
+        drive(&mut state, &store, [key(KeyCode::Esc)]);
+        assert_eq!(state.view, view);
+    }
+}
+
+#[test]
+fn spinner_is_quiet_until_work_starts() {
+    use noted_tui::app::render_to_string;
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    state.shared.theme.ascii = true;
+    let frame = |s: &State| render_to_string(s, 40, 12);
+    let tick = Msg::Tick(jiff::Timestamp::UNIX_EPOCH);
+    let idle = frame(&state);
+    drive(&mut state, &store, [tick.clone()]);
+    assert_eq!(idle, frame(&state));
+    drive(&mut state, &store, [Msg::SyncStarted]);
+    assert!(frame(&state).contains("| syncing"));
+    drive(&mut state, &store, [tick]);
+    assert!(frame(&state).contains("/ syncing"));
+}
+
+#[test]
+fn markdown_resolves_links_and_keeps_word_and_grapheme_boundaries() {
+    use noted_tui::widgets::markdown::render;
+    let (state, _store, _dir) = common::fixture("store-basic");
+    let id = state.shared.index.roots()[0];
+    let body = format!(
+        "[old](noted:{id}) and <noted:00000000000000000000000000> and <https://example.org> and [site](https://example.net)"
+    );
+    let lines = |s: &str, width| {
+        render(s, &state.shared.index, &state.shared.theme, width)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    let line = lines(&body, 240).join(" ");
+    assert!(line.contains(&format!("→ {}", state.shared.index.get(&id).unwrap().title)));
+    assert!(line.contains("→ missing 00000000000000000000000000"));
+    assert_eq!(line.matches("https://example.org").count(), 1);
+    assert!(line.contains("site (https://example.net)"));
+    assert_eq!(lines("- first second", 10), ["- first", "  second"]);
+    assert_eq!(lines("> first second", 10), ["> first", "  second"]);
+    assert_eq!(lines("ae\u{301}界界", 2), ["ae\u{301}", "界", "界"]);
+}
+
+#[test]
+fn body_draft_is_an_exact_private_copy() {
+    let (state, store, _dir) = common::fixture("store-basic");
+    let text = "unsaved\r\nbody";
+    let Some(Msg::DraftWritten(Ok(path))) = perform(
+        &store,
+        &state.shared.actor,
+        &Effect::WriteDraft(text.into()),
+    ) else {
+        panic!("draft write failed")
+    };
+    assert!(path.starts_with(store.dir().join(".noted")));
+    assert_eq!(std::fs::read(path).unwrap(), text.as_bytes());
+}
+
+#[test]
+fn view_hints_are_bound_and_survive_messages() {
+    use noted_tui::{
+        app::{Message, render_styled, render_to_string},
+        keymap,
+    };
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    for view in ViewId::ALL {
+        let dest = if view == ViewId::Item {
+            Msg::OpenItem(state.shared.index.roots()[0])
+        } else {
+            Msg::Go(view)
+        };
+        drive(&mut state, &store, [dest]);
+        let frame = render_to_string(&state, 120, 40);
+        let hint = frame.lines().last().unwrap().trim();
+        if view != ViewId::Editor {
+            assert!(hint.ends_with(if view == ViewId::Search {
+                "F1 help"
+            } else {
+                "? help"
+            }));
+            for entry in hint.split(" · ") {
+                let (shown, _) = entry.split_once(' ').unwrap();
+                assert!(
+                    keymap::available(&state)
+                        .iter()
+                        .any(|(_, k)| k.eq_ignore_ascii_case(shown)),
+                    "{view:?}: {entry}"
+                );
+            }
+        }
+        state.shared.message = Some(Message::error("cannot save"));
+        let frame = render_to_string(&state, 120, 40);
+        assert_eq!(hint, frame.lines().last().unwrap().trim());
+        let styles = render_styled(&state, 120, 40);
+        assert!(!styles.contains("REVERSED"));
+        assert!(
+            styles
+                .lines()
+                .all(|l| l.split_whitespace().nth(1).unwrap().ends_with("/Reset"))
+        );
+        state.shared.message = None;
+    }
+}
+
+#[test]
+fn no_color_follows_nonempty_environment() {
+    use noted_tui::theme::Theme;
+    let theme = Theme::default();
+    let disabled = std::env::var_os("NO_COLOR").is_some_and(|s| !s.is_empty());
+    assert_eq!(theme.accent().fg.is_none(), disabled);
+    assert_eq!(theme.error().fg.is_none(), disabled);
+    assert_eq!(
+        theme
+            .status(noted_core::StageStatus::InProgress)
+            .fg
+            .is_none(),
+        disabled
+    );
+}

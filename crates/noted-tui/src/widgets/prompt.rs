@@ -3,7 +3,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ratatui::widgets::{Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
@@ -21,6 +21,8 @@ pub struct Prompt {
     pub title: String,
     /// What is asked.
     pub kind: PromptKind,
+    filter: String,
+    keys: Vec<&'static str>,
 }
 
 /// The kinds of prompt.
@@ -33,7 +35,7 @@ pub enum PromptKind {
         /// The cursor as a character index into `text`.
         cursor: usize,
     },
-    /// A question. `y` or `Enter` answers `Answer::Yes`; `n` cancels.
+    /// A question. Only `y`/`Y` confirms; Enter and `n` cancel.
     Confirm,
     /// A list to choose from. `Enter` answers `Answer::Choice`.
     Choice {
@@ -58,9 +60,65 @@ pub enum Answer {
 }
 
 impl Prompt {
+    /// A choice composer whose right column shows the key each action executes.
+    pub fn palette(state: &crate::State) -> Self {
+        let actions = crate::keymap::available(state);
+        let mut prompt = Self::choice(
+            state.view,
+            "palette",
+            "Command palette",
+            actions.iter().map(|(b, _)| b.help.to_owned()).collect(),
+            0,
+        );
+        prompt.keys = actions.iter().map(|(_, key)| *key).collect();
+        prompt
+    }
+
+    pub(crate) fn chosen_key(&self, answer: &Answer) -> Option<KeyEvent> {
+        if let Answer::Choice(index) = answer {
+            self.keys.get(*index).and_then(|k| crate::keymap::press(k))
+        } else {
+            None
+        }
+    }
+
+    /// Insert a paste atomically; line breaks become spaces in single-line fields.
+    pub fn paste(&mut self, text: &str) {
+        let text = text.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
+        let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        match &mut self.kind {
+            PromptKind::Line {
+                text: value,
+                cursor,
+            } => {
+                let at = value
+                    .char_indices()
+                    .nth(*cursor)
+                    .map_or(value.len(), |(i, _)| i);
+                value.insert_str(at, &text);
+                *cursor += text.chars().count();
+            }
+            PromptKind::Choice { selected, .. } => {
+                self.filter.push_str(&text);
+                *selected = 0;
+            }
+            PromptKind::Confirm => (),
+        }
+    }
+
+    pub(crate) fn height(&self) -> u16 {
+        let choices = match &self.kind {
+            PromptKind::Choice { options, .. } => matching(options, &self.filter).len(),
+            _ => 0,
+        };
+        u16::try_from(choices + 3).unwrap_or(u16::MAX)
+    }
+
     /// A text prompt that starts with `initial`, the cursor at its end.
     pub fn line(owner: ViewId, tag: &'static str, title: &str, initial: &str) -> Prompt {
         Prompt {
+            filter: String::new(),
+            keys: vec![],
             owner,
             tag,
             title: title.to_string(),
@@ -74,6 +132,8 @@ impl Prompt {
     /// A yes/no question.
     pub fn confirm(owner: ViewId, tag: &'static str, title: &str) -> Prompt {
         Prompt {
+            filter: String::new(),
+            keys: vec![],
             owner,
             tag,
             title: title.to_string(),
@@ -91,6 +151,8 @@ impl Prompt {
     ) -> Prompt {
         let selected = selected.min(options.len().saturating_sub(1));
         Prompt {
+            filter: String::new(),
+            keys: vec![],
             owner,
             tag,
             title: title.to_string(),
@@ -144,16 +206,29 @@ pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
             };
         }
         PromptKind::Choice { options, selected } => {
-            let last = options.len().saturating_sub(1);
+            let visible = matching(options, &prompt.filter);
+            let last = visible.len().saturating_sub(1);
             match key.code {
-                KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => {
+                KeyCode::Char('k') if prompt.keys.is_empty() && prompt.filter.is_empty() => {
+                    *selected = selected.saturating_sub(1)
+                }
+                KeyCode::Up => *selected = selected.saturating_sub(1),
+                KeyCode::Char('j') if prompt.keys.is_empty() && prompt.filter.is_empty() => {
                     *selected = selected.saturating_add(1).min(last)
                 }
+                KeyCode::Down => *selected = selected.saturating_add(1).min(last),
                 KeyCode::Home => *selected = 0,
                 KeyCode::End => *selected = last,
-                KeyCode::Enter if *selected < options.len() => {
-                    return Some(Answer::Choice(*selected));
+                KeyCode::Backspace => {
+                    prompt.filter.pop();
+                    *selected = 0;
+                }
+                KeyCode::Char(c) if !c.is_control() => {
+                    prompt.filter.push(c);
+                    *selected = 0;
+                }
+                KeyCode::Enter => {
+                    return visible.get(*selected).copied().map(Answer::Choice);
                 }
                 _ => (),
             }
@@ -162,52 +237,70 @@ pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
     None
 }
 
-/// Draws the prompt over the lower part of `area`.
+fn matching(options: &[String], filter: &str) -> Vec<usize> {
+    let needle = filter.to_lowercase();
+    options
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.to_lowercase().contains(&needle))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Draw the composer directly above the hint row, keeping the cursor and selection visible.
 pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
-    let mut lines = vec![Line::styled(&*prompt.title, theme.dim())];
-    let mut scroll = 0;
-    match &prompt.kind {
-        PromptKind::Confirm => lines.push(Line::from("[y] yes   [n/Enter] no")),
-        PromptKind::Line { text, cursor } => {
-            let byte = text
-                .char_indices()
-                .nth(*cursor)
-                .map_or(text.len(), |(i, _)| i);
-            let (left, right) = text.split_at(byte);
-            let end = right.chars().next().map_or(0, char::len_utf8);
-            let cell = if end == 0 { " " } else { &right[..end] };
-            scroll = (left.width() + cell.width()).saturating_sub(area.width.into());
-            lines.push(Line::from(vec![
-                Span::raw(left),
-                Span::styled(cell, theme.selected()),
-                Span::raw(&right[end..]),
-            ]));
-        }
-        PromptKind::Choice { options, selected } => {
-            let count = usize::from(area.height.saturating_sub(1));
-            let start = selected.saturating_add(1).saturating_sub(count);
-            for (i, option) in options.iter().enumerate().skip(start).take(count) {
-                lines.push(if i == *selected {
-                    Line::styled(option.as_str(), theme.selected())
-                } else {
-                    Line::from(option.as_str())
-                });
-            }
-        }
-    }
-    let height = usize::from(area.height).min(lines.len()) as u16;
+    let visible = match &prompt.kind {
+        PromptKind::Choice { options, .. } => matching(options, &prompt.filter),
+        _ => vec![],
+    };
+    let height = prompt.height().min(area.height);
     let panel = Rect::new(area.x, area.bottom() - height, area.width, height);
     frame.render_widget(Clear, panel);
-    for (i, line) in lines.into_iter().take(height.into()).enumerate() {
-        let offset = if i == 1 {
-            u16::try_from(scroll).unwrap_or(u16::MAX)
-        } else {
-            0
-        };
-        frame.render_widget(
-            Paragraph::new(line).scroll((0, offset)),
-            Rect::new(panel.x, panel.y + i as u16, panel.width, 1),
-        );
+    let block = theme.composer(&prompt.title);
+    let inner = block.inner(panel);
+    frame.render_widget(block, panel);
+    if inner.is_empty() {
+        return;
+    }
+    let count = usize::from(inner.height.saturating_sub(1));
+    let (text, cursor) = match &prompt.kind {
+        PromptKind::Confirm => ("[y] yes   [n/Enter] no", None),
+        PromptKind::Line { text, cursor } => (text.as_str(), Some(*cursor)),
+        PromptKind::Choice { options, selected } => {
+            let start = (selected + 1).saturating_sub(count);
+            for (y, &i) in visible.iter().skip(start).take(count).enumerate() {
+                let row = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
+                let key = prompt.keys.get(i).copied().unwrap_or("");
+                let line = theme.row(start + y == *selected, Line::from(options[i].as_str()));
+                frame.render_widget(
+                    line,
+                    Rect {
+                        width: row.width.saturating_sub((key.len() + 1) as u16),
+                        ..row
+                    },
+                );
+                frame.render_widget(Line::styled(key, theme.dim()).right_aligned(), row);
+            }
+            (prompt.filter.as_str(), Some(prompt.filter.chars().count()))
+        }
+    };
+    let row = Rect::new(inner.x, inner.bottom() - 1, inner.width, 1);
+    frame.render_widget(Line::from(theme.mark(true)), row);
+    let input = Rect::new(row.x + 2, row.y, row.width.saturating_sub(2), 1);
+    if input.is_empty() {
+        return;
+    }
+    let column =
+        cursor.map(|n| text[..text.char_indices().nth(n).map_or(text.len(), |(i, _)| i)].width());
+    let scroll = column
+        .unwrap_or(0)
+        .saturating_sub(usize::from(input.width - 1));
+    frame.render_widget(
+        Paragraph::new(text).scroll((0, u16::try_from(scroll).unwrap_or(u16::MAX))),
+        input,
+    );
+    if let Some(col) = column {
+        frame.set_cursor_position((input.x + (col - scroll) as u16, input.y));
     }
 }
 

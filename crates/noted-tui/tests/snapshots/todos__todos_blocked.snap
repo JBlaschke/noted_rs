@@ -2,9 +2,10 @@
 source: crates/noted-tui/tests/todos.rs
 expression: "render_to_string(&s, 112, 12)"
 ---
-Active [Blocked] Open Done All  sort: due
-  Title                                 Bar   Done    Stage              Due        Tags
-⊘ Onboard new user: G. Hopper           ▰▰▱▱▱ 2/4     Set storage quota             onboarding
+ noted  Cluster notes  Todos · Blocked
+ Active [Blocked] Open Done All  sort: due
+     Title                                Bar   Done    Stage              Due        Tags
+ › ⊘ Onboard new user: G. Hopper          ▰▰▱▱▱ 2/4     Set storage quota             onboarding
 
 
 
@@ -12,5 +13,4 @@ Active [Blocked] Open Done All  sort: due
 
 
 
-
-Cluster notes | 1 tree   2 todos   / search   S sync   ? help   q quit
+ e edit · space tick · tab next tab · z sort · # filter · ? help

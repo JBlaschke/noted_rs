@@ -47,6 +47,10 @@ pub struct TodosState {
     pending: Option<Pending>,
 }
 impl TodosState {
+    pub(crate) fn tab(&self) -> TodoView {
+        self.filter.view
+    }
+
     pub(crate) const READY: bool = true;
 }
 
@@ -266,7 +270,10 @@ fn act(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             table.selected = Some(id);
             match action {
                 Action::Open => return Some(vec![Effect::Msg(Box::new(Msg::OpenItem(id)))]),
-                Action::Edit => return Some(vec![Effect::Edit(id, entry.hash)]),
+                Action::Edit => {
+                    return Some(vec![Effect::Msg(Box::new(Msg::OpenEditor(id, entry.hash)))]);
+                }
+                Action::ExternalEdit => return Some(vec![Effect::Edit(id, entry.hash)]),
                 Action::CopyLink => return Some(vec![Effect::Copy(format!("noted:{id}"))]),
                 Action::Tick => {
                     if table.ticks.contains_key(&id) {
@@ -350,8 +357,8 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         tabs.push_str(&format!("  #{tag}"));
     }
     let mut lines = vec![Line::from(tabs)];
-    let width = usize::from(area.width);
-    let compact = width < 80;
+    let width = usize::from(area.width.saturating_sub(2));
+    let compact = state.shared.size.0 < 80;
     let glyph_width = if theme.ascii { 3 } else { 1 };
     let title = if compact {
         width.saturating_sub(glyph_width + usize::from(progress::CELLS) + 7 + 3)
@@ -385,9 +392,12 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         }
         parts.join(" ")
     };
-    lines.push(Line::from(format_row([
-        "", "Title", "Bar", "Done", "Stage", "Due", "Tags",
-    ])));
+    lines.push(theme.row(
+        false,
+        Line::from(format_row([
+            "", "Title", "Bar", "Done", "Stage", "Due", "Tags",
+        ])),
+    ));
     let rows = state.shared.index.todos(&table.filter);
     let pos = selected(&rows, table.selected);
     let details = if compact && area.height >= 6 {
@@ -421,11 +431,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             &t.due.map(|date| date.to_string()).unwrap_or_default(),
             &e.tags.join(", "),
         ]);
-        lines.push(if i == pos {
-            Line::styled(text, theme.selected())
-        } else {
-            Line::from(text)
-        });
+        lines.push(theme.row(i == pos, Line::from(text)));
     }
     if let Some(entry) = details
         && let Some(todo) = &entry.todo

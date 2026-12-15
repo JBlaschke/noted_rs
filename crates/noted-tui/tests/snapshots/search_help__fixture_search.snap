@@ -2,13 +2,13 @@
 source: crates/noted-tui/tests/search_help.rs
 expression: frame
 ---
-/ slurm
-  Slurm account policy
-> Read the "Slurm accounting" chapter
-  Onboard new user: A. Lovelace - Create the account with `sacctmgr`; see <https
+ noted  Cluster notes  Search
+ / slurm
+   Slurm account policy
+ › Read the "Slurm accounting" chapter
+   Onboard new user: A. Lovelace - Create the account with `sacctmgr`; see <htt
 
 
 
 
-
-Cluster notes | F1 help   Enter open   Esc back
+ enter open · esc back · F1 help

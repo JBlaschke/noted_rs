@@ -1,0 +1,16 @@
+---
+source: crates/noted-tui/tests/architecture.rs
+expression: "render_to_string(&state, 40, 12)"
+---
+noted  Cluster notes  Tree
+╭Command palette───────────────────────╮
+│› move down                          j│
+│  move up                            k│
+│  first row                          g│
+│  last row                           G│
+│  collapse, or go to the parent      h│
+│  expand                             l│
+│  open                           Enter│
+│›                                     │
+╰──────────────────────────────────────╯
+enter accept · esc cancel

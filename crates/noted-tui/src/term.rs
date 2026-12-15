@@ -22,7 +22,12 @@ fn install_hook() {
 }
 
 fn leave_screen() -> io::Result<()> {
-    let screen = execute!(io::stdout(), terminal::LeaveAlternateScreen, cursor::Show);
+    let screen = execute!(
+        io::stdout(),
+        crossterm::event::DisableBracketedPaste,
+        terminal::LeaveAlternateScreen,
+        cursor::Show
+    );
     let raw = terminal::disable_raw_mode();
     screen.and(raw)
 }
@@ -72,7 +77,12 @@ impl Term {
     pub fn resume(&mut self) -> io::Result<()> {
         terminal::enable_raw_mode()?;
         *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(leave_screen);
-        if let Err(err) = execute!(io::stdout(), terminal::EnterAlternateScreen, cursor::Hide) {
+        if let Err(err) = execute!(
+            io::stdout(),
+            terminal::EnterAlternateScreen,
+            crossterm::event::EnableBracketedPaste,
+            cursor::Hide
+        ) {
             restore();
             return Err(err);
         }
@@ -123,6 +133,18 @@ pub fn draft_directory(store: &noted_core::Store) -> io::Result<tempfile::TempDi
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
     builder.tempdir_in(store.dir().join(".noted"))
+}
+
+/// Persist the exact unsaved text in a private recovery directory.
+pub fn write_draft(store: &noted_core::Store, text: &str) -> io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    let dir = draft_directory(store)?;
+    let path = dir.path().join("body.md");
+    let mut f = std::fs::File::create_new(&path)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    let _ = dir.keep();
+    Ok(path)
 }
 
 /// Retains a rejected editor file in place and includes its recovery path in the error.

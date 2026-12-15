@@ -13,6 +13,7 @@ pub mod worker;
 
 /// The views of §9. Each module owns its part of the [`State`], a `handle` and a `draw`.
 pub mod views {
+    pub mod editor;
     pub mod help;
     pub mod item;
     pub mod search;
@@ -24,6 +25,7 @@ pub mod views {
 /// Widgets that several views use.
 pub mod widgets {
     pub(crate) mod archive;
+    pub mod markdown;
     pub mod progress;
     pub mod prompt;
 }

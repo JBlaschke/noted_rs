@@ -2,35 +2,35 @@
 source: crates/noted-tui/tests/item.rs
 expression: "render_to_string(&state, 80, 32)"
 ---
-Onboard new user: A. Lovelace
-Cluster operations / Onboarding / Onboard new user: A. Lovelace
-#hpc #onboarding
-Stages: open  ▰▱▱▱▱ 1/4  (a: add)
-● Request Okta PAM OPA  done
-◐ Provision Slurm account  in_progress
-○ Set storage quota  not_started
-○ Send welcome mail  not_started
-Body
-Account request from the onboarding notes (noted:01M6DPMPN23TA05G041K85P5Y0).
+ noted  Cluster notes  Item · Onboard new user: A. Lovelace
+ Onboard new user: A. Lovelace
+ Cluster operations / Onboarding / Onboard new user: A. Lovelace
+ #hpc #onboarding
+ Stages: open  ▰▱▱▱▱ 1/4  (a: add)
+ › ● Request Okta PAM OPA  done
+   ◐ Provision Slurm account  in_progress
+   ○ Set storage quota  not_started
+   ○ Send welcome mail  not_started
+ Body
+   Account request from the → Onboarding.
 
-Create the account with sacctmgr; see https://slurm.schedmd.com/sacctmgr.html (h
-ttps://slurm.schedmd.com/sacctmgr.html).
-Resources
-[archived locally] sacctmgr manual
-  archived copy
-[not archived] https://example.org/hpc/onboarding-checklist
-Links
-https://slurm.schedmd.com/sacctmgr.html
-Onboarding
-Backlinks
-Storage quota – notes
-Children
-Project code request
-
-
-
+   Create the account with sacctmgr; see
+   https://slurm.schedmd.com/sacctmgr.html.
+ Resources
+   [archived locally] sacctmgr manual
+     archived copy
+   [not archived] https://example.org/hpc/onboarding-checklist
+ Links
+   https://slurm.schedmd.com/sacctmgr.html
+   Onboarding
+ Backlinks
+   Storage quota – notes
+ Children
+   Project code request
 
 
 
 
-Cluster notes | 1 tree   2 todos   / search   S sync   ? help   q quit
+
+
+ e edit · space tick · tab region · o open · esc back · ? help

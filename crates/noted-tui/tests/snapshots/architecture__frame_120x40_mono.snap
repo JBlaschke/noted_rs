@@ -1,0 +1,181 @@
+---
+source: crates/noted-tui/tests/architecture.rs
+expression: "format!(\"{text}\\n\\n{styles}\")"
+---
+ noted  Cluster notes  Tree                                                                                 ↑ 3 pending
+ › ▸ • ▰▰▱▱▱ 8/15 Cluster operations                                 │Preview
+   ▸ • Reading list                                                  │Cluster operations
+     ○ ▱▱▱▱▱ 0/1 Read the "Slurm accounting" chapter                 │
+                                                                     │Everything about running the cluster.
+                                                                     │
+                                                                     │- → Onboarding of new users
+                                                                     │- the next → Maintenance window in January
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+                                                                     │
+ ✓ saved
+ a add · t todo · e edit · space tick · / search · ? help
+
+0:0..1 Reset/Reset NONE ""
+0:1..6 Reset/Reset BOLD "noted"
+0:6..21 Reset/Reset DIM "  Cluster notes"
+0:21..120 Reset/Reset NONE "  Tree                                                                                 ↑ 3 pending"
+1:0..1 Reset/Reset NONE ""
+1:1..36 Reset/Reset BOLD "› ▸ • ▰▰▱▱▱ 8/15 Cluster operations"
+1:36..69 Reset/Reset NONE ""
+1:69..70 Reset/Reset DIM "│"
+1:70..120 Reset/Reset NONE "Preview"
+2:0..69 Reset/Reset NONE "   ▸ • Reading list"
+2:69..70 Reset/Reset DIM "│"
+2:70..88 Reset/Reset BOLD "Cluster operations"
+2:88..120 Reset/Reset NONE ""
+3:0..69 Reset/Reset NONE "     ○ ▱▱▱▱▱ 0/1 Read the \"Slurm accounting\" chapter"
+3:69..70 Reset/Reset DIM "│"
+3:70..120 Reset/Reset NONE ""
+4:0..69 Reset/Reset NONE ""
+4:69..70 Reset/Reset DIM "│"
+4:70..120 Reset/Reset NONE "Everything about running the cluster."
+5:0..69 Reset/Reset NONE ""
+5:69..70 Reset/Reset DIM "│"
+5:70..120 Reset/Reset NONE ""
+6:0..69 Reset/Reset NONE ""
+6:69..70 Reset/Reset DIM "│"
+6:70..72 Reset/Reset NONE "-"
+6:72..84 Reset/Reset UNDERLINED "→ Onboarding"
+6:84..120 Reset/Reset NONE " of new users"
+7:0..69 Reset/Reset NONE ""
+7:69..70 Reset/Reset DIM "│"
+7:70..81 Reset/Reset NONE "- the next"
+7:81..112 Reset/Reset UNDERLINED "→ Maintenance window in January"
+7:112..120 Reset/Reset NONE ""
+8:0..69 Reset/Reset NONE ""
+8:69..70 Reset/Reset DIM "│"
+8:70..120 Reset/Reset NONE ""
+9:0..69 Reset/Reset NONE ""
+9:69..70 Reset/Reset DIM "│"
+9:70..120 Reset/Reset NONE ""
+10:0..69 Reset/Reset NONE ""
+10:69..70 Reset/Reset DIM "│"
+10:70..120 Reset/Reset NONE ""
+11:0..69 Reset/Reset NONE ""
+11:69..70 Reset/Reset DIM "│"
+11:70..120 Reset/Reset NONE ""
+12:0..69 Reset/Reset NONE ""
+12:69..70 Reset/Reset DIM "│"
+12:70..120 Reset/Reset NONE ""
+13:0..69 Reset/Reset NONE ""
+13:69..70 Reset/Reset DIM "│"
+13:70..120 Reset/Reset NONE ""
+14:0..69 Reset/Reset NONE ""
+14:69..70 Reset/Reset DIM "│"
+14:70..120 Reset/Reset NONE ""
+15:0..69 Reset/Reset NONE ""
+15:69..70 Reset/Reset DIM "│"
+15:70..120 Reset/Reset NONE ""
+16:0..69 Reset/Reset NONE ""
+16:69..70 Reset/Reset DIM "│"
+16:70..120 Reset/Reset NONE ""
+17:0..69 Reset/Reset NONE ""
+17:69..70 Reset/Reset DIM "│"
+17:70..120 Reset/Reset NONE ""
+18:0..69 Reset/Reset NONE ""
+18:69..70 Reset/Reset DIM "│"
+18:70..120 Reset/Reset NONE ""
+19:0..69 Reset/Reset NONE ""
+19:69..70 Reset/Reset DIM "│"
+19:70..120 Reset/Reset NONE ""
+20:0..69 Reset/Reset NONE ""
+20:69..70 Reset/Reset DIM "│"
+20:70..120 Reset/Reset NONE ""
+21:0..69 Reset/Reset NONE ""
+21:69..70 Reset/Reset DIM "│"
+21:70..120 Reset/Reset NONE ""
+22:0..69 Reset/Reset NONE ""
+22:69..70 Reset/Reset DIM "│"
+22:70..120 Reset/Reset NONE ""
+23:0..69 Reset/Reset NONE ""
+23:69..70 Reset/Reset DIM "│"
+23:70..120 Reset/Reset NONE ""
+24:0..69 Reset/Reset NONE ""
+24:69..70 Reset/Reset DIM "│"
+24:70..120 Reset/Reset NONE ""
+25:0..69 Reset/Reset NONE ""
+25:69..70 Reset/Reset DIM "│"
+25:70..120 Reset/Reset NONE ""
+26:0..69 Reset/Reset NONE ""
+26:69..70 Reset/Reset DIM "│"
+26:70..120 Reset/Reset NONE ""
+27:0..69 Reset/Reset NONE ""
+27:69..70 Reset/Reset DIM "│"
+27:70..120 Reset/Reset NONE ""
+28:0..69 Reset/Reset NONE ""
+28:69..70 Reset/Reset DIM "│"
+28:70..120 Reset/Reset NONE ""
+29:0..69 Reset/Reset NONE ""
+29:69..70 Reset/Reset DIM "│"
+29:70..120 Reset/Reset NONE ""
+30:0..69 Reset/Reset NONE ""
+30:69..70 Reset/Reset DIM "│"
+30:70..120 Reset/Reset NONE ""
+31:0..69 Reset/Reset NONE ""
+31:69..70 Reset/Reset DIM "│"
+31:70..120 Reset/Reset NONE ""
+32:0..69 Reset/Reset NONE ""
+32:69..70 Reset/Reset DIM "│"
+32:70..120 Reset/Reset NONE ""
+33:0..69 Reset/Reset NONE ""
+33:69..70 Reset/Reset DIM "│"
+33:70..120 Reset/Reset NONE ""
+34:0..69 Reset/Reset NONE ""
+34:69..70 Reset/Reset DIM "│"
+34:70..120 Reset/Reset NONE ""
+35:0..69 Reset/Reset NONE ""
+35:69..70 Reset/Reset DIM "│"
+35:70..120 Reset/Reset NONE ""
+36:0..69 Reset/Reset NONE ""
+36:69..70 Reset/Reset DIM "│"
+36:70..120 Reset/Reset NONE ""
+37:0..69 Reset/Reset NONE ""
+37:69..70 Reset/Reset DIM "│"
+37:70..120 Reset/Reset NONE ""
+38:0..120 Reset/Reset NONE " ✓ saved"
+39:0..2 Reset/Reset NONE " a"
+39:2..9 Reset/Reset DIM " add ·"
+39:9..10 Reset/Reset NONE "t"
+39:10..18 Reset/Reset DIM " todo ·"
+39:18..19 Reset/Reset NONE "e"
+39:19..27 Reset/Reset DIM " edit ·"
+39:27..32 Reset/Reset NONE "space"
+39:32..40 Reset/Reset DIM " tick ·"
+39:40..41 Reset/Reset NONE "/"
+39:41..51 Reset/Reset DIM " search ·"
+39:51..52 Reset/Reset NONE "?"
+39:52..57 Reset/Reset DIM " help"
+39:57..120 Reset/Reset NONE ""

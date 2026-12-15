@@ -26,13 +26,12 @@ impl HelpState {
 pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     match msg {
         Msg::Go(ViewId::Help) => state.help.scroll = 0,
-        Msg::Resize { width, height } if state.view == ViewId::Help => {
-            state.help.scroll = state.help.scroll.min(last_offset(state, *width, *height));
+        Msg::Resize { .. } if state.view == ViewId::Help => {
+            state.help.scroll = state.help.scroll.min(last_offset(state));
         }
         Msg::Key(key) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => {
-            let (width, height) = state.shared.size;
-            let page = usize::from(height.saturating_sub(2).max(1));
-            let last = last_offset(state, width, height);
+            let page = usize::from(crate::app::body_area(state).height.saturating_sub(1).max(1));
+            let last = last_offset(state);
             let scroll = state.help.scroll.min(last);
             state.help.scroll = match key.code {
                 KeyCode::Up => scroll.saturating_sub(1),
@@ -73,10 +72,11 @@ fn origin(state: &State) -> ViewId {
     state.back.last().map(|d| d.view).unwrap_or_default()
 }
 
-fn last_offset(state: &State, width: u16, height: u16) -> usize {
-    lines_for(state, width)
+fn last_offset(state: &State) -> usize {
+    let area = crate::app::body_area(state);
+    lines_for(state, area.width)
         .len()
-        .saturating_sub(usize::from(height.saturating_sub(2).max(1)))
+        .saturating_sub(usize::from(area.height.saturating_sub(1).max(1)))
 }
 
 fn lines_for(state: &State, width: u16) -> Vec<String> {
@@ -102,7 +102,22 @@ fn lines_for(state: &State, width: u16) -> Vec<String> {
             push_wrapped(&mut lines, hint, width.into());
         }
     }
-    for binding in keymap::bindings_for(origin) {
+    let bindings = keymap::bindings_for(origin);
+    let first_global = bindings.partition_point(|binding| binding.scope != keymap::Scope::Global);
+    for (i, binding) in bindings.iter().enumerate() {
+        if i == first_global {
+            push_wrapped(&mut lines, "Help controls", width.into());
+            for control in keymap::bindings_for(ViewId::Help) {
+                if control.scope != keymap::Scope::Global && !bindings.contains(&control) {
+                    push_wrapped(
+                        &mut lines,
+                        &format!("{}: {}", control.keys, control.help),
+                        width.into(),
+                    );
+                }
+            }
+            push_wrapped(&mut lines, "Global keys", width.into());
+        }
         if origin == ViewId::Item && !state.item.shows_binding(binding.action) {
             continue;
         }

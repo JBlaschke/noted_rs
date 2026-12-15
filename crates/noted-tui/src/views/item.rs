@@ -1,6 +1,5 @@
 //! The item, its stages and its links.
 
-use crate::theme::wrap;
 use noted_core::{
     Expect, Hash, ItemId, Kind, StageStatus,
     index::links,
@@ -81,6 +80,10 @@ pub struct ItemState {
 impl ItemState {
     pub(crate) const READY: bool = true;
 
+    pub(crate) fn title(&self) -> Option<&str> {
+        self.detail.as_ref().map(|d| d.item.title.as_str())
+    }
+
     fn target(&self) -> Option<&Target> {
         self.rows.get(self.cursor)?.target.as_ref()
     }
@@ -144,7 +147,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 if state.view == OWNER
                     && !state.shared.message.as_ref().is_some_and(|msg| msg.error)
                 {
-                    state.shared.message = Some(Message::info("item changed; reloading"));
+                    state.shared.message = Some(Message::notice("item changed; reloading"));
                 }
             }
             // Even an unchanged item can have new backlinks or locally available blobs.
@@ -317,7 +320,13 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
                 choices,
             });
         }
-        Action::Edit => return Some(vec![Effect::Edit(id, detail.hash)]),
+        Action::Edit => {
+            return Some(vec![Effect::Msg(Box::new(Msg::OpenEditor(
+                id,
+                detail.hash,
+            )))]);
+        }
+        Action::ExternalEdit => return Some(vec![Effect::Edit(id, detail.hash)]),
         Action::EditTags => {
             item.pending = Some(Pending::Tags(id, detail.hash));
             state.prompt = Some(Prompt::line(
@@ -454,7 +463,7 @@ fn rebuild(state: &mut State) {
     let width = if state.shared.size.0 == 0 {
         80
     } else {
-        state.shared.size.0
+        crate::app::body_area(state).width
     };
     let rows = rows(state, detail, width);
     let cursor = selected_row(&state.item, &rows);
@@ -553,12 +562,12 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
     }
     if !item.body.is_empty() {
         push("Body", None, Line::from("Body"));
-        let mut n = 0;
-        for line in tui_markdown::from_str(&item.body).lines {
-            for line in wrap(&line, width) {
-                push("Body", Some(Target::Body(n)), line);
-                n += 1;
-            }
+        for (n, line) in
+            crate::widgets::markdown::render(&item.body, index, theme, width.saturating_sub(2))
+                .into_iter()
+                .enumerate()
+        {
+            push("Body", Some(Target::Body(n)), line);
         }
     }
     if !item.resources.is_empty() {
@@ -630,8 +639,8 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         .skip(start)
         .take(area.height.into())
         .map(|(i, row)| {
-            if i == cursor && row.target.is_some() {
-                row.line.clone().patch_style(state.shared.theme.selected())
+            if row.target.is_some() {
+                state.shared.theme.row(i == cursor, row.line.clone())
             } else {
                 row.line.clone()
             }

@@ -506,6 +506,7 @@ struct AsciiScreen {
     rows: [[u8; 100]; 32],
     row: usize,
     col: usize,
+    bracketed_paste: bool,
 }
 
 impl AsciiScreen {
@@ -531,6 +532,13 @@ impl AsciiScreen {
                     self.col = col.parse::<usize>().unwrap() - 1;
                 }
                 (b'm', _) => {} // Style only.
+                (b'h', "?2004") => self.bracketed_paste = true,
+                (b'l', "?2004") => self.bracketed_paste = false,
+                (b'h' | b'l', "?25") => {} // Cursor visibility leaves cells intact.
+                (b'l', "?1049") => assert!(
+                    !self.bracketed_paste,
+                    "paste mode survived alternate-screen exit"
+                ),
                 (b'h', "?1049") | (b'J', "2") => self.rows.fill([b' '; 100]),
                 other => panic!("unsupported screen control: {other:?}"),
             }
@@ -586,9 +594,14 @@ impl LaptopTui {
                 rows: [[b' '; 100]; 32],
                 row: 0,
                 col: 0,
+                bracketed_paste: false,
             },
         };
         tui.wait_text(ready_text);
+        assert!(
+            tui.screen.bracketed_paste,
+            "TUI did not enable bracketed paste"
+        );
         tui
     }
 
@@ -624,12 +637,24 @@ impl LaptopTui {
 
     fn quit(mut self) {
         self.keys(b"q");
+        self.assert_restored();
+    }
+
+    fn assert_restored(mut self) {
         wait_for("TUI exit", || {
             self.child.0.try_wait().unwrap().is_some_and(|exit| {
                 assert!(exit.success());
                 true
             })
         });
+        for chunk in self.output {
+            self.pending.extend(chunk);
+        }
+        self.screen.apply(&self.pending);
+        assert!(
+            !self.screen.bracketed_paste,
+            "TUI exited with bracketed paste enabled"
+        );
     }
 
     fn keys(&mut self, keys: &[u8]) {
@@ -641,6 +666,26 @@ impl LaptopTui {
             .write_all(keys)
             .unwrap();
     }
+}
+
+#[test]
+fn interrupts_restore_bracketed_paste() {
+    let lab = Lab::new();
+    let launcher = build_tui_launcher(lab.tmp.path());
+    let mut tui = LaptopTui::start(&lab, &lab.host, &launcher, "empty tree");
+    tui.keys(b"\x03");
+    tui.assert_restored();
+
+    let tui = LaptopTui::start(&lab, &lab.host, &launcher, "empty tree");
+    assert!(
+        Command::new("kill")
+            .arg("-INT")
+            .arg(tui.child.0.id().to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    tui.assert_restored();
 }
 
 fn wait_for(condition: &str, mut observed: impl FnMut() -> bool) {

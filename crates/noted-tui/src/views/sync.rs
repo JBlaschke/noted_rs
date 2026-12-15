@@ -264,8 +264,9 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
 }
 
 fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
-    let (width, height) = state.shared.size;
-    let body_height = usize::from(height.saturating_sub(1).max(1));
+    let area = crate::app::body_area(state);
+    let width = area.width;
+    let body_height = usize::from(area.height.max(1));
     let page = body_height.saturating_sub(1).max(1);
     let sync = &mut state.sync;
     match key.code {
@@ -393,8 +394,11 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             .skip(scroll)
             .take(height)
             .map(|(i, text)| {
-                if i == first + sync.selected {
-                    Line::styled(text, state.shared.theme.selected())
+                if i >= first {
+                    state
+                        .shared
+                        .theme
+                        .row(i == first + sync.selected, Line::from(text))
                 } else {
                     Line::from(text)
                 }
@@ -427,13 +431,8 @@ fn overview(sync: &SyncState, indicator: SyncIndicator, width: u16) -> (Vec<Stri
             status.parked.len()
         ));
         first = lines.len();
-        for (i, c) in status.parked.iter().enumerate() {
-            lines.push(format!(
-                "{} {}  {}",
-                if i == sync.selected { ">" } else { " " },
-                c.path,
-                c.id
-            ));
+        for c in &status.parked {
+            lines.push(format!("{}  {}", c.path, c.id));
         }
     } else {
         lines.push(
@@ -453,7 +452,10 @@ fn overview(sync: &SyncState, indicator: SyncIndicator, width: u16) -> (Vec<Stri
         ));
         for path in &sync.recovery {
             // Engine-generated store-relative paths are ASCII: each byte occupies one cell.
-            for row in path.as_bytes().chunks(usize::from(width.max(1))) {
+            for row in path
+                .as_bytes()
+                .chunks(usize::from(width.saturating_sub(2).max(1)))
+            {
                 lines.push(String::from_utf8_lossy(row).into_owned());
             }
         }

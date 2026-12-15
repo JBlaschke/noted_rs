@@ -132,11 +132,12 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             None => title.clone(),
         };
         // Tolerate hand-edited titles without turning a result into multiple rows.
-        Some(row.replace(['\n', '\r', '\t'], " "))
+        Some(state.shared.theme.row(
+            search.selected == Some(hit.id),
+            row.replace(['\n', '\r', '\t'], " ").into(),
+        ))
     });
-    let list = List::new(rows)
-        .highlight_symbol("> ")
-        .highlight_style(state.shared.theme.selected());
+    let list = List::new(rows);
     let mut selection = ListState::default().with_selected(search.selected_row());
     frame.render_stateful_widget(list, results, &mut selection);
 }

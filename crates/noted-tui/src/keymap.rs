@@ -19,6 +19,14 @@ pub enum Action {
     First,
     /// Go to the last row.
     Last,
+    /// Scroll by a page.
+    PageUp,
+    /// Scroll forward by a page.
+    PageDown,
+    /// Pan a conflict detail to the left.
+    PanLeft,
+    /// Pan a conflict detail to the right.
+    PanRight,
     /// Open the selected item, link or conflict.
     Open,
     /// Return to the view before this one, or close what is open.
@@ -35,6 +43,8 @@ pub enum Action {
     Rename,
     /// Open the item in the editor.
     Edit,
+    /// Open the full file in the external editor.
+    ExternalEdit,
     /// Tick the selected stage or, on a todo row, its next open stage.
     Tick,
     /// Choose a status for the selected stage.
@@ -77,6 +87,8 @@ pub enum Action {
     ViewSync,
     /// Show the Help view.
     ViewHelp,
+    /// Filter the actions available here.
+    Palette,
     /// Quit.
     Quit,
 }
@@ -143,6 +155,49 @@ pub const BINDINGS: &[Binding] = &[
         "collapse, or go to the parent",
     ),
     bind("l Right", Action::Expand, Scope::Views(TREE), "expand"),
+    bind("Up", Action::Up, Scope::Views(&[ViewId::Help]), "scroll up"),
+    bind(
+        "Down",
+        Action::Down,
+        Scope::Views(&[ViewId::Help]),
+        "scroll down",
+    ),
+    bind(
+        "Home",
+        Action::First,
+        Scope::Views(&[ViewId::Help]),
+        "first line",
+    ),
+    bind(
+        "End",
+        Action::Last,
+        Scope::Views(&[ViewId::Help]),
+        "last line",
+    ),
+    bind(
+        "PageUp",
+        Action::PageUp,
+        Scope::Views(&[ViewId::Sync, ViewId::Help]),
+        "previous page",
+    ),
+    bind(
+        "PageDown",
+        Action::PageDown,
+        Scope::Views(&[ViewId::Sync, ViewId::Help]),
+        "next page",
+    ),
+    bind(
+        "Left",
+        Action::PanLeft,
+        Scope::Views(SYNC),
+        "scroll detail left",
+    ),
+    bind(
+        "Right",
+        Action::PanRight,
+        Scope::Views(SYNC),
+        "scroll detail right",
+    ),
     bind("Enter", Action::Open, Scope::Views(LISTS), "open"),
     bind("Esc", Action::Back, Scope::Global, "back"),
     bind(
@@ -171,7 +226,13 @@ pub const BINDINGS: &[Binding] = &[
         Scope::Views(ITEM),
         "rename the selected stage",
     ),
-    bind("e", Action::Edit, Scope::Views(ITEMS), "edit in $EDITOR"),
+    bind("e", Action::Edit, Scope::Views(ITEMS), "edit body"),
+    bind(
+        "E",
+        Action::ExternalEdit,
+        Scope::Views(ITEMS),
+        "edit in $EDITOR",
+    ),
     bind(
         "Space",
         Action::Tick,
@@ -294,6 +355,7 @@ pub const BINDINGS: &[Binding] = &[
         Scope::Views(&[ViewId::Search]),
         "help",
     ),
+    bind("Ctrl-P", Action::Palette, Scope::Global, "command palette"),
     bind("q", Action::Quit, Scope::Global, "quit"),
 ];
 
@@ -315,15 +377,19 @@ pub fn global_action(key: KeyEvent) -> Option<Action> {
 }
 
 fn lookup(key: KeyEvent, applies: impl Fn(Scope) -> bool) -> Option<Action> {
-    if key.kind == KeyEventKind::Release || !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
+    if key.kind == KeyEventKind::Release {
         return None;
     }
     let mut buf = [0; 4];
     let name = match key.code {
+        KeyCode::Char('p') if key.modifiers == KeyModifiers::CONTROL => "Ctrl-P",
+        _ if !(key.modifiers - KeyModifiers::SHIFT).is_empty() => return None,
         KeyCode::Char(' ') => "Space",
         KeyCode::Char(c) => c.encode_utf8(&mut buf),
         KeyCode::Down => "Down",
         KeyCode::Up => "Up",
+        KeyCode::PageUp => "PageUp",
+        KeyCode::PageDown => "PageDown",
         KeyCode::Left => "Left",
         KeyCode::Right => "Right",
         KeyCode::Home => "Home",
@@ -343,6 +409,9 @@ fn lookup(key: KeyEvent, applies: impl Fn(Scope) -> bool) -> Option<Action> {
 
 /// The bindings that apply in a view, its own first, then the global ones; what Help lists.
 pub fn bindings_for(view: ViewId) -> Vec<&'static Binding> {
+    if view == ViewId::Editor {
+        return vec![];
+    }
     BINDINGS
         .iter()
         .filter(|b| matches!(b.scope, Scope::Views(views) if views.contains(&view)))
@@ -350,24 +419,41 @@ pub fn bindings_for(view: ViewId) -> Vec<&'static Binding> {
         .collect()
 }
 
-pub(crate) fn navigation_hint() -> String {
-    BINDINGS
-        .iter()
-        .filter(|b| {
-            b.scope == Scope::Global
-                && matches!(
-                    b.action,
-                    Action::ViewTree
-                        | Action::ViewTodos
-                        | Action::ViewSearch
-                        | Action::ViewSync
-                        | Action::ViewHelp
-                        | Action::Quit
-                )
+/// Bindings with an executable key after the current text field takes its input.
+pub fn available(state: &crate::State) -> Vec<(&'static Binding, &'static str)> {
+    bindings_for(state.view)
+        .into_iter()
+        .filter_map(|binding| {
+            let key = binding.keys.split_whitespace().find(|k| {
+                state.view != ViewId::Search || (k.chars().count() > 1 && *k != "Space")
+            })?;
+            Some((binding, key))
         })
-        .map(|b| format!("{} {}", b.keys, b.help))
-        .collect::<Vec<_>>()
-        .join("   ")
+        .collect()
+}
+
+/// Convert a keymap spelling to the press used when executing a palette choice.
+pub fn press(key: &str) -> Option<KeyEvent> {
+    let code = match key {
+        "Ctrl-P" => return Some(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)),
+        "Space" => KeyCode::Char(' '),
+        "Enter" => KeyCode::Enter,
+        "Esc" => KeyCode::Esc,
+        "Up" => KeyCode::Up,
+        "PageUp" => KeyCode::PageUp,
+        "PageDown" => KeyCode::PageDown,
+        "Down" => KeyCode::Down,
+        "Home" => KeyCode::Home,
+        "End" => KeyCode::End,
+        "Left" => KeyCode::Left,
+        "Right" => KeyCode::Right,
+        "Tab" => KeyCode::Tab,
+        "S-Tab" => KeyCode::BackTab,
+        "F1" => KeyCode::F(1),
+        k if k.chars().count() == 1 => KeyCode::Char(k.chars().next()?),
+        _ => return None,
+    };
+    Some(KeyEvent::new(code, KeyModifiers::NONE))
 }
 
 #[cfg(test)]
