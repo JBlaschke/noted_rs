@@ -143,6 +143,26 @@ fn cancelled_creations_and_stale_sibling_placement_write_nothing() {
 }
 
 #[test]
+fn help_distinguishes_notes_todos_and_selected_stages() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    open(&mut state, &store, NOTE);
+    keys(&mut state, &store, "?");
+    let note = render_to_string(&state, 80, 40);
+    assert!(note.contains("Use Tree (1) to rename or delete the item itself"));
+    assert!(!note.contains("stage"));
+    keys(&mut state, &store, "\x1b");
+    open(&mut state, &store, TODO);
+    keys(&mut state, &store, "?");
+    let todo = render_to_string(&state, 80, 40);
+    assert!(todo.contains("r: rename the selected stage"));
+    assert!(todo.contains("d: delete the selected stage"));
+    keys(&mut state, &store, "\x1b\t?");
+    let body = render_to_string(&state, 80, 40);
+    assert!(body.contains("a: add a stage"));
+    assert!(!body.contains("rename the selected stage"));
+}
+
+#[test]
 fn add_stage_ignores_notes_and_key_release() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let note = open(&mut state, &store, NOTE);
@@ -159,6 +179,26 @@ fn add_stage_ignores_notes_and_key_release() {
     );
     assert!(drive(&mut state, &store, [Msg::Key(release)]).is_empty());
     assert!(state.prompt.is_none());
+}
+
+#[test]
+fn tag_prompt_edits_observed_item_through_ops() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = open(&mut state, &store, TODO);
+    let initial = ops::load_item(&store, &id).unwrap().0.tags;
+    keys(&mut state, &store, "#");
+    assert!(render_to_string(&state, 80, 32).contains(&initial.join(" ")));
+    keys(&mut state, &store, " z-test z-test\n");
+    let saved = ops::load_item(&store, &id).unwrap().0.tags;
+    assert_eq!(saved, [initial, vec!["z-test".to_owned()]].concat());
+    keys(&mut state, &store, "# INVALID\n");
+    assert!(state.shared.message.as_ref().unwrap().error);
+    keys(&mut state, &store, "# stale");
+    phone_tick(&store, id);
+    drive(&mut state, &store, [reload(&store)]);
+    keys(&mut state, &store, "\n");
+    assert_eq!(ops::load_item(&store, &id).unwrap().0.tags, saved);
+    assert!(state.shared.message.as_ref().unwrap().error);
 }
 
 #[test]
@@ -376,6 +416,25 @@ fn uncached_copy_and_original_remain_separately_selectable() {
     );
     assert_eq!(keys(&mut state, &store, "jo"), [Effect::OpenBlob(hash)]);
     assert!(!store.has_blob(&hash));
+}
+
+#[test]
+fn back_from_item_link_restores_source_and_selected_link() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    keys(&mut state, &store, "/Storage quota");
+    let search = render_to_string(&state, 80, 24);
+    keys(&mut state, &store, "\n\t");
+    let source = render_to_string(&state, 80, 8);
+    keys(&mut state, &store, "o");
+    let linked = render_to_string(&state, 80, 8);
+    assert!(linked.contains("Onboard new user"));
+    assert_ne!(source, linked);
+    keys(&mut state, &store, "\x1b");
+    assert_eq!(render_to_string(&state, 80, 8), source);
+    keys(&mut state, &store, "o");
+    assert_eq!(render_to_string(&state, 80, 8), linked);
+    keys(&mut state, &store, "\x1b\x1b");
+    assert_eq!(render_to_string(&state, 80, 24), search);
 }
 
 #[test]

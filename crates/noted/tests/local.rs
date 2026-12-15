@@ -580,3 +580,85 @@ fn editor_preserves_source_and_retries_same_draft() {
     assert!(text.contains("intervening"));
     assert!(!text.contains("would overwrite"));
 }
+
+#[cfg(unix)]
+#[test]
+fn editor_paths_with_spaces_and_quoted_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    ok(d, &["init"]);
+    let id = ok(d, &["add", "Editor test"]);
+    let path = d.join("my editor");
+    fs::rename(editor(d, "test -f \"$1\""), &path).unwrap();
+    cmd(d, &["edit", id.trim()])
+        .env("VISUAL", &path)
+        .assert()
+        .success();
+    fs::rename(
+        editor(
+            d,
+            "test \"$1\" = '--wait here'; test \"$2\" = '$(touch unexpected)'; test -f \"$3\"",
+        ),
+        &path,
+    )
+    .unwrap();
+    cmd(d, &["workflow", "edit", "simple"])
+        .env(
+            "VISUAL",
+            format!("'{}' \"--wait here\" '$(touch unexpected)'", path.display()),
+        )
+        .assert()
+        .success();
+    assert!(!d.join("unexpected").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_item_and_workflow_report_private_exact_drafts() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    ok(d, &["init"]);
+    let id = ok(d, &["add", "Draft test"]);
+    for (args, path) in [
+        (
+            vec!["edit", id.trim()],
+            d.join(format!("items/{}.md", id.trim())),
+        ),
+        (
+            vec!["workflow", "edit", "simple"],
+            d.join("workflows/simple.toml"),
+        ),
+    ] {
+        let original = fs::read(&path).unwrap();
+        let script = editor(
+            d,
+            "printf '\\n# new live version\\n' >> \"$REAL\"; printf '\\n# unsaved\\r\\n' >> \"$1\"; echo \"$1\" > draft-path",
+        );
+        let rejected = cmd(d, &args)
+            .env("VISUAL", script)
+            .env("REAL", &path)
+            .assert()
+            .code(1);
+        let retained = fs::read_to_string(d.join("draft-path")).unwrap();
+        let retained = Path::new(retained.trim());
+        let stderr = String::from_utf8_lossy(&rejected.get_output().stderr);
+        assert!(stderr.contains(&format!("draft retained at {}", retained.display())));
+        assert_eq!(
+            fs::metadata(retained.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o077,
+            0
+        );
+        assert_eq!(
+            fs::read(retained).unwrap(),
+            [original.as_slice(), b"\n# unsaved\r\n"].concat()
+        );
+        assert_eq!(
+            fs::read(path).unwrap(),
+            [original.as_slice(), b"\n# new live version\n"].concat()
+        );
+    }
+}

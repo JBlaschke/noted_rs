@@ -57,7 +57,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
     frame.render_widget(Paragraph::new(format!("Help: {origin:?}")), heading);
 
-    let lines = lines_for(origin, body.width);
+    let lines = lines_for(state, body.width);
     let height = usize::from(body.height);
     let offset = state.help.scroll.min(lines.len().saturating_sub(height));
     let text = lines
@@ -70,21 +70,29 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
 }
 
 fn origin(state: &State) -> ViewId {
-    state.back.last().copied().unwrap_or_default()
+    state.back.last().map(|d| d.view).unwrap_or_default()
 }
 
 fn last_offset(state: &State, width: u16, height: u16) -> usize {
-    lines_for(origin(state), width)
+    lines_for(state, width)
         .len()
         .saturating_sub(usize::from(height.saturating_sub(2).max(1)))
 }
 
-fn lines_for(origin: ViewId, width: u16) -> Vec<String> {
+fn lines_for(state: &State, width: u16) -> Vec<String> {
+    let origin = origin(state);
     if width == 0 {
         return Vec::new();
     }
     let mut lines = Vec::new();
     push_wrapped(&mut lines, "Up/Down: scroll", width.into());
+    if origin == ViewId::Item {
+        push_wrapped(
+            &mut lines,
+            "Use Tree (1) to rename or delete the item itself",
+            width.into(),
+        );
+    }
     if origin == ViewId::Search {
         for hint in [
             "Type to search",
@@ -95,6 +103,9 @@ fn lines_for(origin: ViewId, width: u16) -> Vec<String> {
         }
     }
     for binding in keymap::bindings_for(origin) {
+        if origin == ViewId::Item && !state.item.shows_binding(binding.action) {
+            continue;
+        }
         let keys = binding
             .keys
             .split_whitespace()

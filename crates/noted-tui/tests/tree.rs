@@ -97,6 +97,11 @@ fn rename_staged_todo_offline() {
 fn create_move_reorder_delete() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let root = selected(&mut state, &store);
+    let seq = store.head_seq();
+    keys(&mut state, &store, "d\n");
+    assert!(state.prompt.is_none());
+    assert_eq!(store.head_seq(), seq);
+    assert!(!state.shared.index.children(&root).is_empty());
     keys(&mut state, &store, "aSibling\n");
     let sibling = selected(&mut state, &store);
     assert_eq!(state.shared.index.roots()[1], sibling);

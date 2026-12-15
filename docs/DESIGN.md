@@ -201,7 +201,8 @@ The three TUI helper crates were checked to build on `ratatui-core 0.1`, the cor
     blobs/<aa>/<sha256>             attachment or archive, raw bytes    —      synced (as blob)
     blobs/<aa>/<sha256>.json        description of that blob            JSON   synced
     .gitignore                      contains `.noted/`
-    .noted/                         device state; never synced, safe to lose except conflicts/
+    .noted/                         device state; never synced, safe to lose except conflicts/ and retained drafts
+        draft-*/                    private working or rejected editor file (§6)
         local.toml                  device name, remote URL, sync and UI preferences   TOML
         credentials.toml            API token for the remote, mode 0600                TOML
         server.toml                 server-only config: users, tokens (§10.1)          TOML
@@ -1500,7 +1501,7 @@ impl ViewId { pub const ALL: [ViewId; 6]; }                              // in t
 pub struct State {                        // Default
     pub shared: Shared,
     pub view: ViewId,                     // the view that is drawn and gets the keys
-    pub back: Vec<ViewId>,                // the views to return to with Esc, the newest last
+    pub back: Vec<Destination>,           // view and optional item location, newest last
     pub prompt: Option<Prompt>,           // gets every key while it is open
     pub quit: bool,
     pub tree: views::tree::TreeState, pub todos: views::todos::TodosState,
@@ -1515,7 +1516,7 @@ pub struct Shared {                       // Default; views read it and write on
     pub sync: SyncIndicator, pub message: Option<Message>, pub auto_sync_interval: Option<Duration>,
 }
 pub enum SyncIndicator { NoRemote, Unknown, Synced, Pending(usize), Syncing, Offline, Conflicts(usize) }   // Unknown: remote configured, status not yet known
-pub struct Message { pub text: String, pub error: bool }
+pub struct Message { pub text: String, pub error: bool, /* private shortcut-hint marker */ }
 impl Message { pub fn info(text: impl Into<String>) -> Message; pub fn error(text: impl Into<String>) -> Message; }
 pub struct Snapshot { pub store_name: String, pub index: Arc<Index>, pub workflows: Vec<(String, Workflow)>,
                       pub default_workflow: String, pub seq: u64 }       // PartialEq compares the index by pointer
@@ -1605,7 +1606,7 @@ impl Worker {
 // keymap.rs: the one table that the views and Help read
 pub enum Action { Up, Down, Collapse, Expand, First, Last, Open, Back, AddSibling, AddStage, AddChild, AddTodo,
                   Rename, Edit, Tick, SetStatus, Move, ReorderDown, ReorderUp, Delete, OpenLink, CopyLink,
-                  SyncNow, NextTab, PrevTab, Sort, FilterTag, Archive, Restore,
+                  SyncNow, NextTab, PrevTab, Sort, FilterTag, EditTags, Archive, Restore,
                   ViewTree, ViewTodos, ViewSearch, ViewSync, ViewHelp, Quit }   // Copy
 pub enum Scope { Global, Views(&'static [ViewId]) }                      // Copy
 pub struct Binding { pub keys: &'static str, pub action: Action, pub scope: Scope, pub help: &'static str }
@@ -1624,7 +1625,7 @@ impl Term {
 pub fn is_active() -> bool;
 pub fn restore();                         // safe to call twice
 pub fn osc52(text: &str) -> String;
-pub fn editor_command(visual: Option<&str>, editor: Option<&str>) -> Vec<String>;
+pub fn editor_command(visual: Option<&OsStr>, editor: Option<&OsStr>) -> io::Result<Vec<OsString>>;
 pub fn run_editor(path: &Path) -> io::Result<()>;
 
 // theme.rs
@@ -1750,6 +1751,11 @@ noted server [--config FILE] hash-password | token create NAME | token revoke NA
   temporary copy of the complete item file. On exit they submit its bytes and the captured hash
   to `save_edited_item`. Invalid or stale edits leave the real item and its log unchanged; an
   invalid draft is reported and reopened on request.
+  **Changed:** (DATA-1, UI-5) On a stale CLI item/workflow or TUI item save, keep the exact
+  draft in its private device-local directory and report its path. Never retry against a newer hash.
+  **Changed:** (CONF-4) CLI and TUI use the same editor argv. An existing executable path may
+  contain spaces. Otherwise whitespace separates arguments, single or double quotes group text,
+  and all other characters are literal. The draft path is appended as one argument; no shell runs.
 * `archive` without a flag archives every link of the item that has no archived copy; `--url`
   only that link; `--all` every link again.
 * `conflicts` without a subcommand is `conflicts list`.
@@ -2007,11 +2013,27 @@ anything that is not HTML, an image, PDF or plain text is sent as a download.
 | **Sync** (`S`) | remote, last sync, pending docs, parked conflicts with show, restore and drop |
 | **Help** (`?`) | key list for the current view |
 
+**Changed:** (UI-4) Search keeps printable characters, including `?`, in the query. `F1`
+opens Search Help; the Search footer lists its own shortcuts and `Esc` from Help resumes the query.
+The initial hint follows the view; clearing the status message suppresses the hint as well.
+
+**Changed:** (UI-7) Following an item link remembers the source item and selected link. `Esc`
+loads its current version and restores the selection if still present; another `Esc` goes back again.
+
+**Changed:** (UI-8) Below 80 columns Todos uses compact rows and shows the selected row's
+stage, due date and tags below the list when there is room for three detail lines.
+
+**Changed:** (UI-9) Item Help directs title rename and whole-item deletion to Tree. It lists
+stage creation for todos and stage mutations for a selected stage, with their stage scope explicit.
+
 Keys: `j`/`k` and arrows move; `h`/`l` collapse and expand; `g`/`G` first and last; `a` add
 sibling, `A` add child, `t` add todo (asks for a workflow); `r` rename; `e` open in `$EDITOR`
 (the TUI suspends); `space` tick the selected stage or, on a todo row, its next open stage; `s`
 choose a stage status; `m` move (pick a new parent), `J`/`K` reorder among siblings; `d` delete
 (confirm); `o` open a resource or link; `y` copy a `noted:` link; `u` run sync now; `q` quit.
+
+**Changed:** (UI-6) A confirmation accepts only `y`/`Y` as affirmative; `Enter`, `Esc` and
+`n`/`N` cancel. The prompt shows that `Enter` means no.
 
 * Status glyphs: `○` not started, `◐` in progress, `⊘` blocked, `●` done, `⊖` skipped;
   progress `▰▰▰▱▱`. With `ui.ascii` or `--ascii`: `[ ] [~] [!] [x] [-]` and `###..`.
@@ -2026,6 +2048,8 @@ choose a stage status; `m` move (pick a new parent), `J`/`K` reorder among sibli
   the full pull, merge and push. A failed sync shows `offline` and never blocks editing.
 * The body is not edited inside the TUI in v1; one-line prompts cover titles, tags and stage
   names.
+  **Changed:** (CONF-2) In Item, `#` edits the item's space-separated tags; an empty line clears
+  them. The save uses the version displayed when the prompt opened. In Todos, `#` filters rows.
 
 ---------------------------------------------------------------------------------------------------
 

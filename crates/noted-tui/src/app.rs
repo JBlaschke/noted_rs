@@ -80,6 +80,14 @@ impl ViewId {
     ];
 }
 
+/// A Back destination, including the selected row when leaving an item.
+#[derive(Debug, Clone)]
+pub struct Destination {
+    /// The view to restore.
+    pub view: ViewId,
+    item: Option<views::item::ItemLocation>,
+}
+
 /// The whole state of the TUI.
 #[derive(Debug, Clone, Default)]
 pub struct State {
@@ -88,7 +96,7 @@ pub struct State {
     /// The view that is drawn and gets the keys.
     pub view: ViewId,
     /// The views to return to with `Esc`, the newest last.
-    pub back: Vec<ViewId>,
+    pub back: Vec<Destination>,
     /// The open prompt; it gets every key while it is open.
     pub prompt: Option<Prompt>,
     /// Set by `Msg::Quit`; the event loop ends.
@@ -163,6 +171,8 @@ pub struct Message {
     pub text: String,
     /// Whether it reports a failure.
     pub error: bool,
+    // Only the initial key hint varies with the view. None means the footer was cleared.
+    shortcuts: bool,
 }
 
 impl Message {
@@ -171,6 +181,7 @@ impl Message {
         Message {
             text: text.into(),
             error: false,
+            shortcuts: false,
         }
     }
 
@@ -179,6 +190,7 @@ impl Message {
         Message {
             text: text.into(),
             error: true,
+            shortcuts: false,
         }
     }
 }
@@ -516,12 +528,16 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
                 Msg::Failed(error) => state.shared.message = Some(Message::error(error)),
                 Msg::Go(view) => state.go(*view),
                 Msg::OpenItem(id) => {
-                    state.go(ViewId::Item);
+                    state.remember();
+                    state.view = ViewId::Item;
                     effects.push(Effect::LoadItem(*id));
                 }
                 Msg::Back => {
-                    if let Some(view) = state.back.pop() {
-                        state.view = view;
+                    if let Some(destination) = state.back.pop() {
+                        state.view = destination.view;
+                        if let Some(item) = destination.item {
+                            effects.push(state.item.restore(item));
+                        }
                     }
                 }
                 Msg::Quit => state.quit = true,
@@ -644,9 +660,6 @@ pub fn view(state: &State, frame: &mut Frame) {
 }
 
 fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame, Rect)) {
-    let [body, status] =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
-    body_view(state, frame, body);
     let shared = &state.shared;
     let sync = match shared.sync {
         SyncIndicator::Synced => "synced".to_string(),
@@ -662,10 +675,15 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
         spans.extend([Span::raw(" | "), Span::raw(sync)]);
     }
     if let Some(msg) = &shared.message {
+        let text = if msg.shortcuts && state.view == ViewId::Search {
+            "F1 help   Enter open   Esc back"
+        } else {
+            &msg.text
+        };
         spans.extend([
             Span::raw(" | "),
             Span::styled(
-                &*msg.text,
+                text,
                 if msg.error {
                     shared.theme.error()
                 } else {
@@ -674,10 +692,17 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
             ),
         ]);
     }
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(shared.theme.selected()),
-        status,
-    );
+    let line = Line::from(spans);
+    let lines = if shared.message.as_ref().is_some_and(|m| m.error) {
+        crate::theme::wrap(&line, frame.area().width.max(1))
+    } else {
+        vec![line]
+    };
+    let height = lines.len().min(usize::from(frame.area().height)) as u16;
+    let [body, status] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(height)]).areas(frame.area());
+    body_view(state, frame, body);
+    frame.render_widget(Paragraph::new(lines).style(shared.theme.selected()), status);
     if let Some(prompt) = &state.prompt {
         prompt::draw(prompt, &shared.theme, frame, body);
     }
@@ -761,6 +786,12 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
                             }
                             Ok(choice)
                         });
+                    if let Err(err) = &result
+                        && !term::is_active()
+                    {
+                        // Also leave the complete path on the normal screen after quitting.
+                        eprintln!("noted: error: {err:#}");
+                    }
                     if matches!(result, Ok(Msg::Quit)) || term.interrupted() {
                         return Ok(Some(Msg::Quit));
                     }
@@ -771,7 +802,7 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
                     editor_size = Some(terminal.size()?);
                     Ok(Some(result.unwrap_or_else(|e| Msg::Edited {
                         id,
-                        result: Err(e.to_string()),
+                        result: Err(format!("{e:#}")),
                     })))
                 }
                 Effect::Job(job) => {
@@ -936,7 +967,7 @@ fn edit_draft(
         .read(&noted_core::DocPath::item(id))?
         .ok_or_else(|| anyhow::anyhow!("item {id} not found"))?;
     anyhow::ensure!(hash == expected, "item {id} changed; reload before editing");
-    let dir = tempfile::tempdir()?;
+    let dir = term::draft_directory(store)?;
     let path = dir.path().join(format!("{id}.md"));
     std::fs::write(&path, bytes)?;
     loop {
@@ -960,7 +991,7 @@ fn edit_draft(
                 }
                 Err(e @ (OpError::Invalid(_) | OpError::Cycle { .. })) => e.into(),
                 Err(OpError::NotFound(parent)) if parent != *id => OpError::NotFound(parent).into(),
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(term::retain_draft(dir, &path, e.into())),
             }
         };
         match ask(&error.to_string())? {
@@ -983,22 +1014,10 @@ impl State {
         let mut state = State::default();
         state.shared.actor.clone_from(&opts.actor);
         state.shared.theme.ascii = opts.ascii;
-        let hints = keymap::BINDINGS
-            .iter()
-            .filter(|b| {
-                matches!(
-                    b.action,
-                    Action::ViewTree
-                        | Action::ViewTodos
-                        | Action::ViewSearch
-                        | Action::ViewSync
-                        | Action::ViewHelp
-                        | Action::Quit
-                )
-            })
-            .map(|b| format!("{} {}", b.keys, b.help))
-            .collect::<Vec<_>>();
-        state.shared.message = Some(Message::info(hints.join("   ")));
+        state.shared.message = Some(Message {
+            shortcuts: true,
+            ..Message::info(keymap::navigation_hint())
+        });
         if has_remote {
             state.shared.sync = SyncIndicator::Unknown;
         }
@@ -1007,9 +1026,20 @@ impl State {
 
     fn go(&mut self, view: ViewId) {
         if self.view != view {
-            self.back.push(self.view);
+            self.remember();
             self.view = view;
         }
+    }
+
+    fn remember(&mut self) {
+        self.back.push(Destination {
+            view: self.view,
+            item: if self.view == ViewId::Item {
+                self.item.location()
+            } else {
+                None
+            },
+        });
     }
 }
 
@@ -1278,7 +1308,7 @@ mod tests {
             hash,
             "editor",
             |draft| {
-                assert!(!draft.starts_with(store.dir()));
+                assert!(draft.starts_with(store.dir().join(".noted")));
                 assert_eq!(std::fs::read(draft)?, original);
                 let updated = String::from_utf8(original.clone())
                     .unwrap()
@@ -1315,6 +1345,22 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.downcast_ref::<OpError>().unwrap().is_stale());
+        let message = err.to_string();
+        let retained = message.strip_prefix("draft retained at ").unwrap();
+        assert_eq!(std::fs::read(retained).unwrap(), original);
+        let mut state = State::default();
+        update(
+            &mut state,
+            Msg::Edited {
+                id,
+                result: Err(format!("{err:#}")),
+            },
+        );
+        assert!(
+            render_to_string(&state, 40, 24)
+                .replace('\n', "")
+                .contains(retained)
+        );
         assert_eq!(
             ops::load_item(&store, &id).unwrap().0.title,
             "Concurrent change"
@@ -1396,7 +1442,7 @@ mod tests {
                 },
             );
             assert_eq!(prompts, 1);
-            assert!(!previous.unwrap().exists());
+            assert_eq!(previous.unwrap().exists(), outcome == "concurrent");
             match outcome {
                 "correct" => {
                     assert!(matches!(result, Ok(Msg::Edited { result: Ok(()), .. })));

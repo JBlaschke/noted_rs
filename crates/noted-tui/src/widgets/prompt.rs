@@ -138,8 +138,8 @@ pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
         }
         PromptKind::Confirm => {
             return match key.code {
-                KeyCode::Char('y' | 'Y') | KeyCode::Enter => Some(Answer::Yes),
-                KeyCode::Char('n' | 'N') => Some(Answer::Cancelled),
+                KeyCode::Char('y' | 'Y') => Some(Answer::Yes),
+                KeyCode::Char('n' | 'N') | KeyCode::Enter => Some(Answer::Cancelled),
                 _ => None,
             };
         }
@@ -167,7 +167,7 @@ pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
     let mut lines = vec![Line::styled(&*prompt.title, theme.dim())];
     let mut scroll = 0;
     match &prompt.kind {
-        PromptKind::Confirm => lines.push(Line::from("[y] yes   [n] no")),
+        PromptKind::Confirm => lines.push(Line::from("[y] yes   [n/Enter] no")),
         PromptKind::Line { text, cursor } => {
             let byte = text
                 .char_indices()
@@ -237,7 +237,8 @@ mod tests {
             key(&mut confirm, KeyCode::Char('n')),
             Some(Answer::Cancelled)
         );
-        assert_eq!(key(&mut confirm, KeyCode::Enter), Some(Answer::Yes));
+        assert_eq!(key(&mut confirm, KeyCode::Enter), Some(Answer::Cancelled));
+        assert_eq!(key(&mut confirm, KeyCode::Char('y')), Some(Answer::Yes));
         let mut line = Prompt::line(owner, "title", "title", "一é");
         key(&mut line, KeyCode::Left);
         key(&mut line, KeyCode::Delete);

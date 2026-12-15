@@ -351,9 +351,16 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     }
     let mut lines = vec![Line::from(tabs)];
     let width = usize::from(area.width);
-    let title = (width / 3).max(1);
+    let compact = width < 80;
+    let glyph_width = if theme.ascii { 3 } else { 1 };
+    let title = if compact {
+        width.saturating_sub(glyph_width + usize::from(progress::CELLS) + 7 + 3)
+    } else {
+        width / 3
+    }
+    .max(1);
     let widths = [
-        if theme.ascii { 3 } else { 1 },
+        glyph_width,
         title,
         usize::from(progress::CELLS),
         7,
@@ -364,7 +371,11 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let format_row = |cells: [&str; 7]| {
         let mut remaining = width;
         let mut parts = vec![];
-        for (cell, w) in cells.into_iter().zip(widths) {
+        for (cell, w) in cells
+            .into_iter()
+            .zip(widths)
+            .take(if compact { 4 } else { 7 })
+        {
             if remaining == 0 {
                 break;
             }
@@ -379,7 +390,15 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     ])));
     let rows = state.shared.index.todos(&table.filter);
     let pos = selected(&rows, table.selected);
-    let count = usize::from(area.height.saturating_sub(2));
+    let details = if compact && area.height >= 6 {
+        rows.get(pos).and_then(|id| state.shared.index.get(id))
+    } else {
+        None
+    };
+    let count = usize::from(
+        area.height
+            .saturating_sub(if details.is_some() { 5 } else { 2 }),
+    );
     if rows.is_empty() {
         lines.push(Line::from("no matching todos"));
     }
@@ -407,6 +426,20 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         } else {
             Line::from(text)
         });
+    }
+    if let Some(entry) = details
+        && let Some(todo) = &entry.todo
+    {
+        for field in [
+            format!("Stage: {}", todo.current_stage.as_deref().unwrap_or("-")),
+            format!(
+                "Due: {}",
+                todo.due.map_or_else(|| "-".into(), |d| d.to_string())
+            ),
+            format!("Tags: {}", entry.tags.join(", ")),
+        ] {
+            lines.push(Line::from(column(&field, width, theme.ellipsis())));
+        }
     }
     frame.render_widget(ratatui::widgets::Paragraph::new(lines), area);
 }

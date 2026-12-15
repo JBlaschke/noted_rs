@@ -187,7 +187,7 @@ pub fn edit(ctx: &Context, args: &cli::EditArgs) -> anyhow::Result<()> {
         .read(&DocPath::item(&id))?
         .context("item disappeared")?;
     let actor = ctx.actor(&store)?;
-    edit_draft(&bytes, "item.md", |draft| {
+    edit_draft(&store, &bytes, "item.md", |draft| {
         ops::save_edited_item(&store, &id, draft, hash, &actor)?;
         Ok(())
     })

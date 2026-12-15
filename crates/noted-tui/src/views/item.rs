@@ -1,18 +1,12 @@
 //! The item, its stages and its links.
 
+use crate::theme::wrap;
 use noted_core::{
     Expect, Hash, ItemId, Kind, StageStatus,
     index::links,
-    ops::{NewItem, Placement, StagesEdit},
+    ops::{ItemPatch, NewItem, Placement, StagesEdit},
 };
-use ratatui::{
-    Frame,
-    layout::Rect,
-    style::Style,
-    text::{Line, Span},
-    widgets::Paragraph,
-};
-use unicode_width::UnicodeWidthStr;
+use ratatui::{Frame, layout::Rect, text::Line, widgets::Paragraph};
 
 use crate::{
     app::{Effect, ItemDetail, Message, Msg, ObservedIndex, OpRequest, State, ViewId},
@@ -43,6 +37,12 @@ struct Row {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct ItemLocation {
+    id: ItemId,
+    selection: Option<(&'static str, Target)>,
+}
+
+#[derive(Debug, Clone)]
 struct StagePrompt {
     item: ItemId,
     hash: Hash,
@@ -51,6 +51,7 @@ struct StagePrompt {
 
 #[derive(Debug, Clone)]
 enum Pending {
+    Tags(ItemId, Hash),
     Stage(StagePrompt),
     Workflow {
         observed: ObservedIndex,
@@ -71,6 +72,7 @@ pub struct ItemState {
     error: Option<String>,
     rows: Vec<Row>,
     cursor: usize,
+    return_to: Option<(&'static str, Target)>,
     pending: Option<Pending>,
     width: u16,
     loading: bool,
@@ -81,6 +83,43 @@ impl ItemState {
 
     fn target(&self) -> Option<&Target> {
         self.rows.get(self.cursor)?.target.as_ref()
+    }
+
+    pub(crate) fn shows_binding(&self, action: Action) -> bool {
+        match action {
+            Action::AddStage => self.detail.as_ref().is_some_and(|d| d.item.todo.is_some()),
+            Action::Rename
+            | Action::Delete
+            | Action::ReorderUp
+            | Action::ReorderDown
+            | Action::SetStatus
+            | Action::Tick => {
+                matches!(self.target(), Some(Target::Stage(_))) && self.detail.is_some()
+            }
+            _ => true,
+        }
+    }
+
+    pub(crate) fn location(&self) -> Option<ItemLocation> {
+        let selection = self
+            .rows
+            .get(self.cursor)
+            .and_then(|r| Some((r.section, r.target.clone()?)));
+        Some(ItemLocation {
+            id: self.id?,
+            selection: selection.or_else(|| self.return_to.clone()),
+        })
+    }
+
+    pub(crate) fn restore(&mut self, location: ItemLocation) -> Effect {
+        *self = Self {
+            id: Some(location.id),
+            loading: true,
+            return_to: location.selection,
+            pending: self.pending.take(),
+            ..Self::default()
+        };
+        Effect::LoadItem(location.id)
     }
 }
 
@@ -156,6 +195,16 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         }
         Msg::Key(key) => return key_action(state, keymap::action(OWNER, *key)?),
         Msg::PromptDone { tag, answer, .. } => match (state.item.pending.take()?, *tag, answer) {
+            (Pending::Tags(id, hash), "tags", Answer::Text(tags)) => {
+                return Some(op(OpRequest::Update {
+                    id,
+                    expect: Expect::Hash(hash),
+                    patch: ItemPatch {
+                        tags: Some(tags.split_whitespace().map(str::to_owned).collect()),
+                        ..Default::default()
+                    },
+                }));
+            }
             (Pending::Stage(stage), tag, answer) => {
                 return answer_stage(stage, tag, answer).map(op);
             }
@@ -269,6 +318,15 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             });
         }
         Action::Edit => return Some(vec![Effect::Edit(id, detail.hash)]),
+        Action::EditTags => {
+            item.pending = Some(Pending::Tags(id, detail.hash));
+            state.prompt = Some(Prompt::line(
+                OWNER,
+                "tags",
+                "edit tags (space-separated)",
+                &detail.item.tags.join(" "),
+            ));
+        }
         Action::CopyLink => return Some(vec![Effect::Copy(format!("noted:{id}"))]),
         Action::Archive => {
             let (Target::Resource(rid) | Target::Copy(rid, _)) = item.target()? else {
@@ -400,17 +458,27 @@ fn rebuild(state: &mut State) {
     };
     let rows = rows(state, detail, width);
     let cursor = selected_row(&state.item, &rows);
+    state.item.return_to = None;
     state.item.rows = rows;
     state.item.cursor = cursor;
     state.item.width = width;
 }
 
 fn selected_row(item: &ItemState, rows: &[Row]) -> usize {
-    let old = item.rows.get(item.cursor);
+    let old = item
+        .rows
+        .get(item.cursor)
+        .and_then(|row| Some((row.section, row.target.as_ref()?)))
+        .or_else(|| {
+            item.return_to
+                .as_ref()
+                .map(|(section, target)| (*section, target))
+        });
     rows.iter()
         .position(|r| {
-            r.target.is_some()
-                && old.is_some_and(|old| r.target == old.target && r.section == old.section)
+            old.is_some_and(|(section, target)| {
+                r.section == section && r.target.as_ref() == Some(target)
+            })
         })
         .or_else(|| rows.iter().position(|r| r.target.is_some()))
         .unwrap_or_default()
@@ -536,30 +604,6 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
         }
     }
     rows
-}
-
-// Split rendered Markdown at grapheme boundaries while retaining its span styles.
-fn wrap(line: &Line<'_>, width: u16) -> Vec<Line<'static>> {
-    let mut out = Vec::new();
-    let mut row = Line::default();
-    let mut cells = 0;
-    for g in line.styled_graphemes(Style::default()) {
-        let w = g.symbol.width();
-        if cells > 0 && cells + w > usize::from(width) {
-            out.push(std::mem::take(&mut row));
-            cells = 0;
-        }
-        if let Some(last) = row.spans.last_mut()
-            && last.style == g.style
-        {
-            last.content.to_mut().push_str(g.symbol);
-        } else {
-            row.spans.push(Span::styled(g.symbol.to_owned(), g.style));
-        }
-        cells += w;
-    }
-    out.push(row);
-    out
 }
 
 /// Draws the item, keeping the cursor visible on short terminals.
