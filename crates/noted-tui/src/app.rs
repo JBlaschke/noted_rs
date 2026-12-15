@@ -83,6 +83,7 @@ impl ViewId {
 /// The whole state of the TUI.
 #[derive(Debug, Clone, Default)]
 pub struct State {
+    pub(crate) preview: Option<crate::widgets::archive::Preview>,
     /// What every view reads.
     pub shared: Shared,
     /// The view that is drawn and gets the keys.
@@ -377,8 +378,15 @@ pub enum ConflictAction {
 /// Everything that can happen.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
-    /// Verified archive file ready for the desktop launcher.
-    BlobReady(std::path::PathBuf),
+    /// Verified archive ready for read-only terminal presentation.
+    BlobReady {
+        /// The verified content hash, used for an explicit export.
+        hash: Hash,
+        /// Inert preview text, or an explanation for a save-only type.
+        text: String,
+    },
+    /// An explicitly requested archive export completed.
+    BlobSaved,
     /// A key press.
     Key(KeyEvent),
     /// The terminal has a new size.
@@ -451,8 +459,6 @@ pub enum Msg {
 /// What `update` asks the event loop to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
-    /// Open an archive already verified by the worker.
-    OpenFile(std::path::PathBuf),
     /// Feed this message into `update`. `update` does that itself before it returns; the
     /// event loop never sees this variant.
     Msg(Box<Msg>),
@@ -489,6 +495,9 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
         // A queued notification can predate the synchronous refresh after a local edit.
         Msg::Reloaded(s) if s.seq < state.shared.seq => return effects,
         Msg::Key(key) if key.kind == KeyEventKind::Release => return effects,
+        Msg::Key(key) if state.preview.is_some() => {
+            return crate::widgets::archive::key(state, *key);
+        }
         Msg::Key(key) => {
             effects = if let Some(prompt) = &mut state.prompt {
                 if let Some(answer) = prompt::handle_key(prompt, *key) {
@@ -509,9 +518,22 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::PromptDone { owner, .. } => effects = handle(*owner, state, &msg).unwrap_or_default(),
         _ => {
             match &msg {
-                Msg::Resize { width, height } => state.shared.size = (*width, *height),
+                Msg::Resize { width, height } => {
+                    state.shared.size = (*width, *height);
+                    if let Some(preview) = &mut state.preview {
+                        preview.resize(*width);
+                    }
+                }
                 Msg::Tick(now) => state.shared.now = *now,
-                Msg::BlobReady(path) => effects.push(Effect::OpenFile(path.clone())),
+                Msg::BlobReady { hash, text } if state.preview.is_none() => {
+                    state.preview = Some(crate::widgets::archive::Preview::new(
+                        *hash,
+                        text.clone(),
+                        state.shared.size.0,
+                    ));
+                    state.shared.message = None;
+                }
+                Msg::BlobSaved => state.shared.message = Some(Message::info("archive saved")),
                 Msg::Reloaded(snapshot) => state.shared.reload(snapshot),
                 Msg::Failed(error) => state.shared.message = Some(Message::error(error)),
                 Msg::Go(view) => state.go(*view),
@@ -646,7 +668,11 @@ pub fn view(state: &State, frame: &mut Frame) {
 fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame, Rect)) {
     let [body, status] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
-    body_view(state, frame, body);
+    if let Some(preview) = &state.preview {
+        preview.draw(&state.shared.theme, frame, body);
+    } else {
+        body_view(state, frame, body);
+    }
     let shared = &state.shared;
     let sync = match shared.sync {
         SyncIndicator::Synced => "synced".to_string(),
@@ -678,7 +704,9 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
         Paragraph::new(Line::from(spans)).style(shared.theme.selected()),
         status,
     );
-    if let Some(prompt) = &state.prompt {
+    if state.preview.is_none()
+        && let Some(prompt) = &state.prompt
+    {
         prompt::draw(prompt, &shared.theme, frame, body);
     }
 }
@@ -858,7 +886,6 @@ fn terminal_effect(effect: Effect) -> anyhow::Result<()> {
             );
             open::that_detached(url)?;
         }
-        Effect::OpenFile(path) => open::that_detached(path)?,
         _ => unreachable!("store, job and editor effects already dispatched"),
     }
     Ok(())

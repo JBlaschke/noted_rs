@@ -315,6 +315,13 @@ pub(crate) fn title(doc: &Document) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
+/// Extracts readable body text for offline display, without loading or interpreting resources.
+pub fn readable_html(bytes: &[u8]) -> String {
+    let doc = Document::from(crate::text::html(bytes, None).0.as_ref());
+    doc.select("script, style, template, [hidden]").remove();
+    doc.select_single("body").formatted_text().to_string()
+}
+
 pub(crate) fn inline_resolved(
     html: &str,
     source: &Url,

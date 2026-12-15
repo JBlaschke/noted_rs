@@ -297,10 +297,15 @@ fn archive_transfers_between_clones_and_opens_offline() {
     assert!(range.starts_with("HTTP/1.1 206") && range.ends_with("cross"));
     assert_eq!(fs::read(path(&reader)).unwrap(), bytes);
     fs::write(path(&reader), vec![0; bytes.len()]).unwrap();
-    assert!(matches!(open(),Msg::BlobReady(file) if fs::read(&file).unwrap()==bytes));
+    assert!(
+        matches!(open(), Msg::BlobReady { hash: h, text } if h == hash && text.trim() == "cross-clone archive")
+    );
+    assert_eq!(fs::read(path(&reader)).unwrap(), bytes);
     runtime.block_on(upstream.shutdown()).unwrap();
     assert!(get().ends_with(std::str::from_utf8(bytes).unwrap()));
-    assert!(matches!(open(),Msg::BlobReady(file) if fs::read(&file).unwrap()==bytes));
+    assert!(
+        matches!(open(), Msg::BlobReady { hash: h, text } if h == hash && text.trim() == "cross-clone archive")
+    );
     assert_eq!(history(&reader), original);
     assert_eq!(history(&server), original);
     runtime.block_on(dashboard.shutdown()).unwrap();

@@ -20,6 +20,9 @@ pub const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Most redirects followed for one fetched URL.
 pub const MAX_REDIRECTS: u32 = 5;
 
+/// Maximum source bytes interpreted for a terminal archive preview. Export retains the rest.
+pub const ARCHIVE_PREVIEW_BYTES: u64 = 32 << 10;
+
 /// Most pull-and-push rounds of one `sync` call.
 pub const MAX_SYNC_ROUNDS: u32 = 5;
 /// Idle time after the last local change before the TUI syncs by itself.

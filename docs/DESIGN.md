@@ -534,7 +534,7 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 // limits.rs: the bounds of D22 and every other fixed number, as `pub const`s. Front ends take
 // their limits from here and define none of their own.
 //   MAX_DOC_BYTES (1 MiB), MAX_BLOB_BYTES (64 MiB), MAX_CHANGE_PAGE (1000), MAX_FORM_BYTES,
-//   ARCHIVE_MAX_BYTES (50 MiB), ARCHIVE_MAX_ASSET_BYTES (5 MiB), ARCHIVE_TIMEOUT (30 s),
+//   ARCHIVE_MAX_BYTES (50 MiB), ARCHIVE_MAX_ASSET_BYTES (5 MiB), ARCHIVE_PREVIEW_BYTES (32 KiB), ARCHIVE_TIMEOUT (30 s),
 //   MAX_REDIRECTS (5), MAX_SYNC_ROUNDS (5), AUTO_SYNC_IDLE (10 s), AUTO_SYNC_INTERVAL (5 min),
 //   MAX_TITLE_CHARS (200), MAX_STAGE_NAME_CHARS (200), MAX_TAG_CHARS (32), SHORT_ID_LEN (6),
 //   MIN_REF_PREFIX (6), RECONCILE_DEBOUNCE (200 ms), SESSION_LIFETIME (30 days),
@@ -1311,6 +1311,7 @@ pub fn check(url: &Url, addrs: &[IpAddr], allow_private: bool) -> Result<(), Arc
 // inline.rs
 pub struct Asset { pub media_type: String, pub body: Vec<u8> }
 pub struct Inlined { pub html: String, pub title: Option<String>, pub warnings: Vec<String> }
+pub fn readable_html(bytes: &[u8]) -> String; // inert body text for terminal preview
 pub fn inline_html(html: &str, source: &Url, at: jiff::Timestamp,
                    fetch_asset: &mut dyn FnMut(&Url) -> Result<Asset, String>) -> Inlined;   // pure but for the callback
 ```
@@ -1539,6 +1540,8 @@ pub struct OpFailed { pub stale: bool, pub message: String }
 pub struct JobFailed { pub offline: bool, pub message: String }
 pub enum ConflictAction { Show, Restore, Drop }                           // Copy
 pub enum Msg {                            // PartialEq
+    BlobReady { hash: Hash, text: String }, // verified, bounded archive preview
+    BlobSaved,                            // explicit export completed
     Key(crossterm::event::KeyEvent),
     Resize { width: u16, height: u16 },
     Tick(jiff::Timestamp),                // once a second
@@ -1585,6 +1588,8 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect);   // area: the frame 
 
 // worker.rs
 pub enum Job {
+    OpenBlob(Hash),                       // verify locally or fetch and verify; return BlobReady
+    SaveBlob(Hash, PathBuf),              // write verified bytes to a new destination
     Sync,                                 // answered with Msg::SyncStarted, then Msg::SyncDone
     Status,                               // Msg::SyncStatus
     Conflict { id: String, action: ConflictAction },                     // Msg::ConflictDone
@@ -2007,6 +2012,14 @@ anything that is not HTML, an image, PDF or plain text is sent as a download.
 ## 9. Terminal UI
 
 `noted tui` opens the store, builds the index, and redraws when the store reports a change.
+
+**Changed:** SEC-5. Open the archived copy from the tree's link picker or the item's separate
+archived-copy row to read it offline. A missing or corrupt lazy copy is fetched and verified
+before presentation. Text archives have a scrollable terminal preview; HTML is reduced to
+body text without resolving links or assets. The preview reads the first 32 KiB and indicates
+truncation. Other types are save-only. `s` in the preview asks for a new path and exports the
+complete verified bytes without overwriting a file or launching a viewer. `Esc` returns to
+the underlying view. The original link remains separately selectable.
 
 | View | Content |
 |---|---|

@@ -23,8 +23,38 @@ pub mod views {
 
 /// Widgets that several views use.
 pub mod widgets {
+    pub(crate) mod archive;
     pub mod progress;
     pub mod prompt;
+
+    use ratatui::{
+        style::Style,
+        text::{Line, Span},
+    };
+    use unicode_width::UnicodeWidthStr;
+
+    pub(crate) fn wrap(line: &Line<'_>, width: u16) -> Vec<Line<'static>> {
+        let mut out = Vec::new();
+        let mut row = Line::default();
+        let mut cells = 0;
+        for g in line.styled_graphemes(Style::default()) {
+            let w = g.symbol.width();
+            if cells > 0 && cells + w > usize::from(width) {
+                out.push(std::mem::take(&mut row));
+                cells = 0;
+            }
+            if let Some(last) = row.spans.last_mut()
+                && last.style == g.style
+            {
+                last.content.to_mut().push_str(g.symbol);
+            } else {
+                row.spans.push(Span::styled(g.symbol.to_owned(), g.style));
+            }
+            cells += w;
+        }
+        out.push(row);
+        out
+    }
 }
 
 pub use app::{Effect, Msg, State, TuiOptions, ViewId, run, update, view};

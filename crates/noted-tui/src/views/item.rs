@@ -5,14 +5,7 @@ use noted_core::{
     index::links,
     ops::{NewItem, Placement, StagesEdit},
 };
-use ratatui::{
-    Frame,
-    layout::Rect,
-    style::Style,
-    text::{Line, Span},
-    widgets::Paragraph,
-};
-use unicode_width::UnicodeWidthStr;
+use ratatui::{Frame, layout::Rect, text::Line, widgets::Paragraph};
 
 use crate::{
     app::{Effect, ItemDetail, Message, Msg, ObservedIndex, OpRequest, State, ViewId},
@@ -144,7 +137,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             }
         }
         Msg::Resize { .. } if state.item.detail.is_some() => rebuild(state),
-        Msg::BlobReady(_) if state.view == OWNER => {
+        Msg::BlobReady { .. } if state.view == OWNER => {
             return Some(vec![Effect::LoadItem(state.item.id?)]);
         }
         Msg::ArchiveDone { id, result, .. } if Some(*id) == state.item.id => {
@@ -487,7 +480,7 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
         push("Body", None, Line::from("Body"));
         let mut n = 0;
         for line in tui_markdown::from_str(&item.body).lines {
-            for line in wrap(&line, width) {
+            for line in crate::widgets::wrap(&line, width) {
                 push("Body", Some(Target::Body(n)), line);
                 n += 1;
             }
@@ -539,29 +532,6 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
 }
 
 // Split rendered Markdown at grapheme boundaries while retaining its span styles.
-fn wrap(line: &Line<'_>, width: u16) -> Vec<Line<'static>> {
-    let mut out = Vec::new();
-    let mut row = Line::default();
-    let mut cells = 0;
-    for g in line.styled_graphemes(Style::default()) {
-        let w = g.symbol.width();
-        if cells > 0 && cells + w > usize::from(width) {
-            out.push(std::mem::take(&mut row));
-            cells = 0;
-        }
-        if let Some(last) = row.spans.last_mut()
-            && last.style == g.style
-        {
-            last.content.to_mut().push_str(g.symbol);
-        } else {
-            row.spans.push(Span::styled(g.symbol.to_owned(), g.style));
-        }
-        cells += w;
-    }
-    out.push(row);
-    out
-}
-
 /// Draws the item, keeping the cursor visible on short terminals.
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let item = &state.item;
