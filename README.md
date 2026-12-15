@@ -194,8 +194,11 @@ noted archive '@Trip planning' --url https://example.org/
 ```
 
 Archiving fetches the URL from the machine running the command; it requires network access.
-Archived HTML is saved with scripts removed; other media such as PDFs are saved as fetched.
-The original URL stays attached, and the saved copy can sync with the item.
+The built-in archiver removes scripts from HTML; other media such as PDFs are saved as fetched.
+The original URL stays attached, and the saved copy can sync with the item. In the TUI's Item
+view, select **archived copy** under Resources and press `o`. Press `s` in the preview to save the complete
+file to a new path. A laptop configured for lazy blobs needs a connection the first time it
+opens a copy; after that it can reopen it offline.
 
 ## Files in a store
 
@@ -205,7 +208,7 @@ The original URL stays attached, and the saved copy can sync with the item.
 | `noted.toml`, `workflows/SLUG.toml` | Shared TOML settings and reusable stage templates. |
 | `items/ID.events.jsonl` | Item activity, one JSON object per line. |
 | `blobs/` | Archive bytes keyed by SHA-256, with JSON descriptions. |
-| `.noted/` | Private per-store state on this device: local TOML settings, credentials, the JSON Lines change journal, JSON sync state and parked conflicts. It does not sync. |
+| `.noted/` | Private per-store state on this device: local TOML settings, credentials, the JSON Lines change journal, JSON sync state, parked conflicts and retained editor drafts. It does not sync. |
 
 Use the CLI's `--json` output for scripts (`noted tree --json`, for example). See
 [the format specification](docs/DESIGN.md#4-store-format-schema-1) for details.
