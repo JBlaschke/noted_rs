@@ -441,8 +441,15 @@ in the code: real signatures, bodies left out. How to read them:
   `Deserialize`. Error types derive `thiserror::Error`.
 * The four value types (`ItemId`, `PosKey`, `Hash`, `DocPath`) implement `Display`, `FromStr`,
   `TryFrom<String>` and `From<T> for String`; serde reads and writes the string form.
-* The crate root re-exports the items of §5 (`noted_core::Item`, `noted_sync::sync`, …). The
-  module that holds an item is named in a comment; the file is `src/<module>.rs` (§3).
+* The module that holds an item is named in a comment; the file is `src/<module>.rs` (§3).
+  Every module is public. Each crate root also re-exports its main items (the `pub use` lines
+  of its `lib.rs`): `noted-core` the types of the value, model, store, index and merge modules
+  (`noted_core::Item`, `noted_core::Store`), `noted-sync` everything of §5.5 but the `state`
+  module (`noted_sync::sync`), the other crates what a caller outside the crate needs. `ops`,
+  `proto`, `events`, `config`, `frontmatter` and `limits` are used by module path
+  (`noted_core::ops::create_item`).
+* The handlers of the API (`api.rs`) and of the pages are shown with the types of their
+  extractors, without the parameter patterns.
 * A work package fills in bodies. It may add private items and `pub(crate)` helpers freely. A
   new public item, or a change to one shown here, is a change of this section.
 
@@ -726,7 +733,8 @@ impl BlobWriter {
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()>;   // temporary file, flush, rename
 ```
 
-`store/journal.rs`, `store/reconcile.rs` and the lock in `store/fsio.rs` are `pub(crate)`.
+The items of `store/journal.rs` and `store/reconcile.rs` and the lock in `store/fsio.rs` are
+`pub(crate)`: they belong to WP-12 and are no part of the contract.
 
 Rules:
 
