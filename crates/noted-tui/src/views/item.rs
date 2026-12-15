@@ -567,17 +567,36 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
     if let Some(w) = item.todo.as_ref().and_then(|t| t.workflow.as_ref()) {
         metadata.push(w.clone());
     }
-    metadata.push(state.shared.zone.to_datetime(item.updated).strftime("%Y-%m-%d %H:%M").to_string());
+    metadata.push(
+        state
+            .shared
+            .zone
+            .to_datetime(item.updated)
+            .strftime("%Y-%m-%d %H:%M")
+            .to_string(),
+    );
     for part in metadata {
         if line.width() > 0 {
-            if line.width() + Line::from(theme.separator()).width() + Line::from(part.as_str()).width() > usize::from(width) {
+            if line.width()
+                + Line::from(theme.separator()).width()
+                + Line::from(part.as_str()).width()
+                > usize::from(width)
+            {
                 push("header", None, line.style(theme.dim()));
                 line = Line::default();
             } else {
                 line.push_span(theme.separator());
             }
         }
-        line.push_span(part);
+        let mut wrapped = crate::theme::wrap(&Line::from(part), width)
+            .into_iter()
+            .peekable();
+        while let Some(part) = wrapped.next() {
+            line.spans.extend(part.spans);
+            if wrapped.peek().is_some() {
+                push("header", None, std::mem::take(&mut line).style(theme.dim()));
+            }
+        }
     }
     push("header", None, line.style(theme.dim()));
     if let Some(todo) = &item.todo {

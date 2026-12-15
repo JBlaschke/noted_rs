@@ -4,9 +4,9 @@ expression: "render_to_string(&state, 40, 12)"
 ---
 noted  Cluster notes  Tree
 Tree 3
-› ▸ • Cluster operations ▰▰▱▱▱ 8/15  #h…
+› ▸ • Cluster operations      ▰▰▱▱▱ 8/15
   ▸ • Reading list
-    ○ ○ Read the "Slurm accou… ▱▱▱▱▱ 0/1
+    ○ Read the "Slurm accoun… ▱▱▱▱▱ 0/1
 
 ╭Workflow──────────────────────────────╮
 │  simple                              │

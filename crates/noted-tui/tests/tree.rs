@@ -276,8 +276,13 @@ fn view_frames_at_both_sizes_and_without_colour() {
             ("narrow", 50, 20),
             ("ascii", 100, 30),
             ("mono", 100, 30),
+            ("ascii_narrow", 50, 20),
+            ("mono_narrow", 50, 20),
             ("empty", 50, 20),
         ] {
+            if mode.ends_with("_narrow") && !matches!(name, "tree" | "todos" | "item") {
+                continue;
+            }
             let (mut state, store) = if mode == "empty" {
                 (
                     State::new(snapshot(&empty_store).unwrap(), &Default::default(), false),
@@ -286,8 +291,8 @@ fn view_frames_at_both_sizes_and_without_colour() {
             } else {
                 (base.clone(), &store)
             };
-            state.shared.theme.ascii = mode == "ascii";
-            state.shared.theme.no_color = mode == "mono";
+            state.shared.theme.ascii = mode.starts_with("ascii");
+            state.shared.theme.no_color = mode.starts_with("mono");
             drive(
                 &mut state,
                 store,
@@ -310,9 +315,15 @@ fn view_frames_at_both_sizes_and_without_colour() {
             }
             let text = render_to_string(&state, width, height);
             let styles = render_styled(&state, width, height);
-            assert!(mode != "ascii" || text.is_ascii(), "{text}");
+            assert!(!mode.starts_with("ascii") || text.is_ascii(), "{text}");
+            assert!(
+                text.lines()
+                    .all(|l| unicode_width::UnicodeWidthStr::width(l) <= usize::from(width))
+            );
             assert!(!styles.contains("REVERSED"));
-            assert!(mode != "mono" || styles.lines().all(|l| l.contains(" Reset/Reset ")));
+            assert!(
+                !mode.starts_with("mono") || styles.lines().all(|l| l.contains(" Reset/Reset "))
+            );
             insta::assert_snapshot!(format!("view_{name}_{mode}"), format!("{text}\n\n{styles}"));
         }
     }
@@ -324,9 +335,39 @@ fn tree_progress_forms_a_column() {
     keys(&mut state, &store, "ljlj");
     state.shared.theme.ascii = true;
     let frame = render_to_string(&state, 100, 30);
-    let columns: Vec<_> = frame.lines().filter_map(|line| {
-        let tree = line.split('|').next()?;
-        tree.as_bytes().windows(5).position(|w| w.iter().all(|b| matches!(b, b'#' | b'.')))
-    }).collect();
-    assert!(columns.len() >= 5 && columns.windows(2).all(|p| p[0] == p[1]), "{frame}");
+    let columns: Vec<_> = frame
+        .lines()
+        .filter_map(|line| {
+            let tree = line.split('|').next()?;
+            tree.as_bytes()
+                .windows(5)
+                .position(|w| w.iter().all(|b| matches!(b, b'#' | b'.')))
+        })
+        .collect();
+    assert!(
+        columns.len() >= 5 && columns.windows(2).all(|p| p[0] == p[1]),
+        "{frame}"
+    );
+}
+
+#[test]
+fn one_glyph_per_board_state_and_note() {
+    use noted_core::{BoardState, StageStatus};
+    let (mut state, _, _dir) = common::fixture("store-basic");
+    let theme = &mut state.shared.theme;
+    for (ascii, note) in [(false, "•"), (true, "*")] {
+        theme.ascii = ascii;
+        for (board, stage, unicode, fallback) in [
+            (BoardState::NotStarted, StageStatus::NotStarted, "○", "[ ]"),
+            (BoardState::InProgress, StageStatus::InProgress, "◐", "[~]"),
+            (BoardState::Blocked, StageStatus::Blocked, "⊘", "[!]"),
+            (BoardState::Done, StageStatus::Done, "●", "[x]"),
+            (BoardState::Cancelled, StageStatus::Skipped, "⊖", "[-]"),
+        ] {
+            let glyph = theme.todo(board);
+            assert_eq!(glyph.content, if ascii { fallback } else { unicode });
+            assert_eq!(glyph.style, theme.status(stage));
+        }
+        assert_eq!(theme.kind(noted_core::Kind::Note), note);
+    }
 }

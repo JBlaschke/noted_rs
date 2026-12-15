@@ -454,8 +454,10 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     for (id, depth) in &visible {
         if let Some(entry) = shared.index.get(id) {
             let indent = (depth * 2).min(width / 3);
-            widest = widest.max(indent + 3 + glyph_columns + Line::from(entry.title.as_str()).width());
-            cap = cap.min(width.saturating_sub(2 + Line::from(progress_text(state, entry)).width()));
+            widest =
+                widest.max(indent + 3 + glyph_columns + Line::from(entry.title.as_str()).width());
+            cap =
+                cap.min(width.saturating_sub(2 + Line::from(progress_text(state, entry)).width()));
         }
     }
     let bar_column = widest.min(cap);
@@ -493,7 +495,11 @@ fn tree_line(
         Span::styled(theme.fold(expanded), theme.dim()),
         Span::raw(" "),
         theme.glyph(e),
-        Span::raw(if theme.ascii && e.todo.is_none() { "   " } else { " " }),
+        Span::raw(if theme.ascii && e.todo.is_none() {
+            "   "
+        } else {
+            " "
+        }),
     ]);
     let counts = progress_text(state, e);
     let space = width.saturating_sub(2 + line.width() + Line::from(counts.as_str()).width());
@@ -521,7 +527,6 @@ fn tree_line(
     }
     Some(theme.row(selected, line))
 }
-
 
 fn progress_text(state: &State, e: &noted_core::Entry) -> String {
     let theme = &state.shared.theme;

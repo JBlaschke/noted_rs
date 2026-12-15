@@ -4,13 +4,14 @@ expression: "render_to_string(&state, 80, 32)"
 ---
  noted  Cluster notes  Item · Onboard new user: A. Lovelace
  Onboard new user: A. Lovelace
- open · Cluster operations / Onboarding / Onboard new user: A. Lovelace · 2026…
+ ◐ in progress · Cluster operations / Onboarding · 2026-12-20
+ #hpc #onboarding · new-user-account · 2026-12-14 10:02
 
  Stages 1/4 ▰▱▱▱▱
  › ● Request Okta PAM OPA  done
-   ◐ Provision Slurm account  in_progress
-   ○ Set storage quota  not_started
-   ○ Send welcome mail  not_started
+   ◐ Provision Slurm account  in progress
+   ○ Set storage quota  not started
+   ○ Send welcome mail  not started
 
  Body
    Account request from the → Onboarding.
@@ -30,7 +31,6 @@ expression: "render_to_string(&state, 80, 32)"
 
  Children 1
    • Project code request
-
 
 
  e edit · space tick · tab region · o open · esc back · ? help

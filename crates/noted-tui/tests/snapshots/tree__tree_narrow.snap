@@ -4,14 +4,14 @@ expression: narrow
 ---
 noted  Cluster notes  Tree
 Tree 8
-  v * Cluster operations ##... 8/15  #hpc
-    v * Onboarding ##... 7/12  #hpc #onboarding
->     > [ ] [~] Onboard new user: A. Lo~ #.... 1/4
-        [ ] [!] Onboard new user: G. Ho~ ##... 2/4
-        [ ] [x] Onboard new user: K. Jo~ ##### 4/4
-    > [ ] [~] Maintenance window in Jan~ #.... 1/3
-  > * Reading list
-    [ ] [ ] Read the "Slurm accounting"~ ..... 0/1
+  v *   Cluster operations              ##... 8/15
+    v *   Onboarding                    ##... 7/12
+>     > [~] Onboard new user: A. Lovel~ #.... 1/4
+        [!] Onboard new user: G. Hopper ##... 2/4
+        [x] Onboard new user: K. Johns~ ##### 4/4
+    > [~] Maintenance window in January #.... 1/3
+  > *   Reading list
+    [ ] Read the "Slurm accounting" ch~ ..... 0/1
 
 
 

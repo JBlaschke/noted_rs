@@ -156,7 +156,7 @@ fn wide_titles_and_progress_align_in_both_themes() {
             let header = lines.next().unwrap();
             let row = lines.next().unwrap();
             assert!(row.contains(ellipsis));
-            let col = header.split_once("Bar").unwrap().0.width();
+            let col = header.split_once("Progress").unwrap().0.width();
             assert_eq!(row.split_once(bar).unwrap().0.width(), col);
             assert!(row.width() <= usize::from(width));
         }

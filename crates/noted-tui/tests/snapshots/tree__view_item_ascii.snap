@@ -4,7 +4,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
  noted  Cluster notes  Item | Onboarding
  Onboarding
- Cluster operations / Onboarding | #hpc #onboarding | 2026-11-05T18:10:00Z
+ Cluster operations | #hpc #onboarding | 2026-11-05 18:10
 
  Body
  > Every new user gets a todo from the workflow new-user-account.
@@ -41,8 +41,8 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 1:1..11 Reset/Reset BOLD "Onboarding"
 1:11..100 Reset/Reset NONE ""
 2:0..1 Reset/Reset NONE ""
-2:1..74 Reset/Reset DIM "Cluster operations / Onboarding | #hpc #onboarding | 2026-11-05T18:10:00Z"
-2:74..100 Reset/Reset NONE ""
+2:1..57 Reset/Reset DIM "Cluster operations | #hpc #onboarding | 2026-11-05 18:10"
+2:57..100 Reset/Reset NONE ""
 3:0..100 Reset/Reset NONE ""
 4:0..1 Reset/Reset NONE ""
 4:1..5 Cyan/Reset BOLD "Body"

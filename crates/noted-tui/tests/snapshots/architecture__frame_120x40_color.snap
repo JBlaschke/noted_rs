@@ -4,9 +4,9 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
  noted  Cluster notes  Tree                                                                                 ↑ 3 pending
  Tree 3                                                            │Cluster operations
- › ▸ • Cluster operations ▰▰▱▱▱ 8/15  #hpc                         │  Everything about running the cluster.
+ › ▸ • Cluster operations                  ▰▰▱▱▱ 8/15  #hpc        │  Everything about running the cluster.
    ▸ • Reading list                                                │
-     ○ ○ Read the "Slurm accounting" chapter ▱▱▱▱▱ 0/1  #reading #…│  - → Onboarding of new users
+     ○ Read the "Slurm accounting" chapter ▱▱▱▱▱ 0/1  #reading #sl…│  - → Onboarding of new users
                                                                    │  - the next → Maintenance window in January
                                                                    │
                                                                    │
@@ -57,9 +57,9 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 2:0..1 Reset/Reset NONE ""
 2:1..3 Cyan/Reset BOLD "›"
 2:3..4 Reset/Reset BOLD | DIM "▸"
-2:4..25 Reset/Reset BOLD " • Cluster operations"
-2:25..42 Reset/Reset BOLD | DIM " ▰▰▱▱▱ 8/15  #hpc"
-2:42..67 Reset/Reset NONE ""
+2:4..42 Reset/Reset BOLD " • Cluster operations"
+2:42..59 Reset/Reset BOLD | DIM " ▰▰▱▱▱ 8/15  #hpc"
+2:59..67 Reset/Reset NONE ""
 2:67..68 Reset/Reset DIM "│"
 2:68..70 Cyan/Reset NONE ""
 2:70..120 Reset/Reset NONE "Everything about running the cluster."
@@ -73,10 +73,10 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 4:0..1 Reset/Reset NONE ""
 4:1..3 Cyan/Reset NONE ""
 4:3..4 Reset/Reset DIM ""
-4:4..7 Reset/Reset NONE " ○"
-4:7..8 Reset/Reset DIM "○"
-4:8..44 Reset/Reset NONE " Read the \"Slurm accounting\" chapter"
-4:44..68 Reset/Reset DIM " ▱▱▱▱▱ 0/1  #reading #…│"
+4:4..5 Reset/Reset NONE ""
+4:5..6 Reset/Reset DIM "○"
+4:6..42 Reset/Reset NONE " Read the \"Slurm accounting\" chapter"
+4:42..68 Reset/Reset DIM " ▱▱▱▱▱ 0/1  #reading #sl…│"
 4:68..70 Cyan/Reset NONE ""
 4:70..72 Reset/Reset NONE "-"
 4:72..84 Cyan/Reset UNDERLINED "→ Onboarding"
