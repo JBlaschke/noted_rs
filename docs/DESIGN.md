@@ -2081,6 +2081,10 @@ allow_private = false
   Restrict the plain backend to the terminating proxy or a protected network. The browser
   launch and `RunningServer::url` use that HTTPS origin. A sync bearer requires HTTPS except
   on direct HTTP to a loopback IP literal or `localhost` (pinned to loopback, no proxy).
+  **Changed:** SEC-1/SEC-2: the configured HTTPS origin uses URL scheme and IDNA
+  canonicalization. Its Host matches by effective HTTPS port: an absent port and `:443`
+  are equivalent; a non-default port must match. A path other than `/` or credentials,
+  query or fragment are invalid in the configured origin.
 * Every request passes the Host check: on loopback the names `localhost`, `127.0.0.1`, `[::1]`,
   `*.localhost`; otherwise the bind host, the host of `base_url` and `allow_hosts`. Others get
   403.

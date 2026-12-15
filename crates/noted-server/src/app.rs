@@ -31,6 +31,7 @@ struct Inner {
     uploads: Arc<tokio::sync::Semaphore>,
     config: ServerConfig,
     hosts: Vec<String>,
+    origin: Option<axum::http::uri::Authority>,
     loopback: bool,
     configured_remote: bool,
     index: Arc<RwLock<Arc<Index>>>,
@@ -56,23 +57,25 @@ impl AppState {
         let bind = crate::guard::authority(&cfg.bind)
             .ok_or_else(|| anyhow::anyhow!("invalid bind address"))?;
         hosts.push(bind.host().to_owned());
-        let mut public_origin = false;
-        if let Some(base) = &cfg.config.base_url {
-            let origin = base
-                .strip_prefix("https://")
-                .map(|s| s.strip_suffix('/').unwrap_or(s))
-                .and_then(crate::guard::authority)
-                .ok_or_else(|| {
+        let origin = cfg
+            .config
+            .base_url
+            .as_deref()
+            .map(|base| {
+                crate::guard::https_authority(base).ok_or_else(|| {
                     anyhow::anyhow!("base_url must be an HTTPS origin; omit it to serve local HTTP")
-                })?;
-            public_origin = !crate::guard::local_authority(origin.as_str());
-            hosts.push(origin.to_string());
-        }
+                })
+            })
+            .transpose()?;
+        let public_origin = origin
+            .as_ref()
+            .is_some_and(|a| !crate::guard::local_authority(a.as_str()));
         anyhow::ensure!(
             hosts.iter().all(|h| crate::guard::authority(h).is_some()),
             "invalid allowed Host name"
         );
-        let local = loopback && hosts.iter().all(|h| crate::guard::local_authority(h));
+        let local =
+            loopback && !public_origin && hosts.iter().all(|h| crate::guard::local_authority(h));
         anyhow::ensure!(
             local || !cfg.config.users.is_empty(),
             "non-local service requires a [[users]] entry in server.toml; configure a password with `noted server hash-password`"
@@ -95,12 +98,15 @@ impl AppState {
         );
         let seq = store.plan_head()?;
         let index = Index::build(store)?;
+        let mut config = cfg.config.clone();
+        config.base_url = origin.as_ref().map(|a| format!("https://{a}"));
         Ok(Self {
             auth: Arc::new(auth),
             inner: Arc::new(Inner {
                 store: store.clone(),
                 uploads: Arc::new(tokio::sync::Semaphore::new(limits::MAX_BLOB_UPLOADS)),
-                config: cfg.config.clone(),
+                config,
+                origin,
                 hosts,
                 loopback,
                 configured_remote,
@@ -129,6 +135,9 @@ impl AppState {
     }
     pub(crate) fn hosts(&self) -> &[String] {
         &self.inner.hosts
+    }
+    pub(crate) fn origin(&self) -> Option<&axum::http::uri::Authority> {
+        self.inner.origin.as_ref()
     }
     pub(crate) fn stop(&self) -> CancellationToken {
         self.inner.stop.clone()

@@ -238,6 +238,13 @@ async fn exposed_credentials_require_a_public_https_origin() {
             Some("https://localhost"),
             Some("http://fixture.test"),
             Some("https://fixture.test/path"),
+            Some("https://fixture.test/path/.."),
+            Some("https://fixture.test?query"),
+            Some("https://fixture.test/#fragment"),
+            Some("https://user@fixture.test"),
+            Some("https://@fixture.test"),
+            Some("https://fixture.test:65536"),
+            Some("https://fixture.test:"),
         ] {
             cfg.config.base_url = base.map(str::to_owned);
             assert!(
@@ -249,11 +256,84 @@ async fn exposed_credentials_require_a_public_https_origin() {
             );
         }
     }
-    cfg.config.base_url = Some("https://fixture.test".into());
+    cfg.config.base_url = Some("HTTPS://bücher.example.test:443/".into());
     let server = noted_server::start(cfg).await.unwrap();
-    assert_eq!(server.url(), "https://fixture.test");
+    assert_eq!(server.url(), "https://xn--bcher-kva.example.test");
     assert!(server.local_addr().ip().is_loopback());
     server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn public_https_origins_admit_sign_in_at_the_effective_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.config.users.push(user());
+    for (base, host, origin, wrong_port) in [
+        (
+            "https://notes.example.test:443",
+            "notes.example.test",
+            "https://notes.example.test",
+            "notes.example.test:8443",
+        ),
+        (
+            "HTTPS://notes.example.test",
+            "notes.example.test",
+            "https://notes.example.test",
+            "notes.example.test:8443",
+        ),
+        (
+            "https://bücher.example.test",
+            "xn--bcher-kva.example.test",
+            "https://xn--bcher-kva.example.test",
+            "xn--bcher-kva.example.test:8443",
+        ),
+        (
+            "https://notes.example.test:443",
+            "notes.example.test:443",
+            "https://notes.example.test",
+            "notes.example.test:8443",
+        ),
+        (
+            "https://notes.example.test:8443",
+            "notes.example.test:8443",
+            "https://notes.example.test:8443",
+            "notes.example.test",
+        ),
+    ] {
+        cfg.config.base_url = Some(base.into());
+        let app = router(AppState::new(&cfg).unwrap());
+        let health = |host| Request::get("/healthz").header(header::HOST, host);
+        send(&app, health(host), "", StatusCode::OK).await;
+        send(&app, health(wrong_port), "", StatusCode::FORBIDDEN).await;
+        let login = |origin: &str| {
+            Request::post("/login")
+                .header(header::HOST, host)
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        };
+        let body = "name=fixture&password=fake-fixture-password";
+        send(
+            &app,
+            login(&format!("https://{wrong_port}")),
+            body,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        let signed = send(&app, login(origin), body, StatusCode::SEE_OTHER).await;
+        let flags = signed.headers()[header::SET_COOKIE].to_str().unwrap();
+        for flag in ["Secure", "HttpOnly"] {
+            assert!(flags.split("; ").any(|v| v == flag));
+        }
+        send(
+            &app,
+            Request::get("/tree")
+                .header(header::HOST, host)
+                .header(header::COOKIE, cookie(&signed)),
+            "",
+            StatusCode::OK,
+        )
+        .await;
+    }
 }
 
 #[tokio::test]
