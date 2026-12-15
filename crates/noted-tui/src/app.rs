@@ -943,6 +943,7 @@ fn header(state: &State, frame: &mut Frame, area: Rect) {
         SyncIndicator::Synced => format!("{} synced", if theme.ascii { "+" } else { "✓" }),
         SyncIndicator::Pending(n) => format!("{} {n} pending", if theme.ascii { "^" } else { "↑" }),
         SyncIndicator::Offline => format!("{} offline", if theme.ascii { "o" } else { "○" }),
+        SyncIndicator::Conflicts(1) => "! 1 conflict".into(),
         SyncIndicator::Conflicts(n) => format!("! {n} conflicts"),
         SyncIndicator::NoRemote | SyncIndicator::Unknown => String::new(),
     };

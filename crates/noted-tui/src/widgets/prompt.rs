@@ -62,7 +62,7 @@ pub enum Answer {
 impl Prompt {
     /// A choice composer whose right column shows the key each action executes.
     pub fn palette(state: &crate::State) -> Self {
-        let actions = crate::keymap::available(state);
+        let actions = crate::keymap::executable(state);
         let mut prompt = Self::choice(
             state.view,
             "palette",

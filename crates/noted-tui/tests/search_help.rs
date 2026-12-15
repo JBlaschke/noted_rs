@@ -36,7 +36,11 @@ fn fixture_search_results_and_item_round_trip() {
     assert!(results.len() > 1);
     keys(&mut state, &store, [KeyCode::End]);
     let last = state.shared.index.get(&results.last().unwrap().id).unwrap();
-    assert!(render_to_string(&state, 80, 3).contains(&format!("› {}", last.title)));
+    assert!(render_to_string(&state, 80, 3).contains(&format!(
+        "› {} {}",
+        state.shared.theme.glyph(last),
+        last.title
+    )));
     keys(&mut state, &store, [KeyCode::Home, KeyCode::Down]);
     assert_eq!(state.view, ViewId::Search);
     let frame = render_to_string(&state, 80, 10);
@@ -200,7 +204,7 @@ fn generated_help_snapshots_cover_every_binding() {
             .collect();
         for binding in BINDINGS {
             let applies = match binding.scope {
-                Scope::Global => true,
+                Scope::Global => !(origin == ViewId::Sync && binding.keys == "u"),
                 Scope::Views(views) => views.contains(&origin),
             };
             if origin != ViewId::Search {

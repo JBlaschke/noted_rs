@@ -132,6 +132,9 @@ fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
             lines.push(Line::default());
             lines.push(theme.heading("Global keys", None, false));
         }
+        if !keymap::visible_in_help(state, origin, binding) {
+            continue;
+        }
         if origin == ViewId::Item && !state.item.shows_binding(binding.action) {
             continue;
         }

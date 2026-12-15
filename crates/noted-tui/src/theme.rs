@@ -37,11 +37,20 @@ pub(crate) fn wrap_indented(line: &Line<'_>, width: u16, indent: usize) -> Vec<L
             cells = indent;
             first = word;
         }
+        let address = glyphs[word..i]
+            .windows(3)
+            .any(|s| s[0].symbol == ":" && s[1].symbol == "/" && s[2].symbol == "/");
         for (offset, g) in glyphs[first..i].iter().enumerate() {
             let w = g.symbol.width();
             // A recovery path can be much longer than the terminal. Prefer to keep each
             // component readable, including the filename the user will need to recover.
-            let keep_together = if long_word && first + offset > word && g.symbol == "/" {
+            let keep_together = if g.symbol == ":"
+                && glyphs
+                    .get(first + offset + 1..first + offset + 3)
+                    .is_some_and(|s| s.iter().all(|g| g.symbol == "/"))
+            {
+                3
+            } else if !address && long_word && first + offset > word && g.symbol == "/" {
                 w + glyphs[first + offset + 1..i]
                     .iter()
                     .take_while(|g| g.symbol != "/")
@@ -231,7 +240,8 @@ impl Theme {
 
     /// The single identifying glyph of an indexed item.
     pub fn glyph(&self, entry: &Entry) -> Span<'static> {
-        noted_core::board_state(entry).map_or_else(|| Span::raw(self.kind(entry.kind)), |s| self.todo(s))
+        noted_core::board_state(entry)
+            .map_or_else(|| Span::raw(self.kind(entry.kind)), |s| self.todo(s))
     }
 
     /// The glyph of an item kind in the tree.

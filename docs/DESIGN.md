@@ -2275,7 +2275,7 @@ says; this is how it is drawn.
   colour alone: the glyph or the text says it too, and every snapshot has to be readable
   without styles. A due date is overdue when it is before today in the laptop’s time zone.
 * **Text.** Text is wrapped between words by display width; a word longer than the line is
-  cut at a grapheme boundary. In a rendered body headings are bold, code is dim, and the
+  cut at a grapheme boundary. In a rendered body headings are bold without `#` markers and have an empty row before them unless first; code is dim, and the
   continuation lines of a list item or a quote keep their indent. A `noted:` link shows as
   `→` and the title of its target (`->` with `ui.ascii`; `missing` and the id when there is no
   such item), an autolink shows its address once, any other link as `text (address)`.
