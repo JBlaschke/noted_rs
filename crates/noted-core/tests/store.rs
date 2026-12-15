@@ -260,6 +260,62 @@ fn round_trip_with_an_in_place_edit_reconciles_the_returned_file() {
 }
 
 #[test]
+fn equal_file_stamps_and_a_schema_one_cache_cannot_hide_an_edit() {
+    use std::time::{Duration, SystemTime};
+
+    for reopen in [false, true] {
+        let (dir, store) = fresh();
+        let doc = DocPath::events(&ItemId::generate());
+        let path = store.dir().join(doc.as_str());
+        let old = store
+            .write(&doc, b"old bytes", Expect::Absent, "writer")
+            .unwrap();
+        fs::write(&path, b"new bytes").unwrap();
+        let expected = Hash::of(b"new bytes");
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 530_000_000))
+            .unwrap();
+
+        // Model two observations within one filesystem tick, without depending on its duration:
+        // keep *every* live metadata field, but give the legacy cache the earlier journaled hash.
+        // The ambiguous mtime is already in the past by the time the next scan runs.
+        let index = store.state_dir().join("index.json");
+        fs::remove_file(&index).unwrap();
+        store.list().unwrap();
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+        assert_eq!(legacy["schema"], 1);
+        let hash = &mut legacy["files"][doc.as_str()]["hash"];
+        assert_eq!(*hash, serde_json::json!(expected));
+        *hash = serde_json::json!(old.hash.unwrap());
+        let stale = serde_json::to_vec(&legacy).unwrap();
+        fs::write(&index, &stale).unwrap();
+
+        let store = if reopen {
+            drop(store);
+            Store::open(dir.path()).unwrap()
+        } else {
+            assert!(store.list().unwrap().contains(&(doc.clone(), expected)));
+            assert_eq!(store.plan_head().unwrap(), old.seq);
+            fs::write(&index, &stale).unwrap(); // reconcile must also work as the first observer
+            assert_eq!(store.reconcile().unwrap().len(), 1);
+            store
+        };
+        let changes = store.changes_since(old.seq, 2).unwrap().changes;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].seq, old.seq + 1);
+        assert_eq!(changes[0].path, doc);
+        assert_eq!(changes[0].hash, Some(expected));
+        assert_eq!(changes[0].actor, ACTOR_FS);
+        assert!(store.reconcile().unwrap().is_empty());
+        assert_eq!(store.plan_head().unwrap(), old.seq + 1);
+    }
+}
+
+#[test]
 fn live_handle_cannot_replace_foreign_marker_after_a_miss() {
     let (_dir, store) = fresh();
     let path = DocPath::config();

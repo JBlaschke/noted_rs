@@ -440,8 +440,8 @@ impl Store {
 
     /// Every doc with its hash, ordered by path.
     pub fn list(&self) -> Result<Vec<(DocPath, Hash)>, StoreError> {
-        self.transaction(|journal, _| {
-            Ok(reconcile::scan(self, journal)?
+        self.transaction(|_, _| {
+            Ok(reconcile::scan(self)?
                 .files
                 .into_iter()
                 .map(|(p, s)| (p, s.hash))

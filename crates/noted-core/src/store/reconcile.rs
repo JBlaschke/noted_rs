@@ -1,5 +1,4 @@
-//! The reconcile scan: finds edits made outside `noted` and journals them (D10, §5.3), using
-//! the cache `.noted/index.json` of sizes, modification times and hashes.
+//! The reconcile scan: hash docs on disk, refresh `.noted/index.json` and journal external edits.
 
 use std::collections::BTreeMap;
 use std::fs::{File, Metadata};
@@ -13,7 +12,7 @@ use super::{ACTOR_FS, Change, Store, StoreError, fsio, journal::Journal};
 use crate::hash::Hash;
 use crate::path::{DocKind, DocPath};
 
-/// The content of `.noted/index.json`. Rebuildable: losing it only costs hashing.
+/// The rebuildable record of the last scan in `.noted/index.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) struct ScanCache {
     /// The schema of this file: 1.
@@ -29,7 +28,6 @@ pub(crate) struct FileStamp {
     pub size: u64,
     /// Modification time in nanoseconds since the Unix epoch.
     pub mtime_ns: i128,
-    // Replacements, including those that preserve size and mtime, invalidate the cache.
     #[cfg(not(unix))]
     pub created_ns: Option<i128>,
     #[cfg(unix)]
@@ -127,7 +125,7 @@ pub(super) fn visit_files(
 }
 
 /// Snapshot the disk state, retaining even unparseable or oversized documents in the feed.
-pub(super) fn scan(store: &Store, journal: &Journal) -> Result<ScanCache, StoreError> {
+pub(super) fn scan(store: &Store) -> Result<ScanCache, StoreError> {
     let path = fsio::file_path(store.dir(), Path::new(".noted/index.json"))?;
     let previous = fsio::optional(File::open(&path))?
         .and_then(|file| serde_json::from_reader::<_, ScanCache>(io::BufReader::new(file)).ok())
@@ -138,20 +136,11 @@ pub(super) fn scan(store: &Store, journal: &Journal) -> Result<ScanCache, StoreE
     };
     visit_files(store.dir(), Scope::AllDocs, |doc, file| {
         let meta = file.metadata()?;
-        let old = previous.as_ref().and_then(|c| c.files.get(&doc));
-        if let Some(old) = old
-            // HFS+ can keep *all* file stamps unchanged through a same-length edit within
-            // one second. Do not use a whole-second mtime to skip reading the contents.
-            && old.mtime_ns % 1_000_000_000 != 0
-            && journal.latest.get(&doc).and_then(|c| c.hash) == Some(old.hash)
-            && &FileStamp::of(&meta, old.hash)? == old
-        {
-            cache.files.insert(doc, old.clone());
-        } else {
-            cache
-                .files
-                .insert(doc, FileStamp::of(&meta, fsio::hash_file(file)?)?);
-        }
+        // Even a subsecond mtime and ctime can survive an equal-length in-place edit.
+        // The previous scan can spare an index rewrite, but cannot certify the live bytes.
+        cache
+            .files
+            .insert(doc, FileStamp::of(&meta, fsio::hash_file(file)?)?);
         Ok(())
     })?;
     if previous.as_ref() != Some(&cache) {
@@ -168,7 +157,7 @@ pub(super) fn run(
     journal: &mut Journal,
     file: &mut File,
 ) -> Result<Vec<Change>, StoreError> {
-    let cache = scan(store, journal)?;
+    let cache = scan(store)?;
     let deleted: Vec<_> = journal
         .latest
         .values()
