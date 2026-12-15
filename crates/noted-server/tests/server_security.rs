@@ -766,3 +766,59 @@ fn running_server_leaves_the_callers_blocking_pool_available() {
         server.shutdown().await.unwrap();
     });
 }
+
+#[tokio::test]
+async fn abandoned_store_job_releases_session_ownership_before_it_finishes() {
+    use tokio::{sync::oneshot, time::timeout};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(dir.path());
+    let state = AppState::new(&cfg).unwrap();
+    let (entered, started) = oneshot::channel();
+    let (finished, result) = oneshot::channel();
+    // Dropping the sole sender also unblocks the worker if an assertion fails.
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let request = tokio::spawn(async move {
+        state
+            .blocking(move |store, _| {
+                let _ = entered.send(());
+                let _ = gate.recv();
+                let _ = finished.send(store.head_seq());
+            })
+            .await;
+    });
+    timeout(Duration::from_secs(2), started)
+        .await
+        .unwrap()
+        .unwrap();
+    // Grace expiry drops the HTTP request; spawn_blocking cannot cancel its job.
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+
+    let replacement = timeout(Duration::from_secs(2), noted_server::start(cfg.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        AppState::new(&cfg)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("another server owns")
+    );
+    drop(release);
+    assert_eq!(
+        timeout(Duration::from_secs(2), result)
+            .await
+            .unwrap()
+            .unwrap(),
+        cfg.store.head_seq()
+    );
+    replacement.shutdown().await.unwrap();
+    noted_server::start(cfg)
+        .await
+        .unwrap()
+        .shutdown()
+        .await
+        .unwrap();
+}

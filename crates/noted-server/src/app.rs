@@ -32,7 +32,7 @@ struct Inner {
     hosts: Vec<String>,
     loopback: bool,
     configured_remote: bool,
-    index: RwLock<Arc<Index>>,
+    index: Arc<RwLock<Arc<Index>>>,
     pending: Mutex<Option<mpsc::Receiver<Change>>>,
     events: broadcast::Sender<Change>,
     seq: Mutex<u64>,
@@ -101,7 +101,7 @@ impl AppState {
                 hosts,
                 loopback,
                 configured_remote,
-                index: RwLock::new(Arc::new(index)),
+                index: Arc::new(RwLock::new(Arc::new(index))),
                 pending: Mutex::new(Some(pending)),
                 events: broadcast::channel(limits::MAX_CHANGE_PAGE).0,
                 seq: Mutex::new(seq),
@@ -202,10 +202,16 @@ impl AppState {
         F: FnOnce(&Store, &Index) -> T + Send + 'static,
         T: Send + 'static,
     {
-        let state = self.clone();
-        tokio::task::spawn_blocking(move || f(state.store(), &state.index()))
-            .await
-            .expect("blocking handler exited unexpectedly")
+        // Started blocking jobs can outlive the HTTP runtime. Leave session
+        // ownership with the server unless the caller explicitly needs it.
+        let store = self.store().clone();
+        let index = self.inner.index.clone();
+        tokio::task::spawn_blocking(move || {
+            let snapshot = index.read().expect("index lock").clone();
+            f(&store, &snapshot)
+        })
+        .await
+        .expect("blocking handler exited unexpectedly")
     }
 
     /// Whether the served store has a remote; decides whether the Sync pages exist.
