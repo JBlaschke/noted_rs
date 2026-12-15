@@ -9,9 +9,11 @@ This document is the implementer's contract: the decisions (§2), the on-disk fo
 interfaces between modules (§5) and the behaviour each part must keep (§6–§11). The execution
 plan, split into work packages, is [`PLAN.md`](PLAN.md).
 
-**Status.** Nothing is implemented yet. Signatures in §5 are the intended contract; work package
-WP-00 makes them compile and may adjust details. After WP-00 they are frozen: changing one means
-updating this file in the same change.
+**Status.** §5 is frozen as of WP-00. The workspace compiles with every item of §5 declared in
+the code with the signature shown here; the bodies are stubs (`todo!()`) until the work package
+that owns the file fills them in. The code is the reference: where it and §5 differ, the code
+wins and this file is corrected. Changing a public item of §5 means updating this file in the
+same change.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -108,6 +110,9 @@ is why this is a new tool and not an integration.
 
 ```
 Cargo.toml                    workspace; [workspace.dependencies] pins every shared crate
+Cargo.lock                    committed; CI builds with --locked
+rustfmt.toml                  edition 2024, max_width 100
+.github/workflows/ci.yml      the checks of §11
 AGENTS.md                     rules and code style for the agents that implement the WPs
 crates/noted-core/            model, formats, store, index, merge, ops. No network, no async.
     src/id.rs                 ItemId (ULID), short ids for stages and resources
@@ -137,33 +142,46 @@ crates/noted-server/          config.rs, app.rs (state, router), auth.rs, guard.
 crates/noted-tui/             app.rs (State, Msg, update), term.rs, keymap.rs, theme.rs, worker.rs,
                               views/{tree,todos,item,search,sync,help}.rs, widgets/{progress,prompt}.rs
 crates/noted/                 the binary: main.rs, cli.rs (clap), cmd/*.rs
-tests/fixtures/               committed sample stores (§11)
+tests/fixtures/               committed sample stores and their README (§11)
 docs/                         DESIGN.md, PLAN.md, work/BOARD.md (state of the WPs)
 julia/Noted.jl/               optional (WP-72)
 ```
 
 Dependency direction: `noted-core` ← `noted-sync`, `noted-archive` ← `noted-server`, `noted-tui` ←
-`noted`. Nothing depends on a crate to its right.
+`noted`. Nothing depends on a crate to its right. One exception, for tests only: `noted-sync`
+has `noted-server` as a dev-dependency, because its tests sync against a real server (§11). Such
+tests live under `crates/noted-sync/tests/`, never in a `#[cfg(test)]` module of the library.
+
+Every crate has a `lib.rs` (or `main.rs`) that declares all modules of this layout and
+re-exports the items of §5. These files were written by WP-00; a later work package adds no
+module and so never needs to edit one that it does not own.
 
 ### Dependencies
 
-Versions are the newest stable releases on crates.io on 2026-12-14. The three TUI helper crates
-were checked to build on `ratatui-core 0.1`, the core of `ratatui 0.30`.
+Versions are the newest stable releases on crates.io on 2026-12-14 that build with Rust 1.88.
+The three TUI helper crates were checked to build on `ratatui-core 0.1`, the core of
+`ratatui 0.30`.
 
 | Purpose | Crates |
 |---|---|
-| formats | `serde 1`, `toml 1.2`, `serde_json 1`, `pulldown-cmark 0.13` |
-| ids, time, hashing | `ulid 3`, `jiff 1.1`, `sha2 0.11`, `rand 0.10` |
-| files | `tempfile 3` (atomic replace), `fs4 1.1` (advisory lock), `notify 9` + `notify-debouncer-mini 0.8`, `directories 6` |
+| formats | `serde 1`, `toml 1.2`, `serde_json 1`, `pulldown-cmark 0.13` (feature `html` only), `base64 0.23` (`data:` URIs of the archiver, tokens) |
+| ids, time, hashing | `ulid 3`, `jiff 1.1` (feature `serde`), `sha2 0.11`, `rand 0.10` |
+| files | `tempfile 3` (atomic replace), `fs4 1.1` (advisory lock), `notify 8` + `notify-debouncer-mini 0.7` (the releases 9 and 0.8 need Rust 1.91), `directories 6` |
 | merge, search | `diffy 0.5` (three-way text merge), `nucleo-matcher 0.3` (fuzzy match) |
-| TUI | `ratatui 0.30`, `crossterm 0.29`, `tui-markdown 0.3`, `tui-input 0.15` |
-| server | `axum 0.8`, `tokio 1`, `tower-http 0.7`, `maud 0.28` (feature `axum`), `ammonia 4`, `argon2 0.6`, `subtle 2` |
-| client, archiver | `ureq 3` (rustls, platform verifier), `url 2`, `html5ever`/`dom_query` only if WP-51 needs a DOM |
-| CLI, errors, logs | `clap 4.6`, `anyhow 1`, `thiserror 2`, `tracing 0.1`, `tracing-subscriber 0.3`, `open 5` |
-| tests | `proptest 1`, `insta 1`, `assert_cmd 2` |
+| TUI | `ratatui 0.30`, `crossterm 0.29` (feature `osc52`), `tui-markdown 0.3` (no default features: its code highlighting needs the C library `onig`), `tui-input 0.15`, `unicode-width 0.2` (column widths) |
+| server | `axum 0.8` (feature `macros`), `tokio 1`, `tokio-stream 0.1` and `futures-util 0.3` (SSE streams), `tokio-util 0.7` (streaming blob bodies), `tower 0.5` (`ServiceExt::oneshot` in tests), `tower-http 0.7`, `maud 0.28` (feature `axum`), `ammonia 4`, `argon2 0.6`, `subtle 2`, `serde_html_form 0.4` (forms with repeated fields, as the workflow editor's) |
+| client, archiver | `ureq 3` (features `rustls-no-provider`, `platform-verifier`, `gzip`, `charset`), `rustls 0.23` (features `ring`, `std`, `tls12`, `logging`), `url 2`, `dom_query 0.30` (the DOM of the archiver; also parses HTML in server tests), `regex 1` (CSS `url()` rewriting; tests) |
+| CLI, errors, logs | `clap 4.6` (features `derive`, `env`), `anyhow 1`, `thiserror 2`, `tracing 0.1`, `tracing-subscriber 0.3`, `open 5`, `rpassword 7` (reads a password or token without echo), `whoami 2` (OS user and host name for the actor) |
+| tests | `proptest 1`, `insta 1`, `assert_cmd 2`, `predicates 3` |
 
-No OpenSSL and no C library besides what `ring` compiles. A new dependency needs a line in this
-table.
+* No OpenSSL and no C library besides what `ring` compiles. `ureq` is built without its default
+  TLS provider, which would bring in `aws-lc-rs` (C, needs `cmake`); every `ureq::Agent` is
+  given `rustls::crypto::ring::default_provider()` in its `TlsConfig`.
+* `Cargo.lock` is committed and is not meant to change: each crate's `Cargo.toml` already lists
+  every dependency that its work packages use. Cargo would warn about the ones not used yet, so
+  the root manifest has `[workspace.lints.cargo] unused_dependencies = "allow"` and every crate
+  `[lints] workspace = true`. Do not remove a dependency to silence a warning.
+* A new dependency needs a line in this table.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -204,42 +222,83 @@ table.
 
 ~~~markdown
 +++
-id       = "01JF3Z8K4T9XQ2M7N5P6R8S0VW"
-kind     = "todo"
-title    = "Onboard new user: A. Lovelace"
-parent   = "01JF3Z7A0000000000000000AB"
+id = "01JF3Z8K4T9XQ2M7N5P6R8S0VW"
+kind = "todo"
+title = "Onboard new user: A. Lovelace"
+parent = "01JF3Z7A0000000000000000AB"
 position = "U"
-tags     = ["hpc", "onboarding"]
-created  = "2026-12-14T09:30:00Z"
-updated  = "2026-12-14T10:02:11Z"
+tags = ["hpc", "onboarding"]
+created = "2026-12-14T09:30:00Z"
+updated = "2026-12-14T10:02:11Z"
 
 [todo]
 workflow = "new-user-account"
-state    = "open"
-due      = "2026-12-20"
+state = "open"
+due = "2026-12-20"
 
 [[todo.stages]]
-id      = "k3f9qz"
-name    = "Request Okta PAM OPA"
-status  = "done"
+id = "k3f9qz"
+name = "Request Okta PAM OPA"
+status = "done"
 updated = "2026-12-14T09:45:00Z"
 
 [[todo.stages]]
-id     = "p7m2xa"
-name   = "Provision Slurm account"
+id = "p7m2xa"
+name = "Provision Slurm account"
 status = "in_progress"
-note   = "waiting for the project code"
+note = "waiting for the project code"
 
 [[resources]]
-id          = "r8c1dn"
-url         = "https://slurm.schedmd.com/sacctmgr.html"
-title       = "sacctmgr manual"
-archive     = "sha256:9f2c…"
+id = "r8c1dn"
+url = "https://slurm.schedmd.com/sacctmgr.html"
+title = "sacctmgr manual"
+archive = "sha256:9f2c…"
 archived_at = "2026-12-14T09:50:00Z"
 +++
 
 Account request from the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
 ~~~
+
+(The `archive` value is shortened here; a real one has 64 hex digits.)
+
+**Canonical form.** `Item::to_bytes` writes exactly one form, and a file in that form is not
+changed by `Item::parse` followed by `Item::to_bytes`. The items of `tests/fixtures/` are in this
+form and define it byte for byte. It is what `toml::to_string` (`toml 1.2`) writes for the
+front matter, so the writer needs no formatting code of its own. The rules:
+
+1. The file is a line `+++`, the front matter, a line `+++` and, when the body is not empty,
+   one empty line and the body. The fence lines and the front matter end with LF. `parse`
+   drops a BOM, accepts CRLF on the fence lines and in the front matter, and does not count the
+   one empty line after the closing `+++` as body. Only a line that is exactly `+++` closes
+   the front matter, and only the first such line does: a `+++` line inside the body is body
+   text.
+2. The body is kept byte for byte, including a missing final newline. An item with an empty
+   body ends with the closing `+++` line. (Every body in the fixtures ends with a newline.)
+3. Every key is written as `key = value`, with one space on each side of `=` and no alignment.
+   There are no comments (D4) and no inline tables.
+4. Order: the top-level keys `id`, `kind`, `title`, `parent`, `position`, `tags`, `created`,
+   `updated`, then the unknown top-level keys whose values are not tables, in alphabetical
+   order; then `[todo]` with `workflow`, `state`, `due` and its unknown keys (alphabetical);
+   then one `[[todo.stages]]` table per stage with `id`, `name`, `status`, `note`, `updated`
+   and its unknown keys; then the unknown sub-tables of `todo`; then one `[[resources]]` table
+   per resource with `id`, `url`, `title`, `note`, `archive`, `archived_at` and its unknown
+   keys; then the unknown top-level tables and arrays of tables, in alphabetical order.
+5. One empty line stands before every table header (`[todo]`, `[[todo.stages]]`,
+   `[[resources]]`, an unknown table) and nowhere else in the front matter.
+6. An optional key without a value is left out; so are an empty `tags` array and an empty
+   `resources` list.
+7. A string is a basic string (`"…"`, with `\t` and `\uXXXX` escapes for control characters)
+   unless it contains `"` or `\`. A string with `"` or `\` and without `'` is a literal string
+   (`'…'`), which needs no escapes. The rare other cases (`"` or `\` together with `'`, a
+   newline in an unknown key) get the triple-quoted form that `toml::to_string` chooses; the
+   writer does not decide this itself. The fixtures contain the first two forms.
+8. Arrays are written on one line as `["a", "b"]`. Timestamps are strings in the form
+   `2026-12-14T09:30:00Z` (UTC, whole seconds, `Z`); dates are strings `2026-12-20`. An
+   unknown key keeps its TOML type (an unknown date-time stays a date-time); an unknown inline
+   table is rewritten as a `[table]`.
+
+A file that is not in canonical form is still read (D21); it becomes canonical the next time an
+op saves the item.
 
 | Key | Type | Rules |
 |---|---|---|
@@ -255,7 +314,7 @@ Account request from the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
 | `todo.due` | string | Optional date `YYYY-MM-DD`. |
 | `todo.stages[]` | tables | At least one (D6). `id`: 6 characters `[a-z0-9]`, unique in the item, random. `name`: 1–200 characters. `status`: D7. Optional `note` (one line) and `updated`. |
 | `resources[]` | tables | `id` as for stages. `url`: absolute `http` or `https` URL. Optional `title`, `note`, `archive` (`sha256:<64 hex>`), `archived_at`. |
-| anything else | any | Kept as is and written after the known keys. |
+| anything else | any | Kept as is (`extra` of `Item`, `Todo`, `Stage`, `Resource`) and written after the known keys of its table (rule 4 above). |
 
 Links in the body:
 
@@ -291,6 +350,11 @@ name = "Provision Slurm account"
 
 `noted init` writes `workflows/simple.toml` (one stage named "Done"). Unknown keys are rejected
 in workflow and config files (they are small and hand-written; a typo should be reported).
+
+A workflow or config file that `noted` writes itself (`Workflow::to_bytes`,
+`StoreConfig::to_bytes`, `LocalConfig::to_bytes`) has the spacing of an item file: `key = value`,
+one empty line before a table header, no comments. The aligned `=` signs and the comments in
+the examples of §4.4 and §4.5 are for the reader; both spellings are read.
 
 ### 4.5 Config files
 
@@ -344,195 +408,1081 @@ the working directory that holds a `noted.toml`, then `default_store`.
  "last_sync":"2026-12-14T10:05:00Z","docs":{"items/01JF3Z8K4T9XQ2M7N5P6R8S0VW.md":{"hash":"9a0b…"}}}
 ```
 
-Event types: `created`, `stage` (`stage`, `from`, `to`), `state` (`from`, `to`), `moved`
-(`parent`), `archived` (`resource`), `comment` (`text`). Readers skip unknown types and lines
-that do not parse.
+Every JSON line is written compactly (no spaces), with the keys in the order shown above, and
+ends with LF. An optional key without a value is left out (`file_name`), except where `null`
+carries meaning (`hash` of a deleted doc, `parent` of an item moved to the root).
+
+Event types (`events::EventKind`); the keys of a type follow `id`, `at`, `actor`, `type`:
+
+| `type` | Further keys | Written when |
+|---|---|---|
+| `created` | none | the item is created |
+| `stage` | `stage` (stage id), `from`, `to` (stage statuses, D7) | a stage changes its status |
+| `state` | `from`, `to` (`open`, `done`, `cancelled`) | the derived or stored state of a todo changes |
+| `moved` | `parent` (item id, or `null` for the root) | the item gets another parent; reordering among siblings writes no event |
+| `archived` | `resource` (resource id) | a resource gets an archived copy |
+| `comment` | `text` | a remark is added to the log |
+
+Readers skip unknown types and lines that do not parse. An item needs no event log: a missing
+file is an empty log.
 
 ---------------------------------------------------------------------------------------------------
 
 ## 5. Interfaces
 
+Frozen as of WP-00. The blocks below show the public items of each module as they are declared
+in the code: real signatures, bodies left out. How to read them:
+
+* Every type derives `Debug` and, unless a comment says otherwise, `Clone`. Plain data types
+  also derive `PartialEq` (and `Eq` when they hold no `toml::Table`); the small `Copy` enums and
+  value types derive `Hash`; the types that are written as JSON or TOML derive `Serialize` and
+  `Deserialize`. Error types derive `thiserror::Error`.
+* The four value types (`ItemId`, `PosKey`, `Hash`, `DocPath`) implement `Display`, `FromStr`,
+  `TryFrom<String>` and `From<T> for String`; serde reads and writes the string form.
+* The crate root re-exports the items of §5 (`noted_core::Item`, `noted_sync::sync`, …). The
+  module that holds an item is named in a comment; the file is `src/<module>.rs` (§3).
+* A work package fills in bodies. It may add private items and `pub(crate)` helpers freely. A
+  new public item, or a change to one shown here, is a change of this section.
+
 ### 5.1 `noted-core`: values
 
 ```rust
-pub struct ItemId(/* Ulid */);            // Display / FromStr: 26 chars, upper case; Ord = creation order
-pub fn short_id() -> String;              // 6 chars [a-z0-9], for stages and resources
+// id.rs
+pub struct ItemId(/* ulid::Ulid */);      // Copy, Ord = creation order
+pub struct IdError(pub String);           // the rejected text
+impl ItemId {
+    pub fn generate() -> ItemId;                                    // current time, fresh random bits
+    pub fn from_parts(timestamp_ms: u64, random: u128) -> ItemId;   // for tests and fixed ids
+    pub fn timestamp_ms(&self) -> u64;
+}
+// Display: 26 chars of Crockford base32, upper case. FromStr accepts exactly that form.
+pub fn short_id() -> String;              // 6 chars [a-z0-9], random; for stages and resources
+pub fn is_short_id(s: &str) -> bool;
 
-pub struct PosKey(/* String */);          // chars 0-9 A-Z a-z; Ord = byte order
+// position.rs
+pub struct PosKey(/* String */);          // non-empty, chars 0-9 A-Z a-z; Ord = byte order
+pub struct PosKeyError(pub String);
 impl PosKey {
     pub fn between(a: Option<&PosKey>, b: Option<&PosKey>) -> PosKey;   // requires a < b when both given
+    pub fn as_str(&self) -> &str;
 }
 // Guarantees: a < between(a, b) < b; the result is not empty and does not end in '0';
-// between(None, None) == "U".
+// between(None, None) == "U". FromStr accepts any non-empty string of the alphabet, also one
+// that ends in '0' (D21).
 
-pub struct Hash(/* [u8; 32] */);          // Display / FromStr: 64 lower-case hex digits
-impl Hash { pub fn of(bytes: &[u8]) -> Hash; }
-
-pub struct DocPath(/* String */);         // validated, '/'-separated (§4.1)
-pub enum DocKind { Config, Workflow, Item, Events, BlobMeta }
-impl DocPath {
-    pub fn parse(s: &str) -> Result<DocPath, PathError>;
-    pub fn kind(&self) -> DocKind;
-    pub fn item(id: &ItemId) -> DocPath;  pub fn events(id: &ItemId) -> DocPath;
-    pub fn workflow(slug: &str) -> Result<DocPath, PathError>;  pub fn blob_meta(h: &Hash) -> DocPath;
+// hash.rs
+pub struct Hash(/* [u8; 32] */);          // Copy, Ord. Display / FromStr: exactly 64 lower-case hex digits
+pub struct HashError(pub String);
+impl Hash {
+    pub fn of(bytes: &[u8]) -> Hash;
+    pub fn from_bytes(bytes: [u8; 32]) -> Hash;
+    pub fn as_bytes(&self) -> &[u8; 32];
 }
+pub struct Hasher(/* sha2::Sha256 */);    // Default; for bytes that arrive in pieces
+impl Hasher {
+    pub fn new() -> Hasher;
+    pub fn update(&mut self, bytes: &[u8]);
+    pub fn finish(self) -> Hash;
+}
+
+// path.rs
+pub struct DocPath(/* String */);         // validated, '/'-separated (§4.1); Ord; usable as a JSON map key
+pub enum DocKind { Config, Workflow, Item, Events, BlobMeta }           // Copy
+pub struct PathError { pub input: String, pub reason: String }
+impl DocPath {
+    pub fn parse(s: &str) -> Result<DocPath, PathError>;   // exactly the synced shapes of §4.1
+    pub fn kind(&self) -> DocKind;
+    pub fn config() -> DocPath;                                         // noted.toml
+    pub fn item(id: &ItemId) -> DocPath;                                // items/<id>.md
+    pub fn events(id: &ItemId) -> DocPath;                              // items/<id>.events.jsonl
+    pub fn workflow(slug: &str) -> Result<DocPath, PathError>;          // workflows/<slug>.toml
+    pub fn blob_meta(h: &Hash) -> DocPath;                              // blobs/<aa>/<sha256>.json
+    pub fn as_str(&self) -> &str;
+    pub fn item_id(&self) -> Option<ItemId>;               // of an Item or Events path
+    pub fn workflow_slug(&self) -> Option<&str>;
+    pub fn blob_hash(&self) -> Option<Hash>;
+}
+pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
+
+// limits.rs: the bounds of D22 and every other fixed number, as `pub const`s. Front ends take
+// their limits from here and define none of their own.
+//   MAX_DOC_BYTES (1 MiB), MAX_BLOB_BYTES (64 MiB), MAX_CHANGE_PAGE (1000), MAX_FORM_BYTES,
+//   ARCHIVE_MAX_BYTES (50 MiB), ARCHIVE_MAX_ASSET_BYTES (5 MiB), ARCHIVE_TIMEOUT (30 s),
+//   MAX_REDIRECTS (5), MAX_SYNC_ROUNDS (5), AUTO_SYNC_IDLE (10 s), AUTO_SYNC_INTERVAL (5 min),
+//   MAX_TITLE_CHARS (200), MAX_STAGE_NAME_CHARS (200), MAX_TAG_CHARS (32), SHORT_ID_LEN (6),
+//   MIN_REF_PREFIX (6), RECONCILE_DEBOUNCE (200 ms), SESSION_LIFETIME (30 days),
+//   LOGIN_MAX_FAILURES (10), LOGIN_LOCK (15 min), LOGIN_MAX_CONCURRENT (2),
+//   SHUTDOWN_GRACE (8 s), SSE_KEEP_ALIVE (15 s)
 ```
 
 ### 5.2 `noted-core`: model
 
 ```rust
-pub enum Kind { Note, Todo }
-pub struct Item {
+// item.rs
+pub enum Kind { Note, Todo }              // Copy, Default = Note; serde: "note" | "todo"
+pub struct Item {                         // PartialEq
     pub id: ItemId, pub kind: Kind, pub title: String,
     pub parent: Option<ItemId>, pub position: PosKey, pub tags: Vec<String>,
     pub created: jiff::Timestamp, pub updated: jiff::Timestamp,
     pub todo: Option<Todo>, pub resources: Vec<Resource>,
-    pub extra: toml::Table,               // unknown keys
+    pub extra: toml::Table,               // unknown top-level keys
     pub body: String,
+}
+pub struct Resource {                     // PartialEq
+    pub id: String, pub url: String, pub title: Option<String>, pub note: Option<String>,
+    pub archive: Option<Hash>,            // stored as "sha256:<64 hex>"
+    pub archived_at: Option<jiff::Timestamp>,
+    pub extra: toml::Table,               // unknown keys of this [[resources]] table
+}
+pub struct Problem { pub key: String, pub message: String }   // Display: "<key>: <message>"; serde
+pub enum FormatError {                    // PartialEq, Eq
+    NotUtf8,
+    NoFrontMatter,                        // the file does not start with a `+++` line
+    Unterminated,                         // no closing `+++` line
+    Toml { message: String, line: Option<usize> },   // line: 1-based line of the file
+    Field { key: String, reason: String },           // a key is missing, has the wrong type or (workflow, config) is unknown
 }
 impl Item {
     pub fn parse(bytes: &[u8]) -> Result<Item, FormatError>;   // tolerant (D21)
-    pub fn to_bytes(&self) -> Vec<u8>;                         // canonical; parse(to_bytes(x)) == x
-    pub fn normalize(&mut self);                               // sort tags, derive todo.state
-    pub fn validate(&self) -> Vec<Problem>;                    // what `doctor` reports
+    pub fn to_bytes(&self) -> Vec<u8>;                         // canonical (§4.2); parse(to_bytes(x)) == x
+    pub fn normalize(&mut self);                               // sort and dedupe tags, derive todo.state
+    pub fn validate(&self) -> Vec<Problem>;                    // every broken rule of the §4.2 table
+    pub fn resource(&self, id: &str) -> Option<&Resource>;
 }
-pub enum TodoState { Open, Done, Cancelled }
-pub enum StageStatus { NotStarted, InProgress, Blocked, Done, Skipped }
-pub struct Stage { pub id: String, pub name: String, pub status: StageStatus,
-                   pub note: Option<String>, pub updated: Option<jiff::Timestamp> }
-pub struct Todo { pub workflow: Option<String>, pub state: TodoState,
-                  pub due: Option<jiff::civil::Date>, pub stages: Vec<Stage> }
-pub struct Progress { pub done: u32, pub total: u32, pub in_progress: u32, pub blocked: u32 }
-impl Todo { pub fn progress(&self) -> Progress; pub fn is_active(&self) -> bool; pub fn is_blocked(&self) -> bool; }
-pub struct Resource { pub id: String, pub url: String, pub title: Option<String>, pub note: Option<String>,
-                      pub archive: Option<Hash>, pub archived_at: Option<jiff::Timestamp> }
+pub fn is_tag(s: &str) -> bool;           // ^[a-z0-9][a-z0-9_-]{0,31}$
+
+// frontmatter.rs
+pub const FENCE: &str = "+++";
+pub fn split(text: &str) -> Result<(&str, &str), FormatError>;   // (front matter, body)
+pub fn join(front: &str, body: &str) -> String;
+
+// todo.rs
+pub enum TodoState { Open, Done, Cancelled }                             // Copy; serde snake_case
+pub enum StageStatus { NotStarted, InProgress, Blocked, Done, Skipped }  // Copy, Default = NotStarted
+pub struct Stage {                        // PartialEq
+    pub id: String, pub name: String, pub status: StageStatus,
+    pub note: Option<String>, pub updated: Option<jiff::Timestamp>,
+    pub extra: toml::Table,
+}
+pub struct Todo {                         // PartialEq
+    pub workflow: Option<String>, pub state: TodoState,
+    pub due: Option<jiff::civil::Date>, pub stages: Vec<Stage>,
+    pub extra: toml::Table,
+}
+pub struct Progress { pub done: u32, pub total: u32, pub in_progress: u32, pub blocked: u32 }  // Copy, Default, serde
+impl TodoState   { pub fn as_str(&self) -> &'static str; }               // also Display
+impl StageStatus {
+    pub const ALL: [StageStatus; 5];                                      // in the order above
+    pub fn as_str(&self) -> &'static str;                                 // also Display
+    pub fn is_finished(&self) -> bool;                                    // Done or Skipped
+}
+impl Stage { pub fn new(name: &str) -> Stage; }                           // fresh id, not started
+impl Todo {
+    pub fn new(workflow: Option<String>, stages: Vec<Stage>) -> Todo;     // state derived
+    pub fn progress(&self) -> Progress;
+    pub fn derived_state(&self) -> TodoState;                             // §4.3
+    pub fn is_active(&self) -> bool;
+    pub fn is_blocked(&self) -> bool;
+    pub fn next_stage(&self) -> Option<&Stage>;                           // first stage that is not finished
+    pub fn stage(&self, id: &str) -> Option<&Stage>;
+}
+impl Progress { pub fn add(&mut self, other: Progress); pub fn is_empty(&self) -> bool; }
+
+// workflow.rs
+pub const SIMPLE: &str = "simple";        // slug of the workflow that `init` writes
+pub struct StageDef { pub name: String, pub description: Option<String> }
 pub struct Workflow { pub name: String, pub description: Option<String>, pub stages: Vec<StageDef> }
-impl Workflow { pub fn instantiate(&self) -> Vec<Stage>; }     // fresh ids, all not_started
+impl Workflow {
+    pub fn parse(bytes: &[u8]) -> Result<Workflow, FormatError>;         // unknown keys are errors
+    pub fn to_bytes(&self) -> Vec<u8>;
+    pub fn simple() -> Workflow;                                          // one stage named "Done"
+    pub fn instantiate(&self) -> Vec<Stage>;                              // fresh ids, all not_started
+}
+
+// events.rs (§4.6)
+pub type EventId = ItemId;
+pub struct Event { pub id: EventId, pub at: jiff::Timestamp, pub actor: String, pub kind: EventKind }
+pub enum EventKind {                      // serde: tag "type", snake_case
+    Created,
+    Stage { stage: String, from: StageStatus, to: StageStatus },
+    State { from: TodoState, to: TodoState },
+    Moved { parent: Option<ItemId> },
+    Archived { resource: String },
+    Comment { text: String },
+}
+impl Event {
+    pub fn new(kind: EventKind, actor: &str) -> Event;                    // fresh id, current time
+    pub fn to_line(&self) -> String;                                      // one JSON line with its newline
+}
+pub fn parse(bytes: &[u8]) -> Vec<Event>;                                 // skips what it cannot read
+pub fn append(existing: &[u8], event: &Event) -> Vec<u8>;
+
+// config.rs (§4.5)
+pub const SCHEMA: u32 = 1;
+pub const STATE_DIR: &str = ".noted";
+pub const ENV_STORE: &str = "NOTED_STORE";
+pub const ENV_CONFIG: &str = "NOTED_CONFIG";
+pub struct StoreConfig { pub schema: u32, pub id: ItemId, pub name: String,
+                         pub todo: TodoConfig, pub archive: ArchiveConfig }       // noted.toml
+pub struct TodoConfig { pub default_workflow: String }
+pub struct ArchiveConfig { pub max_bytes: u64, pub command: Vec<String> }
+pub struct LocalConfig { pub device: String, pub remote: Option<RemoteConfig>, pub ui: UiConfig }  // .noted/local.toml
+pub struct RemoteConfig { pub url: String, pub auto_sync: bool, pub interval: Duration, pub blobs: BlobPolicy }
+pub enum BlobPolicy { Eager, Lazy }       // Copy, Default = Eager; serde snake_case
+pub struct UiConfig { pub ascii: Option<bool> }
+pub struct UserConfig { pub default_store: Option<PathBuf>, pub ui: UiConfig }    // <config dir>/noted/config.toml
+pub enum ConfigError {                    // not Clone
+    Io { path: PathBuf, source: std::io::Error },
+    Format { path: PathBuf, source: FormatError },
+    NoStore,
+}
+impl StoreConfig {
+    pub fn new(id: ItemId, name: &str) -> StoreConfig;
+    pub fn parse(bytes: &[u8]) -> Result<StoreConfig, FormatError>;
+    pub fn to_bytes(&self) -> Vec<u8>;
+}
+impl LocalConfig {
+    pub fn new(device: &str) -> LocalConfig;
+    pub fn parse(bytes: &[u8]) -> Result<LocalConfig, FormatError>;
+    pub fn to_bytes(&self) -> Vec<u8>;
+    pub fn load(store_dir: &Path) -> Result<LocalConfig, ConfigError>;
+    pub fn save(&self, store_dir: &Path) -> Result<(), ConfigError>;
+}
+impl UserConfig {
+    pub fn parse(bytes: &[u8]) -> Result<UserConfig, FormatError>;
+    pub fn default_path() -> Option<PathBuf>;
+    pub fn load() -> Result<UserConfig, ConfigError>;                     // a missing file gives the defaults
+}
+pub fn find_store(start: &Path) -> Option<PathBuf>;                       // nearest ancestor with a noted.toml
+pub fn discover_store(flag: Option<&Path>, env: Option<&Path>, cwd: &Path, user: &UserConfig)
+    -> Result<PathBuf, ConfigError>;                                      // the order of §4.5
+pub fn resolve_ascii(flag: bool, local: &LocalConfig, user: &UserConfig) -> bool;
+pub fn default_device() -> String;        // the host name, reduced to [a-z0-9-]
+pub fn os_user() -> String;               // reduced to [a-z0-9_-]; "user" when unknown
+pub fn actor(device: &str) -> String;     // "<OS user>@<device>"
 ```
+
+`Item`, `Todo`, `Stage` and `Resource` have no serde derives: `Item::parse` and `Item::to_bytes`
+are the only way in and out, so that the canonical form of §4.2 has one writer.
 
 ### 5.3 `noted-core`: store
 
 ```rust
-pub enum Expect { Any, Absent, Hash(Hash) }
-pub struct Change { pub seq: u64, pub path: DocPath, pub hash: Option<Hash>,
-                    pub at: jiff::Timestamp, pub actor: String }
-pub struct ChangePage { pub seq: u64, pub more: bool, pub changes: Vec<Change> }
-pub enum StoreError { Stale { path: DocPath, current: Option<Hash> }, Invalid { path: DocPath, reason: String },
-                      TooLarge { limit: u64 }, NotAStore(PathBuf), Schema { found: u32 }, Io(std::io::Error) }
+// store/mod.rs
+pub const ACTOR_FS: &str = "fs";          // actor of changes found on disk by reconcile
+pub enum Expect { Any, Absent, Hash(Hash) }                               // Copy
+pub struct Change { pub seq: u64, pub path: DocPath, pub hash: Option<Hash>,   // hash None = deleted
+                    pub at: jiff::Timestamp, pub actor: String }               // serde: a journal line (§4.6)
+pub struct ChangePage { pub seq: u64, pub more: bool, pub changes: Vec<Change> }   // serde
+pub enum StoreError {                     // not Clone
+    Stale { path: DocPath, current: Option<Hash> },    // `expect` does not hold; current None = absent
+    Invalid { path: DocPath, reason: String },         // the bytes are not valid for the doc's kind
+    TooLarge { limit: u64 },
+    BlobMismatch { expected: Hash, found: Hash },      // a blob does not have the hash it was announced with
+    NotAStore(PathBuf),
+    Schema { found: u32 },                             // noted.toml has a schema this binary does not know
+    Io(std::io::Error),                                // #[from]
+}
 
-impl Store {                              // Send + Sync; cheap to clone
+pub struct Store { /* Arc */ }            // Send + Sync; cheap to clone
+impl Store {
     pub fn init(dir: &Path, name: &str) -> Result<Store, StoreError>;
     pub fn open(dir: &Path) -> Result<Store, StoreError>;      // runs reconcile()
-    pub fn discover(start: &Path) -> Option<PathBuf>;
+    pub fn discover(start: &Path) -> Option<PathBuf>;          // = config::find_store
+    pub fn dir(&self) -> &Path;
+    pub fn state_dir(&self) -> PathBuf;                        // <store>/.noted
+    pub fn config(&self) -> Result<StoreConfig, StoreError>;
     pub fn read(&self, path: &DocPath) -> Result<Option<(Vec<u8>, Hash)>, StoreError>;
     pub fn write(&self, path: &DocPath, bytes: &[u8], expect: Expect, actor: &str) -> Result<Change, StoreError>;
     pub fn delete(&self, path: &DocPath, expect: Expect, actor: &str) -> Result<Change, StoreError>;
-    pub fn list(&self) -> Result<Vec<(DocPath, Hash)>, StoreError>;
-    pub fn head_seq(&self) -> u64;
+    pub fn list(&self) -> Result<Vec<(DocPath, Hash)>, StoreError>;         // ordered by path
+    pub fn head_seq(&self) -> u64;                                          // 0 for an empty journal
     pub fn changes_since(&self, seq: u64, limit: usize) -> Result<ChangePage, StoreError>;
     pub fn reconcile(&self) -> Result<Vec<Change>, StoreError>;
     pub fn subscribe(&self) -> std::sync::mpsc::Receiver<Change>;   // changes by this and other processes
     pub fn put_blob(&self, bytes: &[u8]) -> Result<Hash, StoreError>;
+    pub fn blob_writer(&self) -> Result<BlobWriter, StoreError>;    // a blob that arrives in pieces
     pub fn has_blob(&self, h: &Hash) -> bool;
     pub fn open_blob(&self, h: &Hash) -> Result<Option<std::fs::File>, StoreError>;
+    pub fn blob_meta(&self, h: &Hash) -> Result<Option<BlobMeta>, StoreError>;
 }
+
+// store/blobs.rs
+pub struct BlobMeta { pub schema: u32, pub sha256: Hash, pub size: u64,
+                      pub media_type: String, pub file_name: Option<String> }   // serde (§4.6)
+impl BlobMeta {
+    pub fn parse(bytes: &[u8]) -> Result<BlobMeta, FormatError>;
+    pub fn to_bytes(&self) -> Vec<u8>;                         // one JSON line with its newline
+}
+pub struct BlobWriter { /* temporary file, Hasher, size */ }   // not Clone; implements std::io::Write
+impl BlobWriter {
+    pub fn finish(self, expect: Option<&Hash>) -> Result<Hash, StoreError>;   // BlobMismatch discards the bytes
+    pub fn size(&self) -> u64;
+}
+
+// store/fsio.rs
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()>;   // temporary file, flush, rename
 ```
+
+`store/journal.rs`, `store/reconcile.rs` and the lock in `store/fsio.rs` are `pub(crate)`.
 
 Rules:
 
+* `init` creates `dir` when it is missing and refuses a directory that already holds a store. It
+  writes `noted.toml` with a fresh id, `workflows/simple.toml`, `.gitignore` and `.noted/`.
 * `write` validates the bytes for the doc's kind (an item must parse and its `id` must match the
   path), takes the advisory lock, checks `expect` against the file on disk, replaces the file
   atomically, appends the journal line and releases the lock. A write whose bytes equal the
-  current file is accepted and journals nothing.
-* `changes_since(n)` returns, per path, only the newest change with `seq > n`, ordered by `seq`.
+  current file is accepted and journals nothing; it returns the newest change of that path.
+* `delete` with `Expect::Absent` is refused as `Stale` when the doc exists.
+* `changes_since(n, limit)` returns, per path, only the newest change with `seq > n`, ordered by
+  `seq`, at most `limit` and at most `limits::MAX_CHANGE_PAGE`.
 * `reconcile` compares every doc on disk with the newest journal entry for its path and journals
-  the differences with actor `fs`. `index.json` (size and mtime per file) lets it skip hashing
-  unchanged files. It runs at `open` and, debounced by 200 ms, when the file watcher reports a
-  change under the store.
+  the differences with actor `fs` (`ACTOR_FS`). `index.json` (size and mtime per file) lets it
+  skip hashing unchanged files. It runs at `open` and, debounced by 200 ms, when the file
+  watcher reports a change under the store. The watcher starts with the first `subscribe`.
+* `put_blob` and `BlobWriter::finish` are idempotent and atomic. Neither writes the description
+  doc; the caller writes `DocPath::blob_meta(h)` with `Store::write`.
 * Several processes may use one store at once (TUI, `noted serve`, CLI). The lock is held only
   for one write. Other processes learn about a change by tailing the journal.
 * Crash between the file rename and the journal append: the next `reconcile` journals it.
 
-### 5.4 `noted-core`: index, ops, merge
+### 5.4 `noted-core`: index, ops, merge, proto
 
 ```rust
-impl Index {
-    pub fn build(store: &Store) -> Result<Index, StoreError>;
-    pub fn apply(&mut self, store: &Store, change: &Change) -> Result<(), StoreError>;  // may rebuild in v1
-    pub fn get(&self, id: &ItemId) -> Option<&Entry>;       // Entry: id, kind, title, tags, parent, progress, hash
-    pub fn roots(&self) -> &[ItemId];                       // sorted by (position, id)
-    pub fn children(&self, id: &ItemId) -> &[ItemId];
-    pub fn lost(&self) -> &[ItemId];                        // missing parent or cycle (D21)
-    pub fn rollup(&self, id: &ItemId) -> Progress;
-    pub fn todos(&self, filter: &TodoFilter) -> Vec<ItemId>;  // TodoFilter: view, tag, workflow, text, sort
-    pub fn backlinks(&self, id: &ItemId) -> &[ItemId];
-    pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit>;
+// index/mod.rs
+pub struct Entry {                        // serde; the front matter without stages and resources
+    pub id: ItemId, pub kind: Kind, pub title: String, pub tags: Vec<String>,
+    pub parent: Option<ItemId>,           // as stored, also when no such item exists
+    pub position: PosKey, pub created: jiff::Timestamp, pub updated: jiff::Timestamp,
+    pub todo: Option<TodoSummary>,        // None for a note
+    pub progress: Progress,               // of this item alone; all zero for a note
+    pub hash: Hash,                       // of the item file: the `expect` of the next op
 }
-pub enum TodoView { Active, Blocked, Open, Done, Cancelled, All }
+pub struct TodoSummary {                  // serde
+    pub state: TodoState,                 // the derived state (§4.3), not the stored one
+    pub workflow: Option<String>, pub due: Option<jiff::civil::Date>,
+    pub active: bool, pub blocked: bool,
+    pub current_stage: Option<String>,    // name of the first stage that is not done or skipped
+}
+pub struct Unreadable { pub path: DocPath, pub error: FormatError }
+pub enum RefError {
+    NotFound(String),
+    Ambiguous { reference: String, candidates: Vec<ItemId> },   // candidates in id order
+    TooShort(String),                     // an id prefix shorter than limits::MIN_REF_PREFIX
+}
+pub struct Index { /* private */ }        // Default = the index of an empty store
+impl Index {
+    pub fn build(store: &Store) -> Result<Index, StoreError>;           // never fails for a damaged item
+    pub fn apply(&mut self, store: &Store, change: &Change) -> Result<(), StoreError>;  // may rebuild in v1
+    pub fn get(&self, id: &ItemId) -> Option<&Entry>;
+    pub fn entries(&self) -> Vec<&Entry>;                   // every entry in id order, lost items included
+    pub fn roots(&self) -> &[ItemId];                       // sorted by (position, id)
+    pub fn children(&self, id: &ItemId) -> &[ItemId];       // sorted by (position, id); empty for an unknown id
+    pub fn lost(&self) -> &[ItemId];                        // missing parent or cycle (D21), in id order
+    pub fn unreadable(&self) -> &[Unreadable];              // item files that do not parse
+    pub fn ancestors(&self, id: &ItemId) -> Vec<ItemId>;    // from the root down to the parent
+    pub fn rollup(&self, id: &ItemId) -> Progress;          // §4.3
+    pub fn todos(&self, filter: &TodoFilter) -> Vec<ItemId>;
+    pub fn backlinks(&self, id: &ItemId) -> &[ItemId];      // items whose body links to id, in id order
+    pub fn links(&self, id: &ItemId) -> &[ItemId];          // noted: links in the body of id, broken ones too
+    pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit>;
+    pub fn resolve(&self, reference: &str) -> Result<ItemId, RefError>;   // REF of §6
+}
 
-// ops.rs — each returns the new Change; `expect` is the hash the caller last saw
-pub fn create_item(store: &Store, new: NewItem, actor: &str) -> Result<(ItemId, Change), OpError>;
-pub fn update_item(store: &Store, id: &ItemId, patch: ItemPatch, expect: Expect, actor: &str) -> Result<Change, OpError>;
-pub fn move_item(store: &Store, index: &Index, id: &ItemId, to: Placement, expect: Expect, actor: &str) -> Result<Change, OpError>;
-pub fn delete_item(store: &Store, index: &Index, id: &ItemId, mode: DeleteMode, actor: &str) -> Result<Vec<Change>, OpError>;
-pub fn set_stage(store: &Store, id: &ItemId, stage: &str, status: StageStatus, expect: Expect, actor: &str) -> Result<Change, OpError>;
-pub fn edit_stages(store: &Store, id: &ItemId, edit: StagesEdit, expect: Expect, actor: &str) -> Result<Change, OpError>;
-pub fn set_cancelled(store: &Store, id: &ItemId, cancelled: bool, expect: Expect, actor: &str) -> Result<Change, OpError>;
-pub fn add_resource(..) / remove_resource(..) / set_archive(..) -> Result<Change, OpError>;
+// index/todos.rs
+pub enum TodoView { Active, Blocked, Open, Done, Cancelled, All }   // Copy, Default = Open, serde snake_case
+pub enum TodoSort { Due, Updated, Tree }                            // Copy, Default = Due, serde snake_case
+pub struct TodoFilter {                   // Default; serde (the query string of /todos)
+    pub view: TodoView, pub tag: Option<String>, pub workflow: Option<String>,
+    pub text: Option<String>,             // the title contains this text, any case
+    pub sort: TodoSort,
+}
+impl TodoView { pub fn as_str(&self) -> &'static str; }   // "active", …
+impl TodoSort { pub fn as_str(&self) -> &'static str; }   // "due", "updated", "tree"
 
-// merge
-pub struct Merged { pub bytes: Vec<u8>, pub conflicts: Vec<Conflict> }   // Conflict: what, local value, remote value
-pub fn merge3(kind: DocKind, base: Option<&[u8]>, local: &[u8], remote: &[u8]) -> Merged;
+// index/search.rs
+pub enum HitField { Title, Tag, Body }    // Copy
+pub struct SearchHit {
+    pub id: ItemId, pub field: HitField,
+    pub score: u32,                       // higher is better; comparable only within one field
+    pub snippet: Option<String>,          // the tag, or the body line that matched (about 120 chars)
+}
+
+// index/links.rs
+pub struct Links { pub items: Vec<ItemId>, pub urls: Vec<String> }
+pub fn extract(body: &str) -> Links;      // noted: links and http(s) links; not inside code
+
+// ops.rs: each op returns the Change of the item file; `expect` is the hash the caller last saw
+pub enum Placement {                      // Copy; Default = Last(None)
+    First(Option<ItemId>),                // first child of the parent; None = first root item
+    Last(Option<ItemId>),
+    Before(ItemId),                       // sibling directly before the given item
+    After(ItemId),
+}
+pub struct NewItem {                      // Default
+    pub kind: Kind, pub title: String, pub place: Placement, pub tags: Vec<String>, pub body: String,
+    pub workflow: Option<String>,         // todo only; None = the store's todo.default_workflow
+    pub due: Option<jiff::civil::Date>,   // todo only
+}
+pub struct ItemPatch {                    // Default; None leaves a field as it is
+    pub title: Option<String>, pub tags: Option<Vec<String>>, pub body: Option<String>,
+    pub due: Option<Option<jiff::civil::Date>>,   // Some(None) removes the date; refused for a note
+}
+pub enum DeleteMode { Subtree, Reparent }                 // Copy
+pub enum StagesEdit {
+    Add { name: String, after: Option<String> },          // after the stage with that id; None = at the end
+    Rename { stage: String, name: String },
+    SetNote { stage: String, note: Option<String> },
+    Move { stage: String, to: usize },                    // 0-based place, counted after its removal
+    Remove { stage: String },                             // refused for the only stage (D6)
+}
+pub struct NewResource { pub url: String, pub title: Option<String>, pub note: Option<String> }   // Default
+pub enum OpError {                        // not Clone
+    Store(StoreError),                    // #[from]; a stale `expect` arrives as Store(Stale)
+    NotFound(ItemId),
+    Unreadable { path: DocPath, error: FormatError },
+    NotATodo(ItemId),
+    UnknownStage { item: ItemId, stage: String },
+    UnknownResource { item: ItemId, resource: String },
+    UnknownWorkflow(String),
+    Invalid(Vec<Problem>),                // the result would break a rule of §4.2
+    Cycle { item: ItemId },               // a move under itself or a descendant
+    LastStage,
+}
+impl OpError { pub fn is_stale(&self) -> bool; }
+
+pub fn load_item(store: &Store, id: &ItemId) -> Result<(Item, Hash), OpError>;
+pub fn create_item(store: &Store, index: &Index, new: NewItem, actor: &str) -> Result<(ItemId, Change), OpError>;
+pub fn update_item(store: &Store, id: &ItemId, patch: ItemPatch, expect: Expect, actor: &str)
+    -> Result<Change, OpError>;
+pub fn move_item(store: &Store, index: &Index, id: &ItemId, to: Placement, expect: Expect, actor: &str)
+    -> Result<Change, OpError>;
+pub fn delete_item(store: &Store, index: &Index, id: &ItemId, mode: DeleteMode, actor: &str)
+    -> Result<Vec<Change>, OpError>;
+pub fn set_stage(store: &Store, id: &ItemId, stage: &str, status: StageStatus, expect: Expect, actor: &str)
+    -> Result<Change, OpError>;
+pub fn edit_stages(store: &Store, id: &ItemId, edit: StagesEdit, expect: Expect, actor: &str)
+    -> Result<Change, OpError>;
+pub fn set_cancelled(store: &Store, id: &ItemId, cancelled: bool, expect: Expect, actor: &str)
+    -> Result<Change, OpError>;
+pub fn add_resource(store: &Store, id: &ItemId, new: NewResource, expect: Expect, actor: &str)
+    -> Result<(String, Change), OpError>;
+pub fn remove_resource(store: &Store, id: &ItemId, resource: &str, expect: Expect, actor: &str)
+    -> Result<Change, OpError>;
+pub fn set_archive(store: &Store, id: &ItemId, resource: &str, blob: &Hash, title: Option<&str>,
+                   expect: Expect, actor: &str) -> Result<Change, OpError>;
+pub fn load_workflow(store: &Store, slug: &str) -> Result<Option<(Workflow, Hash)>, OpError>;
+pub fn list_workflows(store: &Store) -> Result<Vec<(String, Workflow)>, OpError>;   // (slug, workflow), in slug order
+pub fn save_workflow(store: &Store, slug: &str, workflow: &Workflow, expect: Expect, actor: &str)
+    -> Result<Change, OpError>;
+
+// merge/mod.rs
+pub struct Merged { pub bytes: Vec<u8>, pub conflicts: Vec<Conflict> }   // PartialEq, Eq
+pub struct Conflict {                     // serde (meta.json of a parked conflict, §7.4)
+    pub key: String,                      // "title", "todo.stages[k3f9qz].status", "body", or "*" for the whole doc
+    pub local: Option<String>,            // the local value as text; None = the local side removed it
+    pub remote: Option<String>,           // the remote value, which is the one in `bytes`
+}
+pub fn merge3(kind: DocKind, base: Option<&[u8]>, local: &[u8], remote: &[u8]) -> Merged;   // pure (§7.3)
+
+// proto.rs: the JSON of §7.1; all serde
+pub use crate::store::{Change, ChangePage};
+pub const PROTOCOL: u32 = 1;
+pub const API_PREFIX: &str = "/api/v1";
+pub struct Info { pub protocol: u32, pub store_id: ItemId, pub name: String,
+                  pub schema: u32, pub seq: u64, pub version: String }
+pub struct ChangesQuery { pub since: u64, pub limit: Option<usize> }      // defaults: 0, MAX_CHANGE_PAGE
+pub struct Written { pub seq: u64, pub hash: Option<Hash> }               // hash absent after a DELETE
+pub struct ErrorBody { pub error: ErrorDetail,
+                       pub current: Option<Option<Hash>> }                // only in a 412; null = the doc is absent
+pub struct ErrorDetail { pub code: String, pub message: String }
+pub mod code {                            // the values of ErrorDetail::code, with their status
+    pub const UNAUTHORIZED: &str = "unauthorized";                        // 401
+    pub const NOT_FOUND: &str = "not_found";                              // 404
+    pub const STALE: &str = "stale";                                      // 412
+    pub const TOO_LARGE: &str = "too_large";                              // 413
+    pub const INVALID: &str = "invalid";                                  // 422
+    pub const PRECONDITION_REQUIRED: &str = "precondition_required";      // 428
+    pub const BAD_REQUEST: &str = "bad_request";                          // 400
+    pub const INTERNAL: &str = "internal";                                // 500
+}
+pub struct Hello { pub seq: u64 }                                         // data of the SSE event `hello`
+pub struct Changed { pub seq: u64, pub paths: Vec<DocPath> }              // `changed`; paths only on GET /events
 ```
 
-`move_item` refuses to put an item under itself or a descendant. `delete_item` with
-`DeleteMode::Subtree` deletes descendants too; `DeleteMode::Reparent` moves the children to the
-deleted item's parent first. Both also delete the event logs.
+Rules of the index:
+
+* A lost item (`lost`) is in no other list. Each is the root of its own subtree: `children`
+  works below it, and an item whose parent is lost is not lost itself. The members of a parent
+  cycle are not children of one another.
+* An unreadable item file is in no list; `get` does not know its id.
+* `ancestors` is empty for a root, a lost and an unknown item.
+* `todos` orders by `filter.sort`: `Due` = by due date, todos without one last, ties in tree
+  order; `Updated` = newest first; `Tree` = depth first, lost items last.
+* `search` matches fuzzily on titles, then by substring on tags and body; title hits come first,
+  the best first.
+* `resolve` accepts a full id, a unique id prefix of at least 6 characters (any case), or
+  `@words` when exactly one title contains every word (any case).
+
+Rules of the ops:
+
+* Each op loads the doc, changes it, sets `updated`, normalizes, validates (`OpError::Invalid`),
+  saves with the caller's `expect` and appends the matching event of §4.6 to the item's event
+  log. An op that has no matching event type (a new title, a stage rename) appends none. A stale
+  `expect` gives `OpError::Store(StoreError::Stale { .. })` and changes nothing.
+* `create_item` and `move_item` take the index to find the position key between the new
+  neighbours. `create_item` has no `expect`: the id is fresh.
+* `move_item` refuses to put an item under itself or a descendant (`Cycle`). `delete_item` with
+  `DeleteMode::Subtree` deletes descendants too; `DeleteMode::Reparent` moves the children to
+  the deleted item's parent, in its place, first. Both also delete the event logs. The returned
+  changes are those of the item files.
+* `set_cancelled(false)` reopens a todo; its state is then derived again (§4.3).
+* `remove_resource` leaves an archived blob in the store. `set_archive` sets `archive` and
+  `archived_at`, and the resource's title to `title` when it has none.
+* `save_workflow` creates or replaces `workflows/<slug>.toml`; existing todos are not changed
+  (D8). `list_workflows` leaves out files that do not parse.
 
 ### 5.5 `noted-sync`
 
 ```rust
-pub trait Remote {                         // HttpRemote (ureq) and, in tests, an in-process double
+// remote.rs
+pub trait Remote {                        // HttpRemote and, in tests, an in-process double
+    fn url(&self) -> &str;                // the base URL, as stored in local.toml and state.json
     fn info(&self) -> Result<proto::Info, RemoteError>;
     fn changes(&self, since: u64, limit: usize) -> Result<proto::ChangePage, RemoteError>;
-    fn get_doc(&self, path: &DocPath) -> Result<Option<(Vec<u8>, Hash)>, RemoteError>;
+    fn get_doc(&self, path: &DocPath) -> Result<Option<(Vec<u8>, Hash)>, RemoteError>;   // None = absent or deleted
     fn put_doc(&self, path: &DocPath, bytes: &[u8], expect: Expect) -> Result<proto::Written, RemoteError>;
     fn delete_doc(&self, path: &DocPath, expect: Expect) -> Result<proto::Written, RemoteError>;
     fn has_blob(&self, h: &Hash) -> Result<bool, RemoteError>;
-    fn get_blob(&self, h: &Hash, out: &mut dyn std::io::Write) -> Result<bool, RemoteError>;
+    fn get_blob(&self, h: &Hash, out: &mut dyn std::io::Write) -> Result<bool, RemoteError>;   // false = no such blob
     fn put_blob(&self, h: &Hash, body: &mut dyn std::io::Read, size: u64) -> Result<(), RemoteError>;
 }
+pub enum RemoteError {                    // not Clone
+    Stale { path: DocPath, current: Option<Hash> },        // 412
+    Unauthorized,                                          // 401
+    Rejected { status: u16, code: String, message: String },   // another error answer (413, 422, 428, 5xx, …)
+    Transport(String),                    // the server was not reached: DNS, connection, TLS, timeout
+    Protocol(String),                     // an answer this client does not understand, or a call the protocol forbids
+    Io(std::io::Error),                   // #[from]; reading the body to send or writing the received one
+}
+pub struct HttpRemote { /* url, token, ureq::Agent */ }
+impl HttpRemote {
+    pub fn new(url: &str, token: Option<&str>) -> Result<HttpRemote, RemoteError>;   // connects to nothing yet
+}
+impl Remote for HttpRemote { /* … */ }
+pub fn open_remote(store: &Store)
+    -> Result<HttpRemote, SyncError>;   // URL from local.toml, token from credentials.toml
+
+// engine.rs
 pub struct SyncOptions { pub dry_run: bool, pub blobs: BlobPolicy, pub actor: String }
-pub struct SyncReport { pub pulled: usize, pub pushed: usize, pub merged: usize, pub parked: Vec<Parked>, pub rounds: u32 }
-pub fn sync(store: &Store, remote: &dyn Remote, opts: &SyncOptions) -> Result<SyncReport, SyncError>;
-pub fn clone_store(remote: &dyn Remote, dir: &Path, device: &str) -> Result<Store, SyncError>;
-pub fn status(store: &Store) -> Result<SyncStatus, SyncError>;  // remote, last_sync, pending paths, parked
-pub fn conflicts(store: &Store) -> Result<Vec<Parked>, SyncError>;
+pub struct SyncReport {                   // Default; serde
+    pub pulled: usize,                    // docs taken from the server (merges not counted)
+    pub pushed: usize,
+    pub merged: usize,
+    pub parked: Vec<Parked>,              // the local versions that lost a conflict in this run
+    pub rounds: u32,
+    pub pending: Vec<DocPath>,            // still different after the last round; empty after a complete sync
+    pub actions: Vec<SyncAction>,         // what happened per doc, in order
+    pub dry_run: bool,
+}
+pub struct SyncAction { pub path: DocPath, pub kind: ActionKind }               // serde
+pub enum ActionKind { Pulled, DeletedLocal, Merged, Parked, Pushed, DeletedRemote }   // Copy; serde snake_case
+pub struct SyncStatus {                   // serde; read without contacting the server
+    pub remote: Option<String>, pub last_sync: Option<jiff::Timestamp>, pub last_seq: u64,
+    pub pending: Vec<DocPath>,            // local version differs from the base: what the next sync pushes
+    pub parked: Vec<Parked>,              // oldest first
+}
+pub enum SyncError {                      // not Clone
+    NoRemote,
+    WrongStore { local: ItemId, remote: ItemId },
+    Unsupported { what: &'static str, found: u32, supported: u32 },   // what: "protocol" or "schema"
+    Remote(RemoteError),                  // #[from]
+    Store(StoreError),                    // #[from]
+    State { path: PathBuf, reason: String },   // a file under .noted/ that sync owns cannot be understood
+    NoSuchConflict(String),
+    NotEmpty(PathBuf),                    // clone_store into a directory that is not empty
+    Io(std::io::Error),                   // #[from]
+}
+pub fn sync(store: &Store, remote: &dyn Remote, opts: &SyncOptions) -> Result<SyncReport, SyncError>;   // §7.2
+pub fn status(store: &Store) -> Result<SyncStatus, SyncError>;
+
+// state.rs (not re-exported at the crate root: `noted_sync::state::…`)
+pub struct SyncState {                    // serde: .noted/sync/state.json (§4.6)
+    pub schema: u32, pub remote: String, pub store_id: ItemId, pub last_seq: u64,
+    pub last_sync: Option<jiff::Timestamp>, pub docs: BTreeMap<DocPath, DocState>,
+}
+pub struct DocState { pub hash: Hash }    // serde
+impl SyncState {
+    pub fn load(store: &Store) -> Result<Option<SyncState>, SyncError>;   // None = never synced
+    pub fn save(&self, store: &Store) -> Result<(), SyncError>;           // atomic
+}
+pub fn read_base(store: &Store, path: &DocPath) -> Result<Option<Vec<u8>>, SyncError>;
+pub fn write_base(store: &Store, path: &DocPath, bytes: Option<&[u8]>) -> Result<(), SyncError>;   // None removes it
+pub fn load_token(store: &Store) -> Result<Option<String>, SyncError>;    // .noted/credentials.toml
+pub fn save_token(store: &Store, token: Option<&str>) -> Result<(), SyncError>;   // mode 0600; None removes it
+
+// conflicts.rs (§7.4)
+pub struct Parked {                       // serde: meta.json, plus the directory name as `id`
+    pub id: String, pub path: DocPath, pub at: jiff::Timestamp,
+    pub base: Option<Hash>, pub local: Hash, pub remote: Hash,
+    pub conflicts: Vec<Conflict>,
+}
+pub struct ParkedContent { pub meta: Parked, pub local: Vec<u8>, pub remote: Vec<u8> }
+pub fn conflicts(store: &Store) -> Result<Vec<Parked>, SyncError>;        // oldest first
+pub fn read_conflict(store: &Store, id: &str) -> Result<ParkedContent, SyncError>;
 pub fn restore_conflict(store: &Store, id: &str, actor: &str) -> Result<Change, SyncError>;
 pub fn drop_conflict(store: &Store, id: &str) -> Result<(), SyncError>;
+
+// clone.rs
+pub fn clone_store(remote: &dyn Remote, dir: &Path, device: &str) -> Result<Store, SyncError>;
 ```
+
+Rules:
+
+* `put_doc` sends `Expect::Hash` as `If-Match` and `Expect::Absent` as `If-None-Match: *`;
+  `Expect::Any` is not allowed by the protocol and gives `RemoteError::Protocol` without a
+  request. `delete_doc` needs `Expect::Hash`.
+* `get_blob` does not check the hash; the caller does (with `Store::blob_writer`).
+* `HttpRemote::new` takes the base URL without `/api/v1`. `token` is `None` for a server that
+  runs without auth on loopback. The agent is built with the `ring` provider (§3).
+* A failed `sync` leaves done what was done; running it again continues from the hashes on disk.
+  A dry run writes nothing on either side and reports in `actions` what would happen.
+* `write_base` is called before `SyncState::save`: a crash between the two leaves a base copy
+  that the state does not name, which the next sync overwrites.
+* `restore_conflict` writes the parked local version over the current doc as a new local edit
+  and removes the parked conflict; the next sync pushes it.
+* `clone_store` wants `dir` missing or empty. It writes every doc and blob of the remote, the
+  sync state and a `.noted/local.toml` that names `device` and `remote.url()`. It does not store
+  the token; the caller does that with `save_token`.
+* Tests that need a server use `noted_server::start` with port 0 and live under
+  `crates/noted-sync/tests/` (§3).
 
 ### 5.6 `noted-archive`, `noted-server`, `noted-tui`
 
+#### `noted-archive`
+
 ```rust
-// noted-archive
+// lib.rs
 pub struct ArchiveOptions { pub max_bytes: u64, pub timeout: Duration, pub allow_private: bool,
                             pub command: Vec<String>, pub user_agent: String }
+// Default: the bounds of D22, public addresses only, the built-in archiver, "noted/<version>"
+impl ArchiveOptions {
+    pub fn from_config(config: &ArchiveConfig, allow_private: bool) -> ArchiveOptions;   // [archive] of noted.toml
+}
 pub struct Archived { pub blob: Hash, pub media_type: String, pub title: Option<String>, pub warnings: Vec<String> }
-pub fn archive_url(store: &Store, url: &str, opts: &ArchiveOptions) -> Result<Archived, ArchiveError>;
+pub enum ArchiveError {                   // not Clone; nothing was stored
+    BadUrl(String),                       // not an absolute http or https URL
+    Forbidden { url: String, addr: std::net::IpAddr },     // the address rules of §8 step 1
+    Resolve { host: String, reason: String },
+    TooManyRedirects,
+    TooLarge { limit: u64 },
+    Timeout(Duration),
+    Http { url: String, status: u16 },
+    Fetch { url: String, reason: String },                 // connection, TLS or a broken answer
+    Command(String),                      // the external archiver did not start, failed or wrote no output
+    Store(StoreError),                    // #[from]
+    Io(std::io::Error),                   // #[from]
+}
+pub fn archive_url(store: &Store, url: &str, opts: &ArchiveOptions)
+    -> Result<Archived, ArchiveError>;   // §8, steps 1–5
+pub fn archive_url_with(store: &Store, url: &str, opts: &ArchiveOptions, fetcher: &dyn Fetch)
+    -> Result<Archived, ArchiveError>;    // the same with the HTTP layer of the caller (tests)
 
-// noted-server
+// fetch.rs
+pub struct FetchRequest { pub url: Url, pub addrs: Vec<IpAddr>,           // addrs: resolved and checked already
+                          pub max_bytes: u64, pub timeout: Duration, pub user_agent: String }
+pub struct FetchResponse { pub status: u16, pub location: Option<String>,
+                           pub content_type: Option<String>, pub body: Vec<u8> }
+pub trait Fetch: Send + Sync {
+    fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, ArchiveError>;   // an IP literal resolves to itself
+    fn get(&self, request: &FetchRequest) -> Result<FetchResponse, ArchiveError>;   // one GET; follows no redirect
+}
+pub struct HttpFetcher { /* private */ }  // Default; the system resolver and ureq
+impl HttpFetcher { pub fn new() -> HttpFetcher; }
+impl Fetch for HttpFetcher { /* … */ }
+
+// guard.rs
+pub fn is_public(addr: IpAddr) -> bool;
+pub fn check(url: &Url, addrs: &[IpAddr], allow_private: bool) -> Result<(), ArchiveError>;
+
+// inline.rs
+pub struct Asset { pub media_type: String, pub body: Vec<u8> }
+pub struct Inlined { pub html: String, pub title: Option<String>, pub warnings: Vec<String> }
+pub fn inline_html(html: &str, source: &Url, at: jiff::Timestamp,
+                   fetch_asset: &mut dyn FnMut(&Url) -> Result<Asset, String>) -> Inlined;   // pure but for the callback
+```
+
+The fetcher must connect to one of `FetchRequest::addrs` and must not resolve the host again:
+the addresses were checked, a second lookup could give others. Redirects are followed by the
+archiver, hop by hop, each one resolved and checked. `inline_html` calls `fetch_asset` once per
+distinct absolute asset URL; an `Err` holds the warning for that asset, which stays a link.
+
+#### `noted-server`
+
+```rust
+// lib.rs
 pub struct ServeConfig { pub store: Store, pub bind: String, pub config: ServerConfig,
                          pub allow_hosts: Vec<String>, pub open_browser: bool }
+pub struct RunningServer { /* private */ }                               // not Clone
+impl RunningServer {
+    pub fn local_addr(&self) -> SocketAddr;                              // the real port when the bind had port 0
+    pub fn url(&self) -> String;                                         // "http://127.0.0.1:7890"
+    pub async fn shutdown(self) -> anyhow::Result<()>;                   // as on SIGTERM (§10.1), then waits
+    pub async fn wait(self) -> anyhow::Result<()>;
+}
 pub async fn start(cfg: ServeConfig) -> anyhow::Result<RunningServer>;   // binds, then returns
 pub async fn serve(cfg: ServeConfig) -> anyhow::Result<()>;              // start + Ctrl-C / SIGTERM + wait
-pub fn render_markdown(body: &str, ctx: &RenderCtx) -> String;           // sanitized HTML
 
-// noted-tui
-pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()>;
-pub fn update(state: &mut State, msg: Msg) -> Vec<Effect>;               // pure; tested without a terminal
-pub fn view(state: &State, frame: &mut ratatui::Frame);
+// config.rs (§10.1)
+pub const DEFAULT_BIND: &str = "127.0.0.1:7890";
+pub const FILE_NAME: &str = "server.toml";
+pub struct ServerConfig {                 // Default; serde; unknown keys are errors
+    pub bind: Option<String>, pub base_url: Option<String>, pub allow_hosts: Vec<String>,
+    pub users: Vec<UserEntry>, pub tokens: Vec<TokenEntry>, pub archive: ArchiveSection,
+}
+pub struct UserEntry { pub name: String, pub password_hash: String }     // argon2id, PHC form
+pub struct TokenEntry { pub name: String, pub sha256: String }           // 64 lower-case hex digits
+pub struct ArchiveSection { pub allow_private: bool }                    // Default = false
+impl ServerConfig {
+    pub fn parse(bytes: &[u8]) -> Result<ServerConfig, FormatError>;
+    pub fn to_bytes(&self) -> Vec<u8>;
+    pub fn load(path: &Path) -> Result<ServerConfig, ConfigError>;       // a missing file gives the defaults
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError>;          // atomic, mode 0600
+}
+pub fn resolve_path(flag: Option<&Path>, env: Option<&Path>, store_dir: &Path) -> PathBuf;
+// --config, else NOTED_CONFIG, else <store>/.noted/server.toml
+
+// app.rs
+pub struct AppState { /* Arc */ }         // Clone; no Debug
+impl AppState {
+    pub fn new(cfg: &ServeConfig) -> anyhow::Result<AppState>;           // checks D18, builds the index; binds nothing
+    pub fn store(&self) -> &Store;                                       // use it only inside `blocking`
+    pub fn config(&self) -> &ServerConfig;
+    pub fn index(&self) -> Arc<Index>;
+    pub async fn blocking<T, F>(&self, f: F) -> T
+        where F: FnOnce(&Store, &Index) -> T + Send + 'static, T: Send + 'static;   // D19
+    pub fn has_remote(&self) -> bool;
+    pub fn remote(&self) -> Result<Arc<dyn Remote + Send + Sync>, SyncError>;
+    pub fn fetcher(&self) -> Arc<dyn Fetch>;
+    pub fn with_remote(self, remote: Arc<dyn Remote + Send + Sync>) -> AppState;    // tests
+    pub fn with_fetcher(self, fetcher: Arc<dyn Fetch>) -> AppState;                 // tests
+}
+pub fn routes() -> Router<AppState>;      // every route of §7.1 and §10.2; complete since WP-00
+pub fn router(state: AppState) -> Router; // routes + state + the layers of §10.1
+pub async fn root() -> Redirect;                                         // GET /  →  /tree
+pub async fn healthz(State(state): State<AppState>) -> Response;         // GET /healthz
+
+// auth.rs
+pub const SESSION_COOKIE: &str = "noted_session";
+pub const CSRF_FIELD: &str = "csrf";
+pub struct SignedIn { pub actor: String, pub csrf: String }              // extractor (FromRequestParts)
+pub struct CsrfForm<T>(pub T);                                           // extractor (FromRequest), T: DeserializeOwned
+pub struct NoFields {}                                                   // the T of a form with no field but csrf
+pub struct AuthError(pub String);
+pub fn hash_password(password: &str) -> Result<String, AuthError>;       // argon2id, PHC form
+pub fn verify_password(hash: &str, password: &str) -> bool;
+pub fn new_token() -> (String, String);                                  // (token, its SHA-256 in hex)
+pub fn check_token(state: &AppState, token: Option<&str>) -> Option<String>;   // the name of the token
+
+// guard.rs
+pub async fn host_check(State(state): State<AppState>, req: Request, next: Next) -> Response;   // middleware
+pub async fn security_headers(req: Request, next: Next) -> Response;                            // middleware
+pub fn host_allowed(host: &str, allowed: &[String], loopback: bool) -> bool;
+pub fn same_site(headers: &HeaderMap) -> bool;
+
+// render.rs
+pub struct RenderCtx<'a> { pub index: &'a Index, pub resources: &'a [Resource] }   // Copy
+pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String;       // sanitized HTML
+
+// assets.rs, events.rs
+pub struct Asset { pub name: &'static str, pub media_type: &'static str, pub bytes: &'static [u8] }
+pub const ASSETS: [Asset; 4];             // app.css, app.js, manifest.webmanifest, icon.svg
+pub async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Response;            // GET /static/{name}
+pub async fn page_events(State(state): State<AppState>, user: SignedIn) -> Response;     // GET /events
+pub fn stream(state: &AppState, with_paths: bool) -> Response;           // the SSE response of both event routes
+
+// api.rs: one handler per route of §7.1
+pub struct Bearer { pub actor: String }   // extractor; rejection: 401
+pub enum ApiError { Unauthorized, NotFound, PreconditionRequired, BadRequest(String),
+                    Store(StoreError) }   // IntoResponse: the error body of §7.1
+pub async fn info(State<AppState>, Bearer) -> Result<Response, ApiError>;
+pub async fn changes(State<AppState>, Bearer, Query<ChangesQuery>) -> Result<Response, ApiError>;
+pub async fn get_doc(State<AppState>, Bearer, Path<String>) -> Result<Response, ApiError>;
+pub async fn put_doc(State<AppState>, Bearer, Path<String>, HeaderMap, Body) -> Result<Response, ApiError>;
+pub async fn delete_doc(State<AppState>, Bearer, Path<String>, HeaderMap) -> Result<Response, ApiError>;
+pub async fn get_blob(State<AppState>, Bearer, Path<String>, HeaderMap) -> Result<Response, ApiError>;   // GET and HEAD
+pub async fn put_blob(State<AppState>, Bearer, Path<String>, Body) -> Result<Response, ApiError>;
+pub async fn events(State<AppState>, Bearer) -> Result<Response, ApiError>;
+
+// pages/layout.rs
+pub enum Tab { Tree, Todos, Search, Sync, Workflows, Add }               // Copy
+pub struct Layout<'a> { pub title: &'a str, pub tab: Option<Tab>,
+                        pub user: Option<&'a SignedIn>, pub has_remote: bool }
+pub fn page(layout: &Layout<'_>, content: maud::Html) -> maud::Html;    // the frame of §10.3
+pub fn csrf_field(user: &SignedIn) -> maud::Html;
+pub fn progress(progress: Progress) -> maud::Html;
+pub enum PageError { NotFound, BadRequest(String), Op(OpError), Store(StoreError),
+                     Sync(SyncError), Archive(ArchiveError) }            // IntoResponse: an error page
+pub fn not_implemented(what: &str) -> Response;                          // 501; the body of a stub handler
 ```
+
+The page handlers. Each is
+`pub async fn name(State<AppState>, SignedIn, …) -> Result<Response, PageError>`; the table shows
+the extractors that follow `SignedIn`. The form and query types are structs of the same module
+with one public `String`, `Option<String>` or `Vec<String>` field per form field; the handler
+parses the values and answers a bad one with the form and status 422.
+
+| Module | Handler | Route | Further extractors |
+|---|---|---|---|
+| `pages::login` | `login_form` | `GET /login` | no `SignedIn`; `Query<LoginQuery>` (`next`) |
+| | `login` | `POST /login` | no `SignedIn`; `HeaderMap`, `axum::Form<LoginForm>` (`name`, `password`, `next`) |
+| | `logout` | `POST /logout` | `CsrfForm<NoFields>` |
+| `pages::tree` | `tree` | `GET /tree` | |
+| | `subtree` | `GET /tree/{id}` | `Path<String>` |
+| `pages::item` | `show` | `GET /items/{id}` | `Path<String>` |
+| | `new_form` | `GET /items/new` | `Query<NewQuery>` (`parent`, `kind`) |
+| | `create` | `POST /items` | `CsrfForm<ItemForm>` (`hash`, `parent`, `kind`, `workflow`, `title`, `tags`, `due`, `body`) |
+| | `edit_form` | `GET /items/{id}/edit` | `Path<String>` |
+| | `update` | `POST /items/{id}` | `Path<String>`, `CsrfForm<ItemForm>` |
+| | `move_item` | `POST /items/{id}/move` | `Path<String>`, `CsrfForm<MoveForm>` (`hash`, `action` = `up`, `down` or `to`, `parent`) |
+| | `delete` | `POST /items/{id}/delete` | `Path<String>`, `CsrfForm<DeleteForm>` (`mode` = `subtree` or `reparent`) |
+| | `add_resource` | `POST /items/{id}/resources` | `Path<String>`, `CsrfForm<ResourceForm>` (`hash`, `url`, `title`, `archive`); body by WP-52 |
+| | `archive_resource` | `POST /items/{id}/resources/{rid}/archive` | `Path<(String, String)>`, `CsrfForm<ArchiveForm>` (`hash`); body by WP-52 |
+| `pages::todos` | `list` | `GET /todos` | `Query<TodosQuery>` (`view`, `tag`, `workflow`, `q`, `sort`) |
+| | `set_stage` | `POST /items/{id}/stages/{sid}` | `Path<(String, String)>`, `HeaderMap`, `CsrfForm<StageForm>` (`hash`, `status`) |
+| | `edit_stages` | `POST /items/{id}/stages` | `Path<String>`, `CsrfForm<StagesForm>` (`hash`, `action` = `add`, `rename`, `note`, `up`, `down` or `remove`, `stage`, `text`) |
+| | `set_state` | `POST /items/{id}/state` | `Path<String>`, `CsrfForm<StateForm>` (`hash`, `action` = `cancel` or `reopen`) |
+| `pages::workflows` | `list` | `GET /workflows` | |
+| | `show` | `GET /workflows/{slug}` | `Path<String>` |
+| | `save` | `POST /workflows/{slug}` | `Path<String>`, `CsrfForm<WorkflowForm>` (`hash`, `name`, `description`, repeated `stage_name`, `stage_description`) |
+| `pages::search` | `search` | `GET /search` | `Query<SearchQuery>` (`q`) |
+| `pages::sync` | `status` | `GET /sync` | |
+| | `run` | `POST /sync/run` | `CsrfForm<NoFields>` |
+| | `conflict` | `POST /sync/conflicts/{id}` | `Path<String>`, `CsrfForm<ConflictForm>` (`action` = `restore` or `drop`) |
+| `pages::blobs` | `blob` | `GET /blobs/{sha256}` | `Path<String>`, `HeaderMap` |
+
+Rules of the server:
+
+* `app::routes` names every handler. A work package fills in handler bodies in its own page
+  module and never edits the route table. Until then a page handler answers
+  `layout::not_implemented` (501).
+* `SignedIn` rejects a `GET` with a redirect to `/login?next=<path>` and anything else with 401.
+  Without configured users on a loopback bind every request is signed in as the OS user.
+* `CsrfForm<T>` reads a URL-encoded body of at most `limits::MAX_FORM_BYTES` with
+  `serde_html_form` (a repeated field fills a `Vec`). It rejects with 403 when the request is
+  cross-site (`guard::same_site`) or the field `csrf` is not the session's token (compared in
+  constant time), 401 without a session, 413 for a larger body and 422 when the fields do not
+  fit `T`. `T` does not declare the `csrf` field. `POST /login` has no session yet, so it takes
+  `axum::Form` and checks `same_site` itself.
+* Every form that changes an item carries `hash`, the hash of the item the page was made from;
+  the handler passes it as `Expect::Hash`. A stale save is answered with the form again and
+  status 409, an invalid input with 422; neither is a `PageError`.
+* `set_stage` answers a request with `Accept: application/json` with `todos::StageAnswer`
+  `{hash, stage, status, state, progress}`, and a form post with a redirect to the item.
+* Store, sync and archive calls run inside `AppState::blocking` (D19).
+* HTML is written with `maud::Html` (`Markup` is its deprecated name).
+
+#### `noted-tui`
+
+```rust
+// app.rs
+pub struct TuiOptions { pub ascii: bool, pub actor: String, pub no_auto_sync: bool }   // Default
+pub enum ViewId { Tree, Todos, Item, Search, Sync, Help }                // Copy, Default = Tree
+impl ViewId { pub const ALL: [ViewId; 6]; }                              // in the order above
+pub struct State {                        // Default
+    pub shared: Shared,
+    pub view: ViewId,                     // the view that is drawn and gets the keys
+    pub back: Vec<ViewId>,                // the views to return to with Esc, the newest last
+    pub prompt: Option<Prompt>,           // gets every key while it is open
+    pub quit: bool,
+    pub tree: views::tree::TreeState, pub todos: views::todos::TodosState,
+    pub item: views::item::ItemState, pub search: views::search::SearchState,
+    pub sync: views::sync::SyncState, pub help: views::help::HelpState,
+}
+pub struct Shared {                       // Default; views read it and write only `message`
+    pub store_name: String, pub index: Arc<Index>,
+    pub workflows: Vec<(String, Workflow)>, pub default_workflow: String,
+    pub seq: u64, pub actor: String, pub theme: Theme, pub size: (u16, u16),
+    pub now: jiff::Timestamp,             // the time of the last Msg::Tick; update reads no clock
+    pub sync: SyncIndicator, pub message: Option<Message>,
+}
+pub enum SyncIndicator { NoRemote, Synced, Pending(usize), Syncing, Offline, Conflicts(usize) }   // Copy, Default = NoRemote
+pub struct Message { pub text: String, pub error: bool }
+impl Message { pub fn info(text: impl Into<String>) -> Message; pub fn error(text: impl Into<String>) -> Message; }
+pub struct Snapshot { pub store_name: String, pub index: Arc<Index>, pub workflows: Vec<(String, Workflow)>,
+                      pub default_workflow: String, pub seq: u64 }       // PartialEq compares the index by pointer
+pub struct ItemLoaded { pub id: ItemId, pub result: Result<ItemDetail, String> }
+pub struct ItemDetail { pub item: Item, pub hash: Hash, pub local_blobs: Vec<Hash> }
+pub enum OpRequest {                      // one variant per function of ops that the TUI uses (D20)
+    Create(NewItem),
+    Update { id: ItemId, patch: ItemPatch, expect: Expect },
+    Move { id: ItemId, to: Placement, expect: Expect },
+    Delete { id: ItemId, mode: DeleteMode },
+    SetStage { id: ItemId, stage: String, status: StageStatus, expect: Expect },
+    EditStages { id: ItemId, edit: StagesEdit, expect: Expect },
+    SetCancelled { id: ItemId, cancelled: bool, expect: Expect },
+    AddResource { id: ItemId, new: NewResource, expect: Expect },
+    RemoveResource { id: ItemId, resource: String, expect: Expect },
+}
+pub struct OpDone { pub owner: ViewId, pub request: OpRequest, pub result: Result<OpOk, OpFailed> }
+pub struct OpOk { pub created: Option<ItemId>, pub resource: Option<String>, pub changes: Vec<Change> }   // Default
+pub struct OpFailed { pub stale: bool, pub message: String }
+pub struct JobFailed { pub offline: bool, pub message: String }
+pub enum ConflictAction { Show, Restore, Drop }                           // Copy
+pub enum Msg {                            // PartialEq
+    Key(crossterm::event::KeyEvent),
+    Resize { width: u16, height: u16 },
+    Tick(jiff::Timestamp),                // once a second
+    Reloaded(Box<Snapshot>),              // the store changed, or Effect::Reload was carried out
+    ItemLoaded(Box<ItemLoaded>),
+    OpDone(Box<OpDone>),
+    Edited { id: ItemId, result: Result<(), String> },
+    PromptDone { owner: ViewId, tag: &'static str, answer: Answer },
+    Go(ViewId),                           // the current view is remembered for Back
+    OpenItem(ItemId),
+    Back,
+    SyncStarted,
+    SyncDone(Box<Result<SyncReport, JobFailed>>),
+    SyncStatus(Box<Result<SyncStatus, JobFailed>>),
+    ConflictDone { id: String, action: ConflictAction, result: Result<Option<Box<ParkedContent>>, JobFailed> },
+    ArchiveDone { id: ItemId, resource: String, result: Result<Vec<String>, JobFailed> },   // Ok: warnings
+    Quit,
+}
+pub enum Effect {                         // PartialEq
+    Msg(Box<Msg>),                        // fed back into update before it returns; the event loop never sees it
+    Reload,                               // answered with Msg::Reloaded
+    LoadItem(ItemId),                     // answered with Msg::ItemLoaded
+    Op { owner: ViewId, request: Box<OpRequest> },   // answered with Msg::OpDone
+    Edit(ItemId),                         // $VISUAL, $EDITOR or vi; answered with Msg::Edited
+    OpenUrl(String),
+    OpenBlob(Hash),
+    Copy(String),                         // OSC 52
+    Job(Job),                             // the worker thread; answered with the message the Job names
+}
+pub fn update(state: &mut State, msg: Msg) -> Vec<Effect>;   // pure: no clock, no file, no terminal
+pub fn view(state: &State, frame: &mut ratatui::Frame);
+pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()>;
+impl State { pub fn new(snapshot: Snapshot, opts: &TuiOptions, has_remote: bool) -> State; }
+pub fn snapshot(store: &Store) -> anyhow::Result<Snapshot>;
+pub fn perform(store: &Store, actor: &str, effect: &Effect) -> Option<Msg>;   // Reload, LoadItem, Op; else None
+pub fn drive(state: &mut State, store: &Store, msgs: impl IntoIterator<Item = Msg>) -> Vec<Effect>;   // test helper
+pub fn render_to_string(state: &State, width: u16, height: u16) -> String;                            // test helper
+
+// views/{tree,todos,item,search,sync,help}.rs: the same three items in each
+pub struct TreeState { /* private */ }    // TodosState, ItemState, SearchState, SyncState, HelpState; Default
+pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>>;
+pub fn draw(state: &State, frame: &mut Frame, area: Rect);   // area: the frame without the status line
+
+// worker.rs
+pub enum Job {
+    Sync,                                 // answered with Msg::SyncStarted, then Msg::SyncDone
+    Status,                               // Msg::SyncStatus
+    Conflict { id: String, action: ConflictAction },                     // Msg::ConflictDone
+    Archive { id: ItemId, resource: String, expect: Expect },            // archive_url, then ops::set_archive; Msg::ArchiveDone
+}
+pub trait Jobs: Send + 'static {          // tests pass a fake
+    fn run(&mut self, job: Job, progress: &std::sync::mpsc::Sender<Msg>) -> Msg;
+}
+pub struct StoreJobs { /* store, actor */ }
+impl StoreJobs { pub fn new(store: Store, actor: &str) -> StoreJobs; }
+impl Jobs for StoreJobs { /* … */ }
+pub struct Worker { /* private */ }       // not Clone; the thread ends when it is dropped
+impl Worker {
+    pub fn spawn(jobs: Box<dyn Jobs>, results: Sender<Msg>) -> Worker;
+    pub fn submit(&self, job: Job);       // jobs run one after the other
+}
+
+// keymap.rs: the one table that the views and Help read
+pub enum Action { Up, Down, Collapse, Expand, First, Last, Open, Back, AddSibling, AddChild, AddTodo,
+                  Rename, Edit, Tick, SetStatus, Move, ReorderDown, ReorderUp, Delete, OpenLink, CopyLink,
+                  SyncNow, NextTab, PrevTab, Sort, FilterTag, Archive, Restore,
+                  ViewTree, ViewTodos, ViewSearch, ViewSync, ViewHelp, Quit }   // Copy
+pub enum Scope { Global, Views(&'static [ViewId]) }                      // Copy
+pub struct Binding { pub keys: &'static str, pub action: Action, pub scope: Scope, pub help: &'static str }
+pub const BINDINGS: &[Binding];           // the keys of §9
+pub fn action(view: ViewId, key: KeyEvent) -> Option<Action>;            // the view's own bindings only
+pub fn global_action(key: KeyEvent) -> Option<Action>;
+pub fn bindings_for(view: ViewId) -> Vec<&'static Binding>;              // its own first, then the global ones
+
+// term.rs
+pub struct Term { /* private */ }         // not Clone; dropping it restores the terminal
+impl Term {
+    pub fn enter() -> io::Result<Term>;   // raw mode, alternate screen, panic hook
+    pub fn suspend(&mut self) -> io::Result<()>;
+    pub fn resume(&mut self) -> io::Result<()>;
+}
+pub fn is_active() -> bool;
+pub fn restore();                         // safe to call twice
+pub fn osc52(text: &str) -> String;
+pub fn editor_command(visual: Option<&str>, editor: Option<&str>) -> Vec<String>;
+pub fn run_editor(path: &Path) -> io::Result<()>;
+
+// theme.rs
+pub struct Theme { pub ascii: bool }      // Copy, Default
+impl Theme {
+    pub fn stage(&self, status: StageStatus) -> &'static str;            // ○ ◐ ⊘ ● ⊖   or   [ ] [~] [!] [x] [-]
+    pub fn todo(&self, state: TodoState, active: bool, blocked: bool) -> &'static str;
+    pub fn kind(&self, kind: Kind) -> &'static str;
+    pub fn fold(&self, expanded: Option<bool>) -> &'static str;          // None = no children
+    pub fn bar_cells(&self) -> (&'static str, &'static str);             // ▰ ▱   or   # .
+    pub fn ellipsis(&self) -> &'static str;
+    pub fn selected(&self) -> Style;
+    pub fn dim(&self) -> Style;
+    pub fn error(&self) -> Style;
+    pub fn status(&self, status: StageStatus) -> Style;
+}
+
+// widgets/progress.rs
+pub const CELLS: u16 = 5;
+pub fn bar(progress: Progress, cells: u16, theme: &Theme) -> String;     // "▰▰▰▱▱"; empty for 0/0
+pub fn label(progress: Progress) -> String;                              // "3/5"; empty for 0/0
+
+// widgets/prompt.rs
+pub struct Prompt { pub owner: ViewId, pub tag: &'static str, pub title: String, pub kind: PromptKind }
+pub enum PromptKind {
+    Line { text: String, cursor: usize },                                // cursor: a character index
+    Confirm,
+    Choice { options: Vec<String>, selected: usize },
+}
+pub enum Answer { Text(String), Yes, Choice(usize), Cancelled }
+impl Prompt {
+    pub fn line(owner: ViewId, tag: &'static str, title: &str, initial: &str) -> Prompt;
+    pub fn confirm(owner: ViewId, tag: &'static str, title: &str) -> Prompt;
+    pub fn choice(owner: ViewId, tag: &'static str, title: &str, options: Vec<String>, selected: usize) -> Prompt;
+}
+pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer>;   // Some: answered or cancelled
+pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect);
+```
+
+How a message travels through `update` (also at the top of `app.rs`):
+
+1. `update` applies what concerns the whole program: `Resize`, `Tick`, `Reloaded`, the sync
+   indicator, `Go`, `OpenItem`, `Back`, `Quit`.
+2. A `Msg::Key` goes to the open prompt, if there is one. Else it goes to the `handle` of the
+   current view; when that returns `None`, the global keys of the keymap apply.
+3. A `Msg::PromptDone` goes to the `handle` of the view that opened the prompt (`owner`); the
+   view tells its prompts apart by `tag`.
+4. Every other message goes to the `handle` of every view, current or not, in the order of
+   `ViewId::ALL`.
+5. `Effect::Msg` values in the result are fed back into `update` before it returns.
+
+Rules of the TUI:
+
+* Each view owns its file: its `XState` (it adds the fields it needs, each with a default), its
+  `handle` and its `draw`. A view reads `state.shared`, writes its own field of `State`,
+  `shared.message` and `state.prompt`, and asks for everything else with an `Effect`. It changes
+  the view with `Effect::Msg(Msg::Go(..))` or `Msg::OpenItem`, never by writing `state.view`.
+* `handle` returns `None` for a key the view has no use for. For other messages `None` and
+  `Some(vec![])` mean the same.
+* Mutations go through `Effect::Op` (D20): the event loop calls `ops` with `shared.actor` and
+  answers with `Msg::OpDone` to every view; `owner` says who asked. `OpFailed::stale` asks the
+  view to reload and say so. The store change itself arrives as `Msg::Reloaded`.
+* The large payloads of `Msg` and `Effect` are boxed, so that a message stays small.
+* Sync, conflicts and archiving run as `Effect::Job` on the worker thread (D19).
+  `JobFailed::offline` is set for `RemoteError::Transport`; the status line then shows `offline`.
+* Tests need no terminal: `drive` feeds messages into `update` and carries out the store
+  effects with `perform`; `render_to_string` draws into a `ratatui` test backend.
 
 ---------------------------------------------------------------------------------------------------
 
