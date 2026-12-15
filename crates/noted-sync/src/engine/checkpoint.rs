@@ -177,3 +177,191 @@ pub(super) fn check(_point: Point) -> Result<(), SyncError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::io::{Read, Write};
+
+    use super::*;
+    use crate::{
+        BlobPolicy, Remote, RemoteError, SyncOptions, clone_store, conflicts, read_conflict, sync,
+    };
+    use noted_core::{Expect, Item, proto};
+
+    struct Peer(Store);
+    impl Remote for Peer {
+        fn url(&self) -> &str {
+            "http://127.0.0.1"
+        }
+        fn info(&self) -> Result<proto::Info, RemoteError> {
+            let config = self.0.config().unwrap();
+            Ok(proto::Info {
+                protocol: proto::PROTOCOL,
+                schema: config.schema,
+                name: config.name,
+                store_id: config.id,
+                seq: self.0.head_seq(),
+                version: "test".into(),
+            })
+        }
+        fn changes(&self, s: u64, l: usize) -> Result<proto::ChangePage, RemoteError> {
+            Ok(self.0.changes_since(s, l).unwrap())
+        }
+        fn get_doc(&self, p: &DocPath) -> Result<Option<(Vec<u8>, Hash)>, RemoteError> {
+            Ok(self.0.read(p).unwrap())
+        }
+        fn put_doc(&self, p: &DocPath, b: &[u8], e: Expect) -> Result<proto::Written, RemoteError> {
+            let c = self.0.write(p, b, e, "laptop").unwrap();
+            Ok(proto::Written {
+                seq: c.seq,
+                hash: c.hash,
+            })
+        }
+        fn delete_doc(&self, _: &DocPath, _: Expect) -> Result<proto::Written, RemoteError> {
+            unreachable!("scenario only writes items and events")
+        }
+        fn has_blob(&self, _: &Hash) -> Result<bool, RemoteError> {
+            unreachable!("scenario has no blobs")
+        }
+        fn get_blob(&self, _: &Hash, _: &mut dyn Write) -> Result<bool, RemoteError> {
+            unreachable!("scenario has no blobs")
+        }
+        fn put_blob(&self, _: &Hash, _: &mut dyn Read, _: u64) -> Result<(), RemoteError> {
+            unreachable!("scenario has no blobs")
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Outcome {
+        docs: BTreeMap<DocPath, Vec<u8>>,
+        parked: Vec<(Vec<u8>, Vec<u8>)>,
+    }
+
+    fn scenario(point: Option<Point>, conflict: bool, subsequent_edit: bool) -> Outcome {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("noted.toml"),
+            include_bytes!("../../../../tests/fixtures/store-basic/noted.toml"),
+        )
+        .unwrap();
+        let peer = Peer(Store::open(dir.path()).unwrap());
+        let mut item = Item::parse(include_bytes!(
+            "../../../../tests/fixtures/store-basic/items/01M6DN6WYECRE402J5P3RY7C9J.md"
+        ))
+        .unwrap();
+        let p = DocPath::item(&item.id);
+        item.body = "b\na\na\n".into();
+        let base = item.to_bytes();
+        let write = |s: &Store, p: &DocPath, b: &[u8]| s.write(p, b, Expect::Any, "edit").unwrap();
+        write(&peer.0, &p, &base);
+        let client = clone_store(&peer, &dir.path().join("client"), "laptop").unwrap();
+        let opts = SyncOptions {
+            actor: "laptop".into(),
+            dry_run: false,
+            blobs: BlobPolicy::Eager,
+        };
+        let mut local = item.clone();
+        local.body = "L\na\na\n".into();
+        item.body = "b\na\n".into();
+        if conflict {
+            local.title = "local title".into();
+            item.title = "phone title".into();
+        }
+        let local = local.to_bytes();
+        let remote = item.to_bytes();
+        write(&client, &p, &local);
+        write(&peer.0, &p, &remote);
+        let events = DocPath::events(&item.id);
+        write(&client, &events, b"\xff\n");
+        write(&peer.0, &events, b"log\n");
+        INTERRUPT.set(point);
+        assert_eq!(sync(&client, &peer, &opts).is_err(), point.is_some());
+        let read = |s: &Store, p: &DocPath| s.read(p).unwrap().unwrap().0;
+        if let Some(point) = point {
+            assert!(client.state_dir().join(INTENT).exists());
+            let old_state = state::SyncState::load(&client).unwrap().unwrap().docs[&p].hash;
+            assert_eq!(
+                old_state,
+                Hash::of(if point == Point::State {
+                    &remote
+                } else {
+                    &base
+                })
+            );
+            let saved = state::read_base(&client, &p).unwrap().unwrap();
+            assert_eq!(
+                saved,
+                if matches!(point, Point::Base | Point::State) {
+                    remote.clone()
+                } else {
+                    base.clone()
+                }
+            );
+            if point == Point::Park {
+                assert_eq!(read(&client, &p), local);
+            }
+        }
+        if subsequent_edit {
+            let mut merged = Item::parse(&read(&client, &p)).unwrap();
+            assert_eq!(merged.body, "L\na\n");
+            merged.title = "changed while interrupted".into();
+            write(&client, &p, &merged.to_bytes());
+        }
+        let reopened = Store::open(client.dir()).unwrap();
+        sync(&reopened, &peer, &opts).unwrap();
+        let result = Item::parse(&read(&reopened, &p)).unwrap();
+        assert_eq!(result.body, "L\na\n");
+        if subsequent_edit {
+            assert_eq!(result.title, "changed while interrupted");
+        }
+        assert_eq!(reopened.list().unwrap(), peer.0.list().unwrap());
+        let docs = reopened
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|(p, _)| {
+                let b = read(&reopened, &p);
+                assert_eq!(b, read(&peer.0, &p));
+                (p, b)
+            })
+            .collect();
+        let parked = conflicts(&reopened)
+            .unwrap()
+            .into_iter()
+            .map(|m| {
+                let c = read_conflict(&reopened, &m.id).unwrap();
+                (c.local, c.remote)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(parked.len(), usize::from(conflict));
+        if conflict {
+            assert_eq!(parked[0], (local, remote));
+        }
+        Outcome { docs, parked }
+    }
+
+    #[test]
+    fn resume_after_parking_local_merge_base_or_state() {
+        for conflict in [false, true] {
+            let baseline = scenario(None, conflict, false);
+            for point in [Point::Park, Point::Local, Point::Base, Point::State] {
+                assert_eq!(
+                    scenario(Some(point), conflict, false),
+                    baseline,
+                    "{point:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn edit_after_local_merge_before_base_is_preserved() {
+        for conflict in [false, true] {
+            assert_eq!(
+                scenario(Some(Point::Local), conflict, true),
+                scenario(None, conflict, true)
+            );
+        }
+    }
+}

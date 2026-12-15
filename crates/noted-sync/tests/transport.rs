@@ -1,0 +1,143 @@
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+
+use noted_core::{DocPath, Expect, Hash, Store, limits, proto};
+use noted_sync::{BlobPolicy, HttpRemote, Remote, RemoteError, SyncError, SyncOptions, sync};
+
+const TOKEN: &str = "fake-transport-test-token";
+
+// A single controlled wire response, including cases the real server will never emit.
+fn response<T>(
+    status: u16,
+    headers: &str,
+    body: &[u8],
+    request: impl FnOnce(&HttpRemote) -> T,
+) -> (T, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::scope(|scope| {
+        let server=scope.spawn(|| {
+            let (mut socket,_)=listener.accept().unwrap();
+            let mut reader=BufReader::new(&socket);
+            let mut request=String::new();
+            while !request.ends_with("\r\n\r\n") {assert!(reader.read_line(&mut request).unwrap()>0);}
+            let n=request.lines().filter_map(|l|l.split_once(':')).find(|(k,_)|k.eq_ignore_ascii_case("content-length")).map_or(0,|(_,v)|v.trim().parse().unwrap());
+            reader.read_exact(&mut vec![0;n]).unwrap();
+            write!(socket,"HTTP/1.1 {status} test\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n",body.len()).unwrap();
+            // A bounded reader is allowed to close the connection early.
+            let _=socket.write_all(body);
+            request
+        });
+        let answer = request(&HttpRemote::new(&url, Some(TOKEN)).unwrap());
+        (answer, server.join().unwrap())
+    })
+}
+
+#[test]
+fn conditional_headers_and_three_forms_of_stale_response() {
+    let p = DocPath::config();
+    let h = Hash::of(b"stored");
+    for current in [None, Some(None), Some(Some(h))] {
+        let body = proto::ErrorBody {
+            error: proto::ErrorDetail {
+                code: "stale".into(),
+                message: "changed".into(),
+            },
+            current,
+        };
+        let (r, req) = response(412, "", &serde_json::to_vec(&body).unwrap(), |r| {
+            r.put_doc(&p, b"draft", Expect::Absent)
+        });
+        assert!(req.to_ascii_lowercase().contains("if-none-match: *\r\n"));
+        assert!(req.contains(TOKEN));
+        match (r.unwrap_err(), current) {
+            (RemoteError::Protocol(_), None) => (),
+            (RemoteError::Stale { path, current }, Some(expected)) => {
+                assert_eq!(path, p);
+                assert_eq!(current, expected);
+            }
+            (other, _) => panic!("unexpected error: {other}"),
+        }
+    }
+    let (r, req) = response(200, "", br#"{"seq":1}"#, |r| {
+        r.delete_doc(&p, Expect::Hash(h))
+    });
+    assert_eq!(r.unwrap().hash, None);
+    assert!(
+        req.to_ascii_lowercase()
+            .contains(&format!("if-match: \"{h}\"\r\n"))
+    );
+    let r = HttpRemote::new("http://127.0.0.1:0", None).unwrap();
+    assert!(matches!(
+        r.put_doc(&p, b"", Expect::Any),
+        Err(RemoteError::Protocol(_))
+    ));
+    assert!(matches!(
+        r.delete_doc(&p, Expect::Absent),
+        Err(RemoteError::Protocol(_))
+    ));
+}
+
+#[test]
+fn checks_doc_etags_size_and_streamed_blob_hash() {
+    let p = DocPath::config();
+    let h = Hash::of(b"expected");
+    let etag = format!("ETag: \"{h}\"\r\n");
+    for (headers, b) in [("", b"expected".as_slice()), (etag.as_str(), b"incorrect")] {
+        let (r, _) = response(200, headers, b, |r| r.get_doc(&p));
+        assert!(matches!(r, Err(RemoteError::Protocol(_))));
+    }
+    let (r, _) = response(
+        200,
+        &etag,
+        &vec![0; limits::MAX_DOC_BYTES as usize + 1],
+        |r| r.get_doc(&p),
+    );
+    assert!(r.unwrap_err().to_string().contains("size limit"));
+    let (r, _) = response(200, "", b"incorrect", |r| {
+        r.get_blob(&h, &mut std::io::sink())
+    });
+    assert!(matches!(r, Err(RemoteError::Protocol(_))));
+    let (r, _) = response(401, "", b"", |r| r.info());
+    assert!(matches!(r, Err(RemoteError::Unauthorized)));
+    let body = format!(r#"{{"error":{{"code":"{TOKEN}","message":"an echoed {TOKEN}"}}}}"#);
+    let (r, _) = response(422, "", body.as_bytes(), |r| r.info());
+    let err = r.unwrap_err();
+    assert!(!format!("{err} {err:?}").contains(TOKEN));
+    let (r, _) = response(
+        307,
+        "Location: http://127.0.0.1:0/elsewhere\r\n",
+        b"",
+        |r| r.info(),
+    );
+    assert!(matches!(r, Err(RemoteError::Rejected { status: 307, .. })));
+    assert!(HttpRemote::new("http://user:fake-secret@127.0.0.1", None).is_err());
+}
+
+#[test]
+fn unsupported_info_stops_before_creating_local_sync_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path(), "client").unwrap();
+    for (protocol, schema, what) in [(2, 1, "protocol"), (1, 2, "schema")] {
+        let info = proto::Info {
+            protocol,
+            schema,
+            store_id: store.config().unwrap().id,
+            seq: 0,
+            name: "test".into(),
+            version: "test".into(),
+        };
+        let opts = SyncOptions {
+            dry_run: false,
+            blobs: BlobPolicy::Eager,
+            actor: "test".into(),
+        };
+        let head = store.head_seq();
+        let (r, _) = response(200, "", &serde_json::to_vec(&info).unwrap(), |r| {
+            sync(&store, r, &opts)
+        });
+        assert!(matches!(r,Err(SyncError::Unsupported{what:field,..}) if field==what));
+        assert_eq!(store.head_seq(), head);
+        assert!(!store.state_dir().join("sync").exists());
+    }
+}

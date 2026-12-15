@@ -334,6 +334,42 @@ pub(crate) fn validate(path: &DocPath, bytes: &[u8], store_id: ItemId) -> Result
 
 type Doc = Option<(Vec<u8>, Hash)>;
 
+// Store::list refreshes .noted/index.json. For a dry run enumerate candidate names only;
+// DocPath and Store::read still do all exact path checks, bounded reads and hashing.
+fn readonly_hashes(store: &Store) -> Result<BTreeMap<DocPath, Hash>, SyncError> {
+    let mut dirs = vec![store.dir().to_owned()];
+    let mut hashes = BTreeMap::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(store.dir())
+                .map_err(std::io::Error::other)?;
+            let Some(name) = rel.to_str() else {
+                continue;
+            };
+            let ty = entry.file_type()?;
+            if ty.is_dir()
+                && (matches!(name, "items" | "workflows" | "blobs")
+                    || name.strip_prefix("blobs/").is_some_and(|s| {
+                        s.len() == 2
+                            && s.bytes()
+                                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    }))
+            {
+                dirs.push(path);
+            } else if ty.is_file()
+                && let Ok(p) = DocPath::parse(name)
+                && let Some((_, h)) = store.read(&p).map_err(|e| doc_error(&p, e))?
+            {
+                hashes.insert(p, h);
+            }
+        }
+    }
+    Ok(hashes)
+}
+
 fn hash(doc: &Doc) -> Option<Hash> {
     doc.as_ref().map(|(_, h)| *h)
 }
@@ -574,7 +610,11 @@ impl Run<'_> {
     }
 
     fn push(&mut self) -> Result<(), SyncError> {
-        let mut local: BTreeMap<_, _> = self.store.list()?.into_iter().collect();
+        let mut local: BTreeMap<_, _> = if self.opts.dry_run {
+            readonly_hashes(self.store)?
+        } else {
+            self.store.list()?.into_iter().collect()
+        };
         for (p, v) in &self.projected {
             if let Some(h) = hash(v) {
                 local.insert(p.clone(), h);
