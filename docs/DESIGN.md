@@ -1318,7 +1318,7 @@ pub fn inline_html(html: &str, source: &Url, at: jiff::Timestamp,
 The fetcher must connect to one of `FetchRequest::addrs` and must not resolve the host again:
 the addresses were checked, a second lookup could give others. Redirects are followed by the
 archiver, hop by hop, each one resolved and checked. `inline_html` calls `fetch_asset` once per
-distinct absolute asset URL; an `Err` holds the warning for that asset, which stays a link.
+distinct absolute asset URL; an `Err` holds the warning for that asset, which becomes inert.
 
 #### `noted-server`
 
@@ -1967,7 +1967,7 @@ bar, `noted status` and the Sync page show the number of parked conflicts.
    fails or exceeds 5 MiB). Recursively inline quoted and `url()` CSS imports as UTF-8
    stylesheet data URLs, keeping the original import order and qualifiers. Resolve each
    sheet's references against its final URL. Limit nesting to `MAX_REDIRECTS` external
-   stylesheets along any branch; leave failed, cyclic or deeper imports as links with a
+   stylesheets along any branch; replace failed, cyclic or deeper imports with empty sheets and a
    warning. Add a comment with the source URL and time. Other media types are
    stored as fetched.
 5. `put_blob` and write the description doc; this is where `archive_url` returns. A failed
@@ -1988,8 +1988,11 @@ when its server config has `archive.allow_private = false`, so the address check
 request made on a dashboard user's behalf. With private fetching enabled, a dashboard still
 requires the host-approved command above to run an external program.
 
-Archived files are served from `/blobs/{sha256}` with
-`Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff` and the stored media type;
+**Changed:** SEC-4. Every dashboard archive response with blob content (including ranges,
+synced copies and helper output) carries a sandbox and a default-deny resource CSP. Only inline
+styles and embedded data images, stylesheets, fonts and media are allowed. Failed builtin
+asset loads become placeholders or are removed. Ordinary hyperlinks remain explicit links.
+Archived files are served from `/blobs/{sha256}` with `X-Content-Type-Options: nosniff` and the stored media type;
 anything that is not HTML, an image, PDF or plain text is sent as a download.
 
 ---------------------------------------------------------------------------------------------------

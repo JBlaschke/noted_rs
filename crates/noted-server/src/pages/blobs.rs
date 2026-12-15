@@ -63,7 +63,7 @@ pub async fn blob(
             };
             response.headers_mut().insert(
                 header::CONTENT_SECURITY_POLICY,
-                HeaderValue::from_static("sandbox"),
+                HeaderValue::from_static("sandbox; default-src 'none'; form-action 'none'; img-src data:; font-src data:; media-src data:; style-src 'unsafe-inline' data:"),
             );
             if response.status().is_success() {
                 let meta = match store.blob_meta(&hash) {

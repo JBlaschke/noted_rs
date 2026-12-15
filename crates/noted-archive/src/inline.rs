@@ -27,7 +27,7 @@ pub struct Inlined {
     pub html: String,
     /// The content of `<title>`, trimmed; `None` when missing or empty.
     pub title: Option<String>,
-    /// One sentence per asset that was left as a link.
+    /// Warnings for assets that could not be embedded.
     pub warnings: Vec<String>,
 }
 
@@ -36,7 +36,7 @@ pub struct Inlined {
 /// CSS, images and icons by `data:` URIs; adds a comment with `source` and `at`.
 ///
 /// `fetch_asset` is called once per distinct absolute asset URL; an `Err` holds the warning
-/// for that asset, which then stays a link.
+/// for that asset, which is replaced by an inert placeholder.
 pub fn inline_html(
     html: &str,
     source: &Url,
@@ -114,19 +114,24 @@ impl Assets<'_> {
     }
 
     fn data(&mut self, raw: &str, base: &Url) -> Option<String> {
-        let mut url = self.asset_url(raw, base)?;
+        let mut url = match self.asset_url(raw, base) {
+            Ok(url) => url?,
+            Err(()) => return Some("data:,".into()),
+        };
         let fragment = url.fragment().map(str::to_owned);
         url.set_fragment(None);
         let Some(loaded) = self.load(&url) else {
-            url.set_fragment(fragment.as_deref());
-            return self.reserve(url.as_str().len()).then(|| url.to_string());
+            return Some("data:,".into());
         };
         let asset = &loaded.asset;
         let size = asset.body.len().div_ceil(3) * 4
             + asset.media_type.len()
             + "data:;base64,".len()
             + fragment.as_ref().map_or(0, |s| s.len() + 1);
-        self.reserve(size).then(|| {
+        if !self.reserve(size) {
+            return Some("data:,".into());
+        }
+        Some({
             let mut data = format!(
                 "data:{};base64,{}",
                 asset.media_type,
@@ -188,7 +193,10 @@ impl Assets<'_> {
     }
 
     fn import(&mut self, raw: &str, base: &Url, encoding: &'static Encoding) -> Option<String> {
-        let mut url = self.asset_url(raw, base)?;
+        let mut url = match self.asset_url(raw, base) {
+            Ok(url) => url?,
+            Err(()) => return Some("data:text/css,".into()),
+        };
         url.set_fragment(None);
         if let Some(css) = self.stylesheet(&url, encoding) {
             // A CSS data URL preserves the import boundary, cascade order, layer/supports
@@ -198,7 +206,7 @@ impl Assets<'_> {
                 return Some(format!("{prefix}{}", BASE64_STANDARD.encode(css)));
             }
         }
-        self.reserve(url.as_str().len()).then(|| url.to_string())
+        Some("data:text/css,".into())
     }
 
     fn warn_import(&mut self, url: &Url, reason: &str) {
@@ -237,18 +245,18 @@ impl Assets<'_> {
         Some(rewritten)
     }
 
-    fn asset_url(&mut self, raw: &str, base: &Url) -> Option<Url> {
+    fn asset_url(&mut self, raw: &str, base: &Url) -> Result<Option<Url>, ()> {
         let raw = raw.trim();
         if raw.is_empty() || raw.starts_with('#') {
-            return None;
+            return Ok(None);
         }
         match base.join(raw) {
-            Ok(url) if url.scheme() != "data" => Some(url),
-            Ok(_) => None,
+            Ok(url) if url.scheme() != "data" => Ok(Some(url)),
+            Ok(_) => Ok(None),
             Err(err) => {
                 self.warnings
                     .push(format!("invalid asset URL {raw}: {err}"));
-                None
+                Err(())
             }
         }
     }
@@ -358,8 +366,13 @@ pub(crate) fn inline_resolved(
         let rel = node.attr("rel").unwrap_or_default().to_ascii_lowercase();
         let href = node.attr("href").unwrap_or_default();
         if rel.split_ascii_whitespace().any(|v| v == "stylesheet") {
-            let Some(url) = assets.asset_url(&href, &base) else {
-                continue;
+            let url = match assets.asset_url(&href, &base) {
+                Ok(Some(url)) => url,
+                Ok(None) => continue,
+                Err(()) => {
+                    node.remove();
+                    continue;
+                }
             };
             if let Some(css) = assets.stylesheet(&url, encoding) {
                 let media = node.attr("media");
@@ -370,8 +383,8 @@ pub(crate) fn inline_resolved(
                 }
                 // Raw-text HTML elements do not escape a literal closing tag in CSS strings.
                 node.set_text(&css.replace("</", "\\3c /"));
-            } else if assets.reserve(url.as_str().len()) {
-                node.set_attr("href", url.as_str());
+            } else {
+                node.remove();
             }
         } else if rel.split_ascii_whitespace().any(|v| v == "icon")
             && let Some(data) = assets.data(&href, &base)

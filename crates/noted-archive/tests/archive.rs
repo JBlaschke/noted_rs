@@ -155,12 +155,12 @@ fn recursive_css_imports_preserve_qualifiers_bases_charset_and_order() {
     for text in [
         "content:'Ą'",
         "data:image/png;base64,ZGVlcA==",
-        "@import url(\"https://site.test/outer\") print",
-        "@import url(\"https://site.test/final/missing.css\")",
-        "http://127.0.0.1/private.css",
+        "@import url(\"data:text/css,\") print",
     ] {
         assert!(deep[0].contains(text), "{}", deep[0]);
     }
+    assert_eq!(deep[0].matches("data:text/css,").count(), 3);
+    assert!(!deep[0].contains("http"));
     assert_eq!(page.warnings.len(), 3, "{:?}", page.warnings);
     for reason in ["cyclic stylesheet import", "404", "not a public address"] {
         assert!(page.warnings.iter().any(|w| w.contains(reason)));
@@ -383,7 +383,7 @@ fn private_addresses_refused_before_get_on_initial_redirect_and_asset() {
 }
 
 #[test]
-fn oversized_asset_warned_once_and_left_as_link() {
+fn oversized_asset_warned_once_and_replaced_by_placeholder() {
     let (_dir, s) = store();
     let mut net = Canned::default();
     net.ok("/", "text/html", b"<img src='large'><img src='large'>");
@@ -398,7 +398,7 @@ fn oversized_asset_warned_once_and_left_as_link() {
     assert_eq!(
         String::from_utf8(bytes(&s, &page.blob))
             .unwrap()
-            .matches("https://site.test/large")
+            .matches("src=\"data:,\"")
             .count(),
         2
     );
