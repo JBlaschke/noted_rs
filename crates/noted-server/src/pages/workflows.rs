@@ -307,10 +307,10 @@ fn save_template(
         .transpose()
     {
         Ok(hash) => hash,
-        Err(e) => {
+        Err(_) => {
             return Ok(error(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                e.to_string(),
+                "invalid workflow version".into(),
                 current.as_ref(),
             ));
         }

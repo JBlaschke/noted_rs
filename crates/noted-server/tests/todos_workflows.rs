@@ -490,6 +490,9 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
     let template = "/workflows/simple";
     let page = b.get(template).await;
     let initial = Form::read(page.select("main"), "button");
+    let mut invalid_version = initial.clone();
+    invalid_version.set("hash", 0, "invalid");
+    assert!(text(b.post(&invalid_version, 422, false).await).await.contains("invalid workflow version"));
     b.post(&initial, 303, false).await;
     assert_eq!(b.store.read(&path).unwrap().unwrap().1, Hash::of(&bytes));
     let chapter = b.chapter().await;

@@ -853,6 +853,9 @@ fn submitted_body(form: &ItemForm) -> Result<String, Issue> {
     }
     Ok(decoded)
 }
+fn parse_due(raw: &str) -> Result<jiff::civil::Date, Issue> {
+    raw.parse().map_err(|_| Issue::invalid(format!("due date: {raw} is not a date (use YYYY-MM-DD)")))
+}
 fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
     if form.kind.as_deref().unwrap_or("note") == "note"
         && (!form.due.is_empty() || form.workflow.as_deref().is_some_and(|s| !s.is_empty()))
@@ -873,7 +876,7 @@ fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
         due: if form.due.is_empty() {
             None
         } else {
-            Some(form.due.parse().map_err(Issue::invalid)?)
+            Some(parse_due(&form.due)?)
         },
     })
 }
@@ -939,7 +942,7 @@ fn patch(form: &ItemForm, item: &Item) -> Result<ops::ItemPatch, Issue> {
         due: if form.due.is_empty() {
             (item.kind == Kind::Todo).then_some(None)
         } else {
-            Some(Some(form.due.parse().map_err(Issue::invalid)?))
+            Some(Some(parse_due(&form.due)?))
         },
     })
 }

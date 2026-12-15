@@ -901,6 +901,9 @@ async fn preview_retains_version_and_draft_without_writes() {
         Form::read(&rejected, ".item-editor button").values["due"],
         "not a date"
     );
+    save.set("due", "2026-13-45");
+    let invalid = document(b.submit(&save, 422).await).await;
+    assert_eq!(invalid.select("[role=alert]").text().as_ref(), "due date: 2026-13-45 is not a date (use YYYY-MM-DD)");
     save.set("due", "2027-01-01");
     b.submit(&save, 303).await;
     let before = b.store.head_seq();
