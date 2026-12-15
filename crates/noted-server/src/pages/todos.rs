@@ -262,23 +262,26 @@ pub(super) fn overview(
     };
     let children = index.children(&entry.id);
     html! { article.card.todo-preview data-item=(entry.id) {
-        h2 { (layout::item_ref(index, entry)) }
-        @if let Some(parent) = entry.parent.and_then(|id|index.get(&id)) { div.parent-ref { (layout::item_ref(index,parent)) } }
+        h2 { a href={"/items/" (entry.id)} { (&entry.title) } }
         div.todo-meta {
-            @if !children.is_empty() || todo.state == TodoState::Cancelled {
-                span { "This todo " (layout::progress(entry.progress)) }
-            }
-            @if board && !children.is_empty() {
-                span { (children.len()) (if children.len() == 1 { " child" } else { " children" }) }
-            }
-            (layout::due_date(todo.due,jiff::ZonedDateTime::now().date()))
+            @if !board && let Some(state) = layout::board_state(entry) { (layout::state_badge(state)) }
+            (layout::progress(entry.progress))
+            @if let Some(stage) = &todo.current_stage { span { (stage) } }
         }
-        (layout::tags(&entry.tags))
-        @if let Some(stage) = &todo.current_stage {
-            @if todo.state == TodoState::Open { form data-advance-form method="post" action={"/items/" (entry.id) "/advance"} {
+        div.todo-meta {
+            @if let Some(parent) = entry.parent.and_then(|id|index.get(&id)) { a href={"/items/" (parent.id)} { (&parent.title) } }
+            (layout::due_date(todo.due,jiff::ZonedDateTime::now().date()))
+            @if !children.is_empty() {
+                @let subtree = index.rollup(&entry.id);
+                span { (children.len()) (if children.len() == 1 { " child" } else { " children" }) " · subtree " (subtree.done) "/" (subtree.total) }
+            }
+            (layout::tags(&entry.tags))
+        }
+        @if let Some(stage) = &todo.current_stage && todo.state == TodoState::Open {
+            form data-advance-form method="post" action={"/items/" (entry.id) "/advance"} {
                 (version_fields(user,entry.hash)) input type="hidden" name="next" value=(next);
-                button.small.secondary title="Complete current stage" { "✓ " (stage) }
-            } } @else { span { (stage) } }
+                button.small.secondary title=(stage) { "✓ " (stage) }
+            }
         }
     } }
 }

@@ -574,11 +574,13 @@ async fn board_columns_metadata_filters_and_options() {
         }
     }
     let lovelace = page.select("article[data-item='01M9SY6DNVZS8JAG15ZS5YMNRZ']");
+    assert_eq!(lovelace.select("progress").length(), 1);
+    assert!(!lovelace.select(".badge, .kind").exists());
     for value in [
         "Onboarding",
         "Provision Slurm account",
         "1/4",
-        "1 child",
+        "1 child · subtree 1/4",
         "2026-12-20",
         "hpc",
     ] {
@@ -619,6 +621,9 @@ async fn board_columns_metadata_filters_and_options() {
     }
     let list = browser.get("/todos?q=lovelace").await;
     assert_eq!(list.select("article").length(), 1);
+    assert_eq!(list.select("article progress").length(), 1);
+    assert!(list.select("article .badge").exists());
+    assert!(list.select("article").text().contains("1 child · subtree 1/4"));
     assert!(!list.select("select[name=status]").exists());
 }
 
