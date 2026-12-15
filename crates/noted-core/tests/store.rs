@@ -435,6 +435,56 @@ fn oversized_external_file_can_be_listed_and_repaired() {
 }
 
 #[test]
+fn only_explicit_null_is_a_journal_tombstone() {
+    let (_dir, store) = fresh();
+    let start = store.head_seq();
+    let journal = store.state_dir().join("changes.jsonl");
+    let original = fs::read(&journal).unwrap();
+    let mut line = serde_json::json!({"seq":start+1,"path":"workflows/x.toml","actor":"test","at":"2026-01-01T00:00:00Z"});
+    let append = |line: &serde_json::Value| {
+        writeln!(
+            File::options().append(true).open(&journal).unwrap(),
+            "{line}"
+        )
+        .unwrap()
+    };
+    append(&line);
+    let broken = fs::read(&journal).unwrap();
+    assert!(store.changes_since(start, 1).is_err());
+    assert_eq!(fs::read(&journal).unwrap(), broken);
+    fs::write(&journal, original).unwrap();
+    line["hash"] = serde_json::Value::Null;
+    append(&line);
+    let page = store.changes_since(start, 1).unwrap();
+    assert_eq!(page.changes.len(), 1);
+    assert_eq!(page.changes[0].hash, None);
+}
+
+#[test]
+fn same_length_blob_corruption_is_detected_and_repaired() {
+    use std::io::{Seek, SeekFrom};
+    let (_dir, store) = fresh();
+    let hash = store.put_blob(b"correct").unwrap();
+    let path = store
+        .dir()
+        .join(DocPath::blob_meta(&hash).as_str())
+        .with_extension("");
+    fs::write(path, b"damaged").unwrap();
+    assert!(!store.has_blob(&hash));
+    assert!(
+        matches!(store.open_blob(&hash), Err(StoreError::BlobMismatch {expected, found}) if expected == hash && found == Hash::of(b"damaged"))
+    );
+    assert_eq!(store.put_blob(b"correct").unwrap(), hash);
+    assert!(store.has_blob(&hash));
+    let mut file = store.open_blob(&hash).unwrap().unwrap();
+    assert_eq!(file.stream_position().unwrap(), 0);
+    file.seek(SeekFrom::Start(3)).unwrap();
+    let mut range = Vec::new();
+    file.read_to_end(&mut range).unwrap();
+    assert_eq!(range, b"rect");
+}
+
+#[test]
 fn stream_finish_and_discard_blobs_and_metadata() {
     let (_dir, store) = fresh();
     let start = store.head_seq();

@@ -797,13 +797,16 @@ Details for store callers:
 * Scans consider regular files in the synced layout and do not follow symlinks. `list` and
   `reconcile` hash even malformed and oversized docs; `read` returns the raw bytes up to the
   doc limit, and `TooLarge` above it. A torn journal line without its final LF is discarded
-  under the lock; an invalid complete line or sequence gap is an error.
+  under the lock; an invalid complete line or sequence gap is an error. Only an explicit
+  `"hash":null` is a tombstone; omitting `hash` is invalid.
   For other damaged docs, including changes advertised by reconcile, strict mutation returns
   `Invalid { path, reason }` or `TooLarge { limit }` as applicable. Sync must report the failed
   path (using the requested path for `TooLarge`), keep the bytes and leave its base and cursor
   unadvanced for that change.
 * Exceeding the blob size limit in `Write` returns an I/O error and makes that writer's
   `finish` return `TooLarge`. Dropping or failing to finish a writer discards its temporary file.
+  `open_blob` checks the bytes against the requested hash and rewinds the verified file;
+  a corrupt blob returns `BlobMismatch` and `has_blob` is false so a verified upload can repair it.
 
 ### 5.4 `noted-core`: index, ops, merge, proto
 

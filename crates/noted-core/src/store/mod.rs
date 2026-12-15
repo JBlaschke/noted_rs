@@ -48,6 +48,7 @@ pub struct Change {
     /// The doc.
     pub path: DocPath,
     /// The hash of the new bytes; `None` (JSON `null`) when the doc was deleted.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     pub hash: Option<Hash>,
     /// When the change was accepted.
     pub at: jiff::Timestamp,
@@ -410,14 +411,23 @@ impl Store {
 
     /// Opens the bytes of a blob for reading; `None` when they are not in the store.
     pub fn open_blob(&self, h: &Hash) -> Result<Option<std::fs::File>, StoreError> {
-        let file = fsio::optional(File::open(blobs::blob_path(self.dir(), h)?))?;
+        use std::io::Seek;
+        let Some(mut file) = fsio::optional(File::open(blobs::blob_path(self.dir(), h)?))? else {
+            return Ok(None);
+        };
         let limit = crate::limits::MAX_BLOB_BYTES;
-        if let Some(f) = &file
-            && f.metadata()?.len() > limit
-        {
+        if file.metadata()?.len() > limit {
             return Err(StoreError::TooLarge { limit });
         }
-        Ok(file)
+        let found = fsio::hash_file(&file)?;
+        if found != *h {
+            return Err(StoreError::BlobMismatch {
+                expected: *h,
+                found,
+            });
+        }
+        file.rewind()?;
+        Ok(Some(file))
     }
 
     /// The description doc of a blob; `None` when there is none.

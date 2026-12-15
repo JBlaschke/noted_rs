@@ -71,7 +71,7 @@ pub(super) fn read_doc(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
     Ok(Some(bytes))
 }
 
-pub(super) fn hash_file(file: File) -> io::Result<Hash> {
+pub(super) fn hash_file(file: impl Read) -> io::Result<Hash> {
     let mut reader = BufReader::new(file);
     let mut hasher = Hasher::new();
     loop {
