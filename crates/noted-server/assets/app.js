@@ -58,10 +58,19 @@
     meter.max = answer.progress.total;
     meter.value = answer.progress.done;
     meter.nextSibling.textContent = ` ${meter.value}/${meter.max}`;
-    for (const control of form.closest('.stage-row').querySelectorAll(':scope > form')) {
+    const row = form.closest('.stage-row');
+    const statusText = row.querySelector('.stage-status-text');
+    if (statusText) statusText.textContent = answer.status;
+    for (const control of row.querySelectorAll('form.stage-status')) {
       if (drafts.has(control) || control.elements.hash.value !== observed) continue;
       const select = control.querySelector('select');
       if (select) select.value = answer.status;
+      const checkbox = control.querySelector('button[role=checkbox]');
+      if (checkbox) {
+        const checked = answer.status === 'done';
+        checkbox.setAttribute('aria-checked', String(checked));
+        checkbox.value = checked ? 'not_started' : 'done';
+      }
       control.elements.hash.value = answer.hash;
     }
   }
@@ -168,11 +177,11 @@
     const body = new URLSearchParams(new FormData(form));
     if (event.submitter?.name) body.append(event.submitter.name, event.submitter.value);
     writing = true;
-    const buttons = main.querySelectorAll('.stage-row > form button:enabled');
+    const buttons = main.querySelectorAll('.stage-status button:enabled');
     const focusedButton = document.activeElement;
     for (const button of buttons) button.disabled = true;
     message.textContent = 'saving stage…';
-    ++revision;
+    const submittedAt = ++revision;
     try {
       const response = await fetch(form.action, {method: 'POST', body, headers: {Accept: 'application/json'}});
       if (leaving) return;
@@ -207,6 +216,11 @@
       if (drafts.get(form) === draft) drafts.delete(form);
       if (leaving) return;
       showStage(form, answer, body.get('hash'));
+      const options = form.closest('details');
+      if (options && revision === submittedAt && !holdsDraft(options) &&
+          (!options.contains(document.activeElement) || form.contains(document.activeElement))) {
+        options.open = false;
+      }
       acknowledged.add(stage[1]);
       // One fresh GET reconciles all sibling forms, sidebar rollups and filtered lists together.
       pending = true;
@@ -217,7 +231,7 @@
     } finally {
       writing = false;
       for (const button of buttons) button.disabled = false;
-      if (!leaving && document.activeElement === document.body && focusedButton?.matches('.stage-row > form button')) {
+      if (!leaving && document.activeElement === document.body && focusedButton?.matches('.stage-status button')) {
         focusedButton.focus({preventScroll: true});
       }
       if (message.textContent === 'saving stage…') message.textContent = 'stage saved';

@@ -86,7 +86,7 @@ is why this is a new tool and not an integration.
 | D3 | **Flat layout, stable ids.** Each item is `items/<ULID>.md`. The tree is in the front matter (`parent`, `position`), not in directories. A move or rename therefore changes one file and never a path, which keeps links and sync simple. Rejected: directories that mirror the tree (a move renames many paths, and concurrent moves conflict). `noted export` can write a mirrored tree for reading (WP-71). |
 | D4 | **TOML front matter** between `+++` lines, then the Markdown body. `noted` writes front matter in a fixed key order with `serde` + `toml`. Unknown keys are kept. Comments inside front matter are lost when `noted` rewrites the file; the body is kept byte for byte. Rejected: `toml_edit` for format-preserving writes (three-way merge would need a second code path). |
 | D5 | **Sibling order is a fractional key** (`position`, a short string compared bytewise; ties broken by id). Reordering changes only the moved item. Rejected: integer positions and child lists in the parent, which make every reorder touch several files. |
-| D6 | **Every todo has at least one stage.** A todo created without a workflow gets the stages of the built-in `simple` workflow (one stage, "Done") and is drawn as a single checkbox. This removes the special case "todo without stages". |
+| D6 | **Every todo has at least one stage.** The default workflow on a new store is `simple` (one stage, "Done"). **Changed:** A todo whose only stage is named "Done" has one primary completion control: the dashboard checkbox (§10.3) or the terminal stage glyph and tick key (§9). This follows the copied stages, regardless of template slug (CONF-3). |
 | D7 | **Stage statuses are fixed**: `not_started`, `in_progress`, `blocked`, `done`, `skipped`. Stage *names* are free and come from workflow templates (D8) or are edited per todo. A todo is `done` when every stage is done or skipped. `cancelled` is set explicitly. |
 | D8 | **Workflows are templates** (`workflows/<slug>.toml`). Creating a todo copies the stage list into the item. Editing a workflow never changes existing todos. |
 | D9 | **A synced file is a *doc*, keyed by its store-relative path and versioned by the SHA-256 of its bytes.** There are no revision counters. Every write states what it expects to replace (`Expect::Hash`, `Absent` or `Any`); a mismatch is a stale write. The TUI, the web forms and the sync API all use this one mechanism. |
@@ -2140,6 +2140,9 @@ allow_private = false
   and page fit the viewport, and links keep their touch targets (UI-3).
 * A stage is a row with a native `<select>` for the status and a one-tap "Done" button. Progress
   is a `<progress>` element with the text `3/5` beside it.
+  **Changed:** For D6’s single "Done" stage, one native submit button drawn and announced as a
+  checkbox marks it done, or returns it to `not_started` when checked. “Stage options” shows the
+  exact status and opens the full selector and stage editor without JavaScript (CONF-3).
   **Changed:** Label the item rollup “This subtree” and its own stage progress “This todo”,
   including after an enhanced stage update (UI-10).
 * Colours come from CSS custom properties; `prefers-color-scheme` selects light or dark. Status

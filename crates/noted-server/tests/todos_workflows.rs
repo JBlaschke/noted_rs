@@ -252,6 +252,26 @@ async fn filters_and_sort_orders() {
     }
 }
 #[tokio::test]
+async fn simple_checkbox_toggles_natively_with_full_stage_options() {
+    let b = Browser::new().await;
+    for (checked, next) in [(false, "done"), (true, "not_started")] {
+        let page = b.chapter().await;
+        let row = page.select(".stage-row");
+        assert_eq!(row.select("button[role=checkbox]").length(), 1);
+        assert_eq!(row.select("details:not([open]) select option").length(), 5);
+        assert!(row.select("details button[value=rename]").exists());
+        let button = format!("button[role=checkbox][aria-checked={checked}][value={next}]");
+        b.post(&Form::read(row, &button), 303, false).await;
+    }
+    assert!(
+        b.chapter()
+            .await
+            .select("button[aria-checked=false]")
+            .exists()
+    );
+}
+
+#[tokio::test]
 async fn native_status_done_and_json_round_trip() {
     let b = Browser::new().await;
     let page = b.chapter().await;

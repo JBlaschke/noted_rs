@@ -211,6 +211,7 @@ try {
     stageName.value = 'Retain this stage draft'; stageName.dispatchEvent(new Event('input',{bubbles:true}));
     document.querySelector('.stage-row button[name=status]').click()`);
   await phone.until(`document.querySelector('.stage-row select')?.value === 'done' &&
+    document.querySelector('.stage-row button[role=checkbox][aria-checked=true]')?.value === 'not_started' &&
     document.querySelector('.subtree-progress').textContent.trim().replace(/\\s+/g, ' ') === 'This subtree: 1/1'`);
   const local = await phone.js(`({draft: stageName.value, connected: stageName.isConnected,
     originalHash: stageName.form.elements.hash.value === original,
@@ -224,6 +225,7 @@ try {
   await phone.js(`const filter = document.querySelector('[name=q]'); filter.value = 'Pending filter';
     filter.dispatchEvent(new Event('input', {bubbles:true}));
     const stage = document.querySelector('form[action^="${simple}/stages/"] select');
+    stage.closest('details').open = true;
     stage.value = 'not_started'; stage.form.requestSubmit()`);
   await phone.until(`!document.querySelector('form[action^="${simple}/stages/"]')`);
   assert.equal(await phone.js(`document.querySelector('[name=q]').value`), 'Pending filter');
