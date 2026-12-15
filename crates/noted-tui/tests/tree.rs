@@ -352,19 +352,20 @@ fn tree_progress_forms_a_column() {
 
 #[test]
 fn one_glyph_per_board_state_and_note() {
-    use noted_core::{BoardState, StageStatus};
+    use noted_core::StageStatus;
     let (mut state, _, _dir) = common::fixture("store-basic");
     let theme = &mut state.shared.theme;
     for (ascii, note) in [(false, "•"), (true, "*")] {
         theme.ascii = ascii;
-        for (board, stage, unicode, fallback) in [
-            (BoardState::NotStarted, StageStatus::NotStarted, "○", "[ ]"),
-            (BoardState::InProgress, StageStatus::InProgress, "◐", "[~]"),
-            (BoardState::Blocked, StageStatus::Blocked, "⊘", "[!]"),
-            (BoardState::Done, StageStatus::Done, "●", "[x]"),
-            (BoardState::Cancelled, StageStatus::Skipped, "⊖", "[-]"),
+        for (prefix, stage, unicode, fallback) in [
+            ("01M9FFQX", StageStatus::NotStarted, "○", "[ ]"),
+            ("01M9SY6D", StageStatus::InProgress, "◐", "[~]"),
+            ("01M9DEGG", StageStatus::Blocked, "⊘", "[!]"),
+            ("01M7Q2QA", StageStatus::Done, "●", "[x]"),
+            ("01M8XTP8", StageStatus::Skipped, "⊖", "[-]"),
         ] {
-            let glyph = theme.todo(board);
+            let id = state.shared.index.resolve(prefix).unwrap();
+            let glyph = theme.glyph(state.shared.index.get(&id).unwrap());
             assert_eq!(glyph.content, if ascii { fallback } else { unicode });
             assert_eq!(glyph.style, theme.status(stage));
         }
