@@ -127,6 +127,17 @@ fn legacy_plain_text_is_never_silently_transcoded() {
 }
 
 #[test]
+fn http_html_charset_is_applied_only_when_rewriting() {
+    let (page, meta, blob) = archive_response("page.html", b"HTTP/1.1 200 OK\r\nContent-Type: text/html; CHARSET=\"windows-1252\"\r\nConnection: close\r\n\r\n<meta charset=utf-8><title>Caf\xe9</title><p>\x803</p>");
+    let html = String::from_utf8(blob).unwrap();
+    assert_eq!(page.title.as_deref(), Some("Café"));
+    assert!(html.contains("<p>€3</p>"));
+    assert!(html.contains(r#"<head><meta charset="utf-8">"#));
+    assert_eq!(meta.media_type, "text/html");
+    assert_eq!(page.blob, noted_core::Hash::of(html.as_bytes()));
+}
+
+#[test]
 fn pinned_get_keeps_host_and_does_not_follow_redirects() {
     let response = request(0, Duration::from_secs(2), |mut s| {
         s.write_all(b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 1024\r\n\r\n")

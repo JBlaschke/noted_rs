@@ -115,6 +115,45 @@ fn redirected_html_and_stylesheet_use_effective_bases_and_deduplicate() {
 }
 
 #[test]
+fn legacy_page_and_linked_stylesheets_decode_while_standalone_css_stays_raw() {
+    let (_dir, s) = store();
+    let mut net = Canned::default();
+    net.ok("/", "text/html", b"<meta http-equiv=Content-Type content='text/html; charset=windows-1252'><title>R\xe9sum\xe9</title><link rel=stylesheet href='header.css'><link rel=stylesheet href='decl.css'><link rel=stylesheet href='inherit.css'>");
+    let header_css = b"p:before{content:'\xa3\xf3d\xbc'}";
+    net.ok(
+        "/header.css",
+        "text/css; note=\"ignore;charset=utf-8\"; CHARSET=\"iso-8859-2\"",
+        header_css,
+    );
+    net.ok(
+        "/decl.css",
+        "text/css",
+        b"@charset \"iso-8859-2\";b:before{content:'\xa1'}",
+    );
+    net.ok("/inherit.css", "text/css", b"i:before{content:'\x80'}");
+    let page = archive_url_with(&s, ORIGIN, &Default::default(), &net).unwrap();
+    let html = String::from_utf8(bytes(&s, &page.blob)).unwrap();
+    assert!(page.warnings.is_empty());
+    assert_eq!(page.title.as_deref(), Some("Résumé"));
+    for content in ["Łódź", "Ą", "€", r#"<head><meta charset="utf-8">"#] {
+        assert!(html.contains(content), "{html}");
+    }
+    for removed in ["\u{fffd}", "@charset", "windows-1252", "http-equiv"] {
+        assert!(!html.contains(removed), "{html}");
+    }
+    let css = archive_url_with(
+        &s,
+        "https://site.test/header.css",
+        &Default::default(),
+        &net,
+    )
+    .unwrap();
+    assert_eq!(css.media_type, "text/css");
+    assert_eq!(css.blob, Hash::of(header_css));
+    assert_eq!(bytes(&s, &css.blob), header_css);
+}
+
+#[test]
 fn base_href_srcset_and_changed_asset_are_resolved_per_archive() {
     let (_dir, s) = store();
     let mut net = Canned::default();

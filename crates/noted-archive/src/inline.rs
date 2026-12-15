@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 
 use base64::prelude::*;
 use dom_query::Document;
+use encoding_rs::{Encoding, UTF_8};
 use noted_core::limits::{ARCHIVE_MAX_ASSET_BYTES, MAX_BLOB_BYTES};
 use regex::{Captures, Regex};
 use url::Url;
@@ -43,31 +44,41 @@ pub fn inline_html(
     at: jiff::Timestamp,
     fetch_asset: &mut dyn FnMut(&Url) -> Result<Asset, String>,
 ) -> Inlined {
-    inline_resolved(html, source, at, &mut |url| {
-        fetch_asset(url).map(|asset| (url.clone(), asset))
+    inline_resolved(html, source, at, UTF_8, &mut |url| {
+        fetch_asset(url).map(|asset| Fetched {
+            url: url.clone(),
+            asset,
+            encoding: None,
+        })
     })
 }
 
-type AssetLoader<'a> = dyn FnMut(&Url) -> Result<(Url, Asset), String> + 'a;
+pub(crate) struct Fetched {
+    pub(crate) url: Url,
+    pub(crate) asset: Asset,
+    pub(crate) encoding: Option<&'static Encoding>,
+}
+
+type AssetLoader<'a> = dyn FnMut(&Url) -> Result<Fetched, String> + 'a;
 
 struct Assets<'a> {
     fetch: &'a mut AssetLoader<'a>,
-    cache: HashMap<Url, Option<Rc<(Url, Asset)>>>,
+    cache: HashMap<Url, Option<Rc<Fetched>>>,
     warnings: Vec<String>,
     // Bound expansion even when thousands of elements refer to the same large asset.
     space: usize,
 }
 
 impl Assets<'_> {
-    fn load(&mut self, url: &Url) -> Option<Rc<(Url, Asset)>> {
+    fn load(&mut self, url: &Url) -> Option<Rc<Fetched>> {
         self.cache
             .entry(url.clone())
             .or_insert_with(|| {
-                let result = (self.fetch)(url).and_then(|(final_url, asset)| {
-                    if asset.body.len() as u64 > ARCHIVE_MAX_ASSET_BYTES {
+                let result = (self.fetch)(url).and_then(|fetched| {
+                    if fetched.asset.body.len() as u64 > ARCHIVE_MAX_ASSET_BYTES {
                         Err(format!("asset exceeds {ARCHIVE_MAX_ASSET_BYTES} bytes"))
                     } else {
-                        Ok(Rc::new((final_url, asset)))
+                        Ok(Rc::new(fetched))
                     }
                 });
                 match result {
@@ -102,7 +113,7 @@ impl Assets<'_> {
             url.set_fragment(fragment.as_deref());
             return self.reserve(url.as_str().len()).then(|| url.to_string());
         };
-        let asset = &loaded.1;
+        let asset = &loaded.asset;
         let size = asset.body.len().div_ceil(3) * 4
             + asset.media_type.len()
             + "data:;base64,".len()
@@ -138,6 +149,19 @@ impl Assets<'_> {
         })
         .into_owned()
     }
+
+    fn stylesheet(&mut self, url: &Url, inherited: &'static Encoding) -> Option<String> {
+        let fetched = self.load(url)?;
+        let css = crate::text::stylesheet(&fetched.asset.body, fetched.encoding, inherited);
+        // @charset applies to the original file, not the embedded UTF-8 style element.
+        let rules = css
+            .strip_prefix("@charset \"")
+            .and_then(|s| s.split_once("\";"))
+            .map_or(css.as_ref(), |(_, rules)| rules);
+        self.reserve(rules.len())
+            .then(|| self.css(rules, &fetched.url))
+    }
+
     fn asset_url(&mut self, raw: &str, base: &Url) -> Option<Url> {
         let raw = raw.trim();
         if raw.is_empty() || raw.starts_with('#') {
@@ -193,6 +217,7 @@ pub(crate) fn inline_resolved(
     html: &str,
     source: &Url,
     at: jiff::Timestamp,
+    encoding: &'static Encoding,
     fetch: &mut AssetLoader<'_>,
 ) -> Inlined {
     let doc = Document::from(html);
@@ -208,14 +233,17 @@ pub(crate) fn inline_resolved(
         .and_then(|href| source.join(&href).ok())
         .unwrap_or_else(|| source.clone());
     doc.select("script").remove();
+    doc.select("meta[charset]").remove();
     for node in doc.select("meta[http-equiv]").iter() {
-        if node
-            .attr("http-equiv")
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh"))
-        {
+        if node.attr("http-equiv").is_some_and(|v| {
+            v.trim().eq_ignore_ascii_case("refresh")
+                || v.trim().eq_ignore_ascii_case("content-type")
+        }) {
             node.remove();
         }
     }
+    doc.select_single("head")
+        .prepend_html(r#"<meta charset="utf-8">"#);
     for node in doc.select("*").iter() {
         for attr in node.attrs() {
             let name: &str = attr.name.local.as_ref();
@@ -237,10 +265,7 @@ pub(crate) fn inline_resolved(
             let Some(url) = assets.asset_url(&href, &base) else {
                 continue;
             };
-            if let Some(asset) = assets.load(&url)
-                && assets.reserve(asset.1.body.len())
-            {
-                let css = assets.css(&String::from_utf8_lossy(&asset.1.body), &asset.0);
+            if let Some(css) = assets.stylesheet(&url, encoding) {
                 let media = node.attr("media");
                 node.rename("style");
                 node.remove_all_attrs();
@@ -270,7 +295,7 @@ pub(crate) fn inline_resolved(
     let comment_url = source.as_str().replace('>', "%3E");
     Inlined {
         html: format!(
-            "<!-- archived from {comment_url} at {at} -->\n{}",
+            "{}\n<!-- archived from {comment_url} at {at} -->",
             doc.html()
         ),
         title: title(&doc),

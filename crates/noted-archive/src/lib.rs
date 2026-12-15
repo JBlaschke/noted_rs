@@ -10,6 +10,7 @@ pub mod guard;
 pub mod inline;
 
 mod command;
+mod text;
 
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -164,16 +165,21 @@ pub fn archive_url_with(
     };
     let url = Url::parse(url).map_err(|_| ArchiveError::BadUrl(url.into()))?;
     let (url, mut asset, title, warnings) = if opts.command.is_empty() {
-        let (url, mut page) = download.get(url, limits::MAX_BLOB_BYTES)?;
+        let inline::Fetched {
+            url,
+            mut asset,
+            encoding,
+        } = download.get(url, limits::MAX_BLOB_BYTES)?;
         let mut title = None;
         let mut warnings = Vec::new();
-        if page.media_type == "text/html" {
-            let inlined = download.inline(&page.body, &url)?;
-            page.body = inlined.html.into_bytes();
+        if asset.media_type == "text/html" {
+            let (html, encoding) = text::html(&asset.body, encoding);
+            let inlined = download.inline(&html, &url, encoding)?;
+            asset.body = inlined.html.into_bytes();
             title = inlined.title;
             warnings = inlined.warnings;
         }
-        (url, page, title, warnings)
+        (url, asset, title, warnings)
     } else {
         download.addresses(&url)?;
         let body = command::run(
@@ -182,7 +188,7 @@ pub fn archive_url_with(
             opts.max_bytes.min(limits::MAX_BLOB_BYTES),
             || download.time_left(),
         )?;
-        let doc = dom_query::Document::from(String::from_utf8_lossy(&body).as_ref());
+        let doc = dom_query::Document::from(text::html(&body, None).0.as_ref());
         (
             url,
             inline::Asset {
@@ -253,7 +259,12 @@ struct Download<'a> {
 }
 
 impl Download<'_> {
-    fn inline(&mut self, page: &[u8], url: &Url) -> Result<inline::Inlined, ArchiveError> {
+    fn inline(
+        &mut self,
+        html: &str,
+        url: &Url,
+        encoding: &'static encoding_rs::Encoding,
+    ) -> Result<inline::Inlined, ArchiveError> {
         let mut fatal = None;
         let mut fetch = |asset: &Url| {
             if fatal.is_some() {
@@ -267,12 +278,8 @@ impl Download<'_> {
                 message
             })
         };
-        let result = inline::inline_resolved(
-            &String::from_utf8_lossy(page),
-            url,
-            jiff::Timestamp::now(),
-            &mut fetch,
-        );
+        let result =
+            inline::inline_resolved(html, url, jiff::Timestamp::now(), encoding, &mut fetch);
         fatal.map_or(Ok(result), Err)
     }
 
@@ -299,7 +306,7 @@ impl Download<'_> {
         Ok(addrs)
     }
 
-    fn get(&mut self, mut url: Url, limit: u64) -> Result<(Url, inline::Asset), ArchiveError> {
+    fn get(&mut self, mut url: Url, limit: u64) -> Result<inline::Fetched, ArchiveError> {
         for hop in 0..=limits::MAX_REDIRECTS {
             let addrs = self.addresses(&url)?;
             let max_bytes = self.remaining.min(limit);
@@ -322,13 +329,14 @@ impl Download<'_> {
             match response.status {
                 200..=299 => {
                     let media_type = media_type(response.content_type.as_deref());
-                    return Ok((
+                    return Ok(inline::Fetched {
                         url,
-                        inline::Asset {
+                        encoding: response.content_type.as_deref().and_then(text::charset),
+                        asset: inline::Asset {
                             media_type,
                             body: response.body,
                         },
-                    ));
+                    });
                 }
                 301 | 302 | 303 | 307 | 308 => {
                     if hop == limits::MAX_REDIRECTS {
