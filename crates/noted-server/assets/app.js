@@ -36,7 +36,7 @@
   // Restore focus by the action and control, not the position of a row in a changing list.
   function focusKey(el) {
     return JSON.stringify([el.tagName, el.id, el.getAttribute('href'), el.closest('details')?.id,
-      el.form?.action, el.form?.elements.namedItem('stage')?.value, el.name,
+      el.form?.getAttribute('action'), el.form?.elements.namedItem('stage')?.value, el.name,
       el.matches('button') ? [el.value, el.textContent] : null]);
   }
   let writing = false;
@@ -68,6 +68,8 @@
       main.replaceChildren(...next.childNodes);
       document.title = page.title;
       document.querySelector('.top-bar h1').textContent = page.querySelector('.top-bar h1').textContent;
+      const csrf = page.querySelector('.top-bar [name=csrf]');
+      if (csrf) document.querySelector('.top-bar [name=csrf]').value = csrf.value;
       if (key) [...main.querySelectorAll(controls)].find(el => focusKey(el) === key)?.focus({preventScroll: true});
       main.scrollTop = top;
       message.textContent = '';
@@ -82,7 +84,7 @@
   let nativeStages = false;
   main.addEventListener('submit', async event => {
     const form = event.target;
-    const stage = new URL(form.action).pathname.match(/^\/items\/[^/]+\/stages\/([^/]+)$/);
+    const stage = form.getAttribute('action')?.match(/^\/items\/[^/]+\/stages\/([^/]+)$/);
     if (!stage || !form.closest('.stage-row') || nativeStages || event.defaultPrevented) return;
     event.preventDefault();
     if (writing) return;

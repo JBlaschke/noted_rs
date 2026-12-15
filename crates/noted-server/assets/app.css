@@ -38,12 +38,12 @@ body {
   background: var(--panel);
   padding-inline: clamp(.5rem, 3vw, 3rem);
 }
-.top-bar { justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--edge); }
+.top-bar { justify-content: space-between; gap: 1rem; max-height: 30dvh; overflow: auto; border-bottom: 1px solid var(--edge); }
 h1 { font-size: 1.35rem; margin-block: .5rem; }
 h2, h3 { line-height: 1.25; }
 .page-content { flex: 1; overflow: auto; padding: clamp(.75rem, 3vw, 2.5rem); }
 .tab-bar { border-top: 1px solid var(--edge); padding-bottom: env(safe-area-inset-bottom); }
-.tab-bar a { flex: 1 1 auto; justify-content: center; font-size: .875rem; }
+.tab-bar a { flex: 1 1 auto; text-align: center; font-size: .875rem; }
 .tab-bar [aria-current] { background: var(--wash); font-weight: bold; text-decoration-thickness: 3px; }
 a, summary { color: var(--accent); }
 a { display: inline-block; align-content: center; max-width: 100%; }

@@ -1,0 +1,128 @@
+// Chrome's pipe transport uses NUL-delimited DevTools messages on descriptors 3 and 4.
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {mkdir, writeFile} from 'node:fs/promises';
+import {setTimeout as delay} from 'node:timers/promises';
+
+const [origin, profile, output] = process.argv.slice(2);
+const chrome = spawn(process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
+  '--headless', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--disable-background-networking',
+  '--no-first-run', '--disable-component-update', '--disable-sync', '--no-proxy-server',
+  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost', 'about:blank'
+], {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']});
+const pending = new Map();
+let serial = 0;
+let buffer = '';
+chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
+  const parts = (buffer + chunk).split('\0');
+  buffer = parts.pop();
+  for (const part of parts) {
+    const packet = JSON.parse(part);
+    pending.get(packet.id)?.(packet);
+  }
+});
+function call(method, params = {}, sessionId) {
+  const id = ++serial;
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(Error(`timeout: ${method}`)), 10000);
+    pending.set(id, packet => {
+      clearTimeout(timeout);
+      pending.delete(id);
+      if (packet.error) reject(Error(JSON.stringify(packet.error)));
+      else resolve(packet.result);
+    });
+    chrome.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + '\0');
+  });
+}
+async function tab() {
+  const {targetId} = await call('Target.createTarget', {url: 'about:blank'});
+  const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true});
+  const send = (method, params) => call(method, params, sessionId);
+  async function js(expression) {
+    const {result, exceptionDetails} = await send('Runtime.evaluate', {expression, returnByValue: true});
+    if (exceptionDetails) throw Error(exceptionDetails.exception?.description || exceptionDetails.text);
+    return result.value;
+  }
+  async function until(expression) {
+    for (let i = 0; i < 100; ++i) {
+      if (await js(expression)) return;
+      await delay(80);
+    }
+    throw Error(`timeout at ${await js('location.href')}: ${expression}`);
+  }
+  async function go(path) {
+    const nav = await send('Page.navigate', {url: origin + path});
+    assert.ok(!nav.errorText, `${origin}${path}: ${nav.errorText}`);
+    await until(`location.pathname + location.search === ${JSON.stringify(path)} && document.readyState === 'complete'`);
+  }
+  return {js, until, go, send};
+}
+
+const measure = `(() => {
+  const controls = [...document.querySelectorAll('button,input:not([type=hidden]),select,textarea,summary,a[href]')]
+    .filter(el => el.checkVisibility());
+  const rects = controls.map(el => el.getBoundingClientRect());
+  const tabs = [...document.querySelectorAll('.tab-bar a')];
+  const main = document.querySelector('main');
+  return {width: document.documentElement.scrollWidth, overflow: main.scrollWidth - main.clientWidth,
+    minWidth: Math.min(...rects.map(r => r.width)), minHeight: Math.min(...rects.map(r => r.height)),
+    tabs: tabs.every(a => {const r = a.getBoundingClientRect(); return a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}),
+    fonts: controls.filter(el => el.matches('input,select,textarea')).every(el => parseFloat(getComputedStyle(el).fontSize) >= 16)};
+})()`;
+const item = '/items/01M9SY6DNVZS8JAG15ZS5YMNRZ';
+const action = `${item}/stages/p7m2xa`;
+const select = `document.querySelector('form[action="${action}"] select')`;
+const hash = `document.querySelector('.item-editor [name=hash]').value`;
+try {
+  await mkdir(output, {recursive: true});
+  const phone = await tab();
+  await phone.send('Emulation.setScriptExecutionDisabled', {value: true});
+  await phone.go('/login');
+  await phone.js(`document.querySelector('[name=name]').value='browser'; document.querySelector('[name=password]').value='fake-test-password'; document.querySelector('button').click()`);
+  await phone.until(`location.pathname === '/tree' && document.readyState === 'complete'`);
+  for (const width of [320, 390, 768, 1280]) {
+    for (const scheme of ['light', 'dark']) {
+      await phone.send('Emulation.setDeviceMetricsOverride', {width, height: 844, deviceScaleFactor: 1, mobile: true});
+      await phone.send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: scheme}]});
+      for (const path of ['/login', '/tree', '/todos', '/workflows/new-user-account', item + '/edit', item]) {
+        await phone.go(path);
+        await phone.js(`document.querySelectorAll('details').forEach(el => el.open = true)`);
+        const m = await phone.js(measure);
+        assert.ok(m.width === width && m.overflow === 0 && m.minWidth >= 44 && m.minHeight >= 44 && m.tabs && m.fonts,
+          `${path} ${width}/${scheme}: ${JSON.stringify(m)}`);
+      }
+      const image = await phone.send('Page.captureScreenshot');
+      await writeFile(`${output}/${width}-${scheme}.png`, Buffer.from(image.data, 'base64'));
+      const status = scheme === 'light' ? 'blocked' : 'in_progress';
+      await phone.js(`${select}.value='${status}'; ${select}.form.querySelector('button').click()`);
+      await phone.until(`${select}?.selectedOptions[0].defaultSelected && ${select}.value === '${status}'`);
+      console.log(`${width}/${scheme}: width ${width}, controls >=44x44, tabs reachable, native POST ${status}`);
+    }
+  }
+
+  const list = await tab();
+  const edit = await tab();
+  await list.go('/todos?view=all');
+  await edit.go(item + '/edit');
+  const observed = await edit.js(hash);
+  await edit.js(`const title=document.querySelector('[name=title]'); title.value='Browser draft'; title.dispatchEvent(new Event('input',{bubbles:true}))`);
+  await phone.send('Emulation.setScriptExecutionDisabled', {value: false});
+  await phone.send('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: true});
+  await phone.go(item);
+  const timeOrigin = await phone.js('performance.timeOrigin');
+  await phone.js(`document.querySelector('form[action="${action}"] button[name=status]').click()`);
+  for (const page of [phone, list]) await page.until(`${select}?.value === 'done'`);
+  assert.equal(await phone.js('performance.timeOrigin'), timeOrigin);
+  assert.ok(await phone.js(`Array.from(document.querySelectorAll('.item-content input[name=hash]')).every(el => el.value === ${select}.form.elements.hash.value && el.value !== '${observed}')`));
+  assert.equal(await phone.js(`document.querySelector('.todo-stages progress').value`), 2);
+  assert.equal(await phone.js(`document.querySelector('.tree-sidebar progress').value`), 9);
+  await edit.until(`document.querySelector('[role=status]')?.textContent.includes('changed elsewhere')`);
+  assert.equal(await edit.js(hash), observed);
+  assert.equal(await edit.js('title.value'), 'Browser draft');
+  await edit.js(`document.querySelector('.item-editor button').click()`);
+  await edit.until(`performance.getEntriesByType('navigation')[0].responseStatus === 409`);
+  assert.equal(await edit.js(`document.querySelector('.item-editor [name=title]').value`), 'Browser draft');
+  console.log('Done POST updated both tabs; third tab retained draft and original hash, then retained draft on 409');
+} finally {
+  chrome.kill();
+}
