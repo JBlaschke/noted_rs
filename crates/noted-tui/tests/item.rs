@@ -1,7 +1,7 @@
 mod common;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use noted_core::{DocPath, Expect, ItemId, StageStatus, Store, ops};
+use noted_core::{DocPath, Expect, ItemId, Kind, StageStatus, Store, ops};
 use noted_tui::{
     Effect, Msg, State,
     app::{drive, perform, render_to_string, snapshot, update},
@@ -35,6 +35,7 @@ fn keys(state: &mut State, store: &Store, script: &str) -> Vec<Effect> {
                 match c {
                     '\n' => KeyCode::Enter,
                     '\t' => KeyCode::Tab,
+                    '\x1b' => KeyCode::Esc,
                     _ => KeyCode::Char(c),
                 },
                 KeyModifiers::NONE,
@@ -64,6 +65,78 @@ fn note_and_todo_frames() {
     );
     keys(&mut state, &store, "G");
     assert!(render_to_string(&state, 32, 10).contains("Project code request"));
+}
+
+#[test]
+fn child_note_and_sibling_todo_keep_the_displayed_placement() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let note = open(&mut state, &store, NOTE);
+    keys(&mut state, &store, "AChild note\n");
+    let index = &state.shared.index;
+    let child = index.get(index.children(&note).last().unwrap()).unwrap();
+    assert_eq!(
+        (&*child.title, child.kind, child.parent),
+        ("Child note", Kind::Note, Some(note))
+    );
+
+    keys(&mut state, &store, "t");
+    let mut refreshed = snapshot(&store).unwrap();
+    refreshed.workflows.reverse();
+    drive(&mut state, &store, [Msg::Reloaded(Box::new(refreshed))]);
+    keys(&mut state, &store, "k\n"); // new-user-account in the original list
+    open(&mut state, &store, TODO);
+    keys(&mut state, &store, "Sibling todo\n");
+    let index = &state.shared.index;
+    let parent = index.get(&note).unwrap().parent.unwrap();
+    let siblings = index.children(&parent);
+    let after = siblings.iter().position(|id| *id == note).unwrap() + 1;
+    let (item, _) = ops::load_item(&store, &siblings[after]).unwrap();
+    assert_eq!(
+        (item.title.as_str(), item.kind, item.parent),
+        ("Sibling todo", Kind::Todo, Some(parent))
+    );
+    let todo = item.todo.unwrap();
+    assert_eq!(todo.workflow.as_deref(), Some("new-user-account"));
+    assert_eq!(
+        todo.stages
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Request Okta PAM OPA",
+            "Provision Slurm account",
+            "Set storage quota",
+            "Send welcome mail"
+        ]
+    );
+}
+
+#[test]
+fn cancelled_creations_and_stale_sibling_placement_write_nothing() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let note = open(&mut state, &store, NOTE);
+    let before = store.head_seq();
+    for script in ["Aunused\x1b", "t\x1b", "tk\nunused\x1b"] {
+        keys(&mut state, &store, script);
+        assert!(state.prompt.is_none());
+        assert_eq!(store.head_seq(), before);
+    }
+    keys(&mut state, &store, "t");
+    let index = &state.shared.index;
+    ops::move_item(
+        &store,
+        index,
+        &note,
+        ops::Placement::Last(None),
+        Expect::Hash(index.get(&note).unwrap().hash),
+        "other",
+    )
+    .unwrap();
+    let moved = store.head_seq();
+    drive(&mut state, &store, [reload(&store)]);
+    keys(&mut state, &store, "\nStale placement\n");
+    assert_eq!(store.head_seq(), moved);
+    assert!(state.shared.message.unwrap().error);
 }
 
 #[test]

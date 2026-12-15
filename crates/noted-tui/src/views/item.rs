@@ -1,6 +1,10 @@
 //! The item, its stages and its links.
 
-use noted_core::{Expect, Hash, ItemId, StageStatus, index::links, ops::StagesEdit};
+use noted_core::{
+    Expect, Hash, ItemId, Kind, StageStatus,
+    index::links,
+    ops::{NewItem, Placement, StagesEdit},
+};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -11,7 +15,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    app::{Effect, ItemDetail, Message, Msg, OpRequest, State, ViewId},
+    app::{Effect, ItemDetail, Message, Msg, ObservedIndex, OpRequest, State, ViewId},
     keymap::{self, Action},
     widgets::{
         progress,
@@ -43,6 +47,20 @@ struct StagePrompt {
     stage: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+enum Pending {
+    Stage(StagePrompt),
+    Workflow {
+        observed: ObservedIndex,
+        anchor: ItemId,
+        choices: Vec<String>,
+    },
+    Title {
+        observed: ObservedIndex,
+        new: NewItem,
+    },
+}
+
 /// The requested item and the exact revision presented for editing.
 #[derive(Debug, Clone, Default)]
 pub struct ItemState {
@@ -51,7 +69,7 @@ pub struct ItemState {
     error: Option<String>,
     rows: Vec<Row>,
     cursor: usize,
-    pending: Option<StagePrompt>,
+    pending: Option<Pending>,
     width: u16,
     loading: bool,
 }
@@ -125,9 +143,36 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         }
         Msg::Resize { .. } if state.item.detail.is_some() => rebuild(state),
         Msg::Key(key) => return key_action(state, keymap::action(OWNER, *key)?),
-        Msg::PromptDone { tag, answer, .. } => {
-            return answer_stage(state.item.pending.take()?, tag, answer).map(op);
-        }
+        Msg::PromptDone { tag, answer, .. } => match (state.item.pending.take()?, *tag, answer) {
+            (Pending::Stage(stage), tag, answer) => {
+                return answer_stage(stage, tag, answer).map(op);
+            }
+            (
+                Pending::Workflow {
+                    observed,
+                    anchor,
+                    choices,
+                },
+                "workflow",
+                Answer::Choice(i),
+            ) => {
+                ask_title(
+                    state,
+                    observed,
+                    NewItem {
+                        kind: Kind::Todo,
+                        place: Placement::After(anchor),
+                        workflow: Some(choices.get(*i)?.clone()),
+                        ..Default::default()
+                    },
+                );
+            }
+            (Pending::Title { observed, mut new }, "title", Answer::Text(title)) => {
+                new.title.clone_from(title);
+                return Some(op(OpRequest::Create(observed, new)));
+            }
+            _ => (),
+        },
         _ => return None,
     }
     Some(vec![])
@@ -138,6 +183,11 @@ fn op(request: OpRequest) -> Vec<Effect> {
         owner: OWNER,
         request: Box::new(request),
     }]
+}
+
+fn ask_title(state: &mut State, observed: ObservedIndex, new: NewItem) {
+    state.item.pending = Some(Pending::Title { observed, new });
+    state.prompt = Some(Prompt::line(OWNER, "title", "new item title", ""));
 }
 
 fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
@@ -168,6 +218,43 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             if let Some((i, _)) = next {
                 item.cursor = i;
             }
+        }
+        Action::AddChild => ask_title(
+            state,
+            ObservedIndex(state.shared.index.clone()),
+            NewItem {
+                kind: Kind::Note,
+                place: Placement::Last(Some(id)),
+                ..Default::default()
+            },
+        ),
+        Action::AddTodo => {
+            let choices: Vec<_> = state
+                .shared
+                .workflows
+                .iter()
+                .map(|(slug, _)| slug.clone())
+                .collect();
+            if choices.is_empty() {
+                state.shared.message = Some(Message::error("no workflows available"));
+                return Some(vec![]);
+            }
+            let selected = choices
+                .iter()
+                .position(|slug| slug == &state.shared.default_workflow)
+                .unwrap_or_default();
+            state.prompt = Some(Prompt::choice(
+                OWNER,
+                "workflow",
+                "choose a workflow",
+                choices.clone(),
+                selected,
+            ));
+            item.pending = Some(Pending::Workflow {
+                observed: ObservedIndex(state.shared.index.clone()),
+                anchor: id,
+                choices,
+            });
         }
         Action::Edit => return Some(vec![Effect::Edit(id, detail.hash)]),
         Action::CopyLink => return Some(vec![Effect::Copy(format!("noted:{id}"))]),
@@ -242,11 +329,11 @@ fn stage_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         }
         _ => return None,
     };
-    state.item.pending = Some(StagePrompt {
+    state.item.pending = Some(Pending::Stage(StagePrompt {
         item: id,
         hash: detail.hash,
         stage: stage.map(|i| stages[i].id.clone()),
-    });
+    }));
     state.prompt = Some(prompt);
     Some(vec![])
 }
