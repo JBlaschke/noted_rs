@@ -1,5 +1,6 @@
 //! The HTTP layer of the archiver. It is a trait so that tests use canned responses.
 
+use std::io::Read;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -40,6 +41,15 @@ pub struct FetchResponse {
     pub body: Vec<u8>,
 }
 
+/// A failed request and its charge against the archive's decoded-body budget.
+#[derive(Debug)]
+pub struct FetchFailure {
+    /// The request error.
+    pub error: ArchiveError,
+    /// Zero before body consumption; charge the request allowance when consumption is unknown.
+    pub body_bytes: u64,
+}
+
 /// What the archiver needs from the network.
 pub trait Fetch: Send + Sync {
     /// The addresses of a host name. An IP literal resolves to itself.
@@ -54,6 +64,14 @@ pub trait Fetch: Send + Sync {
     }
     /// Sends one `GET` and reads the body within the bounds of the request.
     fn get(&self, request: &FetchRequest) -> Result<FetchResponse, ArchiveError>;
+
+    /// As `get`, with byte accounting on failure. Unmetered failures conservatively use the allowance.
+    fn get_counted(&self, request: &FetchRequest) -> Result<FetchResponse, FetchFailure> {
+        self.get(request).map_err(|error| FetchFailure {
+            error,
+            body_bytes: request.max_bytes,
+        })
+    }
 }
 
 /// The real network: the system resolver and `ureq` (rustls with the `ring` provider).
@@ -99,10 +117,17 @@ impl Fetch for HttpFetcher {
     }
 
     fn get(&self, request: &FetchRequest) -> Result<FetchResponse, ArchiveError> {
+        self.get_counted(request).map_err(|failure| failure.error)
+    }
+
+    fn get_counted(&self, request: &FetchRequest) -> Result<FetchResponse, FetchFailure> {
         let port = request
             .url
             .port_or_known_default()
-            .ok_or_else(|| ArchiveError::BadUrl(request.url.to_string()))?;
+            .ok_or_else(|| FetchFailure {
+                error: ArchiveError::BadUrl(request.url.to_string()),
+                body_bytes: 0,
+            })?;
         let resolver = Pinned(
             request
                 .addrs
@@ -136,7 +161,10 @@ impl Fetch for HttpFetcher {
             .get(request.url.as_str())
             .header("User-Agent", &request.user_agent)
             .call()
-            .map_err(map_error)?;
+            .map_err(|err| FetchFailure {
+                error: map_error(err),
+                body_bytes: 0,
+            })?;
         let header = |name| {
             response
                 .headers()
@@ -150,12 +178,26 @@ impl Fetch for HttpFetcher {
             location: header("location"),
             content_type: header("content-type"),
             body: if response.status().is_success() {
+                let mut body = Vec::new();
                 response
                     .body_mut()
                     .with_config()
                     .limit(request.max_bytes)
-                    .read_to_vec()
-                    .map_err(map_error)?
+                    .reader()
+                    .read_to_end(&mut body)
+                    .map_err(|err| {
+                        let err = ureq::Error::from(err);
+                        let body_bytes = match err {
+                            ureq::Error::BodyExceedsLimit(n) => n.saturating_add(1),
+                            ureq::Error::Decompress(..) => request.max_bytes,
+                            _ => body.len() as u64,
+                        };
+                        FetchFailure {
+                            error: map_error(err),
+                            body_bytes,
+                        }
+                    })?;
+                body
             } else {
                 Vec::new()
             },

@@ -150,6 +150,60 @@ fn pinned_get_keeps_host_and_does_not_follow_redirects() {
 }
 
 #[test]
+fn failed_assets_charge_only_consumed_bytes_and_allow_later_inlining() {
+    let html = b"<img src='/no-response'><img src='/partial'><img src='/ok'>";
+    for spare in [7, 6] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/page", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for path in ["/page", "/no-response", "/partial", "/ok"] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let headers: Vec<_> = BufReader::new(&socket)
+                    .lines()
+                    .map(Result::unwrap)
+                    .take_while(|s| !s.is_empty())
+                    .collect();
+                assert!(headers[0].starts_with(&format!("GET {path} ")));
+                match path {
+                    "/page" => { socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n").unwrap(); socket.write_all(html).unwrap(); }
+                    "/no-response" => (), // Close without response headers or a body.
+                    "/partial" => socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nabc").unwrap(),
+                    _ => socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\n\r\nlast").unwrap(),
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let store = noted_core::Store::init(dir.path(), "test").unwrap();
+        let opts = noted_archive::ArchiveOptions {
+            max_bytes: html.len() as u64 + spare,
+            allow_private: true,
+            ..Default::default()
+        };
+        let result = noted_archive::archive_url_with(&store, &url, &opts, &HttpFetcher::new());
+        if spare == 7 {
+            let page = result.unwrap();
+            assert_eq!(page.warnings.len(), 2);
+            assert!(page.warnings[0].contains("/no-response"));
+            assert!(page.warnings[1].contains("/partial"));
+            let mut html = String::new();
+            store
+                .open_blob(&page.blob)
+                .unwrap()
+                .unwrap()
+                .read_to_string(&mut html)
+                .unwrap();
+            assert!(html.contains("data:image/png;base64,bGFzdA=="));
+        } else {
+            assert!(
+                matches!(result, Err(ArchiveError::TooLarge { limit: 3 })),
+                "{result:?}"
+            );
+        }
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn decoded_body_limit_includes_gzip_and_open_ended_responses() {
     let result = request(100, Duration::from_secs(2), |mut s| {
         s.write_all(b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 39\r\n\r\n")

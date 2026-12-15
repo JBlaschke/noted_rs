@@ -1182,7 +1182,9 @@ pub trait Fetch: Send + Sync {
     fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, ArchiveError>;   // an IP literal resolves to itself
     fn resolve_with_timeout(&self, host: &str, timeout: Duration) -> Result<Vec<IpAddr>, ArchiveError>; // defaults to resolve; blocking resolvers override
     fn get(&self, request: &FetchRequest) -> Result<FetchResponse, ArchiveError>;   // one GET; follows no redirect
+    fn get_counted(&self, request: &FetchRequest) -> Result<FetchResponse, FetchFailure>; // default delegates to get
 }
+pub struct FetchFailure { pub error: ArchiveError, pub body_bytes: u64 }   // charge on failure
 pub struct HttpFetcher { /* private */ }  // Default; the system resolver and ureq
 impl HttpFetcher { pub fn new() -> HttpFetcher; }
 impl Fetch for HttpFetcher { /* … */ }
@@ -1758,7 +1760,9 @@ bar, `noted status` and the Sync page show the number of parked conflicts.
    private, link-local and unique-local addresses, for the first request and for every redirect
    (the server may be asked to fetch on a user's behalf; it must not become a way to read its
    own network).
-2. Fetch with the time and size bounds of D22 and at most 5 redirects.
+2. Fetch with the time and size bounds of D22 and at most 5 redirects. Count decoded body
+   bytes across requests, including partial reads. A pre-body connection failure costs zero;
+   where a failed fetch cannot account for consumed bytes, charge its request allowance.
 3. An enabled external command replaces the built-in HTTP download after the initial URL and
    address check. Run its argument vector directly, replacing the whole arguments `{url}` and
    `{out}` with the URL and a temporary HTML output path. Use the helper's single-file HTML as

@@ -19,7 +19,7 @@ use url::{Host, Url};
 use noted_core::config::ArchiveConfig;
 use noted_core::{BlobMeta, DocPath, Expect, Hash, Store, StoreError, limits};
 
-pub use fetch::{Fetch, FetchRequest, FetchResponse, HttpFetcher};
+pub use fetch::{Fetch, FetchFailure, FetchRequest, FetchResponse, HttpFetcher};
 
 /// How to archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -317,12 +317,14 @@ impl Download<'_> {
                 timeout: self.time_left()?,
                 user_agent: self.opts.user_agent.clone(),
             };
-            let result = self.fetcher.get(&request);
+            let result = self.fetcher.get_counted(&request);
             self.time_left()?;
-            // On a broken transfer the fetch trait cannot say how many bytes were read.
-            let charge = result.as_ref().map_or(max_bytes, |r| r.body.len() as u64);
+            let charge = match &result {
+                Ok(r) => r.body.len() as u64,
+                Err(failure) => failure.body_bytes,
+            };
             self.remaining = self.remaining.saturating_sub(charge);
-            let response = result?;
+            let response = result.map_err(|failure| failure.error)?;
             if charge > max_bytes {
                 return Err(ArchiveError::TooLarge { limit: max_bytes });
             }
