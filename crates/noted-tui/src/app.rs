@@ -604,12 +604,17 @@ fn handle(id: ViewId, state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     handler(state, msg)
 }
 
-// Each implemented view opts in with an inherent `pub(crate) const READY: bool = true`
-// on its state. The skeleton draw bodies panic; handlers already safely return None.
-trait Placeholder {
+/// Default readiness for view states whose renderer is still a placeholder.
+pub trait Placeholder {
+    /// Implemented views shadow this with an inherent `pub(crate) const READY: bool = true`.
     const READY: bool = false;
 }
-impl<T> Placeholder for T {}
+impl Placeholder for views::tree::TreeState {}
+impl Placeholder for views::todos::TodosState {}
+impl Placeholder for views::item::ItemState {}
+impl Placeholder for views::search::SearchState {}
+impl Placeholder for views::sync::SyncState {}
+impl Placeholder for views::help::HelpState {}
 
 fn draw_body(state: &State, frame: &mut Frame, area: Rect) {
     let draw = match state.view {

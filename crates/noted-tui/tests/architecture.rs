@@ -30,9 +30,10 @@ fn script_switches_views_answers_prompt_and_quits() {
     send(&mut state, KeyCode::Left);
     send(&mut state, KeyCode::Char('q'));
     assert!(!state.quit);
-    assert!(
-        matches!(&state.prompt.as_ref().unwrap().kind,PromptKind::Line{text,cursor:1} if text == "qé")
-    );
+    assert!(matches!(
+        &state.prompt.as_ref().unwrap().kind,
+        PromptKind::Line { text, cursor: 1 } if text == "qé"
+    ));
     send(&mut state, KeyCode::Enter);
     assert!(state.prompt.is_none());
     send(&mut state, KeyCode::Char('q'));
