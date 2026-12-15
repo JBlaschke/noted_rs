@@ -1176,7 +1176,7 @@ pub async fn move_item(
                             h2 { "Submitted move" }
                             p { "Submitted version: " (form.hash.as_deref().unwrap_or_default()) }
                             p { "Action: " (form.action) }
-                            label { "Destination parent" (parent_select(index, &form.parent)) }
+                            label { "Destination parent" (parent_select(index, &form.parent, Some(id))) }
                             @if !form.neighbour.is_empty() { p { "Neighbour: " (parent_title(index,&form.neighbour)) } }
                         },
                     ))
