@@ -147,7 +147,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 if state.view == OWNER
                     && !state.shared.message.as_ref().is_some_and(|msg| msg.error)
                 {
-                    state.shared.message = Some(Message::info("item changed; reloading"));
+                    state.shared.message = Some(Message::notice("item changed; reloading"));
                 }
             }
             // Even an unchanged item can have new backlinks or locally available blobs.
@@ -463,7 +463,7 @@ fn rebuild(state: &mut State) {
     let width = if state.shared.size.0 == 0 {
         80
     } else {
-        state.shared.size.0
+        crate::app::body_area(state).width
     };
     let rows = rows(state, detail, width);
     let cursor = selected_row(&state.item, &rows);

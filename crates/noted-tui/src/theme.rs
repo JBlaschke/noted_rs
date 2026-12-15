@@ -27,17 +27,30 @@ pub(crate) fn wrap_indented(line: &Line<'_>, width: u16, indent: usize) -> Vec<L
         while i < glyphs.len() && !glyphs[i].symbol.trim().is_empty() {
             i += 1;
         }
-        let needed: usize = glyphs[start..i].iter().map(|g| g.symbol.width()).sum();
+        let word_width: usize = glyphs[word..i].iter().map(|g| g.symbol.width()).sum();
+        let spaces: usize = glyphs[start..word].iter().map(|g| g.symbol.width()).sum();
+        let long_word = word_width > width - indent;
         let mut first = start;
-        if cells > 0 && cells + needed > width && word < i {
+        if cells > 0 && cells + spaces + word_width > width && word < i && !long_word {
             rows.push(std::mem::take(&mut row));
             row = Line::from(" ".repeat(indent));
             cells = indent;
             first = word;
         }
-        for g in &glyphs[first..i] {
+        for (offset, g) in glyphs[first..i].iter().enumerate() {
             let w = g.symbol.width();
-            if cells > indent && cells + w > width {
+            // A recovery path can be much longer than the terminal. Prefer to keep each
+            // component readable, including the filename the user will need to recover.
+            let keep_together = if long_word && first + offset > word && g.symbol == "/" {
+                w + glyphs[first + offset + 1..i]
+                    .iter()
+                    .take_while(|g| g.symbol != "/")
+                    .map(|g| g.symbol.width())
+                    .sum::<usize>()
+            } else {
+                w
+            };
+            if cells > indent && cells + keep_together.min(width - indent) > width {
                 rows.push(std::mem::take(&mut row));
                 row = Line::from(" ".repeat(indent));
                 cells = indent;
@@ -89,6 +102,28 @@ impl Theme {
         self.color(Color::Cyan)
     }
 
+    /// Secondary date, emphasized when it is overdue.
+    pub fn due(&self, overdue: bool) -> Style {
+        if overdue { self.error() } else { self.dim() }
+    }
+
+    /// The text divider between two adjacent regions.
+    pub fn divider(&self) -> Span<'static> {
+        Span::styled(if self.ascii { "|" } else { "│" }, self.dim())
+    }
+
+    /// The text of a current or inactive tab.
+    pub fn tab<'a>(&self, label: &'a str, current: bool) -> Span<'a> {
+        Span::styled(
+            label,
+            if current {
+                self.accent().add_modifier(Modifier::BOLD)
+            } else {
+                self.dim()
+            },
+        )
+    }
+
     /// Separator between compact labels.
     pub fn separator(&self) -> &'static str {
         if self.ascii { " | " } else { " · " }
@@ -120,7 +155,7 @@ impl Theme {
     /// A region heading, with optional secondary count.
     pub fn heading<'a>(&self, name: &'a str, count: Option<String>, focused: bool) -> Line<'a> {
         let base = if focused { self.accent() } else { self.dim() };
-        let mut line = Line::styled(name, base.add_modifier(Modifier::BOLD));
+        let mut line = Line::from(Span::styled(name, base.add_modifier(Modifier::BOLD)));
         if let Some(count) = count {
             line.push_span(Span::styled(
                 format!(" {count}"),
@@ -226,6 +261,27 @@ impl Theme {
     /// The character that ends a text that was cut: `…`, in ASCII `~`.
     pub fn ellipsis(&self) -> &'static str {
         if self.ascii { "~" } else { "…" }
+    }
+
+    /// Fit a label in a fixed number of columns, reserving the last cell for an ellipsis.
+    pub fn truncate(&self, text: &str, width: usize) -> String {
+        if text.width() <= width {
+            return text.to_owned();
+        }
+        if width == 0 {
+            return String::new();
+        }
+        let mut out = String::new();
+        let mut cells = 0;
+        for glyph in Line::from(text).styled_graphemes(Style::default()) {
+            cells += glyph.symbol.width();
+            if cells >= width {
+                break;
+            }
+            out.push_str(glyph.symbol);
+        }
+        out.push_str(self.ellipsis());
+        out
     }
 
     /// The style of the selected row.

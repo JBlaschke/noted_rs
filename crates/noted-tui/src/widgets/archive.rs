@@ -8,7 +8,6 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
 use crate::app::{Effect, State, frame_parts};
-use crate::theme::Theme;
 use crate::widgets::prompt::{self, Answer, Prompt};
 use crate::worker::Job;
 
@@ -48,7 +47,7 @@ impl Preview {
         self.details_offset.is_some()
     }
 
-    pub(crate) fn draw(&self, theme: &Theme, frame: &mut Frame, area: Rect, details: &[Line<'_>]) {
+    pub(crate) fn draw(&self, frame: &mut Frame, area: Rect, details: &[Line<'_>]) {
         let [heading, body] = preview_panels(area);
         let reading = self.reading_details() && !details.is_empty();
         let controls = if reading {
@@ -72,9 +71,6 @@ impl Preview {
             .cloned()
             .collect();
         frame.render_widget(Paragraph::new(visible), body);
-        if let Some(prompt) = &self.destination {
-            prompt::draw(prompt, theme, frame, area);
-        }
     }
 }
 

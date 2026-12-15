@@ -59,7 +59,17 @@ impl StyleSheet for Theme {
 pub fn render(body: &str, index: &Index, theme: &Theme, width: u16) -> Vec<Line<'static>> {
     let mut parsed = Parser::new_ext(
         body,
-        ParseOptions::all() - ParseOptions::ENABLE_SMART_PUNCTUATION,
+        ParseOptions::ENABLE_STRIKETHROUGH
+            | ParseOptions::ENABLE_TASKLISTS
+            | ParseOptions::ENABLE_HEADING_ATTRIBUTES
+            | ParseOptions::ENABLE_YAML_STYLE_METADATA_BLOCKS
+            | ParseOptions::ENABLE_SUPERSCRIPT
+            | ParseOptions::ENABLE_SUBSCRIPT
+            | ParseOptions::ENABLE_MATH
+            | ParseOptions::ENABLE_FOOTNOTES
+            | ParseOptions::ENABLE_DEFINITION_LIST
+            | ParseOptions::ENABLE_GFM
+            | ParseOptions::ENABLE_TABLES,
     );
     let mut events = Vec::new();
     while let Some(event) = parsed.next() {
@@ -91,7 +101,7 @@ pub fn render(body: &str, index: &Index, theme: &Theme, width: u16) -> Vec<Line<
                     events.push(event);
                 }
             }
-            Event::InlineHtml(text) | Event::Html(text) => events.push(Event::Text(text)),
+            Event::InlineHtml(text) => events.push(Event::Text(text)),
             _ => events.push(event),
         }
     }
@@ -115,7 +125,14 @@ pub fn render(body: &str, index: &Index, theme: &Theme, width: u16) -> Vec<Line<
                 }
                 indent += span.width();
             }
-            wrap_indented(&line, width, indent)
+            let mut rows = wrap_indented(&line, width, indent);
+            if theme.no_color {
+                for span in rows.iter_mut().flat_map(|line| &mut line.spans) {
+                    span.style.add_modifier &=
+                        Modifier::BOLD | Modifier::DIM | Modifier::UNDERLINED;
+                }
+            }
+            rows
         })
         .collect()
 }

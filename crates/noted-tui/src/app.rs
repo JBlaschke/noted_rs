@@ -5,7 +5,7 @@
 //! 1. `update` applies what concerns the whole program (`Resize`, `Tick`, `Reloaded`, the sync
 //!    indicator, `Go`, `OpenItem`, `Back`, `Quit`).
 //! 2. A `Msg::Key` goes to the open prompt, if there is one. Else it goes to the `handle` of
-//!    the current view; when that returns `None`, the global keys of [`crate::keymap`] apply.
+//!    the current view; outside Editor, when that returns `None`, the global keys of [`crate::keymap`] apply.
 //! 3. A `Msg::PromptDone` goes to the `handle` of the view that opened the prompt.
 //! 4. Every other message goes to the `handle` of every view, current or not, in the order of
 //!    [`ViewId::ALL`].
@@ -187,7 +187,7 @@ pub struct Message {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MessageDisplay {
     Normal,
-    Shortcuts,
+    Notice,
     ArchiveExport,
     // Keep the current error (e.g. a draft path) alongside only the latest export result.
     ErrorWithExport(String),
@@ -200,6 +200,14 @@ impl Message {
             text: text.into(),
             error: false,
             display: MessageDisplay::Normal,
+        }
+    }
+
+    /// An informational message that does not report a completed action.
+    pub fn notice(text: impl Into<String>) -> Message {
+        Message {
+            display: MessageDisplay::Notice,
+            ..Message::info(text)
         }
     }
 
@@ -431,7 +439,7 @@ pub enum Msg {
         /// Rows.
         height: u16,
     },
-    /// Sent once a second with the current time.
+    /// Clock for sync scheduling and the 120 ms busy animation.
     Tick(jiff::Timestamp),
     /// The store changed, or `Effect::Reload` was carried out.
     Reloaded(Box<Snapshot>),
@@ -566,6 +574,10 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::Key(key) => {
             effects = if let Some(prompt) = &mut state.prompt {
                 if let Some(answer) = prompt::handle_key(prompt, *key) {
+                    if prompt.tag == "palette" && answer == Answer::Cancelled {
+                        state.prompt = None;
+                        return vec![];
+                    }
                     let done = if let Some(key) = prompt.chosen_key(&answer) {
                         Msg::Key(key)
                     } else {
@@ -743,7 +755,7 @@ fn global_key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
         Some(Action::ViewSync) => Msg::Go(ViewId::Sync),
         Some(Action::Quit) => Msg::Quit,
         Some(Action::SyncNow) if state.shared.sync == SyncIndicator::NoRemote => {
-            state.shared.message = Some(Message::info("this store has no remote"));
+            state.shared.message = Some(Message::notice("this store has no remote"));
             return vec![];
         }
         Some(Action::SyncNow) => return vec![Effect::Job(Job::Sync)],
@@ -818,16 +830,29 @@ fn content_area(mut area: Rect) -> Rect {
     area
 }
 
+fn open_prompt(state: &State) -> Option<&Prompt> {
+    state
+        .prompt
+        .as_ref()
+        .or_else(|| state.preview.as_ref()?.destination.as_ref())
+}
+
+/// Content dimensions for views that page through physical terminal rows.
+pub fn body_area(state: &State) -> Rect {
+    let (width, height) = state.shared.size;
+    frame_parts(state, Rect::new(0, 0, width, height)).body
+}
+
 pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
     let area = content_area(area);
     let theme = &state.shared.theme;
     let mut footer = vec![];
     let mut details = vec![];
-    if let Some(msg) = &state.shared.message
-        && msg.display != MessageDisplay::Shortcuts
-    {
+    if let Some(msg) = &state.shared.message {
         let marker = if msg.error {
             Span::styled("! ", theme.error())
+        } else if msg.display == MessageDisplay::Notice {
+            Span::styled(if theme.ascii { "* " } else { "• " }, theme.dim())
         } else {
             Span::styled(
                 if theme.ascii { "ok " } else { "✓ " },
@@ -859,15 +884,17 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
             }];
         }
     }
+    let reserved = open_prompt(state).map_or(0, |_| 3);
     let status_height = u16::try_from(footer.len())
         .unwrap_or(u16::MAX)
-        .min(area.height);
+        .min(area.height.saturating_sub(reserved));
     let space = area.height - status_height;
-    let hints_height = u16::from(space >= 6);
+    // The compact archive footer is itself the hint row. Its controls line and back/details
+    // hint must leave the rest of a short terminal available for reading a recovery path.
+    let hints_height =
+        u16::from(space >= 6 && (details.is_empty() || open_prompt(state).is_some()));
     let header_height = u16::from(space >= 7);
-    let composer_height = state
-        .prompt
-        .as_ref()
+    let composer_height = open_prompt(state)
         .map_or(0, Prompt::height)
         .min(space - header_height - hints_height);
     let [header, body, status, composer, hints] = Layout::vertical([
@@ -909,45 +936,37 @@ fn header(state: &State, frame: &mut Frame, area: Rect) {
     let width = area
         .width
         .saturating_sub(right.width() as u16 + u16::from(right.width() > 0));
-    let mut left = Line::from(vec![
-        Span::styled(
-            "noted",
-            theme.accent().add_modifier(ratatui::style::Modifier::BOLD),
-        ),
-        Span::styled(format!("  {}  ", state.shared.store_name), theme.dim()),
-    ]);
+    let mut left = Line::from(Span::styled(
+        "noted",
+        theme.accent().add_modifier(ratatui::style::Modifier::BOLD),
+    ));
+    let name = format!("{:?}", state.view);
+    let store_width = usize::from(width).saturating_sub(left.width() + name.len() + 4);
+    if store_width > 1 && !state.shared.store_name.is_empty() {
+        left.push_span(Span::styled(
+            format!(
+                "  {}",
+                theme.truncate(&state.shared.store_name, store_width)
+            ),
+            theme.dim(),
+        ));
+    }
+    left.push_span("  ");
     let location = match state.view {
         ViewId::Todos => format!("Todos{}{:?}", theme.separator(), state.todos.tab()),
         ViewId::Item => state.item.title().map_or_else(
             || "Item".to_string(),
             |t| format!("Item{}{t}", theme.separator()),
         ),
-        view => format!("{view:?}"),
+        _ => name,
     };
-    left.push_span(location);
-    let clipped = left.width() > usize::from(width);
-    frame.render_widget(
-        left,
-        Rect {
-            width: width.saturating_sub(u16::from(clipped)),
-            ..area
-        },
-    );
-    if clipped && width > 0 {
-        frame.render_widget(
-            Line::from(theme.ellipsis()),
-            Rect::new(area.x + width - 1, area.y, 1, area.height),
-        );
-    }
+    left.push_span(theme.truncate(&location, usize::from(width).saturating_sub(left.width())));
+    frame.render_widget(left, Rect { width, ..area });
     frame.render_widget(right.right_aligned(), area);
 }
 
 fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
-    if let Some(p) = state
-        .prompt
-        .as_ref()
-        .or_else(|| state.preview.as_ref()?.destination.as_ref())
-    {
+    if let Some(p) = open_prompt(state) {
         return if matches!(p.kind, prompt::PromptKind::Confirm) {
             vec![("y", "yes"), ("enter", "no"), ("esc", "cancel")]
         } else {
@@ -957,24 +976,45 @@ fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
     if state.preview.is_some() {
         return vec![("j/k", "scroll"), ("s", "save"), ("esc", "back")];
     }
-    if state.view == ViewId::Editor {
-        return views::editor::hints(state);
-    }
     let available = keymap::available(state);
-    let priority = [
-        (Action::AddSibling, "add"),
-        (Action::AddStage, "add stage"),
-        (Action::AddTodo, "todo"),
-        (Action::Edit, "edit"),
-        (Action::Tick, "tick"),
-        (Action::Open, "open"),
-        (Action::ViewSearch, "search"),
-        (Action::Back, "back"),
-        (Action::Palette, "commands"),
-        (Action::ViewHelp, "help"),
-    ];
+    use Action::*;
+    let priority: &[(Action, &str)] = match state.view {
+        ViewId::Tree => &[
+            (AddSibling, "add"),
+            (AddTodo, "todo"),
+            (Edit, "edit"),
+            (Tick, "tick"),
+            (ViewSearch, "search"),
+        ],
+        ViewId::Item => &[
+            (Edit, "edit"),
+            (Tick, "tick"),
+            (NextTab, "region"),
+            (OpenLink, "open"),
+            (Back, "back"),
+        ],
+        ViewId::Todos => &[
+            (Edit, "edit"),
+            (Tick, "tick"),
+            (NextTab, "next tab"),
+            (Sort, "sort"),
+            (FilterTag, "filter"),
+        ],
+        ViewId::Search => &[(Open, "open"), (Back, "back")],
+        ViewId::Sync => &[
+            (SyncNow, "sync"),
+            (Open, "show"),
+            (Restore, "restore"),
+            (Back, "back"),
+        ],
+        ViewId::Help => &[(Down, "scroll"), (Back, "back")],
+        ViewId::Editor => return views::editor::hints(state),
+    };
     priority
-        .into_iter()
+        .iter()
+        .copied()
+        .chain([(ViewHelp, "help")])
+        .filter(|(action, _)| state.view != ViewId::Item || state.item.shows_binding(*action))
         .filter_map(|(action, label)| {
             let (_, key) = available.iter().find(|(b, _)| b.action == action)?;
             let key = match *key {
@@ -982,6 +1022,8 @@ fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
                 "Enter" => "enter",
                 "Esc" => "esc",
                 "Ctrl-P" => "ctrl-p",
+                "Tab" => "tab",
+                "Down" => "down",
                 key => key,
             };
             Some((key, label))
@@ -1013,7 +1055,7 @@ fn hint_line(state: &State, width: u16) -> Line<'static> {
         line.push_span(Span::styled(format!(" {label}"), theme.dim()));
     }
     if let Some((key, label)) = last
-        && key.len() + label.len() + 1 <= usize::from(width)
+        && key.len() + label.len() < usize::from(width)
     {
         if !line.spans.is_empty() {
             line.push_span(Span::styled(sep, theme.dim()));
@@ -1028,11 +1070,11 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
     let parts = frame_parts(state, frame.area());
     header(state, frame, parts.header);
     if let Some(preview) = &state.preview {
-        preview.draw(&state.shared.theme, frame, parts.body, &parts.details);
+        preview.draw(frame, parts.body, &parts.details);
     } else {
         body_view(state, frame, parts.body);
     }
-    if let Some(prompt) = &state.prompt {
+    if let Some(prompt) = open_prompt(state) {
         prompt::draw(prompt, &state.shared.theme, frame, parts.composer);
     }
     frame.render_widget(Paragraph::new(parts.footer), parts.status);
@@ -1359,10 +1401,6 @@ impl State {
         let mut state = State::default();
         state.shared.actor.clone_from(&opts.actor);
         state.shared.theme.ascii = opts.ascii;
-        state.shared.message = Some(Message {
-            display: MessageDisplay::Shortcuts,
-            ..Message::info(keymap::navigation_hint())
-        });
         if has_remote {
             state.shared.sync = SyncIndicator::Unknown;
         }
@@ -1559,12 +1597,50 @@ pub fn render_to_string(state: &State, width: u16, height: u16) -> String {
     render_frame(state, width, height, view)
 }
 
-fn render_frame(state: &State, width: u16, height: u16, draw: fn(&State, &mut Frame)) -> String {
+fn render_buffer(
+    state: &State,
+    width: u16,
+    height: u16,
+    draw: fn(&State, &mut Frame),
+) -> ratatui::buffer::Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("in-memory backend");
     let mut sized = state.clone();
     sized.shared.size = (width, height);
     terminal.draw(|f| draw(&sized, f)).expect("in-memory frame");
-    let buf = terminal.backend().buffer();
+    terminal.backend().buffer().clone()
+}
+
+/// Record consecutive cell runs with their foreground, background and modifiers on each row.
+pub fn render_styled(state: &State, width: u16, height: u16) -> String {
+    use std::fmt::Write as _;
+    let buf = render_buffer(state, width, height, view);
+    let mut result = String::new();
+    for y in 0..height {
+        let mut x = 0;
+        while x < width {
+            let start = x;
+            let style = buf[(x, y)].style();
+            let mut text = String::new();
+            while x < width && buf[(x, y)].style() == style {
+                text.push_str(buf[(x, y)].symbol());
+                x += 1;
+            }
+            writeln!(
+                result,
+                "{y}:{start}..{x} {:?}/{:?} {:?} {:?}",
+                style.fg.unwrap_or_default(),
+                style.bg.unwrap_or_default(),
+                style.add_modifier,
+                text.trim_end()
+            )
+            .expect("String write");
+        }
+    }
+    result
+}
+
+fn render_frame(state: &State, width: u16, height: u16, draw: fn(&State, &mut Frame)) -> String {
+    let buf = render_buffer(state, width, height, draw);
     let mut rows = Vec::new();
     for y in 0..height {
         let mut row = String::new();
@@ -1582,6 +1658,44 @@ fn render_frame(state: &State, width: u16, height: u16, draw: fn(&State, &mut Fr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_end_uses_the_compact_body_with_a_recovery_error() {
+        let mut state = State::default();
+        let text = (0..80)
+            .map(|n| format!("archive line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        state.preview = Some(crate::widgets::archive::Preview::new(
+            Hash::of(text.as_bytes()),
+            text,
+            32,
+        ));
+        state.shared.message = Some(Message::error(format!(
+            "draft retained at {}last.md",
+            "/directory".repeat(45)
+        )));
+        update(
+            &mut state,
+            Msg::Resize {
+                width: 32,
+                height: 7,
+            },
+        );
+        let press = |code| Msg::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        update(&mut state, press(KeyCode::End));
+        let frame = render_to_string(&state, 32, 7);
+        assert!(frame.contains("archive line 79") && frame.contains("m: read error details"));
+        update(&mut state, press(KeyCode::Char('m')));
+        update(&mut state, press(KeyCode::End));
+        assert!(
+            render_to_string(&state, 32, 7)
+                .replace('\n', "")
+                .contains("last.md")
+        );
+        update(&mut state, press(KeyCode::Esc));
+        assert_eq!(render_to_string(&state, 32, 7), frame);
+    }
 
     #[test]
     fn input_and_quit_while_snapshot_is_blocked() {

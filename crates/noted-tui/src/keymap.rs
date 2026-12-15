@@ -19,6 +19,14 @@ pub enum Action {
     First,
     /// Go to the last row.
     Last,
+    /// Scroll by a page.
+    PageUp,
+    /// Scroll forward by a page.
+    PageDown,
+    /// Pan a conflict detail to the left.
+    PanLeft,
+    /// Pan a conflict detail to the right.
+    PanRight,
     /// Open the selected item, link or conflict.
     Open,
     /// Return to the view before this one, or close what is open.
@@ -147,6 +155,49 @@ pub const BINDINGS: &[Binding] = &[
         "collapse, or go to the parent",
     ),
     bind("l Right", Action::Expand, Scope::Views(TREE), "expand"),
+    bind("Up", Action::Up, Scope::Views(&[ViewId::Help]), "scroll up"),
+    bind(
+        "Down",
+        Action::Down,
+        Scope::Views(&[ViewId::Help]),
+        "scroll down",
+    ),
+    bind(
+        "Home",
+        Action::First,
+        Scope::Views(&[ViewId::Help]),
+        "first line",
+    ),
+    bind(
+        "End",
+        Action::Last,
+        Scope::Views(&[ViewId::Help]),
+        "last line",
+    ),
+    bind(
+        "PageUp",
+        Action::PageUp,
+        Scope::Views(&[ViewId::Sync, ViewId::Help]),
+        "previous page",
+    ),
+    bind(
+        "PageDown",
+        Action::PageDown,
+        Scope::Views(&[ViewId::Sync, ViewId::Help]),
+        "next page",
+    ),
+    bind(
+        "Left",
+        Action::PanLeft,
+        Scope::Views(SYNC),
+        "scroll detail left",
+    ),
+    bind(
+        "Right",
+        Action::PanRight,
+        Scope::Views(SYNC),
+        "scroll detail right",
+    ),
     bind("Enter", Action::Open, Scope::Views(LISTS), "open"),
     bind("Esc", Action::Back, Scope::Global, "back"),
     bind(
@@ -337,6 +388,8 @@ fn lookup(key: KeyEvent, applies: impl Fn(Scope) -> bool) -> Option<Action> {
         KeyCode::Char(c) => c.encode_utf8(&mut buf),
         KeyCode::Down => "Down",
         KeyCode::Up => "Up",
+        KeyCode::PageUp => "PageUp",
+        KeyCode::PageDown => "PageDown",
         KeyCode::Left => "Left",
         KeyCode::Right => "Right",
         KeyCode::Home => "Home",
@@ -356,6 +409,9 @@ fn lookup(key: KeyEvent, applies: impl Fn(Scope) -> bool) -> Option<Action> {
 
 /// The bindings that apply in a view, its own first, then the global ones; what Help lists.
 pub fn bindings_for(view: ViewId) -> Vec<&'static Binding> {
+    if view == ViewId::Editor {
+        return vec![];
+    }
     BINDINGS
         .iter()
         .filter(|b| matches!(b.scope, Scope::Views(views) if views.contains(&view)))
@@ -363,14 +419,10 @@ pub fn bindings_for(view: ViewId) -> Vec<&'static Binding> {
         .collect()
 }
 
-/// Bindings with an executable key, after the current input and selection take their keys.
+/// Bindings with an executable key after the current text field takes its input.
 pub fn available(state: &crate::State) -> Vec<(&'static Binding, &'static str)> {
-    if state.view == ViewId::Editor {
-        return vec![];
-    }
     bindings_for(state.view)
         .into_iter()
-        .filter(|b| state.view != ViewId::Item || state.item.shows_binding(b.action))
         .filter_map(|binding| {
             let key = binding.keys.split_whitespace().find(|k| {
                 state.view != ViewId::Search || (k.chars().count() > 1 && *k != "Space")
@@ -388,6 +440,8 @@ pub fn press(key: &str) -> Option<KeyEvent> {
         "Enter" => KeyCode::Enter,
         "Esc" => KeyCode::Esc,
         "Up" => KeyCode::Up,
+        "PageUp" => KeyCode::PageUp,
+        "PageDown" => KeyCode::PageDown,
         "Down" => KeyCode::Down,
         "Home" => KeyCode::Home,
         "End" => KeyCode::End,
@@ -400,26 +454,6 @@ pub fn press(key: &str) -> Option<KeyEvent> {
         _ => return None,
     };
     Some(KeyEvent::new(code, KeyModifiers::NONE))
-}
-
-pub(crate) fn navigation_hint() -> String {
-    BINDINGS
-        .iter()
-        .filter(|b| {
-            b.scope == Scope::Global
-                && matches!(
-                    b.action,
-                    Action::ViewTree
-                        | Action::ViewTodos
-                        | Action::ViewSearch
-                        | Action::ViewSync
-                        | Action::ViewHelp
-                        | Action::Quit
-                )
-        })
-        .map(|b| format!("{} {}", b.keys, b.help))
-        .collect::<Vec<_>>()
-        .join("   ")
 }
 
 #[cfg(test)]

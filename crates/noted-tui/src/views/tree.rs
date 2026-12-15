@@ -330,7 +330,7 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
                 .as_ref()
                 .filter(|d| d.item.id == id && d.hash == entry.hash)
             else {
-                state.shared.message = Some(Message::info("loading item; try again"));
+                state.shared.message = Some(Message::notice("loading item; try again"));
                 return vec![Effect::LoadItem(id)];
             };
             if action == Action::OpenLink {
@@ -391,7 +391,7 @@ fn links(detail: &ItemDetail) -> (Vec<String>, Vec<Effect>) {
 
 /// Draws visible rows, keeping the selected row on screen, and an optional item preview.
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
-    let tree_area = if area.width >= 70 {
+    let tree_area = if state.shared.size.0 >= 70 {
         let [tree, preview] =
             Layout::horizontal([Constraint::Percentage(58), Constraint::Fill(1)]).areas(area);
         let mut content = Vec::new();
@@ -422,6 +422,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             Paragraph::new(content).wrap(Wrap { trim: false }).block(
                 Block::default()
                     .borders(Borders::LEFT)
+                    .border_style(state.shared.theme.dim())
                     .border_set(border)
                     .title("Preview"),
             ),

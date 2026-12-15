@@ -1635,6 +1635,7 @@ impl State { pub fn new(snapshot: Snapshot, opts: &TuiOptions, has_remote: bool)
 pub fn snapshot(store: &Store) -> anyhow::Result<Snapshot>;
 pub fn perform(store: &Store, actor: &str, effect: &Effect) -> Option<Msg>;   // Reload, LoadItem, Op; else None
 pub fn drive(state: &mut State, store: &Store, msgs: impl IntoIterator<Item = Msg>) -> Vec<Effect>;   // test helper
+pub fn render_styled(state: &State, width: u16, height: u16) -> String; // per-row runs of styled cells
 pub fn render_to_string(state: &State, width: u16, height: u16) -> String;                            // test helper
 
 // views/{tree,todos,item,search,sync,help}.rs: the same three items in each
@@ -1665,9 +1666,9 @@ impl Worker {
 
 // keymap.rs: the one table that the views and Help read
 pub enum Action { Up, Down, Collapse, Expand, First, Last, Open, Back, AddSibling, AddStage, AddChild, AddTodo,
-                  Rename, Edit, Tick, SetStatus, Move, ReorderDown, ReorderUp, Delete, OpenLink, CopyLink,
+                  Rename, Edit, ExternalEdit, Tick, SetStatus, Move, ReorderDown, ReorderUp, Delete, OpenLink, CopyLink,
                   SyncNow, NextTab, PrevTab, Sort, FilterTag, EditTags, Archive, Restore,
-                  ViewTree, ViewTodos, ViewSearch, ViewSync, ViewHelp, Quit }   // Copy
+                  ViewTree, ViewTodos, ViewSearch, ViewSync, ViewHelp, Palette, PageUp, PageDown, PanLeft, PanRight, Quit }   // Copy
 pub enum Scope { Global, Views(&'static [ViewId]) }                      // Copy
 pub struct Binding { pub keys: &'static str, pub action: Action, pub scope: Scope, pub help: &'static str }
 pub const BINDINGS: &[Binding];           // the keys of §9
@@ -1689,7 +1690,7 @@ pub fn editor_command(visual: Option<&OsStr>, editor: Option<&OsStr>) -> io::Res
 pub fn run_editor(path: &Path) -> io::Result<()>;
 
 // theme.rs
-pub struct Theme { pub ascii: bool }      // Copy, Default
+pub struct Theme { pub ascii: bool, pub no_color: bool }      // Copy, Default
 impl Theme {
     pub fn stage(&self, status: StageStatus) -> &'static str;            // ○ ◐ ⊘ ● ⊖   or   [ ] [~] [!] [x] [-]
     pub fn todo(&self, state: TodoState, active: bool, blocked: bool) -> &'static str;
@@ -1709,7 +1710,7 @@ pub fn bar(progress: Progress, cells: u16, theme: &Theme) -> String;     // "▰
 pub fn label(progress: Progress) -> String;                              // "3/5"; empty for 0/0
 
 // widgets/prompt.rs
-pub struct Prompt { pub owner: ViewId, pub tag: &'static str, pub title: String, pub kind: PromptKind }
+pub struct Prompt { pub owner: ViewId, pub tag: &'static str, pub title: String, pub kind: PromptKind, /* private filter and palette keys */ }
 pub enum PromptKind {
     Line { text: String, cursor: usize },                                // cursor: a character index
     Confirm,
@@ -1746,6 +1747,9 @@ Rules of the TUI:
   Until a renderer is implemented the frame shows the view name. An implemented view adds
   `pub(crate) const READY: bool = true;` in its `impl XState` to enable its `draw` in place.
   `OpenItem` switches views and requests `LoadItem`; the Item view receives both messages.
+  `OpenEditor` switches views with the displayed id and hash. Editor receives every unclaimed
+  key without global fallback and whole `Paste` messages. It can use `WriteDraft` or return
+  unsaved text for the event loop to retain and report on interruption.
 * `handle` returns `None` for a key the view has no use for. For other messages `None` and
   `Some(vec![])` mean the same.
 * Mutations go through `Effect::Op` (D20): the event loop calls `ops` with `shared.actor` and
@@ -2162,7 +2166,7 @@ outcome alongside an existing error without replacing its recovery path.
 
 **Changed:** (UI-4) Search keeps printable characters, including `?`, in the query. `F1`
 opens Search Help; the Search footer lists its own shortcuts and `Esc` from Help resumes the query.
-The initial hint follows the view; clearing the status message suppresses the hint as well.
+The initial hint follows the view. **Changed (v1.1):** the hint row is independent of the last message; clearing a message leaves the current view’s hints.
 
 **Changed:** (UI-7) Following an item link remembers the source item and selected link. `Esc`
 loads its current version and restores the selection if still present; another `Esc` goes back again.

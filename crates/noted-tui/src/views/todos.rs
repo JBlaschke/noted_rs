@@ -357,8 +357,8 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         tabs.push_str(&format!("  #{tag}"));
     }
     let mut lines = vec![Line::from(tabs)];
-    let width = usize::from(area.width);
-    let compact = width < 80;
+    let width = usize::from(area.width.saturating_sub(2));
+    let compact = state.shared.size.0 < 80;
     let glyph_width = if theme.ascii { 3 } else { 1 };
     let title = if compact {
         width.saturating_sub(glyph_width + usize::from(progress::CELLS) + 7 + 3)
@@ -392,9 +392,12 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         }
         parts.join(" ")
     };
-    lines.push(Line::from(format_row([
-        "", "Title", "Bar", "Done", "Stage", "Due", "Tags",
-    ])));
+    lines.push(theme.row(
+        false,
+        Line::from(format_row([
+            "", "Title", "Bar", "Done", "Stage", "Due", "Tags",
+        ])),
+    ));
     let rows = state.shared.index.todos(&table.filter);
     let pos = selected(&rows, table.selected);
     let details = if compact && area.height >= 6 {

@@ -35,7 +35,7 @@ pub enum PromptKind {
         /// The cursor as a character index into `text`.
         cursor: usize,
     },
-    /// A question. `y` or `Enter` answers `Answer::Yes`; `n` cancels.
+    /// A question. Only `y`/`Y` confirms; Enter and `n` cancel.
     Confirm,
     /// A list to choose from. `Enter` answers `Answer::Choice`.
     Choice {
@@ -209,11 +209,11 @@ pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
             let visible = matching(options, &prompt.filter);
             let last = visible.len().saturating_sub(1);
             match key.code {
-                KeyCode::Char('k') if prompt.keys.is_empty() => {
+                KeyCode::Char('k') if prompt.keys.is_empty() && prompt.filter.is_empty() => {
                     *selected = selected.saturating_sub(1)
                 }
                 KeyCode::Up => *selected = selected.saturating_sub(1),
-                KeyCode::Char('j') if prompt.keys.is_empty() => {
+                KeyCode::Char('j') if prompt.keys.is_empty() && prompt.filter.is_empty() => {
                     *selected = selected.saturating_add(1).min(last)
                 }
                 KeyCode::Down => *selected = selected.saturating_add(1).min(last),
