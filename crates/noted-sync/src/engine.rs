@@ -1,16 +1,22 @@
 //! The sync loop: pull, merge, push, repeat on a stale push (§7.2).
 
-// Stub of WP-00: WP-42 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
-use std::path::PathBuf;
-
-use noted_core::config::BlobPolicy;
-use noted_core::{DocPath, ItemId, Store, StoreError};
+use noted_core::config::{self, BlobPolicy, LocalConfig, StoreConfig};
+use noted_core::{
+    BlobMeta, DocKind, DocPath, Expect, Hash, Item, ItemId, Store, StoreError, Workflow, limits,
+    merge3, proto,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::conflicts::Parked;
-use crate::remote::{Remote, RemoteError};
+use crate::remote::{Remote, RemoteError, protocol};
+use crate::state::{self, DocState, SyncState, invalid};
+
+mod checkpoint;
+pub(crate) use checkpoint::ensure_park_complete;
+use checkpoint::{Checkpoint, Step};
 
 /// How to sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,8 +42,7 @@ pub struct SyncReport {
     pub parked: Vec<Parked>,
     /// The number of pull-and-push rounds.
     pub rounds: u32,
-    /// Docs that still differ from the server after the last round (every push of the last
-    /// allowed round that was stale). Empty after a complete sync.
+    /// Local/base differences at completion, plus any unresolved stale pushes of the last round.
     pub pending: Vec<DocPath>,
     /// What happened per doc, in the order it happened.
     pub actions: Vec<SyncAction>,
@@ -144,10 +149,664 @@ pub fn sync(
     remote: &dyn Remote,
     opts: &SyncOptions,
 ) -> Result<SyncReport, SyncError> {
-    todo!()
+    let _lock = state::lock(store)?;
+    let info = remote.info()?;
+    check_info(
+        &info,
+        Some(
+            store
+                .config()
+                .map_err(|e| doc_error(&DocPath::config(), e))?
+                .id,
+        ),
+    )?;
+    let url = crate::remote::base_url(remote.url())?;
+    let mut state = SyncState::load(store)?.unwrap_or_else(|| SyncState {
+        schema: 1,
+        remote: url.clone(),
+        store_id: info.store_id,
+        last_seq: 0,
+        last_sync: None,
+        docs: BTreeMap::new(),
+    });
+    check_info(&info, Some(state.store_id))?;
+    let marker = store.state_dir().join("sync/rescan");
+    let rescan = marker.try_exists()? || state.remote != url || info.seq < state.last_seq;
+    if rescan && !opts.dry_run {
+        // Neither a newly saved per-doc base nor a growing rebuilt head may hide an
+        // interrupted rescan. The marker is retired only after committing its new cursor.
+        noted_core::store::fsio::write_atomic(&marker, b"")?;
+    }
+    state.remote = url;
+    let mut run = Run {
+        store,
+        remote,
+        opts,
+        state,
+        projected: BTreeMap::new(),
+        bases: BTreeMap::new(),
+        report: SyncReport {
+            dry_run: opts.dry_run,
+            ..Default::default()
+        },
+    };
+    run.recover()?;
+    for round in 1..=limits::MAX_SYNC_ROUNDS {
+        run.report.rounds = round;
+        let rebuilding = rescan && round == 1;
+        let seq = run.pull(rebuilding)?;
+        run.report.pending.clear();
+        run.push()?;
+        run.state.last_seq = seq;
+        if rebuilding && !opts.dry_run {
+            run.save()?;
+            std::fs::remove_file(&marker)?;
+        }
+        if run.report.pending.is_empty() {
+            break;
+        }
+        run.save()?;
+    }
+    if !opts.dry_run && opts.blobs == BlobPolicy::Eager {
+        run.fetch_blobs()?;
+    }
+    let mut remaining = differences(&run.local_hashes()?, Some(&run.state));
+    remaining.extend(run.report.pending.drain(..));
+    run.report.pending = remaining.into_iter().collect();
+    if !opts.dry_run {
+        run.state.last_sync = Some(jiff::Timestamp::now());
+        run.save()?;
+    }
+    Ok(run.report)
 }
 
 /// The sync state of the store. Contacts no server.
 pub fn status(store: &Store) -> Result<SyncStatus, SyncError> {
-    todo!()
+    let _lock = state::lock(store)?;
+    let cfg = LocalConfig::load(store.dir()).map_err(|_| {
+        invalid(
+            &store.state_dir().join("local.toml"),
+            "invalid local configuration",
+        )
+    })?;
+    let state = SyncState::load(store)?;
+    let local = store.list()?.into_iter().collect();
+    let pending = differences(&local, state.as_ref());
+    Ok(SyncStatus {
+        remote: cfg
+            .remote
+            .map(|r| crate::remote::base_url(&r.url))
+            .transpose()?,
+        last_sync: state.as_ref().and_then(|s| s.last_sync),
+        last_seq: state.map_or(0, |s| s.last_seq),
+        pending: pending.into_iter().collect(),
+        parked: crate::conflicts::list(store)?,
+    })
+}
+
+pub(crate) fn check_info(info: &proto::Info, local: Option<ItemId>) -> Result<(), SyncError> {
+    for (what, found, supported) in [
+        ("protocol", info.protocol, proto::PROTOCOL),
+        ("schema", info.schema, config::SCHEMA),
+    ] {
+        if found != supported {
+            return Err(SyncError::Unsupported {
+                what,
+                found,
+                supported,
+            });
+        }
+    }
+    if let Some(local) = local
+        && info.store_id != local
+    {
+        return Err(SyncError::WrongStore {
+            local,
+            remote: info.store_id,
+        });
+    }
+    Ok(())
+}
+
+fn doc_error(path: &DocPath, reason: impl ToString) -> SyncError {
+    StoreError::Invalid {
+        path: path.clone(),
+        reason: reason.to_string(),
+    }
+    .into()
+}
+
+fn transfer_error(path: &DocPath, error: RemoteError) -> SyncError {
+    match error {
+        RemoteError::Rejected {
+            status,
+            code,
+            message,
+        } => RemoteError::Rejected {
+            status,
+            code,
+            message: format!("{path}: {message}"),
+        }
+        .into(),
+        RemoteError::Protocol(message) => protocol(format!("{path}: {message}")).into(),
+        RemoteError::Io(e) => {
+            RemoteError::Io(std::io::Error::new(e.kind(), format!("{path}: {e}"))).into()
+        }
+        other => other.into(),
+    }
+}
+
+// Reconciled files, including both sides of a merge, must pass the same typed readers and
+// filename checks as Store::write. The original bytes, never reserialized values, travel.
+pub(crate) fn validate(path: &DocPath, bytes: &[u8], store_id: ItemId) -> Result<(), SyncError> {
+    let err = |e| doc_error(path, e);
+    if bytes.len() as u64 > limits::MAX_DOC_BYTES {
+        return Err(doc_error(path, "exceeds document size limit"));
+    }
+    match path.kind() {
+        DocKind::Config => {
+            let id = StoreConfig::parse(bytes).map_err(err)?.id;
+            if id != store_id {
+                return Err(SyncError::WrongStore {
+                    local: store_id,
+                    remote: id,
+                });
+            }
+        }
+        DocKind::Workflow => {
+            Workflow::parse(bytes).map_err(err)?;
+        }
+        DocKind::Item => {
+            let item = Item::parse(bytes).map_err(err)?;
+            if Some(item.id) != path.item_id() {
+                return Err(doc_error(path, "id must match the file name"));
+            }
+            if let Some(problem) = item.validate().first() {
+                return Err(doc_error(path, problem));
+            }
+        }
+        DocKind::BlobMeta => {
+            let meta = BlobMeta::parse(bytes).map_err(err)?;
+            if Some(meta.sha256) != path.blob_hash() {
+                return Err(doc_error(path, "blob hash must match the file name"));
+            }
+        }
+        DocKind::Events => (),
+    }
+    Ok(())
+}
+
+type Doc = Option<(Vec<u8>, Hash)>;
+
+// Store::list refreshes .noted/index.json. For a dry run enumerate candidate names only;
+// DocPath and Store::read still do all exact path checks, bounded reads and hashing.
+fn readonly_hashes(store: &Store) -> Result<BTreeMap<DocPath, Hash>, SyncError> {
+    let mut dirs = vec![store.dir().to_owned()];
+    let mut hashes = BTreeMap::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(store.dir())
+                .map_err(std::io::Error::other)?;
+            let Some(name) = rel.to_str() else {
+                continue;
+            };
+            let ty = entry.file_type()?;
+            if ty.is_dir()
+                && (matches!(name, "items" | "workflows" | "blobs")
+                    || name.strip_prefix("blobs/").is_some_and(|s| {
+                        s.len() == 2
+                            && s.bytes()
+                                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    }))
+            {
+                dirs.push(path);
+            } else if ty.is_file()
+                && let Ok(p) = DocPath::parse(name)
+                && let Some((_, h)) = store.read(&p).map_err(|e| doc_error(&p, e))?
+            {
+                hashes.insert(p, h);
+            }
+        }
+    }
+    Ok(hashes)
+}
+
+fn hash(doc: &Doc) -> Option<Hash> {
+    doc.as_ref().map(|(_, h)| *h)
+}
+
+fn inconsistent(attempts: &mut BTreeMap<DocPath, u32>, p: &DocPath) -> Result<(), SyncError> {
+    let count = attempts.entry(p.clone()).or_default();
+    *count += 1;
+    if *count >= limits::MAX_SYNC_ROUNDS {
+        return Err(protocol(format!(
+            "{p}: document repeatedly differs from the change feed"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+fn differences(local: &BTreeMap<DocPath, Hash>, state: Option<&SyncState>) -> BTreeSet<DocPath> {
+    let Some(state) = state else {
+        return local.keys().cloned().collect();
+    };
+    let mut pending: BTreeSet<_> = local
+        .iter()
+        .filter(|(p, h)| state.docs.get(*p).map(|b| b.hash) != Some(**h))
+        .map(|(p, _)| p.clone())
+        .collect();
+    pending.extend(
+        state
+            .docs
+            .keys()
+            .filter(|p| !local.contains_key(*p))
+            .cloned(),
+    );
+    pending
+}
+
+fn read_remote(remote: &dyn Remote, path: &DocPath) -> Result<Doc, SyncError> {
+    let doc = remote.get_doc(path).map_err(|e| transfer_error(path, e))?;
+    if let Some((bytes, h)) = &doc {
+        if bytes.len() as u64 > limits::MAX_DOC_BYTES {
+            return Err(doc_error(path, "exceeds document size limit"));
+        }
+        if Hash::of(bytes) != *h {
+            return Err(doc_error(path, "remote bytes do not match their hash"));
+        }
+    }
+    Ok(doc)
+}
+
+pub(crate) fn fetch(remote: &dyn Remote, path: &DocPath, id: ItemId) -> Result<Doc, SyncError> {
+    let doc = read_remote(remote, path)?;
+    if let Some((bytes, _)) = &doc {
+        validate(path, bytes, id)?;
+    } else if path.kind() == DocKind::Config {
+        return Err(doc_error(path, "server marker is missing"));
+    }
+    Ok(doc)
+}
+
+struct Run<'a> {
+    store: &'a Store,
+    remote: &'a dyn Remote,
+    opts: &'a SyncOptions,
+    state: SyncState,
+    // Only dry runs retain projected bytes. A subsequent page or push sees the simulated writes.
+    projected: BTreeMap<DocPath, Doc>,
+    bases: BTreeMap<DocPath, Option<Vec<u8>>>,
+    report: SyncReport,
+}
+
+impl Run<'_> {
+    fn save(&self) -> Result<(), SyncError> {
+        if !self.opts.dry_run {
+            self.state.save_locked(self.store)?;
+        }
+        Ok(())
+    }
+
+    fn local(&self, p: &DocPath) -> Result<Doc, SyncError> {
+        if let Some(doc) = self.projected.get(p) {
+            return Ok(doc.clone());
+        }
+        self.store.read(p).map_err(|e| doc_error(p, e))
+    }
+
+    fn base_hash(&self, p: &DocPath) -> Option<Hash> {
+        self.state.docs.get(p).map(|b| b.hash)
+    }
+
+    fn base_bytes(&self, p: &DocPath) -> Result<Option<Vec<u8>>, SyncError> {
+        let Some(expected) = self.base_hash(p) else {
+            return Ok(None);
+        };
+        let bytes = match self.bases.get(p) {
+            Some(b) => b.clone(),
+            None => state::read_base(self.store, p)?,
+        };
+        if bytes.as_deref().map(Hash::of) != Some(expected) {
+            return Err(invalid(
+                Path::new(p.as_str()),
+                "missing or incorrect sync base",
+            ));
+        }
+        Ok(bytes)
+    }
+
+    fn adopt(&mut self, p: &DocPath, bytes: Option<&[u8]>) -> Result<(), SyncError> {
+        if self.opts.dry_run {
+            self.bases.insert(p.clone(), bytes.map(<[u8]>::to_vec));
+        } else {
+            state::write_base_locked(self.store, p, bytes)?;
+        }
+        checkpoint::check(checkpoint::Point::Base)?;
+        self.set_base_hash(p, bytes.map(Hash::of));
+        self.save()?;
+        checkpoint::check(checkpoint::Point::State)
+    }
+
+    fn set_base_hash(&mut self, p: &DocPath, h: Option<Hash>) {
+        if let Some(hash) = h {
+            self.state.docs.insert(p.clone(), DocState { hash });
+        } else {
+            self.state.docs.remove(p);
+        }
+    }
+
+    fn record(&mut self, p: &DocPath, kind: ActionKind) {
+        match kind {
+            ActionKind::Pulled | ActionKind::DeletedLocal => self.report.pulled += 1,
+            ActionKind::Merged | ActionKind::Parked => self.report.merged += 1,
+            ActionKind::Pushed | ActionKind::DeletedRemote => self.report.pushed += 1,
+        }
+        self.report.actions.push(SyncAction {
+            path: p.clone(),
+            kind,
+        });
+    }
+
+    fn pull(&mut self, rescan: bool) -> Result<u64, SyncError> {
+        let mut cursor = if rescan { 0 } else { self.state.last_seq };
+        let mut unseen: BTreeSet<_> = if rescan {
+            self.state.docs.keys().cloned().collect()
+        } else {
+            BTreeSet::new()
+        };
+        let mut mismatches = BTreeMap::new();
+        'feed: loop {
+            let page = self.remote.changes(cursor, limits::MAX_CHANGE_PAGE)?;
+            if page.changes.len() > limits::MAX_CHANGE_PAGE
+                || (page.more && page.changes.is_empty())
+            {
+                return Err(protocol("invalid change page").into());
+            }
+            for change in &page.changes {
+                if change.seq <= cursor || change.seq > page.seq {
+                    return Err(protocol("invalid sequence in change page").into());
+                }
+                if !self.pull_path(&change.path, change.hash)? {
+                    inconsistent(&mut mismatches, &change.path)?;
+                    continue 'feed;
+                }
+                mismatches.remove(&change.path);
+                unseen.remove(&change.path);
+                cursor = change.seq;
+            }
+            if page.seq != cursor {
+                return Err(protocol("invalid page cursor").into());
+            }
+            if !page.more {
+                // A disposable journal no longer has tombstones for all the saved bases.
+                // Confirm each such absence against the live document endpoint. A concurrent
+                // recreation has to appear in the feed before its bytes can become a base.
+                while let Some(p) = unseen.pop_first() {
+                    if !self.pull_path(&p, None)? {
+                        inconsistent(&mut mismatches, &p)?;
+                        unseen.insert(p);
+                        continue 'feed;
+                    }
+                    mismatches.remove(&p);
+                }
+                if let Some(p) = mismatches.keys().next() {
+                    return Err(
+                        protocol(format!("{p}: missing revision after inconsistent GET")).into(),
+                    );
+                }
+                return Ok(cursor);
+            }
+            if !rescan && mismatches.is_empty() {
+                self.state.last_seq = cursor;
+                self.save()?;
+            }
+        }
+    }
+
+    fn pull_path(&mut self, p: &DocPath, advertised: Option<Hash>) -> Result<bool, SyncError> {
+        let base = self.base_hash(p);
+        if advertised == base {
+            return Ok(true);
+        }
+        let first = self.local(p)?;
+        let remote = if advertised.is_some() && advertised == hash(&first) {
+            first
+        } else {
+            read_remote(self.remote, p)?
+        };
+        let r = hash(&remote);
+        if r != advertised {
+            return Ok(false);
+        }
+        let bytes = remote.as_ref().map(|(b, _)| b.as_slice());
+        if let Some(b) = bytes {
+            validate(p, b, self.state.store_id)?;
+        } else if p.kind() == DocKind::Config {
+            return Err(doc_error(p, "cannot delete store marker"));
+        }
+        loop {
+            // Read after GET; the conditional local write below also protects the remainder of planning.
+            let local = self.local(p)?;
+            let l = hash(&local);
+            if let Some((b, _)) = &local {
+                validate(p, b, self.state.store_id)?;
+            }
+            if l == r || (r.is_none() && l != base) {
+                self.commit_base(p, bytes)?;
+                return Ok(true);
+            }
+            let mut parked = None;
+            let (result, kind) = match (&local, bytes) {
+                (Some((local, l)), Some(remote)) if Some(*l) != base => {
+                    let merged = merge3(p.kind(), self.base_bytes(p)?.as_deref(), local, remote);
+                    let mut kind = ActionKind::Merged;
+                    if !merged.conflicts.is_empty() {
+                        kind = ActionKind::Parked;
+                        parked = Some(Parked {
+                            id: ItemId::generate().to_string(),
+                            path: p.clone(),
+                            at: jiff::Timestamp::now(),
+                            base,
+                            local: *l,
+                            remote: Hash::of(remote),
+                            conflicts: merged.conflicts,
+                        });
+                    }
+                    (Some(merged.bytes), kind)
+                }
+                (_, Some(b)) => (Some(b.to_vec()), ActionKind::Pulled),
+                (_, None) => (None, ActionKind::DeletedLocal),
+            };
+            if let Some(b) = &result {
+                validate(p, b, self.state.store_id)?;
+            }
+            if self.opts.dry_run {
+                self.projected.insert(
+                    p.clone(),
+                    result.map(|b| {
+                        let h = Hash::of(&b);
+                        (b, h)
+                    }),
+                );
+                self.adopt(p, bytes)?;
+            } else {
+                let step = Step::Pull {
+                    result: result.as_deref().map(Hash::of),
+                    since: self.store.plan_head()?,
+                    parked: parked.as_ref().map(|m| m.id.clone()),
+                };
+                let mut cp = Checkpoint::prepare(self.store, self.state.store_id, p, bytes, step)?;
+                if let (Some(meta), Some((local, _)), Some(remote)) = (&parked, &local, bytes) {
+                    crate::conflicts::park(self.store, meta, local, remote)?;
+                }
+                checkpoint::check(checkpoint::Point::Park)?;
+                let expect = l.map_or(Expect::Absent, Expect::Hash);
+                let write = match result {
+                    Some(b) => self.store.write(p, &b, expect, &self.opts.actor),
+                    None => self.store.delete(p, expect, &self.opts.actor),
+                };
+                match write {
+                    Ok(_) => (),
+                    Err(StoreError::Stale { .. }) => {
+                        cp.cancel(self.store)?;
+                        continue;
+                    }
+                    Err(e) => return Err(doc_error(p, e)),
+                }
+                checkpoint::check(checkpoint::Point::Local)?;
+                cp.confirm(self.store)?;
+                self.adopt(p, bytes)?;
+                Checkpoint::clear(self.store)?;
+            }
+            if let Some(meta) = parked {
+                self.report.parked.push(meta);
+            }
+            self.record(p, kind);
+            return Ok(true);
+        }
+    }
+
+    fn commit_base(&mut self, p: &DocPath, bytes: Option<&[u8]>) -> Result<(), SyncError> {
+        if !self.opts.dry_run {
+            Checkpoint::prepare(self.store, self.state.store_id, p, bytes, Step::Adopt)?;
+        }
+        self.adopt(p, bytes)?;
+        if !self.opts.dry_run {
+            Checkpoint::clear(self.store)?;
+        }
+        Ok(())
+    }
+
+    fn local_hashes(&self) -> Result<BTreeMap<DocPath, Hash>, SyncError> {
+        let mut local: BTreeMap<_, _> = if self.opts.dry_run {
+            readonly_hashes(self.store)?
+        } else {
+            self.store.list()?.into_iter().collect()
+        };
+        for (p, v) in &self.projected {
+            if let Some(h) = hash(v) {
+                local.insert(p.clone(), h);
+            } else {
+                local.remove(p);
+            }
+        }
+        Ok(local)
+    }
+
+    fn push(&mut self) -> Result<(), SyncError> {
+        let local = self.local_hashes()?;
+        let mut pending: Vec<_> = differences(&local, Some(&self.state)).into_iter().collect();
+        pending.sort_by_key(|p| match p.kind() {
+            DocKind::BlobMeta => 0,
+            DocKind::Config => 1,
+            DocKind::Workflow => 2,
+            DocKind::Item => 3,
+            DocKind::Events => 4,
+        });
+        let mut blobs = BTreeMap::new();
+        for p in &pending {
+            let Some(expected) = local.get(p) else {
+                continue;
+            };
+            if let Some(h) = p.blob_hash() {
+                blobs.insert(h, p);
+            } else if p.kind() == DocKind::Item
+                && let Some((bytes, h)) = self.local(p)?
+                && h == *expected
+            {
+                for resource in Item::parse(&bytes).map_err(|e| doc_error(p, e))?.resources {
+                    if let Some(blob) = resource.archive {
+                        blobs.insert(blob, p);
+                    }
+                }
+            }
+        }
+        for (h, p) in blobs {
+            self.upload_blob(p, h)?;
+        }
+        for p in pending {
+            self.push_path(&p, local.get(&p).copied())?;
+        }
+        Ok(())
+    }
+
+    fn upload_blob(&self, p: &DocPath, h: Hash) -> Result<(), SyncError> {
+        if !self.remote.has_blob(&h)? {
+            let mut file = self
+                .store
+                .open_blob(&h)?
+                .ok_or_else(|| doc_error(p, "blob bytes are missing"))?;
+            let size = file.metadata()?.len();
+            if size > limits::MAX_BLOB_BYTES {
+                return Err(doc_error(p, "blob exceeds size limit"));
+            }
+            if !self.opts.dry_run {
+                self.remote.put_blob(&h, &mut file, size)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn push_path(&mut self, p: &DocPath, planned: Option<Hash>) -> Result<(), SyncError> {
+        let local = self.local(p)?;
+        let b = self.base_hash(p);
+        // A later edit may reference a blob or description outside this round's upload plan.
+        if hash(&local) != planned || planned == b {
+            return Ok(());
+        }
+        let bytes = local.as_ref().map(|(b, _)| b.as_slice());
+        if let Some(bytes) = bytes {
+            validate(p, bytes, self.state.store_id)?;
+        } else if p.kind() == DocKind::Config {
+            return Err(doc_error(p, "cannot delete store marker"));
+        }
+        if !self.opts.dry_run {
+            let mut cp =
+                Checkpoint::prepare(self.store, self.state.store_id, p, bytes, Step::Push)?;
+            let expect = b.map_or(Expect::Absent, Expect::Hash);
+            let sent = match bytes {
+                Some(b) => self.remote.put_doc(p, b, expect),
+                None => self.remote.delete_doc(p, expect),
+            };
+            match sent {
+                Ok(w) if w.hash == hash(&local) => (),
+                Ok(_) => return Err(protocol(format!("{p}: wrong hash in write response")).into()),
+                Err(RemoteError::Stale { .. }) => {
+                    Checkpoint::clear(self.store)?;
+                    self.report.pending.push(p.clone());
+                    return Ok(());
+                }
+                Err(e) => return Err(transfer_error(p, e)),
+            }
+            cp.confirm(self.store)?;
+            self.adopt(p, bytes)?;
+            Checkpoint::clear(self.store)?;
+        } else {
+            self.set_base_hash(p, planned);
+        }
+        self.record(
+            p,
+            if bytes.is_some() {
+                ActionKind::Pushed
+            } else {
+                ActionKind::DeletedRemote
+            },
+        );
+        Ok(())
+    }
+
+    fn fetch_blobs(&self) -> Result<(), SyncError> {
+        for (p, _) in self.store.list()? {
+            if let Some(h) = p.blob_hash()
+                && !crate::remote::fetch_blob(self.store, self.remote, &h)?
+            {
+                return Err(doc_error(&p, "blob is missing on the server"));
+            }
+        }
+        Ok(())
+    }
 }
