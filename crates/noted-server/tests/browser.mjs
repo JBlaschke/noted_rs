@@ -88,7 +88,7 @@ const item = '/items/01M9SY6DNVZS8JAG15ZS5YMNRZ';
 const action = `${item}/stages/p7m2xa`;
 const select = `document.querySelector('form[action="${action}"] select')`;
 const hash = `document.querySelector('form[data-draft] [name=hash]').value`;
-const layoutErrors = new Set();
+const failures = new Set();
 const capture = new Map([['/board','board'],[item,'item'],['/todos','todos'],['/tree','tree'],[item+'/edit','edit']]);
 try {
   await mkdir(output, {recursive: true});
@@ -119,7 +119,7 @@ try {
     .map(row => '| ' + row.join(' | ') + ' |').join('\n');
   await phone.js(`document.querySelector('[name=title]').value = 'unbroken'.repeat(22);
     document.querySelector('textarea').value = ${JSON.stringify(wideTable)}; document.querySelector('form[data-draft] button').click()`);
-  await phone.until(`location.pathname === '${bodyPath}' && document.querySelector('[aria-label=Description] table')`);
+  await phone.until(`location.pathname === '${bodyPath}' && document.readyState === 'complete' && document.querySelector('[aria-label=Description] table')`);
   await phone.send('Emulation.setDeviceMetricsOverride', {width: 320, height: 844, deviceScaleFactor: 1, mobile: true});
   await phone.send('Emulation.setTouchEmulationEnabled', {enabled: true});
   const table = await phone.js(`(() => {
@@ -165,8 +165,8 @@ try {
           if (!(m.width === width && m.overflow === 0 && m.coarse === touch && !m.undersized.length &&
             m.tabs && (!touch || m.fonts) && m.checkboxes)) {
             const failure = `${path} ${width}px target ${minimum}: ${JSON.stringify(m)}`;
-            if (!layoutErrors.has(failure)) console.error(failure);
-            layoutErrors.add(failure);
+            if (!failures.has(failure)) console.error(failure);
+            failures.add(failure);
           }
         }
       }
@@ -314,7 +314,9 @@ try {
     savedHash: document.querySelector('[data-stage-row] select').form.elements.hash.value !== original})`);
   assert.deepEqual(local, {draft: 'Retain this stage draft', connected: true, originalHash: true,
     summary: 'This todo: 1/1', savedHash: true});
-  console.log('390px local Done showed done and 1/1 while the add-stage form retained its draft and hash');
+  // The v1 summary showed both the derived state and progress; state is now in the header.
+  const header = await phone.js(`document.querySelector('[data-item] header').innerText`);
+  if (!header.includes('● Done')) failures.add(`390px Phone checklist header after tick: expected ● Done alongside This todo: 1/1; got ${JSON.stringify(header)}`);
   const simple = await phone.js('location.pathname');
   await phone.go(simple);
   await phone.js(`document.querySelector('[role=checkbox]').click()`);
@@ -323,7 +325,7 @@ try {
   await phone.js(`const filter = document.querySelector('[name=q]'); filter.value = 'Pending filter';
     filter.dispatchEvent(new Event('input', {bubbles:true}));
     document.querySelector('form[action="${simple}/advance"] button').click()`);
-  await phone.until(`!document.querySelector('form[action="${simple}/advance"]')`);
+  await phone.until(`!document.querySelector('[data-item="${simple.split('/').pop()}"]')`);
   assert.equal(await phone.js(`document.querySelector('[name=q]').value`), 'Pending filter');
 
   await list.go('/todos?view=open');
@@ -351,4 +353,4 @@ try {
   await closed;
   await rm(profile, {recursive:true, force:true, maxRetries:8, retryDelay:100});
 }
-assert.equal(layoutErrors.size, 0, [...layoutErrors].join('\n'));
+assert.equal(failures.size, 0, [...failures].join('\n'));
