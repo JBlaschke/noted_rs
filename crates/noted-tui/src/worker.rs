@@ -2,10 +2,13 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use noted_core::{Expect, ItemId, Store};
+use noted_sync::{RemoteError, SyncError, SyncOptions};
 
 use crate::app::{ConflictAction, Effect, JobFailed, Msg};
 
@@ -188,6 +191,22 @@ impl StoreJobs {
         }
     }
 
+    fn sync(&self) -> Result<noted_sync::SyncReport, SyncError> {
+        let remote = noted_sync::open_remote(&self.store)?;
+        let config = noted_core::config::LocalConfig::load(self.store.dir()).map_err(|_| {
+            SyncError::State {
+                path: self.store.state_dir().join("local.toml"),
+                reason: "invalid local configuration".into(),
+            }
+        })?;
+        let options = SyncOptions {
+            dry_run: false,
+            blobs: config.remote.ok_or(SyncError::NoRemote)?.blobs,
+            actor: self.actor.clone(),
+        };
+        noted_sync::sync(&self.store, &remote, &options)
+    }
+
     fn archive(&self, id: &ItemId, resource: &str, expect: Expect) -> anyhow::Result<Vec<String>> {
         let (item, hash) = noted_core::ops::load_item(&self.store, id)?;
         anyhow::ensure!(
@@ -217,10 +236,9 @@ impl StoreJobs {
 
 impl Jobs for StoreJobs {
     fn run(&mut self, job: Job, progress: &Sender<Msg>) -> Msg {
-        // WP-44 supplies the remote-backed arms here. Do not resolve a remote on startup.
-        let unavailable = || JobFailed {
-            offline: false,
-            message: "sync is not available yet".into(),
+        let failed = |error: SyncError| JobFailed {
+            offline: matches!(error, SyncError::Remote(RemoteError::Transport(_))),
+            message: error.to_string(),
         };
         match job {
             Job::OpenBlob(hash) => self
@@ -229,14 +247,29 @@ impl Jobs for StoreJobs {
                 .unwrap_or_else(|e| Msg::Failed(e.to_string())),
             Job::Sync => {
                 let _ = progress.send(Msg::SyncStarted);
-                Msg::SyncDone(Box::new(Err(unavailable())))
+                Msg::SyncDone(Box::new(self.sync().map_err(failed)))
             }
-            Job::Status => Msg::SyncStatus(Box::new(Err(unavailable()))),
-            Job::Conflict { id, action } => Msg::ConflictDone {
-                id,
-                action,
-                result: Err(unavailable()),
-            },
+            Job::Status => {
+                Msg::SyncStatus(Box::new(noted_sync::status(&self.store).map_err(failed)))
+            }
+            Job::Conflict { id, action } => {
+                let result = match action {
+                    ConflictAction::Show => {
+                        noted_sync::read_conflict(&self.store, &id).map(|c| Some(Box::new(c)))
+                    }
+                    ConflictAction::Restore => {
+                        noted_sync::restore_conflict(&self.store, &id, &self.actor).map(|_| None)
+                    }
+                    ConflictAction::Drop => {
+                        noted_sync::drop_conflict(&self.store, &id).map(|()| None)
+                    }
+                };
+                Msg::ConflictDone {
+                    id,
+                    action,
+                    result: result.map_err(failed),
+                }
+            }
             Job::Archive {
                 id,
                 resource,
@@ -260,25 +293,38 @@ impl Jobs for StoreJobs {
 #[derive(Debug)]
 pub struct Worker {
     jobs: Sender<Job>,
+    sync_queued: Arc<AtomicBool>,
 }
 
 impl Worker {
     /// Starts the thread; every answer is sent to `results`.
     pub fn spawn(mut jobs: Box<dyn Jobs>, results: Sender<Msg>) -> Worker {
         let (sender, receiver) = mpsc::channel();
+        let sync_queued = Arc::new(AtomicBool::new(false));
+        let running = Arc::clone(&sync_queued);
         std::thread::spawn(move || {
             for job in receiver {
+                let is_sync = job == Job::Sync;
                 let answer = jobs.run(job, &results);
+                if is_sync {
+                    running.store(false, Ordering::Release);
+                }
                 if results.send(answer).is_err() {
                     break;
                 }
             }
         });
-        Worker { jobs: sender }
+        Worker {
+            jobs: sender,
+            sync_queued,
+        }
     }
 
     /// Queues a job. Jobs run one after the other.
     pub fn submit(&self, job: Job) {
+        if job == Job::Sync && self.sync_queued.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let _ = self.jobs.send(job);
     }
 }
@@ -358,6 +404,36 @@ mod tests {
         store.poll(now, &mut messages).unwrap();
         assert!(matches!(messages.pop_front(),Some(Msg::Reloaded(s)) if s.seq==9));
         assert!(jobs.try_recv().is_err());
+    }
+
+    #[test]
+    fn simultaneous_sync_requests_run_once_and_allow_a_retry() {
+        struct Paused(Receiver<()>);
+        impl Jobs for Paused {
+            fn run(&mut self, job: Job, progress: &Sender<Msg>) -> Msg {
+                if job == Job::Sync {
+                    progress.send(Msg::SyncStarted).unwrap();
+                    self.0.recv().unwrap();
+                    Msg::SyncDone(Box::new(Ok(Default::default())))
+                } else {
+                    Msg::Quit
+                }
+            }
+        }
+        let (resume, paused) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let worker = Worker::spawn(Box::new(Paused(paused)), tx);
+        worker.submit(Job::Sync);
+        assert_eq!(rx.recv().unwrap(), Msg::SyncStarted);
+        worker.submit(Job::Sync);
+        worker.submit(Job::Status);
+        resume.send(()).unwrap();
+        assert!(matches!(rx.recv().unwrap(), Msg::SyncDone(_)));
+        assert_eq!(rx.recv().unwrap(), Msg::Quit);
+        worker.submit(Job::Sync);
+        resume.send(()).unwrap();
+        assert_eq!(rx.recv().unwrap(), Msg::SyncStarted);
+        assert!(matches!(rx.recv().unwrap(), Msg::SyncDone(_)));
     }
 
     #[test]
