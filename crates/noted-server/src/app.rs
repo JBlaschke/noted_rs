@@ -221,13 +221,24 @@ impl AppState {
 
     /// The remote of the served store, for the Sync page.
     pub fn remote(&self) -> Result<Arc<dyn Remote + Send + Sync>, SyncError> {
-        if let Some(remote) = &self.remote {
-            return Ok(remote.clone());
+        self.remote_resolver()(self.store())
+    }
+
+    /// Resolves the upstream inside a store job without retaining session ownership.
+    pub(crate) fn remote_resolver(
+        &self,
+    ) -> impl FnOnce(&Store) -> Result<Arc<dyn Remote + Send + Sync>, SyncError> + use<> {
+        let injected = self.remote.clone();
+        let configured = self.inner.configured_remote;
+        move |store| {
+            if let Some(remote) = injected {
+                return Ok(remote);
+            }
+            if !configured {
+                return Err(SyncError::NoRemote);
+            }
+            Ok(Arc::new(noted_sync::open_remote(store)?))
         }
-        if !self.inner.configured_remote {
-            return Err(SyncError::NoRemote);
-        }
-        Ok(Arc::new(noted_sync::open_remote(self.store())?))
     }
 
     /// The HTTP layer of the archiver.
