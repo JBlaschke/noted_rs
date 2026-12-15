@@ -555,7 +555,47 @@ async fn ten_failed_sign_ins_lock_only_that_name() {
 }
 
 #[tokio::test]
-async fn expiry_and_credential_rotation_reject_old_sessions() {
+async fn rotation_and_removal_persist_across_credential_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.config.users.push(user());
+    for users in [vec![user()], vec![]] {
+        let app = router(AppState::new(&cfg).unwrap());
+        let signed = send(
+            &app,
+            post("/login").header("sec-fetch-site", "same-origin"),
+            "name=fixture&password=fake-fixture-password",
+            StatusCode::SEE_OTHER,
+        )
+        .await;
+        let session = cookie(&signed);
+        let page = || get("/tree").header(header::COOKIE, &session);
+        accessible(&app, page()).await;
+        drop(app);
+        let mut changed = cfg.clone();
+        changed.config.users = users;
+        let changed_app = router(AppState::new(&changed).unwrap());
+        if !changed.config.users.is_empty() {
+            send(&changed_app, page(), "", StatusCode::SEE_OTHER).await;
+        }
+        drop(changed_app);
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(cfg.store.state_dir().join("sessions.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved, serde_json::json!({}));
+        send(
+            &router(AppState::new(&cfg).unwrap()),
+            page(),
+            "",
+            StatusCode::SEE_OTHER,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn expiry_ends_browser_events_and_invalid_session_data_denies_startup() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = config(dir.path());
     cfg.config.users.push(user());
@@ -572,15 +612,6 @@ async fn expiry_and_credential_rotation_reject_old_sessions() {
     accessible(&app, page()).await;
     drop(app);
 
-    let mut rotated = cfg.clone();
-    rotated.config.users[0] = user(); // same name, new salt and PHC
-    send(
-        &router(AppState::new(&rotated).unwrap()),
-        page(),
-        "",
-        StatusCode::SEE_OTHER,
-    )
-    .await;
     let path = cfg.store.state_dir().join("sessions.json");
     let mut rows: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();

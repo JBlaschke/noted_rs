@@ -81,7 +81,8 @@ impl AppState {
             "non-local service requires a public HTTPS base_url and a TLS reverse proxy"
         );
         let store = &cfg.store;
-        let auth = crate::auth::Auth::load(store.state_dir().join("sessions.json"))?;
+        let auth =
+            crate::auth::Auth::load(store.state_dir().join("sessions.json"), &cfg.config.users)?;
         let configured_remote = noted_core::config::LocalConfig::load(store.dir())?
             .remote
             .is_some();

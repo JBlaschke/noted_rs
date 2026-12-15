@@ -2076,6 +2076,9 @@ allow_private = false
   work; ten failures lock a name for 15 minutes; a new session row per sign-in. Sessions last 30
   days and live in memory plus `.noted/sessions.json` (hashes only). Each row is bound to its
   configured credential, so removing the user or changing the hash invalidates it on restart.
+  **Changed:** SEC-3: under the session ownership lock, startup prunes expired and unmatched
+  sessions and atomically persists the result before serving. A persistence failure prevents
+  startup; restoring a previous credential does not revive its removed sessions.
   Accepted PHCs use Argon2id v19 with exactly `m=19456,t=2,p=1`, a valid PHC salt, and a
   32-byte output, as produced by `noted server hash-password`. Startup rejects other work
   factors. Unknown names are checked against a configured PHC at the same cost.
