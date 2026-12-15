@@ -1,5 +1,5 @@
-//! Kill a real writer at the boundary between replacement and journal append. The pause is
-//! compiled only into the unit-test binary and armed only on the child test's thread.
+//! Interrupt real writers at document replacement and journal I/O boundaries. Faults are
+//! compiled only into the unit-test binary and armed only on the calling thread.
 
 use std::cell::Cell;
 use std::fs::{self, File};
@@ -16,6 +16,8 @@ use crate::{DocPath, Hash, ItemId, Workflow};
 thread_local! {
     static RENAMES: Cell<usize> = const { Cell::new(0) };
     static JOURNAL: Cell<bool> = const { Cell::new(false) };
+    static TORN_SEQ: Cell<Option<u64>> = const { Cell::new(None) };
+    static FAIL_SYNC: Cell<bool> = const { Cell::new(false) };
 }
 const READY: &str = "document replaced while locked";
 const CHILD_DIR: &str = "NOTED_WP12_CRASH_TEST_CHILD_DIR";
@@ -34,6 +36,22 @@ pub(super) fn after_operation_line() {
     if JOURNAL.get() {
         pause();
     }
+}
+
+pub(super) fn interrupt_line(file: &mut File, seq: u64, line: &[u8]) -> io::Result<()> {
+    if TORN_SEQ.get() == Some(seq) {
+        file.write_all(&line[..line.len() / 2])?;
+        pause();
+        return Err(io::Error::other("injected short journal write"));
+    }
+    Ok(())
+}
+
+pub(super) fn check_journal_sync() -> io::Result<()> {
+    if FAIL_SYNC.get() {
+        return Err(io::Error::other("injected journal sync failure"));
+    }
+    Ok(())
 }
 
 fn pause() {
@@ -135,6 +153,113 @@ fn kill_at(dir: &Path, test: &str, mode: &str) {
     let mut child = paused_writer(dir, test, mode);
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
+}
+
+// Register on the same queue as subscribe(), driving refresh explicitly so the watcher
+// cannot independently retry between the injected fault and assertions.
+fn receiver(store: &Store) -> mpsc::Receiver<super::Change> {
+    let (tx, rx) = mpsc::channel();
+    store.inner.journal.lock().unwrap().subscribers.push(tx);
+    rx
+}
+
+#[test]
+fn reconcile_publishes_a_failed_sync_only_after_a_durable_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path(), "test").unwrap();
+    let peer = Store::open(dir.path()).unwrap();
+    let local = receiver(&store);
+    let remote = receiver(&peer);
+    let head = store.plan_head().unwrap();
+    let created = DocPath::workflow("z").unwrap();
+    let deleted = DocPath::workflow("simple").unwrap();
+    fs::write(dir.path().join(created.as_str()), b"external").unwrap();
+    fs::remove_file(dir.path().join(deleted.as_str())).unwrap();
+
+    FAIL_SYNC.set(true);
+    assert!(matches!(store.reconcile(), Err(StoreError::Io(_))));
+    for handle in [&store, &peer] {
+        assert!(matches!(handle.plan_head(), Err(StoreError::Io(_))));
+        assert_eq!(handle.head_seq(), head);
+    }
+    assert!(local.try_iter().next().is_none());
+    assert!(remote.try_iter().next().is_none());
+
+    FAIL_SYNC.set(false);
+    let journal = store.state_dir().join("changes.jsonl");
+    let before_retry = fs::read(&journal).unwrap();
+    assert!(store.reconcile().unwrap().is_empty());
+    assert_eq!(fs::read(journal).unwrap(), before_retry);
+    assert_eq!(peer.plan_head().unwrap(), head + 2);
+    let changes: Vec<_> = local.try_iter().collect();
+    assert_eq!(changes, remote.try_iter().collect::<Vec<_>>());
+    assert_eq!(changes.len(), 2);
+    for (i, (path, hash)) in [(created, Some(Hash::of(b"external"))), (deleted, None)]
+        .into_iter()
+        .enumerate()
+    {
+        let c = &changes[i];
+        assert_eq!(
+            (&c.path, c.hash, c.seq, c.actor.as_str()),
+            (&path, hash, head + 1 + i as u64, ACTOR_FS)
+        );
+    }
+    FAIL_SYNC.set(true);
+    assert!(store.reconcile().unwrap().is_empty()); // No unread tail or changes to sync.
+    FAIL_SYNC.set(false);
+}
+
+#[test]
+fn interrupted_reconcile_resumes_after_complete_lines_and_discards_a_torn_line() {
+    const TEST: &str =
+        "interrupted_reconcile_resumes_after_complete_lines_and_discards_a_torn_line";
+    let first = DocPath::workflow("a").unwrap();
+    let second = DocPath::workflow("b").unwrap();
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        let writer = Store::open(Path::new(&dir)).unwrap();
+        let head = writer.plan_head().unwrap();
+        for path in [&second, &first] {
+            fs::write(writer.dir().join(path.as_str()), path.as_str()).unwrap();
+        }
+        TORN_SEQ.set(Some(head + 2));
+        assert!(matches!(writer.reconcile(), Err(StoreError::Io(_))));
+        TORN_SEQ.set(None);
+        let retried = writer.reconcile().unwrap();
+        assert_eq!(retried.len(), 1);
+        assert_eq!(retried[0].path, second);
+        return;
+    }
+
+    for mode in ["kill", "retry"] {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = Store::init(dir.path(), "test").unwrap();
+        let head = peer.plan_head().unwrap();
+        let mut child = paused_writer(dir.path(), TEST, mode);
+        if mode == "kill" {
+            child.kill().unwrap();
+            assert!(!child.wait().unwrap().success());
+            let retried = peer.reconcile().unwrap();
+            assert_eq!(retried.len(), 1);
+            assert_eq!(retried[0].path, second);
+        } else {
+            child.stdin.take().unwrap().write_all(b"+").unwrap();
+            assert!(child.wait().unwrap().success());
+        }
+        let entries = peer.changes_since(head, 10).unwrap().changes;
+        assert_eq!(entries.len(), 2);
+        for (i, path) in [&first, &second].into_iter().enumerate() {
+            let c = &entries[i];
+            assert_eq!(c.seq, head + 1 + i as u64);
+            assert_eq!(&c.path, path);
+            assert_eq!(c.hash, Some(Hash::of(path.as_str().as_bytes())));
+            assert_eq!(c.actor, ACTOR_FS);
+        }
+        let next = peer.delete(&second, Expect::Any, "next").unwrap();
+        assert_eq!(next.seq, head + 3);
+        let reopened = Store::open(dir.path()).unwrap();
+        assert_eq!(reopened.plan_head().unwrap(), next.seq);
+        assert_eq!(reopened.changes_since(head + 2, 1).unwrap().changes, [next]);
+    }
 }
 
 fn crash_plan() -> Vec<BatchDoc> {
