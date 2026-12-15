@@ -167,7 +167,37 @@ impl Item {
 
     /// Writes the canonical form of §4.2. `Item::parse(&x.to_bytes()) == Ok(x)`.
     pub fn to_bytes(&self) -> Vec<u8> {
-        todo!()
+        let mut out = Front::default();
+        out.string("id", &self.id.to_string());
+        out.string(
+            "kind",
+            match self.kind {
+                Kind::Note => "note",
+                Kind::Todo => "todo",
+            },
+        );
+        out.string("title", &self.title);
+        if let Some(parent) = self.parent {
+            out.string("parent", &parent.to_string());
+        }
+        out.string("position", self.position.as_str());
+        if !self.tags.is_empty() {
+            let mut tags: Vec<_> = self.tags.iter().map(String::as_str).collect();
+            tags.sort_unstable();
+            tags.dedup();
+            out.value("tags", &Value::from(tags));
+        }
+        out.time("created", self.created);
+        out.time("updated", self.updated);
+        out.scalars(&self.extra);
+        if let Some(todo) = &self.todo {
+            out.todo(todo);
+        }
+        for resource in &self.resources {
+            out.resource(resource);
+        }
+        out.children("", &self.extra);
+        frontmatter::join(&out.0, &self.body).into_bytes()
     }
 
     /// Makes the item fit to be written: sorts the tags and removes duplicates, derives
@@ -184,6 +214,182 @@ impl Item {
     /// The resource with the given id.
     pub fn resource(&self, id: &str) -> Option<&Resource> {
         self.resources.iter().find(|resource| resource.id == id)
+    }
+}
+
+// TOML's tables sort every key. Keep the schema order for known fields, and use
+// the TOML value formatter for quoting, numbers and date/time literals.
+#[derive(Default)]
+struct Front(String);
+
+impl Front {
+    fn header(&mut self, path: &str, array: bool) {
+        self.0.push_str(if array { "\n[[" } else { "\n[" });
+        self.0.push_str(path);
+        self.0.push_str(if array { "]]\n" } else { "]\n" });
+    }
+
+    fn value(&mut self, key: &str, value: &Value) {
+        self.0.push_str(&toml_key(key));
+        self.0.push_str(" = ");
+        inline_value(&mut self.0, value);
+        self.0.push('\n');
+    }
+
+    fn string(&mut self, key: &str, value: &str) {
+        self.value(key, &Value::String(value.into()));
+    }
+    fn optional(&mut self, key: &str, value: &Option<String>) {
+        if let Some(s) = value {
+            self.string(key, s);
+        }
+    }
+    fn time(&mut self, key: &str, time: Timestamp) {
+        self.string(key, &format!("{time:.0}"));
+    }
+
+    fn todo(&mut self, todo: &Todo) {
+        self.header("todo", false);
+        self.optional("workflow", &todo.workflow);
+        self.string("state", todo.state.as_str());
+        if let Some(due) = todo.due {
+            self.string("due", &due.to_string());
+        }
+        self.scalars(&todo.extra);
+        for stage in &todo.stages {
+            self.header("todo.stages", true);
+            self.string("id", &stage.id);
+            self.string("name", &stage.name);
+            self.string("status", stage.status.as_str());
+            self.optional("note", &stage.note);
+            if let Some(time) = stage.updated {
+                self.time("updated", time);
+            }
+            self.scalars(&stage.extra);
+            self.children("todo.stages", &stage.extra);
+        }
+        self.children("todo", &todo.extra);
+    }
+
+    fn resource(&mut self, resource: &Resource) {
+        self.header("resources", true);
+        self.string("id", &resource.id);
+        self.string("url", &resource.url);
+        self.optional("title", &resource.title);
+        self.optional("note", &resource.note);
+        if let Some(hash) = resource.archive {
+            self.string("archive", &format!("sha256:{hash}"));
+        }
+        if let Some(time) = resource.archived_at {
+            self.time("archived_at", time);
+        }
+        self.scalars(&resource.extra);
+        self.children("resources", &resource.extra);
+    }
+
+    fn scalars(&mut self, table: &Table) {
+        for (key, value) in table {
+            if !is_section(value) {
+                self.value(key, value);
+            }
+        }
+    }
+
+    fn children(&mut self, parent: &str, table: &Table) {
+        for (key, value) in table.iter().filter(|(_, v)| is_section(v)) {
+            let key = toml_key(key);
+            let path = if parent.is_empty() {
+                key
+            } else {
+                format!("{parent}.{key}")
+            };
+            match value {
+                Value::Table(t) => self.section(&path, t, false),
+                Value::Array(a) => {
+                    for t in a.iter().filter_map(Value::as_table) {
+                        self.section(&path, t, true);
+                    }
+                }
+                _ => (),
+            }
+        }
+    }
+
+    fn section(&mut self, path: &str, table: &Table, array: bool) {
+        if array || table.is_empty() || table.values().any(|v| !is_section(v)) {
+            self.header(path, array);
+            self.scalars(table);
+        }
+        self.children(path, table);
+    }
+}
+
+fn is_section(value: &Value) -> bool {
+    value.is_table()
+        || value
+            .as_array()
+            .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_table))
+}
+
+fn toml_key(key: &str) -> String {
+    if !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        key.into()
+    } else {
+        basic_string(key)
+    }
+}
+
+fn basic_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_ascii_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn inline_value(out: &mut String, value: &Value) {
+    match value {
+        Value::String(s) if s.lines().any(|l| l == frontmatter::FENCE) && s.contains('\n') => {
+            out.push_str(&basic_string(s))
+        }
+        Value::Array(values) => {
+            out.push('[');
+            for (i, v) in values.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                inline_value(out, v);
+            }
+            out.push(']');
+        }
+        // Tables within mixed or nested arrays cannot use a table header.
+        Value::Table(table) => {
+            out.push('{');
+            for (i, (k, v)) in table.iter().enumerate() {
+                out.push_str(if i == 0 { " " } else { ", " });
+                out.push_str(&toml_key(k));
+                out.push_str(" = ");
+                inline_value(out, v);
+            }
+            if !table.is_empty() {
+                out.push(' ');
+            }
+            out.push('}');
+        }
+        _ => out.push_str(&value.to_string()),
     }
 }
 
