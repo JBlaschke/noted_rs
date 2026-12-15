@@ -128,8 +128,8 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
                     form.stage-status data-stage-form method="post" action=(&url) {
                         (fields)
                         @let checked = stage.status == StageStatus::Done;
-                        button.small.secondary name="status" value=(if checked { "not_started" } else { "done" })
-                            role="checkbox" aria-checked=(checked) aria-label=(&stage.name) { (if checked { "☑" } else { "☐" }) }
+                        button name="status" value=(if checked { "not_started" } else { "done" })
+                            class="small secondary" role="checkbox" aria-checked=(checked) aria-label=(&stage.name) { (if checked { "☑" } else { "☐" }) }
                     }
                     h3 { (&stage.name) @if !matches!(stage.status, StageStatus::Done | StageStatus::NotStarted) { " " (layout::stage_badge(stage.status)) } }
                     details data-protect-open {
@@ -262,11 +262,15 @@ pub(super) fn overview(
     };
     let children = index.children(&entry.id);
     html! { article.card.todo-preview data-item=(entry.id) {
-        @if !board && let Some(state) = layout::board_state(entry) { (layout::state_badge(state)) }
-        h2 { a href={"/items/" (entry.id)} { (&entry.title) } }
+        h2 { (layout::item_ref(index, entry)) }
         @if let Some(parent) = entry.parent.and_then(|id|index.get(&id)) { div.parent-ref { (layout::item_ref(index,parent)) } }
-        div.todo-meta { (layout::progress(entry.progress))
-            @if board && !children.is_empty() { span { (children.len()) (if children.len() == 1 { " child · " } else { " children · " }) (layout::progress(index.rollup(&entry.id))) } }
+        div.todo-meta {
+            @if !children.is_empty() || todo.state == TodoState::Cancelled {
+                span { "This todo " (layout::progress(entry.progress)) }
+            }
+            @if board && !children.is_empty() {
+                span { (children.len()) (if children.len() == 1 { " child" } else { " children" }) }
+            }
             (layout::due_date(todo.due,jiff::ZonedDateTime::now().date()))
         }
         (layout::tags(&entry.tags))
