@@ -977,7 +977,7 @@ impl Index {
     pub fn todos(&self, filter: &TodoFilter) -> Vec<ItemId>;
     pub fn backlinks(&self, id: &ItemId) -> &[ItemId];      // items whose body links to id, in id order
     pub fn links(&self, id: &ItemId) -> &[ItemId];          // noted: links in the body of id, broken ones too
-    pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit>;
+    pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit>; // A body snippet is plain text.
     pub fn resolve(&self, reference: &str) -> Result<ItemId, RefError>;   // REF of §6
 }
 
