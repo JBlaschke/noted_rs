@@ -67,10 +67,15 @@ pub struct Layout<'a> {
 
 /// A complete HTML document: the frame of §10.3 around `content`.
 pub fn page(layout: &Layout<'_>, content: Html) -> Html {
-    document(layout, content, layout.user.is_some())
+    document(layout, content, layout.user.is_some(), true)
 }
 
-fn document(layout: &Layout<'_>, content: Html, live: bool) -> Html {
+/// The item header contains its own heading below the breadcrumb.
+pub(super) fn item_page(layout: &Layout<'_>, content: Html) -> Html {
+    document(layout, content, true, false)
+}
+
+fn document(layout: &Layout<'_>, content: Html, live: bool, heading: bool) -> Html {
     let link = |tab, path: &str, label: &str| {
         html! {
             a href=(path) aria-current=[(layout.tab == Some(tab)).then_some("page")] { (label) }
@@ -111,7 +116,7 @@ fn document(layout: &Layout<'_>, content: Html, live: bool) -> Html {
                     }
                 }
                 main.page-content.board-width[layout.tab == Some(Tab::Board)] data-live=[live.then_some("page")] {
-                    h1 { (layout.title) }
+                    @if heading { h1 { (layout.title) } }
                     (content)
                 }
                 @if layout.user.is_some() { nav.tab-bar aria-label="Dashboard" {
@@ -214,9 +219,9 @@ pub fn item_ref(index: &Index, entry: &Entry) -> Html {
 pub fn breadcrumb(index: &Index, id: &ItemId, title: &str) -> Html {
     html! { nav.breadcrumb aria-label="Breadcrumb" { a href="/tree" { "Tree" }
         @for ancestor in index.ancestors(id).iter().filter_map(|id| index.get(id)) {
-            span aria-hidden="true" { "/" } a href={"/items/" (ancestor.id)} { (&ancestor.title) }
+            " " span aria-hidden="true" { "/" } " " a href={"/items/" (ancestor.id)} { (&ancestor.title) }
         }
-        span aria-hidden="true" { "/" } span aria-current="page" { (title) }
+        " " span aria-hidden="true" { "/" } " " span aria-current="page" { (title) }
     } }
 }
 
@@ -325,7 +330,7 @@ impl PendingPage {
         };
         (
             StatusCode::NOT_IMPLEMENTED,
-            document(&frame, html! { p { "not implemented" } }, false),
+            document(&frame, html! { p { "not implemented" } }, false, true),
         )
             .into_response()
     }

@@ -3,8 +3,9 @@
 .table-scroll { overflow-x: auto; }
 .table-hint { font-size: .875rem; margin-bottom: .25rem; }
 .item-content, .item-columns, .item-main { display: grid; gap: 1rem; align-items: start; min-width: 0; }
-.item-heading, .editor-buttons { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
-.item-heading .breadcrumb { flex: 1 1 18rem; }
+.item-toolbar, .editor-buttons { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.item-heading .breadcrumb { display: block; }
+.item-heading h1 { margin: .35rem 0 .55rem; }
 .item-content h2 { margin: 0 0 .8rem; }
 .item-content h3 { color: var(--muted); font-size: .9rem; }
 .item-content ul:not(.markdown ul) { list-style: none; margin: .4rem 0; padding: 0; }

@@ -584,9 +584,10 @@ fn detail(
         article.item-content data-item=(item.id) {
             header.item-heading data-item-heading {
                 (layout::breadcrumb(index,&item.id,&item.title))
-                (layout::kind_glyph(item.kind))
+                h1 { (&item.title) }
+                div.item-toolbar { (layout::kind_glyph(item.kind))
                 @if let Some(state) = index.get(&item.id).and_then(layout::board_state) { (layout::state_badge(state)) }
-                a.btn.secondary href={"/items/" (item.id) "/edit"} { "Edit" }
+                a.btn.secondary href={"/items/" (item.id) "/edit"} { "Edit" } }
             }
             div.item-columns {
                 @if item.todo.is_some() { div.item-stages.card { (todos::stage_controls(user,item,hash)) } }
@@ -655,12 +656,8 @@ pub async fn show(
     state
         .blocking(move |store, index| {
             let (item, hash) = load(store, id)?;
-            Ok(page(
-                layout::Tab::Tree,
-                &item.title,
-                &user,
-                dashboard,
-                StatusCode::OK,
+            Ok(layout::item_page(
+                &layout::Layout { title: &item.title, tab: Some(layout::Tab::Tree), user: Some(&user), store: dashboard },
                 detail(
                     store,
                     index,
@@ -669,7 +666,7 @@ pub async fn show(
                     &user,
                     &item.parent.map(|p| p.to_string()).unwrap_or_default(),
                 )?,
-            ))
+            ).into_response())
         })
         .await
 }
