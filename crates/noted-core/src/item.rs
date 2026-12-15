@@ -732,3 +732,244 @@ fn is_http_url(s: &str) -> bool {
         p.is_empty() || (p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok())
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::todo::{StageStatus, TodoState};
+    use proptest::prelude::*;
+
+    const NOTE: &str = "id = '00000000000000000000000000'\nkind = 'note'\ntitle = 'Example'\nposition = 'U'\ncreated = '2020-01-02T00:00:00Z'\nupdated = '2020-01-02T00:00:00Z'\n";
+
+    fn read(front: &str) -> Result<Item, FormatError> {
+        Item::parse(frontmatter::join(front, "").as_bytes())
+    }
+    fn note() -> Item {
+        read(NOTE).unwrap()
+    }
+
+    #[test]
+    fn bom_crlf_and_body_bytes() {
+        let body = "\r\n# Heading\r\n+++\r\n\0end";
+        let text = format!(
+            "\u{feff}+++\r\n{}+++\r\n\r\n{body}",
+            NOTE.replace('\n', "\r\n")
+        );
+        let item = Item::parse(text.as_bytes()).unwrap();
+        assert_eq!(item.body, body);
+        let canonical = String::from_utf8(item.to_bytes()).unwrap();
+        assert!(canonical.starts_with("+++\nid = "));
+        assert!(canonical.ends_with(&format!("\n+++\n\n{body}")));
+        assert!(!frontmatter::split(&canonical).unwrap().0.contains('\r'));
+    }
+
+    #[test]
+    fn unreadable_input_has_a_precise_error() {
+        assert_eq!(Item::parse(b""), Err(FormatError::NoFrontMatter));
+        assert_eq!(
+            Item::parse(b"+++\nid = 1\n"),
+            Err(FormatError::Unterminated)
+        );
+        assert_eq!(Item::parse(b"+++\n+++\n\xff"), Err(FormatError::NotUtf8));
+        assert!(matches!(
+            read("key = 'unescaped\0'"),
+            Err(FormatError::Toml { line: Some(2), .. })
+        ));
+        assert!(matches!(
+            read("x = 1\r\nx = 2"),
+            Err(FormatError::Toml { line: Some(3), .. })
+        ));
+        for (extra, expected) in [
+            ("tags = 1", "tags"),
+            ("resources = [1]", "resources[0]"),
+            (
+                "[todo]\nstate='open'\n[[todo.stages]]\nid='abcdef'\nname='name'\nstatus=1",
+                "todo.stages[0].status",
+            ),
+            ("[[resources]]\narchive='x'", "resources[0].archive"),
+        ] {
+            assert!(
+                matches!(read(&format!("{NOTE}{extra}")), Err(FormatError::Field { key, .. }) if key == expected)
+            );
+        }
+    }
+
+    #[test]
+    fn dates_and_offset_timestamps_become_utc_strings() {
+        let front = NOTE.replace("'2020-01-02T00:00:00Z'", "2020-01-02T02:30:00+02:30");
+        let mut item = read(&format!("{front}[todo]\nstate='open'\ndue=2027-05-12\n[[todo.stages]]\nid='stage1'\nname='one'\nstatus='blocked'\nupdated=1969-12-31T23:59:59.9Z\n[[resources]]\nid='res123'\nurl='https://example.org'\narchived_at=2020-01-02T00:00:00Z")).unwrap();
+        let bytes = item.to_bytes();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        for key in ["created", "updated", "archived_at"] {
+            assert!(text.contains(&format!("{key} = \"2020-01-02T00:00:00Z\"")));
+        }
+        assert!(text.contains("due = \"2027-05-12\""));
+        assert!(text.contains("updated = \"1969-12-31T23:59:59Z\""));
+        item.normalize();
+        assert_eq!(Item::parse(&bytes).unwrap(), item);
+        for bad in ["2020-01-02", "13:24:01", "2020-01-02T13:24:01"] {
+            assert!(
+                matches!(read(&NOTE.replace("'2020-01-02T00:00:00Z'", bad)), Err(FormatError::Field { key, .. }) if key == "created")
+            );
+        }
+        assert!(
+            read(&format!(
+                "{NOTE}[todo]\nstate='open'\ndue=2027-05-12T01:00:00Z"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn extra_values_survive_at_every_level_in_canonical_order() {
+        let extra = r#"top = { child = [{"odd.key" = [1, {nested = true}]}] }
+when = 2000-01-02T03:04:05+02:00
+number = 1.25
+empty = []
+[todo]
+state='open'
+data = { enabled = true }
+scale = 5
+[[todo.stages]]
+id='stage1'
+name='one'
+status='blocked'
+more = [{date=2000-01-02}, {}]
+[[resources]]
+id='res123'
+url='https://example.org'
+more = {"odd.key" = []}
+"#;
+        let item = read(&format!("{NOTE}{extra}")).unwrap();
+        assert!(item.extra["when"].is_datetime());
+        let text = String::from_utf8(item.to_bytes()).unwrap();
+        let mut tail = text.as_str();
+        for part in [
+            "empty = []",
+            "number = 1.25",
+            "when = 2000",
+            "\n\n[todo]\n",
+            "scale = 5",
+            "\n\n[[todo.stages]]\n",
+            "\n\n[[todo.stages.more]]\ndate = 2000-01-02",
+            "\n\n[[todo.stages.more]]\n",
+            "\n[todo.data]\n",
+            "\n\n[[resources]]\n",
+            "\n\n[resources.more]\n\"odd.key\" = []",
+            "\n\n[[top.child]]\n\"odd.key\" = [1, { nested = true }]",
+        ] {
+            tail = tail
+                .split_once(part)
+                .unwrap_or_else(|| panic!("missing {part:?} in {tail}"))
+                .1;
+        }
+        assert_eq!(Item::parse(text.as_bytes()).unwrap(), item);
+        // NaN is a TOML float but IEEE NaN != NaN. Compare its spelling on successive writes.
+        let nan = read(&format!("{NOTE}value = nan")).unwrap().to_bytes();
+        assert_eq!(Item::parse(&nan).unwrap().to_bytes(), nan);
+    }
+
+    #[test]
+    fn mismatched_kind_and_empty_checklist_are_readable() {
+        let note_with_todo = read(&format!("{NOTE}[todo]\nstate='open'")).unwrap();
+        let keys: Vec<_> = note_with_todo
+            .validate()
+            .into_iter()
+            .map(|p| p.key)
+            .collect();
+        assert_eq!(keys, ["todo", "todo.state", "todo.stages"]);
+        let todo_without_table = read(&NOTE.replace("'note'", "'todo'")).unwrap();
+        assert_eq!(todo_without_table.validate()[0].key, "todo");
+    }
+
+    #[test]
+    fn validation_collects_independent_problems() {
+        let extra = "tags=['b','a','a','oops!']\n[todo]\nworkflow='bad slug'\nstate='cancelled'\n[[todo.stages]]\nid='stage1'\nname=''\nstatus='done'\n[[todo.stages]]\nid='stage1'\nname='step'\nnote='bad\\nline'\nstatus='skipped'\n[[resources]]\nid='res123'\nurl='relative'\n[[resources]]\nid='res123'\nurl='https://example.org'";
+        let mut item =
+            read(&format!("{NOTE}{extra}").replace("'bad\\nline'", "\"bad\\nline\"")).unwrap();
+        item.title = "x".repeat(limits::MAX_TITLE_CHARS + 1);
+        assert_eq!(
+            item.validate()
+                .into_iter()
+                .map(|p| p.key)
+                .collect::<Vec<_>>(),
+            [
+                "title",
+                "todo",
+                "tags",
+                "tags[3]",
+                "todo.workflow",
+                "todo.stages[0].name",
+                "todo.stages[1].id",
+                "todo.stages[1].note",
+                "resources[0].url",
+                "resources[1].id"
+            ]
+        );
+        item.normalize();
+        assert_eq!(item.tags, ["a", "b", "oops!"]);
+        assert_eq!(item.todo.unwrap().state, TodoState::Cancelled);
+    }
+
+    #[test]
+    fn size_limit_covers_front_and_body() {
+        let limit = limits::MAX_DOC_BYTES as usize;
+        for body in [false, true] {
+            let mut text = if body {
+                frontmatter::join(NOTE, "x")
+            } else {
+                format!("+++\n{NOTE}#")
+            };
+            let closing = if body { "" } else { "\n+++\n" };
+            text.push_str(&"a".repeat(limit - text.len() - closing.len()));
+            text.push_str(closing);
+            assert!(Item::parse(text.as_bytes()).is_ok());
+            text.push('x');
+            assert!(
+                matches!(Item::parse(text.as_bytes()), Err(FormatError::Field { key, .. }) if key == "document")
+            );
+        }
+    }
+
+    fn unusual_text() -> impl Strategy<Value = String> {
+        prop_oneof![
+            any::<String>(),
+            prop::sample::select(vec![
+                "",
+                "\n+++\n",
+                "x\r\n+++\n",
+                "x\t\0\u{7f}",
+                "a🦀שלום",
+                "a\"b\\c'd",
+                "'''\"\"\"\\"
+            ])
+            .prop_map(str::to_owned)
+        ]
+    }
+
+    proptest! {
+        // Whole-second four-digit UTC times, sorted unique tags, document-sized text,
+        // unknown-only extra keys and non-NaN values: model equality is defined on these.
+        #[test]
+        fn generated_items_round_trip(title in unusual_text(), body in unusual_text(), extra in unusual_text(), random in any::<u128>(), seconds in -2_000_000_000i64..2_000_000_000, statuses in prop::option::of(prop::collection::vec(0usize..5, 1..6)), tags in prop::collection::btree_set("[a-z]{1,5}", 0..6)) {
+            let mut item = note(); item.id = ItemId::from_parts(42,random); item.title = title; item.body = body;
+            item.created = Timestamp::from_second(seconds).unwrap(); item.tags = tags.into_iter().collect();
+            item.extra.insert("x".into(), Value::String(extra));
+            if let Some(statuses) = statuses {
+                item.kind = Kind::Todo;
+                let stages = statuses.into_iter().enumerate().map(|(i,s)| Stage { id:format!("{i:06}"), status: StageStatus::ALL[s], name: item.title.clone(), updated:Some(item.created), note:None, extra:item.extra.clone() }).collect();
+                item.todo = Some(Todo::new(None, stages));
+            }
+            let bytes = item.to_bytes(); let parsed = Item::parse(&bytes)?;
+            prop_assert_eq!(parsed.to_bytes(), bytes); prop_assert_eq!(parsed, item);
+        }
+
+        #[test]
+        fn parse_arbitrary_bytes(raw in prop::collection::vec(any::<u8>(), 0..512), text in any::<String>()) {
+            let _ = Item::parse(&raw);
+            let _ = Item::parse(&[b"+++\n", raw.as_slice()].concat());
+            let _ = Item::parse(&[b"+++\n", raw.as_slice(), b"\n+++\n"].concat());
+            let _ = read(&text);
+        }
+    }
+}
