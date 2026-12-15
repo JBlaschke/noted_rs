@@ -115,6 +115,27 @@ fn redirected_html_and_stylesheet_use_effective_bases_and_deduplicate() {
 }
 
 #[test]
+fn base_href_srcset_and_changed_asset_are_resolved_per_archive() {
+    let (_dir, s) = store();
+    let mut net = Canned::default();
+    net.ok("/","text/html",br#"<base href='/assets/'><style>/* url(no.png) */ q{content:'url(no.png)'}</style><picture><source srcset='a.svg#one 1x, a.svg#two 2x'><img src='a.svg' srcset='data:image/png;base64,Yg== 1x, a.svg 2x'></picture>"#);
+    for (raw, expected) in [(b"a", "YQ=="), (b"b", "Yg==")] {
+        net.ok("/assets/a.svg", "image/svg+xml", raw);
+        let page = archive_url_with(&s, ORIGIN, &Default::default(), &net).unwrap();
+        let html = String::from_utf8(bytes(&s, &page.blob)).unwrap();
+        assert!(page.warnings.is_empty());
+        assert_eq!(
+            html.matches(&format!("data:image/svg+xml;base64,{expected}"))
+                .count(),
+            4
+        );
+        assert!(html.contains("#one 1x"));
+        assert!(html.contains("#two 2x"));
+    }
+    assert_eq!(net.requests.lock().unwrap().len(), 4);
+}
+
+#[test]
 fn private_addresses_refused_before_get_on_initial_redirect_and_asset() {
     let (_dir, s) = store();
     for host in [

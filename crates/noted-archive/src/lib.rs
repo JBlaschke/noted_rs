@@ -168,26 +168,7 @@ pub fn archive_url_with(
         let mut title = None;
         let mut warnings = Vec::new();
         if page.media_type == "text/html" {
-            let mut fatal = None;
-            let inlined = inline::inline_resolved(
-                &String::from_utf8_lossy(&page.body),
-                &url,
-                jiff::Timestamp::now(),
-                &mut |asset_url| {
-                    if fatal.is_some() {
-                        return Err("archive budget exhausted".into());
-                    }
-                    let total_left = download.remaining;
-                    download.get(asset_url.clone(), limits::ARCHIVE_MAX_ASSET_BYTES).map_err(|err| {
-                    let message = err.to_string();
-                    if matches!(err, ArchiveError::Timeout(_)) || matches!(err, ArchiveError::TooLarge{limit} if limit < limits::ARCHIVE_MAX_ASSET_BYTES || total_left == 0) { fatal = Some(err); }
-                    message
-                })
-                },
-            );
-            if let Some(err) = fatal {
-                return Err(err);
-            }
+            let inlined = download.inline(&page.body, &url)?;
             page.body = inlined.html.into_bytes();
             title = inlined.title;
             warnings = inlined.warnings;
@@ -219,7 +200,7 @@ pub fn archive_url_with(
             limit: limits::MAX_BLOB_BYTES,
         });
     }
-    let blob = Hash::of(&asset.body);
+    let blob = store.put_blob(&asset.body)?;
     let path = DocPath::blob_meta(&blob);
     let meta = BlobMeta {
         schema: noted_core::config::SCHEMA,
@@ -228,13 +209,7 @@ pub fn archive_url_with(
         media_type: asset.media_type.clone(),
         file_name: Some(file_name(&url, &asset.media_type)),
     };
-    let description = meta.to_bytes();
-    BlobMeta::parse(&description).map_err(|e| StoreError::Invalid {
-        path: path.clone(),
-        reason: e.to_string(),
-    })?;
-    store.put_blob(&asset.body)?;
-    match store.write(&path, &description, Expect::Absent, "archive") {
+    match store.write(&path, &meta.to_bytes(), Expect::Absent, "archive") {
         Ok(_) => (),
         Err(err @ StoreError::Stale { .. }) => {
             // A previous archive (possibly concurrent) owns the immutable description.
@@ -278,6 +253,29 @@ struct Download<'a> {
 }
 
 impl Download<'_> {
+    fn inline(&mut self, page: &[u8], url: &Url) -> Result<inline::Inlined, ArchiveError> {
+        let mut fatal = None;
+        let mut fetch = |asset: &Url| {
+            if fatal.is_some() {
+                return Err("archive budget exhausted".into());
+            }
+            self.get(asset.clone(), limits::ARCHIVE_MAX_ASSET_BYTES).map_err(|err| {
+                let message = err.to_string();
+                // A single asset can be skipped. Exhausting the shared budget ends the archive.
+                let exhausted = matches!(err, ArchiveError::TooLarge {limit} if limit < limits::ARCHIVE_MAX_ASSET_BYTES);
+                if exhausted || matches!(err, ArchiveError::Timeout(_)) { fatal = Some(err); }
+                message
+            })
+        };
+        let result = inline::inline_resolved(
+            &String::from_utf8_lossy(page),
+            url,
+            jiff::Timestamp::now(),
+            &mut fetch,
+        );
+        fatal.map_or(Ok(result), Err)
+    }
+
     fn time_left(&self) -> Result<Duration, ArchiveError> {
         self.opts
             .timeout

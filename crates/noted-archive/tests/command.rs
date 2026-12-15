@@ -79,8 +79,34 @@ fn host_approval_controls_the_public_entry_point() {
         if let Some(value) = value {
             test.env("NOTED_ARCHIVE_COMMAND", value);
         }
-        assert!(test.status().unwrap().success(), "{case}");
+        let result = test.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{case}: {}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
     }
+}
+
+#[test]
+fn command_timeout_removes_the_private_output_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path(), "test").unwrap();
+    let record = dir.path().join("output-path");
+    let mut argv = command("printf '%s' \"$2\" > \"$3\"; printf started > \"$2\"; exec sleep 10");
+    argv.push(record.to_str().unwrap().into());
+    let opts = ArchiveOptions {
+        command: argv,
+        timeout: Duration::from_millis(500),
+        ..Default::default()
+    };
+    assert!(matches!(
+        archive_url_with(&store, "https://site.test/", &opts, &BuiltIn),
+        Err(ArchiveError::Timeout(_))
+    ));
+    let path = std::fs::read_to_string(record).unwrap();
+    assert!(!std::path::Path::new(&path).parent().unwrap().exists());
 }
 
 #[test]

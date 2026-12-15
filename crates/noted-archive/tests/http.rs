@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,7 +13,24 @@ fn request(
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let worker = thread::spawn(move || {
-        let (socket, _) = listener.accept().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let start = Instant::now();
+        let socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        && start.elapsed() < Duration::from_secs(3) =>
+                {
+                    thread::sleep(Duration::from_millis(1))
+                }
+                Err(e) => panic!("fixture did not receive the GET: {e}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let reader = BufReader::new(&socket);
         let lines: Vec<_> = reader
             .lines()
@@ -47,6 +64,57 @@ fn request(
 }
 
 #[test]
+fn http_to_store_keeps_binary_and_response_metadata() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/file.bin", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let _headers: Vec<_> = BufReader::new(&socket)
+            .lines()
+            .map(Result::unwrap)
+            .take_while(|s| !s.is_empty())
+            .collect();
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\n\r\n\x00\xff\r\n").unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let store = noted_core::Store::init(dir.path(), "test").unwrap();
+    let opts = noted_archive::ArchiveOptions {
+        allow_private: true,
+        ..Default::default()
+    };
+    let result = noted_archive::archive_url(&store, &url, &opts).unwrap();
+    server.join().unwrap();
+    let mut body = Vec::new();
+    store
+        .open_blob(&result.blob)
+        .unwrap()
+        .unwrap()
+        .read_to_end(&mut body)
+        .unwrap();
+    let meta = store.blob_meta(&result.blob).unwrap().unwrap();
+    assert_eq!(body, b"\x00\xff\r\n");
+    assert_eq!(meta.sha256, noted_core::Hash::of(&body));
+    assert_eq!(meta.size, 4);
+    assert_eq!(meta.file_name.as_deref(), Some("file.bin"));
+    assert_eq!(result.media_type, "application/octet-stream");
+}
+
+#[test]
+fn legacy_plain_text_is_never_silently_transcoded() {
+    let result = request(32, Duration::from_secs(2), |mut s| {
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Length: 1\r\n\r\n\xe9").unwrap()
+    });
+    match result {
+        Ok(response) => assert_eq!(response.body, [0xe9]),
+        Err(ArchiveError::Fetch { reason, .. }) => assert_eq!(
+            reason,
+            "HTTP client cannot preserve the declared text encoding"
+        ),
+        other => panic!("unexpected response: {other:?}"),
+    }
+}
+
+#[test]
 fn pinned_get_keeps_host_and_does_not_follow_redirects() {
     let response = request(0, Duration::from_secs(2), |mut s| {
         s.write_all(b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 1024\r\n\r\n")
@@ -77,7 +145,8 @@ fn decoded_body_limit_includes_gzip_and_open_ended_responses() {
     let result = request(100, Duration::from_secs(2), |mut s| {
         s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
             .unwrap();
-        while s.write_all(&[0; 1024]).is_ok() {}
+        s.write_all(&[0; 1024]).unwrap();
+        thread::sleep(Duration::from_millis(200));
     });
     assert!(
         matches!(result, Err(ArchiveError::TooLarge { limit: 100 })),

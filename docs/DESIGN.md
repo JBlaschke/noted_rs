@@ -1180,6 +1180,7 @@ pub struct FetchResponse { pub status: u16, pub location: Option<String>,
                            pub content_type: Option<String>, pub body: Vec<u8> }
 pub trait Fetch: Send + Sync {
     fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, ArchiveError>;   // an IP literal resolves to itself
+    fn resolve_with_timeout(&self, host: &str, timeout: Duration) -> Result<Vec<IpAddr>, ArchiveError>; // defaults to resolve; blocking resolvers override
     fn get(&self, request: &FetchRequest) -> Result<FetchResponse, ArchiveError>;   // one GET; follows no redirect
 }
 pub struct HttpFetcher { /* private */ }  // Default; the system resolver and ureq
@@ -1758,9 +1759,10 @@ bar, `noted status` and the Sync page show the number of parked conflicts.
    (the server may be asked to fetch on a user's behalf; it must not become a way to read its
    own network).
 2. Fetch with the time and size bounds of D22 and at most 5 redirects.
-3. If an external command is enabled, run its argument vector directly, with `{url}` and `{out}`
-   passed as arguments, and use its output file. Bound the elapsed time and output size as for
-   the built-in archiver.
+3. An enabled external command replaces the built-in HTTP download after the initial URL and
+   address check. Run its argument vector directly, replacing the whole arguments `{url}` and
+   `{out}` with the URL and a temporary HTML output path. Use the helper's single-file HTML as
+   written. Bound elapsed time and accepted output size as for the built-in archiver.
 4. Otherwise, for `text/html`: parse; remove `<script>`, event-handler attributes and
    `<meta http-equiv=refresh>`; replace stylesheet links by `<style>` and CSS `url()`s, images
    and icons by `data:` URIs (each subject to the address rules, skipped with a warning when it

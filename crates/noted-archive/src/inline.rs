@@ -95,25 +95,36 @@ impl Assets<'_> {
     }
 
     fn data(&mut self, raw: &str, base: &Url) -> Option<String> {
-        let url = asset_url(raw, base)?;
+        let mut url = self.asset_url(raw, base)?;
+        let fragment = url.fragment().map(str::to_owned);
+        url.set_fragment(None);
         let Some(loaded) = self.load(&url) else {
+            url.set_fragment(fragment.as_deref());
             return self.reserve(url.as_str().len()).then(|| url.to_string());
         };
         let asset = &loaded.1;
-        let size =
-            asset.body.len().div_ceil(3) * 4 + asset.media_type.len() + "data:;base64,".len();
+        let size = asset.body.len().div_ceil(3) * 4
+            + asset.media_type.len()
+            + "data:;base64,".len()
+            + fragment.as_ref().map_or(0, |s| s.len() + 1);
         self.reserve(size).then(|| {
-            format!(
+            let mut data = format!(
                 "data:{};base64,{}",
                 asset.media_type,
                 BASE64_STANDARD.encode(&asset.body)
-            )
+            );
+            if let Some(fragment) = fragment {
+                data.push('#');
+                data.push_str(&fragment);
+            }
+            data
         })
     }
 
     fn css(&mut self, css: &str, base: &Url) -> String {
         static URL: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r#"(?i)\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^()'"\s]+))\s*\)"#)
+            // Consume comments and strings as well, so a literal 'url(...)' in either stays text.
+            Regex::new(r#"(?is)/\*.*?(?:\*/|$)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^()'"\s]+))\s*\)"#)
                 .expect("constant CSS pattern")
         });
         URL.replace_all(css, |caps: &Captures<'_>| {
@@ -127,14 +138,49 @@ impl Assets<'_> {
         })
         .into_owned()
     }
-}
-
-fn asset_url(raw: &str, base: &Url) -> Option<Url> {
-    let raw = raw.trim();
-    if raw.is_empty() || raw.starts_with('#') {
-        return None;
+    fn asset_url(&mut self, raw: &str, base: &Url) -> Option<Url> {
+        let raw = raw.trim();
+        if raw.is_empty() || raw.starts_with('#') {
+            return None;
+        }
+        match base.join(raw) {
+            Ok(url) if url.scheme() != "data" => Some(url),
+            Ok(_) => None,
+            Err(err) => {
+                self.warnings
+                    .push(format!("invalid asset URL {raw}: {err}"));
+                None
+            }
+        }
     }
-    base.join(raw).ok().filter(|url| url.scheme() != "data")
+
+    fn srcset(&mut self, mut candidates: &str, base: &Url) -> String {
+        let mut out = String::new();
+        // A candidate URL ends at whitespace; commas inside it (especially data:) are data.
+        while !candidates.is_empty() {
+            candidates =
+                candidates.trim_start_matches(|c: char| c == ',' || c.is_ascii_whitespace());
+            if candidates.is_empty() {
+                break;
+            }
+            let end = candidates
+                .find(|c: char| c.is_ascii_whitespace())
+                .unwrap_or(candidates.len());
+            let token = &candidates[..end];
+            candidates = &candidates[end..];
+            let raw = token.trim_end_matches(',');
+            if !out.is_empty() {
+                out.push_str(", ");
+            }
+            out.push_str(self.data(raw, base).as_deref().unwrap_or(raw));
+            if token == raw {
+                let (descriptor, rest) = candidates.split_once(',').unwrap_or((candidates, ""));
+                out.push_str(descriptor.trim_end());
+                candidates = rest;
+            }
+        }
+        out
+    }
 }
 
 pub(crate) fn title(doc: &Document) -> Option<String> {
@@ -188,7 +234,7 @@ pub(crate) fn inline_resolved(
         let rel = node.attr("rel").unwrap_or_default().to_ascii_lowercase();
         let href = node.attr("href").unwrap_or_default();
         if rel.split_ascii_whitespace().any(|v| v == "stylesheet") {
-            let Some(url) = asset_url(&href, &base) else {
+            let Some(url) = assets.asset_url(&href, &base) else {
                 continue;
             };
             if let Some(asset) = assets.load(&url)
@@ -203,7 +249,7 @@ pub(crate) fn inline_resolved(
                 }
                 // Raw-text HTML elements do not escape a literal closing tag in CSS strings.
                 node.set_text(&css.replace('<', "\\3c "));
-            } else {
+            } else if assets.reserve(url.as_str().len()) {
                 node.set_attr("href", url.as_str());
             }
         } else if rel.split_ascii_whitespace().any(|v| v == "icon")
@@ -216,6 +262,10 @@ pub(crate) fn inline_resolved(
         if let Some(data) = assets.data(&node.attr("src").unwrap_or_default(), &base) {
             node.set_attr("src", &data);
         }
+    }
+    for node in doc.select("img[srcset], picture source[srcset]").iter() {
+        let candidates = node.attr("srcset").unwrap_or_default();
+        node.set_attr("srcset", &assets.srcset(&candidates, &base));
     }
     let comment_url = source.as_str().replace("--", "%2D%2D");
     Inlined {
