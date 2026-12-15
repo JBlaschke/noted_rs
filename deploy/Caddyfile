@@ -1,0 +1,5 @@
+# Use the hostname from base_url in .noted/server.toml.
+notes.example.org {
+	# The HTTP upstream receives the original Host; text/event-stream flushes immediately.
+	reverse_proxy 127.0.0.1:7890
+}
