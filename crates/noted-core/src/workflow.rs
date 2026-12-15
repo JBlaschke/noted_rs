@@ -1,12 +1,13 @@
 //! Workflow templates: named stage lists that are copied into new todos (D8, §4.4).
 
-// Stub of WP-00: WP-14 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
+use std::collections::HashSet;
 
-use serde::{Deserialize, Serialize};
-
+use crate::id::short_id;
 use crate::item::FormatError;
-use crate::todo::Stage;
+use crate::limits::{MAX_STAGE_NAME_CHARS, MAX_TITLE_CHARS};
+use crate::todo::{Stage, StageStatus};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 /// The slug of the built-in workflow that `noted init` writes: one stage named "Done".
 pub const SIMPLE: &str = "simple";
@@ -36,25 +37,361 @@ pub struct Workflow {
     pub stages: Vec<StageDef>,
 }
 
+const WORKFLOW_KEYS: &[&str] = &["name", "description", "stages"];
+const STAGE_KEYS: &[&str] = &["name", "description"];
+
 impl Workflow {
     /// Reads a workflow file. Unknown keys are errors that name the key.
     pub fn parse(bytes: &[u8]) -> Result<Workflow, FormatError> {
-        todo!()
+        let text = utf8_text(bytes)?;
+        let table: toml::Table = decode(text)?;
+        unknown_keys(&table, WORKFLOW_KEYS, "")?;
+        if let Some(toml::Value::Array(stages)) = table.get("stages") {
+            for (i, stage) in stages.iter().enumerate() {
+                if let Some(stage) = stage.as_table() {
+                    unknown_keys(stage, STAGE_KEYS, &format!("stages[{i}]"))?;
+                }
+            }
+        }
+        let workflow: Workflow = decode(text)?;
+        workflow.check()?;
+        Ok(workflow)
     }
 
     /// Writes the workflow file.
     pub fn to_bytes(&self) -> Vec<u8> {
-        todo!()
+        // These are plain strings and lists, so serialization cannot fail.
+        toml::to_string(self).unwrap_or_default().into_bytes()
     }
 
     /// The built-in workflow `simple`: one stage named "Done" (D6).
     pub fn simple() -> Workflow {
-        todo!()
+        Workflow {
+            name: "Simple".to_string(),
+            description: None,
+            stages: vec![StageDef {
+                name: "Done".to_string(),
+                description: None,
+            }],
+        }
     }
 
     /// The stages of a new todo: one per stage of the template, each with a fresh id and the
     /// status `not_started`.
     pub fn instantiate(&self) -> Vec<Stage> {
-        todo!()
+        let mut ids = HashSet::with_capacity(self.stages.len());
+        self.stages
+            .iter()
+            .map(|def| {
+                let id = loop {
+                    let id = short_id();
+                    if ids.insert(id.clone()) {
+                        break id;
+                    }
+                };
+                Stage {
+                    id,
+                    name: def.name.clone(),
+                    status: StageStatus::NotStarted,
+                    note: None,
+                    updated: None,
+                    extra: toml::Table::new(),
+                }
+            })
+            .collect()
+    }
+
+    /// The rules of §4.4 that the serde shape does not express.
+    fn check(&self) -> Result<(), FormatError> {
+        check_name("name", &self.name, MAX_TITLE_CHARS)?;
+        if self.stages.is_empty() {
+            return Err(field_error("stages", "a workflow needs at least one stage"));
+        }
+        for (i, stage) in self.stages.iter().enumerate() {
+            check_name(
+                &format!("stages[{i}].name"),
+                &stage.name,
+                MAX_STAGE_NAME_CHARS,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// A name that is not blank, is at most `max` characters long and is one line.
+fn check_name(key: &str, name: &str, max: usize) -> Result<(), FormatError> {
+    if name.trim().is_empty() {
+        Err(field_error(key, "must not be empty"))
+    } else if name.chars().count() > max {
+        Err(field_error(
+            key,
+            &format!("must be at most {max} characters"),
+        ))
+    } else if name.contains(['\n', '\r']) {
+        Err(field_error(key, "must be one line"))
+    } else {
+        Ok(())
+    }
+}
+
+/// The text of a config or workflow file: UTF-8, with a leading byte order mark removed.
+pub(crate) fn utf8_text(bytes: &[u8]) -> Result<&str, FormatError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| FormatError::NotUtf8)?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(text))
+}
+
+/// Decodes TOML text into `T`, with the line of a syntax error.
+pub(crate) fn decode<T: DeserializeOwned>(text: &str) -> Result<T, FormatError> {
+    toml::from_str(text).map_err(|e| {
+        let line = e
+            .span()
+            .and_then(|span| text.get(..span.start))
+            .map(|before| before.matches('\n').count() + 1);
+        FormatError::Toml {
+            message: e.message().to_string(),
+            line,
+        }
+    })
+}
+
+/// Fails with the first key of `table` that is not in `known`. `path` names the table, for
+/// example `stages[0]`, and is put in front of the key.
+pub(crate) fn unknown_keys(
+    table: &toml::Table,
+    known: &[&str],
+    path: &str,
+) -> Result<(), FormatError> {
+    match table.keys().find(|key| !known.contains(&key.as_str())) {
+        None => Ok(()),
+        Some(key) if path.is_empty() => Err(field_error(key, "unknown key")),
+        Some(key) => Err(field_error(&format!("{path}.{key}"), "unknown key")),
+    }
+}
+
+/// A [`FormatError::Field`] for `key`.
+pub(crate) fn field_error(key: &str, reason: &str) -> FormatError {
+    FormatError::Field {
+        key: key.to_string(),
+        reason: reason.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::id::is_short_id;
+    use std::fs;
+    use std::path::Path;
+
+    /// The workflow of §4.4, with its aligned spacing and comments.
+    const EXAMPLE: &str = r#"name        = "New user account"
+description = "Steps to set up a new cluster user"
+
+[[stages]]
+name        = "Request Okta PAM OPA"
+description = "optional help text, shown when the stage is selected"
+
+[[stages]]
+name = "Provision Slurm account"
+"#;
+
+    fn fixture(relative: &str) -> Vec<u8> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures")
+            .join(relative);
+        fs::read(path).expect("a fixture")
+    }
+
+    fn error_text(bytes: &str) -> String {
+        Workflow::parse(bytes.as_bytes())
+            .expect_err("an error")
+            .to_string()
+    }
+
+    #[test]
+    fn the_spec_example_parses() {
+        let workflow = Workflow::parse(EXAMPLE.as_bytes()).expect("parses");
+        assert_eq!(workflow.name, "New user account");
+        assert_eq!(
+            workflow.description.as_deref(),
+            Some("Steps to set up a new cluster user")
+        );
+        assert_eq!(workflow.stages.len(), 2);
+        assert_eq!(workflow.stages[0].name, "Request Okta PAM OPA");
+        assert!(workflow.stages[0].description.is_some());
+        assert_eq!(workflow.stages[1].description, None);
+    }
+
+    #[test]
+    fn to_bytes_and_parse_give_the_same_value_back() {
+        let workflow = Workflow::parse(EXAMPLE.as_bytes()).expect("parses");
+        assert_eq!(Workflow::parse(&workflow.to_bytes()), Ok(workflow));
+        let simple = Workflow::simple();
+        assert_eq!(Workflow::parse(&simple.to_bytes()), Ok(simple));
+    }
+
+    #[test]
+    fn to_bytes_has_the_spacing_of_item_files() {
+        let workflow = Workflow::parse(EXAMPLE.as_bytes()).expect("parses");
+        let expected = "name = \"New user account\"\n\
+                        description = \"Steps to set up a new cluster user\"\n\n\
+                        [[stages]]\n\
+                        name = \"Request Okta PAM OPA\"\n\
+                        description = \"optional help text, shown when the stage is selected\"\n\n\
+                        [[stages]]\n\
+                        name = \"Provision Slurm account\"\n";
+        assert_eq!(
+            String::from_utf8(workflow.to_bytes()).expect("UTF-8"),
+            expected
+        );
+    }
+
+    #[test]
+    fn the_fixtures_parse_and_are_written_as_they_are_stored() {
+        for relative in [
+            "store-basic/workflows/new-user-account.toml",
+            "store-basic/workflows/simple.toml",
+            "store-damaged/workflows/simple.toml",
+        ] {
+            let bytes = fixture(relative);
+            let workflow = Workflow::parse(&bytes).expect(relative);
+            assert_eq!(workflow.to_bytes(), bytes, "{relative}");
+        }
+        let onboarding = Workflow::parse(&fixture("store-basic/workflows/new-user-account.toml"))
+            .expect("parses");
+        assert_eq!(onboarding.stages.len(), 4);
+        assert_eq!(onboarding.stages[3].name, "Send welcome mail");
+    }
+
+    #[test]
+    fn the_built_in_simple_workflow_is_the_fixture_of_simple() {
+        let on_disk =
+            Workflow::parse(&fixture("store-basic/workflows/simple.toml")).expect("parses");
+        assert_eq!(on_disk, Workflow::simple());
+        assert_eq!(Workflow::simple().stages.len(), 1);
+        assert_eq!(Workflow::simple().stages[0].name, "Done");
+        assert_eq!(SIMPLE, "simple");
+    }
+
+    #[test]
+    fn unknown_keys_are_errors_that_name_the_key() {
+        let top = error_text("name = \"n\"\ncolour = \"red\"\n[[stages]]\nname = \"a\"\n");
+        assert!(top.contains("colour"), "{top}");
+        let nested = error_text("name = \"n\"\n[[stages]]\nname = \"a\"\nowner = \"sam\"\n");
+        assert!(nested.contains("stages[0].owner"), "{nested}");
+    }
+
+    #[test]
+    fn a_workflow_needs_at_least_one_stage() {
+        let none = error_text("name = \"n\"\n");
+        assert!(none.contains("stages"), "{none}");
+        let empty = error_text("name = \"n\"\nstages = []\n");
+        assert!(empty.contains("stages"), "{empty}");
+    }
+
+    #[test]
+    fn stage_names_must_be_present_short_and_one_line() {
+        let empty = error_text("name = \"n\"\n[[stages]]\nname = \"  \"\n");
+        assert!(empty.contains("stages[0].name"), "{empty}");
+        let two_lines = error_text("name = \"n\"\n[[stages]]\nname = \"a\\nb\"\n");
+        assert!(two_lines.contains("stages[0].name"), "{two_lines}");
+        let long = format!(
+            "name = \"n\"\n[[stages]]\nname = \"{}\"\n",
+            "é".repeat(MAX_STAGE_NAME_CHARS + 1)
+        );
+        assert!(
+            error_text(&long).contains(&MAX_STAGE_NAME_CHARS.to_string()),
+            "{long}"
+        );
+        let exact = format!(
+            "name = \"n\"\n[[stages]]\nname = \"{}\"\n",
+            "é".repeat(MAX_STAGE_NAME_CHARS)
+        );
+        assert!(Workflow::parse(exact.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn the_workflow_name_must_be_present_and_short() {
+        let empty = error_text("name = \"\"\n[[stages]]\nname = \"a\"\n");
+        assert!(empty.contains("name"), "{empty}");
+        let long = format!(
+            "name = \"{}\"\n[[stages]]\nname = \"a\"\n",
+            "x".repeat(MAX_TITLE_CHARS + 1)
+        );
+        assert!(error_text(&long).contains("name"), "{long}");
+    }
+
+    #[test]
+    fn invalid_toml_is_reported_with_its_line() {
+        let err = Workflow::parse(b"name = \"n\"\n[[stages\nname = \"a\"\n");
+        assert!(
+            matches!(err, Err(FormatError::Toml { line: Some(2), .. })),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn bytes_that_are_not_utf8_are_rejected() {
+        assert_eq!(Workflow::parse(&[0xff, b'a']), Err(FormatError::NotUtf8));
+    }
+
+    #[test]
+    fn a_byte_order_mark_and_crlf_are_accepted() {
+        let mut bytes = "\u{feff}".as_bytes().to_vec();
+        bytes.extend_from_slice(EXAMPLE.replace('\n', "\r\n").as_bytes());
+        let workflow = Workflow::parse(&bytes).expect("parses");
+        assert_eq!(workflow.stages.len(), 2);
+    }
+
+    #[test]
+    fn instantiate_copies_the_stages_with_fresh_ids_and_status_not_started() {
+        let workflow = Workflow::parse(EXAMPLE.as_bytes()).expect("parses");
+        let stages = workflow.instantiate();
+        assert_eq!(stages.len(), 2);
+        for (stage, def) in stages.iter().zip(&workflow.stages) {
+            assert_eq!(stage.name, def.name);
+            assert_eq!(stage.status, StageStatus::NotStarted);
+            assert_eq!(stage.note, None);
+            assert_eq!(stage.updated, None);
+            assert!(stage.extra.is_empty());
+            assert!(is_short_id(&stage.id), "{}", stage.id);
+        }
+        assert_ne!(stages[0].id, stages[1].id);
+    }
+
+    #[test]
+    fn two_instantiate_calls_give_different_ids() {
+        let workflow = Workflow::parse(EXAMPLE.as_bytes()).expect("parses");
+        let first = workflow.instantiate();
+        let second = workflow.instantiate();
+        assert_ne!(first[0].id, second[0].id);
+        assert_ne!(first[1].id, second[1].id);
+    }
+
+    #[test]
+    fn instantiate_gives_distinct_ids_within_one_list() {
+        let workflow = Workflow {
+            name: "many".to_string(),
+            description: None,
+            stages: (0..300)
+                .map(|i| StageDef {
+                    name: format!("stage {i}"),
+                    description: None,
+                })
+                .collect(),
+        };
+        let mut ids: Vec<String> = workflow.instantiate().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids.len(), 300);
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 300);
+    }
+
+    #[test]
+    fn instantiate_of_the_simple_workflow_is_one_not_started_stage_named_done() {
+        let stages = Workflow::simple().instantiate();
+        assert_eq!(stages.len(), 1);
+        assert_eq!(stages[0].name, "Done");
+        assert_eq!(stages[0].status, StageStatus::NotStarted);
     }
 }
