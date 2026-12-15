@@ -1,16 +1,19 @@
 //! Items: the model of one `items/<ULID>.md` file, its validation and normalization (§4.2, §5.2).
 
-// Stub of WP-00: WP-11 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
+use std::{collections::HashSet, fmt, net::Ipv6Addr};
 
-use std::fmt;
-
+use jiff::{Timestamp, civil::Date};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use toml::de::{DeTable, DeValue};
+use toml::{Table, Value};
 
+use crate::frontmatter;
 use crate::hash::Hash;
 use crate::id::ItemId;
+use crate::limits;
 use crate::position::PosKey;
-use crate::todo::Todo;
+use crate::todo::{Stage, Todo};
 
 /// What an item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -121,32 +124,968 @@ impl Item {
     /// Reads an item file. Tolerant (D21): fails only when the file cannot be understood at
     /// all; broken rules of §4.2 are reported by [`Item::validate`].
     pub fn parse(bytes: &[u8]) -> Result<Item, FormatError> {
-        todo!()
+        if bytes.len() as u64 > limits::MAX_DOC_BYTES {
+            return Err(field(
+                "document",
+                format!("exceeds {} bytes", limits::MAX_DOC_BYTES),
+            ));
+        }
+        let text = std::str::from_utf8(bytes).map_err(|_| FormatError::NotUtf8)?;
+        let (front, body) = frontmatter::split(text)?;
+        let table = DeTable::parse(front).map_err(|e| FormatError::Toml {
+            line: e.span().map(|span| file_line(front, span.start)),
+            message: e.message().into(),
+        })?;
+        let mut fields = Fields {
+            table: own_table(front, table.into_inner())?,
+            prefix: String::new(),
+        };
+        Ok(Item {
+            id: fields.required("id")?,
+            kind: fields.required("kind")?,
+            title: fields.required("title")?,
+            parent: fields.optional("parent")?,
+            position: fields.required("position")?,
+            tags: fields
+                .table
+                .remove("tags")
+                .map(|v| v.try_into().map_err(|e| field("tags", e.message())))
+                .transpose()?
+                .unwrap_or_default(),
+            created: fields.time("created")?.ok_or_else(|| missing("created"))?,
+            updated: fields.time("updated")?.ok_or_else(|| missing("updated"))?,
+            todo: fields
+                .table
+                .remove("todo")
+                .map(|v| read_todo(Fields::at("todo", v)?))
+                .transpose()?,
+            resources: fields.entries("resources", read_resource)?,
+            extra: fields.table,
+            body: body.into(),
+        })
     }
 
-    /// Writes the canonical form of §4.2. `Item::parse(&x.to_bytes()) == Ok(x)`.
+    /// Writes the canonical form of §4.2, preserving the stored (possibly stale) todo state.
     pub fn to_bytes(&self) -> Vec<u8> {
-        todo!()
+        let mut out = Front::default();
+        out.string("id", &self.id.to_string());
+        out.string(
+            "kind",
+            match self.kind {
+                Kind::Note => "note",
+                Kind::Todo => "todo",
+            },
+        );
+        out.string("title", &self.title);
+        if let Some(parent) = self.parent {
+            out.string("parent", &parent.to_string());
+        }
+        out.string("position", self.position.as_str());
+        if !self.tags.is_empty() {
+            let mut tags: Vec<_> = self.tags.iter().map(String::as_str).collect();
+            tags.sort_unstable();
+            tags.dedup();
+            out.value("tags", &Value::from(tags));
+        }
+        out.time("created", self.created);
+        out.time("updated", self.updated);
+        out.scalars(&self.extra);
+        if let Some(todo) = &self.todo {
+            out.todo(todo);
+        }
+        for resource in &self.resources {
+            out.resource(resource);
+        }
+        out.children("", &self.extra);
+        frontmatter::join(&out.0, &self.body).into_bytes()
     }
 
-    /// Makes the item fit to be written: sorts the tags and removes duplicates, derives
-    /// `todo.state` (§4.3).
+    /// Sorts and deduplicates tags, derives `todo.state` and truncates timestamp fractions.
     pub fn normalize(&mut self) {
-        todo!()
+        self.tags.sort_unstable();
+        self.tags.dedup();
+        truncate_seconds(&mut self.created);
+        truncate_seconds(&mut self.updated);
+        if let Some(todo) = &mut self.todo {
+            todo.state = todo.derived_state();
+            for stage in &mut todo.stages {
+                if let Some(time) = &mut stage.updated {
+                    truncate_seconds(time);
+                }
+            }
+        }
+        for resource in &mut self.resources {
+            if let Some(time) = &mut resource.archived_at {
+                truncate_seconds(time);
+            }
+        }
     }
 
     /// Every rule of the §4.2 table that this item breaks; empty for a valid item.
     pub fn validate(&self) -> Vec<Problem> {
-        todo!()
+        let mut problems = Vec::new();
+        let mut ids = HashSet::new();
+        check_name(&mut problems, "title", &self.title, limits::MAX_TITLE_CHARS);
+        if (self.kind == Kind::Todo) != self.todo.is_some() {
+            report(
+                &mut problems,
+                "todo",
+                "must be present exactly when kind is todo",
+            );
+        }
+        if self.tags.windows(2).any(|pair| pair[0] >= pair[1]) {
+            report(&mut problems, "tags", "must be sorted without duplicates");
+        }
+        for (i, tag) in self.tags.iter().enumerate() {
+            if !is_tag(tag) {
+                report(&mut problems, &format!("tags[{i}]"), "invalid tag");
+            }
+        }
+        check_time(&mut problems, "created", self.created);
+        check_time(&mut problems, "updated", self.updated);
+        if let Some(todo) = &self.todo {
+            if todo
+                .workflow
+                .as_deref()
+                .is_some_and(|s| !crate::path::is_slug(s))
+            {
+                report(&mut problems, "todo.workflow", "invalid workflow slug");
+            }
+            if todo.state != todo.derived_state() {
+                report(
+                    &mut problems,
+                    "todo.state",
+                    format!("stages imply {}", todo.derived_state()),
+                );
+            }
+            if todo.stages.is_empty() {
+                report(&mut problems, "todo.stages", "expected at least one stage");
+            }
+            if todo.due.is_some_and(|d| d.year() < 0) {
+                report(&mut problems, "todo.due", "expected a four-digit year");
+            }
+            for (i, stage) in todo.stages.iter().enumerate() {
+                let path = format!("todo.stages[{i}]");
+                check_id(&mut problems, &path, &stage.id, &mut ids);
+                check_name(
+                    &mut problems,
+                    &format!("{path}.name"),
+                    &stage.name,
+                    limits::MAX_STAGE_NAME_CHARS,
+                );
+                check_note(&mut problems, &path, &stage.note);
+                if let Some(time) = stage.updated {
+                    check_time(&mut problems, &format!("{path}.updated"), time);
+                }
+            }
+        }
+        for (i, r) in self.resources.iter().enumerate() {
+            let path = format!("resources[{i}]");
+            check_id(&mut problems, &path, &r.id, &mut ids);
+            if !is_http_url(&r.url) {
+                report(
+                    &mut problems,
+                    &format!("{path}.url"),
+                    "expected an absolute HTTP or HTTPS URL",
+                );
+            }
+            check_note(&mut problems, &path, &r.note);
+            if let Some(time) = r.archived_at {
+                check_time(&mut problems, &format!("{path}.archived_at"), time);
+            }
+        }
+        problems
     }
 
     /// The resource with the given id.
     pub fn resource(&self, id: &str) -> Option<&Resource> {
-        todo!()
+        self.resources.iter().find(|resource| resource.id == id)
     }
+}
+
+// TOML's tables sort every key. Keep the schema order for known fields, and use
+// the TOML value formatter for quoting, numbers and date/time literals.
+#[derive(Default)]
+struct Front(String);
+
+impl Front {
+    fn header(&mut self, path: &str, array: bool) {
+        self.0.push_str(if array { "\n[[" } else { "\n[" });
+        self.0.push_str(path);
+        self.0.push_str(if array { "]]\n" } else { "]\n" });
+    }
+
+    fn value(&mut self, key: &str, value: &Value) {
+        self.0.push_str(&toml_key(key));
+        self.0.push_str(" = ");
+        inline_value(&mut self.0, value);
+        self.0.push('\n');
+    }
+
+    fn string(&mut self, key: &str, value: &str) {
+        self.value(key, &Value::String(value.into()));
+    }
+    fn optional(&mut self, key: &str, value: &Option<String>) {
+        if let Some(s) = value {
+            self.string(key, s);
+        }
+    }
+    fn time(&mut self, key: &str, time: Timestamp) {
+        self.string(key, &format!("{time:.0}"));
+    }
+
+    fn todo(&mut self, todo: &Todo) {
+        self.header("todo", false);
+        self.optional("workflow", &todo.workflow);
+        self.string("state", todo.state.as_str());
+        if let Some(due) = todo.due {
+            self.string("due", &due.to_string());
+        }
+        self.scalars(&todo.extra);
+        for stage in &todo.stages {
+            self.header("todo.stages", true);
+            self.string("id", &stage.id);
+            self.string("name", &stage.name);
+            self.string("status", stage.status.as_str());
+            self.optional("note", &stage.note);
+            if let Some(time) = stage.updated {
+                self.time("updated", time);
+            }
+            self.scalars(&stage.extra);
+            self.children("todo.stages", &stage.extra);
+        }
+        self.children("todo", &todo.extra);
+    }
+
+    fn resource(&mut self, resource: &Resource) {
+        self.header("resources", true);
+        self.string("id", &resource.id);
+        self.string("url", &resource.url);
+        self.optional("title", &resource.title);
+        self.optional("note", &resource.note);
+        if let Some(hash) = resource.archive {
+            self.string("archive", &format!("sha256:{hash}"));
+        }
+        if let Some(time) = resource.archived_at {
+            self.time("archived_at", time);
+        }
+        self.scalars(&resource.extra);
+        self.children("resources", &resource.extra);
+    }
+
+    fn scalars(&mut self, table: &Table) {
+        for (key, value) in table {
+            if !is_section(value) {
+                self.value(key, value);
+            }
+        }
+    }
+
+    fn children(&mut self, parent: &str, table: &Table) {
+        for (key, value) in table.iter().filter(|(_, v)| is_section(v)) {
+            let key = toml_key(key);
+            let path = if parent.is_empty() {
+                key
+            } else {
+                format!("{parent}.{key}")
+            };
+            match value {
+                Value::Table(t) => self.section(&path, t, false),
+                Value::Array(a) => {
+                    for t in a.iter().filter_map(Value::as_table) {
+                        self.section(&path, t, true);
+                    }
+                }
+                _ => (),
+            }
+        }
+    }
+
+    fn section(&mut self, path: &str, table: &Table, array: bool) {
+        if array || table.is_empty() || table.values().any(|v| !is_section(v)) {
+            self.header(path, array);
+            self.scalars(table);
+        }
+        self.children(path, table);
+    }
+}
+
+fn is_section(value: &Value) -> bool {
+    value.is_table()
+        || value
+            .as_array()
+            .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_table))
+}
+
+fn toml_key(key: &str) -> String {
+    if !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        key.into()
+    } else {
+        basic_string(key)
+    }
+}
+
+fn basic_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_ascii_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn inline_value(out: &mut String, value: &Value) {
+    match value {
+        Value::String(s) if s.lines().any(|l| l == frontmatter::FENCE) && s.contains('\n') => {
+            out.push_str(&basic_string(s))
+        }
+        Value::Array(values) => {
+            out.push('[');
+            for (i, v) in values.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                inline_value(out, v);
+            }
+            out.push(']');
+        }
+        // Tables within mixed or nested arrays cannot use a table header.
+        Value::Table(table) => {
+            out.push('{');
+            for (i, (k, v)) in table.iter().enumerate() {
+                out.push_str(if i == 0 { " " } else { ", " });
+                out.push_str(&toml_key(k));
+                out.push_str(" = ");
+                inline_value(out, v);
+            }
+            if !table.is_empty() {
+                out.push(' ');
+            }
+            out.push('}');
+        }
+        _ => out.push_str(&value.to_string()),
+    }
+}
+
+fn field(key: &str, reason: impl Into<String>) -> FormatError {
+    FormatError::Field {
+        key: key.into(),
+        reason: reason.into(),
+    }
+}
+
+fn missing(key: &str) -> FormatError {
+    field(key, "required key is missing")
+}
+
+fn file_line(front: &str, offset: usize) -> usize {
+    2 + front.bytes().take(offset).filter(|&b| b == b'\n').count()
+}
+
+fn truncate_seconds(time: &mut Timestamp) {
+    // Jiff's as_second truncates toward the epoch, not toward the preceding second.
+    let second = time.as_second() - i64::from(time.subsec_nanosecond() < 0);
+    *time = Timestamp::from_second(second).unwrap_or(*time);
+}
+
+// Going through Serde's untyped data model here confuses literal tables whose
+// first key is `$__toml_private_datetime` with TOML's native datetime value.
+fn own_table(front: &str, table: DeTable<'_>) -> Result<Table, FormatError> {
+    table
+        .into_iter()
+        .map(|(k, v)| Ok((k.into_inner().into_owned(), own_value(front, v)?)))
+        .collect()
+}
+
+fn own_value(front: &str, value: toml::Spanned<DeValue<'_>>) -> Result<Value, FormatError> {
+    let start = value.span().start;
+    let invalid = |message: &str| FormatError::Toml {
+        line: Some(file_line(front, start)),
+        message: message.into(),
+    };
+    Ok(match value.into_inner() {
+        DeValue::String(s) => Value::String(s.into_owned()),
+        DeValue::Integer(i) => Value::Integer(
+            i64::from_str_radix(i.as_str(), i.radix())
+                .map_err(|_| invalid("integer is out of range"))?,
+        ),
+        DeValue::Float(f) => {
+            Value::Float(f.as_str().parse().map_err(|_| invalid("invalid float"))?)
+        }
+        DeValue::Boolean(b) => Value::Boolean(b),
+        DeValue::Datetime(d) => Value::Datetime(d),
+        DeValue::Array(a) => Value::Array(
+            a.into_iter()
+                .map(|v| own_value(front, v))
+                .collect::<Result<_, _>>()?,
+        ),
+        DeValue::Table(t) => Value::Table(own_table(front, t)?),
+    })
+}
+
+// Remove only the fields understood by this schema. The remaining table becomes `extra`.
+struct Fields {
+    table: Table,
+    prefix: String,
+}
+
+impl Fields {
+    fn at(key: &str, value: Value) -> Result<Self, FormatError> {
+        let Value::Table(table) = value else {
+            return Err(field(key, "expected a table"));
+        };
+        Ok(Self {
+            table,
+            prefix: format!("{key}."),
+        })
+    }
+
+    fn optional<T: DeserializeOwned>(&mut self, key: &str) -> Result<Option<T>, FormatError> {
+        self.table
+            .remove(key)
+            .map(|v| {
+                if !v.is_str() {
+                    return Err(field(&format!("{}{key}", self.prefix), "expected a string"));
+                }
+                v.try_into()
+                    .map_err(|e| field(&format!("{}{key}", self.prefix), e.message()))
+            })
+            .transpose()
+    }
+
+    fn required<T: DeserializeOwned>(&mut self, key: &str) -> Result<T, FormatError> {
+        self.optional(key)?
+            .ok_or_else(|| missing(&format!("{}{key}", self.prefix)))
+    }
+
+    fn entries<T>(
+        &mut self,
+        key: &str,
+        read: fn(Fields) -> Result<T, FormatError>,
+    ) -> Result<Vec<T>, FormatError> {
+        let Some(value) = self.table.remove(key) else {
+            return Ok(Vec::new());
+        };
+        let path = format!("{}{key}", self.prefix);
+        let Value::Array(entries) = value else {
+            return Err(field(&path, "expected an array of tables"));
+        };
+        entries
+            .into_iter()
+            .enumerate()
+            .map(|(i, entry)| read(Fields::at(&format!("{path}[{i}]"), entry)?))
+            .collect()
+    }
+
+    fn datetime(&mut self, key: &str) -> Result<Option<toml::value::Datetime>, FormatError> {
+        self.table
+            .remove(key)
+            .map(|v| match v {
+                Value::Datetime(dt) => Ok(dt),
+                Value::String(s) => s
+                    .parse()
+                    .map_err(|_| field(&format!("{}{key}", self.prefix), "invalid date or time")),
+                _ => Err(field(
+                    &format!("{}{key}", self.prefix),
+                    "expected a date or time",
+                )),
+            })
+            .transpose()
+    }
+
+    fn time(&mut self, key: &str) -> Result<Option<Timestamp>, FormatError> {
+        self.datetime(key)?
+            .map(|dt| {
+                dt.to_string().parse().map_err(|_| {
+                    field(
+                        &format!("{}{key}", self.prefix),
+                        "expected a timestamp with a UTC offset",
+                    )
+                })
+            })
+            .transpose()
+    }
+}
+
+fn read_todo(mut fields: Fields) -> Result<Todo, FormatError> {
+    let due = fields
+        .datetime("due")?
+        .map(|dt| {
+            if dt.time.is_some() {
+                return Err(field("todo.due", "expected a date without a time"));
+            }
+            dt.to_string()
+                .parse::<Date>()
+                .map_err(|_| field("todo.due", "invalid date"))
+        })
+        .transpose()?;
+    Ok(Todo {
+        workflow: fields.optional("workflow")?,
+        state: fields.required("state")?,
+        due,
+        stages: fields.entries("stages", read_stage)?,
+        extra: fields.table,
+    })
+}
+
+fn read_stage(mut fields: Fields) -> Result<Stage, FormatError> {
+    Ok(Stage {
+        id: fields.required("id")?,
+        name: fields.required("name")?,
+        status: fields.required("status")?,
+        note: fields.optional("note")?,
+        updated: fields.time("updated")?,
+        extra: fields.table,
+    })
+}
+
+fn read_resource(mut fields: Fields) -> Result<Resource, FormatError> {
+    let archive = fields
+        .optional::<String>("archive")?
+        .map(|s| {
+            s.strip_prefix("sha256:")
+                .and_then(|hex| hex.parse().ok())
+                .ok_or_else(|| {
+                    field(
+                        &format!("{}archive", fields.prefix),
+                        "expected sha256: followed by a SHA-256 hash",
+                    )
+                })
+        })
+        .transpose()?;
+    Ok(Resource {
+        id: fields.required("id")?,
+        url: fields.required("url")?,
+        title: fields.optional("title")?,
+        note: fields.optional("note")?,
+        archive,
+        archived_at: fields.time("archived_at")?,
+        extra: fields.table,
+    })
 }
 
 /// Whether `s` is a valid tag: `^[a-z0-9][a-z0-9_-]{0,31}$`.
 pub fn is_tag(s: &str) -> bool {
-    todo!()
+    let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    s.len() <= limits::MAX_TAG_CHARS
+        && s.bytes().next().is_some_and(alnum)
+        && s.bytes().all(|b| alnum(b) || matches!(b, b'_' | b'-'))
+}
+
+fn report(out: &mut Vec<Problem>, key: &str, message: impl Into<String>) {
+    out.push(Problem {
+        key: key.into(),
+        message: message.into(),
+    });
+}
+
+fn check_name(out: &mut Vec<Problem>, key: &str, s: &str, max: usize) {
+    if s.is_empty() || s.chars().count() > max {
+        report(out, key, format!("expected 1 to {max} characters"));
+    }
+    if s.contains(['\r', '\n']) {
+        report(out, key, "expected one line");
+    }
+}
+
+fn check_time(out: &mut Vec<Problem>, key: &str, time: Timestamp) {
+    if time.subsec_nanosecond() != 0 {
+        report(out, key, "expected whole seconds");
+    }
+    if time.to_string().starts_with('-') {
+        report(out, key, "expected a four-digit UTC year");
+    }
+}
+
+fn check_note(out: &mut Vec<Problem>, path: &str, note: &Option<String>) {
+    if note.as_ref().is_some_and(|s| s.contains(['\n', '\r'])) {
+        report(out, &format!("{path}.note"), "expected one line");
+    }
+}
+
+fn check_id<'a>(out: &mut Vec<Problem>, path: &str, id: &'a str, seen: &mut HashSet<&'a str>) {
+    if !crate::id::is_short_id(id) {
+        report(out, &format!("{path}.id"), "invalid short id");
+    }
+    if !seen.insert(id) {
+        report(out, &format!("{path}.id"), "duplicate short id");
+    }
+}
+
+// Validate the stored spelling, without resolving a host or repairing a malformed URL.
+fn is_http_url(s: &str) -> bool {
+    let Some((scheme, rest)) = s.split_once("://") else {
+        return false;
+    };
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        || rest
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || "\\<>\"`{}|^".contains(c))
+    {
+        return false;
+    }
+    let mut bytes = rest.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'%'
+            && !(bytes.next().is_some_and(|c| c.is_ascii_hexdigit())
+                && bytes.next().is_some_and(|c| c.is_ascii_hexdigit()))
+        {
+            return false;
+        }
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority
+        .split_once('@')
+        .map_or(authority, |(_, tail)| tail);
+    if host_port.contains('@') {
+        return false;
+    }
+    let port = if let Some(literal) = host_port.strip_prefix('[') {
+        let Some((addr, suffix)) = literal.split_once(']') else {
+            return false;
+        };
+        if addr.parse::<Ipv6Addr>().is_err() {
+            return false;
+        }
+        if suffix.is_empty() {
+            return true;
+        }
+        let Some(port) = suffix.strip_prefix(':') else {
+            return false;
+        };
+        Some(port)
+    } else {
+        let (host, port) = host_port
+            .split_once(':')
+            .map_or((host_port, None), |(host, port)| (host, Some(port)));
+        if host.is_empty() || host.contains(['[', ']']) {
+            return false;
+        }
+        port
+    };
+    port.is_none_or(|p| {
+        p.is_empty() || (p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::todo::{StageStatus, TodoState};
+    use proptest::prelude::*;
+
+    const NOTE: &str = "id = '00000000000000000000000000'\nkind = 'note'\ntitle = 'Example'\nposition = 'U'\ncreated = '2020-01-02T00:00:00Z'\nupdated = '2020-01-02T00:00:00Z'\n";
+
+    fn read(front: &str) -> Result<Item, FormatError> {
+        Item::parse(frontmatter::join(front, "").as_bytes())
+    }
+    fn note() -> Item {
+        read(NOTE).unwrap()
+    }
+
+    #[test]
+    fn bom_crlf_and_body_bytes() {
+        let body = "\r\n# Heading\r\n+++\r\n\0end";
+        let text = format!(
+            "\u{feff}+++\r\n{}+++\r\n\r\n{body}",
+            NOTE.replace('\n', "\r\n")
+        );
+        let item = Item::parse(text.as_bytes()).unwrap();
+        assert_eq!(item.body, body);
+        let canonical = String::from_utf8(item.to_bytes()).unwrap();
+        assert!(canonical.starts_with("+++\nid = "));
+        assert!(canonical.ends_with(&format!("\n+++\n\n{body}")));
+        assert!(!frontmatter::split(&canonical).unwrap().0.contains('\r'));
+    }
+
+    #[test]
+    fn unreadable_input_has_a_precise_error() {
+        for (original, wrong, key_name) in [
+            ("kind = 'note'", "kind = {note = {}}", "kind"),
+            ("title = 'Example'", "title = 2020-01-02", "title"),
+        ] {
+            assert!(
+                matches!(read(&NOTE.replace(original, wrong)), Err(FormatError::Field { key, .. }) if key == key_name)
+            );
+        }
+        assert_eq!(Item::parse(b""), Err(FormatError::NoFrontMatter));
+        assert_eq!(
+            Item::parse(b"+++\nid = 1\n"),
+            Err(FormatError::Unterminated)
+        );
+        assert_eq!(Item::parse(b"+++\n+++\n\xff"), Err(FormatError::NotUtf8));
+        assert!(matches!(
+            read("key = 'unescaped\0'"),
+            Err(FormatError::Toml { line: Some(2), .. })
+        ));
+        assert!(matches!(
+            read("x = 1\r\nx = 2"),
+            Err(FormatError::Toml { line: Some(3), .. })
+        ));
+        for (extra, expected) in [
+            ("tags = 1", "tags"),
+            ("resources = [1]", "resources[0]"),
+            (
+                "[todo]\nstate='open'\n[[todo.stages]]\nid='abcdef'\nname='name'\nstatus=1",
+                "todo.stages[0].status",
+            ),
+            ("[[resources]]\narchive='x'", "resources[0].archive"),
+        ] {
+            assert!(
+                matches!(read(&format!("{NOTE}{extra}")), Err(FormatError::Field { key, .. }) if key == expected)
+            );
+        }
+    }
+
+    #[test]
+    fn dates_and_offset_timestamps_become_utc_strings() {
+        let front = NOTE.replace("'2020-01-02T00:00:00Z'", "2020-01-02T02:30:00+02:30");
+        let mut item = read(&format!("{front}[todo]\nstate='open'\ndue=2027-05-12\n[[todo.stages]]\nid='stage1'\nname='one'\nstatus='blocked'\nupdated=1969-12-31T23:59:59.9Z\n[[resources]]\nid='res123'\nurl='https://example.org'\narchived_at=2020-01-02T00:00:00Z")).unwrap();
+        let bytes = item.to_bytes();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        for key in ["created", "updated", "archived_at"] {
+            assert!(text.contains(&format!("{key} = \"2020-01-02T00:00:00Z\"")));
+        }
+        assert!(text.contains("due = \"2027-05-12\""));
+        assert!(text.contains("updated = \"1969-12-31T23:59:59Z\""));
+        item.normalize();
+        assert_eq!(Item::parse(&bytes).unwrap(), item);
+        for bad in ["2020-01-02", "13:24:01", "2020-01-02T13:24:01"] {
+            assert!(
+                matches!(read(&NOTE.replace("'2020-01-02T00:00:00Z'", bad)), Err(FormatError::Field { key, .. }) if key == "created")
+            );
+        }
+        assert!(
+            read(&format!(
+                "{NOTE}[todo]\nstate='open'\ndue=2027-05-12T01:00:00Z"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn extra_values_survive_at_every_level_in_canonical_order() {
+        let extra = r#"top = { child = [{"odd.key" = [1, {nested = true}]}] }
+when = 2000-01-02T03:04:05+02:00
+number = 1.25
+empty = []
+[todo]
+state='open'
+data = { enabled = true }
+scale = 5
+[[todo.stages]]
+id='stage1'
+name='one'
+status='blocked'
+more = [{date=2000-01-02}, {}]
+[[resources]]
+id='res123'
+url='https://example.org'
+more = {"odd.key" = []}
+"#;
+        let item = read(&format!("{NOTE}{extra}")).unwrap();
+        assert!(item.extra["when"].is_datetime());
+        let text = String::from_utf8(item.to_bytes()).unwrap();
+        let mut tail = text.as_str();
+        for part in [
+            "empty = []",
+            "number = 1.25",
+            "when = 2000",
+            "\n\n[todo]\n",
+            "scale = 5",
+            "\n\n[[todo.stages]]\n",
+            "\n\n[[todo.stages.more]]\ndate = 2000-01-02",
+            "\n\n[[todo.stages.more]]\n",
+            "\n[todo.data]\n",
+            "\n\n[[resources]]\n",
+            "\n\n[resources.more]\n\"odd.key\" = []",
+            "\n\n[[top.child]]\n\"odd.key\" = [1, { nested = true }]",
+        ] {
+            tail = tail
+                .split_once(part)
+                .unwrap_or_else(|| panic!("missing {part:?} in {tail}"))
+                .1;
+        }
+        assert_eq!(Item::parse(text.as_bytes()).unwrap(), item);
+        // NaN is a TOML float but IEEE NaN != NaN. Compare its spelling on successive writes.
+        let nan = read(&format!("{NOTE}value = nan")).unwrap().to_bytes();
+        assert_eq!(Item::parse(&nan).unwrap().to_bytes(), nan);
+    }
+
+    #[test]
+    fn arbitrary_quoted_keys_remain_table_keys() {
+        let front = format!("{NOTE}[extension]\n'$__toml_private_datetime' = '2000-01-02'\n");
+        let item = read(&front).unwrap();
+        assert!(item.extra["extension"].is_table());
+        assert_eq!(Item::parse(&item.to_bytes()).unwrap(), item);
+    }
+
+    #[test]
+    fn deeply_nested_front_matter_returns_a_parse_error() {
+        let front = format!("{NOTE}x = {}0{}", "[".repeat(10_000), "]".repeat(10_000));
+        assert!(matches!(read(&front), Err(FormatError::Toml { .. })));
+    }
+
+    #[test]
+    fn absolute_resource_urls_require_a_host_and_valid_port() {
+        for valid in [
+            "http://localhost",
+            "HTTPS://example.org:44/a%20b?q=α#section",
+            "http://[::1]:8080/",
+        ] {
+            assert!(is_http_url(valid), "{valid}");
+        }
+        for invalid in [
+            "http:x",
+            "//h/p",
+            "ftp://example.org",
+            "http:///path",
+            "https://:123",
+            "https://[bad]/",
+            "http://h:bad",
+            "http://h:65536",
+            "https://x/a b",
+            "https://x/%xx",
+        ] {
+            assert!(!is_http_url(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn mismatched_kind_and_empty_checklist_are_readable() {
+        let note_with_todo = read(&format!("{NOTE}[todo]\nstate='open'")).unwrap();
+        let keys: Vec<_> = note_with_todo
+            .validate()
+            .into_iter()
+            .map(|p| p.key)
+            .collect();
+        assert_eq!(keys, ["todo", "todo.state", "todo.stages"]);
+        let todo_without_table = read(&NOTE.replace("'note'", "'todo'")).unwrap();
+        assert_eq!(todo_without_table.validate()[0].key, "todo");
+    }
+
+    #[test]
+    fn validation_collects_independent_problems() {
+        let extra = "tags=['b','a','a','oops!']\n[todo]\nworkflow='bad slug'\nstate='cancelled'\n[[todo.stages]]\nid='stage1'\nname=''\nstatus='done'\n[[todo.stages]]\nid='stage1'\nname='step'\nnote='bad\\nline'\nstatus='skipped'\n[[resources]]\nid='res123'\nurl='relative'\n[[resources]]\nid='res123'\nurl='https://example.org'";
+        let mut item =
+            read(&format!("{NOTE}{extra}").replace("'bad\\nline'", "\"bad\\nline\"")).unwrap();
+        item.title = "x".repeat(limits::MAX_TITLE_CHARS + 1);
+        assert_eq!(
+            item.validate()
+                .into_iter()
+                .map(|p| p.key)
+                .collect::<Vec<_>>(),
+            [
+                "title",
+                "todo",
+                "tags",
+                "tags[3]",
+                "todo.workflow",
+                "todo.stages[0].name",
+                "todo.stages[1].id",
+                "todo.stages[1].note",
+                "resources[0].url",
+                "resources[1].id"
+            ]
+        );
+        item.normalize();
+        assert_eq!(item.tags, ["a", "b", "oops!"]);
+        assert_eq!(item.todo.unwrap().state, TodoState::Cancelled);
+    }
+
+    #[test]
+    fn size_limit_covers_front_and_body() {
+        let limit = limits::MAX_DOC_BYTES as usize;
+        for body in [false, true] {
+            let mut text = if body {
+                frontmatter::join(NOTE, "x")
+            } else {
+                format!("+++\n{NOTE}#")
+            };
+            let closing = if body { "" } else { "\n+++\n" };
+            text.push_str(&"a".repeat(limit - text.len() - closing.len()));
+            text.push_str(closing);
+            assert!(Item::parse(text.as_bytes()).is_ok());
+            text.push('x');
+            assert!(
+                matches!(Item::parse(text.as_bytes()), Err(FormatError::Field { key, .. }) if key == "document")
+            );
+        }
+    }
+
+    fn unusual_text() -> impl Strategy<Value = String> {
+        prop_oneof![
+            any::<String>(),
+            prop::sample::select(vec![
+                "",
+                "\n+++\n",
+                "x\r\n+++\n",
+                "x\t\0\u{7f}",
+                "a🦀שלום",
+                "a\"b\\c'd",
+                "'''\"\"\"\\"
+            ])
+            .prop_map(str::to_owned)
+        ]
+    }
+
+    proptest! {
+        // Whole-second four-digit UTC times, sorted unique tags, document-sized text,
+        // unknown-only extra keys and non-NaN values: model equality is defined on these.
+        #[test]
+        fn generated_items_round_trip(
+            title in unusual_text(), body in unusual_text(), extra in unusual_text(),
+            random in any::<u128>(), seconds in -2_000_000_000i64..2_000_000_000,
+            statuses in prop::option::of(prop::collection::vec(0usize..5, 1..6)),
+            archived in prop::option::of(any::<[u8; 32]>()),
+            tags in prop::collection::btree_set("[a-z]{1,5}", 0..6),
+        ) {
+            let mut item = note();
+            item.id = ItemId::from_parts(42, random);
+            item.title = title;
+            item.body = body;
+            item.created = Timestamp::from_second(seconds).unwrap();
+            item.tags = tags.into_iter().collect();
+            item.extra.insert("x".into(), Value::String(extra));
+            if let Some(hash) = archived {
+                item.resources.push(Resource {
+                    id: "res001".into(), url: "https://example.org/path".into(),
+                    title: Some(item.title.clone()), note: None, archive: Some(Hash::from_bytes(hash)),
+                    archived_at: Some(item.created), extra: item.extra.clone(),
+                });
+            }
+            if let Some(statuses) = statuses {
+                item.kind = Kind::Todo;
+                let stages = statuses.into_iter().enumerate().map(|(i, status)| Stage {
+                    id: format!("{i:06}"), status: StageStatus::ALL[status], name: item.title.clone(),
+                    updated: Some(item.created), note: None, extra: item.extra.clone(),
+                }).collect();
+                item.todo = Some(Todo::new(None, stages));
+            }
+            let bytes = item.to_bytes();
+            let parsed = Item::parse(&bytes)?;
+            prop_assert_eq!(parsed.to_bytes(), bytes);
+            prop_assert_eq!(parsed, item);
+        }
+
+        #[test]
+        fn parse_arbitrary_bytes(raw in prop::collection::vec(any::<u8>(), 0..512), text in any::<String>()) {
+            let _ = Item::parse(&raw);
+            let _ = Item::parse(&[b"+++\n", raw.as_slice()].concat());
+            let _ = Item::parse(&[b"+++\n", raw.as_slice(), b"\n+++\n"].concat());
+            let _ = read(&text);
+        }
+    }
 }

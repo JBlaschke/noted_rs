@@ -264,8 +264,8 @@ Account request from the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
 
 **Canonical form.** `Item::to_bytes` writes exactly one form, and a file in that form is not
 changed by `Item::parse` followed by `Item::to_bytes`. The items of `tests/fixtures/` are in this
-form and define it byte for byte. It is what `toml::to_string` (`toml 1.2`) writes for the
-front matter, so the writer needs no formatting code of its own. The rules:
+form and define it byte for byte. The writer follows `toml 1.2` value formatting, with the
+schema order and framing rules below:
 
 1. The file is a line `+++`, the front matter, a line `+++` and, when the body is not empty,
    one empty line and the body. The fence lines and the front matter end with LF. `parse`
@@ -273,10 +273,11 @@ front matter, so the writer needs no formatting code of its own. The rules:
    one empty line after the closing `+++` as body. Only a line that is exactly `+++` closes
    the front matter, and only the first such line does: a `+++` line inside the body is body
    text.
-2. The body is kept byte for byte, including a missing final newline. An item with an empty
+2. The UTF-8 body is kept byte for byte, including CRLF, NUL and a missing final newline. An item with an empty
    body ends with the closing `+++` line. (Every body in the fixtures ends with a newline.)
 3. Every key is written as `key = value`, with one space on each side of `=` and no alignment.
-   There are no comments (D4) and no inline tables.
+   There are no comments (D4). Inline tables are used only inside arrays where a table header
+   cannot represent them (a mixed array or a table inside a nested array).
 4. Order: the top-level keys `id`, `kind`, `title`, `parent`, `position`, `tags`, `created`,
    `updated`, then the unknown top-level keys whose values are not tables, in alphabetical
    order; then `[todo]` with `workflow`, `state`, `due` and its unknown keys (alphabetical);
@@ -292,14 +293,27 @@ front matter, so the writer needs no formatting code of its own. The rules:
    unless it contains `"` or `\`. A string with `"` or `\` and without `'` is a literal string
    (`'…'`), which needs no escapes. The rare other cases (`"` or `\` together with `'`, a
    newline in an unknown key) get the triple-quoted form that `toml::to_string` chooses; the
-   writer does not decide this itself. The fixtures contain the first two forms.
+   serializer decides this except that a multiline value containing a `+++` line uses an
+   escaped basic string to avoid writing a closing fence. Non-bare keys use escaped basic
+   strings. The fixtures contain the first two value forms.
 8. Arrays are written on one line as `["a", "b"]`. Timestamps are strings in the form
    `2026-12-14T09:30:00Z` (UTC, whole seconds, `Z`); dates are strings `2026-12-20`. An
    unknown key keeps its TOML type (an unknown date-time stays a date-time); an unknown inline
    table is rewritten as a `[table]`.
 
 A file that is not in canonical form is still read (D21); it becomes canonical the next time an
-op saves the item.
+op saves the item. `parse` checks the whole file against `MAX_DOC_BYTES` before decoding it
+(`FormatError::Field` with key `document` if too large). It preserves stored state, tag order
+and fractional seconds so `validate` can diagnose them. Dates may be native TOML dates;
+timestamps need a numeric offset or `Z` and are converted to UTC. `normalize` sorts and
+deduplicates tags, derives state and drops fractional seconds; `to_bytes` writes sorted unique
+tags and whole seconds but serializes the stored state, including a stale state. Thus the
+model round-trip applies to representable, document-sized items with canonical tags and time
+precision; a TOML NaN round-trips in bytes but does not compare equal to itself.
+
+Missing or wrongly typed required fields give format errors. A kind/table mismatch, absent
+or empty stages, and repeated short ids (including across stages and resources) are readable
+and reported by `validate`. The store checks the filename; the index checks parentage.
 
 | Key | Type | Rules |
 |---|---|---|
@@ -553,8 +567,8 @@ pub enum FormatError {                    // PartialEq, Eq
 }
 impl Item {
     pub fn parse(bytes: &[u8]) -> Result<Item, FormatError>;   // tolerant (D21)
-    pub fn to_bytes(&self) -> Vec<u8>;                         // canonical (§4.2); parse(to_bytes(x)) == x
-    pub fn normalize(&mut self);                               // sort and dedupe tags, derive todo.state
+    pub fn to_bytes(&self) -> Vec<u8>;                         // canonical; round-trip domain in §4.2
+    pub fn normalize(&mut self);                               // sort/dedupe tags, derive state, truncate timestamp fractions
     pub fn validate(&self) -> Vec<Problem>;                    // every broken rule of the §4.2 table
     pub fn resource(&self, id: &str) -> Option<&Resource>;
 }
