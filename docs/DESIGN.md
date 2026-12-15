@@ -718,6 +718,7 @@ impl Store {
     pub fn init(dir: &Path, name: &str) -> Result<Store, StoreError>;
     pub fn open(dir: &Path) -> Result<Store, StoreError>;      // runs reconcile()
     pub fn open_for_preview(dir: &Path) -> Result<Store, StoreError>;
+    pub fn preview_snapshot(&self) -> Result<PreviewSnapshot, StoreError>;
     pub fn discover(start: &Path) -> Option<PathBuf>;          // = config::find_store
     pub fn dir(&self) -> &Path;
     pub fn state_dir(&self) -> PathBuf;                        // <store>/.noted
@@ -771,6 +772,10 @@ Rules:
 * `open_for_preview` opens without creating private files, recovering or reconciling. It
   refuses a pending store operation that requires recovery by a normal open. `sync --dry-run`
   uses this opening path and only read-only operations on the resulting store handle.
+  After remote info it takes a short shared observation (`PreviewSnapshot`: store id, durable
+  journal head and live document hashes). Preview checks later local document reads against
+  these hashes and verifies the observation again before reporting. No store writer lock
+  spans a network call. An intervening edit or interrupted operation can require a retry.
 * `write` validates the bytes for the doc's kind (an item must parse and its `id` must match the
   path), takes the advisory lock, checks `expect` against the file on disk, replaces the file
   atomically, appends the journal line and releases the lock. A write whose bytes equal the

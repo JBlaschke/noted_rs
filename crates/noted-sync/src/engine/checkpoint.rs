@@ -111,7 +111,9 @@ impl Run<'_> {
                 // The coalesced change feed would hide our intermediate write in that case.
                 let live = hash(&self.local(&cp.path)?);
                 if live == *result
-                    || state::observed(self.store, &cp.path, *since, *result)?.is_some()
+                    || state::observed(self.store, &cp.path, *since, *result)?.is_some_and(
+                        |change| self.snapshot.as_ref().is_none_or(|s| change.seq <= s.head),
+                    )
                 {
                     true
                 } else if let Some(id) = parked {

@@ -11,6 +11,7 @@ mod operation;
 pub mod reconcile;
 mod watch;
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Seek};
 use std::path::{Path, PathBuf};
@@ -33,6 +34,17 @@ pub use blobs::{BlobMeta, BlobWriter};
 
 /// The actor name of changes that `reconcile` finds: edits made outside `noted`.
 pub const ACTOR_FS: &str = "fs";
+
+/// Live document hashes, store identity and durable journal boundary observed together.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PreviewSnapshot {
+    /// Identity in the observed store marker.
+    pub id: ItemId,
+    /// Last durable journal sequence at observation.
+    pub head: u64,
+    /// Hashes of the live files, including edits not yet reconciled.
+    pub docs: BTreeMap<DocPath, Hash>,
+}
 
 /// What a write expects to replace (D9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -330,6 +342,22 @@ impl Store {
     /// A page of the durable feed, without recovering pending operations or repairing the journal.
     pub fn feed_changes(&self, since: u64, limit: usize) -> Result<ChangePage, StoreError> {
         self.observe(|| self.read_journal(|j| j.page(since, limit)))
+    }
+
+    /// Observes live hashes under the store lock without updating the cache or journal.
+    pub fn preview_snapshot(&self) -> Result<PreviewSnapshot, StoreError> {
+        self.observe(|| {
+            let mut docs = BTreeMap::new();
+            reconcile::visit_files(self.dir(), reconcile::Scope::AllDocs, |path, file| {
+                docs.insert(path, fsio::hash_file(file)?);
+                Ok(())
+            })?;
+            Ok(PreviewSnapshot {
+                id: self.config()?.id,
+                head: self.read_journal(|j| j.head)?,
+                docs,
+            })
+        })
     }
 
     /// Refresh the journal under the caller's filesystem lock.
