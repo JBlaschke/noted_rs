@@ -212,6 +212,7 @@ try {
     await page.until(`document.querySelector('[data-message]') && ${column}.includes('Not started')`);
   }
   const boardOrigins = await Promise.all([list,edit].map(page => page.js('performance.timeOrigin')));
+  await list.send('Page.bringToFront');
   await list.send('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
   await list.send('Emulation.setTouchEmulationEnabled', {enabled:true});
   const point = await list.js(`(() => {
