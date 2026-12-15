@@ -93,7 +93,7 @@ is why this is a new tool and not an integration.
 | D10 | **The store keeps a journal** (`.noted/changes.jsonl`): one JSON line per accepted change with a store-wide sequence number. It is the change feed for sync clients and for other local processes. Edits made outside `noted` (an editor, `git checkout`) are found by a reconcile scan and journaled with actor `fs`. |
 | D11 | **Sync is state-based with a three-way merge**, driven by the client: pull changes since the last sequence number, merge with the saved base copy, push with hash preconditions, repeat on a stale push. Rejected: git as transport (needs git on every client, cannot serve the web UI, merges front matter by lines); CRDT libraries such as automerge or loro (the stored form would no longer be plain files); last-writer-wins (silently loses edits). |
 | D12 | **Server wins, nothing is lost.** Changes to different fields, stages or text regions merge. When both sides changed the same thing, the server's value is used and the whole local version is *parked* under `.noted/conflicts/` for the user to inspect, restore or drop. |
-| D13 | **Local-first clients.** The TUI and the CLI always work on a local store and sync it. There is no "remote-only" TUI mode. A phone uses the server's dashboard online. |
+| D13 | **Local-first clients.** The laptop TUI works on a local store, including offline. The phone uses the authoritative server's dashboard online; a form save updates that store immediately. One sync on the laptop (`u` in the TUI or `noted sync`) pulls server edits, merges, and pushes pending local edits. No sync action on the phone is required. |
 | D14 | **Web UI is server-rendered** (maud templates, forms, POST-redirect-GET) and works without JavaScript. One small `app.js` adds live refresh over SSE, ticking a stage without a page load and remembered tree state. One hand-written `app.css`, mobile-first, light and dark. No JS framework, no build step, assets embedded with `include_bytes!`. |
 | D15 | **One Markdown parser**: `pulldown-cmark` for link extraction (core), HTML (web, sanitized with `ammonia`) and the TUI preview (`tui-markdown`). Rejected for v1: depending on `md-render` for GitHub-exact output (it is unpublished and brings the style bundle); it can be added later behind a feature. |
 | D16 | **Archives are blobs**: `blobs/<aa>/<sha256>` plus a small JSON description. HTML pages are stored as one self-contained file with scripts removed. Rejected: the `monolith` crate as a library (it pins every dependency with `=`, which would dictate versions for the whole workspace). An external command can be configured instead (§8). |
@@ -1821,7 +1821,8 @@ choose a stage status; `m` move (pick a new parent), `J`/`K` reorder among sibli
 * A status line shows the store name, the sync state (`synced`, `3 pending`, `syncing…`,
   `offline`, `2 conflicts`) and the last message.
 * Auto-sync (when `remote.auto_sync`): at start, every `interval`, and 10 s after the last local
-  change. A failed sync shows `offline` and never blocks editing.
+  change. With `remote.auto_sync = false` in the laptop's `.noted/local.toml`, `u` still runs
+  the full pull, merge and push. A failed sync shows `offline` and never blocks editing.
 * The body is not edited inside the TUI in v1; one-line prompts cover titles, tags and stage
   names.
 
@@ -1932,6 +1933,13 @@ allow_private = false
   journal append, reconcile after an outside edit.
 * Sync tests run against a real `noted-server` on port 0 in the same process, and against a
   `Remote` double that fails at a chosen call, to show the four properties of §7.2.
+* Laptop and phone scenario (WP-46): clone the server store onto the laptop with auto-sync off.
+  Rename a todo in the offline TUI and tick a stage of that todo through the server's ordinary
+  web form. Before sync, each store contains only its own edit. Reconnect and run **one** manual
+  TUI sync. The laptop and a fresh GET of the dashboard must both show the new title and stage
+  progress, without any phone sync action; synced docs and event logs agree byte for byte. In
+  the same-field conflict case, the server value wins and the complete local version can be
+  recovered from the laptop (§7.4).
 * Server tests drive the router with `tower::ServiceExt::oneshot` and check status, headers and
   parsed HTML; they cover the Host check, CSRF, stale saves and the no-auth refusal.
 * TUI tests feed `Msg` sequences to `update` and snapshot `view` on ratatui's `TestBackend` with

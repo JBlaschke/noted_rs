@@ -91,7 +91,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-13 | Index | M | §5.4, §4.2, §4.3 | merged | `8719dc0`. Fixtures verify tree shape, damaged items, rollups, todo views, links and search. The unchanged full 10k benchmark at `7ce9cbb` passed on native Linux/ext4 (six builds, 130.5–139.2 ms); this Mac/APFS missed the target. Integrated: fmt, Clippy, docs, Rust 1.88 macOS build, 228 tests passed and one opt-in benchmark. |
 | WP-14 | Workflows and configuration | L | §4.4, §4.5 | merged | `d5aa3fd`; discovery fix `161df8a`. Both §4.5 examples parse. Discovery requires an exactly spelled regular `noted.toml`; a two-store probe with WP-12 confirmed discovery and open agree on a case-insensitive filesystem. On `main`: fmt, Clippy, docs, 192 tests and the locked Rust 1.88 macOS build passed. |
 | WP-15 | Event log | L | §4.6 | merged | Gates re-run by the orchestrator: ok (66 tests). `to_line` writes `at` in whole seconds; a `moved` line without a `parent` key is skipped; extra keys of a known type are ignored. |
-| WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | blocked | `9e028c8` implements all public ops. Orchestrator verified fmt, Clippy, docs and 241 tests (one ignored benchmark). Item/event and subtree changes still commit one doc at a time. Integrate the checked store writes from `wp/12-ops` and test competing edits before merging. |
+| WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | running | `9e028c8` implements the original ops (241 branch tests passed). Adding a full-file editor save for CLI/TUI: validate a temporary draft against the original hash and retain front matter and events. Checked item/event and subtree writes still need `wp/12-ops` before merge. |
 | WP-17 | Local commands | M | §6, §9 (glyphs) | todo | |
 | WP-20 | TUI architecture | H | §5.6, §9 | todo | |
 | WP-21 | Tree view | M | §9 | todo | |
@@ -108,9 +108,9 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-41 | Sync API | M | §7.1, §5.3 | todo | |
 | WP-42 | Sync engine | H+ | §5.5, §7 | todo | Regression for §7.2 crash recovery: bodies `B="b\na\na\n"`, `L="L\na\na\n"`, `R="b\na\n"` merge cleanly to `"L\na\n"`; replaying that result as fresh local input instead produces a conflict. Verify identical server bytes and parking after restart, and preserve any intervening local edit. |
 | WP-43 | Sync commands | M | §6, §7 | todo | |
-| WP-44 | Sync in the TUI | M | §9, §5.5 | todo | |
+| WP-44 | Sync in the TUI | M | §9, §5.5 | todo | With `remote.auto_sync = false`, scheduled sync stays off and `u` still starts one full pull/merge/push. |
 | WP-45 | Sync page | L | §10.2, §5.5 | todo | |
-| WP-46 | End-to-end scenarios | H | §6, §7 | todo | |
+| WP-46 | End-to-end scenarios | H | §6, §7, §11 | todo | Verify the owner's laptop/phone case through the TUI and a real server web form: independent offline rename and online stage tick converge after one laptop sync. Also verify recovery of a conflicting laptop edit. Run after WP-33 and WP-44 for these entry points. |
 | WP-50 | Blob serving | L | §8 | todo | |
 | WP-51 | Archiver | H | §8, §5.6 | sent back | Sol verified pinned connections, raw bytes, helper approval and the corrected timeout tests at `a146625` (240 tests passed). Astra is fixing child-process cleanup, nested stylesheet imports and charging zero bytes for known pre-body asset failures. Re-review required. |
 | WP-52 | Archive in the front ends | M | §8, §6, §9, §10.2 | todo | The dashboard uses the built-in fetcher whenever private network access is disabled (§8). |
