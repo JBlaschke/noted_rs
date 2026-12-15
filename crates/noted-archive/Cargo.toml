@@ -1,0 +1,26 @@
+[package]
+name = "noted-archive"
+description = "Archiver of noted: fetch a web resource and store it as one self-contained blob"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+noted-core.workspace = true
+ureq.workspace = true
+rustls.workspace = true
+url.workspace = true
+dom_query.workspace = true
+regex.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

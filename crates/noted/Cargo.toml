@@ -1,0 +1,40 @@
+[package]
+name = "noted"
+description = "Notes, staged todos and activities in plain files: CLI, TUI, web dashboard and sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "noted"
+path = "src/main.rs"
+
+[dependencies]
+noted-core.workspace = true
+noted-sync.workspace = true
+noted-archive.workspace = true
+noted-server.workspace = true
+noted-tui.workspace = true
+clap.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+url.workspace = true
+unicode-width.workspace = true
+rpassword.workspace = true
+open.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+toml.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+assert_cmd.workspace = true
+predicates.workspace = true
+tempfile.workspace = true
+insta.workspace = true
+regex.workspace = true
