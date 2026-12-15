@@ -70,7 +70,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
 }
 
 fn origin(state: &State) -> ViewId {
-    state.back.last().copied().unwrap_or_default()
+    state.back.last().map(|d| d.view).unwrap_or_default()
 }
 
 fn last_offset(state: &State, width: u16, height: u16) -> usize {

@@ -80,6 +80,14 @@ impl ViewId {
     ];
 }
 
+/// A Back destination, including the selected row when leaving an item.
+#[derive(Debug, Clone)]
+pub struct Destination {
+    /// The view to restore.
+    pub view: ViewId,
+    item: Option<views::item::ItemLocation>,
+}
+
 /// The whole state of the TUI.
 #[derive(Debug, Clone, Default)]
 pub struct State {
@@ -88,7 +96,7 @@ pub struct State {
     /// The view that is drawn and gets the keys.
     pub view: ViewId,
     /// The views to return to with `Esc`, the newest last.
-    pub back: Vec<ViewId>,
+    pub back: Vec<Destination>,
     /// The open prompt; it gets every key while it is open.
     pub prompt: Option<Prompt>,
     /// Set by `Msg::Quit`; the event loop ends.
@@ -516,12 +524,16 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
                 Msg::Failed(error) => state.shared.message = Some(Message::error(error)),
                 Msg::Go(view) => state.go(*view),
                 Msg::OpenItem(id) => {
-                    state.go(ViewId::Item);
+                    state.remember();
+                    state.view = ViewId::Item;
                     effects.push(Effect::LoadItem(*id));
                 }
                 Msg::Back => {
-                    if let Some(view) = state.back.pop() {
-                        state.view = view;
+                    if let Some(destination) = state.back.pop() {
+                        state.view = destination.view;
+                        if let Some(item) = destination.item {
+                            effects.push(state.item.restore(item));
+                        }
                     }
                 }
                 Msg::Quit => state.quit = true,
@@ -1004,9 +1016,20 @@ impl State {
 
     fn go(&mut self, view: ViewId) {
         if self.view != view {
-            self.back.push(self.view);
+            self.remember();
             self.view = view;
         }
+    }
+
+    fn remember(&mut self) {
+        self.back.push(Destination {
+            view: self.view,
+            item: if self.view == ViewId::Item {
+                self.item.location()
+            } else {
+                None
+            },
+        });
     }
 }
 

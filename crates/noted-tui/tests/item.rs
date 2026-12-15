@@ -399,6 +399,25 @@ fn uncached_copy_and_original_remain_separately_selectable() {
 }
 
 #[test]
+fn back_from_item_link_restores_source_and_selected_link() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    keys(&mut state, &store, "/Storage quota");
+    let search = render_to_string(&state, 80, 24);
+    keys(&mut state, &store, "\n\t");
+    let source = render_to_string(&state, 80, 8);
+    keys(&mut state, &store, "o");
+    let linked = render_to_string(&state, 80, 8);
+    assert!(linked.contains("Onboard new user"));
+    assert_ne!(source, linked);
+    keys(&mut state, &store, "\x1b");
+    assert_eq!(render_to_string(&state, 80, 8), source);
+    keys(&mut state, &store, "o");
+    assert_eq!(render_to_string(&state, 80, 8), linked);
+    keys(&mut state, &store, "\x1b\x1b");
+    assert_eq!(render_to_string(&state, 80, 24), search);
+}
+
+#[test]
 fn opens_resources_body_urls_and_noted_links() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let id = open(&mut state, &store, TODO);

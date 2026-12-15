@@ -1501,7 +1501,7 @@ impl ViewId { pub const ALL: [ViewId; 6]; }                              // in t
 pub struct State {                        // Default
     pub shared: Shared,
     pub view: ViewId,                     // the view that is drawn and gets the keys
-    pub back: Vec<ViewId>,                // the views to return to with Esc, the newest last
+    pub back: Vec<Destination>,           // view and optional item location, newest last
     pub prompt: Option<Prompt>,           // gets every key while it is open
     pub quit: bool,
     pub tree: views::tree::TreeState, pub todos: views::todos::TodosState,
@@ -2015,6 +2015,9 @@ anything that is not HTML, an image, PDF or plain text is sent as a download.
 
 **Changed:** (UI-4) Search keeps printable characters, including `?`, in the query. `F1`
 opens Search Help; the Search footer lists its own shortcuts and `Esc` from Help resumes the query.
+
+**Changed:** (UI-7) Following an item link remembers the source item and selected link. `Esc`
+loads its current version and restores the selection if still present; another `Esc` goes back again.
 
 Keys: `j`/`k` and arrows move; `h`/`l` collapse and expand; `g`/`G` first and last; `a` add
 sibling, `A` add child, `t` add todo (asks for a workflow); `r` rename; `e` open in `$EDITOR`
