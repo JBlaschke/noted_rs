@@ -8,7 +8,7 @@ use std::sync::Arc;
 use noted_core::{DocPath, Expect, Hash, Store};
 use noted_core::{limits, proto};
 use serde::de::DeserializeOwned;
-use ureq::http::{Request, Response};
+use ureq::http::{HeaderValue, Request, Response};
 
 use crate::engine::SyncError;
 
@@ -83,7 +83,7 @@ pub enum RemoteError {
 #[derive(Clone)]
 pub struct HttpRemote {
     url: String,
-    token: Option<String>,
+    authorization: Option<HeaderValue>,
     agent: ureq::Agent,
 }
 
@@ -93,6 +93,17 @@ impl HttpRemote {
     /// nothing yet.
     pub fn new(url: &str, token: Option<&str>) -> Result<HttpRemote, RemoteError> {
         let url = base_url(url)?;
+        let authorization = token
+            .map(|token| {
+                if !token.is_empty() && url.contains(token) {
+                    return Err(protocol("server URL contains the bearer token"));
+                }
+                let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
+                    .map_err(|_| protocol("invalid bearer token"))?;
+                value.set_sensitive(true);
+                Ok(value)
+            })
+            .transpose()?;
         #[allow(deprecated)] // ureq exposes explicit per-agent providers through this API.
         let tls = ureq::tls::TlsConfig::builder()
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -105,7 +116,7 @@ impl HttpRemote {
             .build();
         Ok(Self {
             url,
-            token: token.map(str::to_owned),
+            authorization,
             agent: config.into(),
         })
     }
@@ -116,8 +127,8 @@ impl HttpRemote {
             self.url,
             proto::API_PREFIX
         ));
-        if let Some(token) = &self.token {
-            req = req.header("Authorization", format!("Bearer {token}"));
+        if let Some(value) = &self.authorization {
+            req = req.header("Authorization", value);
         }
         req
     }
@@ -164,7 +175,12 @@ impl HttpRemote {
                     status.canonical_reason().unwrap_or("request failed").into(),
                 )
             });
-        if let Some(secret) = self.token.as_ref().filter(|t| !t.is_empty()) {
+        if let Some(secret) = self
+            .authorization
+            .as_ref()
+            .and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "))
+            .filter(|s| !s.is_empty())
+        {
             code = code.replace(secret, "[redacted]");
             message = message.replace(secret, "[redacted]");
         }
@@ -362,4 +378,21 @@ pub fn open_remote(store: &Store) -> Result<HttpRemote, SyncError> {
         &url,
         crate::state::load_token(store)?.as_deref(),
     )?)
+}
+
+/// Makes verified blob bytes available locally, returning `false` if the remote lacks them.
+///
+/// A verified local copy needs no network call. Otherwise the download streams into a
+/// temporary blob and is published only after the full transfer matches `hash`. Neither
+/// metadata documents nor sync bases or cursors are changed.
+pub fn fetch_blob(store: &Store, remote: &dyn Remote, hash: &Hash) -> Result<bool, SyncError> {
+    if store.has_blob(hash) {
+        return Ok(true);
+    }
+    let mut writer = store.blob_writer()?;
+    if !remote.get_blob(hash, &mut writer)? {
+        return Ok(false);
+    }
+    writer.finish(Some(hash))?;
+    Ok(true)
 }

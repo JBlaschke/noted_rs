@@ -281,40 +281,48 @@ fn one_manual_sync_after_ordinary_phone_form() {
         item(&site.server).todo.unwrap().stages[0].status,
         StageStatus::Done
     );
-    assert!(
-        browser
-            .get(&url)
-            .call()
-            .unwrap()
-            .body_mut()
-            .read_to_string()
-            .unwrap()
-            .contains("laptop rename")
-    );
+    let dashboard = browser
+        .get(&url)
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_to_string()
+        .unwrap();
+    assert!(dashboard.contains("laptop rename"));
+    assert!(dashboard.contains("1/1"));
     assert!(!bytes(&laptop, &DocPath::events(&id)).is_empty());
 }
 
 #[test]
 fn parked_show_restore_drop_and_offline_status() {
     let site = Site::new();
+    let (p, base) = note("original body\n");
+    write(&site.server, &p, &base);
     let store = site.clone("client");
-    let p = DocPath::config();
+    let version = |title: &str| {
+        let mut item = Item::parse(&base).unwrap();
+        item.title = title.into();
+        String::from_utf8(item.to_bytes())
+            .unwrap()
+            .replace("title =", "# original comment\ntitle    =")
+            .into_bytes()
+    };
     for restore in [false, true] {
-        let l = name(if restore { "next laptop" } else { "laptop" });
-        let r = name(if restore { "next phone" } else { "phone" });
+        let l = version(if restore { "next laptop" } else { "laptop" });
+        let r = version(if restore { "next phone" } else { "phone" });
         write(&store, &p, &l);
         write(&site.server, &p, &r);
         let result = sync(&store, &site.remote, &options()).unwrap();
         assert_eq!(result.parked.len(), 1);
         assert_eq!(
-            store.config().unwrap().name,
-            StoreConfig::parse(&r).unwrap().name
+            Item::parse(&bytes(&store, &p)).unwrap().title,
+            Item::parse(&r).unwrap().title
         );
         let id = &result.parked[0].id;
         let record = read_conflict(&store, id).unwrap();
         assert_eq!(record.local, l);
         assert_eq!(record.remote, r);
-        assert_eq!(record.meta.conflicts[0].key, "name");
+        assert_eq!(record.meta.conflicts[0].key, "title");
         let status = status(&store).unwrap();
         assert_eq!(status.parked, result.parked);
         assert!(status.pending.is_empty());
@@ -444,7 +452,8 @@ fn every_pull_row_and_paginated_coalescing() {
     client.delete(restore, Expect::Any, "laptop").unwrap();
     write(&site.server, restore, b"restore\n");
     write(&client, merge, b"\xff\n");
-    write(&site.server, merge, b"{\"unknown\":true}\n");
+    let unknown = br#"{"actor":"phone","extra":42,"type":"future","id":"00000000000000000000000001","at":"2026-01-01T00:00:00Z"}"#;
+    write(&site.server, merge, unknown);
     let mut remote = Probe::new(&site.remote, |_, _, _| Ok(()));
     remote.limit = 2;
     let local_before = tree(client.dir());
@@ -493,7 +502,10 @@ fn every_pull_row_and_paginated_coalescing() {
     assert_eq!(kinds(keep), [ActionKind::Pushed]);
     assert_eq!(kinds(restore), [ActionKind::Pulled]);
     assert_eq!(kinds(merge), [ActionKind::Merged, ActionKind::Pushed]);
-    assert_eq!(bytes(&client, merge), b"base\n{\"unknown\":true}\n\xff\n");
+    assert_eq!(
+        bytes(&client, merge),
+        [unknown.as_slice(), b"\nbase\n\xff\n"].concat()
+    );
     assert_eq!(docs(&client), docs(&site.server));
 }
 
@@ -579,7 +591,7 @@ fn push_adopts_sent_bytes_even_when_edit_and_disconnect_follow_commit() {
         assert_eq!(bytes(&site.server, &p), name("sent"));
         if !disconnect {
             assert_eq!(read_base(&client, &p).unwrap(), Some(name("sent")));
-            assert_eq!(status(&client).unwrap().pending, [p.clone()]);
+            assert_eq!(status(&client).unwrap().pending, std::slice::from_ref(&p));
         }
         let next = sync(&client, &site.remote, &options()).unwrap();
         assert!(next.parked.is_empty());
@@ -777,4 +789,126 @@ fn wrong_identity_writes_nothing_and_credentials_stay_private() {
     .unwrap();
     let err = open_remote(&client).unwrap_err();
     assert!(!format!("{err} {err:?}").contains(fake));
+}
+
+#[test]
+fn interrupted_state_replace_over_http_preserves_later_edit_and_single_park() {
+    let site = Site::new();
+    let (p, base) = note("b\na\na\n");
+    write(&site.server, &p, &base);
+    let client = site.clone("client");
+    let mut local = Item::parse(&note("L\na\na\n").1).unwrap();
+    local.title = "offline".into();
+    let mut phone = Item::parse(&note("b\na\n").1).unwrap();
+    phone.title = "online".into();
+    write(&client, &p, &local.to_bytes());
+    write(&site.server, &p, &phone.to_bytes());
+    let state = client.state_dir().join("sync/state.json");
+    let old = state.with_extension("before");
+    let remote = Probe::new(&site.remote, |call, _, after| {
+        if after && call == &Call::Get(p.clone()) {
+            fs::rename(&state, &old).unwrap();
+            fs::create_dir(&state).unwrap();
+        }
+        Ok(())
+    });
+    assert!(sync(&client, &remote, &options()).is_err());
+    let mut installed = Item::parse(&bytes(&client, &p)).unwrap();
+    assert_eq!(installed.body, "L\na\n");
+    assert_eq!(installed.title, "online");
+    assert_eq!(read_base(&client, &p).unwrap().unwrap(), phone.to_bytes());
+    let parked = conflicts(&client).unwrap();
+    assert_eq!(parked.len(), 1);
+    installed.title = "later local edit".into();
+    write(&client, &p, &installed.to_bytes());
+    fs::remove_dir(&state).unwrap();
+    fs::rename(&old, &state).unwrap();
+    let reopened = Store::open(client.dir()).unwrap();
+    sync(&reopened, &site.remote, &options()).unwrap();
+    assert_eq!(conflicts(&reopened).unwrap(), parked);
+    assert_eq!(bytes(&site.server, &p), installed.to_bytes());
+    assert_eq!(docs(&reopened), docs(&site.server));
+}
+
+#[test]
+fn two_sync_processes_share_one_base_and_park() {
+    const CHILD: &str = "NOTED_TEST_WP42_CLIENT";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let client = Store::open(Path::new(&path)).unwrap();
+        sync(&client, &open_remote(&client).unwrap(), &options()).unwrap();
+        return;
+    }
+    let site = Site::new();
+    let client = site.clone("client");
+    let p = DocPath::config();
+    write(&client, &p, &name("offline"));
+    write(&site.server, &p, &name("online"));
+    let start = || {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "two_sync_processes_share_one_base_and_park"])
+            .stdout(std::process::Stdio::null())
+            .env(CHILD, client.dir())
+            .spawn()
+            .unwrap()
+    };
+    let mut a = start();
+    let mut b = start();
+    assert!(a.wait().unwrap().success());
+    assert!(b.wait().unwrap().success());
+    let state = status(&client).unwrap();
+    assert!(state.pending.is_empty());
+    assert_eq!(state.parked.len(), 1);
+    assert_eq!(
+        read_conflict(&client, &state.parked[0].id).unwrap().local,
+        name("offline")
+    );
+    assert_eq!(docs(&site.server), docs(&client));
+}
+
+#[test]
+fn lazy_open_streams_only_the_blob_and_cached_open_works_offline() {
+    let site = Site::new();
+    let client = site.clone("lazy");
+    let content = b"lazy archive body";
+    let hash = blob(&site.server, content);
+    sync(
+        &client,
+        &site.remote,
+        &SyncOptions {
+            blobs: BlobPolicy::Lazy,
+            ..options()
+        },
+    )
+    .unwrap();
+    let before = tree(&client.state_dir().join("sync"));
+    let docs_before = docs(&client);
+    let seq = client.head_seq();
+    let error_after_body = Probe::new(&site.remote, |c, _, after| {
+        if after && matches!(c, Call::GetBlob) {
+            return Err(RemoteError::Io(std::io::Error::other(
+                "interrupted download",
+            )));
+        }
+        Ok(())
+    });
+    assert!(fetch_blob(&client, &error_after_body, &hash).is_err());
+    assert!(!client.has_blob(&hash));
+    assert!(!fetch_blob(&client, &site.remote, &Hash::of(b"absent blob")).unwrap());
+    assert!(fetch_blob(&client, &site.remote, &hash).unwrap());
+    let offline = Probe::new(&site.remote, |_, _, _| {
+        Err(RemoteError::Transport("offline".into()))
+    });
+    assert!(fetch_blob(&client, &offline, &hash).unwrap());
+    assert!(offline.calls.borrow().is_empty());
+    let mut bytes = Vec::new();
+    client
+        .open_blob(&hash)
+        .unwrap()
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, content);
+    assert_eq!(tree(&client.state_dir().join("sync")), before);
+    assert_eq!(docs(&client), docs_before);
+    assert_eq!(client.head_seq(), seq);
 }

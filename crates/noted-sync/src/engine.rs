@@ -15,6 +15,7 @@ use crate::remote::{Remote, RemoteError, protocol};
 use crate::state::{self, DocState, SyncState, invalid};
 
 mod checkpoint;
+pub(crate) use checkpoint::ensure_park_complete;
 use checkpoint::{Checkpoint, Step};
 
 /// How to sync.
@@ -149,6 +150,7 @@ pub fn sync(
     remote: &dyn Remote,
     opts: &SyncOptions,
 ) -> Result<SyncReport, SyncError> {
+    let _lock = state::lock(store)?;
     let info = remote.info()?;
     check_info(
         &info,
@@ -159,7 +161,6 @@ pub fn sync(
                 .id,
         ),
     )?;
-    let _lock = state::lock(store)?;
     let url = crate::remote::base_url(remote.url())?;
     let mut state = SyncState::load(store)?.unwrap_or_else(|| SyncState {
         schema: 1,
@@ -401,7 +402,7 @@ struct Run<'a> {
 impl Run<'_> {
     fn save(&self) -> Result<(), SyncError> {
         if !self.opts.dry_run {
-            self.state.save(self.store)?;
+            self.state.save_locked(self.store)?;
         }
         Ok(())
     }
@@ -438,7 +439,7 @@ impl Run<'_> {
         if self.opts.dry_run {
             self.bases.insert(p.clone(), bytes.map(<[u8]>::to_vec));
         } else {
-            state::write_base(self.store, p, bytes)?;
+            state::write_base_locked(self.store, p, bytes)?;
         }
         checkpoint::check(checkpoint::Point::Base)?;
         if let Some(bytes) = bytes {
@@ -644,15 +645,29 @@ impl Run<'_> {
             DocKind::Item => 3,
             DocKind::Events => 4,
         });
+        let mut blobs = BTreeMap::new();
         for p in &pending {
-            if let Some(h) = p.blob_hash()
-                && local.contains_key(p)
+            let Some(expected) = local.get(p) else {
+                continue;
+            };
+            if let Some(h) = p.blob_hash() {
+                blobs.insert(h, p);
+            } else if p.kind() == DocKind::Item
+                && let Some((bytes, h)) = self.local(p)?
+                && h == *expected
             {
-                self.upload_blob(p, h)?;
+                for resource in Item::parse(&bytes).map_err(|e| doc_error(p, e))?.resources {
+                    if let Some(blob) = resource.archive {
+                        blobs.insert(blob, p);
+                    }
+                }
             }
         }
+        for (h, p) in blobs {
+            self.upload_blob(p, h)?;
+        }
         for p in pending {
-            self.push_path(&p, local.contains_key(&p))?;
+            self.push_path(&p, local.get(&p).copied())?;
         }
         Ok(())
     }
@@ -674,18 +689,16 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn push_path(&mut self, p: &DocPath, was_present: bool) -> Result<(), SyncError> {
+    fn push_path(&mut self, p: &DocPath, planned: Option<Hash>) -> Result<(), SyncError> {
         let local = self.local(p)?;
         let b = self.base_hash(p);
-        if hash(&local) == b {
+        // A later edit may reference a blob or description outside this round's upload plan.
+        if hash(&local) != planned || planned == b {
             return Ok(());
         }
         let bytes = local.as_ref().map(|(b, _)| b.as_slice());
         if let Some(bytes) = bytes {
             validate(p, bytes, self.state.store_id)?;
-            if !was_present && let Some(h) = p.blob_hash() {
-                self.upload_blob(p, h)?;
-            }
         } else if p.kind() == DocKind::Config {
             return Err(doc_error(p, "cannot delete store marker"));
         }
@@ -725,13 +738,9 @@ impl Run<'_> {
     fn fetch_blobs(&self) -> Result<(), SyncError> {
         for (p, _) in self.store.list()? {
             if let Some(h) = p.blob_hash()
-                && !self.store.has_blob(&h)
+                && !crate::remote::fetch_blob(self.store, self.remote, &h)?
             {
-                let mut writer = self.store.blob_writer()?;
-                if !self.remote.get_blob(&h, &mut writer)? {
-                    return Err(doc_error(&p, "blob is missing on the server"));
-                }
-                writer.finish(Some(&h))?;
+                return Err(doc_error(&p, "blob is missing on the server"));
             }
         }
         Ok(())

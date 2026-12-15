@@ -94,10 +94,18 @@ fn checks_doc_etags_size_and_streamed_blob_hash() {
         |r| r.get_doc(&p),
     );
     assert!(r.unwrap_err().to_string().contains("size limit"));
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path(), "lazy").unwrap();
     let (r, _) = response(200, "", b"incorrect", |r| {
-        r.get_blob(&h, &mut std::io::sink())
+        noted_sync::fetch_blob(&store, r, &h)
     });
-    assert!(matches!(r, Err(RemoteError::Protocol(_))));
+    assert!(matches!(
+        r,
+        Err(SyncError::Remote(RemoteError::Protocol(_)))
+    ));
+    assert!(!store.has_blob(&h));
+    assert!(!store.has_blob(&Hash::of(b"incorrect")));
+    assert!(!store.state_dir().join("sync").exists());
     let (r, _) = response(401, "", b"", |r| r.info());
     assert!(matches!(r, Err(RemoteError::Unauthorized)));
     let body = format!(r#"{{"error":{{"code":"{TOKEN}","message":"an echoed {TOKEN}"}}}}"#);

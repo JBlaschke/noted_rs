@@ -1142,6 +1142,7 @@ impl HttpRemote {
 impl Remote for HttpRemote { /* … */ }
 pub fn open_remote(store: &Store)
     -> Result<HttpRemote, SyncError>;   // URL from local.toml, token from credentials.toml
+pub fn fetch_blob(store: &Store, remote: &dyn Remote, hash: &Hash) -> Result<bool, SyncError>;
 
 // engine.rs
 pub struct SyncOptions { pub dry_run: bool, pub blobs: BlobPolicy, pub actor: String }
@@ -1212,13 +1213,18 @@ Rules:
 * `put_doc` sends `Expect::Hash` as `If-Match` and `Expect::Absent` as `If-None-Match: *`;
   `Expect::Any` is not allowed by the protocol and gives `RemoteError::Protocol` without a
   request. `delete_doc` needs `Expect::Hash`.
-* `get_blob` does not check the hash; the caller does (with `Store::blob_writer`).
+* `HttpRemote::get_blob` checks the size and hash while streaming. Bytes written to its output
+  before an error are provisional. Eager sync and lazy open share `remote::fetch_blob`: `true`
+  means verified content is available locally (no network for a cache hit); `false` means the
+  server lacks it. The helper publishes only after a successful GET and blob writer hash check,
+  including with other `Remote` implementations. It changes no doc, base or cursor.
 * `HttpRemote::new` takes the base URL without `/api/v1`. `token` is `None` for a server that
   runs without auth on loopback. The agent is built with the `ring` provider (§3).
 * A failed `sync` leaves done what was done; running it again continues from the hashes on disk.
   A dry run writes nothing on either side and reports in `actions` what would happen.
-* `write_base` is called before `SyncState::save`: a crash between the two leaves a base copy
-  that the state does not name, which the next sync overwrites.
+* `write_base` precedes `SyncState::save`. Sync serializes its per-path checkpoint, bases, state
+  and parked versions with a device-state lock independent of the store writer lock. On restart
+  it finishes an interrupted base/state replacement using the checkpoint's saved remote bytes.
 * `restore_conflict` writes the parked local version over the current doc as a new local edit
   and removes the parked conflict; the next sync pushes it.
 * `clone_store` wants `dir` missing or empty. It writes every doc and blob of the remote, the
@@ -1783,6 +1789,11 @@ before the file system is touched.
    base after an interruption. Re-merging an already merged body against the old base can give
    different bytes or a spurious conflict. Recovery must also preserve edits made after the
    interruption. Record the page's `seq` only after every change on that page succeeds.
+   A published park retains its id on recovery. If the process stopped between parking and
+   writing and the draft has since changed, keep the parked copy and evaluate the new draft.
+   A lost HTTP write reply is resolved
+   with a read: when the server holds what was sent, those bytes become the base even if the
+   local file has since changed.
 3. **Push.** For each doc whose local hash differs from its base: `put_doc` with
    `Expect::Hash(B)` (`Absent` when there is no base) or `delete_doc`. On success base := the
    pushed hash. On 412 remember the path. Order: blob bytes that the server lacks, then

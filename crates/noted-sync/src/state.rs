@@ -3,12 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 
 use noted_core::limits::MAX_DOC_BYTES;
 use noted_core::store::fsio::write_atomic;
-use noted_core::{DocPath, Hash, ItemId, Store};
+use noted_core::{Change, DocPath, Hash, ItemId, Store};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +51,11 @@ impl SyncState {
 
     /// Writes the state atomically.
     pub fn save(&self, store: &Store) -> Result<(), SyncError> {
+        let _lock = lock(store)?;
+        self.save_locked(store)
+    }
+
+    pub(crate) fn save_locked(&self, store: &Store) -> Result<(), SyncError> {
         write_json(&store.state_dir().join("sync/state.json"), self)
     }
 }
@@ -66,6 +71,15 @@ pub fn read_base(store: &Store, path: &DocPath) -> Result<Option<Vec<u8>>, SyncE
 /// Writes (`Some`) or removes (`None`) the base copy of a doc, atomically. The caller writes
 /// the base copy before the state file.
 pub fn write_base(store: &Store, path: &DocPath, bytes: Option<&[u8]>) -> Result<(), SyncError> {
+    let _lock = lock(store)?;
+    write_base_locked(store, path, bytes)
+}
+
+pub(crate) fn write_base_locked(
+    store: &Store,
+    path: &DocPath,
+    bytes: Option<&[u8]>,
+) -> Result<(), SyncError> {
     let path = store.state_dir().join("sync/base").join(path.as_str());
     if let Some(bytes) = bytes {
         if bytes.len() as u64 > MAX_DOC_BYTES {
@@ -98,8 +112,16 @@ pub fn save_token(store: &Store, token: Option<&str>) -> Result<(), SyncError> {
             token: token.into(),
         })
         .map_err(|_| invalid(&path, "cannot encode credentials"))?;
-        // write_atomic creates a private (0600) NamedTempFile before publishing the bytes.
-        write_atomic(&path, text.as_bytes())?;
+        let mut file = tempfile::NamedTempFile::new_in(store.state_dir())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(text.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|e| e.error)?;
     } else {
         optional(fs::remove_file(path))?;
     }
@@ -132,6 +154,27 @@ pub(crate) fn invalid(path: &Path, reason: impl ToString) -> SyncError {
         path: path.to_owned(),
         reason: reason.to_string(),
     }
+}
+
+// Only used to resolve an interrupted write. The latest change of a path is insufficient:
+// a user may already have replaced the installed version. Ignore an unfinished tail line.
+pub(crate) fn observed(
+    store: &Store,
+    doc: &DocPath,
+    since: u64,
+    hash: Option<Hash>,
+) -> Result<Option<Change>, SyncError> {
+    let path = store.state_dir().join("changes.jsonl");
+    let mut reader = BufReader::new(File::open(&path)?);
+    let mut line = Vec::new();
+    while reader.read_until(b'\n', &mut line)? != 0 && line.ends_with(b"\n") {
+        let change: Change = serde_json::from_slice(&line).map_err(|e| invalid(&path, e))?;
+        if change.seq > since && change.path == *doc && change.hash == hash {
+            return Ok(Some(change));
+        }
+        line.clear();
+    }
+    Ok(None)
 }
 
 pub(crate) fn bounded(file: File, path: &Path) -> Result<Vec<u8>, SyncError> {

@@ -3,13 +3,12 @@
 //! retire the descriptor first so an orphaned payload is harmless.
 
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
 
 use noted_core::store::fsio::write_atomic;
-use noted_core::{Change, DocPath, Hash, ItemId, Store};
+use noted_core::{DocPath, Hash, ItemId, Store};
 use serde::{Deserialize, Serialize};
 
-use super::{Run, SyncError, fetch, hash};
+use super::{ActionKind, Run, SyncError, fetch, hash};
 use crate::state::{self, invalid, optional};
 
 const INTENT: &str = "sync/inflight.json";
@@ -98,11 +97,23 @@ impl Run<'_> {
         let applied = match &cp.step {
             Step::Adopt => true,
             Step::Push => hash(&fetch(self.remote, &cp.path, self.state.store_id)?) == cp.target,
-            Step::Pull { result, since, .. } => {
+            Step::Pull {
+                result,
+                since,
+                parked,
+            } => {
                 // A later edit may have replaced the result (even with the original bytes).
                 // The coalesced change feed would hide our intermediate write in that case.
-                hash(&self.local(&cp.path)?) == *result
-                    || journaled(self.store, &cp.path, *since, *result)?
+                let live = hash(&self.local(&cp.path)?);
+                if live == *result
+                    || state::observed(self.store, &cp.path, *since, *result)?.is_some()
+                {
+                    true
+                } else if let Some(id) = parked {
+                    self.resume_park(id, &cp, live, *result)?
+                } else {
+                    false
+                }
             }
         };
         if applied {
@@ -125,36 +136,79 @@ impl Run<'_> {
                 Checkpoint::clear(self.store)?;
             }
         } else if !self.opts.dry_run {
-            cp.cancel(self.store)?;
+            // If someone replaced the draft after it was parked, the record can be its only
+            // remaining copy. Leave it intact and plan the new draft against the old base.
+            Checkpoint::clear(self.store)?;
         }
         Ok(())
     }
+
+    fn resume_park(
+        &mut self,
+        id: &str,
+        cp: &Checkpoint,
+        live: Option<Hash>,
+        result: Option<Hash>,
+    ) -> Result<bool, SyncError> {
+        let record = match crate::conflicts::content(self.store, id) {
+            Ok(record) => record,
+            Err(SyncError::NoSuchConflict(_)) => return Ok(false), // interrupted before publication
+            Err(e) => return Err(e),
+        };
+        if live != Some(record.meta.local) {
+            return Ok(false);
+        }
+        let path = &cp.path;
+        let merged = noted_core::merge3(
+            path.kind(),
+            self.base_bytes(path)?.as_deref(),
+            &record.local,
+            &record.remote,
+        );
+        let h = Hash::of(&merged.bytes);
+        if path != &record.meta.path || cp.target != Some(record.meta.remote) || Some(h) != result {
+            return Err(invalid(
+                &self.store.state_dir().join(INTENT),
+                "parked merge does not match checkpoint",
+            ));
+        }
+        if self.opts.dry_run {
+            self.projected.insert(path.clone(), Some((merged.bytes, h)));
+        } else {
+            match self.store.write(
+                path,
+                &merged.bytes,
+                noted_core::Expect::Hash(record.meta.local),
+                &self.opts.actor,
+            ) {
+                Ok(_) => (),
+                Err(noted_core::StoreError::Stale { .. }) => return Ok(false),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        self.report.parked.push(record.meta);
+        self.record(path, ActionKind::Parked);
+        Ok(true)
+    }
 }
 
-fn journaled(
-    store: &Store,
-    p: &DocPath,
-    since: u64,
-    result: Option<Hash>,
-) -> Result<bool, SyncError> {
-    let head = store.plan_head()?;
-    if head <= since {
-        return Ok(false);
+pub(crate) fn ensure_park_complete(store: &Store, id: &str) -> Result<(), SyncError> {
+    let path = store.state_dir().join(INTENT);
+    if let Some(Checkpoint {
+        step: Step::Pull {
+            parked: Some(inflight),
+            ..
+        },
+        ..
+    }) = state::read_json(&path)?
+        && inflight == id
+    {
+        return Err(invalid(
+            &path,
+            "sync was interrupted while parking this version; sync again to finish",
+        ));
     }
-    let path = store.state_dir().join("changes.jsonl");
-    let mut reader = BufReader::new(File::open(&path)?);
-    let mut line = Vec::new();
-    while reader.read_until(b'\n', &mut line)? != 0 {
-        let change: Change = serde_json::from_slice(&line).map_err(|e| invalid(&path, e))?;
-        if change.seq > since && change.path == *p && change.hash == result {
-            return Ok(true);
-        }
-        if change.seq >= head {
-            break;
-        }
-        line.clear();
-    }
-    Ok(false)
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -277,6 +331,7 @@ mod tests {
         write(&peer.0, &events, b"log\n");
         INTERRUPT.set(point);
         assert_eq!(sync(&client, &peer, &opts).is_err(), point.is_some());
+        let first_parks = conflicts(&client).unwrap();
         let read = |s: &Store, p: &DocPath| s.read(p).unwrap().unwrap().0;
         if let Some(point) = point {
             assert!(client.state_dir().join(INTENT).exists());
@@ -310,6 +365,7 @@ mod tests {
         }
         let reopened = Store::open(client.dir()).unwrap();
         sync(&reopened, &peer, &opts).unwrap();
+        assert_eq!(conflicts(&reopened).unwrap(), first_parks);
         let result = Item::parse(&read(&reopened, &p)).unwrap();
         assert_eq!(result.body, "L\na\n");
         if subsequent_edit {

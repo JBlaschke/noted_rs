@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use noted_core::store::fsio::write_atomic;
-use noted_core::{Change, Conflict, DocPath, Expect, Hash, ItemId, Store};
+use noted_core::{Change, Conflict, DocPath, Expect, Hash, ItemId, Store, StoreError};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::SyncError;
@@ -106,7 +106,7 @@ pub fn read_conflict(store: &Store, id: &str) -> Result<ParkedContent, SyncError
     content(store, id)
 }
 
-fn content(store: &Store, id: &str) -> Result<ParkedContent, SyncError> {
+pub(crate) fn content(store: &Store, id: &str) -> Result<ParkedContent, SyncError> {
     let meta = meta(store, id)?;
     let dir = directory(store, id)?;
     fn checked(path: &Path, expected: Hash) -> Result<Vec<u8>, SyncError> {
@@ -127,19 +127,66 @@ fn content(store: &Store, id: &str) -> Result<ParkedContent, SyncError> {
 /// parked conflict. The next sync pushes it.
 pub fn restore_conflict(store: &Store, id: &str, actor: &str) -> Result<Change, SyncError> {
     let _lock = state::lock(store)?;
+    crate::engine::ensure_park_complete(store, id)?;
     let entry = content(store, id)?;
     let path = &entry.meta.path;
-    let expect = store
-        .read(path)?
-        .map_or(Expect::Absent, |(_, h)| Expect::Hash(h));
-    let change = store.write(path, &entry.local, expect, actor)?;
+    let dir = directory(store, id)?;
+    let intent = dir.join("restore.json");
+    let live = store.read(path)?;
+    let current = live.as_ref().map(|(_, h)| *h);
+    if let Some(prior) = state::read_json::<Restore>(&intent)? {
+        if let Some(done) = state::observed(store, path, prior.since, Some(entry.meta.local))? {
+            remove(store, id)?;
+            return Ok(done);
+        }
+        if current != prior.before && current != Some(entry.meta.local) {
+            fs::remove_file(intent)?;
+            return Err(StoreError::Stale {
+                path: path.clone(),
+                current,
+            }
+            .into());
+        }
+    } else {
+        // If removing the record fails after a successful replacement, preserve the draft
+        // that was overwritten as well as the parked versions. Retrying checks the journal
+        // before it can overwrite another edit made in the meantime.
+        if let Some((bytes, h)) = &live
+            && *h != entry.meta.local
+        {
+            write_atomic(&dir.join("restore.before"), bytes)?;
+        }
+        state::write_json(
+            &intent,
+            &Restore {
+                before: current,
+                since: store.plan_head()?,
+            },
+        )?;
+    }
+    let expect = current.map_or(Expect::Absent, Expect::Hash);
+    let change = match store.write(path, &entry.local, expect, actor) {
+        Ok(change) => change,
+        Err(e @ StoreError::Stale { .. }) => {
+            fs::remove_file(intent)?;
+            return Err(e.into());
+        }
+        Err(e) => return Err(e.into()),
+    };
     remove(store, id)?;
     Ok(change)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Restore {
+    before: Option<Hash>,
+    since: u64,
 }
 
 /// Removes a parked conflict.
 pub fn drop_conflict(store: &Store, id: &str) -> Result<(), SyncError> {
     let _lock = state::lock(store)?;
+    crate::engine::ensure_park_complete(store, id)?;
     remove(store, id)
 }
 
