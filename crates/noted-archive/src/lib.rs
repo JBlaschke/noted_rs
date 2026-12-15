@@ -101,6 +101,9 @@ pub enum ArchiveError {
         /// The resolver's message.
         reason: String,
     },
+    /// All system resolver workers are still occupied.
+    #[error("archive resolver is busy")]
+    ResolverBusy,
     /// More than [`limits::MAX_REDIRECTS`] redirects.
     #[error("too many redirects")]
     TooManyRedirects,

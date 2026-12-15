@@ -17,6 +17,10 @@ pub const ARCHIVE_MAX_BYTES: u64 = 50 << 20;
 pub const ARCHIVE_MAX_ASSET_BYTES: u64 = 5 << 20;
 /// Time allowed for one archive, including its assets or the external command.
 pub const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Most dashboard archive jobs admitted at once per process.
+pub const ARCHIVE_MAX_CONCURRENT: usize = 2;
+/// Most outstanding system archive lookups per process, including timed-out callers.
+pub const ARCHIVE_MAX_RESOLVERS: usize = 4;
 /// Most redirects followed for one fetched URL.
 pub const MAX_REDIRECTS: u32 = 5;
 

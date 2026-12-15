@@ -1945,6 +1945,12 @@ bar, `noted status` and the Sync page show the number of parked conflicts.
 
 ## 8. Resources and archives
 
+**Changed:** SEC-6: dashboard downloads use the lesser of the synced byte budget and the
+host's `server.toml` `[archive].max_bytes` (default 50 MiB). At most two dashboard archiving
+jobs run per process; both archive forms return 503 before mutation when busy. Plain link
+adds need no slot. At most four system archive lookups may be outstanding per process. A
+timed-out lookup holds its slot until the resolver returns; excess lookups fail immediately.
+
 `archive_url`:
 
 1. Accept only `http` and `https`. Resolve the host. Unless `allow_private`, refuse loopback,
