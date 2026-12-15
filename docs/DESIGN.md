@@ -2019,6 +2019,9 @@ opens Search Help; the Search footer lists its own shortcuts and `Esc` from Help
 **Changed:** (UI-7) Following an item link remembers the source item and selected link. `Esc`
 loads its current version and restores the selection if still present; another `Esc` goes back again.
 
+**Changed:** (UI-8) Below 80 columns Todos uses compact rows and shows the selected row's
+stage, due date and tags below the list when there is room for three detail lines.
+
 Keys: `j`/`k` and arrows move; `h`/`l` collapse and expand; `g`/`G` first and last; `a` add
 sibling, `A` add child, `t` add todo (asks for a workflow); `r` rename; `e` open in `$EDITOR`
 (the TUI suspends); `space` tick the selected stage or, on a todo row, its next open stage; `s`

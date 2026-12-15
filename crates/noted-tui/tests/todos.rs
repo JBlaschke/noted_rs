@@ -118,6 +118,20 @@ fn refresh_while_confirming_keeps_original_observation() {
 }
 
 #[test]
+fn narrow_todos_show_metadata_for_the_selected_row() {
+    let (mut s, store, _dir) = common::fixture("store-basic");
+    s.shared.theme.ascii = true;
+    keys(&mut s, &store, "2");
+    let frame = render_to_string(&s, 40, 24);
+    assert!(frame.contains("Stage: Provision Slurm account"));
+    assert!(frame.contains("Due: 2026-12-20") && frame.contains("Tags: hpc, onboarding"));
+    keys(&mut s, &store, "j");
+    let frame = render_to_string(&s, 40, 8);
+    assert!(frame.contains("Due: 2027-01-12") && frame.contains("Tags: hpc, maintenance"));
+    assert!(!frame.contains("2026-12-20"));
+}
+
+#[test]
 fn wide_titles_and_progress_align_in_both_themes() {
     let (mut s, store, _dir) = common::fixture("store-basic");
     keys(&mut s, &store, "2");
