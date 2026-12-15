@@ -200,25 +200,24 @@ impl Item {
         frontmatter::join(&out.0, &self.body).into_bytes()
     }
 
-    /// Makes the item fit to be written: sorts the tags and removes duplicates, derives
-    /// `todo.state` (§4.3).
+    /// Sorts and deduplicates tags, derives `todo.state` and truncates timestamp fractions.
     pub fn normalize(&mut self) {
         self.tags.sort_unstable();
         self.tags.dedup();
-        let times = [&mut self.created, &mut self.updated].into_iter();
-        let stage_times = self.todo.iter_mut().flat_map(|todo| {
+        truncate_seconds(&mut self.created);
+        truncate_seconds(&mut self.updated);
+        if let Some(todo) = &mut self.todo {
             todo.state = todo.derived_state();
-            todo.stages
-                .iter_mut()
-                .filter_map(|stage| stage.updated.as_mut())
-        });
-        let archive_times = self
-            .resources
-            .iter_mut()
-            .filter_map(|r| r.archived_at.as_mut());
-        for time in times.chain(stage_times).chain(archive_times) {
-            let second = time.as_second() - i64::from(time.subsec_nanosecond() < 0);
-            *time = Timestamp::from_second(second).unwrap_or(*time);
+            for stage in &mut todo.stages {
+                if let Some(time) = &mut stage.updated {
+                    truncate_seconds(time);
+                }
+            }
+        }
+        for resource in &mut self.resources {
+            if let Some(time) = &mut resource.archived_at {
+                truncate_seconds(time);
+            }
         }
     }
 
@@ -493,6 +492,12 @@ fn missing(key: &str) -> FormatError {
 
 fn file_line(front: &str, offset: usize) -> usize {
     2 + front.bytes().take(offset).filter(|&b| b == b'\n').count()
+}
+
+fn truncate_seconds(time: &mut Timestamp) {
+    // Jiff's as_second truncates toward the epoch, not toward the preceding second.
+    let second = time.as_second() - i64::from(time.subsec_nanosecond() < 0);
+    *time = Timestamp::from_second(second).unwrap_or(*time);
 }
 
 // Going through Serde's untyped data model here confuses literal tables whose
@@ -928,6 +933,37 @@ more = {"odd.key" = []}
     }
 
     #[test]
+    fn deeply_nested_front_matter_returns_a_parse_error() {
+        let front = format!("{NOTE}x = {}0{}", "[".repeat(10_000), "]".repeat(10_000));
+        assert!(matches!(read(&front), Err(FormatError::Toml { .. })));
+    }
+
+    #[test]
+    fn absolute_resource_urls_require_a_host_and_valid_port() {
+        for valid in [
+            "http://localhost",
+            "HTTPS://example.org:44/a%20b?q=α#section",
+            "http://[::1]:8080/",
+        ] {
+            assert!(is_http_url(valid), "{valid}");
+        }
+        for invalid in [
+            "http:x",
+            "//h/p",
+            "ftp://example.org",
+            "http:///path",
+            "https://:123",
+            "https://[bad]/",
+            "http://h:bad",
+            "http://h:65536",
+            "https://x/a b",
+            "https://x/%xx",
+        ] {
+            assert!(!is_http_url(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
     fn mismatched_kind_and_empty_checklist_are_readable() {
         let note_with_todo = read(&format!("{NOTE}[todo]\nstate='open'")).unwrap();
         let keys: Vec<_> = note_with_todo
@@ -1009,17 +1045,39 @@ more = {"odd.key" = []}
         // Whole-second four-digit UTC times, sorted unique tags, document-sized text,
         // unknown-only extra keys and non-NaN values: model equality is defined on these.
         #[test]
-        fn generated_items_round_trip(title in unusual_text(), body in unusual_text(), extra in unusual_text(), random in any::<u128>(), seconds in -2_000_000_000i64..2_000_000_000, statuses in prop::option::of(prop::collection::vec(0usize..5, 1..6)), tags in prop::collection::btree_set("[a-z]{1,5}", 0..6)) {
-            let mut item = note(); item.id = ItemId::from_parts(42,random); item.title = title; item.body = body;
-            item.created = Timestamp::from_second(seconds).unwrap(); item.tags = tags.into_iter().collect();
+        fn generated_items_round_trip(
+            title in unusual_text(), body in unusual_text(), extra in unusual_text(),
+            random in any::<u128>(), seconds in -2_000_000_000i64..2_000_000_000,
+            statuses in prop::option::of(prop::collection::vec(0usize..5, 1..6)),
+            archived in prop::option::of(any::<[u8; 32]>()),
+            tags in prop::collection::btree_set("[a-z]{1,5}", 0..6),
+        ) {
+            let mut item = note();
+            item.id = ItemId::from_parts(42, random);
+            item.title = title;
+            item.body = body;
+            item.created = Timestamp::from_second(seconds).unwrap();
+            item.tags = tags.into_iter().collect();
             item.extra.insert("x".into(), Value::String(extra));
+            if let Some(hash) = archived {
+                item.resources.push(Resource {
+                    id: "res001".into(), url: "https://example.org/path".into(),
+                    title: Some(item.title.clone()), note: None, archive: Some(Hash::from_bytes(hash)),
+                    archived_at: Some(item.created), extra: item.extra.clone(),
+                });
+            }
             if let Some(statuses) = statuses {
                 item.kind = Kind::Todo;
-                let stages = statuses.into_iter().enumerate().map(|(i,s)| Stage { id:format!("{i:06}"), status: StageStatus::ALL[s], name: item.title.clone(), updated:Some(item.created), note:None, extra:item.extra.clone() }).collect();
+                let stages = statuses.into_iter().enumerate().map(|(i, status)| Stage {
+                    id: format!("{i:06}"), status: StageStatus::ALL[status], name: item.title.clone(),
+                    updated: Some(item.created), note: None, extra: item.extra.clone(),
+                }).collect();
                 item.todo = Some(Todo::new(None, stages));
             }
-            let bytes = item.to_bytes(); let parsed = Item::parse(&bytes)?;
-            prop_assert_eq!(parsed.to_bytes(), bytes); prop_assert_eq!(parsed, item);
+            let bytes = item.to_bytes();
+            let parsed = Item::parse(&bytes)?;
+            prop_assert_eq!(parsed.to_bytes(), bytes);
+            prop_assert_eq!(parsed, item);
         }
 
         #[test]

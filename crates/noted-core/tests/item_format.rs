@@ -22,6 +22,22 @@ fn files(store: &str) -> BTreeMap<String, Vec<u8>> {
 }
 
 #[test]
+fn design_example_is_canonical_with_a_full_archive_hash() {
+    let design = include_str!("../../../docs/DESIGN.md");
+    let example = design
+        .split_once("### 4.2 Item file\n\n~~~markdown\n")
+        .unwrap()
+        .1
+        .split_once("~~~")
+        .unwrap()
+        .0
+        .replace("9f2c…", &"9f2c".repeat(16));
+    let item = Item::parse(example.as_bytes()).unwrap();
+    assert_eq!(item.validate(), []);
+    assert_eq!(item.to_bytes(), example.as_bytes());
+}
+
+#[test]
 fn basic_files_are_canonical_and_have_the_documented_own_progress() {
     use TodoState::*;
     let mut expected = BTreeMap::from([
