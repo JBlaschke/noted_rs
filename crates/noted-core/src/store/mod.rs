@@ -297,10 +297,7 @@ impl Store {
 
     /// The bytes and hash of a doc; `None` when it does not exist.
     pub fn read(&self, path: &DocPath) -> Result<Option<(Vec<u8>, Hash)>, StoreError> {
-        let Some(file) = fsio::candidate(self.dir(), Path::new(path.as_str()))? else {
-            return Ok(None);
-        };
-        fsio::optional(File::open(file))?
+        fsio::open_exact(self.dir(), Path::new(path.as_str()))?
             .map(read_hashed_doc)
             .transpose()
     }
@@ -489,10 +486,7 @@ impl Store {
 
     /// Opens the bytes of a blob for reading; `None` when they are not in the store.
     pub fn open_blob(&self, h: &Hash) -> Result<Option<std::fs::File>, StoreError> {
-        let Some(path) = fsio::candidate(self.dir(), &blobs::blob_path(h))? else {
-            return Ok(None);
-        };
-        let Some(mut file) = fsio::optional(File::open(path))? else {
+        let Some(mut file) = fsio::open_exact(self.dir(), &blobs::blob_path(h))? else {
             return Ok(None);
         };
         let limit = crate::limits::MAX_BLOB_BYTES;

@@ -168,6 +168,7 @@ The three TUI helper crates were checked to build on `ratatui-core 0.1`, the cor
 | formats | `serde 1`, `toml 1.2`, `serde_json 1`, `pulldown-cmark 0.13` (feature `html` only), `base64 0.23` (`data:` URIs of the archiver, tokens) |
 | ids, time, hashing | `ulid 3`, `jiff 1.1` (feature `serde`), `sha2 0.11`, `rand 0.10` |
 | files | `tempfile 3` (atomic replace), `fs4 1.1` (advisory lock), `notify 8` + `notify-debouncer-mini 0.7` (the releases 9 and 0.8 need Rust 1.91), `directories 6` |
+| exact file names | `rustix 1.1` (safe native filesystem queries for store lookups; already used by `fs4`) |
 | merge, search | `diffy 0.5` (three-way text merge), `nucleo-matcher 0.3` (fuzzy match) |
 | TUI | `ratatui 0.30`, `crossterm 0.29` (feature `osc52`), `tui-markdown 0.3` (no default features: its code highlighting needs the C library `onig`), `tui-input 0.15`, `unicode-width 0.2` (column widths) |
 | server | `axum 0.8` (feature `macros`), `tokio 1`, `tokio-stream 0.1` and `futures-util 0.3` (SSE streams), `tokio-util 0.7` (streaming blob bodies), `tower 0.5` (`ServiceExt::oneshot` in tests), `tower-http 0.7`, `maud 0.28` (feature `axum`), `ammonia 4`, `argon2 0.6`, `subtle 2`, `serde_html_form 0.4` (forms with repeated fields, as the workflow editor's) |
@@ -818,7 +819,9 @@ Details for store callers:
   path (using the requested path for `TooLarge`), keep the bytes and leave its base and cursor
   unadvanced for that change.
 * For a full index build, `visit_items` streams regular `items/<ULID>.md` files in a single
-  traversal, in unspecified order. The callback receives the exact doc path and the bounded
+  traversal, in unspecified order. Buffered directory entries are only candidates: each open
+  checks the current spelling of the leaf and its ancestors. An entry that an editor has
+  renamed away is skipped. The callback receives the exact doc path and the bounded
   raw bytes and hash, or a read error such as `TooLarge` for that item. It may record an
   unreadable item and continue, or return an error to stop the pass. Traversal/open errors
   stop the pass. The store holds its advisory lock during the visit; the callback must not

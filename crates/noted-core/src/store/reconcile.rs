@@ -96,7 +96,7 @@ fn walk(
         if kind.is_file() {
             if let Ok(doc) = DocPath::parse(&text)
                 && (scope == Scope::AllDocs || doc.kind() == DocKind::Item)
-                && let Some(file) = fsio::open_enumerated(root, Path::new(&text))?
+                && let Some(file) = fsio::open_exact(root, Path::new(&text))?
             {
                 visit(doc, file)?;
             }

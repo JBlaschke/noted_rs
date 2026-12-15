@@ -131,6 +131,97 @@ fn bulk_item_pass_uses_current_names_and_keeps_per_item_errors() {
 }
 
 #[test]
+fn visit_skips_leaf_renamed_during_callback() {
+    rename_unvisited_item(false);
+}
+
+#[test]
+fn visit_skips_parent_renamed_during_callback() {
+    rename_unvisited_item(true);
+}
+
+#[test]
+fn distinct_exact_hard_link_names_are_both_visited() {
+    let (_dir, store) = fresh();
+    let first = DocPath::item(&ItemId::generate());
+    let second = DocPath::item(&ItemId::generate());
+    let original = store.dir().join(first.as_str());
+    let link = store.dir().join(second.as_str());
+    fs::write(&original, b"shared").unwrap();
+    fs::hard_link(&original, &link).unwrap();
+    let mut paths = Vec::new();
+    store
+        .visit_items(|path, result| {
+            assert_eq!(result.unwrap().0, b"shared");
+            paths.push(path);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(paths.len(), 2);
+    assert!(paths.contains(&first) && paths.contains(&second));
+    rename_case(&link, &link.with_extension("MD"));
+    assert!(store.read(&first).unwrap().is_some());
+    assert!(store.read(&second).unwrap().is_none());
+}
+
+fn rename_unvisited_item(rename_parent: bool) {
+    let (_dir, store) = fresh();
+    let docs = [
+        DocPath::item(&ItemId::generate()),
+        DocPath::item(&ItemId::generate()),
+    ];
+    let root = store.dir();
+    let before = b"before rename";
+    let after = b"edited under the new spelling";
+    for doc in &docs {
+        fs::write(root.join(doc.as_str()), before).unwrap();
+    }
+    assert_eq!(store.reconcile().unwrap().len(), 2);
+    let mut first = None;
+    store
+        .visit_items(|doc, result| {
+            assert_eq!(
+                result.unwrap(),
+                (before.to_vec(), Hash::of(before)),
+                "wrong bytes for {doc}"
+            );
+            assert!(first.is_none(), "delivered a renamed path: {doc}");
+            let other = docs.iter().find(|p| **p != doc).unwrap();
+            let exact = root.join(other.as_str());
+            let alias = if rename_parent {
+                rename_case(&root.join("items"), &root.join("Items"));
+                root.join("Items").join(exact.file_name().unwrap())
+            } else {
+                let alias = exact.with_extension("MD");
+                rename_case(&exact, &alias);
+                alias
+            };
+            fs::write(alias, after).unwrap();
+            assert_eq!(store.read(other).unwrap(), None);
+            first = Some(doc);
+            Ok(())
+        })
+        .unwrap();
+    let first = first.unwrap();
+    let list = store.list().unwrap();
+    let changes = store.reconcile().unwrap();
+    assert_eq!(changes.len(), if rename_parent { 2 } else { 1 });
+    for doc in docs {
+        if rename_parent || doc != first {
+            assert_eq!(store.read(&doc).unwrap(), None);
+            assert!(!list.iter().any(|(p, _)| p == &doc));
+            assert!(
+                changes
+                    .iter()
+                    .any(|c| c.path == doc && c.hash.is_none() && c.actor == ACTOR_FS)
+            );
+        } else {
+            assert!(list.contains(&(doc, Hash::of(before))));
+        }
+    }
+}
+
+#[test]
 fn blob_lookup_observes_case_round_trips() {
     let (_dir, store) = fresh();
     let bytes = b"blob contents";

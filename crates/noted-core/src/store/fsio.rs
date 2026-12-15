@@ -24,7 +24,7 @@ fn unexpected(path: &Path) -> io::Error {
     )
 }
 
-fn exact_name(dir: &Path, name: &OsStr) -> io::Result<bool> {
+fn listed_name(dir: &Path, name: &OsStr) -> io::Result<bool> {
     for entry in fs::read_dir(dir)? {
         if entry?.file_name() == name {
             return Ok(true);
@@ -33,15 +33,25 @@ fn exact_name(dir: &Path, name: &OsStr) -> io::Result<bool> {
     Ok(false)
 }
 
+fn exact_name(dir: &Path, name: &OsStr, path: &Path, meta: &fs::Metadata) -> io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    if !meta.is_symlink() {
+        // Darwin realpath obtains ATTR_CMN_NAME for these filesystems. On other mounts it
+        // may echo the lookup spelling, so use the directory entries there instead.
+        let kind = rustix::fs::statfs(path)?.f_fstypename.map(|c| c as u8);
+        if kind.starts_with(b"apfs\0") || kind.starts_with(b"hfs\0") {
+            return Ok(optional(path.canonicalize())?.is_some_and(|p| p.file_name() == Some(name)));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (path, meta);
+    listed_name(dir, name)
+}
+
 /// Resolve a store-relative file, checking every existing component with lstat and its name
-/// as enumerated in the parent. `None` means native lookup found a differently spelled entry.
+/// on disk. `None` means native lookup found a differently spelled entry.
 /// `relative` comes only from internal constants or a validated DocPath.
-fn checked_path(
-    root: &Path,
-    relative: &Path,
-    directory: bool,
-    mut exact: impl FnMut(&Path, &OsStr) -> io::Result<bool>,
-) -> io::Result<Option<PathBuf>> {
+fn checked_path(root: &Path, relative: &Path, directory: bool) -> io::Result<Option<PathBuf>> {
     if !fs::symlink_metadata(root)?.is_dir() {
         return Err(unexpected(root));
     }
@@ -50,7 +60,7 @@ fn checked_path(
     while let Some(part) = components.next() {
         let next = path.join(part);
         if let Some(meta) = optional(fs::symlink_metadata(&next))? {
-            if !exact(&path, part)? {
+            if !exact_name(&path, part, &next, &meta)? {
                 return Ok(None);
             }
             let valid = if directory || components.peek().is_some() {
@@ -68,14 +78,12 @@ fn checked_path(
 }
 
 pub(super) fn candidate(root: &Path, relative: &Path) -> io::Result<Option<PathBuf>> {
-    checked_path(root, relative, false, exact_name)
+    checked_path(root, relative, false)
 }
 
-/// Open a file whose components were just supplied by `read_dir` in the current walk.
-/// Recheck types without walking the same siblings again for each file.
-pub(super) fn open_enumerated(root: &Path, relative: &Path) -> io::Result<Option<File>> {
-    let path = checked_path(root, relative, false, |_, _| Ok(true))?;
-    match path {
+/// Look up the exact live path, even when its name came from a buffered `read_dir` entry.
+pub(super) fn open_exact(root: &Path, relative: &Path) -> io::Result<Option<File>> {
+    match candidate(root, relative)? {
         Some(path) => optional(File::open(path)),
         None => Ok(None),
     }
@@ -93,7 +101,7 @@ pub(super) fn file_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
 }
 
 pub(super) fn create_dir(root: &Path, relative: &Path) -> io::Result<PathBuf> {
-    let dir = checked_path(root, relative, true, exact_name)?.ok_or_else(alias)?;
+    let dir = checked_path(root, relative, true)?.ok_or_else(alias)?;
     fs::create_dir_all(&dir)?;
     Ok(dir)
 }
