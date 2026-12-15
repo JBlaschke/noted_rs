@@ -104,7 +104,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-33 | Todos and workflows pages | M | §10.2, §10.3, §4.4 | todo | |
 | WP-34 | Styles and client script | M | §10.3 | todo | |
 | WP-35 | Search page, manifest, icon | L | §10.2, §10.3 | todo | |
-| WP-40 | Three-way merge | H+ | §7.3, §4.2–§4.6, §11 | review | Revised `8750098` handles unwriteable structural results, opaque event records and NaN equality. Orchestrator re-ran fmt, Clippy, docs and tests (188 passed). Same Sol reviewer is checking the fixes. |
+| WP-40 | Three-way merge | H+ | §7.3, §4.2–§4.6, §11 | merged | `e3fc4c3`. Independent Sol re-review approved `8750098` after fixes to typed validation and event union. On `main`: fmt, Clippy, docs, 188 workspace tests and the locked Rust 1.88 macOS build passed. |
 | WP-41 | Sync API | M | §7.1, §5.3 | todo | |
 | WP-42 | Sync engine | H+ | §5.5, §7 | todo | Regression for §7.2 crash recovery: bodies `B="b\na\na\n"`, `L="L\na\na\n"`, `R="b\na\n"` merge cleanly to `"L\na\n"`; replaying that result as fresh local input instead produces a conflict. Verify identical server bytes and parking after restart, and preserve any intervening local edit. |
 | WP-43 | Sync commands | M | §6, §7 | todo | |
