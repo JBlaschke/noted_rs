@@ -358,7 +358,12 @@ impl Store {
     ) -> Result<Change, StoreError> {
         self.validate_mutation(path, bytes)?;
         self.transaction(|journal, file| {
-            let checked = self.check_doc(path, expect, bytes.map(Hash::of))?;
+            let checked = self.check_doc(
+                path,
+                expect,
+                bytes.map(Hash::of),
+                &mut fsio::ExactNames::default(),
+            )?;
             checked.apply(self, journal, file, bytes, actor)
         })
     }
@@ -382,8 +387,9 @@ impl Store {
         path: &'a DocPath,
         expect: Expect,
         write_hash: Option<Hash>,
+        names: &mut fsio::ExactNames,
     ) -> Result<CheckedDoc<'a>, StoreError> {
-        let dest = fsio::candidate(self.dir(), Path::new(path.as_str()))?;
+        let dest = names.candidate(self.dir(), Path::new(path.as_str()))?;
         let existing = match &dest {
             Some(file) => fsio::optional(File::open(file))?,
             None => None,
