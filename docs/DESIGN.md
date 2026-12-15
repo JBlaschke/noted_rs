@@ -717,6 +717,8 @@ pub struct Store { /* Arc */ }            // Send + Sync; cheap to clone
 impl Store {
     pub fn init(dir: &Path, name: &str) -> Result<Store, StoreError>;
     pub fn open(dir: &Path) -> Result<Store, StoreError>;      // runs reconcile()
+    pub fn open_for_preview(dir: &Path) -> Result<Store, StoreError>;
+    pub fn preview_snapshot(&self) -> Result<PreviewSnapshot, StoreError>;
     pub fn discover(start: &Path) -> Option<PathBuf>;          // = config::find_store
     pub fn dir(&self) -> &Path;
     pub fn state_dir(&self) -> PathBuf;                        // <store>/.noted
@@ -731,6 +733,8 @@ impl Store {
     pub fn list(&self) -> Result<Vec<(DocPath, Hash)>, StoreError>;         // ordered by path
     pub fn head_seq(&self) -> u64;                                          // 0 for an empty journal
     pub fn changes_since(&self, seq: u64, limit: usize) -> Result<ChangePage, StoreError>;
+    pub fn feed_info(&self) -> Result<(StoreConfig, u64), StoreError>;
+    pub fn feed_changes(&self, since: u64, limit: usize) -> Result<ChangePage, StoreError>;
     pub fn reconcile(&self) -> Result<Vec<Change>, StoreError>;
     pub fn subscribe(&self) -> std::sync::mpsc::Receiver<Change>;   // changes by this and other processes
     pub fn put_blob(&self, bytes: &[u8]) -> Result<Hash, StoreError>;
@@ -765,6 +769,13 @@ Rules:
 
 * `init` creates `dir` when it is missing and refuses a directory that already holds a store. It
   writes `noted.toml` with a fresh id, `workflows/simple.toml`, `.gitignore` and `.noted/`.
+* `open_for_preview` opens without creating private files, recovering or reconciling. It
+  refuses a pending store operation that requires recovery by a normal open. `sync --dry-run`
+  uses this opening path and only read-only operations on the resulting store handle.
+  After remote info it takes a short shared observation (`PreviewSnapshot`: store id, durable
+  journal head and live document hashes). Preview checks later local document reads against
+  these hashes and verifies the observation again before reporting. No store writer lock
+  spans a network call. An intervening edit or interrupted operation can require a retry.
 * `write` validates the bytes for the doc's kind (an item must parse and its `id` must match the
   path), takes the advisory lock, checks `expect` against the file on disk, replaces the file
   atomically, appends the journal line and releases the lock. A write whose bytes equal the
@@ -1227,6 +1238,9 @@ Rules:
   `open_remote` reads that URL once and uses a token only for an exact match. On remote change
   or for a legacy token-only file, log in again to replace the binding. `save_token(None)`
   clears it even after remote removal. Redirects do not carry credentials.
+  Opening or displaying an endpoint rejects its bound bearer token anywhere in the canonical
+  URL, either literally or after URL percent decoding. Other escaped path bytes keep their
+  original formatting. Server error fields containing the token in either form are redacted.
 * A changes page is bounded by entry count, not the document byte limit. The HTTP client
   decodes it while reading and can request fewer entries at the same cursor when a page
   exceeds its transport memory budget.
@@ -1768,7 +1782,11 @@ Errors are `{"error":{"code":"…","message":"…"}}`.
 | `PUT /api/v1/blobs/{sha256}` | bytes | 201 or 200 if present; 422 when the hash does not match |
 | `GET /api/v1/events` | | SSE: `hello {seq}`, `changed {seq}`, keep-alive comment every 15 s |
 
-The handlers are thin: they map to `Store::changes_since`, `read`, `write`, `delete` and the
+`info` and `changes` use `Store::feed_info` and `feed_changes`: short shared observations
+that refuse pending store operations and leave private files untouched. They sync unread
+journal bytes before publishing complete lines to the feed and subscribers, ignoring an
+unterminated tail until a writer can repair it. An independent watcher may still reconcile.
+The other handlers map to `read`, `write`, `delete` and the
 blob functions. `If-None-Match: *` is `Expect::Absent`. A doc that was deleted counts as absent.
 A missing or unknown token is a 401. A path that `DocPath::parse` rejects is a 404, answered
 before the file system is touched.

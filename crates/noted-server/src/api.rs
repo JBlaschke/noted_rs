@@ -82,13 +82,13 @@ impl IntoResponse for ApiError {
 pub async fn info(State(state): State<AppState>, _: Bearer) -> Result<Response, ApiError> {
     state
         .blocking(|store, _| {
-            let config = store.config()?;
+            let (config, seq) = store.feed_info()?;
             Ok(Json(proto::Info {
                 protocol: proto::PROTOCOL,
                 store_id: config.id,
                 name: config.name,
                 schema: config.schema,
-                seq: store.plan_head()?,
+                seq,
                 version: env!("CARGO_PKG_VERSION").into(),
             })
             .into_response())
@@ -108,7 +108,7 @@ pub async fn changes(
         .unwrap_or(limits::MAX_CHANGE_PAGE)
         .min(limits::MAX_CHANGE_PAGE);
     let page = state
-        .blocking(move |store, _| store.changes_since(query.since, limit))
+        .blocking(move |store, _| store.feed_changes(query.since, limit))
         .await?;
     Ok(Json(page).into_response())
 }

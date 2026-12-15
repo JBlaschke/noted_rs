@@ -264,6 +264,16 @@ pub(crate) struct Lock {
 }
 
 impl Lock {
+    /// Waits for an active writer without initializing a store's private files.
+    pub(super) fn acquire_existing(store_dir: &Path) -> io::Result<Option<Lock>> {
+        let path = file_path(store_dir, Path::new(".noted/lock"))?;
+        let Some(file) = optional(File::open(path))? else {
+            return Ok(None);
+        };
+        fs4::FileExt::lock_shared(&file)?;
+        Ok(Some(Lock { _file: file }))
+    }
+
     /// Takes the lock of the store in `store_dir`, waiting for other processes.
     pub(crate) fn acquire(store_dir: &Path) -> io::Result<Lock> {
         let path = file_path(store_dir, Path::new(".noted/lock"))?;

@@ -11,6 +11,7 @@ mod operation;
 pub mod reconcile;
 mod watch;
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Seek};
 use std::path::{Path, PathBuf};
@@ -33,6 +34,17 @@ pub use blobs::{BlobMeta, BlobWriter};
 
 /// The actor name of changes that `reconcile` finds: edits made outside `noted`.
 pub const ACTOR_FS: &str = "fs";
+
+/// Live document hashes, store identity and durable journal boundary observed together.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PreviewSnapshot {
+    /// Identity in the observed store marker.
+    pub id: ItemId,
+    /// Last durable journal sequence at observation.
+    pub head: u64,
+    /// Hashes of the live files, including edits not yet reconciled.
+    pub docs: BTreeMap<DocPath, Hash>,
+}
 
 /// What a write expects to replace (D9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,6 +236,16 @@ impl Store {
 
     /// Opens the store in `dir` and runs [`Store::reconcile`].
     pub fn open(dir: &Path) -> Result<Store, StoreError> {
+        Self::open_inner(dir, false)
+    }
+
+    /// Opens for a preview without initializing, recovering or reconciling device state.
+    /// Subsequent calls must use read-only operations; this is an ordinary store handle.
+    pub fn open_for_preview(dir: &Path) -> Result<Store, StoreError> {
+        Self::open_inner(dir, true)
+    }
+
+    fn open_inner(dir: &Path, preview: bool) -> Result<Store, StoreError> {
         let root =
             fsio::optional(dir.canonicalize())?.ok_or_else(|| StoreError::NotAStore(dir.into()))?;
         let marker = Path::new("noted.toml");
@@ -234,10 +256,18 @@ impl Store {
         {
             return Err(missing());
         }
-        let _lock = fsio::Lock::acquire(&root)?;
+        let _lock = if preview {
+            fsio::Lock::acquire_existing(&root)?
+        } else {
+            Some(fsio::Lock::acquire(&root)?)
+        };
         let marker = fsio::candidate(&root, marker)?.ok_or_else(missing)?;
         let config = parse_config(&fsio::read_doc(&marker)?.ok_or_else(missing)?)?;
         let store = Self::at(root, config.id);
+        if preview {
+            store.require_complete_operation()?;
+            return Ok(store);
+        }
         store.with_journal(|journal, file| {
             // Undo may have restored the marker that preceded an interrupted repair.
             store.config()?;
@@ -269,6 +299,65 @@ impl Store {
     ) -> Result<T, StoreError> {
         let _lock = fsio::Lock::acquire(self.dir())?;
         self.with_journal(f)
+    }
+
+    fn require_complete_operation(&self) -> Result<(), StoreError> {
+        if operation::pending(self)? {
+            return Err(io::Error::other(
+                "interrupted store operation needs recovery; open the store normally",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    // Observe under the writer protocol without creating files or completing an intent.
+    fn observe<T>(&self, read: impl FnOnce() -> Result<T, StoreError>) -> Result<T, StoreError> {
+        let lock = fsio::Lock::acquire_existing(self.dir())?;
+        self.require_complete_operation()?;
+        let result = read()?;
+        // On a never-opened store, the first writer creates this persistent lock before it
+        // makes any changes. Refuse an observation that overlapped that initialization.
+        if lock.is_none() && self.state_dir().join("lock").try_exists()? {
+            return Err(io::Error::other("store changed during observation; retry").into());
+        }
+        Ok(result)
+    }
+
+    fn read_journal<T>(&self, read: impl FnOnce(&Journal) -> T) -> Result<T, StoreError> {
+        let mut journal = self
+            .inner
+            .journal
+            .lock()
+            .map_err(|_| io::Error::other("journal mutex poisoned"))?;
+        journal.refresh_read_only(self.dir())?;
+        Ok(read(&journal))
+    }
+
+    /// The config and durable journal head for a feed reader, without recovery or repair.
+    pub fn feed_info(&self) -> Result<(StoreConfig, u64), StoreError> {
+        self.observe(|| Ok((self.config()?, self.read_journal(|j| j.head)?)))
+    }
+
+    /// A page of the durable feed, without recovering pending operations or repairing the journal.
+    pub fn feed_changes(&self, since: u64, limit: usize) -> Result<ChangePage, StoreError> {
+        self.observe(|| self.read_journal(|j| j.page(since, limit)))
+    }
+
+    /// Observes live hashes under the store lock without updating the cache or journal.
+    pub fn preview_snapshot(&self) -> Result<PreviewSnapshot, StoreError> {
+        self.observe(|| {
+            let mut docs = BTreeMap::new();
+            reconcile::visit_files(self.dir(), reconcile::Scope::AllDocs, |path, file| {
+                docs.insert(path, fsio::hash_file(file)?);
+                Ok(())
+            })?;
+            Ok(PreviewSnapshot {
+                id: self.config()?.id,
+                head: self.read_journal(|j| j.head)?,
+                docs,
+            })
+        })
     }
 
     /// Refresh the journal under the caller's filesystem lock.

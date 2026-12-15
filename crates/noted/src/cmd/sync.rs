@@ -114,7 +114,11 @@ fn bind_token(store: &Store, url: &str, token: &str) -> anyhow::Result<()> {
 
 /// Pulls, merges and pushes local edits, or previews those operations.
 pub fn sync(ctx: &Context, args: &cli::SyncArgs) -> anyhow::Result<()> {
-    let store = ctx.store()?;
+    let store = if args.dry_run {
+        Store::open_for_preview(&ctx.store_dir()?)?
+    } else {
+        ctx.store()?
+    };
     let remote = noted_sync::open_remote(&store)?;
     let local = LocalConfig::load(store.dir())?;
     let report = noted_sync::sync(

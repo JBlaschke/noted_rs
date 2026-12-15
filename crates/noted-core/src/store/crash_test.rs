@@ -179,6 +179,11 @@ fn reconcile_publishes_a_failed_sync_only_after_a_durable_retry() {
     FAIL_SYNC.set(true);
     assert!(matches!(store.reconcile(), Err(StoreError::Io(_))));
     for handle in [&store, &peer] {
+        assert!(matches!(handle.feed_info(), Err(StoreError::Io(_))));
+        assert!(matches!(
+            handle.feed_changes(head, 10),
+            Err(StoreError::Io(_))
+        ));
         assert!(matches!(handle.plan_head(), Err(StoreError::Io(_))));
         assert_eq!(handle.head_seq(), head);
     }
@@ -188,6 +193,8 @@ fn reconcile_publishes_a_failed_sync_only_after_a_durable_retry() {
     FAIL_SYNC.set(false);
     let journal = store.state_dir().join("changes.jsonl");
     let before_retry = fs::read(&journal).unwrap();
+    assert_eq!(peer.feed_info().unwrap().1, head + 2);
+    assert_eq!(peer.feed_changes(head, 10).unwrap().changes.len(), 2);
     // An editor can change this path again before the retry. Deliver both versions.
     fs::write(dir.path().join(created.as_str()), b"revised").unwrap();
     let retried = store.reconcile().unwrap();
@@ -377,6 +384,17 @@ fn killed_batch_rolls_back_or_completes_journal_without_replaying_edits() {
         assert!(store.read(&batch[0].path).unwrap().is_none());
         assert_eq!(store.read(log).unwrap().unwrap().0, b"prior\xff\nevent\n");
         assert!(store.read(&batch[2].path).unwrap().is_some());
+        let intent = store.state_dir().join("operation.json");
+        let pending = fs::read(&intent).unwrap();
+        let before_preview = fs::read(&journal).unwrap();
+        assert!(
+            Store::open_for_preview(dir.path())
+                .unwrap_err()
+                .to_string()
+                .contains("needs recovery")
+        );
+        assert_eq!(fs::read(&intent).unwrap(), pending);
+        assert_eq!(fs::read(&journal).unwrap(), before_preview);
         if matches!(mode, "edited" | "journal") {
             fs::write(store.dir().join(log.as_str()), b"outside edit").unwrap();
         }

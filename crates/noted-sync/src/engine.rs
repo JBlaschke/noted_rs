@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use noted_core::config::{self, BlobPolicy, LocalConfig, StoreConfig};
+use noted_core::config::{self, BlobPolicy, StoreConfig};
 use noted_core::{
     BlobMeta, DocKind, DocPath, Expect, Hash, Item, ItemId, Store, StoreError, Workflow, limits,
     merge3, proto,
@@ -152,15 +152,17 @@ pub fn sync(
 ) -> Result<SyncReport, SyncError> {
     let _lock = state::lock(store)?;
     let info = remote.info()?;
-    check_info(
-        &info,
-        Some(
+    let snapshot = opts.dry_run.then(|| store.preview_snapshot()).transpose()?;
+    let id = match &snapshot {
+        Some(snapshot) => snapshot.id,
+        None => {
             store
                 .config()
                 .map_err(|e| doc_error(&DocPath::config(), e))?
-                .id,
-        ),
-    )?;
+                .id
+        }
+    };
+    check_info(&info, Some(id))?;
     let url = crate::remote::base_url(remote.url())?;
     let mut state = SyncState::load(store)?.unwrap_or_else(|| SyncState {
         schema: 1,
@@ -180,6 +182,7 @@ pub fn sync(
     }
     state.remote = url;
     let mut run = Run {
+        snapshot,
         store,
         remote,
         opts,
@@ -224,7 +227,11 @@ pub fn sync(
     remaining.extend(run.report.pending.drain(..));
     remaining.extend(waiting::pending(&run.waiting, Some(&run.state)).cloned());
     run.report.pending = remaining.into_iter().collect();
-    if !opts.dry_run {
+    if let Some(snapshot) = &run.snapshot {
+        if *snapshot != store.preview_snapshot()? {
+            return Err(std::io::Error::other("local store changed during preview; retry").into());
+        }
+    } else {
         run.state.last_sync = Some(jiff::Timestamp::now());
         run.save()?;
     }
@@ -234,12 +241,11 @@ pub fn sync(
 /// The sync state of the store. Contacts no server.
 pub fn status(store: &Store) -> Result<SyncStatus, SyncError> {
     let _lock = state::lock(store)?;
-    let cfg = LocalConfig::load(store.dir()).map_err(|_| {
-        invalid(
-            &store.state_dir().join("local.toml"),
-            "invalid local configuration",
-        )
-    })?;
+    let remote = match crate::remote::open_remote(store) {
+        Ok(remote) => Some(remote.url().to_owned()),
+        Err(SyncError::NoRemote) => None,
+        Err(error) => return Err(error),
+    };
     let state = SyncState::load(store)?;
     let local = store.list()?.into_iter().collect();
     let mut pending = differences(&local, state.as_ref());
@@ -248,10 +254,7 @@ pub fn status(store: &Store) -> Result<SyncStatus, SyncError> {
         pending.insert(path);
     }
     Ok(SyncStatus {
-        remote: cfg
-            .remote
-            .map(|r| crate::remote::base_url(&r.url))
-            .transpose()?,
+        remote,
         last_sync: state.as_ref().and_then(|s| s.last_sync),
         last_seq: state.map_or(0, |s| s.last_seq),
         pending: pending.into_iter().collect(),
@@ -353,42 +356,6 @@ pub(crate) fn validate(path: &DocPath, bytes: &[u8], store_id: ItemId) -> Result
 
 type Doc = Option<(Vec<u8>, Hash)>;
 
-// Store::list refreshes .noted/index.json. For a dry run enumerate candidate names only;
-// DocPath and Store::read still do all exact path checks, bounded reads and hashing.
-fn readonly_hashes(store: &Store) -> Result<BTreeMap<DocPath, Hash>, SyncError> {
-    let mut dirs = vec![store.dir().to_owned()];
-    let mut hashes = BTreeMap::new();
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(&dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            let rel = path
-                .strip_prefix(store.dir())
-                .map_err(std::io::Error::other)?;
-            let Some(name) = rel.to_str() else {
-                continue;
-            };
-            let ty = entry.file_type()?;
-            if ty.is_dir()
-                && (matches!(name, "items" | "workflows" | "blobs")
-                    || name.strip_prefix("blobs/").is_some_and(|s| {
-                        s.len() == 2
-                            && s.bytes()
-                                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                    }))
-            {
-                dirs.push(path);
-            } else if ty.is_file()
-                && let Ok(p) = DocPath::parse(name)
-                && let Some((_, h)) = store.read(&p).map_err(|e| doc_error(&p, e))?
-            {
-                hashes.insert(p, h);
-            }
-        }
-    }
-    Ok(hashes)
-}
-
 fn hash(doc: &Doc) -> Option<Hash> {
     doc.as_ref().map(|(_, h)| *h)
 }
@@ -448,6 +415,7 @@ pub(crate) fn fetch(remote: &dyn Remote, path: &DocPath, id: ItemId) -> Result<D
 }
 
 struct Run<'a> {
+    snapshot: Option<noted_core::store::PreviewSnapshot>,
     store: &'a Store,
     remote: &'a dyn Remote,
     opts: &'a SyncOptions,
@@ -471,7 +439,15 @@ impl Run<'_> {
         if let Some(doc) = self.projected.get(p) {
             return Ok(doc.clone());
         }
-        self.store.read(p).map_err(|e| doc_error(p, e))
+        let doc = self.store.read(p).map_err(|e| doc_error(p, e))?;
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.docs.get(p).copied() != hash(&doc))
+        {
+            return Err(doc_error(p, "local file changed during preview; retry"));
+        }
+        Ok(doc)
     }
 
     fn base_hash(&self, p: &DocPath) -> Option<Hash> {
@@ -720,8 +696,8 @@ impl Run<'_> {
     }
 
     fn local_hashes(&self) -> Result<BTreeMap<DocPath, Hash>, SyncError> {
-        let mut local: BTreeMap<_, _> = if self.opts.dry_run {
-            readonly_hashes(self.store)?
+        let mut local: BTreeMap<_, _> = if let Some(snapshot) = &self.snapshot {
+            snapshot.docs.clone()
         } else {
             self.store.list()?.into_iter().collect()
         };

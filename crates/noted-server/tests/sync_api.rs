@@ -63,6 +63,42 @@ async fn json<T: DeserializeOwned>(response: Response) -> T {
 }
 
 #[tokio::test]
+async fn feed_requests_leave_a_torn_journal_for_the_writer() {
+    use std::{fs, io::Write, time::Duration};
+
+    let (dir, app) = service(false);
+    let state = dir.path().join(".noted");
+    // Isolate HTTP reads from the independent watcher, which may legitimately repair a tail.
+    let lock = fs::File::open(state.join("lock")).unwrap();
+    fs4::FileExt::lock_shared(&lock).unwrap();
+    let journal = state.join("changes.jsonl");
+    let complete = fs::read(&journal).unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&journal)
+        .unwrap()
+        .write_all(b"{\"seq\":")
+        .unwrap();
+    let torn = fs::read(&journal).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let info: Info = json(send(&app, request("GET", "/api/v1/info"), "", 200).await).await;
+        let page: ChangePage =
+            json(send(&app, request("GET", "/api/v1/changes"), "", 200).await).await;
+        assert_eq!(info.seq, page.seq);
+        assert_eq!(
+            page.seq,
+            complete.split_inclusive(|b| *b == b'\n').count() as u64
+        );
+        assert_eq!(fs::read(&journal).unwrap(), torn);
+    })
+    .await
+    .unwrap();
+    drop(lock);
+    Store::open(dir.path()).unwrap();
+    assert_eq!(fs::read(journal).unwrap(), complete);
+}
+
+#[tokio::test]
 async fn bearer_doc_lifecycle_and_change_feed() {
     let (_dir, app) = service(true);
     let auth = |method, path: &str| {

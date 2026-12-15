@@ -470,6 +470,45 @@ impl Remote for Probe<'_> {
 }
 
 #[test]
+fn preview_refuses_an_intent_appearing_during_remote_reads() {
+    let site = Site::new();
+    let client = site.clone("client");
+    let preview = Store::open_for_preview(client.dir()).unwrap();
+    let opts = SyncOptions {
+        dry_run: true,
+        ..options()
+    };
+    let path = DocPath::item(&ItemId::generate());
+    let intent = client.state_dir().join("operation.json");
+    for during in [Call::Info, Call::Changes(site.remote.info().unwrap().seq)] {
+        let probe = Probe::new(&site.remote, |call, _, after| {
+            if after && call == &during {
+                fs::write(&intent, serde_json::to_vec(&path).unwrap()).unwrap();
+            }
+            Ok(())
+        });
+        let error = sync(&preview, &probe, &opts).unwrap_err();
+        assert!(error.to_string().contains("needs recovery"), "{error}");
+        assert!(intent.exists());
+        Store::open(client.dir()).unwrap();
+        assert!(!intent.exists());
+    }
+    // Local observations release the writer lock before calling back into the same store.
+    let self_remote = Probe::new(&site.remote, |call, _, _| {
+        if matches!(call, Call::Changes(_)) {
+            site.server.plan_head().unwrap();
+        }
+        Ok(())
+    });
+    assert!(
+        sync(&site.server, &self_remote, &opts)
+            .unwrap()
+            .actions
+            .is_empty()
+    );
+}
+
+#[test]
 fn every_pull_row_and_paginated_coalescing() {
     let site = Site::new();
     let paths: Vec<_> = (1..=7)
