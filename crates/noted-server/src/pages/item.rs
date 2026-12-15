@@ -515,7 +515,7 @@ fn resources(item: &Item, hash: Hash, user: &SignedIn) -> Html {
     html! {
         section.card {
             h2 { "Resources" }
-            ul.resources { @for r in &item.resources {
+            ul.resources data-resource-list { @for r in &item.resources {
                 li {
                     @if let Ok(url) = url::Url::parse(&r.url) && matches!(url.scheme(), "http" | "https") {
                         a href=(url.as_str()) { (r.title.as_deref().unwrap_or(&r.url)) }

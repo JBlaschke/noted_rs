@@ -2508,7 +2508,8 @@ allow_private = false
   order, indented, by title. The body field is at least 16 lines high in a monospace font.
   "Preview" is a second submit button of the edit and the new-item form: it saves nothing and
   shows the form again with the rendered body under it. Every form has "Cancel", a link back.
-* **Tree** (`/tree`). A row has the fold marker, the item reference, the due date and the tags. The header offers New note and New todo for top-level items.
+* **Tree** (`/tree`). A row has the fold marker, the item reference, the due date and the tags.
+  The header offers New note and New todo for top-level items.
 * **Workflows.** One card per workflow: name, description, its stages in order and the number
   of todos made from it. A new workflow is created from a name; the page derives the slug.
 * **Index.** A page handler takes the index from `AppState` and never builds one. The index a
@@ -2590,8 +2591,8 @@ allow_private = false
   again, so a card changes its column without a page load) and `data-autosubmit` (a filter
   `<select>` that submits its form on change; the form keeps its button for use without
   JavaScript). On an item, `data-item-heading`, `data-item-values`, `data-activity-count`,
-  `data-activity-list`, `data-item-body`, `data-child-items` and `data-linked-items` refresh
-  alongside the stages. An acknowledged stage write also refreshes `data-state-form`. Kept
+  `data-activity-list`, `data-item-body`, `data-child-items`, `data-linked-items`,
+  `data-resource-list` and `data-state-form` refresh alongside the stages. Kept
   forms retain their original versions. Hidden tabs close their event stream; on return they
   reconnect and refresh through the same path as a change elsewhere.
   `pages/layout.rs` lists the attributes in its module comment.

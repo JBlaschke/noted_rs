@@ -70,8 +70,8 @@
       // Keep protected forms connected, including their selection and observed hash.
       const saved = acknowledged.has(path);
       const parts = ['[data-item-heading]', '[data-item-values]', '[data-activity-count]', '[data-activity-list]',
-        '[data-item-body]', '[data-child-items]', '[data-linked-items]', '[data-stages] > p'];
-      if (saved) parts.push('[data-item-actions]', '[data-state-form]');
+        '[data-item-body]', '[data-child-items]', '[data-linked-items]', '[data-resource-list]', '[data-state-form]', '[data-stages] > p'];
+      if (saved) parts.push('[data-item-actions]');
       for (const part of parts) {
         const old = article.querySelector(part);
         const replacement = fresh.querySelector(part);

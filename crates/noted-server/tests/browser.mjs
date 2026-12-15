@@ -425,11 +425,17 @@ try {
   const lastTab = tabs.at(-1);
   const formAction = await lastTab.js(`document.querySelector('[data-advance-form]').getAttribute('action')`);
   const version = `document.querySelector('form[action="${formAction}"]')?.elements.hash.value`;
+  const id = formAction.split('/')[2];
+  const progress = `document.querySelector('[data-item="${id}"] progress').value`;
+  const beforeAdvance = await tabs[0].js(progress);
   const old = await tabs[0].js(version);
   await lastTab.js(`document.querySelector('form[action="${formAction}"] button').click()`);
-  await lastTab.until(`${version} !== ${JSON.stringify(old)}`);
+  await lastTab.until(`${version} !== ${JSON.stringify(old)} && ${progress} === ${beforeAdvance + 1}`);
+  assert.equal(await tabs[0].js(progress), beforeAdvance);
   await tabs[0].send('Page.bringToFront');
-  await tabs[0].until(`${version} !== ${JSON.stringify(old)}`);
+  await tabs[0].until(`${version} !== ${JSON.stringify(old)} && ${progress} === ${beforeAdvance + 1}`);
+  const resumed = await tabs[0].send('Page.captureScreenshot');
+  await writeFile(`${output}/board-resumed.png`, Buffer.from(resumed.data, 'base64'));
   console.log('Eight board tabs loaded and the returning tab caught up');
   console.log('A delayed first POST disabled the second todo action with feedback; its next enabled click saved');
 } finally {
