@@ -234,6 +234,35 @@ fn ticks_schedule_start_interval_and_last_change_without_refresh_loops() {
 }
 
 #[test]
+fn edit_during_a_pull_keeps_its_debounce_time() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let mut fake = Fake::default();
+    state.shared.sync = SyncIndicator::Unknown;
+    state.shared.auto_sync_interval = Some(Duration::from_secs(60));
+    let jobs = update(&mut state, tick(0));
+    assert_eq!(jobs, [Effect::Job(Job::Status), Effect::Job(Job::Sync)]);
+    fake.reply(&mut state, vec![Effect::Job(Job::Status)]);
+    update(&mut state, Msg::SyncStarted);
+    fake.send(&mut state, tick(4));
+    let mut s = snapshot(&store).unwrap();
+    s.seq += 1;
+    let reads = drive(&mut state, &store, [Msg::Reloaded(Box::new(s.clone()))]);
+    assert_eq!(reads, [Effect::Job(Job::Status)]);
+    fake.send(&mut state, tick(6));
+    let done = Msg::SyncDone(Box::new(Ok(SyncReport {
+        pulled: 1,
+        ..Default::default()
+    })));
+    assert!(update(&mut state, done).is_empty()); // Status is already queued behind Sync.
+    fake.status.pending.push(DocPath::config());
+    fake.reply(&mut state, reads);
+    let reads = drive(&mut state, &store, [Msg::Reloaded(Box::new(s))]);
+    fake.reply(&mut state, reads);
+    assert!(update(&mut state, tick(13)).is_empty());
+    assert_eq!(update(&mut state, tick(14)), [Effect::Job(Job::Sync)]);
+}
+
+#[test]
 fn store_jobs_show_restore_and_drop_without_a_server() {
     use noted_core::ItemId;
     use noted_tui::worker::StoreJobs;

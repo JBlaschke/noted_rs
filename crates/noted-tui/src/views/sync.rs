@@ -26,6 +26,7 @@ pub struct SyncState {
     initialized: bool,
     last_run: Option<Timestamp>,
     changed: Option<Timestamp>,
+    changed_during_sync: Option<Timestamp>,
     seq: Option<u64>,
     // A snapshot after a pull may include writes made by the engine itself.
     after_pull: Option<Vec<noted_core::DocPath>>,
@@ -113,12 +114,20 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             }
             if let Some(pending) = after_pull {
                 sync.verify_change = Some((now, pending));
-            } else if previous.is_some() && !sync.busy {
-                sync.changed = Some(now);
+            } else if previous.is_some() {
+                if sync.busy {
+                    sync.changed_during_sync = Some(now);
+                } else {
+                    sync.changed = Some(now);
+                }
             }
             sync.refresh()
         }
         Msg::OpDone(done) if remote && done.result.is_ok() => {
+            sync.changed = Some(now);
+            vec![]
+        }
+        Msg::Edited { result: Ok(()), .. } | Msg::ArchiveDone { result: Ok(_), .. } if remote => {
             sync.changed = Some(now);
             vec![]
         }
@@ -135,7 +144,11 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         Msg::SyncDone(result) => {
             sync.busy = false;
             sync.offline = result.as_ref().as_ref().is_err_and(|e| e.offline);
+            let during = sync.changed_during_sync.take();
             if let Ok(report) = result.as_ref() {
+                if let Some(at) = during {
+                    sync.verify_change = Some((at, report.pending.clone()));
+                }
                 if report.pulled > 0 || report.merged > 0 {
                     sync.after_pull = Some(report.pending.clone());
                 }
@@ -145,6 +158,8 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 )));
                 // Only Status counts all open conflicts. Do not present this run's count as the total.
                 state.shared.sync = SyncIndicator::Unknown;
+            } else {
+                sync.changed = sync.changed.max(during);
             }
             sync.refresh()
         }
