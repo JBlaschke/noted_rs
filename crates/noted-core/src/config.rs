@@ -651,33 +651,19 @@ fn check_sub(table: &toml::Table, name: &str, known: &[&str]) -> Result<(), Form
 mod tests {
     use super::*;
 
-    /// The `noted.toml` of §4.5, with its aligned spacing and comments.
-    const STORE_EXAMPLE: &str = r#"# noted.toml — synced
-schema = 1
-id     = "01JF3Z0000000000000000STOR"     # store id; set by `noted init`, never changes
-name   = "Johannes' notes"
+    const STORE_EXAMPLE: &str = "# noted.toml — synced\n";
+    const LOCAL_EXAMPLE: &str = "# .noted/local.toml — this device only\n";
 
-[todo]
-default_workflow = "simple"
-
-[archive]
-max_bytes = 52428800
-command   = []          # optional external archiver, e.g. ["monolith", "-I", "-j", "{url}", "-o", "{out}"]
-"#;
-
-    /// The `.noted/local.toml` of §4.5, with its aligned spacing and comments.
-    const LOCAL_EXAMPLE: &str = r#"# .noted/local.toml — this device only
-device = "laptop"
-
-[remote]
-url       = "https://notes.example.org"
-auto_sync = true
-interval  = "5m"
-blobs     = "eager"     # or "lazy": fetch a blob only when it is opened
-
-[ui]
-ascii = false
-"#;
+    fn design_example(marker: &str) -> &'static [u8] {
+        let design = include_str!("../../../docs/DESIGN.md");
+        let block = design
+            .split("```toml\n")
+            .skip(1)
+            .find(|block| block.starts_with(marker))
+            .expect("a TOML example with the specified marker");
+        let (toml, _) = block.split_once("```").expect("a closing code fence");
+        toml.as_bytes()
+    }
 
     fn fixture(relative: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -702,11 +688,8 @@ ascii = false
     }
 
     #[test]
-    fn spec_store_example_parses_with_a_valid_ulid() {
-        let error = error_text(StoreConfig::parse(STORE_EXAMPLE.as_bytes()));
-        assert!(error.contains("invalid id"), "{error}");
-        let text = STORE_EXAMPLE.replace("STOR\"", "ST0R\"");
-        let config = StoreConfig::parse(text.as_bytes()).expect("parses with a valid ULID");
+    fn spec_store_example_parses() {
+        let config = StoreConfig::parse(design_example(STORE_EXAMPLE)).expect("parses");
         assert_eq!(config.schema, 1);
         assert_eq!(
             config.id,
@@ -716,6 +699,14 @@ ascii = false
         assert_eq!(config.todo.default_workflow, "simple");
         assert_eq!(config.archive.max_bytes, 52_428_800);
         assert!(config.archive.command.is_empty());
+    }
+
+    #[test]
+    fn store_config_rejects_an_invalid_id() {
+        let error = error_text(StoreConfig::parse(
+            b"schema = 1\nid = \"01JF3Z0000000000000000STOR\"\nname = \"Example\"\n",
+        ));
+        assert!(error.contains("invalid id"), "{error}");
     }
 
     #[test]
@@ -778,7 +769,7 @@ ascii = false
 
     #[test]
     fn spec_local_example_parses() {
-        let config = LocalConfig::parse(LOCAL_EXAMPLE.as_bytes()).expect("parses");
+        let config = LocalConfig::parse(design_example(LOCAL_EXAMPLE)).expect("parses");
         assert_eq!(config.device, "laptop");
         assert_eq!(config.ui.ascii, Some(false));
         let remote = config.remote.expect("a remote");
@@ -929,7 +920,7 @@ ascii = false
     #[test]
     fn local_config_save_preserves_the_previous_file_on_validation_failure() {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let saved = LocalConfig::parse(LOCAL_EXAMPLE.as_bytes()).expect("valid local config");
+        let saved = LocalConfig::parse(design_example(LOCAL_EXAMPLE)).expect("valid local config");
         saved.save(dir.path()).expect("saves");
         let mut invalid = saved.clone();
         invalid.remote.as_mut().expect("a remote").interval = Duration::from_millis(1500);
@@ -945,7 +936,7 @@ ascii = false
     fn local_config_save_makes_the_file_private() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let local = LocalConfig::parse(LOCAL_EXAMPLE.as_bytes()).expect("valid local config");
+        let local = LocalConfig::parse(design_example(LOCAL_EXAMPLE)).expect("valid local config");
         local.save(dir.path()).expect("saves");
         let mode = fs::metadata(dir.path().join(STATE_DIR).join(LOCAL_FILE))
             .expect("the file")
