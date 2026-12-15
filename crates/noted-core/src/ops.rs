@@ -373,15 +373,23 @@ type Slot = (PosKey, ItemId);
 fn gap(id: ItemId, left: Option<&Slot>, right: Option<&Slot>) -> Result<PosKey, OpError> {
     let a = left.map(|s| &s.0);
     let b = right.map(|s| &s.0);
-    let middle = PosKey::between(a, b);
+    let mut middle = PosKey::between(a, b);
+    // Leave room for subsequent children of a reparent: A..B00 can give B, but
+    // B..B00 has only one interior key, while A..B still has unbounded space.
+    if b.and_then(|k| k.as_str().strip_prefix(middle.as_str()))
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b == b'0'))
+    {
+        let lower = PosKey::between(a, Some(&middle));
+        if lower < middle {
+            middle = lower;
+        }
+    }
     // The fractional allocator avoids trailing zeroes. Hand-written keys can leave
     // a finite interval (e.g. A to A00), whose only interior keys end in zeroes.
-    let successor = || {
-        format!("{}0", a.map_or("", PosKey::as_str))
-            .parse::<PosKey>()
-            .ok()
-    };
-    for key in [Some(middle), a.cloned(), successor(), b.cloned()]
+    let successor = format!("{}0", a.map_or("", PosKey::as_str))
+        .parse::<PosKey>()
+        .ok();
+    for key in [Some(middle), a.cloned(), successor, b.cloned()]
         .into_iter()
         .flatten()
     {
@@ -878,4 +886,39 @@ pub fn save_workflow(
         current.map_or(Expect::Absent, Expect::Hash),
         actor,
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slot(key: &str, n: u128) -> Slot {
+        (key.parse().unwrap(), ItemId::from_parts(0, n))
+    }
+
+    #[test]
+    fn finite_key_intervals_choose_the_only_available_slot() {
+        let left = slot("A", 5);
+        let id = ItemId::from_parts(0, 3);
+        let right = slot("A0", 2);
+        assert!(
+            matches!(gap(id,Some(&left),Some(&right)),Err(OpError::Invalid(p)) if p[0].key == "position")
+        );
+        let right = slot("A00", 2);
+        assert_eq!(gap(id, Some(&left), Some(&right)).unwrap().as_str(), "A0");
+        let right = slot("00", 2);
+        assert_eq!(gap(id, None, Some(&right)).unwrap().as_str(), "0");
+    }
+
+    #[test]
+    fn reparent_gap_has_room_for_children_in_descending_id_order() {
+        let mut left = slot("A", 60);
+        let right = slot("B00", 1);
+        for n in (2..60).rev() {
+            let id = ItemId::from_parts(0, n);
+            let next = (gap(id, Some(&left), Some(&right)).unwrap(), id);
+            assert!(left < next && next < right);
+            left = next;
+        }
+    }
 }
