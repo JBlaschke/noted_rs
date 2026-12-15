@@ -126,7 +126,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-00 | The locked Rust 1.88.0 workspace build passed natively on macOS and arm64 Linux. On Debian 12 (glibc 2.36, ext4), native Cargo 1.88.0 built all six crates offline at `60ea5d5`; its crate sources and manifests match `1ec5472`. Hosted x86_64 Ubuntu has not run. | the hosted `ubuntu-latest` `msrv` job on the first push |
 | WP-00 | The CI workflow was read, never run. | the first push |
 | WP-00 | `tui-markdown` is built without its highlighting feature (it needs the C library `onig`), so the TUI preview has no code highlighting. | accepted; revisit with WP-70 |
-| WP-13 | The 10k full index meets the one-second target on Linux/ext4. On M4 Max/macOS APFS it took 1.13–2.21 s across four builds. These are after `Store::open`, not cold disk reads; opening and closing 10k files alone took 1.10–1.37 s on this Mac. | improve and remeasure the real APFS path without weakening exact-name or external-edit handling |
+| WP-13 | The 10k full index meets the one-second target on Linux/ext4. On M4 Max/macOS APFS it took 1.13–2.21 s across four builds. These are after `Store::open`, not cold disk reads; opening and closing 10k files alone took 1.10–1.37 s on this Mac. | Astra (high) is measuring and optimizing real startup on `wp/13-apfs`. Keep exact-name and external-edit handling intact. |
 
 ## Decisions taken while orchestrating
 
