@@ -168,6 +168,7 @@ The three TUI helper crates were checked to build on `ratatui-core 0.1`, the cor
 | formats | `serde 1`, `toml 1.2`, `serde_json 1`, `pulldown-cmark 0.13` (feature `html` only), `base64 0.23` (`data:` URIs of the archiver, tokens) |
 | ids, time, hashing | `ulid 3`, `jiff 1.1` (feature `serde`), `sha2 0.11`, `rand 0.10` |
 | files | `tempfile 3` (atomic replace), `fs4 1.1` (advisory lock), `notify 8` + `notify-debouncer-mini 0.7` (the releases 9 and 0.8 need Rust 1.91), `directories 6` |
+| exact file names | `rustix 1.1` (safe native filesystem queries for store lookups; already used by `fs4`) |
 | merge, search | `diffy 0.5` (three-way text merge), `nucleo-matcher 0.3` (fuzzy match) |
 | TUI | `ratatui 0.30`, `crossterm 0.29` (feature `osc52`), `tui-markdown 0.3` (no default features: its code highlighting needs the C library `onig`), `tui-input 0.15`, `unicode-width 0.2` (column widths) |
 | server | `axum 0.8` (feature `macros`), `tokio 1`, `tokio-stream 0.1` and `futures-util 0.3` (SSE streams), `tokio-util 0.7` (streaming blob bodies), `tower 0.5` (`ServiceExt::oneshot` in tests), `tower-http 0.7`, `maud 0.28` (feature `axum`), `ammonia 4`, `argon2 0.6`, `subtle 2`, `serde_html_form 0.4` (forms with repeated fields, as the workflow editor's) |
@@ -716,6 +717,7 @@ impl Store {
     pub fn state_dir(&self) -> PathBuf;                        // <store>/.noted
     pub fn config(&self) -> Result<StoreConfig, StoreError>;
     pub fn read(&self, path: &DocPath) -> Result<Option<(Vec<u8>, Hash)>, StoreError>;
+    pub fn visit_items(&self, visit: impl FnMut(DocPath, Result<(Vec<u8>, Hash), StoreError>) -> Result<(), StoreError>) -> Result<(), StoreError>;
     pub fn write(&self, path: &DocPath, bytes: &[u8], expect: Expect, actor: &str) -> Result<Change, StoreError>;
     pub fn delete(&self, path: &DocPath, expect: Expect, actor: &str) -> Result<Change, StoreError>;
     pub fn list(&self) -> Result<Vec<(DocPath, Hash)>, StoreError>;         // ordered by path
@@ -770,6 +772,64 @@ Rules:
 * Several processes may use one store at once (TUI, `noted serve`, CLI). The lock is held only
   for one write. Other processes learn about a change by tailing the journal.
 * Crash between the file rename and the journal append: the next `reconcile` journals it.
+
+Details for store callers:
+
+* `write` checks `MAX_DOC_BYTES` first. It accepts the supplied bytes verbatim, including
+  noncanonical formatting, if the typed document is valid. Items must pass `Item::validate`;
+  parent existence and cycles are index/ops concerns. Event logs are bounded opaque bytes at
+  the store boundary: copies, appends and merges preserve unknown fields, unknown event types
+  and unreadable lines (including non-UTF-8). Authors use `Event::new`, `to_line` and `append`
+  for new events. A blob description must name its path hash, use
+  schema 1, fit the blob size bound and name a media type without parameters. A description
+  can arrive before the blob. Archive creators use `Expect::Absent` for immutable descriptions;
+  sync can replace independently created descriptions with the remote bytes (§7.3).
+* `noted.toml` is required. Deleting it, or writing a config with an id other than the one
+  captured by `init`/`open`, returns `Invalid { path, reason }` (HTTP 422), before checking
+  `expect`. This holds even if an editor removed or damaged the marker. A same-id repair or
+  edit uses the normal hash precondition (`Stale`/412 on mismatch); it cannot replace a
+  readable marker of a different store. An invalid incoming config, including an unsupported
+  schema, is `Invalid`. `open` and `config` return `Schema` for an unsupported on-disk
+  schema. To bootstrap a clone with an existing store id, install its `noted.toml` before `open`.
+  Init checks the journal and initializes the scan cache under the lock before publishing the
+  marker. An interrupted setup without a marker can be retried. If the journal already knows
+  the marker, restore that store's missing marker instead of assigning a new id with `init`.
+* Preconditions apply even to identical bytes. If an otherwise successful mutation finds an
+  unjournaled disk state, it records that state as `fs` first. Deleting an absent path with
+  `Any` or `Absent` returns its last tombstone, or an unjournaled `Change` with `seq = 0` and
+  `hash = None` if the path has no history. Neither case appends a duplicate tombstone.
+* A page's `seq` is the last returned sequence, or the requested cursor if the page is empty;
+  `limit = 0` returns no changes and reports whether any are pending. Use a positive limit to
+  advance. A subscription instead receives each journal entry after registration, in order.
+  `head_seq` returns the last known sequence on I/O failure. If subscription setup fails its
+  receiver is disconnected; if native file notifications are unavailable, scans continue by timer.
+* Scans consider regular files in the synced layout and do not follow symlinks. `list` and
+  direct access require the exact spelling of every path component. On a case-insensitive
+  filesystem a differently spelled entry counts as absent; a write that would overwrite it
+  or use an aliased directory returns `Invalid` once its precondition has passed. Names come
+  from current directory entries; directory timestamps do not validate a spelling or a miss.
+  The content hash cache is separate: files with whole-second mtimes are rehashed to catch
+  same-length in-place edits on HFS+. `list` and `reconcile` hash even malformed and oversized
+  docs; `read` returns the raw bytes up to the
+  doc limit, and `TooLarge` above it. A torn journal line without its final LF is discarded
+  under the lock; an invalid complete line or sequence gap is an error. Only an explicit
+  `"hash":null` is a tombstone; omitting `hash` is invalid.
+  For other damaged docs, including changes advertised by reconcile, strict mutation returns
+  `Invalid { path, reason }` or `TooLarge { limit }` as applicable. Sync must report the failed
+  path (using the requested path for `TooLarge`), keep the bytes and leave its base and cursor
+  unadvanced for that change.
+* For a full index build, `visit_items` streams regular `items/<ULID>.md` files in a single
+  traversal, in unspecified order. Buffered directory entries are only candidates: each open
+  checks the current spelling of the leaf and its ancestors. An entry that an editor has
+  renamed away is skipped. The callback receives the exact doc path and the bounded
+  raw bytes and hash, or a read error such as `TooLarge` for that item. It may record an
+  unreadable item and continue, or return an error to stop the pass. Traversal/open errors
+  stop the pass. The store holds its advisory lock during the visit; the callback must not
+  reenter operations that take that lock. Individual lookups continue to use `read`.
+* Exceeding the blob size limit in `Write` returns an I/O error and makes that writer's
+  `finish` return `TooLarge`. Dropping or failing to finish a writer discards its temporary file.
+  `open_blob` checks the bytes against the requested hash and rewinds the verified file;
+  a corrupt blob returns `BlobMismatch` and `has_blob` is false so a verified upload can repair it.
 
 ### 5.4 `noted-core`: index, ops, merge, proto
 

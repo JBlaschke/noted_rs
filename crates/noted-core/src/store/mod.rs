@@ -1,23 +1,30 @@
 //! The store: docs in a directory, written atomically with hash preconditions, and the
 //! journal of accepted changes (D9, D10, §5.3).
 
-// Stub of WP-00: WP-12 implements this directory and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 pub mod blobs;
+#[cfg(test)]
+mod crash_test;
 pub mod fsio;
 pub mod journal;
 pub mod reconcile;
+mod watch;
 
+use std::fs::{self, File};
+use std::io::{self, Seek};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::StoreConfig;
 use crate::hash::Hash;
-use crate::path::DocPath;
+use crate::id::ItemId;
+use crate::item::Item;
+use crate::limits::MAX_DOC_BYTES;
+use crate::path::{DocKind, DocPath};
+use crate::workflow::Workflow;
+use journal::Journal;
 
 pub use blobs::{BlobMeta, BlobWriter};
 
@@ -43,11 +50,25 @@ pub struct Change {
     /// The doc.
     pub path: DocPath,
     /// The hash of the new bytes; `None` (JSON `null`) when the doc was deleted.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     pub hash: Option<Hash>,
     /// When the change was accepted.
     pub at: jiff::Timestamp,
     /// Who made it.
     pub actor: String,
+}
+
+impl Change {
+    fn new(seq: u64, path: &DocPath, hash: Option<Hash>, actor: &str) -> Self {
+        let now = jiff::Timestamp::now();
+        Self {
+            seq,
+            path: path.clone(),
+            hash,
+            at: jiff::Timestamp::from_second(now.as_second()).unwrap_or(now),
+            actor: actor.to_owned(),
+        }
+    }
 }
 
 /// A page of the change feed.
@@ -118,24 +139,142 @@ pub struct Store {
 #[derive(Debug)]
 struct Inner {
     dir: PathBuf,
+    id: ItemId,
+    journal: Mutex<Journal>,
 }
 
 impl Store {
     /// Creates a store in `dir` (created if missing; must not already hold a store): writes
     /// `noted.toml` with a fresh id, `workflows/simple.toml`, `.gitignore` and `.noted/`.
     pub fn init(dir: &Path, name: &str) -> Result<Store, StoreError> {
-        todo!()
+        fs::create_dir_all(dir)?;
+        let id = ItemId::generate();
+        let store = Self::at(dir.canonicalize()?, id);
+        let config = StoreConfig::new(id, name).to_bytes();
+        validate(&DocPath::config(), &config)?;
+        let _lock = fsio::Lock::acquire(store.dir())?;
+        let marker = fsio::file_path(store.dir(), Path::new("noted.toml"))?;
+        if marker.try_exists()? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "directory already holds a store",
+            )
+            .into());
+        }
+        store.with_journal(|journal, file| {
+            let path = DocPath::config();
+            if journal.latest.contains_key(&path) {
+                return Err(invalid(
+                    &path,
+                    "restore the missing marker of the existing store",
+                ));
+            }
+            fsio::file_path(store.dir(), Path::new(".noted/index.json"))?;
+            let workflow = fsio::file_path(store.dir(), Path::new("workflows/simple.toml"))?;
+            let simple = Workflow::simple().to_bytes();
+            match fsio::read_doc(&workflow)? {
+                Some(existing) if existing != simple => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "simple workflow already exists",
+                    )
+                    .into());
+                }
+                None => fsio::write_atomic(&workflow, &simple)?,
+                _ => (),
+            }
+            for subdir in ["items", "blobs"] {
+                fsio::create_dir(store.dir(), Path::new(subdir))?;
+            }
+            let ignore = fsio::file_path(store.dir(), Path::new(".gitignore"))?;
+            let mut bytes = fsio::optional(fs::read(&ignore))?.unwrap_or_default();
+            if !bytes
+                .split(|&b| b == b'\n')
+                .any(|line| line.trim_ascii_end() == b".noted/")
+            {
+                if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+                    bytes.push(b'\n');
+                }
+                bytes.extend_from_slice(b".noted/\n");
+                fsio::write_atomic(&ignore, &bytes)?;
+            }
+            // Exercise the cache, scans and journal before publishing the required marker.
+            reconcile::run(&store, journal, file)?;
+            let offset = file.stream_position()?;
+            fsio::write_atomic(&marker, &config)?;
+            if let Err(error) = journal.observe(file, &path, Some(Hash::of(&config)), ACTOR_FS) {
+                // No other store writer can have appended under our lock. Roll back just our
+                // failed append before withdrawing our marker. A process kill here instead
+                // leaves a valid marker and open() reconciles it.
+                file.set_len(offset)?;
+                if let Some(own) = fsio::candidate(store.dir(), Path::new(path.as_str()))?
+                    && fsio::read_doc(&own)?.as_ref() == Some(&config)
+                {
+                    fs::remove_file(&marker)?;
+                }
+                return Err(error.into());
+            }
+            Ok(())
+        })?;
+        Ok(store)
     }
 
     /// Opens the store in `dir` and runs [`Store::reconcile`].
     pub fn open(dir: &Path) -> Result<Store, StoreError> {
-        todo!()
+        let root =
+            fsio::optional(dir.canonicalize())?.ok_or_else(|| StoreError::NotAStore(dir.into()))?;
+        let marker = Path::new("noted.toml");
+        let missing = || StoreError::NotAStore(root.clone());
+        if !fsio::candidate(&root, marker)?
+            .ok_or_else(missing)?
+            .try_exists()?
+        {
+            return Err(missing());
+        }
+        let _lock = fsio::Lock::acquire(&root)?;
+        let marker = fsio::candidate(&root, marker)?.ok_or_else(missing)?;
+        let config = parse_config(&fsio::read_doc(&marker)?.ok_or_else(missing)?)?;
+        let store = Self::at(root, config.id);
+        store.with_journal(|journal, file| reconcile::run(&store, journal, file))?;
+        Ok(store)
     }
 
     /// The nearest ancestor of `start` that holds a `noted.toml`; see
     /// [`crate::config::find_store`].
     pub fn discover(start: &Path) -> Option<PathBuf> {
-        todo!()
+        crate::config::find_store(start)
+    }
+
+    fn at(dir: PathBuf, id: ItemId) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                dir,
+                id,
+                journal: Default::default(),
+            }),
+        }
+    }
+
+    fn transaction<T>(
+        &self,
+        f: impl FnOnce(&mut Journal, &mut File) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let _lock = fsio::Lock::acquire(self.dir())?;
+        self.with_journal(f)
+    }
+
+    /// Refresh the journal under the caller's filesystem lock.
+    fn with_journal<T>(
+        &self,
+        f: impl FnOnce(&mut Journal, &mut File) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut journal = self
+            .inner
+            .journal
+            .lock()
+            .map_err(|_| io::Error::other("journal mutex poisoned"))?;
+        let mut file = journal.refresh(self.dir())?;
+        f(&mut journal, &mut file)
     }
 
     /// The store directory.
@@ -150,12 +289,29 @@ impl Store {
 
     /// The parsed `noted.toml`.
     pub fn config(&self) -> Result<StoreConfig, StoreError> {
-        todo!()
+        let bytes = self
+            .read(&DocPath::config())?
+            .ok_or_else(|| StoreError::NotAStore(self.dir().into()))?;
+        parse_config(&bytes.0)
     }
 
     /// The bytes and hash of a doc; `None` when it does not exist.
     pub fn read(&self, path: &DocPath) -> Result<Option<(Vec<u8>, Hash)>, StoreError> {
-        todo!()
+        fsio::open_exact(self.dir(), Path::new(path.as_str()))?
+            .map(read_hashed_doc)
+            .transpose()
+    }
+
+    /// Visits item files once in filesystem order, with each bounded read result and its hash.
+    /// The callback runs under the store lock and must not call operations that take that lock.
+    pub fn visit_items(
+        &self,
+        mut visit: impl FnMut(DocPath, Result<(Vec<u8>, Hash), StoreError>) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let _lock = fsio::Lock::acquire(self.dir())?;
+        reconcile::visit_files(self.dir(), reconcile::Scope::Items, |path, file| {
+            visit(path, read_hashed_doc(file))
+        })
     }
 
     /// Writes a doc: validates the bytes for the doc's kind, checks `expect` under the lock,
@@ -168,7 +324,7 @@ impl Store {
         expect: Expect,
         actor: &str,
     ) -> Result<Change, StoreError> {
-        todo!()
+        self.mutate(path, Some(bytes), expect, actor)
     }
 
     /// Deletes a doc. `Expect::Absent` is refused as `Stale` when the doc exists.
@@ -178,60 +334,255 @@ impl Store {
         expect: Expect,
         actor: &str,
     ) -> Result<Change, StoreError> {
-        todo!()
+        self.mutate(path, None, expect, actor)
+    }
+
+    fn mutate(
+        &self,
+        path: &DocPath,
+        bytes: Option<&[u8]>,
+        expect: Expect,
+        actor: &str,
+    ) -> Result<Change, StoreError> {
+        let config_id = match bytes {
+            Some(b) => validate(path, b)?,
+            None if path.kind() == DocKind::Config => {
+                return Err(invalid(path, "the store marker cannot be deleted"));
+            }
+            None => None,
+        };
+        if config_id.is_some_and(|id| id != self.inner.id) {
+            return Err(invalid(path, "store id cannot change"));
+        }
+        let proposed = bytes.map(Hash::of);
+        self.transaction(|journal, file| {
+            let dest = fsio::candidate(self.dir(), Path::new(path.as_str()))?;
+            let existing = match &dest {
+                Some(file) => fsio::optional(File::open(file))?,
+                None => None,
+            };
+            let current = existing.as_ref().map(fsio::hash_file).transpose()?;
+            let matches = match expect {
+                Expect::Any => true,
+                Expect::Absent => current.is_none(),
+                Expect::Hash(h) => current == Some(h),
+            };
+            if !matches {
+                return Err(StoreError::Stale {
+                    path: path.clone(),
+                    current,
+                });
+            }
+            if bytes.is_some() && dest.is_none() {
+                return Err(invalid(
+                    path,
+                    "a differently spelled entry occupies this path",
+                ));
+            }
+            if let Some(id) = config_id
+                && let Some(mut marker) = existing
+                && current != proposed
+            {
+                // Validate the same marker descriptor that satisfied the hash precondition.
+                marker.rewind()?;
+                match fsio::read_bytes(marker) {
+                    Ok(bytes) if StoreConfig::parse(&bytes).is_ok_and(|old| old.id != id) => {
+                        return Err(invalid(path, "store id cannot change"));
+                    }
+                    // A damaged current config can still be repaired with validated bytes.
+                    Ok(_) | Err(StoreError::TooLarge { .. }) => (),
+                    Err(error) => return Err(error),
+                }
+            }
+            // Account for an editor (or crash) since our last scan before replacing its bytes.
+            journal.observe(file, path, current, ACTOR_FS)?;
+            if let Some(dest) = dest
+                && current != proposed
+            {
+                match bytes {
+                    Some(bytes) => fsio::write_atomic(&dest, bytes)?,
+                    None => fs::remove_file(&dest)?,
+                }
+                #[cfg(test)]
+                crash_test::after_replace();
+                journal.observe(file, path, proposed, actor)?;
+            }
+            Ok(journal
+                .latest
+                .get(path)
+                .cloned()
+                .unwrap_or_else(|| Change::new(0, path, None, actor)))
+        })
     }
 
     /// Every doc with its hash, ordered by path.
     pub fn list(&self) -> Result<Vec<(DocPath, Hash)>, StoreError> {
-        todo!()
+        self.transaction(|journal, _| {
+            Ok(reconcile::scan(self, journal)?
+                .files
+                .into_iter()
+                .map(|(p, s)| (p, s.hash))
+                .collect())
+        })
     }
 
     /// The sequence number of the newest change; 0 for an empty journal.
     pub fn head_seq(&self) -> u64 {
-        todo!()
+        self.transaction(|journal, _| Ok(journal.head))
+            .unwrap_or_else(|_| self.inner.journal.lock().map_or(0, |j| j.head))
     }
 
     /// The changes with `seq > seq`: per path only the newest, ordered by `seq`, at most
     /// `limit` (and at most [`crate::limits::MAX_CHANGE_PAGE`]).
     pub fn changes_since(&self, seq: u64, limit: usize) -> Result<ChangePage, StoreError> {
-        todo!()
+        self.transaction(|journal, _| Ok(journal.page(seq, limit)))
     }
 
     /// Compares every doc on disk with the newest journal entry for its path and journals the
     /// differences with the actor [`ACTOR_FS`].
     pub fn reconcile(&self) -> Result<Vec<Change>, StoreError> {
-        todo!()
+        self.transaction(|journal, file| reconcile::run(self, journal, file))
     }
 
     /// A channel that receives every change accepted from now on, by this process and, through
     /// the journal, by others. Starts the file watcher on first use.
     pub fn subscribe(&self) -> Receiver<Change> {
-        todo!()
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Err(error) = self.transaction(|journal, _| {
+            if !journal.watching {
+                watch::start(self)?;
+                journal.watching = true;
+            }
+            journal.subscribers.push(tx);
+            Ok(())
+        }) {
+            tracing::warn!(%error, "could not subscribe to store changes");
+        }
+        rx
     }
 
     /// Stores a blob and returns its hash. Idempotent and atomic. Does not write the
     /// description doc.
     pub fn put_blob(&self, bytes: &[u8]) -> Result<Hash, StoreError> {
-        todo!()
+        use std::io::Write;
+        let limit = crate::limits::MAX_BLOB_BYTES;
+        if bytes.len() as u64 > limit {
+            return Err(StoreError::TooLarge { limit });
+        }
+        let mut writer = self.blob_writer()?;
+        writer.write_all(bytes)?;
+        writer.finish(None)
     }
 
     /// Starts a blob that arrives in pieces (an upload, a download).
     pub fn blob_writer(&self) -> Result<BlobWriter, StoreError> {
-        todo!()
+        Ok(BlobWriter::new(self.dir())?)
     }
 
     /// Whether the bytes of the blob are in the store.
     pub fn has_blob(&self, h: &Hash) -> bool {
-        todo!()
+        matches!(self.open_blob(h), Ok(Some(_)))
     }
 
     /// Opens the bytes of a blob for reading; `None` when they are not in the store.
     pub fn open_blob(&self, h: &Hash) -> Result<Option<std::fs::File>, StoreError> {
-        todo!()
+        let Some(mut file) = fsio::open_exact(self.dir(), &blobs::blob_path(h))? else {
+            return Ok(None);
+        };
+        let limit = crate::limits::MAX_BLOB_BYTES;
+        if file.metadata()?.len() > limit {
+            return Err(StoreError::TooLarge { limit });
+        }
+        let found = fsio::hash_file(&file)?;
+        if found != *h {
+            return Err(StoreError::BlobMismatch {
+                expected: *h,
+                found,
+            });
+        }
+        file.rewind()?;
+        Ok(Some(file))
     }
 
     /// The description doc of a blob; `None` when there is none.
     pub fn blob_meta(&self, h: &Hash) -> Result<Option<BlobMeta>, StoreError> {
-        todo!()
+        let path = DocPath::blob_meta(h);
+        self.read(&path)?
+            .map(|(bytes, _)| parse_blob_meta(&path, &bytes))
+            .transpose()
     }
+}
+
+fn read_hashed_doc(file: File) -> Result<(Vec<u8>, Hash), StoreError> {
+    let bytes = fsio::read_bytes(file)?;
+    let hash = Hash::of(&bytes);
+    Ok((bytes, hash))
+}
+
+fn parse_blob_meta(path: &DocPath, bytes: &[u8]) -> Result<BlobMeta, StoreError> {
+    let meta = BlobMeta::parse(bytes).map_err(|e| invalid(path, e))?;
+    if Some(meta.sha256) != path.blob_hash() {
+        return Err(invalid(path, "sha256 must match the file name"));
+    }
+    Ok(meta)
+}
+
+fn invalid(path: &DocPath, reason: impl std::fmt::Display) -> StoreError {
+    StoreError::Invalid {
+        path: path.clone(),
+        reason: reason.to_string(),
+    }
+}
+
+fn parse_config(bytes: &[u8]) -> Result<StoreConfig, StoreError> {
+    StoreConfig::parse(bytes).map_err(|err| {
+        // The model reports all config errors as FormatError. Identify version skew without
+        // depending on its diagnostic text or on the other schema's fields.
+        #[derive(Deserialize)]
+        struct Header {
+            schema: u32,
+        }
+        if let Ok(text) = crate::workflow::utf8_text(bytes)
+            && let Ok(header) = toml::from_str::<Header>(text)
+            && header.schema != crate::config::SCHEMA
+        {
+            return StoreError::Schema {
+                found: header.schema,
+            };
+        }
+        invalid(&DocPath::config(), err)
+    })
+}
+
+/// Validate incoming bytes and return the store identity to check for a config replacement.
+fn validate(path: &DocPath, bytes: &[u8]) -> Result<Option<ItemId>, StoreError> {
+    if bytes.len() as u64 > MAX_DOC_BYTES {
+        return Err(StoreError::TooLarge {
+            limit: MAX_DOC_BYTES,
+        });
+    }
+    match path.kind() {
+        DocKind::Config => {
+            let config = StoreConfig::parse(bytes).map_err(|e| invalid(path, e))?;
+            return Ok(Some(config.id));
+        }
+        DocKind::Workflow => {
+            Workflow::parse(bytes).map_err(|e| invalid(path, e))?;
+        }
+        DocKind::Item => {
+            let item = Item::parse(bytes).map_err(|e| invalid(path, e))?;
+            if Some(item.id) != path.item_id() {
+                return Err(invalid(path, "id must match the file name"));
+            }
+            if let Some(problem) = item.validate().first() {
+                return Err(invalid(path, problem));
+            }
+        }
+        // Readers skip unknown or unreadable records. Transport must preserve them.
+        DocKind::Events => (),
+        DocKind::BlobMeta => {
+            parse_blob_meta(path, bytes)?;
+        }
+    }
+    Ok(None)
 }
