@@ -748,6 +748,7 @@ impl BlobMeta {
 pub struct BlobWriter { /* temporary file, Hasher, size */ }   // not Clone; implements std::io::Write
 impl BlobWriter {
     pub fn finish(self, expect: Option<&Hash>) -> Result<Hash, StoreError>;   // BlobMismatch discards the bytes
+    pub fn finish_with_status(self, expect: Option<&Hash>) -> Result<(Hash, bool), StoreError>;
     pub fn size(&self) -> u64;
 }
 
@@ -777,7 +778,10 @@ Rules:
   200 ms, when the file watcher reports a change under the store. The watcher starts with the
   first `subscribe`.
 * `put_blob` and `BlobWriter::finish` are idempotent and atomic. Neither writes the description
-  doc; the caller writes `DocPath::blob_meta(h)` with `Store::write`.
+  doc; the caller writes `DocPath::blob_meta(h)` with `Store::write`. `finish_with_status`
+  performs the same finish and returns `(hash, published)`: `true` if this writer installed or
+  repaired the blob, `false` if verified bytes were already present. Writers stream outside
+  the store lock; verifying the destination and publishing are one locked operation.
 * Several processes may use one store at once (TUI, `noted serve`, CLI). An individual write or
   a complete batch holds one filesystem lock. Other processes learn changes by tailing the journal.
 * Crash between a single file rename and journal append: reconcile accounts for the change.

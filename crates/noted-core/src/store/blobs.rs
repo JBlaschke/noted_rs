@@ -1,7 +1,7 @@
 //! Blobs: `blobs/<aa>/<sha256>` and the description doc beside it (D16, §4.6).
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -100,6 +100,11 @@ impl BlobWriter {
     /// Ends the blob and moves it into place. With `expect`, a different hash discards the
     /// bytes and gives [`StoreError::BlobMismatch`].
     pub fn finish(self, expect: Option<&Hash>) -> Result<Hash, StoreError> {
+        self.finish_with_status(expect).map(|(hash, _)| hash)
+    }
+
+    /// Returns the verified hash and whether this writer installed or repaired the blob.
+    pub fn finish_with_status(self, expect: Option<&Hash>) -> Result<(Hash, bool), StoreError> {
         if self.too_large {
             return Err(StoreError::TooLarge {
                 limit: MAX_BLOB_BYTES,
@@ -111,19 +116,20 @@ impl BlobWriter {
         {
             return Err(StoreError::BlobMismatch { expected, found });
         }
+        let _lock = fsio::Lock::acquire(&self.dir)?;
         let path = fsio::file_path(&self.dir, &blob_path(&found))?;
         if let Some(existing) = fsio::optional(File::open(&path))?
             && existing.metadata()?.len() == self.size
-            && fsio::hash_file(existing)? == found
+            && fsio::hash_file(existing.take(self.size + 1))? == found
         {
-            return Ok(found);
+            return Ok((found, false));
         }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         self.file.as_file().sync_all()?;
         self.file.persist(path).map_err(|e| e.error)?;
-        Ok(found)
+        Ok((found, true))
     }
 
     /// The number of bytes written so far.
