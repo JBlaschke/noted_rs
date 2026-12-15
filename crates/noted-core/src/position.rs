@@ -17,36 +17,36 @@ fn digit_value(b: u8) -> usize {
 /// A key strictly between `a` and `b` (`a` padded with `0`s, `None` = no upper bound), as
 /// base-62 fractions. `None` when there is none. The result never ends in `0`.
 fn midpoint(a: &[u8], b: Option<&[u8]>) -> Option<Vec<u8>> {
-    if let Some(b) = b {
-        let mut n = 0;
-        while n < b.len() && a.get(n).copied().unwrap_or(b'0') == b[n] {
-            n += 1;
-        }
-        if n == b.len() {
+    let mut out = Vec::new();
+    let mut upper = b;
+    loop {
+        let i = out.len();
+        let lo = a.get(i).copied().unwrap_or(b'0');
+        let db = if let Some(bound) = upper {
+            let hi = *bound.get(i)?;
+            if lo == hi {
+                out.push(lo);
+                continue;
+            }
+            digit_value(hi)
+        } else {
+            BASE
+        };
+        let da = digit_value(lo);
+        if db <= da {
             return None;
         }
-        if n > 0 {
-            let rest_a = a.get(n..).unwrap_or(&[]);
-            let mut out = b[..n].to_vec();
-            out.extend(midpoint(rest_a, Some(&b[n..]))?);
+        if db - da > 1 {
+            out.push(DIGITS[(da + db) / 2]);
             return Some(out);
         }
-    }
-    let da = a.first().map_or(0, |&c| digit_value(c));
-    let db = b.map_or(BASE, |b| digit_value(b[0]));
-    if db <= da {
-        return None;
-    }
-    if db - da > 1 {
-        return Some(vec![DIGITS[(da + db) / 2]]);
-    }
-    match b {
-        Some(b) if b.len() > 1 => Some(vec![b[0]]),
-        _ => {
-            let mut out = vec![DIGITS[da]];
-            out.extend(midpoint(a.get(1..).unwrap_or(&[]), None)?);
-            Some(out)
+        if upper.is_some_and(|bound| i + 1 < bound.len()) {
+            out.push(DIGITS[db]);
+            return Some(out);
         }
+        // Taking the lower of adjacent digits leaves the suffix unbounded above.
+        out.push(lo);
+        upper = None;
     }
 }
 
@@ -206,6 +206,35 @@ mod tests {
         let m = PosKey::between(None, Some(&k("0")));
         assert!(!m.as_str().is_empty());
         assert!(!m.as_str().ends_with('0'));
+    }
+
+    #[test]
+    fn exact_midpoints() {
+        for (lo, hi, expected) in [
+            (None, None, "U"),
+            (None, Some("001"), "000V"),
+            (Some("zzz"), None, "zzzV"),
+            (Some("Azzy"), Some("B"), "Azzz"),
+            (Some("A"), Some("A0010"), "A001"),
+            (Some("A1"), Some("A5"), "A3"),
+            (None, Some("00"), "U"),
+            (Some("A"), Some("A00"), "AU"),
+            (Some("B"), Some("B"), "BU"),
+            (Some("B"), Some("A"), "BU"),
+        ] {
+            let mid = PosKey::between(lo.map(k).as_ref(), hi.map(k).as_ref());
+            assert_eq!(mid.as_str(), expected, "{lo:?}, {hi:?}");
+        }
+    }
+
+    #[test]
+    fn extend_and_split_long_key() {
+        let prefix = "z".repeat(65536);
+        let lower = k(&prefix);
+        let upper = check(Some(&lower), None);
+        assert_eq!(upper.as_str(), format!("{prefix}V"));
+        let mid = check(Some(&lower), Some(&upper));
+        assert_eq!(mid.as_str(), format!("{prefix}F"));
     }
 
     #[test]
