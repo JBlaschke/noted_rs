@@ -81,7 +81,7 @@ is why this is a new tool and not an integration.
 
 | # | Decision |
 |---|---|
-| D1 | **Rust for everything that ships**: one static binary `noted` holding CLI, TUI, server and sync client. Edition 2024, MSRV 1.88, license BSD-3-Clause (as the repository's `LICENSE`). Julia is not on the runtime path; the file formats are the interface for it (WP-72). |
+| D1 | **Rust for everything that ships**: one executable `noted` holding CLI, TUI, server and sync client. **Changed:** CONF-9 clarifies release linkage: Linux/musl is statically linked; macOS uses only Apple system libraries and frameworks. Edition 2024, MSRV 1.88, license BSD-3-Clause (as the repository's `LICENSE`). Julia is not on the runtime path; the file formats are the interface for it (WP-72). |
 | D2 | **One tree of items.** A todo is an item with `kind = "todo"`, not a separate entity. Todos and notes nest freely. The Todos view is a query over the tree. |
 | D3 | **Flat layout, stable ids.** Each item is `items/<ULID>.md`. The tree is in the front matter (`parent`, `position`), not in directories. A move or rename therefore changes one file and never a path, which keeps links and sync simple. Rejected: directories that mirror the tree (a move renames many paths, and concurrent moves conflict). `noted export` can write a mirrored tree for reading (WP-71). |
 | D4 | **TOML front matter** between `+++` lines, then the Markdown body. `noted` writes front matter in a fixed key order with `serde` + `toml`. Unknown keys are kept. Comments inside front matter are lost when `noted` rewrites the file; the body is kept byte for byte. Rejected: `toml_edit` for format-preserving writes (three-way merge would need a second code path). |
