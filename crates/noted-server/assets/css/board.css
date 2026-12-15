@@ -23,3 +23,5 @@
   .board-column::details-content { content-visibility:visible; }
   .board-column > summary { list-style:none; }
 }
+[data-live=todos] [data-advance-form] { max-width: 100%; }
+[data-live=todos] [data-advance-form] button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

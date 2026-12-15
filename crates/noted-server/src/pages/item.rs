@@ -445,7 +445,9 @@ fn parent_select(index: &Index, selected: &str, exclude: Option<ItemId>) -> Html
         .collect();
     let mut entries = Vec::new();
     while let Some((id, depth)) = pending.pop() {
-        if Some(*id) == exclude { continue; }
+        if Some(*id) == exclude {
+            continue;
+        }
         if let Some(entry) = index.get(id) {
             entries.push((entry, depth));
         }
@@ -575,7 +577,8 @@ fn detail(
         .as_ref()
         .and_then(|t| t.workflow.as_deref())
         .map_or("None", |slug| {
-            workflows.templates
+            workflows
+                .templates
                 .iter()
                 .find(|(s, _)| s == slug)
                 .map_or(slug, |(_, w)| &w.name)
@@ -658,7 +661,12 @@ pub async fn show(
         .blocking(move |store, index| {
             let (item, hash) = load(store, id)?;
             Ok(layout::item_page(
-                &layout::Layout { title: &item.title, tab: Some(layout::Tab::Tree), user: Some(&user), store: dashboard },
+                &layout::Layout {
+                    title: &item.title,
+                    tab: Some(layout::Tab::Tree),
+                    user: Some(&user),
+                    store: dashboard,
+                },
                 detail(
                     store,
                     index,
@@ -667,7 +675,8 @@ pub async fn show(
                     &user,
                     &item.parent.map(|p| p.to_string()).unwrap_or_default(),
                 )?,
-            ).into_response())
+            )
+            .into_response())
         })
         .await
 }
@@ -715,11 +724,17 @@ struct WorkflowOptions {
 }
 impl WorkflowOptions {
     fn load(store: &Store) -> Result<Self, PageError> {
-        Ok(Self { templates: ops::list_workflows(store)?, default_slug: store.config()?.todo.default_workflow })
+        Ok(Self {
+            templates: ops::list_workflows(store)?,
+            default_slug: store.config()?.todo.default_workflow,
+        })
     }
     fn select(&self, selected: Option<&str>) -> Html {
         let value = selected.unwrap_or("");
-        let default = self.templates.iter().find(|(slug,_)| slug == &self.default_slug)
+        let default = self
+            .templates
+            .iter()
+            .find(|(slug, _)| slug == &self.default_slug)
             .map_or(self.default_slug.as_str(), |(_, w)| w.name.as_str());
         html! { label { "Workflow" select name="workflow" { option value="" selected[value.is_empty()] { "Default (" (default) ")" }
             @for (slug,w) in &self.templates { option value=(slug) selected[slug==value] { (&w.name) } }
@@ -866,7 +881,8 @@ fn submitted_body(form: &ItemForm) -> Result<String, Issue> {
     Ok(decoded)
 }
 fn parse_due(raw: &str) -> Result<jiff::civil::Date, Issue> {
-    raw.parse().map_err(|_| Issue::invalid(format!("due date: {raw} is not a date (use YYYY-MM-DD)")))
+    raw.parse()
+        .map_err(|_| Issue::invalid(format!("due date: {raw} is not a date (use YYYY-MM-DD)")))
 }
 fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
     if form.kind.as_deref().unwrap_or("note") == "note"
@@ -908,7 +924,14 @@ pub async fn create(
                     &user,
                     dashboard,
                     StatusCode::OK,
-                    editor(&form, None, &user, index, Some(&WorkflowOptions::load(s)?), None),
+                    editor(
+                        &form,
+                        None,
+                        &user,
+                        index,
+                        Some(&WorkflowOptions::load(s)?),
+                        None,
+                    ),
                 ));
             }
             let issue = match new_item(&form) {

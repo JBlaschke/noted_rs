@@ -97,6 +97,9 @@ try {
   const phone = await tab();
   await phone.send('Emulation.setScriptExecutionDisabled', {value: true});
   await phone.go('/login');
+  await phone.js(`document.querySelector('[name=name]').value='browser'; document.querySelector('[name=password]').value='fake-invalid'; document.querySelector('button').click()`);
+  await phone.until(`document.querySelector('[role=alert]') && document.readyState === 'complete'`);
+  assert.ok(await phone.js(`document.querySelector('[name=name]').value === 'browser' && document.querySelector('[name=password]').value === ''`));
   await phone.js(`document.querySelector('[name=name]').value='browser'; document.querySelector('[name=password]').value='fake-test-password'; document.querySelector('button').click()`);
   await phone.until(`location.pathname === '/tree' && document.readyState === 'complete'`);
   const storedBody = async () => (await readFile(bodyFile, 'utf8')).split('\n+++\n\n')[1];
@@ -149,6 +152,7 @@ try {
             const {data} = await phone.send('Page.captureScreenshot');
             await writeFile(`${output}/${capture.get(path)}-${width}-${scheme}.png`, Buffer.from(data, 'base64'));
           }
+          if (path === '/todos') assert.equal(await phone.js(`getComputedStyle(document.querySelector('[data-advance-form] button')).whiteSpace`), 'nowrap');
           if (path === '/board') {
             const columns = await phone.js(`[...document.querySelectorAll('[data-live=board] details')].map(el => {
               const {x,y,right,bottom} = el.getBoundingClientRect();

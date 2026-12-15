@@ -492,7 +492,11 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
     let initial = Form::read(page.select("main"), "button");
     let mut invalid_version = initial.clone();
     invalid_version.set("hash", 0, "invalid");
-    assert!(text(b.post(&invalid_version, 422, false).await).await.contains("invalid workflow version"));
+    assert!(
+        text(b.post(&invalid_version, 422, false).await)
+            .await
+            .contains("invalid workflow version")
+    );
     b.post(&initial, 303, false).await;
     assert_eq!(b.store.read(&path).unwrap().unwrap().1, Hash::of(&bytes));
     let chapter = b.chapter().await;
@@ -626,7 +630,11 @@ async fn board_columns_metadata_filters_and_options() {
     assert_eq!(list.select("article").length(), 1);
     assert_eq!(list.select("article progress").length(), 1);
     assert!(list.select("article .badge").exists());
-    assert!(list.select("article").text().contains("1 child · subtree 1/4"));
+    assert!(
+        list.select("article")
+            .text()
+            .contains("1 child · subtree 1/4")
+    );
     assert!(!list.select("select[name=status]").exists());
 }
 
@@ -666,7 +674,11 @@ async fn advance_versions_events_and_local_return() {
         let stale = text(b.post(&form, 409, false).await).await;
         assert!(stale.contains("Current version"));
         let doc = Document::from(stale);
-        assert!(doc.select("[role=alert]").text().contains("This todo changed since the page was loaded"));
+        assert!(
+            doc.select("[role=alert]")
+                .text()
+                .contains("This todo changed since the page was loaded")
+        );
         assert!(doc.select("main").text().contains("You advanced the todo"));
         assert!(doc.select("input[type=hidden][name=next]").exists());
         assert_eq!(seq, b.store.head_seq());

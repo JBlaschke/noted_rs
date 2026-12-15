@@ -540,8 +540,14 @@ async fn deleted_move_shows_destination_without_writing() {
 async fn damaged_tree_shows_lost_items_children_and_backlinks() {
     let b = Browser::new("store-damaged", false).await;
     let tree = b.get("/tree").await;
-    assert!(tree.select(".tree-actions a[href='/items/new?kind=note']").exists());
-    assert!(tree.select(".tree-actions a[href='/items/new?kind=todo']").exists());
+    assert!(
+        tree.select(".tree-actions a[href='/items/new?kind=note']")
+            .exists()
+    );
+    assert!(
+        tree.select(".tree-actions a[href='/items/new?kind=todo']")
+            .exists()
+    );
     assert!(!tree.select(".tree-row").text().contains("Add child"));
     let nav = tree.select(".tree-browser");
     for text in [
@@ -593,9 +599,15 @@ async fn fixture_item_links_resources_and_progress() {
         assert!(scope.is("label") && scope.text().contains(label));
         assert!(scope.select("progress").exists());
     }
-    assert!(page.select(".attributes button.btn.secondary[value=cancel]").exists());
+    assert!(
+        page.select(".attributes button.btn.secondary[value=cancel]")
+            .exists()
+    );
     assert!(!page.select("[data-stages] button[value=cancel]").exists());
-    assert!(page.select(".item-heading nav + h1 + .item-toolbar .badge").exists());
+    assert!(
+        page.select(".item-heading nav + h1 + .item-toolbar .badge")
+            .exists()
+    );
     let archive = "/blobs/4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78";
     for section in [".resources", ".markdown"] {
         assert!(
@@ -670,6 +682,10 @@ async fn deleted_item_retains_the_open_edit_without_writing() {
 #[tokio::test]
 async fn dashboard_navigation_tracks_each_page() {
     let b = Browser::new("store-basic", false).await;
+    assert_eq!(
+        b.request("GET", "/login", "", 303).await.headers()[header::LOCATION],
+        "/board"
+    );
     let fixture_item = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ";
     let edit = format!("{fixture_item}/edit");
     for (page, section) in [
@@ -804,7 +820,13 @@ async fn item_reference_and_badges_share_the_board_vocabulary() {
     let time = doc.select("time");
     assert_eq!(time.attr("title"), time.attr("datetime"));
     assert_eq!(time.attr("datetime").unwrap().as_ref(), now.to_string());
-    assert_eq!(time.text().as_ref(), jiff::tz::TimeZone::system().to_datetime(now).strftime("%-d %b %Y, %H:%M").to_string());
+    assert_eq!(
+        time.text().as_ref(),
+        jiff::tz::TimeZone::system()
+            .to_datetime(now)
+            .strftime("%-d %b %Y, %H:%M")
+            .to_string()
+    );
     let due = "2026-01-01".parse().unwrap();
     assert!(
         !layout::due_date(Some(due), due)
@@ -895,7 +917,12 @@ async fn preview_retains_version_and_draft_without_writes() {
         todo.select("select[name=workflow] option[value=new-user-account]")
             .exists()
     );
-    assert_eq!(todo.select("select[name=workflow] option[value='']").text().as_ref(), "Default (Simple)");
+    assert_eq!(
+        todo.select("select[name=workflow] option[value='']")
+            .text()
+            .as_ref(),
+        "Default (Simple)"
+    );
     let path = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/edit";
     let edit = b.get(path).await;
     assert!(edit.select("input[type=date][name=due]").exists());
@@ -908,7 +935,10 @@ async fn preview_retains_version_and_draft_without_writes() {
     );
     save.set("due", "2026-13-45");
     let invalid = document(b.submit(&save, 422).await).await;
-    assert_eq!(invalid.select("[role=alert]").text().as_ref(), "due date: 2026-13-45 is not a date (use YYYY-MM-DD)");
+    assert_eq!(
+        invalid.select("[role=alert]").text().as_ref(),
+        "due date: 2026-13-45 is not a date (use YYYY-MM-DD)"
+    );
     save.set("due", "2027-01-01");
     b.submit(&save, 303).await;
     let before = b.store.head_seq();

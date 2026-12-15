@@ -306,9 +306,11 @@ impl Submission {
         .as_deref()
     }
     fn description(&self, item: Option<&Item>) -> Html {
-        let name = |id: &str| item.and_then(|i| i.todo.as_ref())
-            .and_then(|todo| todo.stages.iter().find(|s| s.id == id))
-            .map_or("a removed stage", |s| s.name.as_str());
+        let name = |id: &str| {
+            item.and_then(|i| i.todo.as_ref())
+                .and_then(|todo| todo.stages.iter().find(|s| s.id == id))
+                .map_or("a removed stage", |s| s.name.as_str())
+        };
         html! { @match self {
             Self::Advance(_) => { "You advanced the todo" },
             Self::Status(id, f) => { "You set \"" (name(id)) "\" to "
@@ -460,7 +462,7 @@ fn submit_change(
     let error = |status, message: String, current: Option<&(Item, Hash)>| {
         let (url, fields) = form.fields(id);
         let frame = Layout {
-            title: current.map_or("Todo", |(item,_)| &item.title),
+            title: current.map_or("Todo", |(item, _)| &item.title),
             user: Some(user),
             tab: Some(Tab::Todos),
             store: dashboard,
