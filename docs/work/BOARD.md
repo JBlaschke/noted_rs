@@ -98,12 +98,12 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP-15 | Event log | L | §4.6 | merged | Gates re-run by the orchestrator: ok (66 tests). `to_line` writes `at` in whole seconds; a `moved` line without a `parent` key is skipped; extra keys of a known type are ignored. |
 | WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | merged | `7ed6e01`, Sol approved `44380e9`. Version-checked item and history updates, full-file editor saves, stale sibling anchors, silent archive retries, and ordered reparenting of size-limited children. On integrated `main`: 301 distinct tests passed, two opt-ins ignored, fmt, Clippy, docs and a locked macOS build with confirmed rustc 1.88.0. |
 | WP-17 | Local commands | M | §6, §9 (glyphs) | merged | `c6fc6bd`. The offline CLI milestone works through the real binary: init, custom workflows, nested notes/todos, stage edits, tree progress, resources, editor saves and doctor. Closing an unchanged workflow preserves hand-written TOML and the journal. On `main`: fmt, Clippy, docs and confirmed Rust 1.88 build passed; 311 distinct tests passed on each of macOS and arm64 Linux, two opt-ins ignored. |
-| WP-20 | TUI architecture | H | §5.6, §9 | running | `wp/20`, from `7ed6e01`. |
+| WP-20 | TUI architecture | H | §5.6, §9 | review | `977268c`: 310 macOS tests passed, two ignored, and the stable lint, docs and pinned 1.88 build passed. A CLI-created store opened in a real terminal; Help and Todos rendered, `u` reported no remote, an external configuration edit appeared, and quitting restored the original terminal settings. Sol review pending. |
 | WP-21 | Tree view | M | §9 | todo | |
 | WP-22 | Todos view | M | §9 | todo | |
 | WP-23 | Item view | M | §9 | todo | |
 | WP-24 | Search and help | L | §9 | todo | |
-| WP-30 | Server skeleton and security | H | §5.6, §10 | running | `wp/30`, from `7ed6e01`. |
+| WP-30 | Server skeleton and security | H | §5.6, §10 | sent back | `4872b33`: owner reports 315 tests passed, two ignored. Stable workspace Clippy found a nested `if` in `auth.rs`. The authenticated API path also needs to forward to WP-41 without edits outside that package, and an interrupted token-admin process must release its lock. Sol is reviewing the first tip. |
 | WP-31 | Markdown rendering | M | §10.2 | merged | `26a91c9`. DOM tests verify item and archived-copy links, footnotes, tables, checklists, and stripping unsafe markup. On `main`: fmt, Clippy, docs, 232 tests passed (one opt-in benchmark) and the locked Rust 1.88 macOS build passed. |
 | WP-32 | Tree and item pages | M | §10.2, §10.3 | todo | |
 | WP-33 | Todos and workflows pages | M | §10.2, §10.3, §4.4 | todo | |
@@ -128,7 +128,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | Since | Risk | Closed by |
 |---|---|---|
-| WP-00 | The locked Rust 1.88.0 workspace build passed natively on macOS and arm64 Linux. On macOS the clean build of `95391f3` explicitly used Cargo **and rustc** 1.88.0 (verified in Cargo's compiler record); this supersedes the earlier Cargo-only checks. On Debian 12 (glibc 2.36, ext4), the native toolchain built all six crates offline at `60ea5d5`; its crate sources and manifests match `1ec5472`. Hosted x86_64 Ubuntu has not run. | the hosted `ubuntu-latest` `msrv` job on the first push |
+| WP-00 | Locked Rust 1.88.0 workspace builds passed on macOS and arm64 Linux. At `c6fc6bd`, both Cargo and rustc were pinned for a native macOS build and an arm64 Linux/musl cross-build. The latter binary ran `init`, `add`, `todo tick`, `tree` and `doctor` in a Linux guest. An earlier native Debian 12 build covered glibc/ext4. Hosted x86_64 Ubuntu has not run. | the hosted `ubuntu-latest` `msrv` job on the first push |
 | WP-00 | The CI workflow was read, never run. | the first push |
 | WP-00 | `tui-markdown` is built without its highlighting feature (it needs the C library `onig`), so the TUI preview has no code highlighting. | accepted; revisit with WP-70 |
 | WP-13 | The 10k full index meets the one-second target on Linux/ext4; macOS/APFS remains over budget. The follow-up measured 3.227 s first / 1.312 s repeat (after `Store::open`, warm caches); earlier builds took 1.13–2.21 s. Reading and hashing the files without parsing took 1.656 s. Bounded concurrency and an alternate path lookup showed no reliable win; no prototype was merged. | Open. A combined reconcile and index pass could reduce total startup on existing stores. It would not establish sub-second standalone `Index::build` on APFS. |
