@@ -775,8 +775,10 @@ Details for store callers:
 
 * `write` checks `MAX_DOC_BYTES` first. It accepts the supplied bytes verbatim, including
   noncanonical formatting, if the typed document is valid. Items must pass `Item::validate`;
-  parent existence and cycles are index/ops concerns. Each line of an event log must decode
-  as a known event (an empty log is valid). A blob description must name its path hash, use
+  parent existence and cycles are index/ops concerns. Event logs are bounded opaque bytes at
+  the store boundary: copies, appends and merges preserve unknown fields, unknown event types
+  and unreadable lines (including non-UTF-8). Authors use `Event::new`, `to_line` and `append`
+  for new events. A blob description must name its path hash, use
   schema 1, fit the blob size bound and name a media type without parameters. A description
   can arrive before the blob. Archive creators use `Expect::Absent` for immutable descriptions;
   sync can replace independently created descriptions with the remote bytes (§7.3).
@@ -796,6 +798,10 @@ Details for store callers:
   `reconcile` hash even malformed and oversized docs; `read` returns the raw bytes up to the
   doc limit, and `TooLarge` above it. A torn journal line without its final LF is discarded
   under the lock; an invalid complete line or sequence gap is an error.
+  For other damaged docs, including changes advertised by reconcile, strict mutation returns
+  `Invalid { path, reason }` or `TooLarge { limit }` as applicable. Sync must report the failed
+  path (using the requested path for `TooLarge`), keep the bytes and leave its base and cursor
+  unadvanced for that change.
 * Exceeding the blob size limit in `Write` returns an I/O error and makes that writer's
   `finish` return `TooLarge`. Dropping or failing to finish a writer discards its temporary file.
 

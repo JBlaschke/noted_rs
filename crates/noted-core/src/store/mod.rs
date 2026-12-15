@@ -488,12 +488,8 @@ fn validate(path: &DocPath, bytes: &[u8]) -> Result<Option<ItemId>, StoreError> 
                 return Err(invalid(path, problem));
             }
         }
-        DocKind::Events => {
-            let text = crate::workflow::utf8_text(bytes).map_err(|e| invalid(path, e))?;
-            if crate::events::parse(bytes).len() != text.lines().count() {
-                return Err(invalid(path, "expected one known event per line"));
-            }
-        }
+        // Readers skip unknown or unreadable records. Transport must preserve them.
+        DocKind::Events => (),
         DocKind::BlobMeta => {
             parse_blob_meta(path, bytes)?;
         }

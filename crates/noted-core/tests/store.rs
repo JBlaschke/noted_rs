@@ -331,7 +331,6 @@ fn strict_writes_validate_kind_id_state_and_size_but_keep_bytes() {
         &good,
         &DocPath::config(),
         &workflow("x"),
-        &DocPath::events(&ItemId::generate()),
         &DocPath::blob_meta(&Hash::of(b"x")),
     ] {
         assert!(matches!(
@@ -359,6 +358,54 @@ fn strict_writes_validate_kind_id_state_and_size_but_keep_bytes() {
     let c = store.write(&good, &bytes, Expect::Any, "test").unwrap();
     assert_eq!(c.hash, Some(Hash::of(&bytes)));
     assert_eq!(fs::read(dir.path().join(good.as_str())).unwrap(), bytes);
+}
+
+#[test]
+fn opaque_event_log_copy_and_append_are_lossless() {
+    use noted_core::events::{self, Event, EventKind};
+    let (_src, source) = fresh();
+    let (_dst, destination) = fresh();
+    let path = DocPath::events(&ItemId::generate());
+    let first = Event::new(EventKind::Created, "a");
+    let mut raw = first.to_line().replace('}', ",\"extra\":3}").into_bytes();
+    raw.extend_from_slice(first.to_line().replace("created", "future_type").as_bytes());
+    raw.extend_from_slice(b"invalid UTF-8: \xff");
+    fs::write(source.dir().join(path.as_str()), &raw).unwrap();
+    let change = source.reconcile().unwrap().pop().unwrap();
+    let (bytes, hash) = source.read(&change.path).unwrap().unwrap();
+    assert_eq!(change.hash, Some(hash));
+    destination
+        .write(&path, &bytes, Expect::Absent, "copy")
+        .unwrap();
+    let (copied, current) = destination.read(&path).unwrap().unwrap();
+    assert_eq!((copied.as_slice(), current), (raw.as_slice(), hash));
+    let last = Event::new(
+        EventKind::Comment {
+            text: "next".into(),
+        },
+        "b",
+    );
+    let appended = events::append(&copied, &last);
+    destination
+        .write(&path, &appended, Expect::Hash(current), "b")
+        .unwrap();
+    assert!(matches!(
+        destination.write(
+            &path,
+            &vec![0xff; MAX_DOC_BYTES as usize + 1],
+            Expect::Any,
+            "copy"
+        ),
+        Err(StoreError::TooLarge {
+            limit: MAX_DOC_BYTES
+        })
+    ));
+    let saved = destination.read(&path).unwrap().unwrap().0;
+    assert_eq!(
+        saved,
+        [raw.as_slice(), b"\n", last.to_line().as_bytes()].concat()
+    );
+    assert_eq!(events::parse(&saved), [first, last]);
 }
 
 #[test]
