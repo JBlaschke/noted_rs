@@ -5,16 +5,19 @@
 //! saw (`Entry::hash`); a doc that changed since gives `OpError::Store(StoreError::Stale)` and
 //! changes nothing. The `Change` an op returns is the one of the item file.
 
-// Stub of WP-00: WP-16 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
+use crate::position::PosKey;
+use std::collections::{BTreeMap, BTreeSet};
 
+use crate::events::{Event, EventKind};
 use crate::hash::Hash;
 use crate::id::ItemId;
 use crate::index::Index;
+use crate::item::Resource;
 use crate::item::{FormatError, Item, Kind, Problem};
+use crate::limits::MAX_DOC_BYTES;
 use crate::path::DocPath;
-use crate::store::{Change, Expect, Store, StoreError};
-use crate::todo::StageStatus;
+use crate::store::{BatchAction, BatchDoc, Change, Expect, Store, StoreError};
+use crate::todo::{Stage, StageStatus, Todo, TodoState};
 use crate::workflow::Workflow;
 
 /// Where an item goes in the tree.
@@ -128,7 +131,9 @@ pub struct NewResource {
     pub note: Option<String>,
 }
 
-/// Why an op failed. Nothing was changed.
+/// Why an op failed. Invalid and stale operations leave documents unchanged.
+/// After an uncertain storage I/O error, re-read the documents before retrying:
+/// the store may already have committed the operation and its events.
 #[derive(Debug, thiserror::Error)]
 pub enum OpError {
     /// The store refused; a stale `expect` is `StoreError::Stale`.
@@ -190,7 +195,422 @@ impl OpError {
 
 /// Reads an item and its hash; the hash is the `expect` of a following op.
 pub fn load_item(store: &Store, id: &ItemId) -> Result<(Item, Hash), OpError> {
-    todo!()
+    checked_item(store, id, Expect::Any)
+}
+
+fn invalid(key: &str, message: impl ToString) -> OpError {
+    OpError::Invalid(vec![Problem {
+        key: key.into(),
+        message: message.to_string(),
+    }])
+}
+
+fn check(path: &DocPath, current: Option<Hash>, expect: Expect) -> Result<(), OpError> {
+    if expect == Expect::Any || expect == current.map_or(Expect::Absent, Expect::Hash) {
+        return Ok(());
+    }
+    Err(StoreError::Stale {
+        path: path.clone(),
+        current,
+    }
+    .into())
+}
+
+fn checked_item(store: &Store, id: &ItemId, expect: Expect) -> Result<(Item, Hash), OpError> {
+    let path = DocPath::item(id);
+    let doc = store.read(&path)?;
+    check(&path, doc.as_ref().map(|d| d.1), expect)?;
+    let (bytes, hash) = doc.ok_or(OpError::NotFound(*id))?;
+    let item = Item::parse(&bytes).map_err(|error| OpError::Unreadable { path, error })?;
+    if item.id != *id {
+        return Err(invalid("id", "does not match filename"));
+    }
+    Ok((item, hash))
+}
+
+fn write_doc(path: DocPath, expected: Option<Hash>, bytes: Vec<u8>) -> Result<BatchDoc, OpError> {
+    if bytes.len() as u64 > MAX_DOC_BYTES {
+        return Err(StoreError::TooLarge {
+            limit: MAX_DOC_BYTES,
+        }
+        .into());
+    }
+    Ok(BatchDoc {
+        path,
+        expected,
+        action: BatchAction::Write(bytes),
+    })
+}
+
+fn prepare(
+    store: &Store,
+    item: &mut Item,
+    expected: Option<Hash>,
+    kinds: Vec<EventKind>,
+    actor: &str,
+    window: Option<&PositionWindow>,
+) -> Result<Vec<BatchDoc>, OpError> {
+    item.normalize();
+    validate_item(item)?;
+    let mut bytes = item.to_bytes();
+    if bytes.len() as u64 > MAX_DOC_BYTES
+        && let Some(window) = window
+    {
+        // Position keys are ASCII alphanumerics in an unescaped TOML string. Replacing
+        // the key changes the normalized document length by exactly the key-length delta.
+        let budget = key_budget(item, bytes.len());
+        item.position = window
+            .least_key(item.id, budget)
+            .ok_or(StoreError::TooLarge {
+                limit: MAX_DOC_BYTES,
+            })?;
+        bytes = item.to_bytes();
+    }
+    let mut writes = vec![write_doc(DocPath::item(&item.id), expected, bytes)?];
+    if !kinds.is_empty() {
+        let path = DocPath::events(&item.id);
+        let (mut bytes, expect) = store
+            .read(&path)?
+            .map_or((Vec::new(), None), |(b, h)| (b, Some(h)));
+        if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
+            bytes.push(b'\n');
+        }
+        for kind in kinds {
+            let mut event = Event::new(kind, actor);
+            event.at = item.updated;
+            let line = event.to_line();
+            if line.len() as u64 + bytes.len() as u64 > MAX_DOC_BYTES {
+                return Err(StoreError::TooLarge {
+                    limit: MAX_DOC_BYTES,
+                }
+                .into());
+            }
+            bytes.extend_from_slice(line.as_bytes());
+        }
+        writes.push(write_doc(path, expect, bytes)?);
+    }
+    Ok(writes)
+}
+
+fn apply(store: &Store, docs: &[BatchDoc], actor: &str) -> Result<Vec<Change>, OpError> {
+    commit(store, None, docs, actor)?.ok_or_else(|| {
+        StoreError::Io(std::io::Error::other(
+            "unfenced batch unexpectedly invalidated",
+        ))
+        .into()
+    })
+}
+
+fn commit(
+    store: &Store,
+    head: Option<u64>,
+    docs: &[BatchDoc],
+    actor: &str,
+) -> Result<Option<Vec<Change>>, StoreError> {
+    #[cfg(test)]
+    tests::run_before_commit();
+    store.apply_batch(head, docs, actor)
+}
+
+fn save(
+    store: &Store,
+    item: &mut Item,
+    expected: Option<Hash>,
+    kinds: Vec<EventKind>,
+    actor: &str,
+) -> Result<Change, OpError> {
+    let writes = prepare(store, item, expected, kinds, actor, None)?;
+    apply(store, &writes, actor)?
+        .into_iter()
+        .next()
+        .ok_or(OpError::NotFound(item.id))
+}
+
+fn change(
+    store: &Store,
+    id: &ItemId,
+    expect: Expect,
+    actor: &str,
+    edit: impl FnOnce(&mut Item) -> Result<Option<EventKind>, OpError>,
+) -> Result<Change, OpError> {
+    let (mut item, hash) = checked_item(store, id, expect)?;
+    let before = item.todo.as_ref().map(|t| (t.state, t.derived_state()));
+    item.updated = change_time();
+    let mut kinds: Vec<_> = edit(&mut item)?.into_iter().collect();
+    kinds.extend(state_event(before, &item));
+    save(store, &mut item, Some(hash), kinds, actor)
+}
+
+fn change_time() -> jiff::Timestamp {
+    #[cfg(test)]
+    if let Some(at) = tests::NEXT_CHANGE_TIME.take() {
+        return at;
+    }
+    jiff::Timestamp::now()
+}
+
+fn state_event(before: Option<(TodoState, TodoState)>, item: &Item) -> Option<EventKind> {
+    if let (Some((stored, derived)), Some(to)) =
+        (before, item.todo.as_ref().map(Todo::derived_state))
+        && (stored != to || derived != to)
+    {
+        let from = if derived != to { derived } else { stored };
+        return Some(EventKind::State { from, to });
+    }
+    None
+}
+
+fn validate_item(item: &Item) -> Result<(), OpError> {
+    let problems = item.validate();
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(OpError::Invalid(problems))
+    }
+}
+
+fn stage_event(stage: &str, from: StageStatus, to: StageStatus) -> Option<EventKind> {
+    (from != to).then(|| EventKind::Stage {
+        stage: stage.into(),
+        from,
+        to,
+    })
+}
+
+fn todo(item: &mut Item) -> Result<&mut Todo, OpError> {
+    if item.kind != Kind::Todo {
+        return Err(OpError::NotATodo(item.id));
+    }
+    item.todo
+        .as_mut()
+        .ok_or_else(|| invalid("todo", "missing todo table"))
+}
+
+fn stage_index(id: ItemId, todo: &Todo, stage: &str) -> Result<usize, OpError> {
+    todo.stages
+        .iter()
+        .position(|s| s.id == stage)
+        .ok_or_else(|| OpError::UnknownStage {
+            item: id,
+            stage: stage.into(),
+        })
+}
+
+fn fresh_id(item: &Item) -> String {
+    loop {
+        let id = crate::id::short_id();
+        if item.resource(&id).is_none() && item.todo.as_ref().is_none_or(|t| t.stage(&id).is_none())
+        {
+            return id;
+        }
+    }
+}
+
+type Slot = (PosKey, ItemId);
+
+fn key_budget(item: &Item, normalized_bytes: usize) -> usize {
+    (MAX_DOC_BYTES as usize).saturating_sub(normalized_bytes - item.position.as_str().len())
+}
+
+#[derive(Clone)]
+struct PositionWindow {
+    left: Option<Slot>,
+    right: Option<Slot>,
+}
+
+impl PositionWindow {
+    fn least_key(&self, id: ItemId, budget: usize) -> Option<PosKey> {
+        if budget == 0 {
+            return None;
+        }
+        let fits = |key: &PosKey| {
+            let slot = (key, id);
+            key.as_str().len() <= budget
+                && self.left.as_ref().is_none_or(|(k, i)| (k, *i) < slot)
+                && self.right.as_ref().is_none_or(|(k, i)| slot < (k, *i))
+        };
+        if let Some((key, _)) = &self.left
+            && fits(key)
+        {
+            return Some(key.clone());
+        }
+        // Find the least key strictly above the lower boundary within the budget. If
+        // even this key exceeds the upper boundary, no bounded interior key can fit.
+        let lower = self.left.as_ref().map_or("", |(k, _)| k.as_str());
+        let text = if lower.len() < budget {
+            format!("{lower}0")
+        } else {
+            let prefix = &lower[..budget];
+            let i = prefix.bytes().rposition(|b| b < b'z')?;
+            let next = (prefix.as_bytes()[i] + 1..=b'z').find(u8::is_ascii_alphanumeric)?;
+            format!("{}{}", &prefix[..i], char::from(next))
+        };
+        text.parse::<PosKey>().ok().filter(fits)
+    }
+}
+
+fn gap(id: ItemId, left: Option<&Slot>, right: Option<&Slot>) -> Result<PosKey, OpError> {
+    let a = left.map(|s| &s.0);
+    let b = right.map(|s| &s.0);
+    let mut middle = PosKey::between(a, b);
+    // Leave room for subsequent children of a reparent: A..B00 can give B, but
+    // B..B00 has only one interior key, while A..B still has unbounded space.
+    if b.and_then(|k| k.as_str().strip_prefix(middle.as_str()))
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b == b'0'))
+    {
+        let lower = PosKey::between(a, Some(&middle));
+        if lower < middle {
+            middle = lower;
+        }
+    }
+    // The fractional allocator avoids trailing zeroes. Hand-written keys can leave
+    // a finite interval (e.g. A to A00), whose only interior keys end in zeroes.
+    let successor = format!("{}0", a.map_or("", PosKey::as_str))
+        .parse::<PosKey>()
+        .ok();
+    for key in [Some(middle), a.cloned(), successor, b.cloned()]
+        .into_iter()
+        .flatten()
+    {
+        let candidate = (key.clone(), id);
+        if left.is_none_or(|l| l < &candidate) && right.is_none_or(|r| &candidate < r) {
+            return Ok(key);
+        }
+    }
+    Err(invalid("position", "no key fits between these siblings"))
+}
+
+fn siblings(index: &Index, parent: Option<ItemId>, exclude: ItemId) -> Vec<Slot> {
+    let mut slots: Vec<_> = index
+        .entries()
+        .into_iter()
+        .filter(|e| e.parent == parent && e.id != exclude)
+        .map(|e| (e.position.clone(), e.id))
+        .collect();
+    slots.sort();
+    slots
+}
+
+fn placement(
+    index: &Index,
+    id: ItemId,
+    to: Placement,
+) -> Result<(Option<ItemId>, PositionWindow), OpError> {
+    let parent = match to {
+        Placement::First(p) | Placement::Last(p) => p,
+        Placement::Before(peer) | Placement::After(peer) => {
+            index.get(&peer).ok_or(OpError::NotFound(peer))?.parent
+        }
+    };
+    check_parent(index, id, parent)?;
+    let slots = siblings(index, parent, id);
+    let i = match to {
+        Placement::First(_) => 0,
+        Placement::Last(_) => slots.len(),
+        Placement::Before(peer) | Placement::After(peer) => {
+            slots
+                .iter()
+                .position(|s| s.1 == peer)
+                .ok_or_else(|| invalid("position", "cannot place an item beside itself"))?
+                + usize::from(matches!(to, Placement::After(_)))
+        }
+    };
+    let (left, right) = slots.split_at(i);
+    Ok((
+        parent,
+        PositionWindow {
+            left: left.last().cloned(),
+            right: right.first().cloned(),
+        },
+    ))
+}
+
+fn check_parent(index: &Index, id: ItemId, parent: Option<ItemId>) -> Result<(), OpError> {
+    let mut seen = BTreeSet::new();
+    let mut ancestor = parent;
+    while let Some(a) = ancestor {
+        if a == id || !seen.insert(a) {
+            return Err(OpError::Cycle { item: id });
+        }
+        ancestor = index.get(&a).ok_or(OpError::NotFound(a))?.parent;
+    }
+    Ok(())
+}
+
+fn current_placement(
+    store: &Store,
+    live: &Index,
+    index: &Index,
+    id: ItemId,
+    to: Placement,
+) -> Result<(Option<ItemId>, PositionWindow), OpError> {
+    if let Placement::Before(peer) | Placement::After(peer) = to {
+        let previous = index.get(&peer).ok_or(OpError::NotFound(peer))?;
+        let current = live.get(&peer);
+        if current.is_none_or(|e| e.parent != previous.parent) {
+            let path = DocPath::item(&peer);
+            let current = match current {
+                Some(e) => Some(e.hash),
+                None => store.read(&path)?.map(|d| d.1),
+            };
+            return Err(StoreError::Stale { path, current }.into());
+        }
+    }
+    placement(live, id, to)
+}
+
+fn dependency(path: DocPath, hash: Hash) -> BatchDoc {
+    BatchDoc {
+        path,
+        expected: Some(hash),
+        action: BatchAction::Check,
+    }
+}
+
+// The head detects cooperating writers that add a child outside the known set. Hash
+// checks also cover raw edits to the ancestors and siblings actually used for placement.
+fn tree_dependencies(
+    index: &Index,
+    id: ItemId,
+    parent: Option<ItemId>,
+    siblings: bool,
+) -> Vec<BatchDoc> {
+    let mut ids = BTreeSet::new();
+    if let Some(p) = parent {
+        ids.insert(p);
+        ids.extend(index.ancestors(&p));
+    }
+    if siblings {
+        ids.extend(
+            index
+                .entries()
+                .into_iter()
+                .filter(|e| e.parent == parent && e.id != id)
+                .map(|e| e.id),
+        );
+    }
+    ids.into_iter()
+        .filter_map(|key| index.get(&key))
+        .map(|e| dependency(DocPath::item(&e.id), e.hash))
+        .collect()
+}
+
+fn tree_commit(
+    store: &Store,
+    actor: &str,
+    mut plan: impl FnMut(&Index) -> Result<Vec<BatchDoc>, OpError>,
+) -> Result<Vec<Change>, OpError> {
+    loop {
+        let head = store.plan_head()?;
+        let live = Index::build(store)?;
+        let docs = plan(&live)?;
+        if let Some(changes) = commit(store, Some(head), &docs, actor)? {
+            return Ok(changes
+                .into_iter()
+                .filter(|c| c.path.kind() == crate::path::DocKind::Item)
+                .collect());
+        }
+    }
 }
 
 /// Creates an item with a fresh id. The index is used to find the position key.
@@ -200,7 +620,68 @@ pub fn create_item(
     new: NewItem,
     actor: &str,
 ) -> Result<(ItemId, Change), OpError> {
-    todo!()
+    let id = ItemId::generate();
+    let mut changes = tree_commit(store, actor, |live| {
+        let (parent, window) = current_placement(store, live, index, id, new.place)?;
+        let position = gap(id, window.left.as_ref(), window.right.as_ref())?;
+        let mut docs = tree_dependencies(live, id, parent, true);
+        let todo = if new.kind == Kind::Todo {
+            let slug = match &new.workflow {
+                Some(slug) => slug.clone(),
+                None => {
+                    let path = DocPath::config();
+                    let (bytes, hash) = store
+                        .read(&path)?
+                        .ok_or_else(|| StoreError::NotAStore(store.dir().into()))?;
+                    let config = crate::config::StoreConfig::parse(&bytes).map_err(|error| {
+                        OpError::Unreadable {
+                            path: path.clone(),
+                            error,
+                        }
+                    })?;
+                    docs.push(dependency(path, hash));
+                    config.todo.default_workflow
+                }
+            };
+            let (workflow, hash) = load_workflow(store, &slug)?
+                .ok_or_else(|| OpError::UnknownWorkflow(slug.clone()))?;
+            docs.push(dependency(
+                DocPath::workflow(&slug).map_err(|e| invalid("slug", e))?,
+                hash,
+            ));
+            let mut t = Todo::new(Some(slug), workflow.instantiate());
+            t.due = new.due;
+            Some(t)
+        } else {
+            None
+        };
+        let now = jiff::Timestamp::now();
+        let mut item = Item {
+            id,
+            kind: new.kind,
+            title: new.title.clone(),
+            parent,
+            position,
+            tags: new.tags.clone(),
+            body: new.body.clone(),
+            todo,
+            created: now,
+            updated: now,
+            resources: Vec::new(),
+            extra: Default::default(),
+        };
+        docs.extend(prepare(
+            store,
+            &mut item,
+            None,
+            vec![EventKind::Created],
+            actor,
+            Some(&window),
+        )?);
+        Ok(docs)
+    })?;
+    let change = changes.pop().ok_or(OpError::NotFound(id))?;
+    Ok((id, change))
 }
 
 /// Changes title, tags, body or due date.
@@ -211,7 +692,101 @@ pub fn update_item(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    change(store, id, expect, actor, |item| {
+        if let Some(due) = patch.due {
+            todo(item)?.due = due;
+        }
+        if let Some(title) = patch.title {
+            item.title = title;
+        }
+        if let Some(tags) = patch.tags {
+            item.tags = tags;
+        }
+        if let Some(body) = patch.body {
+            item.body = body;
+        }
+        Ok(None)
+    })
+}
+
+/// Saves a full draft against its original hash, returning `None` for an identical valid draft.
+pub fn save_edited_item(
+    store: &Store,
+    id: &ItemId,
+    bytes: &[u8],
+    expected: Hash,
+    actor: &str,
+) -> Result<Option<Change>, OpError> {
+    let (original, _) = checked_item(store, id, Expect::Hash(expected))?;
+    if bytes.len() as u64 > MAX_DOC_BYTES {
+        return Err(StoreError::TooLarge {
+            limit: MAX_DOC_BYTES,
+        }
+        .into());
+    }
+    if Hash::of(bytes) == expected {
+        validate_item(&original)?;
+        apply(store, &[dependency(DocPath::item(id), expected)], actor)?;
+        return Ok(None);
+    }
+    let mut edited = Item::parse(bytes).map_err(|e| invalid("document", e))?;
+    if edited.id != *id {
+        return Err(invalid("id", "does not match filename"));
+    }
+    let events = editor_events(&original, &edited);
+    edited.updated = jiff::Timestamp::now();
+    if edited.parent != original.parent {
+        let mut changes = tree_commit(store, actor, |live| {
+            check_parent(live, *id, edited.parent)?;
+            let mut docs = tree_dependencies(live, *id, edited.parent, false);
+            docs.extend(prepare(
+                store,
+                &mut edited,
+                Some(expected),
+                events.clone(),
+                actor,
+                None,
+            )?);
+            Ok(docs)
+        })?;
+        return changes.pop().map(Some).ok_or(OpError::NotFound(*id));
+    }
+    save(store, &mut edited, Some(expected), events, actor).map(Some)
+}
+
+fn editor_events(original: &Item, edited: &Item) -> Vec<EventKind> {
+    let mut kinds = Vec::new();
+    if let (Some(old), Some(new)) = (&original.todo, &edited.todo) {
+        let statuses: BTreeMap<_, _> = old
+            .stages
+            .iter()
+            .map(|s| (s.id.as_str(), s.status))
+            .collect();
+        for s in &new.stages {
+            if let Some(&from) = statuses.get(s.id.as_str()) {
+                kinds.extend(stage_event(&s.id, from, s.status));
+            }
+        }
+        kinds.extend(state_event(Some((old.state, old.derived_state())), edited));
+    }
+    if original.parent != edited.parent {
+        kinds.push(EventKind::Moved {
+            parent: edited.parent,
+        });
+    }
+    let archives: BTreeMap<_, _> = original
+        .resources
+        .iter()
+        .filter_map(|r| Some((r.id.as_str(), r.archive?)))
+        .collect();
+    for r in &edited.resources {
+        if r.archive.is_some() && r.archive.as_ref() != archives.get(r.id.as_str()) {
+            kinds.push(EventKind::Archived {
+                resource: r.id.clone(),
+            });
+        }
+    }
+    kinds
 }
 
 /// Moves an item to a new parent or a new place among its siblings. Refuses to put an item
@@ -224,7 +799,103 @@ pub fn move_item(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    let (original, hash) = checked_item(store, id, expect)?;
+    let mut changes = tree_commit(store, actor, |live| {
+        let mut item = original.clone();
+        let (parent, window) = current_placement(store, live, index, *id, to)?;
+        let position = gap(*id, window.left.as_ref(), window.right.as_ref())?;
+        let mut docs = tree_dependencies(live, *id, parent, true);
+        let moved = item.parent != parent;
+        item.parent = parent;
+        item.position = position;
+        item.updated = jiff::Timestamp::now();
+        let mut kinds: Vec<_> = moved
+            .then_some(EventKind::Moved { parent })
+            .into_iter()
+            .collect();
+        kinds.extend(state_event(
+            original.todo.as_ref().map(|t| (t.state, t.derived_state())),
+            &item,
+        ));
+        docs.extend(prepare(
+            store,
+            &mut item,
+            Some(hash),
+            kinds,
+            actor,
+            Some(&window),
+        )?);
+        Ok(docs)
+    })?;
+    changes.pop().ok_or(OpError::NotFound(*id))
+}
+
+fn affected(
+    index: &Index,
+    root: ItemId,
+    mode: DeleteMode,
+) -> Result<BTreeMap<ItemId, Hash>, OpError> {
+    let mut children = BTreeMap::<ItemId, Vec<ItemId>>::new();
+    for entry in index.entries() {
+        if let Some(parent) = entry.parent {
+            children.entry(parent).or_default().push(entry.id);
+        }
+    }
+    let mut versions = BTreeMap::new();
+    let mut pending = vec![root];
+    while let Some(id) = pending.pop() {
+        let hash = index.get(&id).ok_or(OpError::NotFound(id))?.hash;
+        if versions.insert(id, hash).is_some() {
+            return Err(OpError::Cycle { item: root });
+        }
+        if (mode == DeleteMode::Subtree || id == root)
+            && let Some(kids) = children.get(&id)
+        {
+            pending.extend(kids);
+        }
+    }
+    Ok(versions)
+}
+
+struct ReparentChild {
+    item: Item,
+    hash: Hash,
+    budget: usize,
+    kinds: Vec<EventKind>,
+}
+
+fn position_children(
+    children: &mut [ReparentChild],
+    initial: &PositionWindow,
+) -> Result<(), OpError> {
+    // Prefer fractional keys. If a later child cannot fit, restart at the original
+    // lower boundary. Choosing the least feasible slot at every step leaves every
+    // subsequent child at least as much room as any other assignment would.
+    let mut assign = |prefer_midpoint: bool| {
+        let mut window = initial.clone();
+        for child in &mut *children {
+            let id = child.item.id;
+            let preferred = if prefer_midpoint {
+                Some(gap(id, window.left.as_ref(), window.right.as_ref())?)
+                    .filter(|key| key.as_str().len() <= child.budget)
+            } else {
+                None
+            };
+            let Some(key) = preferred.or_else(|| window.least_key(id, child.budget)) else {
+                // Distinguish a completely empty interval from one that only admits
+                // keys too large for this document.
+                gap(id, window.left.as_ref(), window.right.as_ref())?;
+                return Err(StoreError::TooLarge {
+                    limit: MAX_DOC_BYTES,
+                }
+                .into());
+            };
+            window.left = Some((key.clone(), id));
+            child.item.position = key;
+        }
+        Ok(())
+    };
+    assign(true).or_else(|_| assign(false))
 }
 
 /// Deletes an item and its event log, and its descendants or not as `mode` says. Returns the
@@ -236,7 +907,92 @@ pub fn delete_item(
     mode: DeleteMode,
     actor: &str,
 ) -> Result<Vec<Change>, OpError> {
-    todo!()
+    let expected = affected(index, *id, mode)?;
+    tree_commit(store, actor, |live| {
+        for (key, hash) in &expected {
+            let path = DocPath::item(key);
+            let actual = match live.get(key) {
+                Some(entry) => Some(entry.hash),
+                // An unreadable item is missing from the index but is not absent on disk.
+                None => store.read(&path)?.map(|d| d.1),
+            };
+            check(&path, actual, Expect::Hash(*hash))?;
+        }
+        let current = affected(live, *id, mode)?;
+        if let Some((key, hash)) = current.iter().find(|(key, _)| !expected.contains_key(key)) {
+            return Err(StoreError::Stale {
+                path: DocPath::item(key),
+                current: Some(*hash),
+            }
+            .into());
+        }
+        let root = live.get(id).ok_or(OpError::NotFound(*id))?;
+        let mut writes = Vec::new();
+        let mut deleted = expected.clone();
+        if mode == DeleteMode::Reparent && expected.len() > 1 {
+            writes.extend(tree_dependencies(live, *id, root.parent, true));
+            let peers = siblings(live, root.parent, *id);
+            let split = peers.partition_point(|s| s < &(root.position.clone(), *id));
+            let (lower, upper) = peers.split_at(split);
+            let window = PositionWindow {
+                left: lower.last().cloned(),
+                right: upper.first().cloned(),
+            };
+            let mut children = Vec::new();
+            for (_, child) in siblings(live, Some(*id), *id) {
+                let hash = expected[&child];
+                let (mut item, _) = checked_item(store, &child, Expect::Hash(hash))?;
+                check_parent(live, child, root.parent)?;
+                item.parent = root.parent;
+                item.updated = jiff::Timestamp::now();
+                // Measure after changing parent and normalizing, but retain the old state
+                // transition for the event log when normalization repairs stored data.
+                let mut kinds = vec![EventKind::Moved {
+                    parent: root.parent,
+                }];
+                kinds.extend(state_event(
+                    item.todo.as_ref().map(|t| (t.state, t.derived_state())),
+                    &item,
+                ));
+                item.normalize();
+                validate_item(&item)?;
+                let budget = key_budget(&item, item.to_bytes().len());
+                children.push(ReparentChild {
+                    item,
+                    hash,
+                    budget,
+                    kinds,
+                });
+                deleted.remove(&child);
+            }
+            position_children(&mut children, &window)?;
+            for mut child in children {
+                writes.extend(prepare(
+                    store,
+                    &mut child.item,
+                    Some(child.hash),
+                    child.kinds,
+                    actor,
+                    None,
+                )?);
+            }
+        }
+        for (key, hash) in deleted {
+            writes.push(BatchDoc {
+                path: DocPath::item(&key),
+                expected: Some(hash),
+                action: BatchAction::Delete,
+            });
+            let path = DocPath::events(&key);
+            let expected = store.read(&path)?.map(|(_, h)| h);
+            writes.push(BatchDoc {
+                path,
+                expected,
+                action: BatchAction::Delete,
+            });
+        }
+        Ok(writes)
+    })
 }
 
 /// Sets the status of the stage with the id `stage`.
@@ -248,7 +1004,19 @@ pub fn set_stage(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    change(store, id, expect, actor, |item| {
+        let at = item.updated;
+        let todo = todo(item)?;
+        let i = stage_index(*id, todo, stage)?;
+        let s = &mut todo.stages[i];
+        let from = s.status;
+        let event = stage_event(stage, from, status);
+        if event.is_some() {
+            s.status = status;
+            s.updated = Some(at);
+        }
+        Ok(event)
+    })
 }
 
 /// Adds, renames, annotates, moves or removes a stage.
@@ -259,7 +1027,54 @@ pub fn edit_stages(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    change(store, id, expect, actor, |item| {
+        let at = item.updated;
+        match edit {
+            StagesEdit::Add { name, after } => {
+                let stage = Stage {
+                    id: fresh_id(item),
+                    name,
+                    status: StageStatus::NotStarted,
+                    note: None,
+                    updated: Some(at),
+                    extra: Default::default(),
+                };
+                let t = todo(item)?;
+                let i = match after {
+                    Some(s) => stage_index(*id, t, &s)? + 1,
+                    None => t.stages.len(),
+                };
+                t.stages.insert(i, stage);
+            }
+            StagesEdit::Rename { stage, name } => {
+                let t = todo(item)?;
+                let i = stage_index(*id, t, &stage)?;
+                t.stages[i].name = name;
+                t.stages[i].updated = Some(at);
+            }
+            StagesEdit::SetNote { stage, note } => {
+                let t = todo(item)?;
+                let i = stage_index(*id, t, &stage)?;
+                t.stages[i].note = note;
+                t.stages[i].updated = Some(at);
+            }
+            StagesEdit::Move { stage, to } => {
+                let t = todo(item)?;
+                let i = stage_index(*id, t, &stage)?;
+                let s = t.stages.remove(i);
+                t.stages.insert(to.min(t.stages.len()), s);
+            }
+            StagesEdit::Remove { stage } => {
+                let t = todo(item)?;
+                let i = stage_index(*id, t, &stage)?;
+                if t.stages.len() == 1 {
+                    return Err(OpError::LastStage);
+                }
+                t.stages.remove(i);
+            }
+        }
+        Ok(None)
+    })
 }
 
 /// Cancels a todo (`true`) or reopens it (`false`; the state is then derived again).
@@ -270,7 +1085,14 @@ pub fn set_cancelled(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    change(store, id, expect, actor, |item| {
+        todo(item)?.state = if cancelled {
+            TodoState::Cancelled
+        } else {
+            TodoState::Open
+        };
+        Ok(None)
+    })
 }
 
 /// Adds a resource to an item and returns its new id.
@@ -281,7 +1103,21 @@ pub fn add_resource(
     expect: Expect,
     actor: &str,
 ) -> Result<(String, Change), OpError> {
-    todo!()
+    let mut resource_id = String::new();
+    let change = change(store, id, expect, actor, |item| {
+        resource_id = fresh_id(item);
+        item.resources.push(Resource {
+            id: resource_id.clone(),
+            url: new.url,
+            title: new.title,
+            note: new.note,
+            archive: None,
+            archived_at: None,
+            extra: Default::default(),
+        });
+        Ok(None)
+    })?;
+    Ok((resource_id, change))
 }
 
 /// Removes the resource with the id `resource`. The archived blob, if any, stays in the store.
@@ -292,7 +1128,21 @@ pub fn remove_resource(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    change(store, id, expect, actor, |item| {
+        let i = resource_index(item, resource)?;
+        item.resources.remove(i);
+        Ok(None)
+    })
+}
+
+fn resource_index(item: &Item, resource: &str) -> Result<usize, OpError> {
+    item.resources
+        .iter()
+        .position(|r| r.id == resource)
+        .ok_or_else(|| OpError::UnknownResource {
+            item: item.id,
+            resource: resource.into(),
+        })
 }
 
 /// Records that `blob` is the archived copy of the resource: sets `archive` and
@@ -307,18 +1157,53 @@ pub fn set_archive(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    change(store, id, expect, actor, |item| {
+        let i = resource_index(item, resource)?;
+        let r = &mut item.resources[i];
+        let refreshed = r.archive != Some(*blob)
+            || r.archived_at
+                .is_none_or(|at| at.as_second() != item.updated.as_second());
+        r.archive = Some(*blob);
+        r.archived_at = Some(item.updated);
+        if r.title.is_none() {
+            r.title = title.map(str::to_owned);
+        }
+        Ok(refreshed.then(|| EventKind::Archived {
+            resource: resource.into(),
+        }))
+    })
 }
 
 /// Reads a workflow and its hash; `None` when the store has no workflow with this slug.
 pub fn load_workflow(store: &Store, slug: &str) -> Result<Option<(Workflow, Hash)>, OpError> {
-    todo!()
+    let path = DocPath::workflow(slug).map_err(|e| invalid("slug", e))?;
+    store
+        .read(&path)?
+        .map(|(bytes, hash)| {
+            Workflow::parse(&bytes)
+                .map(|w| (w, hash))
+                .map_err(|error| OpError::Unreadable { path, error })
+        })
+        .transpose()
 }
 
 /// Every workflow of the store with its slug, in slug order. Files that do not parse are
 /// left out.
 pub fn list_workflows(store: &Store) -> Result<Vec<(String, Workflow)>, OpError> {
-    todo!()
+    let mut result = Vec::new();
+    for (path, _) in store.list()? {
+        if let Some(slug) = path.workflow_slug() {
+            match load_workflow(store, slug) {
+                Ok(Some((workflow, _))) => result.push((slug.to_owned(), workflow)),
+                Ok(None)
+                | Err(OpError::Unreadable { .. })
+                | Err(OpError::Store(StoreError::TooLarge { .. })) => (),
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    result.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(result)
 }
 
 /// Creates or replaces `workflows/<slug>.toml`. Existing todos are not changed (D8).
@@ -329,5 +1214,610 @@ pub fn save_workflow(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    let path = DocPath::workflow(slug).map_err(|e| invalid("slug", e))?;
+    let current = store.read(&path)?.map(|d| d.1);
+    check(&path, current, expect)?;
+    let bytes = workflow.to_bytes();
+    Workflow::parse(&bytes).map_err(|e| invalid("workflow", e))?;
+    let doc = write_doc(path, current, bytes)?;
+    apply(store, &[doc], actor)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| StoreError::Io(std::io::Error::other("missing workflow change")).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! { pub(super) static NEXT_CHANGE_TIME: std::cell::Cell<Option<jiff::Timestamp>> = const { std::cell::Cell::new(None) }; }
+
+    #[test]
+    fn same_second_archive_retry_is_silent_and_later_refresh_is_logged() {
+        let (_dir, s) = setup();
+        let id = add(&s, None);
+        let (rid, _) = add_resource(
+            &s,
+            &id,
+            NewResource {
+                url: "https://example.org/".into(),
+                ..Default::default()
+            },
+            Expect::Any,
+            "tester",
+        )
+        .unwrap();
+        let path = DocPath::events(&id);
+        let prefix = b"opaque\xff";
+        s.write(&path, prefix, Expect::Any, "tester").unwrap();
+        let at = "2026-12-15T12:00:00Z".parse().unwrap();
+        let later = "2026-12-15T12:00:01Z".parse().unwrap();
+        let blob = Hash::of(b"content");
+        let archive = |time, expect| {
+            NEXT_CHANGE_TIME.set(Some(time));
+            set_archive(&s, &id, &rid, &blob, None, expect, "tester").unwrap()
+        };
+        let first = archive(at, Expect::Any);
+        let hash = first.hash.unwrap();
+        let history = s.read(&path).unwrap().unwrap().0;
+        let head = s.plan_head().unwrap();
+        assert_eq!(archive(at, Expect::Hash(hash)), first);
+        assert_eq!(s.read(&path).unwrap().unwrap().0, history);
+        assert_eq!(s.plan_head().unwrap(), head);
+        assert_ne!(archive(later, Expect::Hash(hash)).hash, Some(hash));
+        let log = s.read(&path).unwrap().unwrap().0;
+        assert!(log.starts_with(&history));
+        assert!(history.starts_with(prefix));
+        let events = crate::events::parse(&log);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].at, later);
+        assert!(
+            events
+                .iter()
+                .all(|e| matches!(&e.kind,EventKind::Archived{resource} if resource==&rid))
+        );
+    }
+
+    // Interleave exactly one competing writer after a public op has finished planning.
+    thread_local! { static BEFORE_COMMIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) }; }
+
+    pub(super) fn run_before_commit() {
+        if let Some(run) = BEFORE_COMMIT.take() {
+            run();
+        }
+    }
+
+    fn interleave(run: impl FnOnce() + 'static) {
+        BEFORE_COMMIT.set(Some(Box::new(run)));
+    }
+
+    fn setup() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "operations").unwrap();
+        (dir, store)
+    }
+
+    fn add(store: &Store, parent: Option<ItemId>) -> ItemId {
+        create_item(
+            store,
+            &Index::build(store).unwrap(),
+            NewItem {
+                title: "test todo".into(),
+                kind: Kind::Todo,
+                place: Placement::Last(parent),
+                ..Default::default()
+            },
+            "creator",
+        )
+        .unwrap()
+        .0
+    }
+
+    #[test]
+    fn competing_log_append_rejects_the_entire_stage_edit() {
+        let (_dir, s) = setup();
+        let id = add(&s, None);
+        let (item, hash) = load_item(&s, &id).unwrap();
+        let stage = &item.todo.unwrap().stages[0].id;
+        let path = DocPath::events(&id);
+        let (mut log, h) = s.read(&path).unwrap().unwrap();
+        log.extend_from_slice(b"independent event\n");
+        let writer = s.clone();
+        let observed = log.clone();
+        let seq = s.plan_head().unwrap();
+        interleave(move || {
+            writer
+                .write(&DocPath::events(&id), &observed, Expect::Hash(h), "other")
+                .unwrap();
+        });
+        assert!(
+            set_stage(
+                &s,
+                &id,
+                stage,
+                StageStatus::Done,
+                Expect::Hash(hash),
+                "stage"
+            )
+            .unwrap_err()
+            .is_stale()
+        );
+        assert_eq!(s.read(&path).unwrap().unwrap().0, log);
+        assert_eq!(load_item(&s, &id).unwrap().1, hash);
+        assert_eq!(s.plan_head().unwrap(), seq + 1);
+    }
+
+    #[test]
+    fn competing_descendant_edit_cannot_partially_delete_or_reparent() {
+        for mode in [DeleteMode::Subtree, DeleteMode::Reparent] {
+            let (_dir, s) = setup();
+            let root = add(&s, None);
+            let first = add(&s, Some(root));
+            let second = add(&s, Some(root));
+            let index = Index::build(&s).unwrap();
+            let before = s.list().unwrap();
+            let seq = s.plan_head().unwrap();
+            let writer = s.clone();
+            interleave(move || {
+                update_item(
+                    &writer,
+                    &second,
+                    ItemPatch {
+                        title: Some("concurrent edit".into()),
+                        ..Default::default()
+                    },
+                    Expect::Any,
+                    "other",
+                )
+                .unwrap();
+            });
+            assert!(
+                delete_item(&s, &index, &root, mode, "delete")
+                    .unwrap_err()
+                    .is_stale()
+            );
+            for (p, h) in before {
+                if p != DocPath::item(&second) {
+                    assert_eq!(s.read(&p).unwrap().unwrap().1, h);
+                }
+            }
+            assert_eq!(load_item(&s, &second).unwrap().0.parent, Some(root));
+            assert_eq!(load_item(&s, &first).unwrap().0.parent, Some(root));
+            assert_eq!(s.plan_head().unwrap(), seq + 1);
+        }
+    }
+
+    #[test]
+    fn reciprocal_moves_and_editor_reparents_cannot_create_a_cycle() {
+        for editor in [false, true] {
+            let (_dir, s) = setup();
+            let a = add(&s, None);
+            let b = add(&s, None);
+            let index = Index::build(&s).unwrap();
+            let writer = s.clone();
+            let (mut draft, hash) = load_item(&s, &a).unwrap();
+            draft.parent = Some(b);
+            interleave(move || {
+                move_item(
+                    &writer,
+                    &Index::build(&writer).unwrap(),
+                    &b,
+                    Placement::Last(Some(a)),
+                    Expect::Any,
+                    "other",
+                )
+                .unwrap();
+            });
+            let err = if editor {
+                save_edited_item(&s, &a, &draft.to_bytes(), hash, "editor").unwrap_err()
+            } else {
+                move_item(
+                    &s,
+                    &index,
+                    &a,
+                    Placement::Last(Some(b)),
+                    Expect::Any,
+                    "move",
+                )
+                .unwrap_err()
+            };
+            assert!(err.is_stale());
+            assert_eq!(load_item(&s, &a).unwrap().1, hash);
+            assert_eq!(load_item(&s, &b).unwrap().0.parent, Some(a));
+        }
+    }
+
+    #[test]
+    fn unchanged_editor_draft_checks_hash_at_commit() {
+        let (_dir, s) = setup();
+        let id = add(&s, None);
+        let writer = s.clone();
+        let (bytes, hash) = s.read(&DocPath::item(&id)).unwrap().unwrap();
+        interleave(move || {
+            update_item(
+                &writer,
+                &id,
+                ItemPatch {
+                    title: Some("intervening edit".into()),
+                    ..Default::default()
+                },
+                Expect::Any,
+                "other",
+            )
+            .unwrap();
+        });
+        assert!(
+            save_edited_item(&s, &id, &bytes, hash, "editor")
+                .unwrap_err()
+                .is_stale()
+        );
+        assert_eq!(load_item(&s, &id).unwrap().0.title, "intervening edit");
+    }
+
+    #[test]
+    fn child_added_after_tree_scan_invalidates_deletion() {
+        let (_dir, s) = setup();
+        let root = add(&s, None);
+        let index = Index::build(&s).unwrap();
+        let writer = s.clone();
+        interleave(move || {
+            add(&writer, Some(root));
+        });
+        assert!(
+            delete_item(&s, &index, &root, DeleteMode::Subtree, "delete")
+                .unwrap_err()
+                .is_stale()
+        );
+        let live = Index::build(&s).unwrap();
+        assert_eq!(
+            live.get(&root).unwrap().hash,
+            index.get(&root).unwrap().hash
+        );
+        assert_eq!(live.children(&root).len(), 1);
+    }
+
+    #[test]
+    fn relative_placement_guards_the_snapshot_parent() {
+        for remove in [false, true] {
+            let (_dir, s) = setup();
+            let a = add(&s, None);
+            let b = add(&s, None);
+            let p = add(&s, None);
+            let index = Index::build(&s).unwrap();
+            let hash = index.get(&a).unwrap().hash;
+            let writer = s.clone();
+            let snapshot = Index::build(&s).unwrap();
+            let a_log = s.read(&DocPath::events(&a)).unwrap();
+            let head = s.plan_head().unwrap();
+            interleave(move || {
+                if remove {
+                    delete_item(&writer, &snapshot, &b, DeleteMode::Subtree, "other").unwrap();
+                } else {
+                    move_item(
+                        &writer,
+                        &snapshot,
+                        &b,
+                        Placement::First(Some(p)),
+                        Expect::Any,
+                        "other",
+                    )
+                    .unwrap();
+                }
+            });
+            let err = move_item(
+                &s,
+                &index,
+                &a,
+                Placement::After(b),
+                Expect::Hash(hash),
+                "move",
+            )
+            .unwrap_err();
+            let current = s.read(&DocPath::item(&b)).unwrap().map(|d| d.1);
+            let stale = |err: OpError| matches!(err,OpError::Store(StoreError::Stale{path,current:h}) if path==DocPath::item(&b) && h==current);
+            assert!(stale(err));
+            let new = NewItem {
+                title: "relative".into(),
+                place: Placement::Before(b),
+                ..Default::default()
+            };
+            assert!(stale(create_item(&s, &index, new, "create").unwrap_err()));
+            assert!(stale(
+                move_item(
+                    &s,
+                    &index,
+                    &a,
+                    Placement::Before(b),
+                    Expect::Hash(hash),
+                    "move"
+                )
+                .unwrap_err()
+            ));
+            assert_eq!(s.plan_head().unwrap(), head + 2);
+            assert_eq!(load_item(&s, &a).unwrap().1, hash);
+            assert_eq!(s.read(&DocPath::events(&a)).unwrap(), a_log);
+            if !remove {
+                move_item(
+                    &s,
+                    &Index::build(&s).unwrap(),
+                    &a,
+                    Placement::After(b),
+                    Expect::Hash(hash),
+                    "move",
+                )
+                .unwrap();
+                assert_eq!(load_item(&s, &a).unwrap().0.parent, Some(p));
+            }
+        }
+    }
+
+    #[test]
+    fn last_child_creation_replans_after_a_concurrent_insert() {
+        let (_dir, s) = setup();
+        let root = add(&s, None);
+        let writer = s.clone();
+        interleave(move || {
+            add(&writer, Some(root));
+        });
+        let id = add(&s, Some(root));
+        let live = Index::build(&s).unwrap();
+        assert_eq!(live.children(&root).len(), 2);
+        assert_eq!(live.children(&root)[1], id);
+    }
+
+    #[test]
+    fn creation_checks_config_and_template_bytes() {
+        for config in [true, false] {
+            let (_dir, s) = setup();
+            let index = Index::build(&s).unwrap();
+            let writer = s.clone();
+            interleave(move || {
+                if config {
+                    let path = DocPath::config();
+                    let (mut bytes, hash) = writer.read(&path).unwrap().unwrap();
+                    bytes.extend_from_slice(b"\n# concurrent edit\n");
+                    writer
+                        .write(&path, &bytes, Expect::Hash(hash), "other")
+                        .unwrap();
+                } else {
+                    let mut w = Workflow::simple();
+                    w.name = "Changed".into();
+                    save_workflow(&writer, "simple", &w, Expect::Any, "other").unwrap();
+                }
+            });
+            let new = NewItem {
+                kind: Kind::Todo,
+                title: "create".into(),
+                workflow: (!config).then(|| "simple".into()),
+                ..Default::default()
+            };
+            assert!(
+                create_item(&s, &index, new, "create")
+                    .unwrap_err()
+                    .is_stale()
+            );
+            assert!(Index::build(&s).unwrap().entries().is_empty());
+        }
+    }
+
+    fn slot(key: &str, n: u128) -> Slot {
+        (key.parse().unwrap(), ItemId::from_parts(0, n))
+    }
+
+    #[test]
+    fn finite_key_intervals_choose_the_only_available_slot() {
+        let left = slot("A", 5);
+        let id = ItemId::from_parts(0, 3);
+        let right = slot("A0", 2);
+        assert!(
+            matches!(gap(id,Some(&left),Some(&right)),Err(OpError::Invalid(p)) if p[0].key == "position")
+        );
+        let right = slot("A00", 2);
+        assert_eq!(gap(id, Some(&left), Some(&right)).unwrap().as_str(), "A0");
+        let right = slot("00", 2);
+        assert_eq!(gap(id, None, Some(&right)).unwrap().as_str(), "0");
+    }
+
+    #[test]
+    fn full_sized_move_uses_the_boundary_only_if_the_id_fits() {
+        for can_share in [true, false] {
+            let (_dir, s) = setup();
+            let a = add(&s, None);
+            let b = add(&s, None);
+            let (moving, anchor) = if can_share {
+                (a.max(b), a.min(b))
+            } else {
+                (a.min(b), a.max(b))
+            };
+            let set_key = |id, key: &str, fill| {
+                let (mut item, hash) = load_item(&s, &id).unwrap();
+                item.position = key.parse().unwrap();
+                if fill {
+                    item.body = "x".into();
+                    let extra = MAX_DOC_BYTES as usize - item.to_bytes().len();
+                    item.body.push_str(&"x".repeat(extra));
+                    assert_eq!(item.to_bytes().len() as u64, MAX_DOC_BYTES);
+                }
+                s.write(
+                    &DocPath::item(&id),
+                    &item.to_bytes(),
+                    Expect::Hash(hash),
+                    "fixture",
+                )
+                .unwrap()
+                .hash
+                .unwrap()
+            };
+            let anchor_hash = set_key(anchor, "z", false);
+            let hash = set_key(moving, "U", true);
+            let log = s.read(&DocPath::events(&moving)).unwrap();
+            let head = s.plan_head().unwrap();
+            let result = move_item(
+                &s,
+                &Index::build(&s).unwrap(),
+                &moving,
+                Placement::After(anchor),
+                Expect::Hash(hash),
+                "move",
+            );
+            if can_share {
+                result.unwrap();
+                let live = Index::build(&s).unwrap();
+                assert_eq!(live.roots(), &[anchor, moving]);
+                assert_eq!(live.get(&moving).unwrap().position.as_str(), "z");
+                assert_eq!(
+                    s.read(&DocPath::item(&moving)).unwrap().unwrap().0.len() as u64,
+                    MAX_DOC_BYTES
+                );
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(OpError::Store(StoreError::TooLarge { .. }))
+                ));
+                assert_eq!(s.plan_head().unwrap(), head);
+                assert_eq!(load_item(&s, &moving).unwrap().1, hash);
+            }
+            assert_eq!(load_item(&s, &anchor).unwrap().1, anchor_hash);
+            assert_eq!(s.read(&DocPath::events(&moving)).unwrap(), log);
+        }
+    }
+
+    #[test]
+    fn create_after_a_long_external_anchor() {
+        let (_dir, s) = setup();
+        let anchor = add(&s, None);
+        let (mut item, hash) = load_item(&s, &anchor).unwrap();
+        item.position = "z".repeat(200_000).parse().unwrap();
+        let bytes = item.to_bytes();
+        s.write(
+            &DocPath::item(&anchor),
+            &bytes,
+            Expect::Hash(hash),
+            "fixture",
+        )
+        .unwrap();
+        let new = NewItem {
+            title: "after long anchor".into(),
+            place: Placement::After(anchor),
+            ..Default::default()
+        };
+        let (id, _) = create_item(&s, &Index::build(&s).unwrap(), new, "create").unwrap();
+        assert_eq!(Index::build(&s).unwrap().roots(), &[anchor, id]);
+        assert_eq!(s.read(&DocPath::item(&anchor)).unwrap().unwrap().0, bytes);
+    }
+
+    #[test]
+    fn reparent_assigns_size_limited_children_as_a_group() {
+        for feasible in [true, false] {
+            let (_dir, s) = setup();
+            let parent = add(&s, None);
+            let root = add(&s, Some(parent));
+            let mut ids = std::array::from_fn::<_, 4, _>(|_| add(&s, Some(parent)));
+            ids.sort();
+            let [right, second, low, high] = ids;
+            let (left, first) = if feasible { (low, high) } else { (high, low) };
+            for (id, p, key, full) in [
+                (left, parent, "A", false),
+                (root, parent, "B", false),
+                (right, parent, "C", false),
+                (first, root, "A", true),
+                (second, root, "C", true),
+            ] {
+                let (mut item, hash) = load_item(&s, &id).unwrap();
+                item.parent = Some(p);
+                item.position = key.parse().unwrap();
+                if full {
+                    item.body = "x".into();
+                    let extra = MAX_DOC_BYTES as usize - item.to_bytes().len();
+                    item.body.push_str(&"x".repeat(extra));
+                }
+                s.write(
+                    &DocPath::item(&id),
+                    &item.to_bytes(),
+                    Expect::Hash(hash),
+                    "fixture",
+                )
+                .unwrap();
+            }
+            let index = Index::build(&s).unwrap();
+            assert_eq!(index.children(&parent), &[left, root, right]);
+            assert_eq!(index.children(&root), &[first, second]);
+            let before = s.list().unwrap();
+            let head = s.plan_head().unwrap();
+            let histories =
+                [first, second].map(|id| s.read(&DocPath::events(&id)).unwrap().unwrap().0);
+            let result = delete_item(&s, &index, &root, DeleteMode::Reparent, "reparent");
+            if !feasible {
+                assert!(matches!(
+                    result,
+                    Err(OpError::Store(StoreError::TooLarge { .. }))
+                ));
+                assert_eq!(s.list().unwrap(), before);
+                assert_eq!(s.plan_head().unwrap(), head);
+                continue;
+            }
+            let changes = result.unwrap();
+            assert_eq!(
+                changes.iter().map(|c| c.path.clone()).collect::<Vec<_>>(),
+                [first, second, root].map(|id| DocPath::item(&id))
+            );
+            let live = Index::build(&s).unwrap();
+            assert_eq!(live.children(&parent), &[left, first, second, right]);
+            for (id, key, history) in [(first, "A", &histories[0]), (second, "B", &histories[1])] {
+                let (item, _) = load_item(&s, &id).unwrap();
+                assert_eq!(item.parent, Some(parent));
+                assert_eq!(item.position.as_str(), key);
+                assert_eq!(item.to_bytes().len() as u64, MAX_DOC_BYTES);
+                let log = s.read(&DocPath::events(&id)).unwrap().unwrap().0;
+                let appended = log.strip_prefix(history.as_slice()).unwrap();
+                let events = crate::events::parse(appended);
+                assert_eq!(events.len(), 1);
+                assert!(matches!(events[0].kind,EventKind::Moved{parent:p} if p==Some(parent)));
+            }
+            assert!(s.read(&DocPath::item(&root)).unwrap().is_none());
+            assert!(s.read(&DocPath::events(&root)).unwrap().is_none());
+            for id in [left, right, parent] {
+                assert_eq!(index.get(&id).unwrap().hash, live.get(&id).unwrap().hash);
+            }
+            assert_eq!(s.plan_head().unwrap(), head + 6);
+        }
+    }
+
+    #[test]
+    fn bounded_key_can_shorten_an_interior_key_when_neither_neighbour_fits() {
+        let window = PositionWindow {
+            left: Some(slot("9zz", 5)),
+            right: Some(slot("A00", 2)),
+        };
+        assert_eq!(
+            window
+                .least_key(ItemId::from_parts(0, 3), 1)
+                .unwrap()
+                .as_str(),
+            "A"
+        );
+    }
+
+    #[test]
+    fn least_slot_prefers_an_interior_key_to_a_legal_upper_tie() {
+        let window = PositionWindow {
+            left: Some(slot("A", 5)),
+            right: Some(slot("C", 4)),
+        };
+        let id = ItemId::from_parts(0, 3);
+        assert_eq!(window.least_key(id, 1).unwrap().as_str(), "B");
+        assert_eq!(window.least_key(id, 2).unwrap().as_str(), "A0");
+    }
+
+    #[test]
+    fn reparent_gap_has_room_for_children_in_descending_id_order() {
+        let mut left = slot("A", 60);
+        let right = slot("B00", 1);
+        for n in (2..60).rev() {
+            let id = ItemId::from_parts(0, n);
+            let next = (gap(id, Some(&left), Some(&right)).unwrap(), id);
+            assert!(left < next && next < right);
+            left = next;
+        }
+    }
 }

@@ -995,6 +995,8 @@ pub fn load_item(store: &Store, id: &ItemId) -> Result<(Item, Hash), OpError>;
 pub fn create_item(store: &Store, index: &Index, new: NewItem, actor: &str) -> Result<(ItemId, Change), OpError>;
 pub fn update_item(store: &Store, id: &ItemId, patch: ItemPatch, expect: Expect, actor: &str)
     -> Result<Change, OpError>;
+pub fn save_edited_item(store: &Store, id: &ItemId, bytes: &[u8], expected: Hash, actor: &str)
+    -> Result<Option<Change>, OpError>;
 pub fn move_item(store: &Store, index: &Index, id: &ItemId, to: Placement, expect: Expect, actor: &str)
     -> Result<Change, OpError>;
 pub fn delete_item(store: &Store, index: &Index, id: &ItemId, mode: DeleteMode, actor: &str)
@@ -1066,6 +1068,15 @@ Rules of the index:
 
 Rules of the ops:
 
+* `save_edited_item` accepts the complete edited item file and checks the source hash. A
+  byte-identical valid draft returns `Ok(None)` and leaves even noncanonical source bytes,
+  timestamps and the journal untouched. A saved edit returns `Ok(Some(change))` for the item
+  file. A changed draft must keep the filename id; a changed parent must exist and its
+  live ancestor chain must be acyclic and exclude the edited item. Set `updated`, normalize and
+  validate as for other writes. Preserve representable edited fields, including TOML extensions,
+  and the exact body. Append the §4.6 events for retained stages whose status changed, todo state
+  transitions, a changed parent, and resources gaining or changing an archive. Ordinary text or
+  extension edits add no event. Stale and invalid drafts leave the item and log unchanged.
 * Each op loads the doc, changes it, sets `updated`, normalizes, validates (`OpError::Invalid`),
   saves with the caller's `expect` and appends the matching event of §4.6 to the item's event
   log. An op that has no matching event type (a new title, a stage rename) appends none. A stale
@@ -1076,6 +1087,12 @@ Rules of the ops:
   hand-written keys, using a neighbour's key may still put the item in the exact place by id.
   If no valid key can put that id there without reordering other items, return `Invalid` for
   `position` before writing. Do not silently place the item elsewhere.
+  `Before` and `After` refer to the anchor under its parent in the caller's index. If it
+  disappeared or changed parent, return `Stale` for the anchor; guard that relationship
+  through commit, including after any replan.
+  If the usual position key makes the normalized item too large, use a shorter fitting key
+  (including a neighbour's key when the id fits) before rejecting it for size. This also
+  applies to children positioned during reparenting.
 * `move_item` refuses to put an item under itself or a descendant (`Cycle`). `delete_item` with
   `DeleteMode::Subtree` deletes descendants too; `DeleteMode::Reparent` moves the children to
   the deleted item's parent, in its place, first. Both also delete the event logs. The returned
@@ -1085,7 +1102,8 @@ Rules of the ops:
   before changing children or logs; a stale delete must leave the subtree intact.
 * `set_cancelled(false)` reopens a todo; its state is then derived again (§4.3).
 * `remove_resource` leaves an archived blob in the store. `set_archive` sets `archive` and
-  `archived_at`, and the resource's title to `title` when it has none.
+  `archived_at`, and the resource's title to `title` when it has none. Re-recording the same
+  blob in the same recorded second adds no archive event; refreshing it in a later second does.
 * `save_workflow` creates or replaces `workflows/<slug>.toml`; existing todos are not changed
   (D8). `list_workflows` leaves out files that do not parse.
 
@@ -1676,8 +1694,10 @@ noted server [--config FILE] hash-password | token create NAME | token revoke NA
 * `rm` refuses an item that has children unless `-r` (`--recursive`) is given.
 * `tick` marks the given stage done; without `STAGE` it marks the first stage that is not done
   or skipped.
-* `edit` opens `$VISUAL`, `$EDITOR` or `vi` on the item file and re-validates on exit; an
-  invalid file is reported and reopened on request.
+* `edit` and the TUI editor capture the source hash and open `$VISUAL`, `$EDITOR` or `vi` on a
+  temporary copy of the complete item file. On exit they submit its bytes and the captured hash
+  to `save_edited_item`. Invalid or stale edits leave the real item and its log unchanged; an
+  invalid draft is reported and reopened on request.
 * `archive` without a flag archives every link of the item that has no archived copy; `--url`
   only that link; `--all` every link again.
 * `conflicts` without a subcommand is `conflicts list`.
