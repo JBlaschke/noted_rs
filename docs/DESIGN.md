@@ -981,6 +981,10 @@ impl Index {
     pub fn resolve(&self, reference: &str) -> Result<ItemId, RefError>;   // REF of §6
 }
 
+// todo.rs
+pub fn date_in_zone(now: jiff::Timestamp, zone: &jiff::tz::TimeZone) -> jiff::civil::Date;
+pub fn local_date(now: jiff::Timestamp) -> jiff::civil::Date;
+
 // index/todos.rs
 pub enum BoardState { NotStarted, InProgress, Blocked, Done, Cancelled }
 pub fn board_state(entry: &Entry) -> Option<BoardState>;
@@ -2268,7 +2272,7 @@ says; this is how it is drawn.
   region with the keys, the current tab, links, the border of an open prompt) cyan. With a
   non-empty `NO_COLOR` no colour is sent, only bold, dim and underline. Nothing is told by
   colour alone: the glyph or the text says it too, and every snapshot has to be readable
-  without styles.
+  without styles. A due date is overdue when it is before today in the laptop’s time zone.
 * **Text.** Text is wrapped between words by display width; a word longer than the line is
   cut at a grapheme boundary. In a rendered body headings are bold, code is dim, and the
   continuation lines of a list item or a quote keep their indent. A `noted:` link shows as
@@ -2549,6 +2553,7 @@ allow_private = false
     todo `Not started`, `In progress`, `Blocked`, `Done`, `Cancelled`, by the rule of the
     board (§10.2). The colour (`--muted`,
     `--info`, `--bad`, `--ok`, `--warn`) repeats what the glyph and the words say.
+    A due date is overdue when it is before today in the server’s time zone.
   * The stylesheet is written as `assets/css/base.css` (tokens, frame, components, forms),
     `board.css`, `item.css`, `tree.css` and `pages.css`, and served as the one
     `/static/app.css`, the files joined in this order.

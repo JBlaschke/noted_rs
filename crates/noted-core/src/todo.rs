@@ -4,6 +4,16 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// Returns the civil date of an instant in the given time zone.
+pub fn date_in_zone(now: jiff::Timestamp, zone: &jiff::tz::TimeZone) -> jiff::civil::Date {
+    zone.to_datetime(now).date()
+}
+
+/// Returns the civil date on this machine, using UTC if its time zone is unknown.
+pub fn local_date(now: jiff::Timestamp) -> jiff::civil::Date {
+    date_in_zone(now, &jiff::tz::TimeZone::system())
+}
+
 /// The state of a todo. Only `Cancelled` is authoritative when stored; the others are derived
 /// from the stages (§4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -241,6 +251,24 @@ mod tests {
                 })
                 .collect(),
         )
+    }
+
+    #[test]
+    fn civil_dates_cross_local_midnight() {
+        for (hour, before, after) in [
+            (9, "2026-12-14T14:59:59Z", "2026-12-14T15:00:00Z"),
+            (-8, "2026-12-15T07:59:59Z", "2026-12-15T08:00:00Z"),
+        ] {
+            let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(hour));
+            assert_eq!(
+                date_in_zone(before.parse().unwrap(), &zone),
+                jiff::civil::date(2026, 12, 14)
+            );
+            assert_eq!(
+                date_in_zone(after.parse().unwrap(), &zone),
+                jiff::civil::date(2026, 12, 15)
+            );
+        }
     }
 
     #[test]
