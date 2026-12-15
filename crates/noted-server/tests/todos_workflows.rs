@@ -46,11 +46,18 @@ impl Browser {
             dir.path(),
         );
         let store = Store::open(dir.path()).unwrap();
+        let config = noted_server::ServerConfig {
+            users: vec![noted_server::config::UserEntry {
+                name: "fixture-editor".into(),
+                password_hash: noted_server::auth::hash_password("fake-fixture-password").unwrap(),
+            }],
+            ..Default::default()
+        };
         let app = router(
             AppState::new(&ServeConfig {
                 store: store.clone(),
                 bind: "127.0.0.1:0".into(),
-                config: Default::default(),
+                config,
                 allow_hosts: vec![],
                 open_browser: false,
             })
@@ -59,13 +66,18 @@ impl Browser {
         let response = app
             .clone()
             .oneshot(
-                Request::get("/todos")
+                Request::post("/login")
                     .header("host", "localhost")
-                    .body(Body::empty())
+                    .header("origin", "http://localhost")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(
+                        "name=fixture-editor&password=fake-fixture-password",
+                    ))
                     .unwrap(),
             )
             .await
             .unwrap();
+        assert_eq!(response.status(), 303);
         let cookie = response.headers()[header::SET_COOKIE]
             .to_str()
             .unwrap()
@@ -231,7 +243,19 @@ async fn native_status_done_and_json_round_trip() {
     let row = page.select(".stage-row");
     let mut status = Form::read(row.clone(), "form:has(select) button");
     status.set("status", 0, "blocked");
+    let seq = b.store.head_seq();
+    let mut forged = status.clone();
+    forged.set("csrf", 0, "fake-wrong-token");
+    b.post(&forged, 403, false).await;
+    assert_eq!(seq, b.store.head_seq());
     let redirect = b.post(&status, 303, false).await;
+    let changes = b
+        .store
+        .changes_since(seq, limits::MAX_CHANGE_PAGE)
+        .unwrap()
+        .changes;
+    assert!(!changes.is_empty());
+    assert!(changes.iter().all(|c| c.actor == "fixture-editor"));
     assert_eq!(
         redirect.headers()["location"].to_str().unwrap(),
         status.action.split("/stages/").next().unwrap()
@@ -360,6 +384,13 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
     b.post(&changed, 303, false).await;
     let page = b.get(template).await;
     assert!(page.select("input[value=Review]").exists());
+    let workflow = ops::load_workflow(&b.store, "simple").unwrap().unwrap().0;
+    assert_eq!(workflow.stages.len(), 2);
+    assert_eq!(workflow.stages[0].name, "Done");
+    assert_eq!(
+        workflow.stages[1].description.as_deref(),
+        Some("Check twice")
+    );
     assert_eq!(ops::load_item(&b.store, &id).unwrap(), old);
     let stale = text(b.post(&initial, 409, false).await).await;
     assert!(stale.contains("Review") && stale.contains("Submitted workflow"));

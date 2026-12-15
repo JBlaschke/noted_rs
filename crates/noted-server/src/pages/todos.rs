@@ -347,48 +347,102 @@ async fn submit(
 ) -> Result<Response, PageError> {
     let id = id.parse().map_err(|_| PageError::NotFound)?;
     let remote = state.has_remote();
-    state.blocking(move |store, _| {
-        let snapshot = current(store, &id)?;
-        let error = |status, message: String, current: Option<&(Item, Hash)>| {
-            let (url, fields) = form.fields(id);
-            let frame = Layout {title:"Todo", user:Some(&user), tab:Some(Tab::Todos), has_remote:remote};
-            let content = html! {
-                p { (message) } h2 { "Submitted change" }
-                form method="post" action=(url) {
-                    (layout::csrf_field(&user)) input name="hash" type="hidden" value=[form.hash()];
-                    @for (key, value) in fields { label { (key) input name=(key) value=(value); } }
-                    button { "Submit" }
-                }
-                h2 { "Current version" }
-                @if let Some((item, hash)) = current { h3 { (&item.title) } (stage_controls(&user, item, *hash)) }
-                @else { p { "item does not exist" } }
-            };
-            (status, layout::page(&frame, content)).into_response()
+    state
+        .blocking(move |store, _| submit_change(store, &user, remote, id, &form, json))
+        .await
+}
+
+fn submit_change(
+    store: &Store,
+    user: &SignedIn,
+    remote: bool,
+    id: ItemId,
+    form: &Submission,
+    json: bool,
+) -> Result<Response, PageError> {
+    let snapshot = current(store, &id)?;
+    let error = |status, message: String, current: Option<&(Item, Hash)>| {
+        let (url, fields) = form.fields(id);
+        let frame = Layout {
+            title: "Todo",
+            user: Some(user),
+            tab: Some(Tab::Todos),
+            has_remote: remote,
         };
-        let Some(hash) = form.hash().and_then(|h| h.parse().ok()) else {
-            return Ok(error(StatusCode::UNPROCESSABLE_ENTITY, "invalid item hash".into(), snapshot.as_ref()));
-        };
-        let Some((item, _)) = snapshot.as_ref().filter(|(_, h)| *h == hash) else {
-            return Ok(error(StatusCode::CONFLICT, "item changed".into(), snapshot.as_ref()));
-        };
-        if let Err(e) = form.apply(store, item, hash, &user.actor) {
-            if e.is_stale() { return Ok(error(StatusCode::CONFLICT, e.to_string(), current(store, &id)?.as_ref())); }
-            if matches!(e, OpError::Invalid(_) | OpError::LastStage | OpError::UnknownStage{..} | OpError::NotATodo(_)) {
-                return Ok(error(StatusCode::UNPROCESSABLE_ENTITY, e.to_string(), snapshot.as_ref()));
+        let content = html! {
+            p { (message) } h2 { "Submitted change" }
+            p { "Submitted version: " (form.hash().unwrap_or("missing")) }
+            form method="post" action=(url) {
+                (layout::csrf_field(user)) input name="hash" type="hidden" value=[current.map(|(_, h)| h)];
+                @for (key, value) in fields { label { (key) input name=(key) value=(value); } }
+                button disabled[current.is_none()] { "Apply to current version" }
             }
-            return Err(e.into());
+            h2 { "Current version" }
+            @if let Some((item, hash)) = current { h3 { (&item.title) } (stage_controls(user, item, *hash)) }
+            @else { p { "item does not exist" } }
+        };
+        (status, layout::page(&frame, content)).into_response()
+    };
+    let Some(hash) = form.hash().and_then(|h| h.parse().ok()) else {
+        return Ok(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid item hash".into(),
+            snapshot.as_ref(),
+        ));
+    };
+    let Some((item, _)) = snapshot.as_ref().filter(|(_, h)| *h == hash) else {
+        return Ok(error(
+            StatusCode::CONFLICT,
+            "item changed".into(),
+            snapshot.as_ref(),
+        ));
+    };
+    if let Err(e) = form.apply(store, item, hash, &user.actor) {
+        if e.is_stale() {
+            return Ok(error(
+                StatusCode::CONFLICT,
+                e.to_string(),
+                current(store, &id)?.as_ref(),
+            ));
         }
-        if json && let Submission::Status(sid, _) = &form {
-            let latest = current(store, &id)?;
-            if let Some((item, hash)) = &latest && let Some(todo) = &item.todo
-                && let Some(stage) = todo.stages.iter().find(|s| s.id == *sid) {
-                return Ok(Json(StageAnswer {hash:*hash, stage:sid.clone(), status:stage.status,
-                    state:todo.derived_state(), progress:todo.progress()}).into_response());
-            }
-            return Ok(error(StatusCode::CONFLICT, "stage no longer exists".into(), latest.as_ref()));
+        if matches!(
+            e,
+            OpError::Invalid(_)
+                | OpError::Store(noted_core::StoreError::TooLarge { .. })
+                | OpError::LastStage
+                | OpError::UnknownStage { .. }
+                | OpError::NotATodo(_)
+        ) {
+            return Ok(error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                e.to_string(),
+                snapshot.as_ref(),
+            ));
         }
-        Ok(Redirect::to(&format!("/items/{id}")).into_response())
-    }).await
+        return Err(e.into());
+    }
+    if json && let Submission::Status(sid, _) = form {
+        let latest = current(store, &id)?;
+        if let Some((item, hash)) = &latest
+            && let Some(todo) = &item.todo
+            && let Some(stage) = todo.stages.iter().find(|s| s.id == *sid)
+        {
+            return Ok(Json(StageAnswer {
+                hash: *hash,
+                stage: sid.clone(),
+                status: stage.status,
+                state: todo.derived_state(),
+                progress: todo.progress(),
+            })
+            .into_response());
+        }
+        return Ok(error(
+            StatusCode::CONFLICT,
+            "stage no longer exists".into(),
+            latest.as_ref(),
+        ));
+    }
+    Ok(Redirect::to(&format!("/items/{id}")).into_response())
 }
 
 /// Sets a stage status, optionally returning the stored snapshot as JSON.

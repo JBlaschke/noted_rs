@@ -73,10 +73,10 @@ impl WorkflowForm {
         }
     }
 }
-fn editor(user: &SignedIn, slug: &str, form: &WorkflowForm) -> Html {
+fn editor(user: &SignedIn, slug: &str, form: &WorkflowForm, version: Option<Hash>) -> Html {
     html! {
         form method="post" action=(format!("/workflows/{slug}")) {
-            (layout::csrf_field(user)) input type="hidden" name="hash" value=[form.hash.as_deref()];
+            (layout::csrf_field(user)) input type="hidden" name="hash" value=[version];
             label { "Name" input name="name" value=(&form.name); }
             label { "Description" textarea name="description" { (&form.description) } }
             @for i in 0..=form.stage_name.len().max(form.stage_description.len()) {
@@ -142,7 +142,12 @@ pub async fn show(
         .await?;
     Ok(layout::page(
         &frame(&user, &state, &slug),
-        editor(&user, &slug, &WorkflowForm::from_current(current.as_ref())),
+        editor(
+            &user,
+            &slug,
+            &WorkflowForm::from_current(current.as_ref()),
+            current.map(|(_, hash)| hash),
+        ),
     )
     .into_response())
 }
@@ -155,38 +160,91 @@ pub async fn save(
 ) -> Result<Response, PageError> {
     validate_slug(&slug)?;
     let remote = state.has_remote();
-    state.blocking(move |store, _| {
-        let current = ops::load_workflow(store, &slug)?;
-        let error = |status, message:String, current:Option<&(Workflow,Hash)>| {
-            let frame = Layout {title:&slug, user:Some(&user), tab:Some(Tab::Workflows), has_remote:remote};
-            let content = html! {
-                p { (message) } h2 { "Submitted workflow" } (editor(&user, &slug, &form))
-                h2 { "Current workflow" }
-                @if let Some((workflow, _)) = current { pre { (String::from_utf8_lossy(&workflow.to_bytes())) } }
-                @else { p { "workflow does not exist" } }
-            };
-            (status, layout::page(&frame, content)).into_response()
+    state
+        .blocking(move |store, _| save_template(store, &user, remote, &slug, &form))
+        .await
+}
+
+fn save_template(
+    store: &noted_core::Store,
+    user: &SignedIn,
+    remote: bool,
+    slug: &str,
+    form: &WorkflowForm,
+) -> Result<Response, PageError> {
+    let current = ops::load_workflow(store, slug)?;
+    let error = |status, message: String, current: Option<&(Workflow, Hash)>| {
+        let frame = Layout {
+            title: slug,
+            user: Some(user),
+            tab: Some(Tab::Workflows),
+            has_remote: remote,
         };
-        let hash = match form.hash.as_deref().filter(|s| !s.is_empty()).map(str::parse::<Hash>).transpose() {
-            Ok(hash) => hash,
-            Err(e) => return Ok(error(StatusCode::UNPROCESSABLE_ENTITY, e.to_string(), current.as_ref())),
+        let content = html! {
+            p { (message) } h2 { "Submitted workflow" }
+            p { "Submitted version: " (form.hash.as_deref().unwrap_or("new workflow")) }
+            (editor(user, slug, form, current.map(|(_,h)|*h)))
+            h2 { "Current workflow" }
+            @if let Some((workflow, _)) = current { pre { (String::from_utf8_lossy(&workflow.to_bytes())) } }
+            @else { p { "workflow does not exist" } }
         };
-        if current.as_ref().map(|(_, h)| *h) != hash {
-            return Ok(error(StatusCode::CONFLICT, "workflow changed".into(), current.as_ref()));
+        (status, layout::page(&frame, content)).into_response()
+    };
+    let hash = match form
+        .hash
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(str::parse::<Hash>)
+        .transpose()
+    {
+        Ok(hash) => hash,
+        Err(e) => {
+            return Ok(error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                e.to_string(),
+                current.as_ref(),
+            ));
         }
-        let workflow = form.workflow();
-        // Compare the editable values: even an explicitly empty optional description
-        // and a missing one look the same when their form comes back from the browser.
-        let unchanged = current.is_some() && WorkflowForm::from_current(current.as_ref()).workflow() == workflow;
-        if !unchanged && let Err(e) = ops::save_workflow(store, &slug, &workflow, hash.map_or(Expect::Absent,Expect::Hash), &user.actor) {
-            if e.is_stale() {
-                return Ok(error(StatusCode::CONFLICT, e.to_string(), ops::load_workflow(store, &slug)?.as_ref()));
-            }
-            if matches!(e, ops::OpError::Invalid(_)) {
-                return Ok(error(StatusCode::UNPROCESSABLE_ENTITY, e.to_string(), current.as_ref()));
-            }
-            return Err(e.into());
+    };
+    if current.as_ref().map(|(_, h)| *h) != hash {
+        return Ok(error(
+            StatusCode::CONFLICT,
+            "workflow changed".into(),
+            current.as_ref(),
+        ));
+    }
+    let workflow = form.workflow();
+    // Compare the editable values: even an explicitly empty optional description
+    // and a missing one look the same when their form comes back from the browser.
+    let unchanged =
+        current.is_some() && WorkflowForm::from_current(current.as_ref()).workflow() == workflow;
+    if !unchanged
+        && let Err(e) = ops::save_workflow(
+            store,
+            slug,
+            &workflow,
+            hash.map_or(Expect::Absent, Expect::Hash),
+            &user.actor,
+        )
+    {
+        if e.is_stale() {
+            return Ok(error(
+                StatusCode::CONFLICT,
+                e.to_string(),
+                ops::load_workflow(store, slug)?.as_ref(),
+            ));
         }
-        Ok(Redirect::to(&format!("/workflows/{slug}")).into_response())
-    }).await
+        if matches!(
+            e,
+            ops::OpError::Invalid(_) | ops::OpError::Store(noted_core::StoreError::TooLarge { .. })
+        ) {
+            return Ok(error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                e.to_string(),
+                current.as_ref(),
+            ));
+        }
+        return Err(e.into());
+    }
+    Ok(Redirect::to(&format!("/workflows/{slug}")).into_response())
 }
