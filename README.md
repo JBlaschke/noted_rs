@@ -1,0 +1,310 @@
+# noted
+
+`noted` keeps notes, todos and activity in plain files. Notes and todos share one tree, and
+each todo can have its own checklist of stages. Use the terminal UI on your laptop, even
+offline, and the web dashboard on your phone when online. One binary provides the CLI, terminal
+UI, dashboard and sync server.
+
+## Install
+
+**From source:** Install Rust 1.88 or newer and a C toolchain (for `ring`). From the root of a
+checkout of this repository, run:
+
+```sh
+cargo install --locked --path crates/noted
+noted --version
+```
+
+Put Cargo's bin directory (usually `$HOME/.cargo/bin`) on your `PATH`. To build without installing,
+use `cargo build --locked --release -p noted`; the binary is `target/release/noted`.
+
+**From a release:** On the [Releases page](https://github.com/JBlaschke/noted_rs/releases), download
+the archive for your OS and CPU and its published SHA-256 checksum. Check the archive's digest
+against the published value before extracting it (`sha256sum` on Linux or `shasum -a 256` on
+macOS). From the directory containing the extracted `noted` binary, install it and check it runs:
+
+```sh
+sudo install -m 0755 ./noted /usr/local/bin/noted
+noted --version
+```
+
+## Quick start: clone, edit offline, sync back
+
+First seed the authoritative store. Choose one setup:
+
+- **Local rehearsal:** Use two laptop terminals. In the first (acting as the server), run the
+  commands below. Use a new directory, or choose another name if `noted-demo-server` already
+  exists. This unauthenticated server is for this machine only.
+
+  ```sh
+  noted init "$HOME/noted-demo-server" --name Demo
+  cd "$HOME/noted-demo-server"
+  noted add 'Trip planning'
+  noted add --parent '@Trip planning' --todo 'Book train'
+  noted serve --bind 127.0.0.1:7890
+  ```
+
+  Leave it running. Check that `http://127.0.0.1:7890/todos` opens in a browser on the same machine
+  and lists **Book train**. That browser stands in for the phone.
+- **Real phone:** Follow [Run a server behind TLS](#run-a-server-behind-tls), which seeds the same
+  example. Continue once the public HTTPS dashboard is reachable from your phone, you can sign
+  in, and you have the laptop device token.
+
+### 1. Clone onto the laptop
+
+In the **other laptop terminal**, choose a fresh destination (do not run `noted init` there).
+For the rehearsal, press Enter at the token prompt. For the deployed server, replace the URL
+with its public HTTPS origin and paste the device token at the hidden prompt.
+
+```sh
+noted clone http://127.0.0.1:7890 "$HOME/noted-demo-laptop"
+cd "$HOME/noted-demo-laptop"
+noted tree
+```
+
+Run the remaining laptop commands from this directory. In `.noted/local.toml` on the **laptop**,
+set `auto_sync = false` inside the existing `[remote]` table; keep the URL and other settings.
+This disables TUI sync at startup, on its timer, and after local changes. It does not disable
+manual sync or affect the dashboard. Set it before opening the TUI for the exercise.
+
+### 2. Make one edit on each device
+
+Disconnect the laptop from the server (or leave auto-sync off for the loopback rehearsal).
+Open the terminal UI:
+
+```sh
+noted tui
+```
+
+Press `1` for Tree. Select **Trip planning**, expand it with `l` if necessary, and select
+**Book train** using the arrow keys. Press `r`, replace the title with **Book night train**,
+and press Enter to save. The laptop now has the new title but the stage is still open.
+
+On the **online phone** (or the local browser in the rehearsal), open **Todos** in the dashboard.
+Find **Book train** and press the **Done** button for its sole stage. This ordinary dashboard
+edit saves directly to the server. The phone still sees the old title; the laptop still has its
+own rename and no stage change. If the completed todo disappears from the open list, use Tree
+or the All filter to find it again.
+
+### 3. Reconnect and sync once on the laptop
+
+Press `u` once in the TUI and wait for sync to finish, **or** quit with `q` and run this once
+from the laptop store:
+
+```sh
+noted sync
+```
+
+That one action pulls the phone's stage change, merges it with the offline rename and pushes the
+combined result. The laptop tree and the phone dashboard (refresh if needed) now show **Book
+night train** with progress **1/1**. There is no sync action on the phone.
+
+### Recover a conflict
+
+If both sides edit the same field differently, the server value wins and `noted sync` reports a
+parked conflict. The complete local version is saved in `.noted/conflicts/` on the laptop. Run
+`noted conflicts list`, then `noted conflicts show ID` with the listed conflict ID to compare the
+parked versions. Choose one:
+
+- `noted conflicts restore ID` replaces the current local document with the **whole** parked
+  version and clears the conflict. Review before doing this: it can replace unrelated changes
+  already merged into that document. Sync again to send the new local edit to the server.
+- `noted conflicts drop ID` discards the parked copy and leaves the current document as it is.
+
+## Organize your notes and todos
+
+Run item commands in a store, such as the laptop clone above. The CLI also accepts `--store DIR`
+if you are working elsewhere. A `REF` is an item ID, a unique ID prefix of at least six characters,
+or `@words` matching exactly one title. Quote references with spaces.
+
+Notes and todos can both contain child notes or todos. The tree rolls up the stages of
+non-cancelled todos in each subtree. Done and skipped stages count toward completion; a todo
+with all stages done or skipped is complete. The TUI's Todos view (`2`) lists todos from across
+the tree, and `?` shows the current view's keys.
+
+Create a reusable checklist with `noted workflow new trip`. In the editor that opens, replace
+the draft with this TOML and save:
+
+```toml
+name = "Trip checklist"
+
+[[stages]]
+name = "Pick a route"
+
+[[stages]]
+name = "Buy tickets"
+
+[[stages]]
+name = "Pack"
+```
+
+```sh
+noted add --parent '@Trip planning' --workflow trip 'Prepare for trip'
+noted todo set '@Prepare for trip' 1 in_progress
+noted todo tick '@Prepare for trip' 1
+noted tree
+```
+
+Stage names are yours to choose; stage statuses are `not_started`, `in_progress`, `blocked`,
+`done` and `skipped`. Todos copy their stages when created. Later workflow edits affect future
+todos only. Without a custom workflow, a new store uses `simple`, with one stage named **Done**.
+
+Use `noted edit REF` or the TUI's `e` to edit an item's Markdown body in `$VISUAL`, `$EDITOR` or
+`vi`. Use a Markdown link like `[trip notes](noted:ITEM_ID)` to link to another item by its stable
+ID. To attach an external link and save a copy, for example:
+
+```sh
+noted link '@Trip planning' https://example.org/ --title 'Example resource'
+noted archive '@Trip planning' --url https://example.org/
+```
+
+Archiving fetches the URL from the machine running the command; it requires network access.
+Archived HTML is saved with scripts removed; other media such as PDFs are saved as fetched.
+The original URL stays attached, and the saved copy can sync with the item.
+
+## Files in a store
+
+| Path | What's in it |
+| --- | --- |
+| `items/ID.md` | Markdown body after `+++`-delimited TOML front matter. The stable ID, `parent` and `position` describe the tree without nested directories. |
+| `noted.toml`, `workflows/SLUG.toml` | Shared TOML settings and reusable stage templates. |
+| `items/ID.events.jsonl` | Item activity, one JSON object per line. |
+| `blobs/` | Archive bytes keyed by SHA-256, with JSON descriptions. |
+| `.noted/` | Private per-store state on this device: local TOML settings, credentials, the JSON Lines change journal, JSON sync state and parked conflicts. It does not sync. |
+
+Use the CLI's `--json` output for scripts (`noted tree --json`, for example). See
+[the format specification](docs/DESIGN.md#4-store-format-schema-1) for details.
+
+## Run a server behind TLS
+
+These steps use a **Linux server with systemd**. Use a DNS name you control in place of
+`notes.example.org`, with DNS pointing at the TLS proxy. Install the binary at
+`/usr/local/bin/noted` and obtain the `deploy/` examples from the matching source checkout.
+Run the following in an admin terminal on the **server**, from that checkout's root. Create the
+dedicated system account once (skip `useradd` if the `noted` service user already exists):
+
+```sh
+sudo useradd --system --user-group --home-dir /var/lib/noted --shell /usr/sbin/nologin noted
+sudo install -d -m 0700 -o noted -g noted /var/lib/noted
+sudo -u noted /usr/local/bin/noted init /var/lib/noted --name Demo
+sudo -u noted /usr/local/bin/noted add --store /var/lib/noted 'Trip planning'
+sudo -u noted /usr/local/bin/noted add --store /var/lib/noted --parent '@Trip planning' --todo 'Book train'
+```
+
+**Dashboard users:** In the server terminal, run the password hashing command and type a strong
+password at its hidden prompt. Keep the password for phone sign-in.
+
+```sh
+/usr/local/bin/noted server hash-password
+```
+
+Create `/var/lib/noted/.noted/server.toml` owned by `noted:noted`, mode `0600`. For a fresh setup,
+create the empty file with the command below, then edit it with `sudoedit`. Put the actual public
+HTTPS origin and the generated password hash into this TOML. `base_url` belongs at the top level
+(above `[[users]]`); it enables secure browser cookies and matches the proxy's public origin.
+
+```sh
+sudo install -m 0600 -o noted -g noted /dev/null /var/lib/noted/.noted/server.toml
+sudoedit /var/lib/noted/.noted/server.toml
+```
+
+```toml
+bind = "127.0.0.1:7890"
+base_url = "https://notes.example.org"
+
+[[users]]
+name = "owner"
+password_hash = "PASTE_THE_GENERATED_ARGON2ID_HASH_HERE"
+
+[archive]
+allow_private = false
+```
+
+**Sync devices:** In a private server terminal, run the following as the service user. The command
+stores only the token's hash in the server configuration and prints the raw token once. Transfer
+it securely to the laptop (for example via a password manager) for the hidden clone prompt. Use a
+different token name for each device.
+
+```sh
+sudo -u noted /usr/local/bin/noted server token create laptop --config /var/lib/noted/.noted/server.toml
+```
+
+Browser users sign in with a password and receive a session cookie. A device token authenticates
+sync API requests; it does not sign a user into the dashboard. Both have access to the same store.
+Keep raw passwords and tokens out of command arguments, shell history, and recorded terminals.
+The laptop saves the token in `.noted/credentials.toml` (mode `0600`); keep it and the server's
+`.noted/server.toml` and `.noted/sessions.json` private and out of version control. To revoke a
+device, use `noted server token revoke NAME` as the service user with the same configuration
+file, then restart the service. The server reads users and token hashes at startup. For a
+replacement token on an existing laptop clone, paste it at the hidden `noted login` prompt.
+
+**Start the service:** From the checkout root on the server, install and start the unit. It runs
+as `noted` against `/var/lib/noted`, with the config file at the path used above.
+
+```sh
+sudo install -m 0644 deploy/noted.service /etc/systemd/system/noted.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now noted.service
+sudo systemctl status noted.service
+```
+
+**Configure the proxy:** Use [deploy/Caddyfile](deploy/Caddyfile) or
+[deploy/nginx.conf](deploy/nginx.conf). Set the public hostname and provision a publicly trusted
+TLS certificate (Caddy can obtain one automatically when public DNS and ports are ready). Install
+the example in your proxy's configuration and reload the proxy. Keep the backend on
+`127.0.0.1:7890`; the proxy should preserve the public `Host` and forward the whole site, including
+the sync and event endpoints. The phone and laptop connect to the HTTPS origin, never the backend
+port. Before cloning, open the public URL on the phone, sign in as `owner` and confirm that
+**Book train** appears in **Todos**. A running systemd unit by itself does not verify TLS or login.
+
+## Command reference
+
+Use `noted help` for the full list and `noted todo set --help`, for example, for flags and
+arguments of a subcommand. Running `noted` without a subcommand opens the terminal UI.
+Global options include `--store DIR`, `-q` for errors only and `-v` for more diagnostics.
+
+<!-- The lines in this block are checked against the binary's --help. -->
+```text
+noted init — Create a store
+noted clone — Create a local store from a server (asks for a token)
+noted remote — Configure the remote of this store
+noted remote set — Set the URL of the remote
+noted remote show — Print the remote
+noted remote remove — Remove the remote and its token
+noted login — Store an API token for the remote
+noted sync — Pull, merge, push
+noted status — Show pending local changes, parked conflicts and the last sync
+noted conflicts — List, show, restore or drop parked conflicts
+noted conflicts list — List the parked conflicts (the default)
+noted conflicts show — Show both versions of a parked conflict
+noted conflicts restore — Write the parked version back as a new local edit
+noted conflicts drop — Remove a parked conflict
+noted tui — Open the terminal UI (the default command)
+noted serve — Serve the web dashboard and the sync API
+noted add — Add a note or a todo
+noted ls — List the children of an item, or the root items
+noted tree — Draw the tree below an item, or the whole tree
+noted show — Show one item
+noted edit — Open an item file in $VISUAL, $EDITOR or vi
+noted mv — Move an item to a new parent or a new place among its siblings
+noted rm — Delete an item
+noted todo — List todos and change their stages
+noted todo ls — List todos
+noted todo set — Set the status of a stage
+noted todo tick — Mark a stage done
+noted todo cancel — Cancel a todo
+noted todo reopen — Reopen a cancelled todo
+noted link — Add a link to an item
+noted archive — Archive the links of an item into the store
+noted workflow — List, create and edit workflows
+noted workflow ls — List the workflows of the store
+noted workflow new — Create a workflow and open it in the editor
+noted workflow edit — Open a workflow in the editor
+noted doctor — Validate the store, rebuild caches, report lost items
+noted server — Manage the users and tokens of a server
+noted server hash-password — Ask for a password and print its hash for `password_hash` in the configuration file
+noted server token — Create or revoke the API tokens of sync clients
+noted server token create — Create a token, print it once and store its hash in the configuration file
+noted server token revoke — Remove a token from the configuration file
+noted help — Print this message or the help of the given subcommand(s)
+```
