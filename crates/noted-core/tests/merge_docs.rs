@@ -423,6 +423,78 @@ fn damaged_log_keeps_opaque_lines_future_types_and_extensions() {
     );
 }
 
+const CREATED: &str = r#"{"id":"00000000000000000000000001","at":"2026-01-01T00:00:00Z","actor":"test","type":"created"}"#;
+
+#[test]
+fn malformed_same_id_lines_never_displace_a_readable_event() {
+    let reader = noted_core::events::parse;
+    let original = reader(CREATED.as_bytes());
+    assert_eq!(original.len(), 1);
+    for bad in [
+        r#"["00000000000000000000000001","2026-01-01T00:00:00Z"]"#.to_owned(),
+        CREATED.replace("created", "moved"), // required parent absent
+        CREATED.replace("created", "comment"), // required text absent
+        CREATED.replace("created", "stage"),
+        CREATED.replace("created", "archived"),
+        CREATED.replace("created", "state"),
+        CREATED.replace(r#""actor":"test","#, ""),
+        CREATED
+            .replace("created", "future")
+            .replace(r#""actor":"test""#, r#""actor":42"#),
+        CREATED.replace(r#""type":"created""#, r#""type":null"#),
+    ] {
+        assert!(reader(bad.as_bytes()).is_empty(), "{bad}");
+        for (l, r) in [(CREATED, bad.as_str()), (bad.as_str(), CREATED)] {
+            let merged = merge3(DocKind::Events, None, l.as_bytes(), r.as_bytes());
+            assert!(merged.conflicts.is_empty());
+            assert_eq!(merged.bytes, format!("{CREATED}\n{bad}\n").as_bytes());
+            assert_eq!(reader(&merged.bytes), original, "{bad}");
+        }
+    }
+}
+
+#[test]
+fn duplicate_json_keys_use_the_readers_last_id_and_timestamp() {
+    let second = CREATED.replace("00000000000000000000000001", "00000000000000000000000002");
+    let remote = r#"{ "type":"created","actor":"remote","id":"00000000000000000000000002","id":"00000000000000000000000001","at":"2026-01-01T00:00:00Z","at":"2026-01-01T00:00:00.123Z","future_key":123456789012345678901 }"#;
+    let local = format!("{CREATED}\n{second}\n");
+    let merged = merge3(DocKind::Events, None, local.as_bytes(), remote.as_bytes());
+    assert!(merged.conflicts.is_empty());
+    assert_eq!(merged.bytes, format!("{second}\n{remote}\n").as_bytes());
+    let events = noted_core::events::parse(&merged.bytes);
+    assert_eq!(events.len(), 2);
+    assert_ne!(events[0].id, events[1].id);
+    assert_eq!(events[1], noted_core::events::parse(remote.as_bytes())[0]);
+    assert_eq!(events[1].at.to_string(), "2026-01-01T00:00:00.123Z");
+    assert_eq!(events[1].id.to_string(), "00000000000000000000000001");
+}
+
+#[test]
+fn unknown_event_types_participate_in_union_with_their_original_lines() {
+    let old = CREATED
+        .replace("created", "new_type")
+        .replace("00000000000000000000000001", "00000000000000000000000002");
+    let future = r#"{ "id":"00000000000000000000000001","id":"00000000000000000000000002","at":"2025-12-31T23:59:59Z","actor":"test","type":"new_type","extension":{"n":123456789012345678901} }"#;
+    let local = format!("{old}\r\n{CREATED}\r\n");
+    let merged = merge3(DocKind::Events, None, local.as_bytes(), future.as_bytes());
+    assert!(merged.conflicts.is_empty());
+    assert_eq!(merged.bytes, format!("{future}\n{CREATED}\n").as_bytes());
+    assert_eq!(
+        noted_core::events::parse(&merged.bytes),
+        noted_core::events::parse(CREATED.as_bytes())
+    );
+}
+
+#[test]
+fn opaque_bom_line_stays_unreadable_at_start_of_union() {
+    let local = format!("\n\u{feff}{CREATED}\n");
+    assert!(noted_core::events::parse(local.as_bytes()).is_empty());
+    let merged = merge3(DocKind::Events, None, local.as_bytes(), b"");
+    assert!(merged.conflicts.is_empty());
+    assert_eq!(merged.bytes, local.as_bytes());
+    assert!(noted_core::events::parse(&merged.bytes).is_empty());
+}
+
 #[test]
 fn immutable_blob_meta_uses_remote_bytes_without_decoding() {
     for base in [None, Some(&b"base"[..])] {

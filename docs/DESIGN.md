@@ -1659,10 +1659,13 @@ TOML NaNs compare alike, including in item extensions: the canonical writer emit
   it conflicts on `todo`: the remote kind and table stay together. If the normalized result's
   bytes do not parse and pass `Item::validate`, use the `*` fallback.
 * **Events (`.jsonl`).** The union of the three logs by event `id`, sorted by (`at` as an
-  instant, `id`). No per-event conflicts. For duplicate ids take the last line in base, local,
-  remote traversal order. Keep the winning line's contents, including unknown types and keys.
-  Append distinct nonempty lines without a readable id and time in byte order; readers still
-  skip them. Union uses LF line separators.
+  instant, `id`). Eligible lines are events accepted by the §4.6 reader, or JSON objects of
+  unknown type with a valid id, timestamp and string actor and type. As in the reader, the
+  last occurrence of a repeated JSON key is used. No per-event conflicts. For duplicate ids
+  take the last eligible line in base, local, remote traversal order. Keep the winning line's
+  contents, including unknown keys. Append distinct nonempty ineligible lines in byte order;
+  keep a leading blank line if needed so an opaque BOM is not read as a document BOM. Union
+  uses LF line separators.
 * **Config and Workflow (TOML).** Top-level keys follow the scalar rule (`[[stages]]` of a
   workflow counts as one value). Unreadable TOML or a merged result rejected by the matching
   `StoreConfig::parse` or `Workflow::parse` uses the `*` fallback.
