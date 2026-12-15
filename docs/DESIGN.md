@@ -119,11 +119,11 @@ crates/noted-core/            model, formats, store, index, merge, ops. No netwo
     src/position.rs           PosKey (fractional keys)
     src/hash.rs               Hash (SHA-256)
     src/path.rs               DocPath, DocKind, path rules (§4.1)
-    src/item.rs               Item, Kind, Resource, validation, normalize
-    src/frontmatter.rs        split/join `+++` front matter, parse and write an Item
+    src/item.rs               Item, Kind, Resource, parse and write, validation, normalize
+    src/frontmatter.rs        split/join `+++` front matter
     src/todo.rs               Todo, Stage, StageStatus, TodoState, Progress
     src/workflow.rs           Workflow templates, instantiate
-    src/config.rs             noted.toml and .noted/local.toml
+    src/config.rs             noted.toml, .noted/local.toml, the user config, store discovery
     src/events.rs             per-item event log (JSON lines)
     src/store/                mod.rs (Store), fsio.rs (atomic write, lock), journal.rs,
                               reconcile.rs, blobs.rs
@@ -141,7 +141,8 @@ crates/noted-server/          config.rs, app.rs (state, router), auth.rs, guard.
     assets/                   app.css, app.js, manifest.webmanifest, icon.svg
 crates/noted-tui/             app.rs (State, Msg, update), term.rs, keymap.rs, theme.rs, worker.rs,
                               views/{tree,todos,item,search,sync,help}.rs, widgets/{progress,prompt}.rs
-crates/noted/                 the binary: main.rs, cli.rs (clap), cmd/*.rs
+crates/noted/                 the binary: main.rs, cli.rs (clap),
+                              cmd/{init,items,todo,workflow,doctor,sync,archive,tui,serve,server_admin}.rs
 tests/fixtures/               committed sample stores and their README (§11)
 docs/                         DESIGN.md, PLAN.md, work/BOARD.md (state of the WPs)
 julia/Noted.jl/               optional (WP-72)
@@ -410,7 +411,8 @@ the working directory that holds a `noted.toml`, then `default_store`.
 
 Every JSON line is written compactly (no spaces), with the keys in the order shown above, and
 ends with LF. An optional key without a value is left out (`file_name`), except where `null`
-carries meaning (`hash` of a deleted doc, `parent` of an item moved to the root).
+carries meaning (`hash` of a deleted doc, `parent` of an item moved to the root, `last_sync`
+before the first sync).
 
 Event types (`events::EventKind`); the keys of a type follow `id`, `at`, `actor`, `type`:
 
@@ -936,7 +938,7 @@ Rules of the ops:
 * `move_item` refuses to put an item under itself or a descendant (`Cycle`). `delete_item` with
   `DeleteMode::Subtree` deletes descendants too; `DeleteMode::Reparent` moves the children to
   the deleted item's parent, in its place, first. Both also delete the event logs. The returned
-  changes are those of the item files.
+  changes are those of every item file the op touched (deleted or moved).
 * `set_cancelled(false)` reopens a todo; its state is then derived again (§4.3).
 * `remove_resource` leaves an archived blob in the store. `set_archive` sets `archive` and
   `archived_at`, and the resource's title to `title` when it has none.
@@ -1488,6 +1490,9 @@ Rules of the TUI:
 
 ## 6. Command line
 
+The definition is `crates/noted/src/cli.rs` (clap derive); `noted help` and `--help` on every
+command print it.
+
 ```
 noted                                  same as `noted tui`
 noted init [DIR] [--name NAME]         create a store
@@ -1495,30 +1500,48 @@ noted clone URL [DIR]                  create a local store from a server (asks 
 noted remote set URL | show | remove   configure the remote of this store
 noted login                            store an API token for the remote
 noted sync [--dry-run]                 pull, merge, push
-noted status                           pending local changes, parked conflicts, last sync
-noted conflicts [list | show ID | restore ID | drop ID]
-noted tui
-noted serve [--bind ADDR] [--config FILE] [--allow-host NAME] [-b]
+noted status [--json]                  pending local changes, parked conflicts, last sync
+noted conflicts [list [--json] | show ID | restore ID | drop ID]
+noted tui [--ascii]
+noted serve [--bind ADDR] [--config FILE] [--allow-host NAME]… [-b]
 noted add [--parent REF] [--todo] [--workflow SLUG] [--tag TAG]… TITLE
-noted ls [REF] | tree [REF] | show REF | edit REF | mv REF --parent REF [--before REF | --after REF] | rm REF [-r]
-noted todo ls [--view active|blocked|open|done|cancelled|all] [--tag TAG]
+noted ls [REF] [--json] | tree [REF] [--json] | show REF [--json] | edit REF
+noted mv REF (--parent REF | --root | --before REF | --after REF)
+noted rm REF [-r]
+noted todo ls [--view active|blocked|open|done|cancelled|all] [--tag TAG] [--json]
 noted todo set REF STAGE STATUS | tick REF [STAGE] | cancel REF | reopen REF
 noted link REF URL [--title TEXT] [--archive]
 noted archive REF [--url URL | --all]
-noted workflow ls | new SLUG | edit SLUG
-noted doctor [--fix]                   validate the store, rebuild caches, report lost items
-noted server hash-password | token create NAME | token revoke NAME
+noted workflow ls [--json] | new SLUG | edit SLUG
+noted doctor [--fix] [--json]          validate the store, rebuild caches, report lost items
+noted server [--config FILE] hash-password | token create NAME | token revoke NAME
 ```
 
 * `REF` is an item id, a unique prefix of at least 6 characters, or `@title words` when exactly
-  one title matches. `STAGE` is a stage id, a 1-based number or a unique name prefix.
+  one title contains every word (`Index::resolve`). `STAGE` is a stage id, a 1-based number or a
+  unique name prefix. `STATUS` is `not_started`, `in_progress`, `blocked`, `done` or `skipped`
+  (`not-started` and `in-progress` are accepted too).
+* `add --workflow` implies `--todo`. A todo without `--workflow` gets the store's
+  `todo.default_workflow`.
+* `mv` takes exactly one of its four flags: `--parent` makes the item the last child of that
+  item, `--root` the last root item; `--before` and `--after` put it next to the named item,
+  under that item's parent.
+* `rm` refuses an item that has children unless `-r` (`--recursive`) is given.
 * `tick` marks the given stage done; without `STAGE` it marks the first stage that is not done
   or skipped.
 * `edit` opens `$VISUAL`, `$EDITOR` or `vi` on the item file and re-validates on exit; an
   invalid file is reported and reopened on request.
-* Global flags: `--store DIR`, `-q`, `-v` (repeatable), `--json` on the listing commands.
+* `archive` without a flag archives every link of the item that has no archived copy; `--url`
+  only that link; `--all` every link again.
+* `conflicts` without a subcommand is `conflicts list`.
+* Global flags, accepted before or after the command: `--store DIR`, `-q` (errors only), `-v`
+  (repeatable; not together with `-q`). `--json` exists on the listing commands shown above.
 * Exit codes: 0 success, 1 runtime error (including a sync that parked conflicts), 2 usage error.
-* Diagnostics go through `tracing` in the form `noted: warning: …`.
+* Errors are printed to stderr as `noted: error: …`. Diagnostics go through `tracing` to stderr
+  in the form `noted: warning: …`.
+* Until its work package is done, a command prints `noted: error: not implemented` and exits
+  with 1. `crates/noted/tests/skeleton.rs` lists every command as implemented or not; the work
+  package that implements a command moves its line.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -1788,9 +1811,17 @@ allow_private = false
 * CLI tests use `assert_cmd` on a temporary store.
 * Fixtures: `tests/fixtures/store-basic/` (a dozen items, two workflows, one archive) and
   `store-damaged/` (missing parent, cycle, bad front matter, stale `state`).
-* CI: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-  `RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps`, tests on Linux and macOS, and a
-  build with Rust 1.88.
+  `tests/fixtures/README.md` lists every item, the trees, the progress numbers that tests may
+  rely on and each defect of the damaged store. The items that parse are in the canonical form
+  of §4.2. No `.noted/` directory is committed: it is device state, and `Store::open` creates
+  it. A test copies a fixture to a temporary directory before it opens or changes it.
+  `crates/noted-core/tests/fixtures.rs` checks every fixture path against the shapes of §4.1
+  and the blob against its hash and description.
+* CI (`.github/workflows/ci.yml`), every build with `--locked`: a `lint` job with
+  `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
+  `RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps`; a `test` job with
+  `cargo test --workspace` on Linux and macOS; an `msrv` job with `cargo build --workspace` on
+  Rust 1.88.
 
 ---------------------------------------------------------------------------------------------------
 
