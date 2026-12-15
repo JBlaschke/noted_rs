@@ -1,12 +1,15 @@
 //! The sync state of a store: `.noted/sync/state.json`, the base copies under
 //! `.noted/sync/base/` and the token in `.noted/credentials.toml` (§4.1, §4.6, §7.2).
 
-// Stub of WP-00: WP-42 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::Path;
 
+use noted_core::limits::MAX_DOC_BYTES;
+use noted_core::store::fsio::write_atomic;
 use noted_core::{DocPath, Hash, ItemId, Store};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::SyncError;
@@ -38,32 +41,116 @@ pub struct DocState {
 impl SyncState {
     /// Reads the state of a store; `None` when it never synced.
     pub fn load(store: &Store) -> Result<Option<SyncState>, SyncError> {
-        todo!()
+        let path = store.state_dir().join("sync/state.json");
+        let state: Option<Self> = read_json(&path)?;
+        if state.as_ref().is_some_and(|s| s.schema != 1) {
+            return Err(invalid(&path, "unsupported sync state schema"));
+        }
+        Ok(state)
     }
 
     /// Writes the state atomically.
     pub fn save(&self, store: &Store) -> Result<(), SyncError> {
-        todo!()
+        write_json(&store.state_dir().join("sync/state.json"), self)
     }
 }
 
 /// Reads the base copy of a doc; `None` when there is none.
 pub fn read_base(store: &Store, path: &DocPath) -> Result<Option<Vec<u8>>, SyncError> {
-    todo!()
+    let path = store.state_dir().join("sync/base").join(path.as_str());
+    optional(File::open(&path))?
+        .map(|file| bounded(file, &path))
+        .transpose()
 }
 
 /// Writes (`Some`) or removes (`None`) the base copy of a doc, atomically. The caller writes
 /// the base copy before the state file.
 pub fn write_base(store: &Store, path: &DocPath, bytes: Option<&[u8]>) -> Result<(), SyncError> {
-    todo!()
+    let path = store.state_dir().join("sync/base").join(path.as_str());
+    if let Some(bytes) = bytes {
+        if bytes.len() as u64 > MAX_DOC_BYTES {
+            return Err(invalid(&path, "base exceeds doc size limit"));
+        }
+        write_atomic(&path, bytes)?;
+    } else {
+        optional(fs::remove_file(path))?;
+    }
+    Ok(())
 }
 
 /// Reads the API token of the store's remote from `.noted/credentials.toml`.
 pub fn load_token(store: &Store) -> Result<Option<String>, SyncError> {
-    todo!()
+    let path = store.state_dir().join("credentials.toml");
+    optional(fs::read_to_string(&path))?
+        .map(|text| {
+            toml::from_str::<Credentials>(&text)
+                .map(|c| c.token)
+                .map_err(|_| invalid(&path, "invalid credentials file"))
+        })
+        .transpose()
 }
 
 /// Writes (`Some`) or removes (`None`) the API token; the file has mode 0600.
 pub fn save_token(store: &Store, token: Option<&str>) -> Result<(), SyncError> {
-    todo!()
+    let path = store.state_dir().join("credentials.toml");
+    if let Some(token) = token {
+        let text = toml::to_string(&Credentials {
+            token: token.into(),
+        })
+        .map_err(|_| invalid(&path, "cannot encode credentials"))?;
+        // write_atomic creates a private (0600) NamedTempFile before publishing the bytes.
+        write_atomic(&path, text.as_bytes())?;
+    } else {
+        optional(fs::remove_file(path))?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+struct Credentials {
+    token: String,
+}
+
+// Lock the stable device-state directory inode. Even status and dry-run on a never-synced
+// store can take this lock without creating a file. Normal store operations lock .noted/lock.
+pub(crate) fn lock(store: &Store) -> Result<File, SyncError> {
+    let file = File::open(store.state_dir())?;
+    fs4::FileExt::lock(&file)?;
+    Ok(file)
+}
+
+pub(crate) fn optional<T>(r: io::Result<T>) -> io::Result<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn invalid(path: &Path, reason: impl ToString) -> SyncError {
+    SyncError::State {
+        path: path.to_owned(),
+        reason: reason.to_string(),
+    }
+}
+
+pub(crate) fn bounded(file: File, path: &Path) -> Result<Vec<u8>, SyncError> {
+    let mut bytes = Vec::new();
+    file.take(MAX_DOC_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_DOC_BYTES {
+        return Err(invalid(path, "exceeds doc size limit"));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, SyncError> {
+    optional(fs::read(path))?
+        .map(|b| serde_json::from_slice(&b).map_err(|e| invalid(path, e)))
+        .transpose()
+}
+
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), SyncError> {
+    let mut bytes = serde_json::to_vec(value).map_err(|e| invalid(path, e))?;
+    bytes.push(b'\n');
+    Ok(write_atomic(path, &bytes)?)
 }

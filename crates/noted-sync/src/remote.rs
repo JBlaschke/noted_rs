@@ -1,13 +1,14 @@
 //! The server as the sync engine sees it: the `Remote` trait and its HTTP implementation
 //! (§5.5, §7.1).
 
-// Stub of WP-00: WP-42 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
+use std::fmt;
+use std::io::{self, Read};
+use std::sync::Arc;
 
-use std::io;
-
-use noted_core::proto;
 use noted_core::{DocPath, Expect, Hash, Store};
+use noted_core::{limits, proto};
+use serde::de::DeserializeOwned;
+use ureq::http::{Request, Response};
 
 use crate::engine::SyncError;
 
@@ -79,7 +80,7 @@ pub enum RemoteError {
 }
 
 /// The sync API over HTTP with `ureq` (blocking; rustls with the `ring` provider).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpRemote {
     url: String,
     token: Option<String>,
@@ -91,8 +92,132 @@ impl HttpRemote {
     /// bearer token; `None` for a server that runs without auth on loopback. Connects to
     /// nothing yet.
     pub fn new(url: &str, token: Option<&str>) -> Result<HttpRemote, RemoteError> {
-        todo!()
+        let url = base_url(url)?;
+        #[allow(deprecated)] // ureq exposes explicit per-agent providers through this API.
+        let tls = ureq::tls::TlsConfig::builder()
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .build();
+        let config = ureq::Agent::config_builder()
+            .tls_config(tls)
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .build();
+        Ok(Self {
+            url,
+            token: token.map(str::to_owned),
+            agent: config.into(),
+        })
     }
+
+    fn request(&self, method: &str, route: &str) -> ureq::http::request::Builder {
+        let mut req = Request::builder().method(method).uri(format!(
+            "{}{}{route}",
+            self.url,
+            proto::API_PREFIX
+        ));
+        if let Some(token) = &self.token {
+            req = req.header("Authorization", format!("Bearer {token}"));
+        }
+        req
+    }
+
+    fn send(
+        &self,
+        req: ureq::http::request::Builder,
+        body: impl ureq::AsSendBody,
+    ) -> Result<Response<ureq::Body>, RemoteError> {
+        let req = req.body(body).map_err(|_| protocol("invalid request"))?;
+        self.agent
+            .run(req)
+            .map_err(|_| RemoteError::Transport("HTTP request failed".into()))
+    }
+
+    fn checked(
+        &self,
+        mut res: Response<ureq::Body>,
+        path: Option<&DocPath>,
+        accepted: &[u16],
+    ) -> Result<Response<ureq::Body>, RemoteError> {
+        let status = res.status();
+        if accepted.contains(&status.as_u16()) {
+            return Ok(res);
+        }
+        if status.as_u16() == 401 {
+            return Err(RemoteError::Unauthorized);
+        }
+        let body = json::<proto::ErrorBody>(&mut res).ok();
+        if status.as_u16() == 412 {
+            let current = body
+                .and_then(|e| e.current)
+                .ok_or_else(|| protocol("missing or invalid current hash in stale response"))?;
+            let path = path
+                .ok_or_else(|| protocol("unexpected stale response"))?
+                .clone();
+            return Err(RemoteError::Stale { path, current });
+        }
+        let (mut code, mut message) = body
+            .map(|b| (b.error.code, b.error.message))
+            .unwrap_or_else(|| {
+                (
+                    String::new(),
+                    status.canonical_reason().unwrap_or("request failed").into(),
+                )
+            });
+        if let Some(secret) = self.token.as_ref().filter(|t| !t.is_empty()) {
+            code = code.replace(secret, "[redacted]");
+            message = message.replace(secret, "[redacted]");
+        }
+        Err(RemoteError::Rejected {
+            status: status.as_u16(),
+            code,
+            message,
+        })
+    }
+}
+
+impl fmt::Debug for HttpRemote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpRemote")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) fn base_url(input: &str) -> Result<String, RemoteError> {
+    let u = url::Url::parse(input).map_err(|_| protocol("invalid server URL"))?;
+    if !matches!(u.scheme(), "http" | "https")
+        || u.host().is_none()
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+        || u.fragment().is_some()
+    {
+        return Err(protocol(
+            "expected an HTTP server URL without credentials, query or fragment",
+        ));
+    }
+    Ok(u.as_str().trim_end_matches('/').to_owned())
+}
+
+pub(crate) fn protocol(msg: impl Into<String>) -> RemoteError {
+    RemoteError::Protocol(msg.into())
+}
+
+fn bytes(res: &mut Response<ureq::Body>) -> Result<Vec<u8>, RemoteError> {
+    let mut bytes = Vec::new();
+    res.body_mut()
+        .as_reader()
+        .take(limits::MAX_DOC_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limits::MAX_DOC_BYTES {
+        return Err(protocol("response exceeds document size limit"));
+    }
+    Ok(bytes)
+}
+
+fn json<T: DeserializeOwned>(res: &mut Response<ureq::Body>) -> Result<T, RemoteError> {
+    serde_json::from_slice(&bytes(res)?).map_err(|_| protocol("invalid JSON response"))
 }
 
 impl Remote for HttpRemote {
@@ -101,15 +226,38 @@ impl Remote for HttpRemote {
     }
 
     fn info(&self) -> Result<proto::Info, RemoteError> {
-        todo!()
+        let res = self.send(self.request("GET", "/info"), ())?;
+        json(&mut self.checked(res, None, &[200])?)
     }
 
     fn changes(&self, since: u64, limit: usize) -> Result<proto::ChangePage, RemoteError> {
-        todo!()
+        let limit = limit.min(limits::MAX_CHANGE_PAGE);
+        let route = format!("/changes?since={since}&limit={limit}");
+        let res = self.send(self.request("GET", &route), ())?;
+        let page: proto::ChangePage = json(&mut self.checked(res, None, &[200])?)?;
+        if page.changes.len() > limit {
+            return Err(protocol("too many changes in page"));
+        }
+        Ok(page)
     }
 
     fn get_doc(&self, path: &DocPath) -> Result<Option<(Vec<u8>, Hash)>, RemoteError> {
-        todo!()
+        let res = self.send(self.request("GET", &format!("/docs/{path}")), ())?;
+        let mut res = self.checked(res, Some(path), &[200, 404])?;
+        if res.status() == 404 {
+            return Ok(None);
+        }
+        let hash = res
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix('"')?.strip_suffix('"')?.parse().ok())
+            .ok_or_else(|| protocol(format!("{path}: invalid ETag")))?;
+        let bytes = bytes(&mut res)?;
+        if Hash::of(&bytes) != hash {
+            return Err(protocol(format!("{path}: body does not match ETag")));
+        }
+        Ok(Some((bytes, hash)))
     }
 
     fn put_doc(
@@ -118,28 +266,100 @@ impl Remote for HttpRemote {
         bytes: &[u8],
         expect: Expect,
     ) -> Result<proto::Written, RemoteError> {
-        todo!()
+        if bytes.len() as u64 > limits::MAX_DOC_BYTES {
+            return Err(protocol(format!("{path}: exceeds document size limit")));
+        }
+        let req = self.request("PUT", &format!("/docs/{path}"));
+        let req = match expect {
+            Expect::Hash(h) => req.header("If-Match", format!("\"{h}\"")),
+            Expect::Absent => req.header("If-None-Match", "*"),
+            Expect::Any => return Err(protocol("PUT requires a precondition")),
+        };
+        let res = self.send(req, bytes)?;
+        let written: proto::Written = json(&mut self.checked(res, Some(path), &[200])?)?;
+        if written.hash != Some(Hash::of(bytes)) {
+            return Err(protocol("wrong hash in PUT response"));
+        }
+        Ok(written)
     }
 
     fn delete_doc(&self, path: &DocPath, expect: Expect) -> Result<proto::Written, RemoteError> {
-        todo!()
+        let Expect::Hash(h) = expect else {
+            return Err(protocol("DELETE requires a hash"));
+        };
+        let req = self
+            .request("DELETE", &format!("/docs/{path}"))
+            .header("If-Match", format!("\"{h}\""));
+        let res = self.send(req, ())?;
+        let written: proto::Written = json(&mut self.checked(res, Some(path), &[200])?)?;
+        if written.hash.is_some() {
+            return Err(protocol("unexpected hash in DELETE response"));
+        }
+        Ok(written)
     }
 
     fn has_blob(&self, h: &Hash) -> Result<bool, RemoteError> {
-        todo!()
+        let res = self.send(self.request("HEAD", &format!("/blobs/{h}")), ())?;
+        Ok(self.checked(res, None, &[200, 404])?.status() == 200)
     }
 
     fn get_blob(&self, h: &Hash, out: &mut dyn io::Write) -> Result<bool, RemoteError> {
-        todo!()
+        let res = self.send(self.request("GET", &format!("/blobs/{h}")), ())?;
+        let mut res = self.checked(res, None, &[200, 404])?;
+        if res.status() == 404 {
+            return Ok(false);
+        }
+        let mut reader = res.body_mut().as_reader().take(limits::MAX_BLOB_BYTES + 1);
+        let mut size = 0;
+        let mut buf = [0; 16384];
+        let mut hasher = noted_core::Hasher::new();
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            size += n as u64;
+            if size > limits::MAX_BLOB_BYTES {
+                return Err(protocol("blob exceeds size limit"));
+            }
+            hasher.update(&buf[..n]);
+            out.write_all(&buf[..n])?;
+        }
+        if hasher.finish() != *h {
+            return Err(protocol("blob body does not match hash"));
+        }
+        Ok(true)
     }
 
     fn put_blob(&self, h: &Hash, body: &mut dyn io::Read, size: u64) -> Result<(), RemoteError> {
-        todo!()
+        if size > limits::MAX_BLOB_BYTES {
+            return Err(protocol("blob exceeds size limit"));
+        }
+        let req = self
+            .request("PUT", &format!("/blobs/{h}"))
+            .header("Content-Length", size);
+        let mut limited = body.take(size);
+        let res = self.send(req, ureq::SendBody::from_reader(&mut limited))?;
+        self.checked(res, None, &[200, 201])?;
+        if limited.limit() != 0 {
+            return Err(protocol("incomplete blob upload"));
+        }
+        Ok(())
     }
 }
 
 /// The remote of a store: the URL from `.noted/local.toml` and the token from
 /// `.noted/credentials.toml`. `SyncError::NoRemote` when the store has none.
 pub fn open_remote(store: &Store) -> Result<HttpRemote, SyncError> {
-    todo!()
+    let cfg = noted_core::config::LocalConfig::load(store.dir()).map_err(|_| {
+        crate::state::invalid(
+            &store.state_dir().join("local.toml"),
+            "invalid local configuration",
+        )
+    })?;
+    let url = cfg.remote.ok_or(SyncError::NoRemote)?.url;
+    Ok(HttpRemote::new(
+        &url,
+        crate::state::load_token(store)?.as_deref(),
+    )?)
 }
