@@ -1,0 +1,424 @@
+//! WP-12: the public filesystem store API, using only temporary stores.
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::Path;
+
+use noted_core::limits::{MAX_BLOB_BYTES, MAX_DOC_BYTES};
+use noted_core::store::{ACTOR_FS, fsio::write_atomic};
+use noted_core::{
+    BlobMeta, Change, DocPath, Expect, Hash, Item, ItemId, Store, StoreError, Workflow,
+};
+use tempfile::{TempDir, tempdir};
+
+fn fresh() -> (TempDir, Store) {
+    let dir = tempdir().unwrap();
+    let store = Store::init(dir.path(), "test store").unwrap();
+    (dir, store)
+}
+
+fn workflow(slug: &str) -> DocPath {
+    DocPath::workflow(slug).unwrap()
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let child = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &child);
+        } else {
+            fs::copy(entry.path(), child).unwrap();
+        }
+    }
+}
+
+fn fixture(name: &str) -> TempDir {
+    let dir = tempdir().unwrap();
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures")
+            .join(name),
+        dir.path(),
+    );
+    dir
+}
+
+#[test]
+fn init_open_discover_schema_and_existing_files() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("new");
+    assert!(matches!(Store::open(&root), Err(StoreError::NotAStore(_))));
+    let store = Store::init(&root, "example").unwrap();
+    let config = store.config().unwrap();
+    assert_eq!(config.name, "example");
+    assert_eq!(
+        Store::discover(&root.join("items")).as_deref(),
+        Some(root.as_path())
+    );
+    assert_eq!(store.list().unwrap().len(), 2);
+    assert_eq!(fs::read(root.join(".gitignore")).unwrap(), b".noted/\n");
+    assert!(Store::init(&root, "replacement").is_err());
+    assert_eq!(Store::open(&root).unwrap().config().unwrap().id, config.id);
+
+    fs::write(root.join("noted.toml"), "schema = 17\n").unwrap();
+    assert!(matches!(
+        Store::open(&root),
+        Err(StoreError::Schema { found: 17 })
+    ));
+    fs::write(dir.path().join(".gitignore"), "keep-me").unwrap();
+    let another = Store::init(dir.path(), "another").unwrap();
+    assert_ne!(another.config().unwrap().id, config.id);
+    assert_eq!(
+        fs::read(dir.path().join(".gitignore")).unwrap(),
+        b"keep-me\n.noted/\n"
+    );
+}
+
+#[test]
+fn all_preconditions_noops_and_tombstones() {
+    let (_dir, store) = fresh();
+    let second = Store::open(store.dir()).unwrap();
+    let path = workflow("x");
+    let bytes = Workflow::simple().to_bytes();
+    let hash = Hash::of(&bytes);
+    let start = store.head_seq();
+    assert!(matches!(
+        second.write(&path, &bytes, Expect::Hash(hash), "b"),
+        Err(StoreError::Stale { current: None, .. })
+    ));
+    assert_eq!(store.delete(&path, Expect::Absent, "a").unwrap().seq, 0);
+    assert_eq!(second.head_seq(), start);
+    let first = store.write(&path, &bytes, Expect::Absent, "a").unwrap();
+    assert_eq!(first.seq, start + 1);
+    assert_eq!(first.hash, Some(hash));
+    assert_eq!(
+        second
+            .write(&path, &bytes, Expect::Hash(hash), "b")
+            .unwrap(),
+        first
+    );
+    assert_eq!(
+        second.write(&path, &bytes, Expect::Any, "b").unwrap(),
+        first
+    );
+    for expect in [Expect::Absent, Expect::Hash(Hash::of(b"wrong"))] {
+        assert!(
+            matches!(store.write(&path, &bytes, expect, "a"), Err(StoreError::Stale {current: Some(h),..}) if h == hash)
+        );
+        assert!(
+            matches!(second.delete(&path, expect, "b"), Err(StoreError::Stale {current: Some(h),..}) if h == hash)
+        );
+    }
+    let deleted = second.delete(&path, Expect::Hash(hash), "b").unwrap();
+    assert_eq!(deleted.hash, None);
+    assert_eq!(deleted.seq, first.seq + 1);
+    assert_eq!(store.read(&path).unwrap(), None);
+    for expect in [Expect::Absent, Expect::Any] {
+        assert_eq!(store.delete(&path, expect, "a").unwrap(), deleted);
+    }
+    assert!(matches!(
+        store.delete(&path, Expect::Hash(hash), "a"),
+        Err(StoreError::Stale { current: None, .. })
+    ));
+    assert_eq!(second.head_seq(), deleted.seq);
+    assert_eq!(
+        store.write(&path, &bytes, Expect::Absent, "c").unwrap().seq,
+        deleted.seq + 1
+    );
+}
+
+#[test]
+fn latest_per_path_pagination() {
+    let (_dir, store) = fresh();
+    let since = store.head_seq();
+    let bytes = Workflow::simple().to_bytes();
+    let a = workflow("a");
+    let b = workflow("b");
+    let c = workflow("c");
+    store.write(&a, &bytes, Expect::Absent, "w").unwrap();
+    let b1 = store.write(&b, &bytes, Expect::Absent, "w").unwrap();
+    let c1 = store.write(&c, &bytes, Expect::Absent, "w").unwrap();
+    let a2 = store.delete(&a, Expect::Any, "w").unwrap();
+    let empty = store.changes_since(since, 0).unwrap();
+    assert_eq!(
+        (empty.seq, empty.more, empty.changes.len()),
+        (since, true, 0)
+    );
+    let p = store.changes_since(since, 2).unwrap();
+    assert_eq!((p.seq, p.more), (c1.seq, true));
+    assert_eq!(p.changes, [b1.clone(), c1.clone()]);
+    let q = store.changes_since(p.seq, 2).unwrap();
+    assert_eq!((q.seq, q.more), (a2.seq, false));
+    assert_eq!(q.changes, [a2.clone()]);
+    assert_eq!(
+        store.changes_since(since, usize::MAX).unwrap().changes,
+        [b1, c1, a2]
+    );
+    let p = store.changes_since(q.seq, 1).unwrap();
+    assert_eq!((p.seq, p.more, p.changes.len()), (q.seq, false, 0));
+}
+
+#[test]
+fn rename_before_append_and_torn_journal_tail_recover_once() {
+    let (_dir, store) = fresh();
+    let path = workflow("simple");
+    let target = store.dir().join(path.as_str());
+    let journal = store.state_dir().join("changes.jsonl");
+    let start = store.head_seq();
+    // Leave exactly the state a dead writer leaves before / during the journal append.
+    write_atomic(&target, b"damaged by editor").unwrap();
+    File::options()
+        .append(true)
+        .open(&journal)
+        .unwrap()
+        .write_all(b"{\"seq\":")
+        .unwrap();
+    let reopened = Store::open(store.dir()).unwrap();
+    let recovered = reopened.changes_since(start, 1).unwrap().changes;
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].seq, start + 1);
+    assert_eq!(recovered[0].path, path);
+    assert_eq!(recovered[0].actor, ACTOR_FS);
+    assert_eq!(recovered[0].hash, Some(Hash::of(b"damaged by editor")));
+    assert!(store.reconcile().unwrap().is_empty());
+    fs::remove_file(target).unwrap();
+    let removed = store.reconcile().unwrap();
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].hash, None);
+    assert_eq!(removed[0].actor, ACTOR_FS);
+    assert!(reopened.reconcile().unwrap().is_empty());
+    for (n, line) in fs::read_to_string(journal).unwrap().lines().enumerate() {
+        assert_eq!(
+            serde_json::from_str::<Change>(line).unwrap().seq,
+            n as u64 + 1
+        );
+    }
+}
+
+#[test]
+fn reconciliation_tracks_human_edits_without_rewriting_damaged_docs() {
+    let dir = fixture("store-damaged");
+    let store = Store::open(dir.path()).unwrap();
+    let docs = store.list().unwrap();
+    assert_eq!(docs.len(), 16);
+    assert_eq!(store.head_seq(), 16);
+    assert!(docs.windows(2).all(|w| w[0].0 < w[1].0));
+    for (path, hash) in docs {
+        let original = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/store-damaged")
+            .join(path.as_str());
+        let bytes = fs::read(original).unwrap();
+        assert_eq!(
+            store.read(&path).unwrap(),
+            Some((bytes.clone(), Hash::of(&bytes)))
+        );
+        assert_eq!(hash, Hash::of(&bytes));
+    }
+    let path = workflow("simple");
+    let dest = dir.path().join(path.as_str());
+    fs::write(&dest, b"first").unwrap();
+    let first = store.reconcile().unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].actor, ACTOR_FS);
+    let time = fs::metadata(&dest).unwrap().modified().unwrap();
+    write_atomic(&dest, b"other").unwrap();
+    File::open(&dest).unwrap().set_modified(time).unwrap();
+    let next = store.reconcile().unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].hash, Some(Hash::of(b"other")));
+    fs::write(store.state_dir().join("index.json"), b"broken cache").unwrap();
+    assert!(store.reconcile().unwrap().is_empty());
+    assert!(store.reconcile().unwrap().is_empty());
+}
+
+#[test]
+fn strict_writes_validate_kind_id_state_and_size_but_keep_bytes() {
+    let dir = fixture("store-damaged");
+    let store = Store::open(dir.path()).unwrap();
+    let since = store.head_seq();
+    let entries = store.list().unwrap();
+    let find = |prefix: &str| {
+        entries
+            .iter()
+            .find(|(p, _)| p.as_str().starts_with(prefix))
+            .unwrap()
+            .0
+            .clone()
+    };
+    let stale = find("items/01M88YXV21");
+    let bytes = store.read(&stale).unwrap().unwrap().0;
+    assert!(
+        Item::parse(&bytes)
+            .unwrap()
+            .validate()
+            .iter()
+            .any(|p| p.key == "todo.state")
+    );
+    assert!(matches!(
+        store.write(&stale, &bytes, Expect::Any, "test"),
+        Err(StoreError::Invalid { .. })
+    ));
+    let good = find("items/01M7W37D0Y");
+    let bytes = store.read(&good).unwrap().unwrap().0;
+    let wrong = DocPath::item(&ItemId::generate());
+    assert!(matches!(
+        store.write(&wrong, &bytes, Expect::Any, "test"),
+        Err(StoreError::Invalid { .. })
+    ));
+    for path in [
+        &good,
+        &DocPath::config(),
+        &workflow("x"),
+        &DocPath::events(&ItemId::generate()),
+        &DocPath::blob_meta(&Hash::of(b"x")),
+    ] {
+        assert!(matches!(
+            store.write(path, b"broken", Expect::Any, "test"),
+            Err(StoreError::Invalid { .. })
+        ));
+        assert!(matches!(
+            store.write(
+                path,
+                &vec![0xff; MAX_DOC_BYTES as usize + 1],
+                Expect::Any,
+                "test"
+            ),
+            Err(StoreError::TooLarge {
+                limit: MAX_DOC_BYTES
+            })
+        ));
+    }
+    assert_eq!(store.head_seq(), since);
+    let mut bytes = String::from_utf8(bytes)
+        .unwrap()
+        .replace('\n', "\r\n")
+        .into_bytes();
+    bytes.extend_from_slice(b"preserved\0body without LF");
+    let c = store.write(&good, &bytes, Expect::Any, "test").unwrap();
+    assert_eq!(c.hash, Some(Hash::of(&bytes)));
+    assert_eq!(fs::read(dir.path().join(good.as_str())).unwrap(), bytes);
+}
+
+#[test]
+fn stream_finish_and_discard_blobs_and_metadata() {
+    let (_dir, store) = fresh();
+    let start = store.head_seq();
+    let blobdir = store.dir().join("blobs");
+    let count = || fs::read_dir(&blobdir).unwrap().count();
+    let hash = Hash::of(b"hello world");
+    let mut w = store.blob_writer().unwrap();
+    w.write_all(b"incomplete").unwrap();
+    drop(w);
+    assert_eq!(count(), 0);
+    let mut w = store.blob_writer().unwrap();
+    w.write_all(b"mistake").unwrap();
+    assert!(
+        matches!(w.finish(Some(&hash)), Err(StoreError::BlobMismatch {expected,found}) if expected == hash && found == Hash::of(b"mistake"))
+    );
+    assert_eq!(count(), 0);
+    let over = vec![0; MAX_BLOB_BYTES as usize + 1];
+    let mut w = store.blob_writer().unwrap();
+    assert!(w.write_all(&over).is_err());
+    assert!(matches!(
+        w.finish(None),
+        Err(StoreError::TooLarge {
+            limit: MAX_BLOB_BYTES
+        })
+    ));
+    assert!(matches!(
+        store.put_blob(&over),
+        Err(StoreError::TooLarge {
+            limit: MAX_BLOB_BYTES
+        })
+    ));
+    assert_eq!(count(), 0);
+    assert!(!store.has_blob(&hash));
+    let mut w = store.blob_writer().unwrap();
+    w.write_all(b"hello").unwrap();
+    w.write_all(b" world").unwrap();
+    w.flush().unwrap();
+    assert_eq!(w.size(), 11);
+    assert_eq!(w.finish(Some(&hash)).unwrap(), hash);
+    assert_eq!(store.put_blob(b"hello world").unwrap(), hash);
+    assert!(store.has_blob(&hash));
+    let mut buf = Vec::new();
+    store
+        .open_blob(&hash)
+        .unwrap()
+        .unwrap()
+        .read_to_end(&mut buf)
+        .unwrap();
+    assert_eq!(buf, b"hello world");
+    assert_eq!(store.blob_meta(&hash).unwrap(), None);
+    assert!(store.reconcile().unwrap().is_empty());
+    assert_eq!(store.head_seq(), start);
+    let meta = BlobMeta {
+        schema: 1,
+        sha256: hash,
+        size: 11,
+        media_type: "text/plain".into(),
+        file_name: None,
+    };
+    let bytes = meta.to_bytes();
+    assert_eq!(
+        String::from_utf8(bytes.clone()).unwrap(),
+        format!(
+            "{{\"schema\":1,\"sha256\":\"{hash}\",\"size\":11,\"media_type\":\"text/plain\"}}\n"
+        )
+    );
+    assert!(matches!(
+        store.write(
+            &DocPath::blob_meta(&Hash::of(b"wrong")),
+            &bytes,
+            Expect::Any,
+            "test"
+        ),
+        Err(StoreError::Invalid { .. })
+    ));
+    store
+        .write(&DocPath::blob_meta(&hash), &bytes, Expect::Absent, "test")
+        .unwrap();
+    assert_eq!(store.blob_meta(&hash).unwrap(), Some(meta));
+}
+
+#[cfg(unix)]
+#[test]
+fn unexpected_entries_are_not_followed() {
+    use std::os::unix::fs::symlink;
+    let (_dir, store) = fresh();
+    let outside = tempdir().unwrap();
+    let foreign = outside.path().join("x.toml");
+    let bytes = Workflow::simple().to_bytes();
+    fs::write(&foreign, &bytes).unwrap();
+    let path = workflow("foreign");
+    symlink(&foreign, store.dir().join(path.as_str())).unwrap();
+    assert!(store.read(&path).is_err());
+    assert!(store.delete(&path, Expect::Any, "test").is_err());
+    assert!(store.write(&path, &bytes, Expect::Any, "test").is_err());
+    assert!(store.reconcile().unwrap().is_empty());
+    fs::rename(store.dir().join("workflows"), store.dir().join("saved")).unwrap();
+    symlink(outside.path(), store.dir().join("workflows")).unwrap();
+    assert!(store.read(&workflow("x")).is_err());
+    assert!(
+        store
+            .write(&workflow("new"), &bytes, Expect::Any, "test")
+            .is_err()
+    );
+    assert!(!outside.path().join("new.toml").exists());
+    assert_eq!(fs::read(foreign).unwrap(), bytes);
+    let hash = Hash::of(b"abc");
+    symlink(
+        outside.path(),
+        store.dir().join("blobs").join(&hash.to_string()[..2]),
+    )
+    .unwrap();
+    assert!(store.put_blob(b"abc").is_err());
+    assert!(!store.has_blob(&hash));
+    assert!(!outside.path().join(hash.to_string()).exists());
+    fs::rename(store.state_dir(), store.dir().join("saved-state")).unwrap();
+    symlink(outside.path(), store.state_dir()).unwrap();
+    assert!(store.reconcile().is_err());
+    assert!(!outside.path().join("lock").exists());
+}
