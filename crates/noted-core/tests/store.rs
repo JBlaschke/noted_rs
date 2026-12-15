@@ -149,6 +149,26 @@ fn blob_lookup_observes_case_round_trips() {
 }
 
 #[test]
+fn round_trip_with_an_in_place_edit_reconciles_the_returned_file() {
+    let (_dir, store) = fresh();
+    let doc = workflow("simple");
+    store.list().unwrap();
+    let exact = store.dir().join(doc.as_str());
+    let alias = exact.with_file_name("Simple.toml");
+    rename_case(&exact, &alias);
+    let mut bytes = fs::read(&alias).unwrap();
+    bytes.make_ascii_uppercase();
+    fs::write(&alias, &bytes).unwrap();
+    rename_case(&alias, &exact);
+    let current = Hash::of(&bytes);
+    assert_eq!(store.read(&doc).unwrap().unwrap().1, current);
+    assert!(store.list().unwrap().contains(&(doc.clone(), current)));
+    let changes = store.reconcile().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!((&changes[0].path, changes[0].hash), (&doc, Some(current)));
+}
+
+#[test]
 fn live_handle_cannot_replace_foreign_marker_after_a_miss() {
     let (_dir, store) = fresh();
     let path = DocPath::config();

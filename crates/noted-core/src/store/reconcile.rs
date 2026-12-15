@@ -136,6 +136,9 @@ pub(super) fn scan(store: &Store, journal: &Journal) -> Result<ScanCache, StoreE
         let meta = file.metadata()?;
         let old = previous.as_ref().and_then(|c| c.files.get(&doc));
         if let Some(old) = old
+            // HFS+ can keep *all* file stamps unchanged through a same-length edit within
+            // one second. Do not use a whole-second mtime to skip reading the contents.
+            && old.mtime_ns % 1_000_000_000 != 0
             && journal.latest.get(&doc).and_then(|c| c.hash) == Some(old.hash)
             && &FileStamp::of(&meta, old.hash)? == old
         {

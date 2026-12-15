@@ -807,8 +807,9 @@ Details for store callers:
   filesystem a differently spelled entry counts as absent; a write that would overwrite it
   or use an aliased directory returns `Invalid` once its precondition has passed. Names come
   from current directory entries; directory timestamps do not validate a spelling or a miss.
-  `list` and
-  `reconcile` hash even malformed and oversized docs; `read` returns the raw bytes up to the
+  The content hash cache is separate: files with whole-second mtimes are rehashed to catch
+  same-length in-place edits on HFS+. `list` and `reconcile` hash even malformed and oversized
+  docs; `read` returns the raw bytes up to the
   doc limit, and `TooLarge` above it. A torn journal line without its final LF is discarded
   under the lock; an invalid complete line or sequence gap is an error. Only an explicit
   `"hash":null` is a tombstone; omitting `hash` is invalid.
