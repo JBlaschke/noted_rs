@@ -128,7 +128,7 @@ crates/noted-core/            model, formats, store, index, merge, ops. No netwo
     src/store/                mod.rs (Store), fsio.rs (atomic write, lock), journal.rs,
                               reconcile.rs, blobs.rs
     src/index/                mod.rs (Index), tree.rs, todos.rs, links.rs, search.rs
-    src/merge/                mod.rs (merge3), item.rs, toml.rs, jsonl.rs
+    src/merge/                mod.rs (merge3), item.rs, stage_order.rs, toml.rs, jsonl.rs
     src/ops.rs                every mutation the front ends offer (D20)
     src/proto.rs              serde types of the sync API (§7.1)
     src/limits.rs             the bounds of D22
@@ -201,7 +201,7 @@ The three TUI helper crates were checked to build on `ratatui-core 0.1`, the cor
     blobs/<aa>/<sha256>             attachment or archive, raw bytes    —      synced (as blob)
     blobs/<aa>/<sha256>.json        description of that blob            JSON   synced
     .gitignore                      contains `.noted/`
-    .noted/                         device state; never synced, safe to lose except conflicts/ and retained drafts
+    .noted/                         device state; never synced
         draft-*/                    private working or rejected editor file (§6)
         local.toml                  device name, remote URL, sync and UI preferences   TOML
         credentials.toml            API token for the remote, mode 0600                TOML
@@ -212,10 +212,18 @@ The three TUI helper crates were checked to build on `ratatui-core 0.1`, the cor
         lock                        advisory lock file
         sync/state.json             last sequence number, base hash per doc            JSON
         sync/base/<path>            base copies for three-way merge
+        sync/inflight.json          current sync step; inflight.bytes holds its remote version when present
+        sync/inflight.install       staged pull result or the original file from a delete (§7.2)
+        sync/inflight.applied       receipt for the installed write (§7.2)
         sync/unacknowledged.json    unresolved conditional writes by path (§7.2)
         conflicts/<ULID>/           parked local versions (§7.4)
         conflicts/unacknowledged/   exact recovery copies for ambiguous writes (§7.2)
+        conflicts/deleted-files/    original files retained after pulled deletions (§7.2)
+        conflicts/deleted-events/   event histories retained for a potential restoration (§7.2)
 ```
+
+**Changed:** SYNC-1, SYNC-2. Keep `.noted/` with an interrupted clone: staged files, retained
+drafts and recovery copies can hold versions that are no longer in the public documents.
 
 * `<slug>` matches `^[a-z0-9]+(?:-[a-z0-9]+)*$`. `<ULID>` is 26 characters of Crockford base32,
   upper case. `<aa>` is the first two hex digits of `<sha256>` (lower case).

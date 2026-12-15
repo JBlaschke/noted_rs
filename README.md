@@ -144,6 +144,12 @@ parked versions. Choose one:
   already merged into that document. Sync again to send the new local edit to the server.
 - `noted conflicts drop ID` discards the parked copy and leaves the current document as it is.
 
+Sync can also keep recovery copies, for example when it pulls a deletion or resumes an
+interrupted write. The CLI prints their paths relative to the laptop store. In the TUI, press
+`S` and scroll **Recovery paths** with `j`/`k` or the page keys. The last nonempty list stays
+available for the rest of the session, even after an idle sync. You can inspect those files
+directly, including when there are no parked conflicts.
+
 ## Organize your notes and todos
 
 Run item commands in a store, such as the laptop clone above. The CLI also accepts `--store DIR`
