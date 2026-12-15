@@ -66,6 +66,10 @@ pub struct Layout<'a> {
 
 /// A complete HTML document: the frame of §10.3 around `content`.
 pub fn page(layout: &Layout<'_>, content: Html) -> Html {
+    document(layout, content, layout.user.is_some())
+}
+
+fn document(layout: &Layout<'_>, content: Html, live: bool) -> Html {
     let link = |tab, path: &str, label: &str| {
         html! {
             a href=(path) aria-current=[(layout.tab == Some(tab)).then_some("page")] { (label) }
@@ -87,7 +91,7 @@ pub fn page(layout: &Layout<'_>, content: Html) -> Html {
                 link rel="stylesheet" href="/static/app.css";
                 link rel="manifest" href="/static/manifest.webmanifest";
                 link rel="icon" href="/static/icon.svg";
-                @if layout.user.is_some() { script defer src="/static/app.js" {} }
+                @if live { script defer src="/static/app.js" {} }
             }
             body {
                 header.top-bar {
@@ -105,7 +109,7 @@ pub fn page(layout: &Layout<'_>, content: Html) -> Html {
                         details.more { summary { "More" } nav aria-label="More" { (more) (account) } }
                     }
                 }
-                main.page-content.board-width[layout.tab == Some(Tab::Board)] data-live="page" {
+                main.page-content.board-width[layout.tab == Some(Tab::Board)] data-live=[live.then_some("page")] {
                     h1 { (layout.title) }
                     (content)
                 }
@@ -334,7 +338,7 @@ impl PendingPage {
         };
         (
             StatusCode::NOT_IMPLEMENTED,
-            page(&frame, html! { p { "not implemented" } }),
+            document(&frame, html! { p { "not implemented" } }, false),
         )
             .into_response()
     }
