@@ -872,6 +872,50 @@ fn only_explicit_null_is_a_journal_tombstone() {
 }
 
 #[test]
+fn concurrent_blob_finish_reports_one_publisher_for_install_and_repair() {
+    use std::{sync::Barrier, thread};
+
+    let (dir, store) = fresh();
+    let peer = Store::open(dir.path()).unwrap();
+    let bytes = b"correct";
+    let hash = Hash::of(bytes);
+    let path = dir
+        .path()
+        .join(DocPath::blob_meta(&hash).as_str())
+        .with_extension("");
+    let race = || {
+        let writers = [&store, &peer].map(|handle| {
+            let mut writer = handle.blob_writer().unwrap();
+            writer.write_all(bytes).unwrap();
+            writer
+        });
+        let gate = Barrier::new(writers.len());
+        let mut published = thread::scope(|s| {
+            let workers = writers.map(|writer| {
+                s.spawn(|| {
+                    gate.wait();
+                    let (found, published) = writer.finish_with_status(Some(&hash)).unwrap();
+                    assert_eq!(found, hash);
+                    published
+                })
+            });
+            workers.map(|w| w.join().unwrap())
+        });
+        published.sort_unstable();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        published
+    };
+    assert_eq!(race(), [false, true]);
+    assert_eq!(race(), [false, false]);
+    fs::write(&path, b"damaged").unwrap();
+    let mut before_repair = File::open(&path).unwrap();
+    assert_eq!(race(), [false, true]);
+    let mut old_bytes = Vec::new();
+    before_repair.read_to_end(&mut old_bytes).unwrap();
+    assert_eq!(old_bytes, b"damaged");
+}
+
+#[test]
 fn same_length_blob_corruption_is_detected_and_repaired() {
     use std::io::{Seek, SeekFrom};
     let (_dir, store) = fresh();
