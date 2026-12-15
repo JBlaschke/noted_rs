@@ -49,10 +49,6 @@ impl AppState {
 
     pub(crate) fn for_addr(cfg: &ServeConfig, addr: SocketAddr) -> anyhow::Result<Self> {
         let loopback = addr.ip().is_loopback();
-        anyhow::ensure!(
-            loopback || !cfg.config.users.is_empty(),
-            "non-loopback bind requires a [[users]] entry in server.toml; configure a password with `noted server hash-password` or bind to 127.0.0.1"
-        );
         cfg.config.validate()?;
         let mut hosts = cfg.config.allow_hosts.clone();
         hosts.extend(cfg.allow_hosts.clone());
@@ -79,6 +75,11 @@ impl AppState {
         anyhow::ensure!(
             hosts.iter().all(|h| crate::guard::authority(h).is_some()),
             "invalid allowed Host name"
+        );
+        let local = loopback && hosts.iter().all(|h| crate::guard::local_authority(h));
+        anyhow::ensure!(
+            local || !cfg.config.users.is_empty(),
+            "non-local service requires a [[users]] entry in server.toml; configure a password with `noted server hash-password`"
         );
         let store = &cfg.store;
         let auth = crate::auth::Auth::load(store.state_dir().join("sessions.json"))?;

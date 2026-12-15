@@ -53,6 +53,18 @@ pub fn host_allowed(host: &str, allowed: &[String], loopback: bool) -> bool {
         })
 }
 
+pub(crate) fn local_authority(host: &str) -> bool {
+    authority(host).is_some_and(|a| {
+        let name = a.host().to_ascii_lowercase();
+        name == "localhost"
+            || name.ends_with(".localhost")
+            || name
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
+}
+
 pub(crate) fn authority(host: &str) -> Option<Authority> {
     let a: Authority = host.parse().ok()?;
     let suffix = host.strip_prefix(a.host())?;

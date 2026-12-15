@@ -2052,7 +2052,10 @@ sha256 = "…"                                # from `noted server token create 
 allow_private = false
 ```
 
-* A loopback bind with no `[[users]]` runs without sign-in (actor = the OS user name). The
+* **Changed:** SEC-1: no-auth requires a loopback listener and exclusively local Host names,
+  including the bind name, public origin and configuration/CLI allowlists. Proxies must preserve
+  the external Host; do not forward public traffic to a no-auth service.
+* A local-only bind with no `[[users]]` runs without sign-in (actor = the OS user name). The
   first page establishes a random HttpOnly cookie; the form token is derived from it with a
   process-local secret. A fresh browser or a server restart needs a fresh form. These local
   identities are never promoted to password-authenticated sessions. API access without a

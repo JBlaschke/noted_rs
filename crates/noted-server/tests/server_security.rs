@@ -113,7 +113,7 @@ async fn csrf(response: Response) -> String {
 async fn hosts_headers_assets_health_and_no_remote_routes() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = config(dir.path());
-    cfg.allow_hosts.push("fixture.test".into());
+    cfg.allow_hosts.push("127.0.0.2".into());
     let state = AppState::new(&cfg).unwrap();
     assert!(!state.has_remote());
     assert!(matches!(
@@ -126,7 +126,7 @@ async fn hosts_headers_assets_health_and_no_remote_routes() {
         "127.0.0.1:80",
         "[::1]:7890",
         "ui.localhost",
-        "Fixture.Test",
+        "127.0.0.2",
     ] {
         let body = text(
             send(
@@ -202,6 +202,27 @@ async fn non_loopback_requires_users_and_names_the_fix() {
     cfg.bind = "0.0.0.0:0".into();
     let err = noted_server::start(cfg).await.unwrap_err().to_string();
     assert!(err.contains("[[users]]") && err.contains("hash-password"));
+}
+
+#[test]
+fn proxy_names_require_users_even_on_loopback() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(dir.path());
+    let mut origin = cfg.clone();
+    origin.config.base_url = Some("https://fixture.test".into());
+    let mut alias = cfg.clone();
+    alias.config.allow_hosts.push("fixture.test".into());
+    let mut cli = cfg;
+    cli.allow_hosts.push("fixture.test:8443".into());
+    for public in [origin, alias, cli] {
+        assert!(
+            AppState::new(&public)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("[[users]]")
+        );
+    }
 }
 
 #[tokio::test]
