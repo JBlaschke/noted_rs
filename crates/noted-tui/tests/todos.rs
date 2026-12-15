@@ -391,3 +391,13 @@ fn due_today_becomes_overdue_on_the_next_tick() {
         assert!(run.contains(style), "{run}");
     }
 }
+
+#[test]
+fn overdue_depends_on_the_display_zone_at_the_same_tick() {
+    let (mut state, _, _dir) = common::fixture("store-basic");
+    state.shared.now = "2026-11-06T01:00:00Z".parse().unwrap();
+    let due = jiff::civil::date(2026, 11, 5);
+    assert!(due < state.shared.today());
+    state.shared.zone = jiff::tz::TimeZone::get("America/Los_Angeles").unwrap();
+    assert_eq!(due, state.shared.today());
+}

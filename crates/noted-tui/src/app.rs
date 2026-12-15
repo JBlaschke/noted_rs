@@ -146,6 +146,8 @@ pub struct Shared {
     pub size: (u16, u16),
     /// The time of the last `Msg::Tick`; `update` never reads a clock.
     pub now: jiff::Timestamp,
+    /// Civil time zone for displayed dates.
+    pub zone: jiff::tz::TimeZone,
     /// The sync part of the status line.
     pub sync: SyncIndicator,
     /// Automatic sync cadence for the Sync view; `None` still permits manual sync.
@@ -1099,6 +1101,7 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
     let local = noted_core::config::LocalConfig::load(store.dir())?;
     let changes = store.subscribe();
     let mut state = State::with_options(&opts, local.remote.is_some());
+    state.shared.zone = jiff::tz::TimeZone::system();
     state.shared.auto_sync_interval = local
         .remote
         .as_ref()
@@ -1400,6 +1403,13 @@ fn edit_draft(
     }
 }
 
+impl Shared {
+    /// Today at the last tick in the display zone.
+    pub fn today(&self) -> jiff::civil::Date {
+        noted_core::todo::date_in_zone(self.now, &self.zone)
+    }
+}
+
 impl State {
     fn animating(&self) -> bool {
         self.shared.sync == SyncIndicator::Syncing || self.fetches > 0
@@ -1413,6 +1423,7 @@ impl State {
 
     fn with_options(opts: &TuiOptions, has_remote: bool) -> State {
         let mut state = State::default();
+        state.shared.zone = jiff::tz::TimeZone::UTC;
         state.shared.actor.clone_from(&opts.actor);
         state.shared.theme.ascii = opts.ascii;
         if has_remote {

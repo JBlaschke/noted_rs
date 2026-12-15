@@ -430,7 +430,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         let Some(t) = &e.todo else { continue };
         let overdue = t
             .due
-            .is_some_and(|d| d < jiff::tz::TimeZone::UTC.to_datetime(state.shared.now).date());
+            .is_some_and(|d| d < state.shared.today());
         let text = format_row(
             [
                 theme.todo(t.state, t.active, t.blocked),
@@ -466,7 +466,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         ] {
             let overdue = field.starts_with("Due:")
                 && todo.due.is_some_and(|d| {
-                    d < jiff::tz::TimeZone::UTC.to_datetime(state.shared.now).date()
+                    d < state.shared.today()
                 });
             lines.push(theme.detail(Span::styled(
                 theme.truncate(&field, width.saturating_sub(3)),

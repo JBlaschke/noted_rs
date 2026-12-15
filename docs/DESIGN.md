@@ -1588,6 +1588,7 @@ pub struct Shared {                       // Default; views read it and write on
     pub store_name: String, pub index: Arc<Index>,
     pub workflows: Vec<(String, Workflow)>, pub default_workflow: String,
     pub seq: u64, pub actor: String, pub theme: Theme, pub size: (u16, u16),
+    pub zone: jiff::tz::TimeZone,        // system zone in run, UTC in test helpers
     pub now: jiff::Timestamp,             // the time of the last Msg::Tick; update reads no clock
     pub sync: SyncIndicator, pub message: Option<Message>, pub auto_sync_interval: Option<Duration>,
 }

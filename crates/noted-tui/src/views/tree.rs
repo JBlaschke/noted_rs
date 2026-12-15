@@ -513,7 +513,7 @@ fn tree_line(
     {
         line.push_span(Span::styled(
             format!("  {date}"),
-            theme.due(date < jiff::tz::TimeZone::UTC.to_datetime(state.shared.now).date()),
+            theme.due(date < state.shared.today()),
         ));
     }
     if !e.tags.is_empty() && width > line.width() + 6 {
