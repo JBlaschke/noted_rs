@@ -1,15 +1,15 @@
 //! Three-way merge of docs (§7.3). Pure and total: it reads no file and never fails.
 
-// Stub of WP-00: WP-40 implements this directory and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 pub mod item;
 pub mod jsonl;
 pub mod toml;
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::StoreConfig;
+use crate::limits::MAX_DOC_BYTES;
 use crate::path::DocKind;
+use crate::workflow::Workflow;
 
 /// The result of a merge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,5 +38,57 @@ pub struct Conflict {
 /// Laws: `merge3(k, b, x, b) == x`, `merge3(k, b, b, y) == y`, `merge3(k, b, x, x) == x`, each
 /// without conflicts.
 pub fn merge3(kind: DocKind, base: Option<&[u8]>, local: &[u8], remote: &[u8]) -> Merged {
-    todo!()
+    if local == remote || Some(remote) == base {
+        return clean(local);
+    }
+    if Some(local) == base {
+        return clean(remote);
+    }
+    let merged = match kind {
+        DocKind::Item => item::merge(base, local, remote),
+        DocKind::Config => toml::merge(base, local, remote, StoreConfig::parse),
+        DocKind::Workflow => toml::merge(base, local, remote, Workflow::parse),
+        DocKind::Events => jsonl::merge(base, local, remote),
+        DocKind::BlobMeta => return clean(remote),
+    };
+    if merged.bytes.len() as u64 > MAX_DOC_BYTES {
+        return unmergeable(local, remote);
+    }
+    merged
+}
+
+fn clean(bytes: &[u8]) -> Merged {
+    Merged {
+        bytes: bytes.to_vec(),
+        conflicts: Vec::new(),
+    }
+}
+
+fn unmergeable(local: &[u8], remote: &[u8]) -> Merged {
+    Merged {
+        bytes: remote.to_vec(),
+        conflicts: vec![Conflict {
+            key: "*".into(),
+            local: Some(String::from_utf8_lossy(local).into_owned()),
+            remote: Some(String::from_utf8_lossy(remote).into_owned()),
+        }],
+    }
+}
+
+/// The scalar rule, also used for optional keys (where absence is itself a value).
+fn choose<T: Copy>(
+    base: Option<T>,
+    local: T,
+    remote: T,
+    equal: impl Fn(T, T) -> bool,
+    conflict: impl FnOnce(),
+) -> T {
+    if equal(local, remote) || base.is_some_and(|b| equal(b, local)) {
+        return remote;
+    }
+    if base.is_some_and(|b| equal(b, remote)) {
+        return local;
+    }
+    conflict();
+    remote
 }
