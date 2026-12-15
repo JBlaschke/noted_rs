@@ -14,6 +14,7 @@
 .tree-browser summary::before { content: "▸"; position: absolute; left: 0; line-height: var(--target); }
 .tree-browser details[open] > summary::before { content: "▾"; }
 @media (min-width: 768px) {
-  .tree-row { grid-template-columns: 1em minmax(var(--target), auto) minmax(0, 1fr); align-items: center; }
-  .tree-meta { grid-column: 3; }
+  .tree-row { display: flex; align-items: center; }
+  .tree-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tree-meta { flex: 0 1 auto; }
 }

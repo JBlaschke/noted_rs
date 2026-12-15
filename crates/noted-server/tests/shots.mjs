@@ -80,6 +80,11 @@ try {
       clearTimeout(timeout);
       loaded = null;
     }
+    if (width === 320) {
+      const {result} = await send('Runtime.evaluate', {expression: `document.documentElement.scrollWidth === innerWidth &&
+        document.querySelector('main').scrollWidth === document.querySelector('main').clientWidth`});
+      if (!result.value) throw Error(`horizontal scroll at 320px: ${url}`);
+    }
     const {data} = await send('Page.captureScreenshot', {format: 'png'});
     const file = join(out, `${name}.png`);
     await writeFile(file, Buffer.from(data, 'base64'));

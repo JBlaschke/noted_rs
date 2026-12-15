@@ -31,7 +31,7 @@ chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
 function call(method, params = {}, sessionId) {
   const id = ++serial;
   return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(Error(`timeout: ${method}`)), 10000);
+    const timeout = setTimeout(() => reject(Error(`timeout: ${method} ${params.url || ''}`)), 10000);
     pending.set(id, packet => {
       clearTimeout(timeout);
       pending.delete(id);
@@ -151,6 +151,24 @@ try {
           if (capture.has(path) && ((width === 390 && touch) || (width === 1280 && !touch))) {
             const {data} = await phone.send('Page.captureScreenshot');
             await writeFile(`${output}/${capture.get(path)}-${width}-${scheme}.png`, Buffer.from(data, 'base64'));
+          }
+          if (path === '/tree') {
+            const row = await phone.js(`(() => {
+              const title = document.querySelector('nav[aria-label="Item tree"] a[href="${item}"]');
+              const t = title.getBoundingClientRect(), m = title.nextElementSibling.getBoundingClientRect();
+              return {sameLine: Math.abs(t.y+t.height/2-m.y-m.height/2) < 1,
+                below: m.top >= t.bottom && Math.abs(t.x-m.x) < 1};
+            })()`);
+            assert.ok(width >= 768 ? row.sameLine : row.below, `tree row at ${width}px: ${JSON.stringify(row)}`);
+          }
+          if (path === item && width <= 390) {
+            assert.ok(await phone.js(`(() => {
+              const path = document.querySelector('nav[aria-label=Breadcrumb]');
+              const title = path.nextElementSibling, bar = title.nextElementSibling;
+              const kind = bar.firstElementChild.getBoundingClientRect(), edit = bar.lastElementChild.getBoundingClientRect();
+              return title.matches('h1') && getComputedStyle(path).display === 'block' &&
+                Math.abs(kind.y+kind.height/2-edit.y-edit.height/2) < 1;
+            })()`));
           }
           if (path === '/todos') assert.equal(await phone.js(`getComputedStyle(document.querySelector('[data-advance-form] button')).whiteSpace`), 'nowrap');
           if (path === '/board') {
@@ -297,11 +315,16 @@ try {
     return stagePosts === 1 && staleSelect.isConnected && staleSelect.value === 'skipped' &&
       staleSelect.form.elements.hash.value === staleHash && !comparison.textContent.includes(staleHash) &&
       comparison.textContent.includes('You set "Provision Slurm account" to ⊖ Skipped') &&
-      retry.elements.status.type === 'hidden'  &&
+      retry.elements.status.type === 'hidden' &&
       retry.elements.status.value === 'skipped' && retry.elements.hash.value !== staleHash &&
       comparison.querySelector('form[action="${action}"] select').value === 'blocked' &&
       note.isConnected && note.value === 'Edited during POST' && note.form.elements.hash.value === staleHash;
   })()`));
+  await phone.send('Emulation.setDeviceMetricsOverride', {width:320,height:844,deviceScaleFactor:1,mobile:true});
+  const comparisonSize = await phone.js(measure);
+  assert.equal(comparisonSize.width, 320);
+  assert.equal(comparisonSize.overflow, 0);
+  await phone.send('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
   console.log('First stale click showed both versions from one POST and retained the other open draft');
 
   await phone.go('/items/new?kind=todo');
@@ -310,12 +333,17 @@ try {
   await phone.until(`document.querySelector('main h1')?.textContent === 'Phone checklist' &&
     document.readyState === 'complete' && document.querySelector('[data-message]')`);
   const count = `Number(document.querySelector('[data-activity-count]').textContent.split('·')[1])`;
-  const last = `document.querySelector('[data-item-values] dd:last-child').innerHTML`;
+  const last = `document.querySelector('[data-item-values] dd:last-child time').dateTime`;
   const ticked = async (previous, state) => {
     await phone.until(`document.querySelector('[data-item-heading]').innerText.includes('${state}') &&
       ${count} > ${previous.count} && ${last} !== ${JSON.stringify(previous.last)}`);
   };
-  const snapshot = () => phone.js(`({count:${count},last:${last}})`);
+  async function snapshot() {
+    const previous = await phone.js(`({count:${count},last:${last}})`);
+    // Stored timestamps have one-second precision. Cross that boundary before posting.
+    await delay(Math.max(0, Date.parse(previous.last) + 1001 - Date.now()));
+    return previous;
+  }
   const initial = await snapshot();
   await phone.js(`const stageName = document.querySelector('[data-stages] > form [name=text]');
     const original = stageName.form.elements.hash.value;
@@ -378,6 +406,7 @@ try {
   await list.js(`document.querySelector('form[action="' + secondAction + '"] button').click()`);
   await list.until(`posts === 2 && document.querySelector('form[action="' + secondAction + '"]')?.elements.hash.value !== secondHash`);
   for (const page of [phone, list, edit, tree]) await call('Target.closeTarget', {targetId:page.targetId});
+  console.log('Testing hidden board tabs');
   const tabs = [];
   for (let i = 0; i < 8; ++i) {
     const page = await tab(false);
