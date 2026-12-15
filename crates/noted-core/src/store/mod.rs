@@ -171,13 +171,7 @@ impl Store {
                 _ => (),
             }
             for subdir in ["items", "blobs"] {
-                let path = store.dir().join(subdir);
-                if fsio::optional(fs::symlink_metadata(&path))?.is_some_and(|m| !m.is_dir()) {
-                    return Err(
-                        io::Error::other(format!("expected a directory at {subdir}")).into(),
-                    );
-                }
-                fs::create_dir_all(path)?;
+                fsio::create_dir(store.dir(), Path::new(subdir))?;
             }
             let ignore = fsio::file_path(store.dir(), Path::new(".gitignore"))?;
             let mut bytes = fsio::optional(fs::read(&ignore))?.unwrap_or_default();
@@ -276,7 +270,6 @@ impl Store {
         expect: Expect,
         actor: &str,
     ) -> Result<Change, StoreError> {
-        validate(path, bytes)?;
         self.mutate(path, Some(bytes), expect, actor)
     }
 
@@ -297,6 +290,10 @@ impl Store {
         expect: Expect,
         actor: &str,
     ) -> Result<Change, StoreError> {
+        let config_id = match bytes {
+            Some(b) => validate(path, b)?,
+            None => None,
+        };
         let proposed = bytes.map(Hash::of);
         self.transaction(|journal, file| {
             let dest = self.path(path)?;
@@ -313,6 +310,17 @@ impl Store {
                     path: path.clone(),
                     current,
                 });
+            }
+            if let Some(id) = config_id
+                && current.is_some()
+                && current != proposed
+            {
+                match self.config() {
+                    Ok(old) if old.id != id => return Err(invalid(path, "store id cannot change")),
+                    Err(StoreError::Io(e)) => return Err(e.into()),
+                    // A malformed current config can still be repaired with validated bytes.
+                    _ => (),
+                }
             }
             // Account for an editor (or crash) since our last scan before replacing its bytes.
             journal.observe(file, path, current, ACTOR_FS)?;
@@ -333,8 +341,8 @@ impl Store {
 
     /// Every doc with its hash, ordered by path.
     pub fn list(&self) -> Result<Vec<(DocPath, Hash)>, StoreError> {
-        self.transaction(|_, _| {
-            Ok(reconcile::scan(self)?
+        self.transaction(|journal, _| {
+            Ok(reconcile::scan(self, journal)?
                 .files
                 .into_iter()
                 .map(|(p, s)| (p, s.hash))
@@ -402,10 +410,14 @@ impl Store {
 
     /// Opens the bytes of a blob for reading; `None` when they are not in the store.
     pub fn open_blob(&self, h: &Hash) -> Result<Option<std::fs::File>, StoreError> {
-        Ok(fsio::optional(std::fs::File::open(blobs::blob_path(
-            self.dir(),
-            h,
-        )?))?)
+        let file = fsio::optional(File::open(blobs::blob_path(self.dir(), h)?))?;
+        let limit = crate::limits::MAX_BLOB_BYTES;
+        if let Some(f) = &file
+            && f.metadata()?.len() > limit
+        {
+            return Err(StoreError::TooLarge { limit });
+        }
+        Ok(file)
     }
 
     /// The description doc of a blob; `None` when there is none.
@@ -452,7 +464,8 @@ fn parse_config(bytes: &[u8]) -> Result<StoreConfig, StoreError> {
     })
 }
 
-fn validate(path: &DocPath, bytes: &[u8]) -> Result<(), StoreError> {
+/// Validate incoming bytes and return the store identity to check for a config replacement.
+fn validate(path: &DocPath, bytes: &[u8]) -> Result<Option<ItemId>, StoreError> {
     if bytes.len() as u64 > MAX_DOC_BYTES {
         return Err(StoreError::TooLarge {
             limit: MAX_DOC_BYTES,
@@ -460,7 +473,8 @@ fn validate(path: &DocPath, bytes: &[u8]) -> Result<(), StoreError> {
     }
     match path.kind() {
         DocKind::Config => {
-            parse_config(bytes)?;
+            let config = StoreConfig::parse(bytes).map_err(|e| invalid(path, e))?;
+            return Ok(Some(config.id));
         }
         DocKind::Workflow => {
             Workflow::parse(bytes).map_err(|e| invalid(path, e))?;
@@ -476,15 +490,13 @@ fn validate(path: &DocPath, bytes: &[u8]) -> Result<(), StoreError> {
         }
         DocKind::Events => {
             let text = crate::workflow::utf8_text(bytes).map_err(|e| invalid(path, e))?;
-            for (n, line) in text.lines().enumerate() {
-                if crate::events::parse(line.as_bytes()).len() != 1 {
-                    return Err(invalid(path, format!("invalid event on line {}", n + 1)));
-                }
+            if crate::events::parse(bytes).len() != text.lines().count() {
+                return Err(invalid(path, "expected one known event per line"));
             }
         }
         DocKind::BlobMeta => {
             parse_blob_meta(path, bytes)?;
         }
     }
-    Ok(())
+    Ok(None)
 }

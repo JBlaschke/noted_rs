@@ -109,3 +109,24 @@ impl Journal {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changes_page_obeys_the_system_limit() {
+        let mut journal = Journal::default();
+        for n in 1..=MAX_CHANGE_PAGE + 1 {
+            let path = DocPath::workflow(&format!("test-{n}")).unwrap();
+            journal.record(&Change::new(n as u64, &path, None, "test"), 0);
+        }
+        let first = journal.page(0, usize::MAX);
+        assert_eq!(first.changes.len(), MAX_CHANGE_PAGE);
+        assert_eq!(first.seq, MAX_CHANGE_PAGE as u64);
+        assert!(first.more);
+        let last = journal.page(first.seq, usize::MAX);
+        assert_eq!(last.changes.len(), 1);
+        assert!(!last.more);
+    }
+}

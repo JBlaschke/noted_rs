@@ -771,6 +771,34 @@ Rules:
   for one write. Other processes learn about a change by tailing the journal.
 * Crash between the file rename and the journal append: the next `reconcile` journals it.
 
+Details for store callers:
+
+* `write` checks `MAX_DOC_BYTES` first. It accepts the supplied bytes verbatim, including
+  noncanonical formatting, if the typed document is valid. Items must pass `Item::validate`;
+  parent existence and cycles are index/ops concerns. Each line of an event log must decode
+  as a known event (an empty log is valid). A blob description must name its path hash, use
+  schema 1, fit the blob size bound and name a media type without parameters. A description
+  can arrive before the blob. Archive creators use `Expect::Absent` for immutable descriptions;
+  sync can replace independently created descriptions with the remote bytes (§7.3).
+* An incoming invalid config, including an unsupported schema or a change to the id of a
+  readable config, is `Invalid`. `open` and `config` return `Schema` for an unsupported on-disk
+  schema. To bootstrap a clone with an existing store id, install its `noted.toml` before `open`.
+* Preconditions apply even to identical bytes. If an otherwise successful mutation finds an
+  unjournaled disk state, it records that state as `fs` first. Deleting an absent path with
+  `Any` or `Absent` returns its last tombstone, or an unjournaled `Change` with `seq = 0` and
+  `hash = None` if the path has no history. Neither case appends a duplicate tombstone.
+* A page's `seq` is the last returned sequence, or the requested cursor if the page is empty;
+  `limit = 0` returns no changes and reports whether any are pending. Use a positive limit to
+  advance. A subscription instead receives each journal entry after registration, in order.
+  `head_seq` returns the last known sequence on I/O failure. If subscription setup fails its
+  receiver is disconnected; if native file notifications are unavailable, scans continue by timer.
+* Scans consider regular files in the synced layout and do not follow symlinks. `list` and
+  `reconcile` hash even malformed and oversized docs; `read` returns the raw bytes up to the
+  doc limit, and `TooLarge` above it. A torn journal line without its final LF is discarded
+  under the lock; an invalid complete line or sequence gap is an error.
+* Exceeding the blob size limit in `Write` returns an I/O error and makes that writer's
+  `finish` return `TooLarge`. Dropping or failing to finish a writer discards its temporary file.
+
 ### 5.4 `noted-core`: index, ops, merge, proto
 
 ```rust

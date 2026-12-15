@@ -92,7 +92,7 @@ fn walk(
 }
 
 /// Snapshot the disk state, retaining even unparseable or oversized documents in the feed.
-pub(super) fn scan(store: &Store) -> Result<ScanCache, StoreError> {
+pub(super) fn scan(store: &Store, journal: &Journal) -> Result<ScanCache, StoreError> {
     let path = fsio::file_path(store.dir(), Path::new(".noted/index.json"))?;
     let previous = fsio::optional(File::open(&path))?
         .and_then(|file| serde_json::from_reader::<_, ScanCache>(io::BufReader::new(file)).ok())
@@ -108,6 +108,7 @@ pub(super) fn scan(store: &Store) -> Result<ScanCache, StoreError> {
         let meta = file.metadata()?;
         let old = previous.as_ref().and_then(|c| c.files.get(&doc));
         if let Some(old) = old
+            && journal.latest.get(&doc).and_then(|c| c.hash) == Some(old.hash)
             && &FileStamp::of(&meta, old.hash)? == old
         {
             cache.files.insert(doc, old.clone());
@@ -132,7 +133,7 @@ pub(super) fn run(
     journal: &mut Journal,
     file: &mut File,
 ) -> Result<Vec<Change>, StoreError> {
-    let cache = scan(store)?;
+    let cache = scan(store, journal)?;
     let deleted: Vec<_> = journal
         .latest
         .values()

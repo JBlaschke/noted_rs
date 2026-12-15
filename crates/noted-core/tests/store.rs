@@ -53,6 +53,16 @@ fn init_open_discover_schema_and_existing_files() {
     let store = Store::init(&root, "example").unwrap();
     let config = store.config().unwrap();
     assert_eq!(config.name, "example");
+    let mut other = config.clone();
+    other.id = ItemId::generate();
+    assert!(matches!(
+        store.write(&DocPath::config(), &other.to_bytes(), Expect::Any, "test"),
+        Err(StoreError::Invalid { .. })
+    ));
+    assert!(matches!(
+        store.write(&DocPath::config(), b"schema = 17", Expect::Any, "test"),
+        Err(StoreError::Invalid { .. })
+    ));
     assert_eq!(
         Store::discover(&root.join("items")).as_deref(),
         Some(root.as_path())
@@ -151,13 +161,39 @@ fn latest_per_path_pagination() {
     assert_eq!(p.changes, [b1.clone(), c1.clone()]);
     let q = store.changes_since(p.seq, 2).unwrap();
     assert_eq!((q.seq, q.more), (a2.seq, false));
-    assert_eq!(q.changes, [a2.clone()]);
+    assert_eq!(&q.changes, std::slice::from_ref(&a2));
     assert_eq!(
         store.changes_since(since, usize::MAX).unwrap().changes,
         [b1, c1, a2]
     );
     let p = store.changes_since(q.seq, 1).unwrap();
     assert_eq!((p.seq, p.more, p.changes.len()), (q.seq, false, 0));
+}
+
+#[test]
+fn preconditions_compare_with_disk_before_reconciliation() {
+    let (_dir, store) = fresh();
+    let doc = workflow("simple");
+    let (original, before) = store.read(&doc).unwrap().unwrap();
+    let start = store.head_seq();
+    let mut edited = original.clone();
+    edited.extend_from_slice(b"# from editor\n");
+    fs::write(store.dir().join(doc.as_str()), &edited).unwrap();
+    let hash = Hash::of(&edited);
+    assert!(
+        matches!(store.write(&doc, &original, Expect::Hash(before), "test"), Err(StoreError::Stale { current: Some(h), .. }) if h == hash)
+    );
+    let accepted = store
+        .write(&doc, &edited, Expect::Hash(hash), "test")
+        .unwrap();
+    assert_eq!(accepted.actor, ACTOR_FS);
+    assert_eq!(accepted.seq, start + 1);
+    assert!(store.reconcile().unwrap().is_empty());
+    let c = store
+        .write(&doc, &original, Expect::Hash(hash), "test")
+        .unwrap();
+    assert_eq!(c.seq, start + 2);
+    assert_eq!(c.hash, Some(before));
 }
 
 #[test]
@@ -299,6 +335,32 @@ fn strict_writes_validate_kind_id_state_and_size_but_keep_bytes() {
     let c = store.write(&good, &bytes, Expect::Any, "test").unwrap();
     assert_eq!(c.hash, Some(Hash::of(&bytes)));
     assert_eq!(fs::read(dir.path().join(good.as_str())).unwrap(), bytes);
+}
+
+#[test]
+fn oversized_external_file_can_be_listed_and_repaired() {
+    let (_dir, store) = fresh();
+    let path = workflow("outside");
+    let bytes = vec![0xff; MAX_DOC_BYTES as usize + 1];
+    let hash = Hash::of(&bytes);
+    fs::write(store.dir().join(path.as_str()), bytes).unwrap();
+    assert!(store.list().unwrap().contains(&(path.clone(), hash)));
+    assert!(matches!(
+        store.read(&path),
+        Err(StoreError::TooLarge {
+            limit: MAX_DOC_BYTES
+        })
+    ));
+    let changes = store.reconcile().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].hash, Some(hash));
+    let mut bytes = Workflow::simple().to_bytes();
+    bytes.push(b'#');
+    bytes.resize(MAX_DOC_BYTES as usize, b'x');
+    store
+        .write(&path, &bytes, Expect::Hash(hash), "repair")
+        .unwrap();
+    assert_eq!(store.read(&path).unwrap().unwrap().0, bytes);
 }
 
 #[test]

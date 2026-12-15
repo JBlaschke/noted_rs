@@ -25,13 +25,16 @@ fn unexpected(path: &Path) -> io::Error {
 
 /// Resolve a store-relative file, checking every existing component with lstat.
 /// `relative` comes only from internal constants or a validated DocPath.
-pub(super) fn file_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+fn checked_path(root: &Path, relative: &Path, directory: bool) -> io::Result<PathBuf> {
+    if !fs::symlink_metadata(root)?.is_dir() {
+        return Err(unexpected(root));
+    }
     let mut path = root.to_owned();
     let mut components = relative.iter().peekable();
     while let Some(part) = components.next() {
         path.push(part);
         if let Some(meta) = optional(fs::symlink_metadata(&path))? {
-            let valid = if components.peek().is_some() {
+            let valid = if directory || components.peek().is_some() {
                 meta.is_dir()
             } else {
                 meta.is_file()
@@ -42,6 +45,16 @@ pub(super) fn file_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
         }
     }
     Ok(path)
+}
+
+pub(super) fn file_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+    checked_path(root, relative, false)
+}
+
+pub(super) fn create_dir(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+    let dir = checked_path(root, relative, true)?;
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
 }
 
 pub(super) fn read_doc(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {

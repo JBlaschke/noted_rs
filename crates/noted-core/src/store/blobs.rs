@@ -89,11 +89,7 @@ pub struct BlobWriter {
 
 impl BlobWriter {
     pub(super) fn new(dir: &Path) -> io::Result<Self> {
-        let staging = fsio::file_path(dir, Path::new("blobs/.staging"))?;
-        let parent = staging
-            .parent()
-            .ok_or_else(|| io::Error::other("missing blob directory"))?;
-        fs::create_dir_all(parent)?;
+        let parent = fsio::create_dir(dir, Path::new("blobs"))?;
         Ok(Self {
             dir: dir.into(),
             file: tempfile::NamedTempFile::new_in(parent)?,
@@ -118,6 +114,7 @@ impl BlobWriter {
         }
         let path = blob_path(&self.dir, &found)?;
         if let Some(existing) = fsio::optional(File::open(&path))?
+            && existing.metadata()?.len() == self.size
             && fsio::hash_file(existing)? == found
         {
             return Ok(found);
