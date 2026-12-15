@@ -8,7 +8,7 @@ pub mod reconcile;
 mod watch;
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
@@ -137,6 +137,7 @@ pub struct Store {
 #[derive(Debug)]
 struct Inner {
     dir: PathBuf,
+    id: ItemId,
     names: Mutex<fsio::DirectoryNames>,
     journal: Mutex<Journal>,
 }
@@ -146,19 +147,28 @@ impl Store {
     /// `noted.toml` with a fresh id, `workflows/simple.toml`, `.gitignore` and `.noted/`.
     pub fn init(dir: &Path, name: &str) -> Result<Store, StoreError> {
         fs::create_dir_all(dir)?;
-        let store = Self::at(dir.canonicalize()?);
-        let config = StoreConfig::new(ItemId::generate(), name).to_bytes();
+        let id = ItemId::generate();
+        let store = Self::at(dir.canonicalize()?, id);
+        let config = StoreConfig::new(id, name).to_bytes();
         validate(&DocPath::config(), &config)?;
-        {
-            let _lock = fsio::Lock::acquire(store.dir())?;
-            let marker = fsio::file_path(store.dir(), Path::new("noted.toml"))?;
-            if marker.try_exists()? {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "directory already holds a store",
-                )
-                .into());
+        let _lock = fsio::Lock::acquire(store.dir())?;
+        let marker = fsio::file_path(store.dir(), Path::new("noted.toml"))?;
+        if marker.try_exists()? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "directory already holds a store",
+            )
+            .into());
+        }
+        store.with_journal(|journal, file| {
+            let path = DocPath::config();
+            if journal.latest.contains_key(&path) {
+                return Err(invalid(
+                    &path,
+                    "restore the missing marker of the existing store",
+                ));
             }
+            fsio::file_path(store.dir(), Path::new(".noted/index.json"))?;
             let workflow = fsio::file_path(store.dir(), Path::new("workflows/simple.toml"))?;
             let simple = Workflow::simple().to_bytes();
             match fsio::read_doc(&workflow)? {
@@ -187,10 +197,24 @@ impl Store {
                 bytes.extend_from_slice(b".noted/\n");
                 fsio::write_atomic(&ignore, &bytes)?;
             }
-            // Publish the store marker last. An interrupted init can be retried.
+            // Exercise the cache, scans and journal before publishing the required marker.
+            reconcile::run(&store, journal, file)?;
+            let offset = file.stream_position()?;
             fsio::write_atomic(&marker, &config)?;
-        }
-        store.reconcile()?;
+            if let Err(error) = journal.observe(file, &path, Some(Hash::of(&config)), ACTOR_FS) {
+                // No other store writer can have appended under our lock. Roll back just our
+                // failed append before withdrawing our marker. A process kill here instead
+                // leaves a valid marker and open() reconciles it.
+                file.set_len(offset)?;
+                if let Some(own) = fsio::candidate(store.dir(), Path::new(path.as_str()))?
+                    && fsio::read_doc(&own)?.as_ref() == Some(&config)
+                {
+                    fs::remove_file(&marker)?;
+                }
+                return Err(error.into());
+            }
+            Ok(())
+        })?;
         Ok(store)
     }
 
@@ -198,9 +222,19 @@ impl Store {
     pub fn open(dir: &Path) -> Result<Store, StoreError> {
         let root =
             fsio::optional(dir.canonicalize())?.ok_or_else(|| StoreError::NotAStore(dir.into()))?;
-        let store = Self::at(root);
-        store.config()?;
-        store.reconcile()?;
+        let marker = Path::new("noted.toml");
+        let missing = || StoreError::NotAStore(root.clone());
+        if !fsio::candidate(&root, marker)?
+            .ok_or_else(missing)?
+            .try_exists()?
+        {
+            return Err(missing());
+        }
+        let _lock = fsio::Lock::acquire(&root)?;
+        let marker = fsio::candidate(&root, marker)?.ok_or_else(missing)?;
+        let config = parse_config(&fsio::read_doc(&marker)?.ok_or_else(missing)?)?;
+        let store = Self::at(root, config.id);
+        store.with_journal(|journal, file| reconcile::run(&store, journal, file))?;
         Ok(store)
     }
 
@@ -210,10 +244,11 @@ impl Store {
         crate::config::find_store(start)
     }
 
-    fn at(dir: PathBuf) -> Self {
+    fn at(dir: PathBuf, id: ItemId) -> Self {
         Self {
             inner: Arc::new(Inner {
                 dir,
+                id,
                 names: Default::default(),
                 journal: Default::default(),
             }),
@@ -232,12 +267,20 @@ impl Store {
         &self,
         f: impl FnOnce(&mut Journal, &mut File) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
+        let _lock = fsio::Lock::acquire(self.dir())?;
+        self.with_journal(f)
+    }
+
+    /// Refresh the journal under the caller's filesystem lock.
+    fn with_journal<T>(
+        &self,
+        f: impl FnOnce(&mut Journal, &mut File) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
         let mut journal = self
             .inner
             .journal
             .lock()
             .map_err(|_| io::Error::other("journal mutex poisoned"))?;
-        let _lock = fsio::Lock::acquire(self.dir())?;
         let mut file = journal.refresh(self.dir())?;
         f(&mut journal, &mut file)
     }
@@ -303,8 +346,14 @@ impl Store {
     ) -> Result<Change, StoreError> {
         let config_id = match bytes {
             Some(b) => validate(path, b)?,
+            None if path.kind() == DocKind::Config => {
+                return Err(invalid(path, "the store marker cannot be deleted"));
+            }
             None => None,
         };
+        if config_id.is_some_and(|id| id != self.inner.id) {
+            return Err(invalid(path, "store id cannot change"));
+        }
         let proposed = bytes.map(Hash::of);
         self.transaction(|journal, file| {
             let dest = fsio::candidate(self.dir(), Path::new(path.as_str()))?;
@@ -432,7 +481,6 @@ impl Store {
 
     /// Opens the bytes of a blob for reading; `None` when they are not in the store.
     pub fn open_blob(&self, h: &Hash) -> Result<Option<std::fs::File>, StoreError> {
-        use std::io::Seek;
         let Some(path) = self.read_path(&blobs::blob_path(h))? else {
             return Ok(None);
         };

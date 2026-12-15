@@ -87,6 +87,96 @@ fn init_open_discover_schema_and_existing_files() {
 }
 
 #[test]
+fn marker_is_required_and_keeps_its_id_through_disk_damage() {
+    let (_dir, store) = fresh();
+    let other = Store::open(store.dir()).unwrap();
+    let path = DocPath::config();
+    let marker = store.dir().join(path.as_str());
+    let start = store.head_seq();
+    let (original, hash) = store.read(&path).unwrap().unwrap();
+    let mut config = store.config().unwrap();
+    let id = config.id;
+    config.id = ItemId::generate();
+    let foreign = config.to_bytes();
+    config.id = id;
+    config.name = "renamed".into();
+    let renamed = config.to_bytes();
+    for expect in [Expect::Any, Expect::Hash(hash), Expect::Absent] {
+        assert!(
+            matches!(store.delete(&path, expect, "test"), Err(StoreError::Invalid {path: p,..}) if p == path)
+        );
+    }
+    assert_eq!(fs::read(&marker).unwrap(), original);
+    fs::remove_file(&marker).unwrap();
+    assert!(
+        matches!(other.write(&path, &foreign, Expect::Absent, "test"), Err(StoreError::Invalid {path:p,..}) if p == path)
+    );
+    assert!(Store::init(store.dir(), "different").is_err());
+    assert_eq!(store.head_seq(), start);
+    let restored = store
+        .write(&path, &original, Expect::Absent, "repair")
+        .unwrap();
+    assert_eq!(restored.seq, start + 2); // fs deletion, then repair
+    fs::write(&marker, b"broken").unwrap();
+    let damaged = Expect::Hash(Hash::of(b"broken"));
+    assert!(
+        matches!(other.write(&path, &foreign, damaged, "test"), Err(StoreError::Invalid {path:p,..}) if p == path)
+    );
+    assert_eq!(fs::read(&marker).unwrap(), b"broken");
+    assert_eq!(other.head_seq(), restored.seq);
+    let edited = other.write(&path, &renamed, damaged, "repair").unwrap();
+    assert_eq!(edited.seq, restored.seq + 2); // fs damage, then edit
+    assert_eq!(Store::open(store.dir()).unwrap().config().unwrap(), config);
+    assert!(store.reconcile().unwrap().is_empty());
+}
+
+#[test]
+fn init_retries_after_invalid_cache_and_concurrent_callers_publish_once() {
+    use std::sync::Barrier;
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let bad = root.join(".noted/index.json");
+    fs::create_dir_all(&bad).unwrap();
+    fs::write(bad.join("keep"), b"existing work").unwrap();
+    fs::write(root.join(".gitignore"), b"old rule").unwrap();
+    let failure = Store::init(root, "retry").unwrap_err();
+    assert!(matches!(failure, StoreError::Io(e) if e.kind() == std::io::ErrorKind::InvalidData));
+    assert!(!root.join("noted.toml").exists());
+    assert_eq!(fs::read(root.join(".gitignore")).unwrap(), b"old rule");
+    assert_eq!(fs::read(bad.join("keep")).unwrap(), b"existing work");
+    fs::rename(&bad, root.join("saved-cache")).unwrap();
+    // Interrupted before publishing the marker: a previous run already installed simple.
+    write_atomic(
+        &root.join("workflows/simple.toml"),
+        &Workflow::simple().to_bytes(),
+    )
+    .unwrap();
+    let barrier = Barrier::new(2);
+    let (a, b) = std::thread::scope(|s| {
+        let init = || {
+            barrier.wait();
+            Store::init(root, "retry")
+        };
+        let first = s.spawn(init);
+        (init(), first.join().unwrap())
+    });
+    let (store, failure) = match (a, b) {
+        (Ok(store), Err(e)) | (Err(e), Ok(store)) => (store, e),
+        other => panic!("unexpected outcome: {other:?}"),
+    };
+    assert!(matches!(failure, StoreError::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists));
+    assert_eq!(
+        Store::open(root).unwrap().config().unwrap(),
+        store.config().unwrap()
+    );
+    assert_eq!(store.head_seq(), 2);
+    assert_eq!(
+        fs::read(root.join(".gitignore")).unwrap(),
+        b"old rule\n.noted/\n"
+    );
+}
+
+#[test]
 fn all_preconditions_noops_and_tombstones() {
     let (_dir, store) = fresh();
     let second = Store::open(store.dir()).unwrap();

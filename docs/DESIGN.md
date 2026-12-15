@@ -782,9 +782,16 @@ Details for store callers:
   schema 1, fit the blob size bound and name a media type without parameters. A description
   can arrive before the blob. Archive creators use `Expect::Absent` for immutable descriptions;
   sync can replace independently created descriptions with the remote bytes (§7.3).
-* An incoming invalid config, including an unsupported schema or a change to the id of a
-  readable config, is `Invalid`. `open` and `config` return `Schema` for an unsupported on-disk
+* `noted.toml` is required. Deleting it, or writing a config with an id other than the one
+  captured by `init`/`open`, returns `Invalid { path, reason }` (HTTP 422), before checking
+  `expect`. This holds even if an editor removed or damaged the marker. A same-id repair or
+  edit uses the normal hash precondition (`Stale`/412 on mismatch); it cannot replace a
+  readable marker of a different store. An invalid incoming config, including an unsupported
+  schema, is `Invalid`. `open` and `config` return `Schema` for an unsupported on-disk
   schema. To bootstrap a clone with an existing store id, install its `noted.toml` before `open`.
+  Init checks the journal and initializes the scan cache under the lock before publishing the
+  marker. An interrupted setup without a marker can be retried. If the journal already knows
+  the marker, restore that store's missing marker instead of assigning a new id with `init`.
 * Preconditions apply even to identical bytes. If an otherwise successful mutation finds an
   unjournaled disk state, it records that state as `fs` first. Deleting an absent path with
   `Any` or `Absent` returns its last tombstone, or an unjournaled `Change` with `seq = 0` and
