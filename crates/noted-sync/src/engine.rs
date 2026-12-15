@@ -484,7 +484,18 @@ impl Run<'_> {
         self.set_base_hash(p, bytes.map(Hash::of));
         self.save()?;
         checkpoint::check(checkpoint::Point::State)?;
-        self.settled(p, bytes.map(Hash::of))
+        self.settled(p, bytes.map(Hash::of))?;
+        if !self.opts.dry_run && p.kind() == DocKind::Events && bytes.is_some() {
+            // A new confirmed log supersedes any candidate for automatic revival.
+            // Its content-addressed recovery versions remain available.
+            state::optional(std::fs::remove_file(
+                self.store
+                    .dir()
+                    .join(self.deleted_history_dir(p))
+                    .join("latest.json"),
+            ))?;
+        }
+        Ok(())
     }
 
     fn set_base_hash(&mut self, p: &DocPath, h: Option<Hash>) {
@@ -628,7 +639,20 @@ impl Run<'_> {
             if let Some((b, _)) = &local {
                 validate(p, b, self.state.store_id)?;
             }
-            if l == r || (r.is_none() && (l != base || self.log_of_surviving_item(p)?)) {
+            let attached_log_delete = r.is_none() && self.log_of_surviving_item(p)?;
+            if attached_log_delete {
+                // The deleting client may be an older one with no recovery copy. Keep
+                // and report this clone's exact versions before forgetting the base.
+                if l != base
+                    && let Some(previous) = self.base_bytes(p)?
+                {
+                    self.save_deleted_history(p, &previous, l.is_some())?;
+                }
+                if let Some((working, _)) = &local {
+                    self.save_deleted_history(p, working, true)?;
+                }
+            }
+            if l == r || (r.is_none() && (l != base || attached_log_delete)) {
                 self.commit_base(p, bytes)?;
                 return Ok(true);
             }
@@ -754,19 +778,25 @@ impl Run<'_> {
             .join(log.as_str())
     }
 
-    // V1 checks only the hash of the log: between the item DELETE and the log DELETE
-    // a different client can have recreated the item. Save before sending the request,
-    // including on a lost reply; no subsequent GET can certify this interleaving.
-    fn save_deleted_history(&mut self, log: &DocPath) -> Result<(), SyncError> {
-        let Some(bytes) = self.base_bytes(log)? else {
-            return Ok(());
-        };
-        let hash = Hash::of(&bytes);
+    // A v1 log DELETE checks only that log. Save exact preimages before sending a
+    // deletion or adopting an ambiguous tombstone, including across a lost reply.
+    fn save_deleted_history(
+        &mut self,
+        log: &DocPath,
+        bytes: &[u8],
+        revive: bool,
+    ) -> Result<(), SyncError> {
+        let hash = Hash::of(bytes);
         let directory = self.deleted_history_dir(log);
         let copy = directory.join(hash.to_string());
         if !self.opts.dry_run {
-            noted_core::store::fsio::write_atomic(&self.store.dir().join(&copy), &bytes)?;
-            state::write_json(&self.store.dir().join(directory).join("latest.json"), &hash)?;
+            noted_core::store::fsio::write_atomic(&self.store.dir().join(&copy), bytes)?;
+            let marker = self.store.dir().join(directory).join("latest.json");
+            if revive {
+                state::write_json(&marker, &hash)?;
+            } else {
+                state::optional(std::fs::remove_file(marker))?;
+            }
         }
         self.report.recovery.insert(copy);
         Ok(())
@@ -788,8 +818,9 @@ impl Run<'_> {
         Ok(Some(bytes))
     }
 
-    // Restore only the confirmed ancestor. If a newer log revision exists the ordinary
-    // feed rules still apply. Do this before installing the item, so a retry cannot lose
+    // Prefer the confirmed ancestor, or the saved deletion candidate after its base was
+    // retired. Newer log revisions still follow the normal feed rules.
+    // Do this before installing the item, so a retry cannot lose
     // the fact that the missing log belonged to a local item deletion.
     fn restore_deleted_history(&mut self, item: &DocPath) -> Result<bool, SyncError> {
         let Some(id) = item.item_id() else {
@@ -925,8 +956,11 @@ impl Run<'_> {
         } else if p.kind() == DocKind::Config {
             return Err(doc_error(p, "cannot delete store marker"));
         }
-        if bytes.is_none() && p.kind() == DocKind::Events {
-            self.save_deleted_history(p)?;
+        if bytes.is_none()
+            && p.kind() == DocKind::Events
+            && let Some(previous) = self.base_bytes(p)?
+        {
+            self.save_deleted_history(p, &previous, !self.log_of_surviving_item(p)?)?;
         }
         if !self.opts.dry_run {
             let step = Step::PushSince {

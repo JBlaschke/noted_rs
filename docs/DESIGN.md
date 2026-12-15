@@ -1830,10 +1830,12 @@ before the file system is touched.
    log DELETE. An uncontested item deletion still removes both live documents. **Changed:**
    SYNC-2: protocol 1 cannot condition a log DELETE on item absence. Before sending it,
    save and report the exact confirmed log under `.noted/conflicts/deleted-events/STORE-ID/PATH/HASH`.
-   Retain all versions; `latest.json` identifies the last deletion candidate. If an incoming
+   Retain all versions; `latest.json` identifies a candidate for a companion deletion, retired
+   on agreement on a present log or an explicit standalone local log deletion. If an incoming
    item restores a missing item and log after the base was removed, recover that copy.
    A log tombstone arriving while the item is live can be a delayed companion DELETE even
-   if the item already agreed with the server: keep and conditionally republish the log.
+   if the item already agreed with the server: save and report that clone's copies before
+   clearing its base (the deleting client may be older), and conditionally republish a live log.
    This conservative rule also covers a standalone remote log deletion for a live item.
 
    When a GET disagrees with the advertised hash (including absence), discard the observation

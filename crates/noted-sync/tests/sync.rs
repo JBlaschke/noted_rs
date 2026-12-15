@@ -814,9 +814,14 @@ fn delayed_v1_log_delete_after_another_clone_restores_item() {
         .unwrap();
         assert!(site.server.read(&log).unwrap().is_none());
         assert_eq!(tree(clients[0].dir()), before);
-        assert_eq!(
-            sync(clients[0], &site.remote, &options()).unwrap().actions,
-            preview.actions
+        let repaired = sync(clients[0], &site.remote, &options()).unwrap();
+        assert_eq!(repaired.actions, preview.actions);
+        assert_eq!(repaired.recovery, preview.recovery);
+        assert!(
+            repaired
+                .recovery
+                .iter()
+                .any(|p| fs::read(clients[0].dir().join(p)).unwrap() == history)
         );
         assert_eq!(bytes(&site.server, &log), history);
         sync(clients[1], &site.remote, &options()).unwrap();
@@ -832,6 +837,27 @@ fn delayed_v1_log_delete_after_another_clone_restores_item() {
             );
         }
     }
+}
+
+#[test]
+fn standalone_log_delete_is_recoverable_without_repopulating_a_later_item() {
+    let site = Site::new();
+    let (item, original) = note("base");
+    let log = DocPath::events(&item.item_id().unwrap());
+    write(&site.server, &item, &original);
+    write(&site.server, &log, b"history");
+    let client = site.clone("client");
+    client.delete(&log, Expect::Any, "editor").unwrap();
+    let deleted = sync(&client, &site.remote, &options()).unwrap();
+    let copy = client.dir().join(deleted.recovery.first().unwrap());
+    assert_eq!(fs::read(&copy).unwrap(), b"history");
+    client.delete(&item, Expect::Any, "editor").unwrap();
+    sync(&client, &site.remote, &options()).unwrap();
+    write(&site.server, &item, &note("new item without history").1);
+    sync(&client, &site.remote, &options()).unwrap();
+    assert!(site.server.read(&log).unwrap().is_none());
+    assert_eq!(docs(&client), docs(&site.server));
+    assert_eq!(fs::read(copy).unwrap(), b"history");
 }
 
 #[test]
