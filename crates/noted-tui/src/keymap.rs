@@ -1,9 +1,6 @@
 //! The keys of §9 as data. The Help view is generated from [`BINDINGS`], so it cannot drift.
 
-// Stub of WP-00: WP-20 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::app::ViewId;
 
@@ -260,17 +257,38 @@ pub const BINDINGS: &[Binding] = &[
 /// The action of a key in a view: the first binding of [`BINDINGS`] whose scope names the
 /// view and whose keys include it; global bindings are not looked at.
 pub fn action(view: ViewId, key: KeyEvent) -> Option<Action> {
-    todo!()
+    if view == ViewId::Search && matches!(key.code, KeyCode::Char(_)) {
+        return None;
+    }
+    lookup(key, |scope| matches!(scope, Scope::Views(views) if views.contains(&view)))
 }
 
 /// The action of a key in the global bindings.
 pub fn global_action(key: KeyEvent) -> Option<Action> {
-    todo!()
+    lookup(key, |scope| scope == Scope::Global)
+}
+
+fn lookup(key: KeyEvent, applies: impl Fn(Scope) -> bool) -> Option<Action> {
+    if key.kind == KeyEventKind::Release || !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
+        return None;
+    }
+    let mut buf = [0; 4];
+    let name = match key.code {
+        KeyCode::Char(' ') => "Space",
+        KeyCode::Char(c) => c.encode_utf8(&mut buf),
+        KeyCode::Down => "Down", KeyCode::Up => "Up", KeyCode::Left => "Left", KeyCode::Right => "Right",
+        KeyCode::Home => "Home", KeyCode::End => "End", KeyCode::Enter => "Enter", KeyCode::Esc => "Esc",
+        KeyCode::Tab if key.modifiers.is_empty() => "Tab",
+        KeyCode::Tab | KeyCode::BackTab => "S-Tab",
+        _ => return None,
+    };
+    BINDINGS.iter().find(|b| applies(b.scope) && b.keys.split_whitespace().any(|k| k == name)).map(|b| b.action)
 }
 
 /// The bindings that apply in a view, its own first, then the global ones; what Help lists.
 pub fn bindings_for(view: ViewId) -> Vec<&'static Binding> {
-    todo!()
+    BINDINGS.iter().filter(|b| matches!(b.scope, Scope::Views(views) if views.contains(&view)))
+        .chain(BINDINGS.iter().filter(|b| b.scope == Scope::Global)).collect()
 }
 
 #[cfg(test)]

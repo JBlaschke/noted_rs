@@ -1,11 +1,27 @@
 //! The terminal: raw mode and the alternate screen, their restoration on exit, panic and
 //! Ctrl-C, suspending for an editor, and the clipboard.
 
-// Stub of WP-00: WP-20 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 use std::io;
 use std::path::Path;
+use std::sync::{Mutex, Once};
+use crossterm::{cursor, execute, terminal};
+
+type Cleanup = fn() -> io::Result<()>;
+static ACTIVE: Mutex<Option<Cleanup>> = Mutex::new(None);
+
+fn install_hook() {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| { restore(); previous(panic); }));
+    });
+}
+
+fn leave_screen() -> io::Result<()> {
+    let screen = execute!(io::stdout(), cursor::Show, terminal::LeaveAlternateScreen);
+    let raw = terminal::disable_raw_mode();
+    screen.and(raw)
+}
 
 /// The terminal in TUI mode. Dropping it restores the terminal.
 #[derive(Debug)]
@@ -16,41 +32,63 @@ pub struct Term {
 impl Term {
     /// Enters raw mode and the alternate screen and installs the panic hook.
     pub fn enter() -> io::Result<Term> {
-        todo!()
+        install_hook();
+        let mut term = Term { _private: () };
+        term.resume()?;
+        Ok(term)
     }
 
     /// Leaves TUI mode for a while (to run an editor).
     pub fn suspend(&mut self) -> io::Result<()> {
-        todo!()
+        deactivate()
     }
 
     /// Enters TUI mode again after [`Term::suspend`].
     pub fn resume(&mut self) -> io::Result<()> {
-        todo!()
+        terminal::enable_raw_mode()?;
+        *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(leave_screen);
+        if let Err(err) = execute!(io::stdout(), terminal::EnterAlternateScreen, cursor::Hide) {
+            restore();
+            return Err(err);
+        }
+        Ok(())
     }
 }
 
 /// Whether the terminal is in TUI mode now. Tests use it to see that a panic restored it.
 pub fn is_active() -> bool {
-    todo!()
+    ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
 /// Restores the terminal if it is in TUI mode. Safe to call twice; the panic hook calls it.
 pub fn restore() {
-    todo!()
+    let _ = deactivate();
 }
+
+fn deactivate() -> io::Result<()> {
+    let cleanup = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    cleanup.map_or(Ok(()), |cleanup| cleanup())
+}
+
+impl Drop for Term { fn drop(&mut self) { restore(); } }
 
 /// The escape sequence that puts `text` on the clipboard (OSC 52).
 pub fn osc52(text: &str) -> String {
-    todo!()
+    use crossterm::Command;
+    let mut sequence = String::new();
+    // Writing a command to a String cannot fail.
+    let _ = crossterm::clipboard::CopyToClipboard::to_clipboard_from(text).write_ansi(&mut sequence);
+    sequence
 }
 
 /// The editor command: `$VISUAL`, else `$EDITOR`, else `vi`, split at spaces.
 pub fn editor_command(visual: Option<&str>, editor: Option<&str>) -> Vec<String> {
-    todo!()
+    [visual,editor].into_iter().flatten().find(|cmd| !cmd.trim().is_empty()).unwrap_or("vi").split_whitespace().map(str::to_owned).collect()
 }
 
 /// Runs the editor on a file and waits for it. The caller has suspended the terminal.
 pub fn run_editor(path: &Path) -> io::Result<()> {
-    todo!()
+    let cmd = editor_command(std::env::var("VISUAL").ok().as_deref(), std::env::var("EDITOR").ok().as_deref());
+    let status = std::process::Command::new(&cmd[0]).args(&cmd[1..]).arg(path).status()?;
+    if status.success() {Ok(())} else {Err(io::Error::other(format!("editor exited with {status}")))}
 }

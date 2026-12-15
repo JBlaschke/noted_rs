@@ -1,13 +1,10 @@
 //! The worker thread: sync, conflicts and archiving, which may wait for the network (D19).
 
-// Stub of WP-00: WP-20 implements this file (WP-44 the sync parts) and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Sender};
 
 use noted_core::{Expect, ItemId, Store};
 
-use crate::app::{ConflictAction, Msg};
+use crate::app::{ConflictAction, JobFailed, Msg};
 
 /// Work for the worker thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,11 +54,31 @@ impl StoreJobs {
             actor: actor.to_string(),
         }
     }
+
+    fn archive(&self, id: &ItemId, resource: &str, expect: Expect) -> anyhow::Result<Vec<String>> {
+        let (item, hash) = noted_core::ops::load_item(&self.store,id)?;
+        anyhow::ensure!(expect == Expect::Hash(hash), "item changed; reload before archiving");
+        let link = item.resources.iter().find(|r| r.id == resource).ok_or_else(|| anyhow::anyhow!("resource {resource} not found"))?;
+        let options = noted_archive::ArchiveOptions::from_config(&self.store.config()?.archive, false);
+        let archived = noted_archive::archive_url(&self.store, &link.url, &options)?;
+        noted_core::ops::set_archive(&self.store, id, resource, &archived.blob, archived.title.as_deref(), expect, &self.actor)?;
+        Ok(archived.warnings)
+    }
 }
 
 impl Jobs for StoreJobs {
     fn run(&mut self, job: Job, progress: &Sender<Msg>) -> Msg {
-        todo!()
+        // WP-44 supplies the remote-backed arms here. Do not resolve a remote on startup.
+        let unavailable = || JobFailed { offline: false, message: "sync is not available yet".into() };
+        match job {
+            Job::Sync => { let _ = progress.send(Msg::SyncStarted); Msg::SyncDone(Box::new(Err(unavailable()))) }
+            Job::Status => Msg::SyncStatus(Box::new(Err(unavailable()))),
+            Job::Conflict {id, action} => Msg::ConflictDone {id, action, result: Err(unavailable())},
+            Job::Archive {id, resource, expect} => {
+                let result = self.archive(&id,&resource,expect).map_err(|e|JobFailed {offline:false,message:e.to_string()});
+                Msg::ArchiveDone {id, resource, result}
+            }
+        }
     }
 }
 
@@ -73,12 +90,19 @@ pub struct Worker {
 
 impl Worker {
     /// Starts the thread; every answer is sent to `results`.
-    pub fn spawn(jobs: Box<dyn Jobs>, results: Sender<Msg>) -> Worker {
-        todo!()
+    pub fn spawn(mut jobs: Box<dyn Jobs>, results: Sender<Msg>) -> Worker {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            for job in receiver {
+                let answer = jobs.run(job, &results);
+                if results.send(answer).is_err() { break; }
+            }
+        });
+        Worker { jobs: sender }
     }
 
     /// Queues a job. Jobs run one after the other.
     pub fn submit(&self, job: Job) {
-        todo!()
+        let _ = self.jobs.send(job);
     }
 }

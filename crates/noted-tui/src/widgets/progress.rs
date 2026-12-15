@@ -1,8 +1,5 @@
 //! The progress bar: `▰▰▰▱▱ 3/5`, in ASCII `###.. 3/5` (§9).
 
-// Stub of WP-00: WP-20 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 use noted_core::Progress;
 
 use crate::theme::Theme;
@@ -14,10 +11,16 @@ pub const CELLS: u16 = 5;
 /// but at least one when anything is done and all only when everything is done. An empty
 /// progress (0/0) gives an empty string.
 pub fn bar(progress: Progress, cells: u16, theme: &Theme) -> String {
-    todo!()
+    if progress.total == 0 || cells == 0 { return String::new(); }
+    let filled = if progress.done >= progress.total { cells } else if progress.done == 0 { 0 } else {
+        let fraction = u64::from(progress.done) * u64::from(cells) / u64::from(progress.total);
+        (fraction as u16).max(1).min(cells - 1)
+    };
+    let (full, empty) = theme.bar_cells();
+    full.repeat(filled.into()) + &empty.repeat((cells-filled).into())
 }
 
 /// The text `done/total`, for example `3/5`; an empty string for an empty progress.
 pub fn label(progress: Progress) -> String {
-    todo!()
+    if progress.total == 0 { String::new() } else { format!("{}/{}", progress.done, progress.total) }
 }
