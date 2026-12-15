@@ -19,9 +19,18 @@ Put Cargo's bin directory (usually `$HOME/.cargo/bin`) on your `PATH`. To build 
 use `cargo build --locked --release -p noted`; the binary is `target/release/noted`.
 
 **From a release:** On the [Releases page](https://github.com/JBlaschke/noted_rs/releases), download
-the archive for your OS and CPU and its published SHA-256 checksum. Check the archive's digest
-against the published value before extracting it (`sha256sum` on Linux or `shasum -a 256` on
-macOS). From the directory containing the extracted `noted` binary, install it and check it runs:
+`noted-<Rust target triple>.tar.gz` for your OS and CPU, plus `SHA256SUMS` from the same release.
+In the download directory, check that the archive's digest matches its line in `SHA256SUMS`
+before extracting it. For example, on x86-64 Linux with glibc:
+
+```sh
+sha256sum noted-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf noted-x86_64-unknown-linux-gnu.tar.gz
+```
+
+On macOS use `shasum -a 256` with your archive name instead. Each archive contains a single
+`noted` executable. From the directory containing the extracted binary, install it and check
+that it runs:
 
 ```sh
 sudo install -m 0755 ./noted /usr/local/bin/noted
