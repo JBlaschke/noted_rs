@@ -667,8 +667,7 @@ async fn dashboard_navigation_tracks_each_page() {
         ("/workflows/new-user-account", "/workflows"),
         ("/items/new", "/items/new"),
     ] {
-        let status = if page == "/board" { 501 } else { 200 };
-        let doc = document(b.request("GET", page, "", status).await).await;
+        let doc = document(b.request("GET", page, "", 200).await).await;
         assert!(doc.select("header").text().contains("Cluster notes"));
         assert!(!doc.select("a[href='/sync']").exists());
         assert_eq!(

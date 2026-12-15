@@ -12,6 +12,21 @@ use noted_server::{
 };
 use tower::ServiceExt;
 
+#[test]
+fn badges_keep_their_tone_in_one_class_attribute() {
+    use noted_core::StageStatus;
+    use noted_server::pages::layout::{stage_badge, state_badge};
+
+    for (badge, selector) in [
+        (state_badge(BoardState::InProgress), ".badge.info"),
+        (stage_badge(StageStatus::Blocked), ".badge.bad"),
+    ] {
+        let markup = badge.into_string();
+        assert_eq!(markup.matches(" class=").count(), 1);
+        assert_eq!(Document::from(markup).select(selector).length(), 1);
+    }
+}
+
 fn done_store(count: u8) -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::init(dir.path(), "Board test").unwrap();
