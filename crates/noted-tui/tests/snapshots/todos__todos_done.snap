@@ -1,0 +1,16 @@
+---
+source: crates/noted-tui/tests/todos.rs
+expression: "render_to_string(&s, 112, 12)"
+---
+Active Blocked Open [Done] All  sort: due
+  Title                                 Bar   Done    Stage              Due        Tags
+● Onboard new user: K. Johnson          ▰▰▰▰▰ 4/4                                   onboarding
+
+
+
+
+
+
+
+
+Cluster notes | 1 tree   2 todos   / search   S sync   ? help   q quit
