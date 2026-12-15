@@ -377,6 +377,8 @@ pub enum ConflictAction {
 /// Everything that can happen.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
+    /// Verified archive file ready for the desktop launcher.
+    BlobReady(std::path::PathBuf),
     /// A key press.
     Key(KeyEvent),
     /// The terminal has a new size.
@@ -449,6 +451,8 @@ pub enum Msg {
 /// What `update` asks the event loop to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
+    /// Open an archive already verified by the worker.
+    OpenFile(std::path::PathBuf),
     /// Feed this message into `update`. `update` does that itself before it returns; the
     /// event loop never sees this variant.
     Msg(Box<Msg>),
@@ -507,6 +511,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
             match &msg {
                 Msg::Resize { width, height } => state.shared.size = (*width, *height),
                 Msg::Tick(now) => state.shared.now = *now,
+                Msg::BlobReady(path) => effects.push(Effect::OpenFile(path.clone())),
                 Msg::Reloaded(snapshot) => state.shared.reload(snapshot),
                 Msg::Failed(error) => state.shared.message = Some(Message::error(error)),
                 Msg::Go(view) => state.go(*view),
@@ -773,7 +778,11 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
                     worker.submit(job);
                     Ok(None)
                 }
-                other => Ok(terminal_effect(&store, other)
+                Effect::OpenBlob(hash) => {
+                    worker.submit(Job::OpenBlob(hash));
+                    Ok(None)
+                }
+                other => Ok(terminal_effect(other)
                     .err()
                     .map(|e| Msg::Failed(e.to_string()))),
             },
@@ -835,7 +844,7 @@ fn process_messages(
     Ok(redraw)
 }
 
-fn terminal_effect(store: &Store, effect: Effect) -> anyhow::Result<()> {
+fn terminal_effect(effect: Effect) -> anyhow::Result<()> {
     match effect {
         Effect::Copy(text) => {
             let mut stdout = io::stdout().lock();
@@ -849,14 +858,7 @@ fn terminal_effect(store: &Store, effect: Effect) -> anyhow::Result<()> {
             );
             open::that_detached(url)?;
         }
-        Effect::OpenBlob(hash) => {
-            anyhow::ensure!(
-                store.has_blob(&hash),
-                "blob {hash} is not available locally"
-            );
-            let hex = hash.to_string();
-            open::that_detached(store.dir().join("blobs").join(&hex[..2]).join(hex))?;
-        }
+        Effect::OpenFile(path) => open::that_detached(path)?,
         _ => unreachable!("store, job and editor effects already dispatched"),
     }
     Ok(())

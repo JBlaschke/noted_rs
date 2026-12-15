@@ -505,7 +505,7 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
             Some(Target::Resource(resource.id.clone())),
             Line::from(format!("[{archive}] {label}")),
         );
-        if let Some(hash) = resource.archive.filter(|h| detail.local_blobs.contains(h)) {
+        if let Some(hash) = resource.archive {
             push(
                 "Resources",
                 Some(Target::Copy(resource.id.clone(), hash)),

@@ -27,9 +27,29 @@ pub async fn blob(
         .and_then(|segment| segment.parse().ok())
         .ok_or(PageError::NotFound)?;
 
+    let upstream = state.clone();
     state
         .blocking(move |store, _| {
-            let file = store.open_blob(&hash)?.ok_or(PageError::NotFound)?;
+            let file = match store.open_blob(&hash)? {
+                Some(file) => file,
+                None => {
+                    use noted_core::config::{BlobPolicy, LocalConfig};
+                    if !upstream.has_remote()
+                        || !LocalConfig::load(store.dir())
+                            .map_err(std::io::Error::other)
+                            .map_err(StoreError::from)?
+                            .remote
+                            .is_some_and(|r| r.blobs == BlobPolicy::Lazy)
+                        || store.blob_meta(&hash)?.is_none()
+                    {
+                        return Err(PageError::NotFound);
+                    }
+                    if !noted_sync::remote::fetch_blob(store, upstream.remote()?.as_ref(), &hash)? {
+                        return Err(PageError::NotFound);
+                    }
+                    store.open_blob(&hash)?.ok_or(PageError::NotFound)?
+                }
+            };
             let mut response = match blob_response(file, &method, &headers) {
                 Ok(response) => response,
                 Err(ApiError::Store(error)) => return Err(error.into()),

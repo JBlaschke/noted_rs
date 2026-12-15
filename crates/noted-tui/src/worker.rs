@@ -113,6 +113,8 @@ impl StoreIo {
 /// Work for the worker thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Job {
+    /// Verify or fetch the selected archived copy for opening.
+    OpenBlob(noted_core::Hash),
     /// `noted_sync::sync`; answered with `Msg::SyncStarted`, then `Msg::SyncDone`.
     Sync,
     /// `noted_sync::status`; answered with `Msg::SyncStatus`.
@@ -151,6 +153,26 @@ pub struct StoreJobs {
 }
 
 impl StoreJobs {
+    fn open_blob(&self, hash: noted_core::Hash) -> anyhow::Result<std::path::PathBuf> {
+        use noted_core::config::{BlobPolicy, LocalConfig};
+        let store = &self.store;
+        if store.open_blob(&hash)?.is_none() {
+            anyhow::ensure!(
+                LocalConfig::load(store.dir())?
+                    .remote
+                    .is_some_and(|r| r.blobs == BlobPolicy::Lazy)
+                    && store.blob_meta(&hash)?.is_some(),
+                "blob {hash} is not available locally"
+            );
+            let remote = noted_sync::open_remote(store)?;
+            anyhow::ensure!(
+                noted_sync::remote::fetch_blob(store, &remote, &hash)?,
+                "blob {hash} not found on remote"
+            );
+        }
+        let hex = hash.to_string();
+        Ok(store.dir().join("blobs").join(&hex[..2]).join(hex))
+    }
     /// Jobs on `store`, with `actor` as the name of every change.
     pub fn new(store: Store, actor: &str) -> StoreJobs {
         StoreJobs {
@@ -194,6 +216,10 @@ impl Jobs for StoreJobs {
             message: "sync is not available yet".into(),
         };
         match job {
+            Job::OpenBlob(hash) => self
+                .open_blob(hash)
+                .map(Msg::BlobReady)
+                .unwrap_or_else(|e| Msg::Failed(e.to_string())),
             Job::Sync => {
                 let _ = progress.send(Msg::SyncStarted);
                 Msg::SyncDone(Box::new(Err(unavailable())))
