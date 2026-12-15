@@ -660,7 +660,9 @@ mod tests {
             } else {
                 peer.0.delete(&p, Expect::Any, "edit").unwrap();
             }
-            let status = std::process::Command::new("sh")
+            // Pipe the child's output: an inherited CI log file may itself be larger
+            // than the imposed limit, which would fail the child test harness's writes.
+            let child = std::process::Command::new("sh")
                 .args(["-c", "trap '' XFSZ && ulimit -f 8 && exec \"$@\"", "sh"])
                 .arg(std::env::current_exe().unwrap())
                 .args([
@@ -668,9 +670,14 @@ mod tests {
                     "engine::checkpoint::tests::journal_append_failure_then_outside_reversion",
                 ])
                 .env(ROOT, dir.path())
-                .status()
+                .output()
                 .unwrap();
-            assert!(status.success());
+            assert!(
+                child.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&child.stdout),
+                String::from_utf8_lossy(&child.stderr)
+            );
             assert_eq!(fs::read(&journal).unwrap(), old_journal);
             assert_eq!(client.read(&p).unwrap().map(|(b, _)| b).as_deref(), after);
             let live = client.dir().join(p.as_str());
