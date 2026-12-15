@@ -1,1 +1,94 @@
-/* Styles of the noted dashboard (docs/DESIGN.md 10.3). Placeholder of WP-00: WP-34 writes this file. */
+:root {
+  color-scheme: light;
+  --paper: #fbfaf7;
+  --panel: #fff;
+  --ink: #222c2b;
+  --edge: #85928f;
+  --accent: #11675a;
+  --wash: #ecf4ef;
+  --focus: #994400;
+  font: 100%/1.5 system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --paper: #16201f;
+    --panel: #202c2b;
+    --ink: #eff4f0;
+    --edge: #81948e;
+    --accent: #91dfc7;
+    --wash: #2d403b;
+    --focus: #ffb476;
+  }
+}
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.top-bar, .tab-bar {
+  display: flex;
+  align-items: center;
+  background: var(--panel);
+  padding-inline: clamp(.5rem, 3vw, 3rem);
+}
+.top-bar { justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--edge); }
+h1 { font-size: 1.35rem; margin-block: .5rem; }
+h2, h3 { line-height: 1.25; }
+.page-content { flex: 1; overflow: auto; padding: clamp(.75rem, 3vw, 2.5rem); }
+.tab-bar { border-top: 1px solid var(--edge); padding-bottom: env(safe-area-inset-bottom); }
+.tab-bar a { flex: 1 1 auto; justify-content: center; font-size: .875rem; }
+.tab-bar [aria-current] { background: var(--wash); font-weight: bold; text-decoration-thickness: 3px; }
+a, summary { color: var(--accent); }
+a { display: inline-block; align-content: center; max-width: 100%; }
+a, summary, button, input:not([type=hidden]), select, textarea { min-height: 44px; min-width: 44px; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
+form { display: flex; align-items: end; flex-wrap: wrap; gap: .5rem; margin-block: .5rem; }
+label { display: grid; gap: .2rem; min-width: 0; max-width: 100%; }
+button, input, select, textarea {
+  font: inherit;
+  font-size: max(1rem, 16px);
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: .35rem;
+  padding: .4rem .65rem;
+  max-width: 100%;
+}
+button, summary { cursor: pointer; }
+button { background: var(--wash); }
+button:disabled { opacity: .65; cursor: default; }
+textarea { min-height: 7rem; resize: vertical; }
+fieldset { min-width: 0; margin: 0; border: 1px solid var(--edge); }
+.item-editor, form[action='/login'], form[action^='/workflows/'] {
+  display: grid; align-items: stretch; max-width: 46rem;
+}
+form[action='/login'] { max-width: 24rem; margin: 2rem auto; }
+.tree-layout { display: grid; gap: 1.5rem; grid-template-columns: minmax(0, 1fr); }
+.tree-browser ul { list-style: none; margin: 0; padding: 0; }
+.tree-browser ul ul { padding-inline-start: .75rem; border-inline-start: 1px solid var(--edge); }
+/* Stop accumulating indentation for arbitrarily deep stores. */
+.tree-browser ul ul ul ul ul { padding: 0; border: 0; }
+summary { align-content: center; }
+.progress { display: inline-block; font-variant-numeric: tabular-nums; }
+progress { width: 4rem; accent-color: var(--accent); }
+.todo-stages .stage-row, .item-actions, .tree-sidebar {
+  border-top: 1px solid var(--edge); padding-block: .5rem;
+}
+.stage-row > form { display: inline-flex; max-width: 100%; }
+.markdown { max-width: 75ch; overflow: auto; }
+img { max-width: 100%; height: auto; }
+pre { white-space: pre-wrap; }
+[role=alert], .live-message:not(:empty) { border-inline-start: .3rem solid var(--accent); background: var(--wash); padding: .5rem 1rem; }
+@media (min-width: 900px) {
+  .tree-layout { grid-template-columns: minmax(15rem, 1fr) minmax(0, 3fr); }
+  .tree-sidebar { border-top: 0; border-inline-end: 1px solid var(--edge); padding-inline-end: 1rem; }
+  .tab-bar { justify-content: center; }
+  .tab-bar a { flex: 0 1 9rem; text-align: center; }
+}
