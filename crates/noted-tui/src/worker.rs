@@ -1,10 +1,114 @@
 //! The worker thread: sync, conflicts and archiving, which may wait for the network (D19).
 
-use std::sync::mpsc::{self, Sender};
+use std::collections::VecDeque;
+use std::io;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
 
 use noted_core::{Expect, ItemId, Store};
 
-use crate::app::{ConflictAction, JobFailed, Msg};
+use crate::app::{ConflictAction, Effect, JobFailed, Msg};
+
+/// Serialized local I/O. Only snapshot reads can be retried. Dropping the handle does not
+/// join a thread that may be waiting for another process to release the store lock.
+pub(crate) struct StoreIo {
+    requests: Sender<Effect>,
+    replies: Receiver<Msg>,
+    reading: bool,
+    dirty: bool,
+    through: u64,
+    retry_at: Option<Instant>,
+}
+
+impl StoreIo {
+    pub(crate) fn spawn(mut perform: impl FnMut(Effect) -> Msg + Send + 'static) -> Self {
+        let (requests, jobs) = mpsc::channel();
+        let (results, replies) = mpsc::channel();
+        std::thread::spawn(move || {
+            for job in jobs {
+                if results.send(perform(job)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self::connected(requests, replies)
+    }
+
+    fn connected(requests: Sender<Effect>, replies: Receiver<Msg>) -> Self {
+        Self {
+            requests,
+            replies,
+            dirty: true,
+            reading: false,
+            through: 0,
+            retry_at: None,
+        }
+    }
+
+    pub(crate) fn changed(&mut self, seq: u64) {
+        self.through = self.through.max(seq);
+        if !self.reading {
+            self.dirty = true;
+        }
+    }
+
+    pub(crate) fn submit(&mut self, effect: Effect) -> io::Result<()> {
+        if matches!(effect, Effect::Reload) {
+            self.dirty = true;
+            Ok(())
+        } else {
+            self.send(effect)
+        }
+    }
+
+    fn send(&self, effect: Effect) -> io::Result<()> {
+        self.requests
+            .send(effect)
+            .map_err(|_| io::Error::other("store worker stopped"))
+    }
+
+    pub(crate) fn poll(&mut self, now: Instant, messages: &mut VecDeque<Msg>) -> io::Result<()> {
+        loop {
+            let msg = match self.replies.try_recv() {
+                Ok(msg) => msg,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(io::Error::other("store worker stopped"));
+                }
+            };
+            match msg {
+                Msg::Reloaded(ref s) => {
+                    self.reading = false;
+                    self.dirty |= s.seq < self.through;
+                    // The in-flight read may predate a change or outcome we already saw.
+                    if !self.dirty {
+                        messages.push_back(msg);
+                    }
+                }
+                Msg::Failed(_) => {
+                    // Only a snapshot answers with Failed; OpDone/ItemLoaded own their errors.
+                    self.reading = false;
+                    self.dirty = true;
+                    self.retry_at = Some(now + Duration::from_secs(1));
+                    messages.push_back(msg);
+                }
+                other => {
+                    if matches!(other, Msg::OpDone(_)) {
+                        self.dirty = true;
+                    }
+                    messages.push_back(other);
+                }
+            }
+        }
+        if self.dirty && !self.reading && self.retry_at.is_none_or(|t| now >= t) {
+            self.send(Effect::Reload)?;
+            self.dirty = false;
+            self.reading = true;
+            self.retry_at = None;
+        }
+        Ok(())
+    }
+}
 
 /// Work for the worker thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +253,71 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reloaded(seq: u64) -> Msg {
+        Msg::Reloaded(Box::new(crate::app::Snapshot {
+            store_name: format!("revision {seq}"),
+            seq,
+            index: Default::default(),
+            workflows: vec![],
+            default_workflow: "simple".into(),
+        }))
+    }
+
+    #[test]
+    fn failed_read_retries_without_another_notification() {
+        let (tx, jobs) = mpsc::channel();
+        let (results, rx) = mpsc::channel();
+        let mut store = StoreIo::connected(tx, rx);
+        let mut messages = VecDeque::new();
+        let now = Instant::now();
+        store.changed(7);
+        store.poll(now, &mut messages).unwrap();
+        assert_eq!(jobs.try_recv(), Ok(Effect::Reload));
+        results.send(Msg::Failed("read failed".into())).unwrap();
+        store.poll(now, &mut messages).unwrap();
+        assert!(matches!(messages.pop_front(), Some(Msg::Failed(_))));
+        store
+            .poll(now + Duration::from_millis(950), &mut messages)
+            .unwrap();
+        assert!(jobs.try_recv().is_err());
+        store
+            .poll(now + Duration::from_secs(1), &mut messages)
+            .unwrap();
+        assert_eq!(jobs.try_recv(), Ok(Effect::Reload));
+        results.send(reloaded(7)).unwrap();
+        store
+            .poll(now + Duration::from_secs(2), &mut messages)
+            .unwrap();
+        assert!(
+            matches!(messages.pop_front(),Some(Msg::Reloaded(s)) if s.store_name == "revision 7")
+        );
+        assert!(jobs.try_recv().is_err());
+    }
+
+    #[test]
+    fn changes_during_a_read_are_coalesced_through_the_latest_sequence() {
+        let (tx, jobs) = mpsc::channel();
+        let (results, rx) = mpsc::channel();
+        let mut store = StoreIo::connected(tx, rx);
+        let mut messages = VecDeque::new();
+        let now = Instant::now();
+        store.poll(now, &mut messages).unwrap();
+        assert_eq!(jobs.try_recv(), Ok(Effect::Reload));
+        for seq in 2..10 {
+            store.changed(seq);
+            store.poll(now, &mut messages).unwrap();
+        }
+        assert!(jobs.try_recv().is_err());
+        results.send(reloaded(1)).unwrap();
+        store.poll(now, &mut messages).unwrap();
+        assert!(messages.is_empty());
+        assert_eq!(jobs.try_recv(), Ok(Effect::Reload));
+        results.send(reloaded(9)).unwrap();
+        store.poll(now, &mut messages).unwrap();
+        assert!(matches!(messages.pop_front(),Some(Msg::Reloaded(s)) if s.seq==9));
+        assert!(jobs.try_recv().is_err());
+    }
 
     #[test]
     fn worker_delivers_progress_and_results_in_submission_order() {

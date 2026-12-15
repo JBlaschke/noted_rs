@@ -29,16 +29,37 @@ fn leave_screen() -> io::Result<()> {
 /// The terminal in TUI mode. Dropping it restores the terminal.
 #[derive(Debug)]
 pub struct Term {
-    _private: (),
+    #[cfg(unix)]
+    interrupted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(unix)]
+    signal: signal_hook::SigId,
 }
 
 impl Term {
     /// Enters raw mode and the alternate screen and installs the panic hook.
     pub fn enter() -> io::Result<Term> {
         install_hook();
-        let mut term = Term { _private: () };
+        #[cfg(unix)]
+        let interrupted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut term = Term {
+            #[cfg(unix)]
+            signal: signal_hook::flag::register(signal_hook::consts::SIGINT, interrupted.clone())?,
+            #[cfg(unix)]
+            interrupted,
+        };
         term.resume()?;
         Ok(term)
+    }
+
+    pub(crate) fn interrupted(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.interrupted.load(std::sync::atomic::Ordering::Relaxed)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
     }
 
     /// Leaves TUI mode for a while (to run an editor).
@@ -76,6 +97,8 @@ fn deactivate() -> io::Result<()> {
 impl Drop for Term {
     fn drop(&mut self) {
         restore();
+        #[cfg(unix)]
+        signal_hook::low_level::unregister(self.signal);
     }
 }
 

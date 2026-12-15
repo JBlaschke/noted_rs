@@ -169,6 +169,7 @@ The three TUI helper crates were checked to build on `ratatui-core 0.1`, the cor
 | ids, time, hashing | `ulid 3`, `jiff 1.1` (feature `serde`), `sha2 0.11`, `rand 0.10` |
 | files | `tempfile 3` (atomic replace), `fs4 1.1` (advisory lock), `notify 8` + `notify-debouncer-mini 0.7` (the releases 9 and 0.8 need Rust 1.91), `directories 6` |
 | native OS operations | `rustix 1.1` (exact file names for store lookups; `process` for archive helper groups on macOS and Linux) |
+| Unix signals | `signal-hook 0.3` (already used by crossterm; safely flag process-directed SIGINT so the TUI can restore the terminal outside the handler) |
 | merge, search | `diffy 0.5` (three-way text merge), `nucleo-matcher 0.3` (fuzzy match) |
 | TUI | `ratatui 0.30`, `crossterm 0.29` (feature `osc52`), `tui-markdown 0.3` (no default features: its code highlighting needs the C library `onig`), `tui-input 0.15`, `unicode-width 0.2` (column widths) |
 | server | `axum 0.8` (feature `macros`), `tokio 1`, `tokio-stream 0.1` and `futures-util 0.3` (SSE streams), `tokio-util 0.7` (streaming blob bodies), `tower 0.5` (`ServiceExt::oneshot` in tests), `tower-http 0.7`, `maud 0.28` (feature `axum`), `ammonia 4`, `argon2 0.6`, `subtle 2`, `serde_html_form 0.4` (forms with repeated fields, as the workflow editor's) |
@@ -1918,7 +1919,10 @@ choose a stage status; `m` move (pick a new parent), `J`/`K` reorder among sibli
 
 * Status glyphs: `○` not started, `◐` in progress, `⊘` blocked, `●` done, `⊖` skipped;
   progress `▰▰▰▱▱`. With `ui.ascii` or `--ascii`: `[ ] [~] [!] [x] [-]` and `###..`.
-* The terminal is restored on exit, on panic and on Ctrl-C.
+* The terminal is restored on exit, on panic, on Ctrl-C and on process-directed Unix SIGINT.
+  The input loop never waits for a snapshot: journal notifications and explicit reloads are
+  coalesced on a background store worker. A failed read remains pending for a paced retry,
+  including when no further journal notification arrives. Only the read is retried.
 * A status line shows the store name, the sync state (`synced`, `3 pending`, `syncing…`,
   `offline`, `2 conflicts`) and the last message.
 * Auto-sync (when `remote.auto_sync`): at start, every `interval`, and 10 s after the last local

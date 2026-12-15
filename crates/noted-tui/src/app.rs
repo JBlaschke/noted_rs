@@ -36,7 +36,7 @@ use crate::worker::Job;
 use crate::{
     term,
     widgets::prompt,
-    worker::{StoreJobs, Worker},
+    worker::{StoreIo, StoreJobs, Worker},
 };
 
 /// What `noted tui` passes to [`run`].
@@ -683,8 +683,7 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
 pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
     let local = noted_core::config::LocalConfig::load(store.dir())?;
     let changes = store.subscribe();
-    let initial = snapshot(&store)?;
-    let mut state = State::new(initial.clone(), &opts, local.remote.is_some());
+    let mut state = State::with_options(&opts, local.remote.is_some());
     state.shared.auto_sync_interval = local
         .remote
         .as_ref()
@@ -695,6 +694,11 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
         Box::new(StoreJobs::new(store.clone(), &opts.actor)),
         results_tx,
     );
+    let mut store_io = StoreIo::spawn({
+        let store = store.clone();
+        let actor = opts.actor.clone();
+        move |effect| perform(&store, &actor, &effect).expect("only store effects go to StoreIo")
+    });
     let mut term = term::Term::enter()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let size = terminal.size()?;
@@ -704,54 +708,64 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
             height: size.height,
         },
         Msg::Tick(jiff::Timestamp::now()),
-        Msg::Reloaded(Box::new(initial)),
     ]);
     let mut tick = Instant::now();
-    while !state.quit {
-        messages.extend(results.try_iter());
-        if changes
+    while !state.quit && !term.interrupted() {
+        for msg in results.try_iter() {
+            if matches!(
+                &msg,
+                Msg::ArchiveDone { .. }
+                    | Msg::SyncDone(_)
+                    | Msg::ConflictDone {
+                        action: ConflictAction::Restore | ConflictAction::Drop,
+                        ..
+                    }
+            ) {
+                store_io.submit(Effect::Reload)?;
+            }
+            messages.push_back(msg);
+        }
+        if let Some(seq) = changes
             .try_iter()
             .map(|c| c.seq)
             .max()
-            .is_some_and(|seq| seq > state.shared.seq)
+            .filter(|seq| *seq > state.shared.seq)
         {
-            messages.push_back(match snapshot(&store) {
-                Ok(s) => Msg::Reloaded(Box::new(s)),
-                Err(e) => Msg::Failed(e.to_string()),
-            });
+            store_io.changed(seq);
         }
         if tick.elapsed() >= Duration::from_secs(1) {
             messages.push_back(Msg::Tick(jiff::Timestamp::now()));
             tick = Instant::now();
         }
-        if !messages.is_empty() {
-            for msg in messages.drain(..) {
-                dispatch::<io::Error>(&mut state, &store, msg, |effect| match effect {
-                    Effect::Edit(id, hash) => {
-                        term.suspend()?;
-                        let result = edit_draft(&store, &id, hash, &opts.actor, term::run_editor);
-                        term.resume()?;
-                        terminal.clear()?;
-                        Ok(Some(Msg::Edited {
-                            id,
-                            result: result.map_err(|e| e.to_string()),
-                        }))
-                    }
-                    Effect::Job(job) => {
-                        worker.submit(job);
-                        Ok(None)
-                    }
-                    other => Ok(terminal_effect(&store, other)
-                        .err()
-                        .map(|e| Msg::Failed(e.to_string()))),
-                })?;
-                if state.quit {
-                    break;
+        let redraw = process_messages(
+            &mut state,
+            &mut store_io,
+            &mut messages,
+            Instant::now(),
+            |effect| match effect {
+                Effect::Edit(id, hash) => {
+                    term.suspend()?;
+                    let result = edit_draft(&store, &id, hash, &opts.actor, term::run_editor);
+                    term.resume()?;
+                    terminal.clear()?;
+                    Ok(Some(Msg::Edited {
+                        id,
+                        result: result.map_err(|e| e.to_string()),
+                    }))
                 }
-            }
-            if state.quit {
-                break;
-            }
+                Effect::Job(job) => {
+                    worker.submit(job);
+                    Ok(None)
+                }
+                other => Ok(terminal_effect(&store, other)
+                    .err()
+                    .map(|e| Msg::Failed(e.to_string()))),
+            },
+        )?;
+        if state.quit || term.interrupted() {
+            break;
+        }
+        if redraw {
             terminal.draw(|frame| view(&state, frame))?;
         }
         if event::poll(Duration::from_millis(50))? {
@@ -771,6 +785,30 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
     }
     term.suspend()?;
     Ok(())
+}
+
+fn process_messages(
+    state: &mut State,
+    store_io: &mut StoreIo,
+    messages: &mut VecDeque<Msg>,
+    now: Instant,
+    mut external: impl FnMut(Effect) -> io::Result<Option<Msg>>,
+) -> io::Result<bool> {
+    store_io.poll(now, messages)?;
+    let redraw = !messages.is_empty();
+    for msg in messages.drain(..) {
+        dispatch(state, msg, |effect| match effect {
+            Effect::Reload | Effect::LoadItem(_) | Effect::Op { .. } => {
+                store_io.submit(effect)?;
+                Ok(None)
+            }
+            other => external(other),
+        })?;
+        if state.quit {
+            break;
+        }
+    }
+    Ok(redraw)
 }
 
 fn terminal_effect(store: &Store, effect: Effect) -> anyhow::Result<()> {
@@ -826,8 +864,13 @@ fn edit_draft(
 impl State {
     /// The first state for a store: the snapshot, the options, every view in its default.
     pub fn new(snapshot: Snapshot, opts: &TuiOptions, has_remote: bool) -> State {
-        let mut state = State::default();
+        let mut state = Self::with_options(opts, has_remote);
         state.shared.reload(&snapshot);
+        state
+    }
+
+    fn with_options(opts: &TuiOptions, has_remote: bool) -> State {
+        let mut state = State::default();
         state.shared.actor.clone_from(&opts.actor);
         state.shared.theme.ascii = opts.ascii;
         let hints = keymap::BINDINGS
@@ -990,9 +1033,13 @@ fn mutate(store: &Store, actor: &str, request: &OpRequest) -> Result<OpOk, OpErr
 pub fn drive(state: &mut State, store: &Store, msgs: impl IntoIterator<Item = Msg>) -> Vec<Effect> {
     let mut other = Vec::new();
     for msg in msgs {
-        let result: Result<(), std::convert::Infallible> = dispatch(state, store, msg, |effect| {
-            other.push(effect);
-            Ok(None)
+        let actor = state.shared.actor.clone();
+        let result: Result<(), std::convert::Infallible> = dispatch(state, msg, |effect| {
+            let reply = perform(store, &actor, &effect);
+            if reply.is_none() {
+                other.push(effect);
+            }
+            Ok(reply)
         });
         let Ok(()) = result;
     }
@@ -1001,18 +1048,13 @@ pub fn drive(state: &mut State, store: &Store, msgs: impl IntoIterator<Item = Ms
 
 fn dispatch<E>(
     state: &mut State,
-    store: &Store,
     msg: Msg,
-    mut external: impl FnMut(Effect) -> Result<Option<Msg>, E>,
+    mut execute: impl FnMut(Effect) -> Result<Option<Msg>, E>,
 ) -> Result<(), E> {
     let mut work: VecDeque<_> = update(state, msg).into();
     while let Some(effect) = work.pop_front() {
         let refresh = matches!(effect, Effect::Op { .. } | Effect::Edit(..));
-        let answer = match perform(store, &state.shared.actor, &effect) {
-            Some(msg) => Some(msg),
-            None => external(effect)?,
-        };
-        if let Some(answer) = answer {
+        if let Some(answer) = execute(effect)? {
             work.extend(update(state, answer));
             // Even an I/O error can follow a committed change. Refresh, never retry.
             if refresh {
@@ -1052,6 +1094,35 @@ fn render_frame(state: &State, width: u16, height: u16, draw: fn(&State, &mut Fr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_and_quit_while_snapshot_is_blocked() {
+        let (started, reading) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let mut store_io = StoreIo::spawn(move |effect| {
+            assert_eq!(effect, Effect::Reload);
+            started.send(()).unwrap();
+            blocked.recv().unwrap();
+            Msg::Failed("reader released".into())
+        });
+        let mut state = State::default();
+        let mut turn = |state: &mut State, mut msgs: VecDeque<Msg>| {
+            process_messages(state, &mut store_io, &mut msgs, Instant::now(), |_| {
+                Ok(None)
+            })
+            .unwrap()
+        };
+        turn(&mut state, VecDeque::new());
+        reading.recv_timeout(Duration::from_secs(5)).unwrap();
+        for (key, view) in [('2', ViewId::Todos), ('q', ViewId::Todos)] {
+            let msg = Msg::Key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+            assert!(turn(&mut state, VecDeque::from([msg])));
+            assert_eq!(state.view, view);
+        }
+        assert!(state.quit);
+        drop(store_io);
+        release.send(()).unwrap();
+    }
 
     #[test]
     fn empty_frames() {
