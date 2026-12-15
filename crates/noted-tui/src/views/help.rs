@@ -2,27 +2,143 @@
 //!
 //! `handle` and `draw` follow the rules at the top of `crate::app`.
 
-// Stub of WP-00: WP-24 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
+use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthChar;
 
-use crate::app::{Effect, Msg, State};
+use crate::app::{Effect, Msg, State, ViewId};
+use crate::keymap;
 
-/// The state of the Help view. WP-24 adds the fields it needs; every field has a default.
+/// The scroll position in the originating view's key list.
 #[derive(Debug, Clone, Default)]
 pub struct HelpState {
-    _private: (),
+    scroll: usize,
+}
+
+impl HelpState {
+    pub(crate) const READY: bool = true;
 }
 
 /// Reacts to a message. For a `Msg::Key`, `None` means the view has no use for the key and
 /// the global keys apply; for every other message the two are the same.
 pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
+    match msg {
+        Msg::Go(ViewId::Help) => state.help.scroll = 0,
+        Msg::Resize { width, height } if state.view == ViewId::Help => {
+            state.help.scroll = state.help.scroll.min(last_offset(state, *width, *height));
+        }
+        Msg::Key(key) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => {
+            let (width, height) = state.shared.size;
+            let page = usize::from(height.saturating_sub(2).max(1));
+            let last = last_offset(state, width, height);
+            let scroll = state.help.scroll.min(last);
+            state.help.scroll = match key.code {
+                KeyCode::Up => scroll.saturating_sub(1),
+                KeyCode::Down => (scroll + 1).min(last),
+                KeyCode::PageUp => scroll.saturating_sub(page),
+                KeyCode::PageDown => (scroll + page).min(last),
+                KeyCode::Home => 0,
+                KeyCode::End => last,
+                _ => return None,
+            };
+            return Some(vec![]);
+        }
+        _ => (),
+    }
     None
 }
 
 /// Draws the view into `area` (the frame without the status line).
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
-    todo!()
+    let origin = origin(state);
+    let [heading, body] =
+        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+    frame.render_widget(Paragraph::new(format!("Help: {origin:?}")), heading);
+
+    let lines = lines_for(origin, body.width);
+    let height = usize::from(body.height);
+    let offset = state.help.scroll.min(lines.len().saturating_sub(height));
+    let text = lines
+        .into_iter()
+        .skip(offset)
+        .take(height)
+        .collect::<Vec<_>>()
+        .join("\n");
+    frame.render_widget(Paragraph::new(text), body);
+}
+
+fn origin(state: &State) -> ViewId {
+    state.back.last().copied().unwrap_or_default()
+}
+
+fn last_offset(state: &State, width: u16, height: u16) -> usize {
+    lines_for(origin(state), width)
+        .len()
+        .saturating_sub(usize::from(height.saturating_sub(2).max(1)))
+}
+
+fn lines_for(origin: ViewId, width: u16) -> Vec<String> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    push_wrapped(&mut lines, "Up/Down: scroll", width.into());
+    if origin == ViewId::Search {
+        for hint in [
+            "Type to search",
+            "Left Right: move the query cursor",
+            "Backspace Delete: edit the query",
+        ] {
+            push_wrapped(&mut lines, hint, width.into());
+        }
+    }
+    for binding in keymap::bindings_for(origin) {
+        let keys = binding
+            .keys
+            .split_whitespace()
+            .filter(|key| origin != ViewId::Search || (key.chars().count() > 1 && *key != "Space"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !keys.is_empty() {
+            push_wrapped(
+                &mut lines,
+                &format!("{keys}: {}", binding.help),
+                width.into(),
+            );
+        }
+    }
+    lines
+}
+
+// Wrap first at word boundaries, splitting long tokens only when they cannot fit on one line.
+fn push_wrapped(lines: &mut Vec<String>, text: &str, width: usize) {
+    use unicode_width::UnicodeWidthStr;
+
+    let mut line = String::new();
+    let mut columns = 0;
+    for word in text.split_whitespace() {
+        if !line.is_empty() {
+            if columns + 1 + word.width() > width {
+                lines.push(std::mem::take(&mut line));
+                columns = 0;
+            } else {
+                line.push(' ');
+                columns += 1;
+            }
+        }
+        for ch in word.chars() {
+            let columns_needed = ch.width().unwrap_or(0);
+            if !line.is_empty() && columns + columns_needed > width {
+                lines.push(std::mem::take(&mut line));
+                columns = 0;
+            }
+            line.push(ch);
+            columns += columns_needed;
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
 }
