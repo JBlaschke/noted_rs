@@ -316,6 +316,16 @@ impl Remote for HttpRemote {
 
     fn has_blob(&self, h: &Hash) -> Result<bool, RemoteError> {
         let res = self.send(self.request("HEAD", &format!("/blobs/{h}")), ())?;
+        if res.status() == 422 {
+            // HEAD suppresses the error body. Confirm the protocol's invalid-blob answer
+            // before allowing a repair; the blob might also have been repaired meanwhile.
+            return match self.get_blob(h, &mut io::sink()) {
+                Err(RemoteError::Rejected {
+                    status: 422, code, ..
+                }) if code == proto::code::INVALID => Ok(false),
+                other => other,
+            };
+        }
         Ok(self.checked(res, None, &[200, 404])?.status() == 200)
     }
 
@@ -367,16 +377,10 @@ impl Remote for HttpRemote {
 /// The remote of a store: the URL from `.noted/local.toml` and the token from
 /// `.noted/credentials.toml`. `SyncError::NoRemote` when the store has none.
 pub fn open_remote(store: &Store) -> Result<HttpRemote, SyncError> {
-    let cfg = noted_core::config::LocalConfig::load(store.dir()).map_err(|_| {
-        crate::state::invalid(
-            &store.state_dir().join("local.toml"),
-            "invalid local configuration",
-        )
-    })?;
-    let url = cfg.remote.ok_or(SyncError::NoRemote)?.url;
+    let url = crate::state::configured_url(store)?.ok_or(SyncError::NoRemote)?;
     Ok(HttpRemote::new(
         &url,
-        crate::state::load_token(store)?.as_deref(),
+        crate::state::token_for(store, &url)?.as_deref(),
     )?)
 }
 

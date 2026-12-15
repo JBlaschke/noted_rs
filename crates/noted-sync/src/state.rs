@@ -94,14 +94,34 @@ pub(crate) fn write_base_locked(
 
 /// Reads the API token of the store's remote from `.noted/credentials.toml`.
 pub fn load_token(store: &Store) -> Result<Option<String>, SyncError> {
+    match configured_url(store)? {
+        Some(url) => token_for(store, &url),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn configured_url(store: &Store) -> Result<Option<String>, SyncError> {
+    let cfg = noted_core::config::LocalConfig::load(store.dir()).map_err(|_| {
+        invalid(
+            &store.state_dir().join("local.toml"),
+            "invalid local configuration",
+        )
+    })?;
+    Ok(cfg
+        .remote
+        .map(|r| crate::remote::base_url(&r.url))
+        .transpose()?)
+}
+
+pub(crate) fn token_for(store: &Store, url: &str) -> Result<Option<String>, SyncError> {
     let path = store.state_dir().join("credentials.toml");
-    optional(fs::read_to_string(&path))?
-        .map(|text| {
-            toml::from_str::<Credentials>(&text)
-                .map(|c| c.token)
-                .map_err(|_| invalid(&path, "invalid credentials file"))
-        })
-        .transpose()
+    let Some(text) = optional(fs::read_to_string(&path))? else {
+        return Ok(None);
+    };
+    let creds: Credentials =
+        toml::from_str(&text).map_err(|_| invalid(&path, "invalid credentials file"))?;
+    // A legacy token-only file has no trustworthy recipient. Never infer one from today's config.
+    Ok((creds.remote.as_deref() == Some(url)).then_some(creds.token))
 }
 
 /// Writes (`Some`) or removes (`None`) the API token; the file has mode 0600.
@@ -109,6 +129,7 @@ pub fn save_token(store: &Store, token: Option<&str>) -> Result<(), SyncError> {
     let path = store.state_dir().join("credentials.toml");
     if let Some(token) = token {
         let text = toml::to_string(&Credentials {
+            remote: Some(configured_url(store)?.ok_or(SyncError::NoRemote)?),
             token: token.into(),
         })
         .map_err(|_| invalid(&path, "cannot encode credentials"))?;
@@ -130,6 +151,7 @@ pub fn save_token(store: &Store, token: Option<&str>) -> Result<(), SyncError> {
 
 #[derive(Serialize, Deserialize)]
 struct Credentials {
+    remote: Option<String>,
     token: String,
 }
 

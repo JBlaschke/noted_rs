@@ -6,6 +6,63 @@ use noted_sync::{BlobPolicy, HttpRemote, Remote, RemoteError, SyncError, SyncOpt
 
 const TOKEN: &str = "fake-transport-test-token";
 
+#[test]
+fn credentials_follow_the_configured_endpoint_only_after_login() {
+    use noted_core::config::{LocalConfig, RemoteConfig};
+    use noted_sync::{
+        open_remote,
+        state::{load_token, save_token},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path(), "test").unwrap();
+    let configure = |url: &str| {
+        let mut cfg = LocalConfig::new("device");
+        cfg.remote = Some(RemoteConfig {
+            url: url.into(),
+            auto_sync: false,
+            interval: limits::AUTO_SYNC_INTERVAL,
+            blobs: BlobPolicy::Lazy,
+        });
+        cfg.save(store.dir()).unwrap();
+    };
+    assert!(matches!(
+        save_token(&store, Some(TOKEN)),
+        Err(SyncError::NoRemote)
+    ));
+    let (_, first) = response(401, "", b"", |r| {
+        configure(&format!("{}/", r.url()));
+        save_token(&store, Some(TOKEN)).unwrap();
+        configure(r.url());
+        open_remote(&store).unwrap().info()
+    });
+    assert!(first.contains(TOKEN));
+    let (_, rotated) = response(401, "", b"", |r| {
+        configure(&format!("{}/new", r.url()));
+        assert_eq!(load_token(&store).unwrap(), None);
+        open_remote(&store).unwrap().info()
+    });
+    assert!(!rotated.to_ascii_lowercase().contains("authorization:"));
+    std::fs::write(
+        store.state_dir().join("credentials.toml"),
+        format!("token = \"{TOKEN}\"\n"),
+    )
+    .unwrap();
+    let (_, legacy) = response(401, "", b"", |r| {
+        configure(r.url());
+        open_remote(&store).unwrap().info()
+    });
+    assert!(!legacy.to_ascii_lowercase().contains("authorization:"));
+    let (_, login) = response(401, "", b"", |r| {
+        configure(r.url());
+        save_token(&store, Some("fake-rotated-token")).unwrap();
+        open_remote(&store).unwrap().info()
+    });
+    assert!(login.contains("fake-rotated-token"));
+    LocalConfig::new("device").save(store.dir()).unwrap();
+    assert_eq!(load_token(&store).unwrap(), None);
+    save_token(&store, None).unwrap();
+}
+
 // A single controlled wire response, including cases the real server will never emit.
 fn response<T>(
     status: u16,

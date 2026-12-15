@@ -804,6 +804,33 @@ fn wrong_identity_writes_nothing_and_credentials_stay_private() {
 }
 
 #[test]
+fn repair_corrupt_blob_before_pushing_a_new_reference_to_agreed_metadata() {
+    let site = Site::new();
+    let content = b"verified original";
+    let h = blob(&site.server, content);
+    let laptop = site.clone("laptop");
+    let meta = DocPath::blob_meta(&h);
+    let raw = site.server.dir().join(meta.as_str()).with_extension("");
+    fs::write(&raw, b"damaged").unwrap();
+    let (path, bytes) = note("reference\n");
+    let mut item = Item::parse(&bytes).unwrap();
+    item.resources.push(noted_core::Resource {
+        id: "res001".into(),
+        url: "https://example.invalid/archive".into(),
+        title: None,
+        note: None,
+        archive: Some(h),
+        archived_at: Some(item.updated),
+        extra: Default::default(),
+    });
+    write(&laptop, &path, &item.to_bytes());
+    let report = sync(&laptop, &site.remote, &options()).unwrap();
+    assert_eq!(report.pushed, 1);
+    assert_eq!(fs::read(raw).unwrap(), content);
+    assert_eq!(docs(&laptop), docs(&site.server));
+}
+
+#[test]
 fn interrupted_state_replace_over_http_preserves_later_edit_and_single_park() {
     let site = Site::new();
     let (p, base) = note("b\na\na\n");
