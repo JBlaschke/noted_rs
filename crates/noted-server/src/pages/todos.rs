@@ -266,7 +266,7 @@ pub(super) fn overview(
         }
         div.todo-meta {
             @if let Some(parent) = entry.parent.and_then(|id|index.get(&id)) { a href={"/items/" (parent.id)} { (&parent.title) } }
-            (layout::due_date(todo.due,jiff::ZonedDateTime::now().date()))
+            (layout::due_date(todo.due,layout::today()))
             @if !children.is_empty() {
                 @let subtree = index.rollup(&entry.id);
                 span { (children.len()) (if children.len() == 1 { " child" } else { " children" }) " · subtree " (subtree.done) "/" (subtree.total) }

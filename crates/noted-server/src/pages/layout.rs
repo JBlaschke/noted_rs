@@ -228,6 +228,17 @@ pub fn tags(values: &[String]) -> Html {
     } } } }
 }
 
+/// Today's civil date in the server's time zone.
+pub fn today() -> jiff::civil::Date {
+    noted_core::todo::local_date(jiff::Timestamp::now())
+}
+
+/// A local timestamp with the exact instant in its tooltip and machine-readable value.
+pub fn timestamp(at: jiff::Timestamp) -> Html {
+    let local = at.to_zoned(jiff::tz::TimeZone::system());
+    html! { time datetime=(at) title=(at) { (local.strftime("%-d %b %Y, %H:%M")) } }
+}
+
 /// A due date with the word “overdue” when it is before today.
 pub fn due_date(due: Option<jiff::civil::Date>, today: jiff::civil::Date) -> Html {
     html! { @if let Some(date) = due { time.due.overdue[date < today] datetime=(date) { (date) @if date < today { " · overdue" } } } }

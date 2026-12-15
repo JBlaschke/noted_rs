@@ -378,9 +378,7 @@ fn fields(user: &SignedIn, hash: Hash) -> Html {
     html! {(layout::csrf_field(user)) input type="hidden" name="hash" value=(hash);}
 }
 fn links(index: &Index, ids: &[ItemId]) -> Html {
-    let today = jiff::tz::Offset::UTC
-        .to_datetime(jiff::Timestamp::now())
-        .date();
+    let today = layout::today();
     html! { ul {
         @for entry in ids.iter().filter_map(|id| index.get(id)) {
             li { (layout::item_ref(index, entry)) " " (layout::due_date(entry.todo.as_ref().and_then(|t| t.due), today)) }
@@ -541,7 +539,7 @@ fn activity(store: &Store, item: &Item) -> Result<Html, PageError> {
         details.activity.card data-protect-open {
             summary data-activity-count { "Activity · " (events.len()) }
             ol data-activity-list { @for e in events { li {
-                strong { (e.actor) } " · " time { (e.at) }
+                strong { (e.actor) } " · " (layout::timestamp(e.at))
                 p { @match e.kind {
                     EventKind::Created => { "Created item" },
                     EventKind::Stage {stage,to,..} => { (item.todo.as_ref().and_then(|t|t.stages.iter().find(|s|s.id==stage)).map_or("Stage",|s|s.name.as_str())) ": " (layout::stage_words(to)) },
@@ -563,9 +561,7 @@ fn detail(
     destination: &str,
 ) -> Result<Html, PageError> {
     let workflows = ops::list_workflows(store)?;
-    let today = jiff::tz::Offset::UTC
-        .to_datetime(jiff::Timestamp::now())
-        .date();
+    let today = layout::today();
     let markdown = render_markdown(
         &item.body,
         &RenderCtx {
@@ -627,7 +623,7 @@ fn detail(
                     @if let Some(todo) = &item.todo { dt { "Due date" } dd { @if todo.due.is_some() { (layout::due_date(todo.due,today)) } @else { "None" } }
                         dt { "Workflow" } dd { (workflow_name) } }
                     dt { "Tags" } dd { @if item.tags.is_empty() { "None" } @else { (layout::tags(&item.tags)) } }
-                    dt { "Created" } dd { (item.created) } dt { "Last change" } dd { (item.updated) }
+                    dt { "Created" } dd { (layout::timestamp(item.created)) } dt { "Last change" } dd { (layout::timestamp(item.updated)) }
                 }
                     @if let Some(todo) = &item.todo {
             form data-state-form method="post" action=(format!("/items/{}/state", item.id)) {

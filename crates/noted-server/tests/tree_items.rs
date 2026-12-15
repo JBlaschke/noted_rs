@@ -790,6 +790,13 @@ async fn item_reference_and_badges_share_the_board_vocabulary() {
         tags.select("a").attr("href").unwrap().as_ref(),
         "/todos?tag=a%26b+%2F+c"
     );
+    let now = jiff::Timestamp::now();
+    assert_eq!(layout::today(), noted_core::todo::local_date(now));
+    let doc = Document::from(layout::timestamp(now).into_string());
+    let time = doc.select("time");
+    assert_eq!(time.attr("title"), time.attr("datetime"));
+    assert_eq!(time.attr("datetime").unwrap().as_ref(), now.to_string());
+    assert_eq!(time.text().as_ref(), now.to_zoned(jiff::tz::TimeZone::system()).strftime("%-d %b %Y, %H:%M").to_string());
     let due = "2026-01-01".parse().unwrap();
     assert!(
         !layout::due_date(Some(due), due)
@@ -844,7 +851,7 @@ async fn issue_relationships_child_creation_tree_rows_and_activity() {
     assert_eq!(events.length(), 4);
     let times: Vec<_> = events
         .iter()
-        .map(|li| li.select("time").text().to_string())
+        .map(|li| li.select("time").attr("datetime").unwrap().to_string())
         .collect();
     assert!(times.windows(2).all(|w| w[0] > w[1]));
     assert!(events.first().text().contains("In progress"));
