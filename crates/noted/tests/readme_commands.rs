@@ -74,7 +74,7 @@ fn readme_commands_match_clap_help() {
         examples.extend(shell.lines().filter_map(|line| {
             let line = line
                 .trim()
-                .strip_prefix("sudo -u noted ")
+                .strip_prefix("sudo -H -u noted ")
                 .unwrap_or(line.trim());
             line.strip_prefix("noted ")
                 .or_else(|| line.strip_prefix("/usr/local/bin/noted "))

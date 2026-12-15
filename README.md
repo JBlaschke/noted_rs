@@ -19,18 +19,36 @@ Put Cargo's bin directory (usually `$HOME/.cargo/bin`) on your `PATH`. To build 
 use `cargo build --locked --release -p noted`; the binary is `target/release/noted`.
 
 **From a release:** On the [Releases page](https://github.com/JBlaschke/noted_rs/releases), download
-`noted-<Rust target triple>.tar.gz` for your OS and CPU, plus `SHA256SUMS` from the same release.
-In the download directory, check that the archive's digest matches its line in `SHA256SUMS`
-before extracting it. For example, on x86-64 Linux with glibc:
+the archive for your platform and `SHA256SUMS` from the same release:
+
+| Platform | Archive |
+| --- | --- |
+| Linux, Intel or AMD 64-bit (`x86_64`) | `noted-x86_64-unknown-linux-musl.tar.gz` |
+| Linux, ARM 64-bit (`aarch64`) | `noted-aarch64-unknown-linux-musl.tar.gz` |
+| macOS, Intel (`x86_64`) | `noted-x86_64-apple-darwin.tar.gz` |
+| macOS, Apple silicon (`arm64`) | `noted-aarch64-apple-darwin.tar.gz` |
+
+Use the musl binary on glibc-based Linux distributions too. Run the commands for your OS in the
+download directory. They check just the selected archive and extract it only if verification passes.
+
+**Linux:**
 
 ```sh
-sha256sum noted-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf noted-x86_64-unknown-linux-gnu.tar.gz
+archive="noted-$(uname -m)-unknown-linux-musl.tar.gz"
+awk -v archive="$archive" '$2 == archive' SHA256SUMS | sha256sum -c - && tar -xzf "$archive"
 ```
 
-On macOS use `shasum -a 256` with your archive name instead. Each archive contains a single
-`noted` executable. From the directory containing the extracted binary, install it and check
-that it runs:
+**macOS:**
+
+```sh
+arch=$(uname -m)
+if [ "$arch" = arm64 ]; then arch=aarch64; fi
+archive="noted-$arch-apple-darwin.tar.gz"
+awk -v archive="$archive" '$2 == archive' SHA256SUMS | shasum -a 256 -c - && tar -xzf "$archive"
+```
+
+Each archive contains a single `noted` executable. From the directory containing the extracted
+binary, install it and check that it runs:
 
 ```sh
 sudo install -m 0755 ./noted /usr/local/bin/noted
@@ -190,14 +208,15 @@ These steps use a **Linux server with systemd**. Use a DNS name you control in p
 `notes.example.org`, with DNS pointing at the TLS proxy. Install the binary at
 `/usr/local/bin/noted` and obtain the `deploy/` examples from the matching source checkout.
 Run the following in an admin terminal on the **server**, from that checkout's root. Create the
-dedicated system account once (skip `useradd` if the `noted` service user already exists):
+dedicated system account once (skip `useradd` if the `noted` service user already exists).
+`sudo -H -u noted` runs the command with the service user's home directory:
 
 ```sh
 sudo useradd --system --user-group --home-dir /var/lib/noted --shell /usr/sbin/nologin noted
 sudo install -d -m 0700 -o noted -g noted /var/lib/noted
-sudo -u noted /usr/local/bin/noted init /var/lib/noted --name Demo
-sudo -u noted /usr/local/bin/noted add --store /var/lib/noted 'Trip planning'
-sudo -u noted /usr/local/bin/noted add --store /var/lib/noted --parent '@Trip planning' --todo 'Book train'
+sudo -H -u noted /usr/local/bin/noted init /var/lib/noted --name Demo
+sudo -H -u noted /usr/local/bin/noted add --store /var/lib/noted 'Trip planning'
+sudo -H -u noted /usr/local/bin/noted add --store /var/lib/noted --parent '@Trip planning' --todo 'Book train'
 ```
 
 **Dashboard users:** In the server terminal, run the password hashing command and type a strong
@@ -235,7 +254,7 @@ it securely to the laptop (for example via a password manager) for the hidden cl
 different token name for each device.
 
 ```sh
-sudo -u noted /usr/local/bin/noted server token create laptop --config /var/lib/noted/.noted/server.toml
+sudo -H -u noted /usr/local/bin/noted server token create laptop --config /var/lib/noted/.noted/server.toml
 ```
 
 Browser users sign in with a password and receive a session cookie. A device token authenticates
@@ -243,9 +262,14 @@ sync API requests; it does not sign a user into the dashboard. Both have access 
 Keep raw passwords and tokens out of command arguments, shell history, and recorded terminals.
 The laptop saves the token in `.noted/credentials.toml` (mode `0600`); keep it and the server's
 `.noted/server.toml` and `.noted/sessions.json` private and out of version control. To revoke a
-device, use `noted server token revoke NAME` as the service user with the same configuration
-file, then restart the service. The server reads users and token hashes at startup. For a
-replacement token on an existing laptop clone, paste it at the hidden `noted login` prompt.
+device after deployment, substitute its token name for `laptop` below. The server reads users
+and token hashes at startup. For a replacement token on an existing laptop clone, paste it at
+the hidden `noted login` prompt.
+
+```sh
+sudo -H -u noted /usr/local/bin/noted server token revoke laptop --config /var/lib/noted/.noted/server.toml
+sudo systemctl restart noted.service
+```
 
 **Start the service:** From the checkout root on the server, install and start the unit. It runs
 as `noted` against `/var/lib/noted`, with the config file at the path used above.
