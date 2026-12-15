@@ -536,6 +536,9 @@ async fn deleted_move_shows_destination_without_writing() {
 async fn damaged_tree_shows_lost_items_children_and_backlinks() {
     let b = Browser::new("store-damaged", false).await;
     let tree = b.get("/tree").await;
+    assert!(tree.select(".tree-actions a[href='/items/new?kind=note']").exists());
+    assert!(tree.select(".tree-actions a[href='/items/new?kind=todo']").exists());
+    assert!(!tree.select(".tree-row").text().contains("Add child"));
     let nav = tree.select(".tree-browser");
     for text in [
         "Lost and found",

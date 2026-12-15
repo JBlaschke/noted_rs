@@ -2508,8 +2508,7 @@ allow_private = false
   order, indented, by title. The body field is at least 16 lines high in a monospace font.
   "Preview" is a second submit button of the edit and the new-item form: it saves nothing and
   shows the form again with the rendered body under it. Every form has "Cancel", a link back.
-* **Tree** (`/tree`). A row has the fold marker, the item reference, the due date, the tags
-  and a link that adds a child.
+* **Tree** (`/tree`). A row has the fold marker, the item reference, the due date and the tags. The header offers New note and New todo for top-level items.
 * **Workflows.** One card per workflow: name, description, its stages in order and the number
   of todos made from it. A new workflow is created from a name; the page derives the slug.
 * **Index.** A page handler takes the index from `AppState` and never builds one. The index a

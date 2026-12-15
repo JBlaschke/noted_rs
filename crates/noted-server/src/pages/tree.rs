@@ -19,7 +19,17 @@ fn branches(index: &Index, roots: &[ItemId]) -> Html {
             continue;
         };
         let Some(entry) = index.get(id) else { continue };
-        let label = html! { span.tree-row { (layout::item_ref(index, entry)) (layout::due_date(entry.todo.as_ref().and_then(|t| t.due), today)) (layout::tags(&entry.tags)) a.btn.secondary.small href={"/items/new?parent=" (id)} { "Add child" } } };
+        let label = html! { span.tree-row {
+            (layout::kind_glyph(entry.kind))
+            a.tree-title href={"/items/" (entry.id)} { (&entry.title) }
+            span.tree-meta {
+                @if let Some(state) = layout::board_state(entry) { (layout::state_badge(state)) }
+                (layout::progress(index.rollup(id)))
+                (layout::due_date(entry.todo.as_ref().and_then(|t| t.due), today))
+                (layout::tags(&entry.tags))
+            }
+        } };
+
         let children = index.children(id);
         if children.is_empty() {
             out.push_str(&html! {li {(label)}}.into_string());
@@ -61,7 +71,13 @@ async fn page(
             user: Some(&user),
             store: state.dashboard(),
         },
-        browser(&index, root),
+        html! {
+            nav.tree-actions aria-label="New top-level item" {
+                a.btn.secondary href="/items/new?kind=note" { "New note" }
+                a.btn.secondary href="/items/new?kind=todo" { "New todo" }
+            }
+            (browser(&index, root))
+        },
     )
     .into_response())
 }
