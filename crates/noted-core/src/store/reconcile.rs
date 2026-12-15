@@ -112,7 +112,10 @@ pub(super) fn scan(store: &Store, journal: &Journal) -> Result<ScanCache, StoreE
         files: BTreeMap::new(),
     };
     walk(store.dir(), "", &mut |doc| {
-        let Some(file) = fsio::optional(File::open(store.path(&doc)?))? else {
+        let Some(path) = store.read_path(Path::new(doc.as_str()))? else {
+            return Ok(());
+        };
+        let Some(file) = fsio::optional(File::open(path))? else {
             return Ok(());
         };
         let meta = file.metadata()?;

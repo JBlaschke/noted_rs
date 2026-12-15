@@ -605,3 +605,61 @@ fn unexpected_entries_are_not_followed() {
     assert!(store.reconcile().is_err());
     assert!(!outside.path().join("lock").exists());
 }
+
+#[test]
+fn exact_spelling_of_leaf_and_ancestors_controls_doc_access() {
+    let (_dir, store) = fresh();
+    let lower = workflow("x");
+    let bytes = Workflow::simple().to_bytes();
+    let hash = Hash::of(&bytes);
+    store.write(&lower, &bytes, Expect::Absent, "test").unwrap();
+    store.read(&lower).unwrap().unwrap();
+    let dir = store.dir();
+    fs::rename(dir.join(lower.as_str()), dir.join("moving")).unwrap();
+    let upper = dir.join("workflows/X.toml");
+    fs::rename(dir.join("moving"), &upper).unwrap();
+    let aliases = dir.join(lower.as_str()).exists();
+    for (doc, foreign) in [
+        (lower, upper),
+        (workflow("simple"), dir.join("WORKFLOWS/simple.toml")),
+    ] {
+        if doc == workflow("simple") {
+            fs::rename(dir.join("workflows"), dir.join("moving")).unwrap();
+            fs::rename(dir.join("moving"), dir.join("WORKFLOWS")).unwrap();
+        }
+        assert_eq!(store.read(&doc).unwrap(), None);
+        assert!(!store.list().unwrap().iter().any(|(p, _)| p == &doc));
+        assert!(
+            store
+                .reconcile()
+                .unwrap()
+                .iter()
+                .any(|c| c.path == doc && c.hash.is_none())
+        );
+        assert!(matches!(
+            store.delete(&doc, Expect::Hash(hash), "test"),
+            Err(StoreError::Stale { current: None, .. })
+        ));
+        assert!(matches!(
+            store.write(&doc, &bytes, Expect::Hash(hash), "test"),
+            Err(StoreError::Stale { current: None, .. })
+        ));
+        assert!(
+            store
+                .delete(&doc, Expect::Any, "test")
+                .unwrap()
+                .hash
+                .is_none()
+        );
+        let new_bytes = [bytes.as_slice(), b"# new\n"].concat();
+        let write = store.write(&doc, &new_bytes, Expect::Absent, "test");
+        if aliases {
+            assert!(matches!(write, Err(StoreError::Invalid {path,..}) if path == doc));
+        } else {
+            write.unwrap();
+            assert_eq!(store.read(&doc).unwrap().unwrap().0, new_bytes);
+            store.delete(&doc, Expect::Any, "test").unwrap();
+        }
+        assert_eq!(fs::read(foreign).unwrap(), bytes);
+    }
+}

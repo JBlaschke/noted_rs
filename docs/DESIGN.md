@@ -795,6 +795,9 @@ Details for store callers:
   `head_seq` returns the last known sequence on I/O failure. If subscription setup fails its
   receiver is disconnected; if native file notifications are unavailable, scans continue by timer.
 * Scans consider regular files in the synced layout and do not follow symlinks. `list` and
+  direct access require the exact spelling of every path component. On a case-insensitive
+  filesystem a differently spelled entry counts as absent; a write that would overwrite it
+  or use an aliased directory returns `Invalid` once its precondition has passed. `list` and
   `reconcile` hash even malformed and oversized docs; `read` returns the raw bytes up to the
   doc limit, and `TooLarge` above it. A torn journal line without its final LF is discarded
   under the lock; an invalid complete line or sequence gap is an error. Only an explicit

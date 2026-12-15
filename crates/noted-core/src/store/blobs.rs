@@ -69,9 +69,8 @@ fn token(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
-pub(super) fn blob_path(dir: &Path, hash: &Hash) -> io::Result<PathBuf> {
-    let relative = Path::new(DocPath::blob_meta(hash).as_str()).with_extension("");
-    fsio::file_path(dir, &relative)
+pub(super) fn blob_path(hash: &Hash) -> PathBuf {
+    Path::new(DocPath::blob_meta(hash).as_str()).with_extension("")
 }
 
 /// A blob that is being written in pieces. The bytes go to a temporary file in the store and
@@ -112,7 +111,7 @@ impl BlobWriter {
         {
             return Err(StoreError::BlobMismatch { expected, found });
         }
-        let path = blob_path(&self.dir, &found)?;
+        let path = fsio::file_path(&self.dir, &blob_path(&found))?;
         if let Some(existing) = fsio::optional(File::open(&path))?
             && existing.metadata()?.len() == self.size
             && fsio::hash_file(existing)? == found

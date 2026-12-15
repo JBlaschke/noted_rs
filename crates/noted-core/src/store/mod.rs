@@ -137,6 +137,7 @@ pub struct Store {
 #[derive(Debug)]
 struct Inner {
     dir: PathBuf,
+    names: Mutex<fsio::DirectoryNames>,
     journal: Mutex<Journal>,
 }
 
@@ -150,7 +151,7 @@ impl Store {
         validate(&DocPath::config(), &config)?;
         {
             let _lock = fsio::Lock::acquire(store.dir())?;
-            let marker = store.path(&DocPath::config())?;
+            let marker = fsio::file_path(store.dir(), Path::new("noted.toml"))?;
             if marker.try_exists()? {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -213,13 +214,18 @@ impl Store {
         Self {
             inner: Arc::new(Inner {
                 dir,
+                names: Default::default(),
                 journal: Default::default(),
             }),
         }
     }
 
-    fn path(&self, path: &DocPath) -> io::Result<PathBuf> {
-        fsio::file_path(self.dir(), Path::new(path.as_str()))
+    fn read_path(&self, relative: &Path) -> io::Result<Option<PathBuf>> {
+        self.inner
+            .names
+            .lock()
+            .map_err(|_| io::Error::other("directory cache mutex poisoned"))?
+            .file(self.dir(), relative)
     }
 
     fn transaction<T>(
@@ -248,14 +254,18 @@ impl Store {
 
     /// The parsed `noted.toml`.
     pub fn config(&self) -> Result<StoreConfig, StoreError> {
-        let bytes = fsio::read_doc(&self.path(&DocPath::config())?)?
+        let bytes = self
+            .read(&DocPath::config())?
             .ok_or_else(|| StoreError::NotAStore(self.dir().into()))?;
-        parse_config(&bytes)
+        parse_config(&bytes.0)
     }
 
     /// The bytes and hash of a doc; `None` when it does not exist.
     pub fn read(&self, path: &DocPath) -> Result<Option<(Vec<u8>, Hash)>, StoreError> {
-        Ok(fsio::read_doc(&self.path(path)?)?.map(|bytes| {
+        let Some(file) = self.read_path(Path::new(path.as_str()))? else {
+            return Ok(None);
+        };
+        Ok(fsio::read_doc(&file)?.map(|bytes| {
             let hash = Hash::of(&bytes);
             (bytes, hash)
         }))
@@ -297,10 +307,13 @@ impl Store {
         };
         let proposed = bytes.map(Hash::of);
         self.transaction(|journal, file| {
-            let dest = self.path(path)?;
-            let current = fsio::optional(File::open(&dest))?
-                .map(fsio::hash_file)
-                .transpose()?;
+            let dest = fsio::candidate(self.dir(), Path::new(path.as_str()))?;
+            let current = match &dest {
+                Some(file) => fsio::optional(File::open(file))?
+                    .map(fsio::hash_file)
+                    .transpose()?,
+                None => None,
+            };
             let matches = match expect {
                 Expect::Any => true,
                 Expect::Absent => current.is_none(),
@@ -311,6 +324,12 @@ impl Store {
                     path: path.clone(),
                     current,
                 });
+            }
+            if bytes.is_some() && dest.is_none() {
+                return Err(invalid(
+                    path,
+                    "a differently spelled entry occupies this path",
+                ));
             }
             if let Some(id) = config_id
                 && current.is_some()
@@ -325,7 +344,9 @@ impl Store {
             }
             // Account for an editor (or crash) since our last scan before replacing its bytes.
             journal.observe(file, path, current, ACTOR_FS)?;
-            if current != proposed {
+            if let Some(dest) = dest
+                && current != proposed
+            {
                 match bytes {
                     Some(bytes) => fsio::write_atomic(&dest, bytes)?,
                     None => fs::remove_file(&dest)?,
@@ -412,7 +433,10 @@ impl Store {
     /// Opens the bytes of a blob for reading; `None` when they are not in the store.
     pub fn open_blob(&self, h: &Hash) -> Result<Option<std::fs::File>, StoreError> {
         use std::io::Seek;
-        let Some(mut file) = fsio::optional(File::open(blobs::blob_path(self.dir(), h)?))? else {
+        let Some(path) = self.read_path(&blobs::blob_path(h))? else {
+            return Ok(None);
+        };
+        let Some(mut file) = fsio::optional(File::open(path))? else {
             return Ok(None);
         };
         let limit = crate::limits::MAX_BLOB_BYTES;
