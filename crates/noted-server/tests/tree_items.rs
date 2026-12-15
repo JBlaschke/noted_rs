@@ -485,6 +485,34 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     b.request("GET", &child, "", 404).await;
 }
 #[tokio::test]
+async fn deleted_move_shows_destination_without_writing() {
+    let b = Browser::new("store-basic", false).await;
+    let destination = b.create("Destination", "").await;
+    let parent = destination.trim_start_matches("/items/");
+    let item = b.get(&b.create("Move this", "").await).await;
+    let mut draft = Form::read(&item, "button[value=to]");
+    draft.set("parent", parent);
+    b.submit(&Form::read(&item, "button[value=subtree]"), 303)
+        .await;
+    let docs = b.store.list().unwrap();
+    let seq = b.store.head_seq();
+    let conflict = document(b.submit(&draft, 409).await).await;
+    assert!(
+        conflict
+            .select("[role=alert]")
+            .text()
+            .contains("no longer exists")
+    );
+    assert!(conflict.select("p").text().contains(&draft.values["hash"]));
+    let destination = conflict.select("select[name=parent] option[selected]");
+    assert_eq!(destination.attr("value").unwrap().as_ref(), parent);
+    assert!(destination.text().contains("Destination"));
+    assert!(!conflict.select("main form").exists());
+    assert_eq!(b.store.list().unwrap(), docs);
+    assert_eq!(b.store.head_seq(), seq);
+}
+
+#[tokio::test]
 async fn damaged_tree_shows_lost_items_children_and_backlinks() {
     let b = Browser::new("store-damaged", false).await;
     let tree = b.get("/tree").await;

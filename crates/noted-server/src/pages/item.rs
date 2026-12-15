@@ -853,6 +853,43 @@ fn action_error(
         html! {p role="alert"{(error.issue.1)} p {"Submitted: " (error.submitted)} (detail(&index,&item,hash,user,error.destination))},
     ))
 }
+fn save_move(
+    s: &Store,
+    index: &Index,
+    id: ItemId,
+    form: &MoveForm,
+    user: &SignedIn,
+    remote: bool,
+) -> Result<Response, PageError> {
+    let (item, hash) = load(s, id)?;
+    let issue =
+        match expected(&form.hash, hash).and_then(|h| Ok((h, placement(index, &item, form)?))) {
+            Ok((hash, place)) => {
+                match ops::move_item(s, index, &id, place, Expect::Hash(hash), &user.actor) {
+                    Ok(_) => return Ok(redirect(id)),
+                    Err(e) => Issue::op(e)?,
+                }
+            }
+            Err(e) => e,
+        };
+    action_error(
+        s,
+        id,
+        user,
+        remote,
+        ActionError {
+            issue,
+            submitted: format!(
+                "{} {} {} (version {})",
+                form.action,
+                form.parent,
+                form.neighbour,
+                form.hash.as_deref().unwrap_or("missing")
+            ),
+            destination: &form.parent,
+        },
+    )
+}
 /// Move to a parent or before/after the sibling identified by the rendered control.
 pub async fn move_item(
     State(state): State<AppState>,
@@ -865,29 +902,31 @@ pub async fn move_item(
     state
         .blocking(move |s, _| {
             let index = Index::build(s)?;
-            let (item, hash) = load(s, id)?;
-            let issue = match expected(&form.hash, hash)
-                .and_then(|h| Ok((h, placement(&index, &item, &form)?)))
-            {
-                Ok((hash, place)) => {
-                    match ops::move_item(s, &index, &id, place, Expect::Hash(hash), &user.actor) {
-                        Ok(_) => return Ok(redirect(id)),
-                        Err(e) => Issue::op(e)?,
-                    }
+            match save_move(s, &index, id, &form, &user, remote) {
+                Err(PageError::NotFound)
+                    if form
+                        .hash
+                        .as_deref()
+                        .is_some_and(|h| h.parse::<Hash>().is_ok()) =>
+                {
+                    Ok(page(
+                        layout::Tab::Tree,
+                        "Move item",
+                        &user,
+                        remote,
+                        StatusCode::CONFLICT,
+                        html! {
+                            p role="alert" { "This item no longer exists. The move was not saved." }
+                            h2 { "Submitted move" }
+                            p { "Submitted version: " (form.hash.as_deref().unwrap_or_default()) }
+                            p { "Action: " (form.action) }
+                            label { "Destination parent" (parent_select(&index, &form.parent)) }
+                            @if !form.neighbour.is_empty() { p { "Neighbour: " (form.neighbour) } }
+                        },
+                    ))
                 }
-                Err(e) => e,
-            };
-            action_error(
-                s,
-                id,
-                &user,
-                remote,
-                ActionError {
-                    issue,
-                    submitted: format!("{} {} {}", form.action, form.parent, form.neighbour),
-                    destination: &form.parent,
-                },
-            )
+                result => result,
+            }
         })
         .await
 }

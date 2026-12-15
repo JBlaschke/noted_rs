@@ -2116,6 +2116,8 @@ allow_private = false
   user's input next to the current version, so nothing typed is lost.
   **Changed:** Enhanced stage forms display the comparison returned by the first rejected POST,
   keeping other open forms and their observed hashes intact (UI-1).
+  **Changed:** If the observed item has been deleted, a move answers 409 with the submitted
+  destination, action and version and explains that there is no current item (UI-2).
   A delete confirmation also identifies the affected item versions (§5.4). If a child was
   edited or added since the form was shown, the user must see the new state before confirming
   an operation that would delete that child or move it to a different parent.
