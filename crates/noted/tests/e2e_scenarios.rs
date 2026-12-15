@@ -831,9 +831,9 @@ fn offline_tui_and_phone_form_converge_after_one_u() {
 
     let log = format!("items/{id}.events.jsonl");
     let histories = [&laptop, &lab.host].map(|dir| fs::read(dir.join(&log)).unwrap());
-    tui.wait_text("0/1 Task laptop");
+    tui.wait_text("Task laptop ..... 0/1");
     tui.keys(b"u");
-    tui.wait_text("1/1 Task laptop");
+    tui.wait_text("Task laptop ##### 1/1");
     // Watch atomic replacements of these two paths. A terminal redraw may emit only
     // the changed characters of a status message, and a CLI sync here could mask a bug.
     wait_for("laptop title, phone stage and both logs", || {

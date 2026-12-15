@@ -264,3 +264,36 @@ fn narrow_help_wraps_and_scrolls_through_the_last_binding() {
     keys(&mut state, &store, [KeyCode::Esc]);
     assert_eq!(state.view, ViewId::Tree);
 }
+
+#[test]
+fn fuzzy_marks_stay_on_the_visible_characters_after_truncation() {
+    for prefix in ["界", "e\u{301}"] {
+        let (mut state, store, _dir) = common::fixture("store-basic");
+        let title = format!("{prefix}X{}Z", "w".repeat(60));
+        ops::create_item(
+            &store,
+            &state.shared.index,
+            ops::NewItem {
+                title: title.clone(),
+                ..Default::default()
+            },
+            "fixture",
+        )
+        .unwrap();
+        reload(&mut state, &store);
+        type_text(&mut state, &store, "/xz");
+        let frame = render_to_string(&state, 50, 20);
+        let row = frame
+            .lines()
+            .find(|l| l.contains(&format!("{prefix}X")))
+            .unwrap();
+        assert!(row.ends_with('…') && !row.contains('Z'));
+        let styled = noted_tui::app::render_styled(&state, 50, 20);
+        let marks: Vec<_> = styled
+            .lines()
+            .filter(|l| l.contains("UNDERLINED"))
+            .collect();
+        assert_eq!(marks.len(), 1, "{styled}");
+        assert!(marks[0].ends_with("\"X\""), "{styled}");
+    }
+}

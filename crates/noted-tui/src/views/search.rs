@@ -3,7 +3,7 @@
 //! `handle` and `draw` follow the rules at the top of `crate::app`.
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use noted_core::{Index, ItemId, index::SearchHit};
+use noted_core::{Index, ItemId, index::title_match_positions};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::{List, ListState, Paragraph};
 use ratatui::{
@@ -16,11 +16,18 @@ use tui_input::{Input, InputRequest};
 use crate::app::{Effect, Msg, State, ViewId};
 use crate::keymap::{self, Action};
 
+#[derive(Debug, Clone)]
+struct ResultMatch {
+    id: ItemId,
+    snippet: Option<String>,
+    title_positions: Vec<usize>,
+}
+
 /// The live query and its selected result, tracked by item id across index reloads.
 #[derive(Debug, Clone, Default)]
 pub struct SearchState {
     query: Input,
-    hits: Vec<SearchHit>,
+    hits: Vec<ResultMatch>,
     selected: Option<ItemId>,
 }
 
@@ -28,7 +35,26 @@ impl SearchState {
     pub(crate) const READY: bool = true;
 
     fn refresh(&mut self, index: &Index) {
-        self.hits = index.search(self.query.value(), usize::MAX);
+        let query = self.query.value();
+        self.hits = index
+            .search(query, usize::MAX)
+            .into_iter()
+            .map(|hit| {
+                let title_positions = if hit.snippet.is_none() {
+                    index
+                        .get(&hit.id)
+                        .and_then(|e| title_match_positions(&e.title, query))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                ResultMatch {
+                    id: hit.id,
+                    snippet: hit.snippet,
+                    title_positions,
+                }
+            })
+            .collect();
     }
 
     fn selected_row(&self) -> Option<usize> {
@@ -136,7 +162,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         let title = &state.shared.index.get(&hit.id)?.title;
         Some(result_row(
             title,
-            hit.snippet.as_deref(),
+            hit,
             search.query.value(),
             search.selected == Some(hit.id),
             results.width,
@@ -150,31 +176,40 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
 
 fn result_row(
     title: &str,
-    snippet: Option<&str>,
+    result: &ResultMatch,
     query: &str,
     selected: bool,
     width: u16,
     theme: &crate::theme::Theme,
 ) -> Line<'static> {
-    let text = snippet.map_or_else(|| title.to_owned(), |s| format!("{title} - {s}"));
-    let width = usize::from(width.saturating_sub(2));
-    let text = theme.truncate(&text.replace(['\n', '\r', '\t'], " "), width);
-    let Some(snippet) = snippet else {
-        return theme.row(selected, Line::from(text));
+    let snippet = result.snippet.as_deref();
+    let full = snippet
+        .map_or_else(|| title.to_owned(), |s| format!("{title} - {s}"))
+        .replace(['\n', '\r', '\t'], " ");
+    let clipped = theme.truncate(&full, usize::from(width.saturating_sub(2)));
+    let truncated = clipped != full;
+    let visible = if truncated {
+        clipped.strip_suffix(theme.ellipsis()).unwrap_or(&clipped)
+    } else {
+        &clipped
     };
     let query = query.trim().to_lowercase();
     let prefix = title.to_lowercase().len() + 3;
     let start = snippet
-        .to_lowercase()
-        .find(&query)
-        .map(|offset| prefix + offset);
+        .and_then(|s| s.to_lowercase().find(&query))
+        .map(|i| prefix + i);
     let mut line = Line::default();
-    let mut offset = 0;
-    for g in Line::from(text.as_str()).styled_graphemes(Style::default()) {
-        let end = offset + g.symbol.to_lowercase().len();
-        let style = if start.is_some_and(|i| offset < i + query.len() && end > i) {
+    let mut folded_offset = 0;
+    let mut char_offset = 0;
+    let mut positions = result.title_positions.iter().peekable();
+    for g in Line::from(visible).styled_graphemes(Style::default()) {
+        let end = folded_offset + g.symbol.to_lowercase().len();
+        char_offset += g.symbol.chars().count();
+        let title_match = positions.next_if(|&&i| i < char_offset).is_some();
+        let snippet_match = start.is_some_and(|i| folded_offset < i + query.len() && end > i);
+        let style = if title_match || snippet_match {
             theme.accent().add_modifier(Modifier::UNDERLINED)
-        } else if offset >= prefix {
+        } else if folded_offset >= prefix {
             theme.dim()
         } else {
             Style::default()
@@ -186,7 +221,10 @@ fn result_row(
         } else {
             line.push_span(Span::styled(g.symbol.to_owned(), style));
         }
-        offset = end;
+        folded_offset = end;
+    }
+    if truncated && !clipped.is_empty() {
+        line.push_span(Span::styled(theme.ellipsis(), theme.dim()));
     }
     theme.row(selected, line)
 }

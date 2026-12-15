@@ -993,6 +993,7 @@ impl TodoView { pub fn as_str(&self) -> &'static str; }   // "active", …
 impl TodoSort { pub fn as_str(&self) -> &'static str; }   // "due", "updated", "tree"
 
 // index/search.rs
+pub fn title_match_positions(title: &str, query: &str) -> Option<Vec<usize>>;
 pub enum HitField { Title, Tag, Body }    // Copy
 pub struct SearchHit {
     pub id: ItemId, pub field: HitField,
