@@ -50,10 +50,10 @@ fn preview_and_narrow_tree() {
     insta::assert_snapshot!("tree_wide", wide);
     state.shared.theme.ascii = true;
     let narrow = render_to_string(&state, 50, 20);
-    assert!(!narrow.contains("Preview"));
+    assert!(!narrow.contains("Provision Slurm account"));
     insta::assert_snapshot!("tree_narrow", narrow);
-    assert!(render_to_string(&state, 70, 20).contains("Preview"));
-    assert!(!render_to_string(&state, 69, 20).contains("Preview"));
+    assert!(render_to_string(&state, 70, 20).contains("Provision Slurm account"));
+    assert!(!render_to_string(&state, 69, 20).contains("Provision Slurm account"));
 }
 
 #[test]
@@ -217,11 +217,8 @@ fn cancelled_progress_and_contributing_descendants() {
             .unwrap();
         assert!(line.contains("0/1 tree"));
         assert!(line.contains("2/4"));
-        assert!(line.contains(if ascii {
-            "[-] ....."
-        } else {
-            "⊖ ▱▱▱▱▱"
-        }));
+        assert!(line.contains(if ascii { "....." } else { "▱▱▱▱▱" }));
+        assert!(line.contains(if ascii { "[-]" } else { "⊖" }));
     }
 }
 
@@ -257,5 +254,66 @@ fn stale_rename_move_and_subtree_delete() {
             ops::load_item(&store, &target).unwrap().0.title,
             "external edit"
         );
+    }
+}
+
+#[test]
+fn view_frames_at_both_sizes_and_without_colour() {
+    use noted_tui::app::render_styled;
+    let (base, store, _dir) = common::fixture("store-basic");
+    let empty_dir = tempfile::tempdir().unwrap();
+    let empty_store = Store::init(empty_dir.path(), "Empty").unwrap();
+    for (name, script) in [
+        ("tree", "ljlj"),
+        ("todos", "2"),
+        ("item", "lj\n"),
+        ("search", "/slurm"),
+        ("help", "?"),
+        ("sync", "S"),
+    ] {
+        for (mode, width, height) in [
+            ("wide", 100, 30),
+            ("narrow", 50, 20),
+            ("ascii", 100, 30),
+            ("mono", 100, 30),
+            ("empty", 50, 20),
+        ] {
+            let (mut state, store) = if mode == "empty" {
+                (
+                    State::new(snapshot(&empty_store).unwrap(), &Default::default(), false),
+                    &empty_store,
+                )
+            } else {
+                (base.clone(), &store)
+            };
+            state.shared.theme.ascii = mode == "ascii";
+            state.shared.theme.no_color = mode == "mono";
+            drive(
+                &mut state,
+                store,
+                [
+                    Msg::Resize { width, height },
+                    Msg::Tick("2026-12-21T00:00:00Z".parse().unwrap()),
+                ],
+            );
+            if mode == "empty" && name == "item" {
+                drive(&mut state, store, [Msg::Go(ViewId::Item)]);
+            } else {
+                keys(&mut state, store, script);
+            }
+            if name == "sync" && mode != "empty" {
+                let mut status = noted_sync::status(store).unwrap();
+                status.remote = Some("https://notes.example".into());
+                status.pending = vec![DocPath::config()];
+                status.last_sync = Some(jiff::Timestamp::UNIX_EPOCH);
+                drive(&mut state, store, [Msg::SyncStatus(Box::new(Ok(status)))]);
+            }
+            let text = render_to_string(&state, width, height);
+            let styles = render_styled(&state, width, height);
+            assert!(mode != "ascii" || text.is_ascii(), "{text}");
+            assert!(!styles.contains("REVERSED"));
+            assert!(mode != "mono" || styles.lines().all(|l| l.contains(" Reset/Reset ")));
+            insta::assert_snapshot!(format!("view_{name}_{mode}"), format!("{text}\n\n{styles}"));
+        }
     }
 }

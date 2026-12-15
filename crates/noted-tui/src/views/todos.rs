@@ -12,7 +12,12 @@ use noted_core::{
     Expect, Hash, ItemId, StageStatus, TodoFilter, TodoSort, TodoState, TodoView,
     ops::{DeleteMode, ItemPatch},
 };
-use ratatui::{Frame, layout::Rect, style::Style, text::Line};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::Style,
+    text::{Line, Span},
+};
 use unicode_width::UnicodeWidthStr;
 
 const VIEW: ViewId = ViewId::Todos;
@@ -314,49 +319,28 @@ fn act(state: &mut State, action: Action) -> Option<Vec<Effect>> {
     Some(vec![])
 }
 
-// Reserve whole terminal cells, including the ellipsis, without splitting graphemes.
-fn column(text: &str, width: usize, ellipsis: &str) -> String {
-    let line = Line::from(text);
-    let clipped = line.width() > width;
-    let budget = width.saturating_sub(usize::from(clipped));
-    let mut used = 0;
-    let mut out = String::new();
-    for g in line.styled_graphemes(Style::default()) {
-        let n = g.symbol.width();
-        if used + n > budget {
-            break;
-        }
-        out.push_str(g.symbol);
-        used += n;
-    }
-    if clipped && width > 0 {
-        out.push_str(ellipsis);
-        used += 1;
-    }
-    out.push_str(&" ".repeat(width - used));
-    out
-}
-
 /// Draws the active query and its visible rows using terminal-cell widths.
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let table = &state.todos;
     let theme = &state.shared.theme;
-    let mut tabs = TABS
+    let mut tabs = Line::default();
+    for (tab, label) in TABS
         .iter()
-        .map(|tab| {
-            if *tab == table.filter.view {
-                format!("[{tab:?}]")
-            } else {
-                format!("{tab:?}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    tabs.push_str(&format!("  sort: {}", table.filter.sort.as_str()));
-    if let Some(tag) = &table.filter.tag {
-        tabs.push_str(&format!("  #{tag}"));
+        .zip(["Active", "Blocked", "Open", "Done", "All"])
+    {
+        if !tabs.spans.is_empty() {
+            tabs.push_span(Span::styled(theme.separator(), theme.dim()));
+        }
+        tabs.push_span(theme.tab(label, *tab == table.filter.view));
     }
-    let mut lines = vec![Line::from(tabs)];
+    tabs.push_span(Span::styled(
+        format!("  sort: {}", table.filter.sort.as_str()),
+        theme.dim(),
+    ));
+    if let Some(tag) = &table.filter.tag {
+        tabs.push_span(Span::styled(format!("  #{tag}"), theme.dim()));
+    }
+    let mut lines = vec![tabs];
     let width = usize::from(area.width.saturating_sub(2));
     let compact = state.shared.size.0 < 80;
     let glyph_width = if theme.ascii { 3 } else { 1 };
@@ -375,28 +359,37 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         10,
         width,
     ];
-    let format_row = |cells: [&str; 7]| {
+    let format_row = |cells: [&str; 7], styles: [Style; 7]| {
         let mut remaining = width;
         let mut parts = vec![];
-        for (cell, w) in cells
-            .into_iter()
-            .zip(widths)
-            .take(if compact { 4 } else { 7 })
+        for ((cell, w), style) in
+            cells
+                .into_iter()
+                .zip(widths)
+                .zip(styles)
+                .take(if compact { 4 } else { 7 })
         {
             if remaining == 0 {
                 break;
             }
             let w = w.min(remaining);
-            parts.push(column(cell, w, theme.ellipsis()));
+            if !parts.is_empty() {
+                parts.push(Span::raw(" "));
+            }
+            let label = theme.truncate(cell, w);
+            let pad = w - label.width();
+            parts.push(Span::styled(label, style));
+            parts.push(Span::raw(" ".repeat(pad)));
             remaining = remaining.saturating_sub(w + 1);
         }
-        parts.join(" ")
+        Line::from(parts)
     };
     lines.push(theme.row(
         false,
-        Line::from(format_row([
-            "", "Title", "Bar", "Done", "Stage", "Due", "Tags",
-        ])),
+        format_row(
+            ["", "Title", "Bar", "Done", "Stage", "Due", "Tags"],
+            [theme.dim(); 7],
+        ),
     ));
     let rows = state.shared.index.todos(&table.filter);
     let pos = selected(&rows, table.selected);
@@ -410,7 +403,20 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             .saturating_sub(if details.is_some() { 5 } else { 2 }),
     );
     if rows.is_empty() {
-        lines.push(Line::from("no matching todos"));
+        let hint = if state
+            .shared
+            .index
+            .entries()
+            .iter()
+            .any(|e| e.todo.is_some())
+        {
+            "no matching todos"
+        } else {
+            "No todos yet - t in Tree adds one"
+        };
+        frame.render_widget(ratatui::widgets::Paragraph::new(lines), area);
+        theme.empty(frame, area, hint);
+        return;
     }
     for (i, id) in rows
         .iter()
@@ -422,16 +428,30 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             continue;
         };
         let Some(t) = &e.todo else { continue };
-        let text = format_row([
-            theme.todo(t.state, t.active, t.blocked),
-            &e.title,
-            &progress::bar(e.progress, progress::CELLS, theme),
-            &progress::label(e.progress),
-            t.current_stage.as_deref().unwrap_or(""),
-            &t.due.map(|date| date.to_string()).unwrap_or_default(),
-            &e.tags.join(", "),
-        ]);
-        lines.push(theme.row(i == pos, Line::from(text)));
+        let overdue = t
+            .due
+            .is_some_and(|d| d < jiff::tz::TimeZone::UTC.to_datetime(state.shared.now).date());
+        let text = format_row(
+            [
+                theme.todo(t.state, t.active, t.blocked),
+                &e.title,
+                &progress::bar(e.progress, progress::CELLS, theme),
+                &progress::label(e.progress),
+                t.current_stage.as_deref().unwrap_or(""),
+                &t.due.map(|date| date.to_string()).unwrap_or_default(),
+                &e.tags.join(", "),
+            ],
+            [
+                super::tree::todo_style(theme, t),
+                Style::default(),
+                theme.dim(),
+                theme.dim(),
+                Style::default(),
+                theme.due(overdue),
+                theme.dim(),
+            ],
+        );
+        lines.push(theme.row(i == pos, text));
     }
     if let Some(entry) = details
         && let Some(todo) = &entry.todo
@@ -444,7 +464,14 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             ),
             format!("Tags: {}", entry.tags.join(", ")),
         ] {
-            lines.push(Line::from(column(&field, width, theme.ellipsis())));
+            let overdue = field.starts_with("Due:")
+                && todo.due.is_some_and(|d| {
+                    d < jiff::tz::TimeZone::UTC.to_datetime(state.shared.now).date()
+                });
+            lines.push(theme.detail(Span::styled(
+                theme.truncate(&field, width.saturating_sub(3)),
+                theme.due(overdue),
+            )));
         }
     }
     frame.render_widget(ratatui::widgets::Paragraph::new(lines), area);

@@ -3,32 +3,32 @@ source: crates/noted-tui/tests/tree.rs
 expression: wide
 ---
  noted  Cluster notes  Tree
-   ▾ • ▰▰▱▱▱ 8/15 Cluster operations                      │Preview
-     ▾ • ▰▰▱▱▱ 7/12 Onboarding                            │Onboard new user: A. Lovelace
- ›     ▸ ◐ ▰▱▱▱▱ 1/4 Onboard new user: A. Lovelace        │● Request Okta PAM OPA
-         ⊘ ▰▰▱▱▱ 2/4 Onboard new user: G. Hopper          │◐ Provision Slurm account
-         ● ▰▰▰▰▰ 4/4 Onboard new user: K. Johnson         │○ Set storage quota
-     ▸ ◐ ▰▱▱▱▱ 1/3 Maintenance window in January          │○ Send welcome mail
-   ▸ • Reading list                                       │
-     ○ ▱▱▱▱▱ 0/1 Read the "Slurm accounting" chapter      │Account request from the → Onboarding.
-                                                          │
-                                                          │Create the account with sacctmgr; see
-                                                          │https://slurm.schedmd.com/sacctmgr.html.
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
+ Tree 8                                                 │Onboard new user: A. Lovelace
+   ▾ • Cluster operations ▰▰▱▱▱ 8/15  #hpc              │  ● Request Okta PAM OPA
+     ▾ • Onboarding ▰▰▱▱▱ 7/12  #hpc #onboarding        │  ◐ Provision Slurm account
+ ›     ▸ ○ ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4    │  ○ Set storage quota
+         ○ ⊘ Onboard new user: G. Hopper ▰▰▱▱▱ 2/4  #on…│  ○ Send welcome mail
+         ○ ● Onboard new user: K. Johnson ▰▰▰▰▰ 4/4  #o…│
+     ▸ ○ ◐ Maintenance window in January ▰▱▱▱▱ 1/3  #hp…│  Account request from the → Onboarding.
+   ▸ • Reading list                                     │
+     ○ ○ Read the "Slurm accounting" chapter ▱▱▱▱▱ 0/1  │  Create the account with sacctmgr; see
+                                                        │  https://slurm.schedmd.com/sacctmgr.html.
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+                                                        │
+                                                        │
  a add · t todo · e edit · space tick · / search · ? help

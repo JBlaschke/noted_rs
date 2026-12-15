@@ -363,9 +363,14 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         lines.push(format!("Remote: {}", c.meta.remote));
         for field in &c.meta.conflicts {
             lines.push(format!(
-                "{}: {} → {}",
+                "{}: {} {} {}",
                 field.key,
                 field.local.as_deref().unwrap_or("(removed)"),
+                if state.shared.theme.ascii {
+                    "->"
+                } else {
+                    "→"
+                },
                 field.remote.as_deref().unwrap_or("(removed)")
             ));
         }
@@ -385,22 +390,45 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         let scroll = u16::try_from(sync.scroll.min(last)).unwrap_or(u16::MAX);
         frame.render_widget(Paragraph::new(text).scroll((scroll, sync.column)), area);
     } else {
+        let theme = &state.shared.theme;
+        if sync.recovery.is_empty()
+            && state.shared.sync == SyncIndicator::NoRemote
+            && sync
+                .status
+                .as_ref()
+                .is_none_or(|s| s.remote.is_none() && s.pending.is_empty() && s.parked.is_empty())
+        {
+            theme.empty(frame, area, "No remote configured - Esc goes back");
+            return;
+        }
         let (lines, first) = overview(sync, state.shared.sync, area.width);
         let height = usize::from(area.height);
         let scroll = sync.scroll.min(lines.len().saturating_sub(height));
         let rows: Vec<_> = lines
-            .into_iter()
+            .iter()
+            .map(String::as_str)
             .enumerate()
             .skip(scroll)
             .take(height)
             .map(|(i, text)| {
-                if i >= first {
+                if text == "Sync"
+                    || ["Pending documents", "Parked conflicts", "Recovery paths"]
+                        .iter()
+                        .any(|h| text.starts_with(h))
+                        && (i < first
+                            || i == first + sync.status.as_ref().map_or(0, |s| s.parked.len()))
+                {
+                    let (name, count) = text
+                        .split_once(" (")
+                        .map_or((text, None), |(n, c)| (n, Some(format!("({c}"))));
+                    theme.heading(name, count, i == 0 || name == "Parked conflicts")
+                } else if i >= first {
                     state
                         .shared
                         .theme
                         .row(i == first + sync.selected, Line::from(text))
                 } else {
-                    Line::from(text)
+                    theme.row(false, Line::styled(text, theme.dim()))
                 }
             })
             .collect();
@@ -424,8 +452,14 @@ fn overview(sync: &SyncState, indicator: SyncIndicator, width: u16) -> (Vec<Stri
                 .last_sync
                 .map_or_else(|| "never".into(), |t| t.to_string())
         ));
+        if sync.recovery.is_empty() {
+            lines.push(String::new());
+        }
         lines.push(format!("Pending documents ({})", status.pending.len()));
         lines.extend(status.pending.iter().map(ToString::to_string));
+        if sync.recovery.is_empty() {
+            lines.push(String::new());
+        }
         lines.push(format!(
             "Parked conflicts ({})  Enter show  R restore  d drop",
             status.parked.len()
@@ -439,7 +473,7 @@ fn overview(sync: &SyncState, indicator: SyncIndicator, width: u16) -> (Vec<Stri
             if indicator == SyncIndicator::NoRemote {
                 "No remote configured"
             } else {
-                "Reading local status…"
+                "Reading local status..."
             }
             .into(),
         );
@@ -451,13 +485,11 @@ fn overview(sync: &SyncState, indicator: SyncIndicator, width: u16) -> (Vec<Stri
             sync.recovery.len()
         ));
         for path in &sync.recovery {
-            // Engine-generated store-relative paths are ASCII: each byte occupies one cell.
-            for row in path
-                .as_bytes()
-                .chunks(usize::from(width.saturating_sub(2).max(1)))
-            {
-                lines.push(String::from_utf8_lossy(row).into_owned());
-            }
+            lines.extend(
+                crate::theme::wrap(&Line::from(path.as_str()), width.saturating_sub(2))
+                    .into_iter()
+                    .map(|line| line.to_string()),
+            );
         }
     }
     (lines, first)

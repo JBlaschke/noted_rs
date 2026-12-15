@@ -18,7 +18,7 @@ use crate::position::PosKey;
 use crate::store::{Change, Store, StoreError};
 use crate::todo::{Progress, TodoState};
 
-pub use search::{HitField, SearchHit};
+pub use search::{HitField, SearchHit, title_match_positions};
 pub use todos::{TodoFilter, TodoSort, TodoView};
 
 /// What the index knows about one item: the front matter without stages and resources.

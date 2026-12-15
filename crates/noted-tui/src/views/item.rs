@@ -5,7 +5,12 @@ use noted_core::{
     index::links,
     ops::{ItemPatch, NewItem, Placement, StagesEdit},
 };
-use ratatui::{Frame, layout::Rect, text::Line, widgets::Paragraph};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    text::{Line, Span},
+    widgets::Paragraph,
+};
 
 use crate::{
     app::{Effect, ItemDetail, Message, Msg, ObservedIndex, OpRequest, State, ViewId},
@@ -26,6 +31,7 @@ enum Target {
     Resource(String),
     Copy(String, Hash),
     Item(ItemId),
+    Backlink(ItemId),
 }
 
 #[derive(Debug, Clone)]
@@ -349,7 +355,7 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         }
         Action::Open | Action::OpenLink => {
             let effect = match item.target()? {
-                Target::Item(id) if state.shared.index.get(id).is_some() => {
+                Target::Item(id) | Target::Backlink(id) if state.shared.index.get(id).is_some() => {
                     Effect::Msg(Box::new(Msg::OpenItem(*id)))
                 }
                 Target::Url(url) => Effect::OpenUrl(url.clone()),
@@ -504,14 +510,25 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
             .unwrap_or_else(|| format!("broken link: noted:{id}"))
     };
     let mut rows = Vec::new();
-    let mut push = |section, target, line| {
+    let mut push = |section, target: Option<Target>, line| {
+        if section != "header" && target.is_none() {
+            rows.push(Row {
+                section,
+                target: None,
+                line: Line::default(),
+            });
+        }
         rows.push(Row {
             section,
             target,
             line,
         })
     };
-    push("header", None, Line::from(item.title.clone()));
+    push(
+        "header",
+        None,
+        Line::styled(theme.truncate(&item.title, width.into()), theme.selected()),
+    );
     let ancestors = index.ancestors(&item.id);
     let root = ancestors.first().unwrap_or(&item.id);
     let lost = index
@@ -524,24 +541,38 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
         .chain([item.title.clone()])
         .collect::<Vec<_>>()
         .join(" / ");
-    push("header", None, Line::styled(path, theme.dim()));
-    if !item.tags.is_empty() {
-        push(
-            "header",
-            None,
-            Line::from(format!("#{}", item.tags.join(" #"))),
-        );
+    let mut metadata = Vec::new();
+    if let Some(t) = &item.todo {
+        metadata.push(t.derived_state().to_string());
     }
+    metadata.push(path);
+    if let Some(d) = item.todo.as_ref().and_then(|t| t.due) {
+        metadata.push(d.to_string());
+    }
+    if !item.tags.is_empty() {
+        metadata.push(format!("#{}", item.tags.join(" #")));
+    }
+    if let Some(w) = item.todo.as_ref().and_then(|t| t.workflow.as_ref()) {
+        metadata.push(w.clone());
+    }
+    metadata.push(item.updated.to_string());
+    push(
+        "header",
+        None,
+        Line::styled(
+            theme.truncate(&metadata.join(theme.separator()), width.into()),
+            theme.dim(),
+        ),
+    );
     if let Some(todo) = &item.todo {
         let p = todo.progress();
         push(
             "Stages",
             None,
             Line::from(format!(
-                "Stages: {}  {} {}  (a: add)",
-                todo.derived_state(),
-                progress::bar(p, progress::CELLS, theme),
-                progress::label(p)
+                "{} {}",
+                progress::label(p),
+                progress::bar(p, progress::CELLS, theme)
             )),
         );
         for stage in &todo.stages {
@@ -589,27 +620,76 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
             push(
                 "Resources",
                 Some(Target::Copy(resource.id.clone(), hash)),
-                Line::from("  archived copy"),
+                theme.detail("archived copy"),
             );
         }
     }
     let links = links::extract(&item.body);
-    if !links.items.is_empty() || !links.urls.is_empty() {
+    if !links.items.is_empty() || !links.urls.is_empty() || !index.backlinks(&item.id).is_empty() {
         push("Links", None, Line::from("Links"));
     }
     for url in links.urls {
-        push("Links", Some(Target::Url(url.clone())), Line::from(url));
+        push(
+            "Links",
+            Some(Target::Url(url.clone())),
+            Line::styled(
+                theme.truncate(&url, width.saturating_sub(2).into()),
+                theme.accent(),
+            ),
+        );
     }
     for (section, ids) in [
         ("Links", links.items.as_slice()),
         ("Backlinks", index.backlinks(&item.id)),
         ("Children", index.children(&item.id)),
     ] {
-        if section != "Links" && !ids.is_empty() {
+        if section == "Children" && !ids.is_empty() {
             push(section, None, Line::from(section));
         }
         for id in ids {
-            push(section, Some(Target::Item(*id)), Line::from(title(id)));
+            let line = if let Some(entry) = index.get(id) {
+                let mut line = Line::default();
+                if section == "Backlinks" {
+                    line.push_span(Span::styled("from ", theme.dim()));
+                }
+                if let Some(t) = &entry.todo {
+                    line.push_span(Span::styled(
+                        theme.todo(t.state, t.active, t.blocked),
+                        super::tree::todo_style(theme, t),
+                    ));
+                } else {
+                    line.push_span(theme.kind(entry.kind));
+                }
+                let progress = if entry.todo.is_some() {
+                    entry.progress
+                } else {
+                    index.rollup(id)
+                };
+                let count = if progress.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " {} {}",
+                        progress::bar(progress, progress::CELLS, theme),
+                        progress::label(progress)
+                    )
+                };
+                let room = usize::from(width)
+                    .saturating_sub(3 + line.width() + Line::from(count.as_str()).width());
+                line.push_span(Span::styled(
+                    format!(" {}", theme.truncate(&entry.title, room)),
+                    theme.accent(),
+                ));
+                line.push_span(Span::styled(count, theme.dim()));
+                line
+            } else {
+                Line::from(title(id))
+            };
+            if section == "Backlinks" {
+                push("Links", Some(Target::Backlink(*id)), line);
+            } else {
+                push(section, Some(Target::Item(*id)), line);
+            }
         }
     }
     rows
@@ -619,9 +699,14 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let item = &state.item;
     let Some(detail) = &item.detail else {
-        frame.render_widget(
-            Paragraph::new(item.error.as_deref().unwrap_or("loading item")),
+        state.shared.theme.empty(
+            frame,
             area,
+            item.error.as_deref().unwrap_or(if item.loading {
+                "loading item"
+            } else {
+                "No item selected - Enter in Tree opens one"
+            }),
         );
         return;
     };
@@ -641,6 +726,26 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         .map(|(i, row)| {
             if row.target.is_some() {
                 state.shared.theme.row(i == cursor, row.line.clone())
+            } else if row.section != "header" && !row.line.spans.is_empty() {
+                let count = match row.section {
+                    "Stages" => Some(row.line.to_string()),
+                    "Body" => None,
+                    _ => Some(
+                        rows.iter()
+                            .filter(|r| {
+                                r.section == row.section
+                                    && r.target.is_some()
+                                    && !matches!(r.target, Some(Target::Copy(..)))
+                            })
+                            .count()
+                            .to_string(),
+                    ),
+                };
+                state.shared.theme.heading(
+                    row.section,
+                    count,
+                    rows.get(cursor).is_some_and(|r| r.section == row.section),
+                )
             } else {
                 row.line.clone()
             }

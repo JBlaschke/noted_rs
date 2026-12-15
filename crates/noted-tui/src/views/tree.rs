@@ -11,9 +11,9 @@ use noted_core::{Expect, Index, ItemId, Kind, StageStatus, TodoState};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::Stylize,
-    text::Line,
-    widgets::{Block, Borders, Paragraph, Wrap},
+    style::Style,
+    text::{Line, Span},
+    widgets::Paragraph,
 };
 use std::collections::HashSet;
 
@@ -391,98 +391,149 @@ fn links(detail: &ItemDetail) -> (Vec<String>, Vec<Effect>) {
 
 /// Draws visible rows, keeping the selected row on screen, and an optional item preview.
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
-    let tree_area = if state.shared.size.0 >= 70 {
-        let [tree, preview] =
-            Layout::horizontal([Constraint::Percentage(58), Constraint::Fill(1)]).areas(area);
-        let mut content = Vec::new();
+    let shared = &state.shared;
+    let theme = &shared.theme;
+    let visible = rows(&shared.index, &state.tree.expanded);
+    if visible.is_empty() {
+        theme.empty(frame, area, "empty tree - a adds an item");
+        return;
+    }
+    let tree_area = if shared.size.0 >= 70 {
+        let [tree, divider, preview] = Layout::horizontal([
+            Constraint::Percentage(56),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+        ])
+        .areas(area);
+        for y in divider.rows() {
+            frame.render_widget(theme.divider(), y);
+        }
         if let Some(detail) = &state.tree.detail {
-            content.push(Line::from(detail.item.title.as_str()).bold());
+            let title = theme.truncate(&detail.item.title, preview.width.into());
+            let mut content = vec![theme.heading(&title, None, false)];
             if let Some(todo) = &detail.item.todo {
                 for stage in &todo.stages {
-                    content.push(Line::from(format!(
-                        "{} {}",
-                        state.shared.theme.stage(stage.status),
-                        stage.name
-                    )));
+                    content.push(theme.row(
+                        false,
+                        Line::from(vec![
+                            Span::styled(theme.stage(stage.status), theme.status(stage.status)),
+                            Span::raw(format!(" {}", stage.name)),
+                        ]),
+                    ));
                 }
+                content.push(Line::default());
             }
-            content.push(Line::default());
-            content.extend(crate::widgets::markdown::render(
-                &detail.item.body,
-                &state.shared.index,
-                &state.shared.theme,
-                preview.width.saturating_sub(1),
-            ));
+            content.extend(
+                crate::widgets::markdown::render(
+                    &detail.item.body,
+                    &shared.index,
+                    theme,
+                    preview.width.saturating_sub(2),
+                )
+                .into_iter()
+                .map(|line| theme.row(false, line)),
+            );
+            frame.render_widget(Paragraph::new(content), preview);
         }
-        let mut border = ratatui::symbols::border::PLAIN;
-        if state.shared.theme.ascii {
-            border.vertical_left = "|";
-        }
-        frame.render_widget(
-            Paragraph::new(content).wrap(Wrap { trim: false }).block(
-                Block::default()
-                    .borders(Borders::LEFT)
-                    .border_style(state.shared.theme.dim())
-                    .border_set(border)
-                    .title("Preview"),
-            ),
-            preview,
-        );
         tree
     } else {
         area
     };
-    let index = &state.shared.index;
-    let theme = &state.shared.theme;
-    let selected = selection(state);
+    let [heading, list] =
+        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(tree_area);
+    frame.render_widget(
+        theme.heading("Tree", Some(visible.len().to_string()), true),
+        heading,
+    );
     let mut lines = Vec::new();
     let mut cursor = 0;
-    for (id, depth) in rows(index, &state.tree.expanded) {
-        if index.lost().first() == Some(&id) {
-            lines.push(Line::from("Lost and found").bold());
+    let selected = selection(state);
+    for (id, depth) in visible {
+        if shared.index.lost().first() == Some(&id) {
+            lines.push(theme.heading("Lost and found", None, false));
         }
-        let Some(entry) = index.get(&id) else {
-            continue;
-        };
-        let expanded = (!index.children(&id).is_empty()).then(|| state.tree.expanded.contains(&id));
-        let fold = theme.fold(expanded);
-        let kind = entry.todo.as_ref().map_or(theme.kind(entry.kind), |t| {
-            theme.todo(t.state, t.active, t.blocked)
-        });
-        let indent = " ".repeat((depth * 2).min(usize::from(tree_area.width) / 3));
-        let mut prefix = format!("{indent}{fold} {kind} ");
-        let total = index.rollup(&id);
-        let own = if entry.todo.is_some() {
-            entry.progress
-        } else {
-            total
-        };
-        if !own.is_empty() {
-            prefix.push_str(&format!(
-                "{} {} ",
-                progress::bar(own, progress::CELLS, theme),
-                progress::label(own)
-            ));
-        }
-        if entry.todo.is_some() && !total.is_empty() && total != own {
-            prefix.push_str(&format!(
-                "tree {} {} ",
-                progress::bar(total, progress::CELLS, theme),
-                progress::label(total)
-            ));
-        }
-        let line = Line::from(prefix + &entry.title);
         if selected == Some(id) {
             cursor = lines.len();
         }
-        lines.push(theme.row(selected == Some(id), line));
+        if let Some(line) = tree_line(state, id, depth, list.width.into(), selected == Some(id)) {
+            lines.push(line);
+        }
     }
-    if lines.is_empty() {
-        lines.push(Line::from("empty tree - a: add item"));
+    let skip = (cursor + 1)
+        .saturating_sub(usize::from(list.height))
+        .min(lines.len());
+    frame.render_widget(Paragraph::new(lines.split_off(skip)), list);
+}
+
+fn tree_line(
+    state: &State,
+    id: ItemId,
+    depth: usize,
+    width: usize,
+    selected: bool,
+) -> Option<Line<'_>> {
+    let index = &state.shared.index;
+    let theme = &state.shared.theme;
+    let e = index.get(&id)?;
+    let expanded = (!index.children(&id).is_empty()).then(|| state.tree.expanded.contains(&id));
+    let mut line = Line::from(vec![
+        Span::raw(" ".repeat((depth * 2).min(width / 3))),
+        Span::styled(theme.fold(expanded), theme.dim()),
+        Span::raw(format!(" {} ", theme.kind(e.kind))),
+    ]);
+    if let Some(t) = &e.todo {
+        line.push_span(Span::styled(
+            theme.todo(t.state, t.active, t.blocked),
+            todo_style(theme, t),
+        ));
+        line.push_span(" ");
     }
-    let skip = (cursor + 1).saturating_sub(usize::from(tree_area.height));
-    frame.render_widget(
-        Paragraph::new(lines.split_off(skip.min(lines.len()))),
-        tree_area,
-    );
+    let total = index.rollup(&id);
+    let own = if e.todo.is_some() { e.progress } else { total };
+    let mut counts = String::new();
+    if !own.is_empty() {
+        counts = format!(
+            " {} {}",
+            progress::bar(own, progress::CELLS, theme),
+            progress::label(own)
+        );
+    }
+    if e.todo.is_some() && !total.is_empty() && total != own {
+        counts.push_str(&format!(
+            " tree {} {}",
+            progress::bar(total, progress::CELLS, theme),
+            progress::label(total)
+        ));
+    }
+    let space = width.saturating_sub(2 + line.width() + Line::from(counts.as_str()).width());
+    line.push_span(theme.truncate(&e.title, space));
+    line.push_span(Span::styled(counts, theme.dim()));
+    if let Some(date) = e.todo.as_ref().and_then(|t| t.due)
+        && width >= line.width() + 14
+    {
+        line.push_span(Span::styled(
+            format!("  {date}"),
+            theme.due(date < jiff::tz::TimeZone::UTC.to_datetime(state.shared.now).date()),
+        ));
+    }
+    if !e.tags.is_empty() && width > line.width() + 6 {
+        line.push_span(Span::styled(
+            theme.truncate(
+                &format!("  #{}", e.tags.join(" #")),
+                width - line.width() - 2,
+            ),
+            theme.dim(),
+        ));
+    }
+    Some(theme.row(selected, line))
+}
+
+pub(super) fn todo_style(theme: &crate::theme::Theme, t: &noted_core::index::TodoSummary) -> Style {
+    theme.status(match t.state {
+        TodoState::Done => StageStatus::Done,
+        TodoState::Cancelled => StageStatus::Skipped,
+        TodoState::Open if t.active => StageStatus::InProgress,
+        TodoState::Open if t.blocked => StageStatus::Blocked,
+        TodoState::Open => StageStatus::NotStarted,
+    })
 }
