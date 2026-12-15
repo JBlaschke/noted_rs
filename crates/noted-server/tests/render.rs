@@ -52,6 +52,9 @@ fn item_and_archive_links() {
         "<b>"
     );
     assert!(!doc.select("[onclick], strong b").exists());
+    assert_eq!(doc.select(&format!("a[href='/items/{KNOWN}']")).text().as_ref(), item.title);
+    let missing = render(&format!("<noted:{MISSING}>"));
+    assert_eq!(missing.select(&format!("a.broken[title='{MISSING}']")).text().as_ref(), "missing item");
     let hash = resource.archive.unwrap();
     assert_eq!(
         doc.select(&format!("a[href='{url}'] + a[href='/blobs/{hash}']"))
