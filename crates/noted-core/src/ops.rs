@@ -16,7 +16,7 @@ use crate::item::Resource;
 use crate::item::{FormatError, Item, Kind, Problem};
 use crate::limits::MAX_DOC_BYTES;
 use crate::path::DocPath;
-use crate::store::{Change, Expect, Store, StoreError};
+use crate::store::{BatchAction, BatchDoc, Change, Expect, Store, StoreError};
 use crate::todo::{Stage, StageStatus, Todo, TodoState};
 use crate::workflow::Workflow;
 
@@ -226,48 +226,39 @@ fn checked_item(store: &Store, id: &ItemId, expect: Expect) -> Result<(Item, Has
     Ok((item, hash))
 }
 
-// Keep the prospective bytes and their preconditions together through validation.
-struct Mutation {
-    path: DocPath,
-    expect: Expect,
-    bytes: Option<Vec<u8>>,
-}
-
-impl Mutation {
-    fn write(path: DocPath, expect: Expect, bytes: Vec<u8>) -> Result<Self, OpError> {
-        if bytes.len() as u64 > MAX_DOC_BYTES {
-            return Err(StoreError::TooLarge {
-                limit: MAX_DOC_BYTES,
-            }
-            .into());
+fn write_doc(path: DocPath, expected: Option<Hash>, bytes: Vec<u8>) -> Result<BatchDoc, OpError> {
+    if bytes.len() as u64 > MAX_DOC_BYTES {
+        return Err(StoreError::TooLarge {
+            limit: MAX_DOC_BYTES,
         }
-        Ok(Self {
-            path,
-            expect,
-            bytes: Some(bytes),
-        })
+        .into());
     }
+    Ok(BatchDoc {
+        path,
+        expected,
+        action: BatchAction::Write(bytes),
+    })
 }
 
 fn prepare(
     store: &Store,
     item: &mut Item,
-    expect: Expect,
+    expected: Option<Hash>,
     kinds: Vec<EventKind>,
     actor: &str,
-) -> Result<Vec<Mutation>, OpError> {
+) -> Result<Vec<BatchDoc>, OpError> {
     item.normalize();
     validate_item(item)?;
-    let mut writes = vec![Mutation::write(
+    let mut writes = vec![write_doc(
         DocPath::item(&item.id),
-        expect,
+        expected,
         item.to_bytes(),
     )?];
     if !kinds.is_empty() {
         let path = DocPath::events(&item.id);
         let (mut bytes, expect) = store
             .read(&path)?
-            .map_or((Vec::new(), Expect::Absent), |(b, h)| (b, Expect::Hash(h)));
+            .map_or((Vec::new(), None), |(b, h)| (b, Some(h)));
         if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
             bytes.push(b'\n');
         }
@@ -283,40 +274,31 @@ fn prepare(
             }
             bytes.extend_from_slice(line.as_bytes());
         }
-        writes.push(Mutation::write(path, expect, bytes)?);
+        writes.push(write_doc(path, expect, bytes)?);
     }
     Ok(writes)
 }
 
-fn apply(store: &Store, writes: Vec<Mutation>, actor: &str) -> Result<Vec<Change>, OpError> {
-    if writes.len() > 1 {
-        for m in &writes {
-            check(&m.path, store.read(&m.path)?.map(|d| d.1), m.expect)?;
-        }
-    }
-    let mut changes = Vec::new();
-    for m in writes {
-        let change = match m.bytes {
-            Some(bytes) => store.write(&m.path, &bytes, m.expect, actor)?,
-            None => store.delete(&m.path, m.expect, actor)?,
-        };
-        if change.path.kind() == crate::path::DocKind::Item {
-            changes.push(change);
-        }
-    }
-    Ok(changes)
+fn apply(store: &Store, docs: &[BatchDoc], actor: &str) -> Result<Vec<Change>, OpError> {
+    store.apply_batch(None, docs, actor)?.ok_or_else(|| {
+        StoreError::Io(std::io::Error::other(
+            "unfenced batch unexpectedly invalidated",
+        ))
+        .into()
+    })
 }
 
 fn save(
     store: &Store,
     item: &mut Item,
-    expect: Expect,
+    expected: Option<Hash>,
     kinds: Vec<EventKind>,
     actor: &str,
 ) -> Result<Change, OpError> {
-    let writes = prepare(store, item, expect, kinds, actor)?;
-    apply(store, writes, actor)?
-        .pop()
+    let writes = prepare(store, item, expected, kinds, actor)?;
+    apply(store, &writes, actor)?
+        .into_iter()
+        .next()
         .ok_or(OpError::NotFound(item.id))
 }
 
@@ -332,7 +314,7 @@ fn change(
     item.updated = jiff::Timestamp::now();
     let mut kinds: Vec<_> = edit(&mut item)?.into_iter().collect();
     kinds.extend(state_event(before, &item));
-    save(store, &mut item, Expect::Hash(hash), kinds, actor)
+    save(store, &mut item, Some(hash), kinds, actor)
 }
 
 fn state_event(before: Option<(TodoState, TodoState)>, item: &Item) -> Option<EventKind> {
@@ -530,13 +512,7 @@ pub fn create_item(
         resources: Vec::new(),
         extra: Default::default(),
     };
-    let change = save(
-        store,
-        &mut item,
-        Expect::Absent,
-        vec![EventKind::Created],
-        actor,
-    )?;
+    let change = save(store, &mut item, None, vec![EventKind::Created], actor)?;
     Ok((id, change))
 }
 
@@ -593,7 +569,7 @@ pub fn save_edited_item(
     }
     let events = editor_events(&original, &edited);
     edited.updated = jiff::Timestamp::now();
-    save(store, &mut edited, Expect::Hash(expected), events, actor).map(Some)
+    save(store, &mut edited, Some(expected), events, actor).map(Some)
 }
 
 fn editor_events(original: &Item, edited: &Item) -> Vec<EventKind> {
@@ -722,27 +698,28 @@ pub fn delete_item(
                 item.todo.as_ref().map(|t| (t.state, t.derived_state())),
                 &item,
             ));
-            writes.extend(prepare(store, &mut item, Expect::Hash(hash), kinds, actor)?);
+            writes.extend(prepare(store, &mut item, Some(hash), kinds, actor)?);
             deleted.remove(&child);
         }
     }
     for (key, hash) in deleted {
-        writes.push(Mutation {
+        writes.push(BatchDoc {
             path: DocPath::item(&key),
-            expect: Expect::Hash(hash),
-            bytes: None,
+            expected: Some(hash),
+            action: BatchAction::Delete,
         });
         let path = DocPath::events(&key);
-        let expect = store
-            .read(&path)?
-            .map_or(Expect::Absent, |(_, h)| Expect::Hash(h));
-        writes.push(Mutation {
+        let expected = store.read(&path)?.map(|(_, h)| h);
+        writes.push(BatchDoc {
             path,
-            expect,
-            bytes: None,
+            expected,
+            action: BatchAction::Delete,
         });
     }
-    apply(store, writes, actor)
+    Ok(apply(store, &writes, actor)?
+        .into_iter()
+        .filter(|c| c.path.kind() == crate::path::DocKind::Item)
+        .collect())
 }
 
 /// Sets the status of the stage with the id `stage`.
@@ -966,12 +943,11 @@ pub fn save_workflow(
     check(&path, current, expect)?;
     let bytes = workflow.to_bytes();
     Workflow::parse(&bytes).map_err(|e| invalid("workflow", e))?;
-    Ok(store.write(
-        &path,
-        &bytes,
-        current.map_or(Expect::Absent, Expect::Hash),
-        actor,
-    )?)
+    let doc = write_doc(path, current, bytes)?;
+    apply(store, &[doc], actor)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| StoreError::Io(std::io::Error::other("missing workflow change")).into())
 }
 
 #[cfg(test)]
