@@ -1,0 +1,16 @@
+name = "New user account"
+description = "Steps to set up a new cluster user"
+
+[[stages]]
+name = "Request Okta PAM OPA"
+description = "Ask the identity team for the PAM group; it takes about a day"
+
+[[stages]]
+name = "Provision Slurm account"
+
+[[stages]]
+name = "Set storage quota"
+description = "Skip it when the project already has a quota"
+
+[[stages]]
+name = "Send welcome mail"

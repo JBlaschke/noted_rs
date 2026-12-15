@@ -1,0 +1,4 @@
+name = "Simple"
+
+[[stages]]
+name = "Done"

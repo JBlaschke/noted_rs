@@ -1,0 +1,169 @@
+//! The `noted` binary: parses the command line of `docs/DESIGN.md` §6 and runs the command.
+//!
+//! Exit codes: 0 success, 1 runtime error, 2 usage error (clap).
+
+#![forbid(unsafe_code)]
+
+mod cli;
+
+/// The commands, one module per group and owner.
+mod cmd {
+    pub mod archive;
+    pub mod doctor;
+    pub mod init;
+    pub mod items;
+    pub mod serve;
+    pub mod server_admin;
+    pub mod sync;
+    pub mod todo;
+    pub mod tui;
+    pub mod workflow;
+}
+
+use std::fmt;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::Parser;
+use noted_core::config::{self, LocalConfig, UserConfig};
+use noted_core::{Index, Store};
+use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::fmt::format::Writer;
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
+use tracing_subscriber::registry::LookupSpan;
+
+use crate::cli::{Cli, Command, Global};
+
+/// What every command gets: the global flags and the way to the store.
+#[derive(Debug, Clone)]
+pub struct Context {
+    /// The global flags.
+    pub global: Global,
+}
+
+// The commands are stubs that use none of this yet. The first work package that calls these
+// methods removes this attribute.
+#[allow(dead_code)]
+impl Context {
+    /// The store directory by the rules of §4.5: `--store`, `NOTED_STORE`, the nearest
+    /// ancestor of the current directory with a `noted.toml`, `default_store`.
+    pub fn store_dir(&self) -> anyhow::Result<PathBuf> {
+        let env = std::env::var_os(config::ENV_STORE).map(PathBuf::from);
+        let cwd = std::env::current_dir()?;
+        let user = UserConfig::load()?;
+        let dir =
+            config::discover_store(self.global.store.as_deref(), env.as_deref(), &cwd, &user)?;
+        Ok(dir)
+    }
+
+    /// Opens the store.
+    pub fn store(&self) -> anyhow::Result<Store> {
+        Ok(Store::open(&self.store_dir()?)?)
+    }
+
+    /// Opens the store and builds its index.
+    pub fn store_and_index(&self) -> anyhow::Result<(Store, Index)> {
+        let store = self.store()?;
+        let index = Index::build(&store)?;
+        Ok((store, index))
+    }
+
+    /// The actor name of changes made by this process: `<OS user>@<device>`.
+    pub fn actor(&self, store: &Store) -> anyhow::Result<String> {
+        let local = LocalConfig::load(store.dir())?;
+        Ok(config::actor(&local.device))
+    }
+}
+
+/// The error of a command that no work package has implemented yet.
+pub fn not_implemented() -> anyhow::Error {
+    anyhow::anyhow!("not implemented")
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    init_logging(&cli.global);
+    let ctx = Context { global: cli.global };
+    match run(&ctx, cli.command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("noted: error: {err:#}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run(ctx: &Context, command: Option<Command>) -> anyhow::Result<()> {
+    let Some(command) = command else {
+        return cmd::tui::tui(ctx, &cli::TuiArgs::default());
+    };
+    match command {
+        Command::Init(args) => cmd::init::init(ctx, &args),
+        Command::Clone(args) => cmd::sync::clone(ctx, &args),
+        Command::Remote(args) => cmd::sync::remote(ctx, &args),
+        Command::Login => cmd::sync::login(ctx),
+        Command::Sync(args) => cmd::sync::sync(ctx, &args),
+        Command::Status(args) => cmd::sync::status(ctx, &args),
+        Command::Conflicts(args) => cmd::sync::conflicts(ctx, &args),
+        Command::Tui(args) => cmd::tui::tui(ctx, &args),
+        Command::Serve(args) => cmd::serve::serve(ctx, &args),
+        Command::Add(args) => cmd::items::add(ctx, &args),
+        Command::Ls(args) => cmd::items::ls(ctx, &args),
+        Command::Tree(args) => cmd::items::tree(ctx, &args),
+        Command::Show(args) => cmd::items::show(ctx, &args),
+        Command::Edit(args) => cmd::items::edit(ctx, &args),
+        Command::Mv(args) => cmd::items::mv(ctx, &args),
+        Command::Rm(args) => cmd::items::rm(ctx, &args),
+        Command::Todo(args) => cmd::todo::todo(ctx, &args),
+        Command::Link(args) => cmd::items::link(ctx, &args),
+        Command::Archive(args) => cmd::archive::archive(ctx, &args),
+        Command::Workflow(args) => cmd::workflow::workflow(ctx, &args),
+        Command::Doctor(args) => cmd::doctor::doctor(ctx, &args),
+        Command::Server(args) => cmd::server_admin::server(ctx, &args),
+    }
+}
+
+/// Diagnostics go to stderr as `noted: warning: …`. Warnings and errors by default; `-q`
+/// errors only; `-v` adds info, `-vv` debug, `-vvv` trace.
+fn init_logging(global: &Global) {
+    let level = match (global.quiet, global.verbose) {
+        (true, _) => Level::ERROR,
+        (false, 0) => Level::WARN,
+        (false, 1) => Level::INFO,
+        (false, 2) => Level::DEBUG,
+        (false, _) => Level::TRACE,
+    };
+    // An error means that a subscriber is already set; there is nothing to do about it.
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_writer(std::io::stderr)
+        .event_format(Plain)
+        .try_init();
+}
+
+/// The line format of §6: `noted: <level>: <message and fields>`.
+struct Plain;
+
+impl<S, N> FormatEvent<S, N> for Plain
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    N: for<'a> FormatFields<'a> + 'static,
+{
+    fn format_event(
+        &self,
+        ctx: &FmtContext<'_, S, N>,
+        mut writer: Writer<'_>,
+        event: &Event<'_>,
+    ) -> fmt::Result {
+        let level = match *event.metadata().level() {
+            Level::ERROR => "error",
+            Level::WARN => "warning",
+            Level::INFO => "info",
+            Level::DEBUG => "debug",
+            Level::TRACE => "trace",
+        };
+        write!(writer, "noted: {level}: ")?;
+        ctx.field_format().format_fields(writer.by_ref(), event)?;
+        writeln!(writer)
+    }
+}

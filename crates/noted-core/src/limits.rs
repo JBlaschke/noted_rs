@@ -1,0 +1,55 @@
+//! Every bound of the system in one place (D22). Front ends take their limits from here.
+
+use std::time::Duration;
+
+/// Largest doc (item, event log, workflow, config, blob description) in bytes: 1 MiB.
+pub const MAX_DOC_BYTES: u64 = 1 << 20;
+/// Largest blob in bytes: 64 MiB.
+pub const MAX_BLOB_BYTES: u64 = 64 << 20;
+/// Most entries in one page of changes.
+pub const MAX_CHANGE_PAGE: usize = 1000;
+/// Largest form body the web pages accept, in bytes (a doc plus the other fields).
+pub const MAX_FORM_BYTES: u64 = MAX_DOC_BYTES + (64 << 10);
+
+/// Default for `archive.max_bytes`: the most an archive fetch may download, 50 MiB.
+pub const ARCHIVE_MAX_BYTES: u64 = 50 << 20;
+/// Largest single asset (image, stylesheet, icon) that the archiver inlines: 5 MiB.
+pub const ARCHIVE_MAX_ASSET_BYTES: u64 = 5 << 20;
+/// Time allowed for one archive, including its assets or the external command.
+pub const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Most redirects followed for one fetched URL.
+pub const MAX_REDIRECTS: u32 = 5;
+
+/// Most pull-and-push rounds of one `sync` call.
+pub const MAX_SYNC_ROUNDS: u32 = 5;
+/// Idle time after the last local change before the TUI syncs by itself.
+pub const AUTO_SYNC_IDLE: Duration = Duration::from_secs(10);
+/// Default for `remote.interval`.
+pub const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(300);
+
+/// Most characters in an item title.
+pub const MAX_TITLE_CHARS: usize = 200;
+/// Most characters in a stage name.
+pub const MAX_STAGE_NAME_CHARS: usize = 200;
+/// Most characters in a tag.
+pub const MAX_TAG_CHARS: usize = 32;
+/// Length of the short ids of stages and resources.
+pub const SHORT_ID_LEN: usize = 6;
+/// Fewest characters of an id prefix that the command line accepts as an item reference.
+pub const MIN_REF_PREFIX: usize = 6;
+
+/// Quiet time after a file-watcher event before the store reconciles.
+pub const RECONCILE_DEBOUNCE: Duration = Duration::from_millis(200);
+
+/// Lifetime of a web session.
+pub const SESSION_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Failed sign-ins after which a name is locked.
+pub const LOGIN_MAX_FAILURES: u32 = 10;
+/// How long a name stays locked.
+pub const LOGIN_LOCK: Duration = Duration::from_secs(15 * 60);
+/// Most password checks that run at the same time.
+pub const LOGIN_MAX_CONCURRENT: usize = 2;
+/// Time the server gives open requests at shutdown.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(8);
+/// Interval of the keep-alive comment on SSE streams.
+pub const SSE_KEEP_ALIVE: Duration = Duration::from_secs(15);

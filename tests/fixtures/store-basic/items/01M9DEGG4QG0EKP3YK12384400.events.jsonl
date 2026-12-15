@@ -1,0 +1,6 @@
+{"id":"01M9DEGH0P4ZZZWD7Z6QBJZ1G0","at":"2026-12-09T13:05:00Z","actor":"jo@laptop","type":"created"}
+{"id":"01M9DFBZQFD204SK60ST6YE1G5","at":"2026-12-09T13:20:00Z","actor":"jo@laptop","type":"stage","stage":"h5d2kw","from":"not_started","to":"done"}
+{"id":"01M9DHN7HJN5JEMY5G7WYNKYYF","at":"2026-12-09T14:00:00Z","actor":"jo@laptop","type":"stage","stage":"n8q4ft","from":"not_started","to":"in_progress"}
+{"id":"01M9FKEXV5NHSCG71N1GXD2Z6D","at":"2026-12-10T09:10:00Z","actor":"sam","type":"stage","stage":"n8q4ft","from":"in_progress","to":"done"}
+{"id":"01M9FKKG5CTF3B22TWXZVA6R6X","at":"2026-12-10T09:12:30Z","actor":"sam","type":"stage","stage":"b6x1mc","from":"not_started","to":"blocked"}
+{"id":"01M9FKMDNYB9JK0R0Z74JXP231","at":"2026-12-10T09:13:00Z","actor":"sam","type":"comment","text":"asked the storage team; they answer \"next week\""}

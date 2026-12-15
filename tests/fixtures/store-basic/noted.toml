@@ -1,0 +1,10 @@
+schema = 1
+id = "01M6DMBEVAF3CDF7Y8388PS6GG"
+name = "Cluster notes"
+
+[todo]
+default_workflow = "simple"
+
+[archive]
+max_bytes = 52428800
+command = []
