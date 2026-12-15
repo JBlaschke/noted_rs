@@ -2,6 +2,8 @@
 //! journal of accepted changes (D9, D10, §5.3).
 
 pub mod blobs;
+#[cfg(test)]
+mod crash_test;
 pub mod fsio;
 pub mod journal;
 pub mod reconcile;
@@ -400,6 +402,8 @@ impl Store {
                     Some(bytes) => fsio::write_atomic(&dest, bytes)?,
                     None => fs::remove_file(&dest)?,
                 }
+                #[cfg(test)]
+                crash_test::after_replace();
                 journal.observe(file, path, proposed, actor)?;
             }
             Ok(journal
