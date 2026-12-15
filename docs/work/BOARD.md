@@ -85,12 +85,12 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | WP | Title | Tier | Sections to read | State | Notes |
 |---|---|---|---|---|---|
 | WP-00 | Workspace skeleton and contract freeze | H | all | merged | `c598910`. One run was cut off by a connection timeout and resumed. Gates re-run by the orchestrator: ok (13 tests). |
-| WP-10 | Ids, position keys, hashes, paths | M | §4.1, §5.1 | running | dispatched 2026-12-15 |
-| WP-11 | Item format | H | §4.2, §4.3, §5.2 | todo | |
+| WP-10 | Ids, position keys, hashes, paths | M | §4.1, §5.1 | merged | `74995a4`. Gates re-run by the orchestrator: ok (48 tests). `PosKey::between` with no key between its bounds (`"A"`, `"A0"`) or with `a >= b` returns `a` + `U`: valid, but not below `b`; callers in WP-16 must not rely on it. |
+| WP-11 | Item format | H | §4.2, §4.3, §5.2 | running | dispatched 2026-12-15 |
 | WP-12 | Store | H+ | §4.1, §4.6, §5.3 | todo | |
 | WP-13 | Index | M | §5.4, §4.2, §4.3 | todo | |
-| WP-14 | Workflows and configuration | L | §4.4, §4.5 | todo | |
-| WP-15 | Event log | L | §4.6 | todo | |
+| WP-14 | Workflows and configuration | L | §4.4, §4.5 | running | dispatched 2026-12-15. Builds `Stage` values directly (`Stage::new` is WP-11's stub). |
+| WP-15 | Event log | L | §4.6 | running | dispatched 2026-12-15 |
 | WP-16 | Operations | M | §5.4, §4.2–§4.4, §4.6 | todo | |
 | WP-17 | Local commands | M | §6, §9 (glyphs) | todo | |
 | WP-20 | TUI architecture | H | §5.6, §9 | todo | |
