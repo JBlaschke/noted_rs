@@ -152,13 +152,17 @@ impl Assets<'_> {
 
     fn stylesheet(&mut self, url: &Url, inherited: &'static Encoding) -> Option<String> {
         let fetched = self.load(url)?;
+        let raw_size = fetched.asset.body.len();
+        if !self.reserve(raw_size) {
+            return None;
+        }
         let css = crate::text::stylesheet(&fetched.asset.body, fetched.encoding, inherited);
         // @charset applies to the original file, not the embedded UTF-8 style element.
         let rules = css
             .strip_prefix("@charset \"")
             .and_then(|s| s.split_once("\";"))
             .map_or(css.as_ref(), |(_, rules)| rules);
-        self.reserve(rules.len())
+        self.reserve(rules.len().saturating_sub(raw_size))
             .then(|| self.css(rules, &fetched.url))
     }
 
