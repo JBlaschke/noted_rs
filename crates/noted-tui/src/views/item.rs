@@ -1,6 +1,5 @@
 //! The item, its stages and its links.
 
-use crossterm::event::KeyCode;
 use noted_core::{Expect, Hash, ItemId, StageStatus, index::links, ops::StagesEdit};
 use ratatui::{
     Frame,
@@ -125,13 +124,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             }
         }
         Msg::Resize { .. } if state.item.detail.is_some() => rebuild(state),
-        Msg::Key(key) => {
-            let add = key.code == KeyCode::Char('a') && key.modifiers.is_empty();
-            if add {
-                return stage_action(state, None);
-            }
-            return key_action(state, keymap::action(OWNER, *key)?);
-        }
+        Msg::Key(key) => return key_action(state, keymap::action(OWNER, *key)?),
         Msg::PromptDone { tag, answer, .. } => {
             return answer_stage(state.item.pending.take()?, tag, answer).map(op);
         }
@@ -188,12 +181,12 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             };
             return Some(vec![effect]);
         }
-        _ => return stage_action(state, Some(action)),
+        _ => return stage_action(state, action),
     }
     Some(vec![])
 }
 
-fn stage_action(state: &mut State, action: Option<Action>) -> Option<Vec<Effect>> {
+fn stage_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
     let detail = state.item.detail.as_ref()?;
     let stages = &detail.item.todo.as_ref()?.stages;
     let stage = match state.item.target() {
@@ -203,14 +196,14 @@ fn stage_action(state: &mut State, action: Option<Action>) -> Option<Vec<Effect>
     let id = detail.item.id;
     let expect = Expect::Hash(detail.hash);
     let prompt = match action {
-        None => Prompt::line(OWNER, "add", "new stage name", ""),
-        Some(Action::Rename) => Prompt::line(OWNER, "rename", "rename stage", &stages[stage?].name),
-        Some(Action::Delete) => Prompt::confirm(
+        Action::AddStage => Prompt::line(OWNER, "add", "new stage name", ""),
+        Action::Rename => Prompt::line(OWNER, "rename", "rename stage", &stages[stage?].name),
+        Action::Delete => Prompt::confirm(
             OWNER,
             "remove",
             &format!("remove stage {}?", stages[stage?].name),
         ),
-        Some(Action::SetStatus) => {
+        Action::SetStatus => {
             let current = stages[stage?].status;
             Prompt::choice(
                 OWNER,
@@ -220,7 +213,7 @@ fn stage_action(state: &mut State, action: Option<Action>) -> Option<Vec<Effect>
                 StageStatus::ALL.iter().position(|s| *s == current)?,
             )
         }
-        Some(Action::Tick) => {
+        Action::Tick => {
             return Some(op(OpRequest::SetStage {
                 id,
                 stage: stages[stage?].id.clone(),
@@ -228,7 +221,7 @@ fn stage_action(state: &mut State, action: Option<Action>) -> Option<Vec<Effect>
                 expect,
             }));
         }
-        Some(action @ (Action::ReorderUp | Action::ReorderDown)) => {
+        Action::ReorderUp | Action::ReorderDown => {
             let i = stage?;
             let to = if action == Action::ReorderUp {
                 i.saturating_sub(1)

@@ -1,6 +1,6 @@
 mod common;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use noted_core::{DocPath, Expect, ItemId, StageStatus, Store, ops};
 use noted_tui::{
     Effect, Msg, State,
@@ -64,6 +64,25 @@ fn note_and_todo_frames() {
     );
     keys(&mut state, &store, "G");
     assert!(render_to_string(&state, 32, 10).contains("Project code request"));
+}
+
+#[test]
+fn add_stage_ignores_notes_and_key_release() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let note = open(&mut state, &store, NOTE);
+    let before = ops::load_item(&store, &note).unwrap();
+    assert!(keys(&mut state, &store, "a").is_empty());
+    assert!(state.prompt.is_none());
+    assert_eq!(ops::load_item(&store, &note).unwrap(), before);
+
+    open(&mut state, &store, TODO);
+    let release = KeyEvent::new_with_kind(
+        KeyCode::Char('a'),
+        KeyModifiers::NONE,
+        KeyEventKind::Release,
+    );
+    assert!(drive(&mut state, &store, [Msg::Key(release)]).is_empty());
+    assert!(state.prompt.is_none());
 }
 
 #[test]
