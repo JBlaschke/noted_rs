@@ -422,6 +422,16 @@ async fn native_metadata_form_keeps_body_bytes_and_accepts_literal_replacement()
     form.set("title", "Only the title");
     b.submit(&form, 303).await;
     assert_eq!(ops::load_item(&b.store, &id).unwrap().0.body, body);
+    let stale = document(b.submit(&form, 409).await).await;
+    assert_eq!(
+        stale.select("section pre").text().as_ref(),
+        "\nleft\\0right\nnext\nlast\\\\0�"
+    );
+    let retry = Form::read(&stale, ".item-editor button");
+    assert_eq!(retry.values["body"], form.values["body"]);
+    assert_eq!(retry.values["escaped_body"], "true");
+    assert!(stale.select("p").text().contains(&form.values["hash"]));
+    assert_ne!(retry.values["hash"], form.values["hash"]);
     let mut form = Form::read(&b.get(&editor).await, ".item-editor button");
     let edited = form.values["body"].replacen(r"\0", "�", 1);
     form.set("body", &edited);

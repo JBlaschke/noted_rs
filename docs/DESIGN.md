@@ -1438,6 +1438,9 @@ The page handlers. Each is
 the extractors that follow `SignedIn`. The form and query types are structs of the same module
 with one public `String`, `Option<String>` or `Vec<String>` field per form field; the handler
 parses the values and answers a bad one with the form and status 422.
+**Changed:** `ItemForm` also has a default-false `bool`, `escaped_body`. The edit form sends
+`escaped_body=true` only for the reversible NUL representation of §4.2 and carries it through
+validation and stale comparisons (DATA-2, CONF-1).
 
 | Module | Handler | Route | Further extractors |
 |---|---|---|---|

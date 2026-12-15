@@ -586,8 +586,7 @@ fn editor(
             @if let Some((item, hash)) = current {
                 section { h2 { "Current version" } p { (hash) } p { (&item.title) } p { (item.tags.join(", ")) }
                     @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
-                    @if item.body.contains('\0') { pre { (escape_nuls(&item.body)) } }
-                    @else { pre { (&item.body) } }
+                    pre { "\n" @if item.body.contains('\0') { (escape_nuls(&item.body)) } @else { (&item.body) } }
                 }
                 h2 { "Submitted draft" } p { "Submitted version: " (form.hash.as_deref().unwrap_or("missing")) }
             }
