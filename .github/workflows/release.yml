@@ -40,6 +40,13 @@ jobs:
       - name: Smoke test on clean Linux
         if: runner.os == 'Linux'
         run: |
+          binary="target/$TARGET/release/noted"
+          readelf -lW "$binary" > segments.txt
+          readelf -dW "$binary" > dynamic.txt
+          if grep -q INTERP segments.txt || grep -q NEEDED dynamic.txt; then
+            echo 'Linux release binary requires a runtime linker or shared library' >&2
+            exit 1
+          fi
           docker run --rm -v "$PWD/noted-$TARGET.tar.gz:/asset.tar.gz:ro" alpine:3 sh -ec '
             tar -xzf /asset.tar.gz -C /usr/local/bin
             noted --store /var/lib/noted init --name smoke
