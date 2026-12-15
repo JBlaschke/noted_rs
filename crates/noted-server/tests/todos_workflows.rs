@@ -198,6 +198,21 @@ impl Form {
 #[tokio::test]
 async fn filters_and_sort_orders() {
     let browser = Browser::new().await;
+    let page = browser.get("/todos").await;
+    let mut filter = Form::read(page.select("main"), "form[method=get] button");
+    filter.set("view", 0, "all");
+    filter.set("sort", 0, "tree");
+    filter.set("workflow", 0, "simple");
+    filter.set("q", 0, "PSU");
+    filter.set("tag", 0, "");
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(&filter.fields)
+        .finish();
+    let filtered = browser.get(&format!("{}?{query}", filter.action)).await;
+    assert_eq!(
+        filtered.select("article h2").text().as_ref(),
+        "Order a replacement PSU"
+    );
     for (query, expected) in [
         ("view=active", "LM"),
         ("view=blocked", "H"),
@@ -358,7 +373,11 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
     let b = Browser::new().await;
     let path = DocPath::workflow("simple").unwrap();
     let original = b.store.read(&path).unwrap().unwrap().0;
-    let bytes = [b"# edited by hand\n".as_slice(), &original].concat();
+    let bytes = [
+        b"# edited by hand\ndescription = \"\\nHelp text\"\n".as_slice(),
+        &original,
+    ]
+    .concat();
     b.store
         .write(&path, &bytes, Expect::Any, "fixture")
         .unwrap();

@@ -78,12 +78,12 @@ fn editor(user: &SignedIn, slug: &str, form: &WorkflowForm, version: Option<Hash
         form method="post" action=(format!("/workflows/{slug}")) {
             (layout::csrf_field(user)) input type="hidden" name="hash" value=[version];
             label { "Name" input name="name" value=(&form.name); }
-            label { "Description" textarea name="description" { (&form.description) } }
+            label { "Description" textarea name="description" { "\n" (&form.description) } }
             @for i in 0..=form.stage_name.len().max(form.stage_description.len()) {
                 fieldset {
                     legend { "Stage " (i + 1) }
                     label { "Name" input name="stage_name" value=[form.stage_name.get(i)]; }
-                    label { "Description" textarea name="stage_description" {
+                    label { "Description" textarea name="stage_description" { "\n"
                         @if let Some(d) = form.stage_description.get(i) { (d) }
                     } }
                 }
