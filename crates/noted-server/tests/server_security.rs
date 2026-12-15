@@ -1,0 +1,675 @@
+//! Exercise the same session, guard and form layers as a listening server.
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode, header, request::Builder},
+    response::Response,
+};
+use futures_util::StreamExt;
+use noted_core::{DocPath, Expect, Hash, Store, limits};
+use noted_server::{
+    AppState, ServeConfig, ServerConfig, auth,
+    config::{TokenEntry, UserEntry},
+    router,
+};
+use std::{path::Path, time::Duration};
+use tower::ServiceExt;
+
+fn config(dir: &Path) -> ServeConfig {
+    ServeConfig {
+        store: Store::init(dir, "fixture").unwrap(),
+        bind: "127.0.0.1:0".into(),
+        config: ServerConfig::default(),
+        allow_hosts: vec![],
+        open_browser: false,
+    }
+}
+
+fn user() -> UserEntry {
+    // Reduced cost only for this fixture. The CLI test checks production hashes.
+    use argon2::{Algorithm, Argon2, Params, Version, password_hash::PasswordHasher};
+    let argon = Argon2::new(
+        Algorithm::Argon2id,
+        Version::V0x13,
+        Params::new(32, 1, 1, None).unwrap(),
+    );
+    UserEntry {
+        name: "fixture".into(),
+        password_hash: argon
+            .hash_password(b"fake-fixture-password")
+            .unwrap()
+            .to_string(),
+    }
+}
+
+fn get(path: &str) -> Builder {
+    Request::get(path).header(header::HOST, "localhost:7890")
+}
+fn post(path: &str) -> Builder {
+    Request::post(path)
+        .header(header::HOST, "localhost:7890")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+}
+
+async fn send(
+    app: &Router,
+    request: Builder,
+    body: impl Into<Body>,
+    status: StatusCode,
+) -> Response {
+    let response = checked_response(app, request, body).await;
+    assert_eq!(response.status(), status);
+    response
+}
+
+// Page and wire handlers belong to later work packages; accept the shared
+// placeholder or their implemented GET response after the security checks.
+async fn accessible(app: &Router, request: Builder) -> Response {
+    let response = checked_response(app, request, "").await;
+    assert!(matches!(
+        response.status(),
+        StatusCode::OK | StatusCode::NOT_IMPLEMENTED
+    ));
+    response
+}
+
+async fn checked_response(app: &Router, request: Builder, body: impl Into<Body>) -> Response {
+    let response = app
+        .clone()
+        .oneshot(request.body(body.into()).unwrap())
+        .await
+        .unwrap();
+    for (name, value) in [
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        ("referrer-policy", "same-origin"),
+        ("content-security-policy", "default-src 'self'"),
+    ] {
+        assert_eq!(response.headers().get(name).unwrap(), value);
+    }
+    response
+}
+
+async fn text(response: Response) -> String {
+    String::from_utf8(
+        to_bytes(response.into_body(), limits::MAX_FORM_BYTES as usize)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap()
+}
+
+fn cookie(response: &Response) -> String {
+    response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+async fn csrf(response: Response) -> String {
+    let doc = dom_query::Document::from(text(response).await);
+    doc.select("input[name=csrf]")
+        .attr("value")
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn hosts_headers_assets_health_and_no_remote_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.allow_hosts.push("fixture.test".into());
+    let state = AppState::new(&cfg).unwrap();
+    assert!(!state.has_remote());
+    assert!(matches!(
+        state.remote(),
+        Err(noted_sync::SyncError::NoRemote)
+    ));
+    let app = router(state);
+    for host in [
+        "localhost",
+        "127.0.0.1:80",
+        "[::1]:7890",
+        "ui.localhost",
+        "Fixture.Test",
+    ] {
+        let body = text(
+            send(
+                &app,
+                Request::get("/healthz").header("host", host),
+                "",
+                StatusCode::OK,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["seq"],
+            cfg.store.head_seq()
+        );
+    }
+    for host in [
+        "elsewhere.test",
+        "localhost.test",
+        "localhost:bad",
+        "other@localhost",
+        "localhost:65536",
+    ] {
+        send(
+            &app,
+            Request::get("/").header("host", host),
+            "",
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    send(&app, Request::get("/"), "", StatusCode::FORBIDDEN).await;
+    send(
+        &app,
+        get("/").header("host", "localhost"),
+        "",
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(
+        send(&app, get("/"), "", StatusCode::SEE_OTHER)
+            .await
+            .headers()[header::LOCATION],
+        "/tree"
+    );
+    send(&app, get("/sync"), "", StatusCode::NOT_FOUND).await;
+    send(&app, get("/static/missing"), "", StatusCode::NOT_FOUND).await;
+    for asset in noted_server::assets::ASSETS {
+        let path = format!("/static/{}", asset.name);
+        let resp = send(&app, get(&path), "", StatusCode::OK).await;
+        let etag = format!("\"{}\"", Hash::of(asset.bytes));
+        assert_eq!(resp.headers()[header::ETAG], etag);
+        assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-cache");
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], asset.media_type);
+        assert_eq!(
+            to_bytes(resp.into_body(), asset.bytes.len()).await.unwrap(),
+            asset.bytes
+        );
+        send(
+            &app,
+            get(&path).header(header::IF_NONE_MATCH, etag),
+            "",
+            StatusCode::NOT_MODIFIED,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn non_loopback_requires_users_and_names_the_fix() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.bind = "0.0.0.0:0".into();
+    let err = noted_server::start(cfg).await.unwrap_err().to_string();
+    assert!(err.contains("[[users]]") && err.contains("hash-password"));
+}
+
+#[tokio::test]
+async fn loopback_forms_require_the_browser_cookie_csrf_and_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::new(&config(dir.path())).unwrap();
+    let app = router(state.clone());
+    let page = accessible(&app, get("/tree")).await;
+    let session = cookie(&page);
+    let token = csrf(page).await;
+    assert!(!token.is_empty());
+    let valid = format!("csrf={token}");
+    let form = || post("/items").header(header::COOKIE, &session);
+    let same = || form().header("sec-fetch-site", "same-origin");
+    send(&app, same(), "", StatusCode::FORBIDDEN).await;
+    send(&app, same(), "csrf=fake-wrong", StatusCode::FORBIDDEN).await;
+    send(
+        &app,
+        same(),
+        format!("{valid}&{valid}"),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    send(&app, form(), valid.clone(), StatusCode::FORBIDDEN).await;
+    send(
+        &app,
+        form()
+            .header("sec-fetch-site", "cross-site")
+            .header("origin", "http://localhost:7890"),
+        valid.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    for origin in [
+        "null",
+        "https://localhost:7890",
+        "http://localhost",
+        "http://elsewhere.test:7890",
+    ] {
+        send(
+            &app,
+            form().header("origin", origin),
+            valid.clone(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    send(
+        &app,
+        post("/items").header("sec-fetch-site", "same-origin"),
+        valid.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let other = cookie(&accessible(&app, get("/tree")).await);
+    send(
+        &app,
+        post("/items")
+            .header(header::COOKIE, other)
+            .header("sec-fetch-site", "same-origin"),
+        valid.clone(),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    send(
+        &app,
+        same(),
+        "x".repeat(limits::MAX_FORM_BYTES as usize + 1),
+        StatusCode::PAYLOAD_TOO_LARGE,
+    )
+    .await;
+    send(
+        &app,
+        same(),
+        format!("{valid}&title=a&title=b"),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    send(
+        &app,
+        post("/logout")
+            .header(header::COOKIE, &session)
+            .header("origin", "http://localhost:7890"),
+        valid.clone(),
+        StatusCode::SEE_OTHER,
+    )
+    .await;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Stages {
+        stage_name: Vec<String>,
+    }
+    let probe = Router::new()
+        .route(
+            "/",
+            axum::routing::post(|auth::CsrfForm(form): auth::CsrfForm<Stages>| async move {
+                form.stage_name.join(",")
+            }),
+        )
+        .with_state(state);
+    let request = post("/")
+        .header(header::COOKIE, session)
+        .header("sec-fetch-site", "none")
+        .body(Body::from(format!("{valid}&stage_name=A&stage_name=B")))
+        .unwrap();
+    assert_eq!(text(probe.oneshot(request).await.unwrap()).await, "A,B");
+}
+
+#[tokio::test]
+async fn safe_session_survives_restart_and_logout_revokes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.config.users.push(user());
+    cfg.config.base_url = Some("https://fixture.test".into());
+    let app = router(AppState::new(&cfg).unwrap());
+    let redirect = send(&app, get("/tree"), "", StatusCode::SEE_OTHER).await;
+    assert_eq!(redirect.headers()[header::LOCATION], "/login?next=%2Ftree");
+    send(&app, post("/items"), "", StatusCode::UNAUTHORIZED).await;
+    send(&app, get("/login"), "", StatusCode::OK).await;
+    let login = "name=fixture&password=fake-fixture-password&next=%2F%2Fforeign.test";
+    send(
+        &app,
+        post("/login").header("sec-fetch-site", "cross-site"),
+        login,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let signed = send(
+        &app,
+        post("/login").header("sec-fetch-site", "same-origin"),
+        login,
+        StatusCode::SEE_OTHER,
+    )
+    .await;
+    assert_eq!(signed.headers()[header::LOCATION], "/tree");
+    let flags = signed.headers()[header::SET_COOKIE].to_str().unwrap();
+    for flag in [
+        "HttpOnly",
+        "SameSite=Lax",
+        "Path=/",
+        "Secure",
+        "Max-Age=2592000",
+    ] {
+        assert!(flags.split("; ").any(|s| s == flag));
+    }
+    let session = cookie(&signed);
+    let tree = || get("/tree").header(header::COOKIE, &session);
+    let token = csrf(accessible(&app, tree()).await).await;
+    let file = cfg.store.state_dir().join("sessions.json");
+    let disk = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        !disk.contains(session.split_once('=').unwrap().1)
+            && !disk.contains(&token)
+            && !disk.contains("fake-fixture-password")
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    drop(app);
+    let app = router(AppState::new(&cfg).unwrap());
+    assert!(csrf(accessible(&app, tree()).await).await == token);
+    send(
+        &app,
+        post("/logout")
+            .header(header::COOKIE, &session)
+            .header("sec-fetch-site", "same-origin"),
+        format!("csrf={token}"),
+        StatusCode::SEE_OTHER,
+    )
+    .await;
+    send(&app, tree(), "", StatusCode::SEE_OTHER).await;
+    drop(app);
+    send(
+        &router(AppState::new(&cfg).unwrap()),
+        tree(),
+        "",
+        StatusCode::SEE_OTHER,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn ten_failed_sign_ins_lock_only_that_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.config.users.push(user());
+    cfg.config.users.push(UserEntry {
+        name: "other".into(),
+        ..user()
+    });
+    let app = router(AppState::new(&cfg).unwrap());
+    let login = || post("/login").header("sec-fetch-site", "same-origin");
+    for _ in 0..limits::LOGIN_MAX_FAILURES {
+        send(
+            &app,
+            login(),
+            "name=fixture&password=fake-wrong",
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+    }
+    send(
+        &app,
+        login(),
+        "name=fixture&password=fake-fixture-password",
+        StatusCode::TOO_MANY_REQUESTS,
+    )
+    .await;
+    send(
+        &app,
+        login(),
+        "name=unknown&password=fake-fixture-password",
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    send(
+        &app,
+        login(),
+        "name=other&password=fake-fixture-password",
+        StatusCode::SEE_OTHER,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn expiry_and_credential_rotation_reject_old_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.config.users.push(user());
+    let app = router(AppState::new(&cfg).unwrap());
+    let signed = send(
+        &app,
+        post("/login").header("sec-fetch-site", "same-origin"),
+        "name=fixture&password=fake-fixture-password",
+        StatusCode::SEE_OTHER,
+    )
+    .await;
+    let session = cookie(&signed);
+    let page = || get("/tree").header(header::COOKIE, &session);
+    accessible(&app, page()).await;
+    drop(app);
+
+    let mut rotated = cfg.clone();
+    rotated.config.users[0] = user(); // same name, new salt and PHC
+    send(
+        &router(AppState::new(&rotated).unwrap()),
+        page(),
+        "",
+        StatusCode::SEE_OTHER,
+    )
+    .await;
+    let path = cfg.store.state_dir().join("sessions.json");
+    let mut rows: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for row in rows.as_object_mut().unwrap().values_mut() {
+        row["expires"] = 0.into();
+    }
+    std::fs::write(&path, serde_json::to_vec(&rows).unwrap()).unwrap();
+    send(
+        &router(AppState::new(&cfg).unwrap()),
+        page(),
+        "",
+        StatusCode::SEE_OTHER,
+    )
+    .await;
+    std::fs::write(&path, b"damaged").unwrap();
+    assert!(AppState::new(&cfg).is_err());
+}
+
+#[tokio::test]
+async fn bearer_extractor_checks_tokens_and_loopback_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    let probe = |cfg: &ServeConfig| {
+        Router::new()
+            .route(
+                "/",
+                axum::routing::get(|identity: auth::BearerAuth| async move { identity.actor }),
+            )
+            .with_state(AppState::new(cfg).unwrap())
+    };
+    let request = |token: Option<&str>| {
+        let mut r = get("/");
+        if let Some(t) = token {
+            r = r.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        r.body(Body::empty()).unwrap()
+    };
+    let app = probe(&cfg);
+    assert_eq!(
+        app.oneshot(request(None)).await.unwrap().status(),
+        StatusCode::OK
+    );
+    cfg.config.users.push(user());
+    let app = probe(&cfg);
+    assert_eq!(
+        app.oneshot(request(None)).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    cfg.config.tokens.push(TokenEntry {
+        name: "device".into(),
+        sha256: Hash::of(b"fake-fixture-token").to_string(),
+    });
+    let real_router = router(AppState::new(&cfg).unwrap());
+    // All wire endpoints are already reachable, but their WP-41 bodies are pending.
+    for (method, path) in [
+        ("GET", "/api/v1/info"),
+        ("GET", "/api/v1/changes"),
+        ("GET", "/api/v1/docs/noted.toml"),
+        ("PUT", "/api/v1/docs/noted.toml"),
+        ("DELETE", "/api/v1/docs/noted.toml"),
+        ("GET", "/api/v1/blobs/hash"),
+        ("HEAD", "/api/v1/blobs/hash"),
+        ("PUT", "/api/v1/blobs/hash"),
+        ("GET", "/api/v1/events"),
+    ] {
+        let request = || {
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, "localhost")
+        };
+        send(&real_router, request(), "", StatusCode::UNAUTHORIZED).await;
+    }
+    accessible(
+        &real_router,
+        get("/api/v1/info").header(header::AUTHORIZATION, "Bearer fake-fixture-token"),
+    )
+    .await;
+    let app = probe(&cfg);
+    for token in [None, Some("fake-wrong")] {
+        assert_eq!(
+            app.clone().oneshot(request(token)).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        text(
+            app.oneshot(request(Some("fake-fixture-token")))
+                .await
+                .unwrap()
+        )
+        .await,
+        "device"
+    );
+}
+
+#[tokio::test]
+async fn events_deliver_writes_from_an_independent_store_handle() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(dir.path());
+    let state = AppState::new(&cfg).unwrap();
+    let other = Store::open(dir.path()).unwrap();
+    let new_item = noted_core::ops::NewItem {
+        title: "fixture".into(),
+        ..Default::default()
+    };
+    // This write lands between initial indexing and starting the router's feed.
+    let (id, _) =
+        noted_core::ops::create_item(&other, &state.index(), new_item, "fixture").unwrap();
+    let app = router(state.clone());
+    let res = send(&app, get("/events"), "", StatusCode::OK).await;
+    let mut body = res.into_body().into_data_stream();
+    // No polling the body before the write: subscription is ready at response time.
+    let path = DocPath::parse("items/01JD0000000000000000000000.events.jsonl").unwrap();
+    let change = other
+        .write(&path, b"{}\n", Expect::Absent, "fixture")
+        .unwrap();
+    let hello = body.next().await.unwrap().unwrap();
+    assert!(
+        std::str::from_utf8(&hello)
+            .unwrap()
+            .contains("event: hello")
+    );
+    tokio::time::timeout(Duration::from_secs(7), async {
+        loop {
+            let data = body.next().await.unwrap().unwrap();
+            let event = std::str::from_utf8(&data).unwrap();
+            assert!(event.contains("event: changed"));
+            if event.contains(&path.to_string()) {
+                assert!(event.contains(&format!("\"seq\":{}", change.seq)));
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(state.index().get(&id).is_some());
+}
+
+#[tokio::test]
+async fn shutdown_closes_events_and_drains_or_bounds_pending_requests() {
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::TcpStream,
+        time::timeout,
+    };
+    for finish_upload in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let server = noted_server::start(config(dir.path())).await.unwrap();
+        let addr = server.local_addr();
+        let mut events = BufReader::new(TcpStream::connect(addr).await.unwrap());
+        events
+            .get_mut()
+            .write_all(b"GET /events HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert!(
+                timeout(Duration::from_secs(2), events.read_line(&mut line))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    > 0
+            );
+            if line.contains("event: hello") {
+                break;
+            }
+        }
+        let mut upload = BufReader::new(TcpStream::connect(addr).await.unwrap());
+        upload.get_mut().write_all(b"POST /login HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\n").await.unwrap();
+        line.clear();
+        timeout(Duration::from_secs(2), upload.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(line.contains("100 Continue"));
+        let start = tokio::time::Instant::now();
+        let stop = tokio::spawn(server.shutdown());
+        timeout(Duration::from_secs(2), events.read_to_end(&mut Vec::new()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!stop.is_finished());
+        assert!(TcpStream::connect(addr).await.is_err());
+        if finish_upload {
+            upload.get_mut().write_all(b"a=b").await.unwrap();
+        }
+        timeout(limits::SHUTDOWN_GRACE + Duration::from_secs(2), stop)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let mut result = String::new();
+        timeout(Duration::from_secs(2), upload.read_to_string(&mut result))
+            .await
+            .unwrap()
+            .unwrap();
+        if finish_upload {
+            assert!(
+                result.contains("401 Unauthorized") && start.elapsed() < limits::SHUTDOWN_GRACE
+            );
+        } else {
+            assert!(start.elapsed() >= limits::SHUTDOWN_GRACE);
+        }
+    }
+}

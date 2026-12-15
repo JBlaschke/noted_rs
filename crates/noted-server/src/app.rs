@@ -1,11 +1,7 @@
 //! The shared state of all handlers and the router with every route of §7.1 and §10.2.
 
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::sync::{
-    Arc, Mutex, RwLock,
-    atomic::{AtomicU64, Ordering},
-    mpsc,
-};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
 
 use axum::Router;
 use axum::extract::State;
@@ -39,13 +35,13 @@ struct Inner {
     index: RwLock<Arc<Index>>,
     pending: Mutex<Option<mpsc::Receiver<Change>>>,
     events: broadcast::Sender<Change>,
-    seq: AtomicU64,
+    seq: Mutex<u64>,
     stop: CancellationToken,
 }
 
 impl AppState {
     /// Checks the configuration (D18: a non-loopback bind needs users), builds the index and
-    /// loads the sessions. Starts no task and binds nothing, so router tests can use it.
+    /// loads the sessions. Subscribes before indexing; no runtime or listener is required.
     pub fn new(cfg: &ServeConfig) -> anyhow::Result<AppState> {
         Self::for_addr(cfg, resolve_bind(&cfg.bind)?)
     }
@@ -90,6 +86,10 @@ impl AppState {
             .is_some();
         // Subscribe before either snapshot. A write racing the index scan is queued.
         let pending = store.subscribe();
+        anyhow::ensure!(
+            !matches!(pending.try_recv(), Err(mpsc::TryRecvError::Disconnected)),
+            "could not subscribe to store changes"
+        );
         let seq = store.plan_head()?;
         let index = Index::build(store)?;
         Ok(Self {
@@ -103,7 +103,7 @@ impl AppState {
                 index: RwLock::new(Arc::new(index)),
                 pending: Mutex::new(Some(pending)),
                 events: broadcast::channel(limits::MAX_CHANGE_PAGE).0,
-                seq: AtomicU64::new(seq),
+                seq: Mutex::new(seq),
                 stop: CancellationToken::new(),
             }),
             remote: None,
@@ -123,11 +123,10 @@ impl AppState {
     pub(crate) fn stop(&self) -> CancellationToken {
         self.inner.stop.clone()
     }
-    pub(crate) fn changes(&self) -> broadcast::Receiver<Change> {
-        self.inner.events.subscribe()
-    }
-    pub(crate) fn seq(&self) -> u64 {
-        self.inner.seq.load(Ordering::Acquire)
+    pub(crate) fn changes(&self) -> (u64, broadcast::Receiver<Change>) {
+        // Capture the initial sequence and subscribe between two publications.
+        let head = self.inner.seq.lock().expect("feed lock");
+        (*head, self.inner.events.subscribe())
     }
 
     fn start_feed(&self) {
@@ -166,9 +165,12 @@ impl AppState {
                         }
                     }
                 }
+                let mut head = inner.seq.lock().expect("feed lock");
                 for c in changes {
-                    inner.seq.fetch_max(c.seq, Ordering::Release);
-                    let _ = inner.events.send(c);
+                    if c.seq > *head {
+                        *head = c.seq;
+                        let _ = inner.events.send(c);
+                    }
                 }
             }
         });
@@ -245,7 +247,11 @@ pub(crate) fn resolve_bind(bind: &str) -> anyhow::Result<SocketAddr> {
 ///
 /// Page modules own their handlers; they never need to edit this table.
 pub fn routes() -> Router<AppState> {
-    Router::new()
+    page_routes(true).merge(api_routes())
+}
+
+fn page_routes(has_remote: bool) -> Router<AppState> {
+    let pages = Router::new()
         .route("/", get(root))
         .route("/healthz", get(healthz))
         .route("/static/{name}", get(assets::asset))
@@ -275,10 +281,19 @@ pub fn routes() -> Router<AppState> {
             "/workflows/{slug}",
             get(workflows::show).post(workflows::save),
         )
-        .route("/sync", get(sync::status))
-        .route("/sync/run", post(sync::run))
-        .route("/sync/conflicts/{id}", post(sync::conflict))
-        .route("/blobs/{sha256}", get(blobs::blob))
+        .route("/blobs/{sha256}", get(blobs::blob));
+    if has_remote {
+        pages
+            .route("/sync", get(sync::status))
+            .route("/sync/run", post(sync::run))
+            .route("/sync/conflicts/{id}", post(sync::conflict))
+    } else {
+        pages
+    }
+}
+
+fn api_routes() -> Router<AppState> {
+    Router::new()
         .route("/api/v1/info", get(api::info))
         .route("/api/v1/changes", get(api::changes))
         .route(
@@ -297,14 +312,15 @@ pub fn routes() -> Router<AppState> {
 pub fn router(state: AppState) -> Router {
     use axum::middleware::{from_fn, from_fn_with_state};
     state.start_feed();
-    routes()
+    // The WP-41 handler bodies and their extractor are still todo!(). Drop
+    // this layer when those bodies land; the route table is already complete.
+    let api = api_routes().route_layer(from_fn_with_state(state.clone(), crate::auth::pending_api));
+    page_routes(state.has_remote())
+        .merge(api)
         .layer(axum::extract::DefaultBodyLimit::max(
             limits::MAX_FORM_BYTES as usize,
         ))
-        .layer(from_fn_with_state(
-            state.clone(),
-            crate::auth::local_session,
-        ))
+        .layer(from_fn_with_state(state.clone(), crate::auth::page_session))
         .layer(from_fn_with_state(state.clone(), crate::guard::host_check))
         .layer(from_fn(crate::guard::security_headers))
         .with_state(state)

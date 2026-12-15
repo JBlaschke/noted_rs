@@ -125,6 +125,7 @@ pub async fn start(cfg: ServeConfig) -> anyhow::Result<RunningServer> {
         result
     });
     let server = RunningServer { addr, stop, task };
+    tracing::info!("listening on {addr}");
     if browser {
         let url = server.url();
         tokio::task::spawn_blocking(move || open::that_detached(url)).await??;

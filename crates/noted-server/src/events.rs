@@ -24,18 +24,25 @@ pub async fn page_events(State(state): State<AppState>, _: SignedIn) -> Response
 /// An SSE response: `hello {seq}`, then `changed` for every change (with `paths` when
 /// `with_paths`), a keep-alive comment every 15 s; ends at shutdown.
 pub fn stream(state: &AppState, with_paths: bool) -> Response {
-    let rx = state.changes();
+    let (seq, rx) = state.changes();
     let hello = Event::default()
         .event("hello")
-        .data(json!({"seq": state.seq()}).to_string());
+        .data(json!({"seq": seq}).to_string());
     let stop = state.stop();
     let updates = stream::unfold((rx, state.clone()), move |(mut rx, state)| async move {
         let data = match rx.recv().await {
             Ok(c) if with_paths => json!({"seq": c.seq, "paths": [c.path]}),
             Ok(c) => json!({"seq": c.seq}),
             // A slow consumer must refresh its entire view if paths were missed.
-            Err(RecvError::Lagged(_)) if with_paths => json!({"seq": state.seq(), "paths": []}),
-            Err(RecvError::Lagged(_)) => json!({"seq": state.seq()}),
+            Err(RecvError::Lagged(_)) => {
+                let (seq, fresh) = state.changes();
+                rx = fresh;
+                if with_paths {
+                    json!({"seq": seq, "paths": []})
+                } else {
+                    json!({"seq": seq})
+                }
+            }
             Err(RecvError::Closed) => return None,
         };
         Some((

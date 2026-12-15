@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use argon2::{
@@ -230,6 +230,26 @@ impl FromRequestParts<AppState> for BearerAuth {
 fn equal(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).into()
 }
+
+pub(crate) async fn pending_api(
+    identity: Result<BearerAuth, StatusCode>,
+    _: Request,
+    _: axum::middleware::Next,
+) -> Response {
+    let (status, code, message) = match identity {
+        Ok(_) => (
+            StatusCode::NOT_IMPLEMENTED,
+            "not_implemented",
+            "not implemented",
+        ),
+        Err(status) => (status, "unauthorized", "missing or unknown token"),
+    };
+    (
+        status,
+        axum::Json(serde_json::json!({"error": {"code": code, "message": message}})),
+    )
+        .into_response()
+}
 fn digest(s: &str) -> String {
     Hash::of(s.as_bytes()).to_string()
 }
@@ -273,7 +293,8 @@ pub(crate) struct Auth {
     local_actor: String,
     local_key: String,
     path: PathBuf,
-    sessions: Mutex<HashMap<String, Session>>,
+    sessions: RwLock<Arc<HashMap<String, Session>>>,
+    session_writer: Mutex<()>,
     failures: Mutex<HashMap<Hash, (u32, Instant)>>,
     checks: Arc<Semaphore>,
 }
@@ -288,7 +309,8 @@ impl Auth {
         };
         Ok(Self {
             path,
-            sessions: Mutex::new(sessions),
+            sessions: RwLock::new(Arc::new(sessions)),
+            session_writer: Mutex::new(()),
             failures: Mutex::default(),
             checks: Arc::new(Semaphore::new(limits::LOGIN_MAX_CONCURRENT)),
             local_key: new_token().0,
@@ -303,7 +325,7 @@ impl Auth {
                 csrf: digest(&format!("{}:{raw}", self.local_key)),
             });
         }
-        let rows = self.sessions.lock().ok()?;
+        let rows = self.sessions.read().ok()?.clone();
         let row = rows.get(&digest(raw))?;
         let now = jiff::Timestamp::now().as_second();
         if row.expires <= now
@@ -323,17 +345,26 @@ impl Auth {
 
     // Commit the snapshot to disk before publishing it to concurrent requests.
     fn update(&self, f: impl FnOnce(&mut HashMap<String, Session>)) -> Result<(), StatusCode> {
-        let mut rows = self
-            .sessions
+        let _writer = self
+            .session_writer
             .lock()
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let mut next = rows.clone();
-        next.retain(|_, row| row.expires > jiff::Timestamp::now().as_second());
+        let snapshot = self
+            .sessions
+            .read()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .clone();
+        let mut next = (*snapshot).clone();
+        let now = jiff::Timestamp::now().as_second();
+        next.retain(|_, row| row.expires > now);
         f(&mut next);
         let bytes = serde_json::to_vec(&next).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         noted_core::store::fsio::write_atomic(&self.path, &bytes)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        *rows = next;
+        *self
+            .sessions
+            .write()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? = Arc::new(next);
         Ok(())
     }
 
@@ -415,29 +446,44 @@ pub(crate) async fn sign_in(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 
-/// Supplies a browser-specific CSRF identity for pages in loopback no-sign-in mode.
-pub(crate) async fn local_session(
+/// Resolves the browser identity and issues the first loopback page's CSRF cookie.
+pub(crate) async fn page_session(
     axum::extract::State(state): axum::extract::State<AppState>,
     mut req: Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if state.config().users.is_empty()
-        && req.method() == Method::GET
-        && session_cookie(req.headers()).is_none()
-        && !req.uri().path().starts_with("/api/")
-        && !req.uri().path().starts_with("/static/")
-        && req.uri().path() != "/healthz"
-    {
-        let (raw, _) = new_token();
-        if let Some(user) = state.auth().lookup(&state, &raw) {
-            req.extensions_mut().insert(user);
-        }
-        let mut res = next.run(req).await;
-        res.headers_mut().append(
+    let path = req.uri().path();
+    if path.starts_with("/api/") || path.starts_with("/static/") || path == "/healthz" {
+        return next.run(req).await;
+    }
+    let existing = session_cookie(req.headers());
+    let new_cookie = (state.config().users.is_empty()
+        && matches!(*req.method(), Method::GET | Method::HEAD)
+        && existing.is_none())
+    .then(|| new_token().0);
+    let user = existing
+        .or(new_cookie.as_deref())
+        .and_then(|raw| state.auth().lookup(&state, raw));
+    if let Some(user) = &user {
+        req.extensions_mut().insert(user.clone());
+    }
+    let mut response = next.run(req).await;
+    if let (Some(user), Some(pending)) = (
+        user,
+        response
+            .extensions()
+            .get::<crate::pages::layout::PendingPage>(),
+    ) {
+        response = pending.render(&user, state.has_remote());
+    }
+    if let Some(raw) = new_cookie {
+        response.headers_mut().append(
             header::SET_COOKIE,
             cookie(&state, &raw, limits::SESSION_LIFETIME.as_secs()),
         );
-        return res;
     }
-    next.run(req).await
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }

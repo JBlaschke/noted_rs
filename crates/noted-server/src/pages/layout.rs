@@ -126,7 +126,32 @@ impl IntoResponse for PageError {
 
 /// The answer of a handler that no work package has implemented yet: status 501.
 pub fn not_implemented(what: &str) -> Response {
-    message_page(StatusCode::NOT_IMPLEMENTED, what, "not implemented")
+    let mut response = message_page(StatusCode::NOT_IMPLEMENTED, what, "not implemented");
+    response
+        .extensions_mut()
+        .insert(PendingPage(what.to_owned()));
+    response
+}
+
+// Stub handlers have no layout arguments. The page-session layer supplies the
+// normal signed-in frame until each page begins rendering its own content.
+#[derive(Clone)]
+pub(crate) struct PendingPage(String);
+
+impl PendingPage {
+    pub(crate) fn render(&self, user: &SignedIn, has_remote: bool) -> Response {
+        let frame = Layout {
+            title: &self.0,
+            user: Some(user),
+            has_remote,
+            tab: None,
+        };
+        (
+            StatusCode::NOT_IMPLEMENTED,
+            page(&frame, html! { p { "not implemented" } }),
+        )
+            .into_response()
+    }
 }
 
 fn message_page(status: StatusCode, title: &str, message: &str) -> Response {

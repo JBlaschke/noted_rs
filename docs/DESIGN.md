@@ -1404,7 +1404,7 @@ parses the values and answers a bad one with the form and status 422.
 |---|---|---|---|
 | `pages::login` | `login_form` | `GET /login` | no `SignedIn`; `Query<LoginQuery>` (`next`) |
 | | `login` | `POST /login` | no `SignedIn`; `HeaderMap`, `axum::Form<LoginForm>` (`name`, `password`, `next`) |
-| | `logout` | `POST /logout` | `CsrfForm<NoFields>` |
+| | `logout` | `POST /logout` | `HeaderMap` (identifies the cookie to revoke), `CsrfForm<NoFields>` |
 | `pages::tree` | `tree` | `GET /tree` | |
 | | `subtree` | `GET /tree/{id}` | `Path<String>` |
 | `pages::item` | `show` | `GET /items/{id}` | `Path<String>` |
@@ -1940,8 +1940,12 @@ sha256 = "…"                                # from `noted server token create 
 allow_private = false
 ```
 
-* A loopback bind with no `[[users]]` runs without sign-in (actor = the OS user name). A
-  non-loopback bind with no `[[users]]` refuses to start.
+* A loopback bind with no `[[users]]` runs without sign-in (actor = the OS user name). The
+  first page establishes a random HttpOnly cookie; the form token is derived from it with a
+  process-local secret. A fresh browser or a server restart needs a fresh form. These local
+  identities are never promoted to password-authenticated sessions. API access without a
+  bearer is allowed only on loopback when both users and tokens are empty. A non-loopback
+  bind with no `[[users]]` refuses to start. Server configuration is loaded at startup.
 * Every request passes the Host check: on loopback the names `localhost`, `127.0.0.1`, `[::1]`,
   `*.localhost`; otherwise the bind host, the host of `base_url` and `allow_hosts`. Others get
   403.
@@ -1950,9 +1954,12 @@ allow_private = false
   inline script and no inline style; progress widths are set with `<progress>`).
 * Sign-in: argon2id check on a blocking thread, at most two at once; unknown names cost the same
   work; ten failures lock a name for 15 minutes; a new session row per sign-in. Sessions last 30
-  days and live in memory plus `.noted/sessions.json` (hashes only).
+  days and live in memory plus `.noted/sessions.json` (hashes only). Each row is bound to its
+  configured credential, so removing the user or changing the hash invalidates it on restart.
 * Every POST needs the session's CSRF token (compared in constant time) and must not be
-  cross-site (`Sec-Fetch-Site` is `same-origin` or `none`, or `Origin` matches `Host`). Sign-in
+  cross-site (`Sec-Fetch-Site`, when present, is `same-origin` or `none`; `Origin`, when
+  present, matches `Host`, effective port and the configured public scheme, HTTP by default;
+  at least one of the two is required). Sign-in
   has only the cross-site check.
 * Shutdown on SIGINT or SIGTERM: stop accepting, close SSE streams, finish requests for up to
   8 s. A second signal exits at once.
