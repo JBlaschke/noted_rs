@@ -590,20 +590,25 @@ fn push_adopts_sent_bytes_even_when_edit_and_disconnect_follow_commit() {
         let client = site.clone("client");
         let p = DocPath::config();
         write(&client, &p, &name("sent"));
+        let new = DocPath::events(&ItemId::generate());
         let remote = Probe::new(&site.remote, |c, _, after| {
             if after && c == &Call::Put(p.clone()) {
                 write(&client, &p, &name("edited during upload"));
+                write(&client, &new, b"late event\n");
                 if disconnect {
                     return Err(RemoteError::Transport("lost reply".into()));
                 }
             }
             Ok(())
         });
-        assert_eq!(sync(&client, &remote, &options()).is_err(), disconnect);
+        let report = sync(&client, &remote, &options());
+        assert_eq!(report.is_err(), disconnect);
         assert_eq!(bytes(&site.server, &p), name("sent"));
         if !disconnect {
             assert_eq!(read_base(&client, &p).unwrap(), Some(name("sent")));
-            assert_eq!(status(&client).unwrap().pending, std::slice::from_ref(&p));
+            let pending = status(&client).unwrap().pending;
+            assert_eq!(report.unwrap().pending, pending);
+            assert_eq!(pending, [new.clone(), p.clone()]);
         }
         let next = sync(&client, &site.remote, &options()).unwrap();
         assert!(next.parked.is_empty());

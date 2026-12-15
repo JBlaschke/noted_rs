@@ -42,8 +42,7 @@ pub struct SyncReport {
     pub parked: Vec<Parked>,
     /// The number of pull-and-push rounds.
     pub rounds: u32,
-    /// Docs that still differ from the server after the last round (every push of the last
-    /// allowed round that was stale). Empty after a complete sync.
+    /// Local/base differences at completion, plus any unresolved stale pushes of the last round.
     pub pending: Vec<DocPath>,
     /// What happened per doc, in the order it happened.
     pub actions: Vec<SyncAction>,
@@ -199,10 +198,13 @@ pub fn sync(
         }
         run.save()?;
     }
+    if !opts.dry_run && opts.blobs == BlobPolicy::Eager {
+        run.fetch_blobs()?;
+    }
+    let mut remaining = differences(&run.local_hashes()?, Some(&run.state));
+    remaining.extend(run.report.pending.drain(..));
+    run.report.pending = remaining.into_iter().collect();
     if !opts.dry_run {
-        if opts.blobs == BlobPolicy::Eager {
-            run.fetch_blobs()?;
-        }
         run.state.last_sync = Some(jiff::Timestamp::now());
         run.save()?;
     }
@@ -219,16 +221,8 @@ pub fn status(store: &Store) -> Result<SyncStatus, SyncError> {
         )
     })?;
     let state = SyncState::load(store)?;
-    let mut local: BTreeMap<_, _> = store.list()?.into_iter().collect();
-    let mut pending = BTreeSet::new();
-    if let Some(s) = &state {
-        for (p, b) in &s.docs {
-            if local.remove(p) != Some(b.hash) {
-                pending.insert(p.clone());
-            }
-        }
-    }
-    pending.extend(local.into_keys());
+    let local = store.list()?.into_iter().collect();
+    let pending = differences(&local, state.as_ref());
     Ok(SyncStatus {
         remote: cfg
             .remote
@@ -375,6 +369,25 @@ fn hash(doc: &Doc) -> Option<Hash> {
     doc.as_ref().map(|(_, h)| *h)
 }
 
+fn differences(local: &BTreeMap<DocPath, Hash>, state: Option<&SyncState>) -> BTreeSet<DocPath> {
+    let Some(state) = state else {
+        return local.keys().cloned().collect();
+    };
+    let mut pending: BTreeSet<_> = local
+        .iter()
+        .filter(|(p, h)| state.docs.get(*p).map(|b| b.hash) != Some(**h))
+        .map(|(p, _)| p.clone())
+        .collect();
+    pending.extend(
+        state
+            .docs
+            .keys()
+            .filter(|p| !local.contains_key(*p))
+            .cloned(),
+    );
+    pending
+}
+
 pub(crate) fn fetch(remote: &dyn Remote, path: &DocPath, id: ItemId) -> Result<Doc, SyncError> {
     let doc = remote.get_doc(path).map_err(|e| transfer_error(path, e))?;
     if let Some((bytes, h)) = &doc {
@@ -442,18 +455,17 @@ impl Run<'_> {
             state::write_base_locked(self.store, p, bytes)?;
         }
         checkpoint::check(checkpoint::Point::Base)?;
-        if let Some(bytes) = bytes {
-            self.state.docs.insert(
-                p.clone(),
-                DocState {
-                    hash: Hash::of(bytes),
-                },
-            );
+        self.set_base_hash(p, bytes.map(Hash::of));
+        self.save()?;
+        checkpoint::check(checkpoint::Point::State)
+    }
+
+    fn set_base_hash(&mut self, p: &DocPath, h: Option<Hash>) {
+        if let Some(hash) = h {
+            self.state.docs.insert(p.clone(), DocState { hash });
         } else {
             self.state.docs.remove(p);
         }
-        self.save()?;
-        checkpoint::check(checkpoint::Point::State)
     }
 
     fn record(&mut self, p: &DocPath, kind: ActionKind) {
@@ -610,7 +622,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn push(&mut self) -> Result<(), SyncError> {
+    fn local_hashes(&self) -> Result<BTreeMap<DocPath, Hash>, SyncError> {
         let mut local: BTreeMap<_, _> = if self.opts.dry_run {
             readonly_hashes(self.store)?
         } else {
@@ -623,21 +635,12 @@ impl Run<'_> {
                 local.remove(p);
             }
         }
-        let mut pending = BTreeSet::new();
-        pending.extend(
-            self.state
-                .docs
-                .keys()
-                .filter(|p| !local.contains_key(*p))
-                .cloned(),
-        );
-        pending.extend(
-            local
-                .iter()
-                .filter(|(p, h)| self.base_hash(p) != Some(**h))
-                .map(|(p, _)| p.clone()),
-        );
-        let mut pending: Vec<_> = pending.into_iter().collect();
+        Ok(local)
+    }
+
+    fn push(&mut self) -> Result<(), SyncError> {
+        let local = self.local_hashes()?;
+        let mut pending: Vec<_> = differences(&local, Some(&self.state)).into_iter().collect();
         pending.sort_by_key(|p| match p.kind() {
             DocKind::BlobMeta => 0,
             DocKind::Config => 1,
@@ -723,6 +726,8 @@ impl Run<'_> {
             cp.confirm(self.store)?;
             self.adopt(p, bytes)?;
             Checkpoint::clear(self.store)?;
+        } else {
+            self.set_base_hash(p, planned);
         }
         self.record(
             p,
