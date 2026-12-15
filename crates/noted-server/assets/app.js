@@ -236,23 +236,34 @@
   });
   if (!window.EventSource) return;
   let seq;
-  function connect() {
-    const events = new EventSource('/events');
+  let events;
+  function connect(resuming) {
+    if (document.hidden || leaving || events) return;
+    events = new EventSource('/events');
     events.addEventListener('hello', event => {
       const current = JSON.parse(event.data).seq;
-      if (seq !== current && (seq !== undefined || !protectedPage())) void refresh();
+      if (resuming || (seq !== current && (seq !== undefined || !protectedPage()))) void refresh();
+      resuming = false;
       seq = current;
     });
     events.addEventListener('changed', event => {
       seq = JSON.parse(event.data).seq;
       void refresh();
     });
-    return events;
+
   }
-  let events = connect();
-  window.addEventListener('pagehide', () => { leaving = true; events.close(); });
+  function disconnect() {
+    events?.close();
+    events = null;
+  }
+  connect(false);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) disconnect();
+    else connect(true);
+  });
+  window.addEventListener('pagehide', () => { leaving = true; disconnect(); });
   window.addEventListener('pageshow', event => {
     leaving = false;
-    if (event.persisted) events = connect();
+    if (event.persisted) connect(true);
   });
 })();

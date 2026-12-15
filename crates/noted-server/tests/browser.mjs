@@ -41,8 +41,8 @@ function call(method, params = {}, sessionId) {
     chrome.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + '\0');
   });
 }
-async function tab() {
-  const {targetId} = await call('Target.createTarget', {url: 'about:blank'});
+async function tab(newWindow = true) {
+  const {targetId} = await call('Target.createTarget', {url: 'about:blank', newWindow});
   const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true});
   const send = (method, params) => call(method, params, sessionId);
   async function js(expression) {
@@ -63,7 +63,7 @@ async function tab() {
     await until(`location.pathname + location.search === ${JSON.stringify(path)} && document.readyState === 'complete'`);
     assert.equal(await js(`performance.getEntriesByType('navigation')[0].responseStatus`), 200, path);
   }
-  return {js, until, go, send};
+  return {js, until, go, send, targetId};
 }
 
 const measure = `(() => {
@@ -369,6 +369,25 @@ try {
   await list.until(`document.querySelector('form[action="' + firstAction + '"]')?.elements.hash.value !== firstHash`);
   await list.js(`document.querySelector('form[action="' + secondAction + '"] button').click()`);
   await list.until(`posts === 2 && document.querySelector('form[action="' + secondAction + '"]')?.elements.hash.value !== secondHash`);
+  for (const page of [phone, list, edit, tree]) await call('Target.closeTarget', {targetId:page.targetId});
+  const tabs = [];
+  for (let i = 0; i < 8; ++i) {
+    const page = await tab(false);
+    await page.send('Page.bringToFront');
+    await page.go('/board');
+    await page.until(`document.querySelector('[data-message]')`);
+    tabs.push(page);
+  }
+  assert.equal(await tabs[0].js('document.hidden'), true);
+  const lastTab = tabs.at(-1);
+  const formAction = await lastTab.js(`document.querySelector('[data-advance-form]').getAttribute('action')`);
+  const version = `document.querySelector('form[action="${formAction}"]')?.elements.hash.value`;
+  const old = await tabs[0].js(version);
+  await lastTab.js(`document.querySelector('form[action="${formAction}"] button').click()`);
+  await lastTab.until(`${version} !== ${JSON.stringify(old)}`);
+  await tabs[0].send('Page.bringToFront');
+  await tabs[0].until(`${version} !== ${JSON.stringify(old)}`);
+  console.log('Eight board tabs loaded and the returning tab caught up');
   console.log('A delayed first POST disabled the second todo action with feedback; its next enabled click saved');
 } finally {
   chrome.kill();
