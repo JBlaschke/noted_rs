@@ -732,6 +732,8 @@ impl Store {
     pub fn list(&self) -> Result<Vec<(DocPath, Hash)>, StoreError>;         // ordered by path
     pub fn head_seq(&self) -> u64;                                          // 0 for an empty journal
     pub fn changes_since(&self, seq: u64, limit: usize) -> Result<ChangePage, StoreError>;
+    pub fn feed_info(&self) -> Result<(StoreConfig, u64), StoreError>;
+    pub fn feed_changes(&self, since: u64, limit: usize) -> Result<ChangePage, StoreError>;
     pub fn reconcile(&self) -> Result<Vec<Change>, StoreError>;
     pub fn subscribe(&self) -> std::sync::mpsc::Receiver<Change>;   // changes by this and other processes
     pub fn put_blob(&self, bytes: &[u8]) -> Result<Hash, StoreError>;
@@ -1772,7 +1774,11 @@ Errors are `{"error":{"code":"…","message":"…"}}`.
 | `PUT /api/v1/blobs/{sha256}` | bytes | 201 or 200 if present; 422 when the hash does not match |
 | `GET /api/v1/events` | | SSE: `hello {seq}`, `changed {seq}`, keep-alive comment every 15 s |
 
-The handlers are thin: they map to `Store::changes_since`, `read`, `write`, `delete` and the
+`info` and `changes` use `Store::feed_info` and `feed_changes`: short shared observations
+that refuse pending store operations and leave private files untouched. They sync unread
+journal bytes before publishing complete lines to the feed and subscribers, ignoring an
+unterminated tail until a writer can repair it. An independent watcher may still reconcile.
+The other handlers map to `read`, `write`, `delete` and the
 blob functions. `If-None-Match: *` is `Expect::Absent`. A doc that was deleted counts as absent.
 A missing or unknown token is a 401. A path that `DocPath::parse` rejects is a 404, answered
 before the file system is touched.

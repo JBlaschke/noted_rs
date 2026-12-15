@@ -179,6 +179,11 @@ fn reconcile_publishes_a_failed_sync_only_after_a_durable_retry() {
     FAIL_SYNC.set(true);
     assert!(matches!(store.reconcile(), Err(StoreError::Io(_))));
     for handle in [&store, &peer] {
+        assert!(matches!(handle.feed_info(), Err(StoreError::Io(_))));
+        assert!(matches!(
+            handle.feed_changes(head, 10),
+            Err(StoreError::Io(_))
+        ));
         assert!(matches!(handle.plan_head(), Err(StoreError::Io(_))));
         assert_eq!(handle.head_seq(), head);
     }
@@ -188,6 +193,8 @@ fn reconcile_publishes_a_failed_sync_only_after_a_durable_retry() {
     FAIL_SYNC.set(false);
     let journal = store.state_dir().join("changes.jsonl");
     let before_retry = fs::read(&journal).unwrap();
+    assert_eq!(peer.feed_info().unwrap().1, head + 2);
+    assert_eq!(peer.feed_changes(head, 10).unwrap().changes.len(), 2);
     // An editor can change this path again before the retry. Deliver both versions.
     fs::write(dir.path().join(created.as_str()), b"revised").unwrap();
     let retried = store.reconcile().unwrap();

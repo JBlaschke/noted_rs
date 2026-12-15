@@ -88,6 +88,8 @@ fn preview_after_outside_edit_preserves_both_stores_and_predicts_real_push() {
         }))
         .unwrap();
     output(root, &["clone", &server.url(), "clone"]);
+    // Bring the server's independent watcher cache up to date before either snapshot.
+    store.reconcile().unwrap();
     let local = root.join("clone");
     let doc = "noted.toml";
     let original = fs::read(local.join(doc)).unwrap();
@@ -114,6 +116,7 @@ fn preview_after_outside_edit_preserves_both_stores_and_predicts_real_push() {
     assert_eq!(fs::read(server_dir.join(doc)).unwrap(), draft);
     assert!(!sync_dir.join("inflight.json").exists());
 
+    store.reconcile().unwrap();
     runtime.block_on(server.shutdown()).unwrap();
     fs::write(local.join(doc), [draft.as_slice(), b"# offline\n"].concat()).unwrap();
     let before = snapshot(root);

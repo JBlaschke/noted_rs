@@ -31,6 +31,21 @@ impl Journal {
             .create(true)
             .truncate(false)
             .open(path)?;
+        self.tail(&mut file, true)?;
+        Ok(file)
+    }
+
+    /// Publish durable complete lines, leaving even a torn final line for a writer to repair.
+    pub(super) fn refresh_read_only(&mut self, root: &Path) -> io::Result<()> {
+        let path = fsio::file_path(root, Path::new(".noted/changes.jsonl"))?;
+        match File::open(path) {
+            Ok(mut file) => self.tail(&mut file, false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && self.offset == 0 => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn tail(&mut self, file: &mut File, repair: bool) -> io::Result<()> {
         let meta = file.metadata()?;
         #[cfg(unix)]
         if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
@@ -44,10 +59,10 @@ impl Journal {
         if meta.len() > self.offset {
             // A writer can die or get a sync error after writing complete lines. Under the
             // lock this tail is stable; make it durable before publishing any of its prefix.
-            sync_data(&file)?;
+            sync_data(file)?;
         }
         file.seek(SeekFrom::Start(self.offset))?;
-        let mut reader = BufReader::new(&mut file);
+        let mut reader = BufReader::new(file);
         let mut line = Vec::new();
         loop {
             line.clear();
@@ -56,8 +71,10 @@ impl Journal {
                 break;
             }
             if !line.ends_with(b"\n") {
-                reader.get_mut().set_len(self.offset)?;
-                reader.seek(SeekFrom::Start(self.offset))?;
+                if repair {
+                    reader.get_mut().set_len(self.offset)?;
+                    reader.seek(SeekFrom::Start(self.offset))?;
+                }
                 break;
             }
             let change: Change = serde_json::from_slice(&line)?;
@@ -67,7 +84,7 @@ impl Journal {
             self.offset += n as u64;
             self.record(&change);
         }
-        Ok(file)
+        Ok(())
     }
 
     fn record(&mut self, change: &Change) {
