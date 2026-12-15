@@ -3,6 +3,7 @@
 use axum::extract::{Path, State};
 use axum::response::Response;
 use serde::Deserialize;
+use std::collections::HashMap;
 
 use crate::app::AppState;
 use crate::auth::{CsrfForm, SignedIn};
@@ -75,20 +76,29 @@ impl WorkflowForm {
 }
 fn editor(user: &SignedIn, slug: &str, form: &WorkflowForm, version: Option<Hash>) -> Html {
     html! {
-        form data-draft method="post" action=(format!("/workflows/{slug}")) {
+        form.card.workflow-editor data-draft method="post" action=(format!("/workflows/{slug}")) {
             (layout::csrf_field(user)) input type="hidden" name="hash" value=[version];
+            p.page-muted { "Slug: " code { (slug) } }
             label { "Name" input name="name" value=(&form.name); }
             label { "Description" textarea name="description" { "\n" (&form.description) } }
+            h2 { "Stages" }
             @for i in 0..=form.stage_name.len().max(form.stage_description.len()) {
                 fieldset {
-                    legend { "Stage " (i + 1) }
+                    legend {
+                        @if i == form.stage_name.len().max(form.stage_description.len()) {
+                            "Add a stage"
+                        } @else { "Stage " (i + 1) }
+                    }
                     label { "Name" input name="stage_name" value=[form.stage_name.get(i)]; }
                     label { "Description" textarea name="stage_description" { "\n"
                         @if let Some(d) = form.stage_description.get(i) { (d) }
                     } }
                 }
             }
-            button { "Save workflow" }
+            div.page-actions {
+                button.btn { "Save workflow" }
+                a.btn.secondary href="/workflows" { "Cancel" }
+            }
         }
     }
 }
@@ -100,9 +110,10 @@ fn frame<'a>(user: &'a SignedIn, state: &AppState, title: &'a str) -> Layout<'a>
         store: state.dashboard(),
     }
 }
-/// A slug entered in the workflow chooser.
+/// The name and optional slug entered in the workflow chooser.
 #[derive(Deserialize)]
 pub struct WorkflowQuery {
+    name: Option<String>,
     slug: Option<String>,
 }
 fn validate_slug(slug: &str) -> Result<(), PageError> {
@@ -110,24 +121,114 @@ fn validate_slug(slug: &str) -> Result<(), PageError> {
         .map(|_| ())
         .map_err(|e| PageError::BadRequest(e.to_string()))
 }
-/// Lists workflows and opens the editor for a new slug.
+fn slug_from_name(name: &str) -> String {
+    name.split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase()
+}
+
+/// Lists workflows and opens the editor for a new workflow name.
 pub async fn list(
     State(state): State<AppState>,
     user: SignedIn,
     Query(query): Query<WorkflowQuery>,
 ) -> Result<Response, PageError> {
-    if let Some(slug) = query.slug {
-        validate_slug(&slug)?;
+    if let (None, Some(slug)) = (&query.name, &query.slug) {
+        validate_slug(slug)?;
         return Ok(Redirect::to(&format!("/workflows/{slug}")).into_response());
     }
-    let entries = state.blocking(|s, _| ops::list_workflows(s)).await?;
+    let name = query.name.as_deref().unwrap_or_default();
+    let explicit_slug = query.slug.as_deref().unwrap_or_default();
+    let mut message = None;
+    if query.name.is_some() {
+        let slug = if explicit_slug.is_empty() {
+            slug_from_name(name)
+        } else {
+            explicit_slug.to_owned()
+        };
+        message = if name.trim().is_empty() {
+            Some("enter a workflow name")
+        } else if let Ok(path) = DocPath::workflow(&slug) {
+            if state
+                .blocking(move |store, _| store.read(&path))
+                .await?
+                .is_some()
+            {
+                Some("a workflow already uses this slug; enter a different slug")
+            } else {
+                let form = WorkflowForm {
+                    name: name.to_owned(),
+                    ..WorkflowForm::default()
+                };
+                return Ok(layout::page(
+                    &frame(&user, &state, "New workflow"),
+                    editor(&user, &slug, &form, None),
+                )
+                .into_response());
+            }
+        } else {
+            Some("enter a slug with lowercase letters or digits separated by hyphens")
+        };
+    }
+    let index = state.index().await?;
+    let mut counts = HashMap::new();
+    for entry in index.entries() {
+        if let Some(slug) = entry
+            .todo
+            .as_ref()
+            .and_then(|todo| todo.workflow.as_deref())
+        {
+            *counts.entry(slug).or_insert(0usize) += 1;
+        }
+    }
+    let workflows = state
+        .blocking(|store, _| ops::list_workflows(store))
+        .await?;
     let content = html! {
-        ul { @for (slug, workflow) in entries { li { a href=(format!("/workflows/{slug}")) { (workflow.name) } } } }
-        form method="get" action="/workflows" {
-            label { "Workflow slug" input name="slug" required; } button { "Open editor" }
+        div.workflow-overview {
+            form.card.workflow-chooser method="get" action="/workflows" aria-labelledby="new-workflow" {
+                h2 id="new-workflow" { "New workflow" }
+                @if let Some(message) = message { p.errors role="alert" { (message) } }
+                label { "Name" input name="name" value=(name) required; }
+                label { "Slug (optional)" input name="slug" value=(explicit_slug) aria-describedby="slug-hint"; }
+                p.page-muted id="slug-hint" { "Leave blank to use the name." }
+                button.btn { "Continue to stages" }
+            }
+            section.workflow-list aria-label="Workflow templates" {
+                @for (slug, workflow) in workflows {
+                    @let count = counts.get(slug.as_str()).copied().unwrap_or_default();
+                    article.card.workflow-card {
+                        header {
+                            h2 { a href=(format!("/workflows/{slug}")) { (workflow.name) } }
+                            span.badge { (count) @if count == 1 { " todo" } @else { " todos" } }
+                        }
+                        @if let Some(description) = workflow.description { p.page-muted { (description) } }
+                        ol {
+                            @for stage in workflow.stages {
+                                li { span { (stage.name) }
+                                    @if let Some(description) = stage.description {
+                                        span.page-muted { (description) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     };
-    Ok(layout::page(&frame(&user, &state, "Workflows"), content).into_response())
+    let status = if message.is_some() {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::OK
+    };
+    Ok((
+        status,
+        layout::page(&frame(&user, &state, "Workflows"), content),
+    )
+        .into_response())
 }
 /// Shows an existing or new workflow.
 pub async fn show(
@@ -141,12 +242,18 @@ pub async fn show(
         .blocking(move |s, _| ops::load_workflow(s, &key))
         .await?;
     Ok(layout::page(
-        &frame(&user, &state, &slug),
+        &frame(
+            &user,
+            &state,
+            current
+                .as_ref()
+                .map_or("New workflow", |(workflow, _)| &workflow.name),
+        ),
         editor(
             &user,
             &slug,
             &WorkflowForm::from_current(current.as_ref()),
-            current.map(|(_, hash)| hash),
+            current.as_ref().map(|(_, hash)| *hash),
         ),
     )
     .into_response())
@@ -181,12 +288,14 @@ fn save_template(
             store: dashboard,
         };
         let content = html! {
-            p { (message) } h2 { "Submitted workflow" }
-            p { "Submitted version: " (form.hash.as_deref().unwrap_or("new workflow")) }
+            p.errors role="alert" { (message) } h2 { "Submitted workflow" }
+            p.page-muted { "Submitted version: " (form.hash.as_deref().unwrap_or("new workflow")) }
             (editor(user, slug, form, current.map(|(_,h)|*h)))
-            h2 { "Current workflow" }
-            @if let Some((workflow, _)) = current { pre { (String::from_utf8_lossy(&workflow.to_bytes())) } }
-            @else { p { "workflow does not exist" } }
+            section.card.workflow-comparison {
+                h2 { "Current workflow" }
+                @if let Some((workflow, _)) = current { pre { (String::from_utf8_lossy(&workflow.to_bytes())) } }
+                @else { p { "workflow does not exist" } }
+            }
         };
         (status, layout::page(&frame, content)).into_response()
     };

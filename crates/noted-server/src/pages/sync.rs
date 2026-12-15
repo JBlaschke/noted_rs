@@ -127,40 +127,47 @@ fn render(
             store: state.dashboard(),
         },
         html! {
-            @if let Some(message) = message { p role="alert" { (message) } }
-            dl {
-                dt { "Remote" } dd { (status.remote.as_deref().unwrap_or("None")) }
-                dt { "Last sync" }
-                dd {
-                    @if let Some(at) = status.last_sync { time datetime=(at) { (at) } }
-                    @else { "Never" }
+            @if let Some(message) = message { p.errors role="alert" { (message) } }
+            dl.sync-overview {
+                div.card {
+                    dt.page-muted { "Remote" }
+                    dd {
+                        (status.remote.as_deref().unwrap_or("None"))
+                        form method="post" action="/sync/run" {
+                            (layout::csrf_field(user))
+                            button.btn type="submit" { "Sync now" }
+                        }
+                    }
+                }
+                div.card {
+                    dt.page-muted { "Last sync" }
+                    dd {
+                        @if let Some(at) = status.last_sync { time datetime=(at) { (at) } }
+                        @else { "Never" }
+                    }
                 }
             }
-            form method="post" action="/sync/run" {
-                (layout::csrf_field(user))
-                button type="submit" { "Sync now" }
-            }
             @if let Some(report) = report { (sync_report(report)) }
-            section {
+            section.card.sync-detail {
                 h2 { "Pending paths (" (pending.len()) ")" }
-                @if pending.is_empty() { p { "No pending changes" } }
+                @if pending.is_empty() { p.page-muted { "No pending changes" } }
                 @else {
                     ul { @for path in pending { li { code { (path) } } } }
                 }
             }
-            section {
+            section.card.sync-detail {
                 h2 { "Parked conflicts (" (status.parked.len()) ")" }
-                @if status.parked.is_empty() { p { "No parked conflicts" } }
+                @if status.parked.is_empty() { p.page-muted { "No parked conflicts" } }
                 @else {
-                    p { "Restore replaces the current local document with the parked version. Sync again to send it to the remote." }
+                    p.page-muted { "Restore replaces the current local document with the parked version. Sync again to send it to the remote." }
                     ul {
                         @for conflict in &status.parked {
                             li {
                                 code { (conflict.path) } " · " time datetime=(conflict.at) { (conflict.at) }
                                 form method="post" action=(format!("/sync/conflicts/{}", conflict.id)) {
                                     (layout::csrf_field(user))
-                                    button type="submit" name="action" value="restore" { "Restore locally" }
-                                    button type="submit" name="action" value="drop" { "Drop" }
+                                    button.btn.secondary type="submit" name="action" value="restore" { "Restore locally" }
+                                    button.btn.secondary type="submit" name="action" value="drop" { "Drop" }
                                 }
                             }
                         }
@@ -173,9 +180,9 @@ fn render(
 
 fn sync_report(report: &SyncReport) -> Html {
     html! {
-        section {
+        section.card.sync-detail {
             h2 { "Sync report" }
-            dl {
+            dl.values {
                 dt { "Pulled" } dd { (report.pulled) }
                 dt { "Pushed" } dd { (report.pushed) }
                 dt { "Merged" } dd { (report.merged) }

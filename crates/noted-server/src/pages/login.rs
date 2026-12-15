@@ -122,12 +122,12 @@ fn form_page(store: layout::Dashboard, next: &str, message: Option<&str>) -> Htm
     layout::page(
         &frame,
         html! {
-            @if let Some(message) = message { p role="alert" { (message) } }
-            form method="post" action="/login" {
+            form.card.sign-in method="post" action="/login" {
+                @if let Some(message) = message { p.errors role="alert" { (message) } }
                 input type="hidden" name="next" value=(next);
                 label { "Name" input name="name" autocomplete="username" required; }
                 label { "Password" input type="password" name="password" autocomplete="current-password" required; }
-                button type="submit" { "Sign in" }
+                button.btn type="submit" { "Sign in" }
             }
         },
     )
