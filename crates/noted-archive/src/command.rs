@@ -24,14 +24,94 @@ mod supervision {
     }
 
     pub(super) fn stop(child: &mut Child) -> std::io::Result<()> {
+        stop_with(child, |group| {
+            rustix::io::retry_on_intr(|| kill_process_group(group, Signal::KILL))
+        })
+    }
+
+    fn stop_with(
+        child: &mut Child,
+        kill_group: impl FnOnce(Pid) -> rustix::io::Result<()>,
+    ) -> std::io::Result<()> {
         // Check that the leader is still our child before addressing its group.
-        let leader_exited = exited(child)?;
-        match rustix::io::retry_on_intr(|| kill_process_group(Pid::from_child(child), Signal::KILL))
-        {
+        exited(child)?;
+        match kill_group(Pid::from_child(child)) {
             Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
-            // Darwin reports EPERM when the group contains only its zombie leader.
-            Err(rustix::io::Errno::PERM) if cfg!(target_os = "macos") && leader_exited => Ok(()),
+            #[cfg(target_os = "macos")]
+            Err(rustix::io::Errno::PERM) => verify_denied_group_kill(child),
             Err(err) => Err(err.into()),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn verify_denied_group_kill(child: &mut Child) -> std::io::Result<()> {
+        // The leader may have exited between waitid and kill. Darwin reports EPERM
+        // for a zombie-only group, but also for live members we cannot signal.
+        let group = Pid::from_child(child);
+        if !exited(child)? {
+            // Group kill can miss an exiting leader before waitid reports it. Make
+            // sure we can stop the child itself before entering a blocking wait.
+            match rustix::io::retry_on_intr(|| rustix::process::kill_process(group, Signal::KILL)) {
+                Ok(()) | Err(rustix::io::Errno::SRCH) => (),
+                Err(err) => return Err(err.into()),
+            }
+        }
+        child.wait()?;
+        // Only query after reaping: the ID is no longer ours to signal. If the
+        // group disappeared with the leader, there is nothing left to stop.
+        if rustix::process::getpriority_pgrp(Some(group)) == Err(rustix::io::Errno::SRCH) {
+            return Ok(());
+        }
+        Err(rustix::io::Errno::PERM.into())
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn leader_exits_between_ownership_check_and_denied_group_kill() {
+            for keep_worker in [false, true] {
+                let mut reader = Command::new("/bin/sh");
+                reader
+                    .args(["-c", "read line; exit 23"])
+                    .stdin(Stdio::piped());
+                configure(&mut reader);
+                let mut leader = reader.spawn().unwrap();
+                let worker = keep_worker.then(|| {
+                    reader
+                        .process_group(Pid::from_child(&leader).as_raw_pid())
+                        .spawn()
+                        .unwrap()
+                });
+                let input = leader.stdin.take().unwrap();
+                assert!(!exited(&mut leader).unwrap());
+                let result = stop_with(&mut leader, |pid| {
+                    drop(input);
+                    let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+                    rustix::io::retry_on_intr(|| waitid(WaitId::Pid(pid), options)).unwrap();
+                    Err(rustix::io::Errno::PERM)
+                });
+                if let Some(mut worker) = worker {
+                    worker.wait().unwrap(); // Closes the worker's stdin.
+                    assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+                } else {
+                    result.unwrap();
+                }
+                assert_eq!(leader.wait().unwrap().code(), Some(23));
+            }
+        }
+
+        #[test]
+        fn denied_group_kill_before_leader_is_waitable() {
+            use std::os::unix::process::ExitStatusExt;
+
+            let mut reader = Command::new("/bin/sh");
+            reader.args(["-c", "read line"]).stdin(Stdio::piped());
+            configure(&mut reader);
+            let mut leader = reader.spawn().unwrap();
+            stop_with(&mut leader, |_| Err(rustix::io::Errno::PERM)).unwrap();
+            assert_eq!(leader.wait().unwrap().signal(), Some(Signal::KILL.as_raw()));
         }
     }
 }
@@ -89,10 +169,8 @@ pub(crate) fn run(
             std::thread::sleep(remaining.min(Duration::from_millis(10)));
         }
     })();
-    let stopped = supervision::stop(&mut child);
-    let status = child.wait();
-    stopped?;
-    let status = status?;
+    supervision::stop(&mut child)?;
+    let status = child.wait()?;
     result?;
     if !status.success() {
         return Err(ArchiveError::Command(status.to_string()));
