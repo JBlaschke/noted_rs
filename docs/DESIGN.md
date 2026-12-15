@@ -1400,7 +1400,8 @@ impl AppState {
     pub fn new(cfg: &ServeConfig) -> anyhow::Result<AppState>;           // checks D18, builds the index; binds nothing
     pub fn store(&self) -> &Store;                                       // use it only inside `blocking`
     pub fn config(&self) -> &ServerConfig;
-    pub fn index(&self) -> Arc<Index>;
+    pub async fn index(&self) -> Result<Arc<Index>, StoreError>;          // fresh through the journal head; D19
+    pub fn dashboard(&self) -> pages::layout::Dashboard;                // store name and remote navigation
     pub async fn blocking<T, F>(&self, f: F) -> T
         where F: FnOnce(&Store, &Index) -> T + Send + 'static, T: Send + 'static;   // D19
     pub fn has_remote(&self) -> bool;
@@ -1411,7 +1412,7 @@ impl AppState {
 }
 pub fn routes() -> Router<AppState>;      // every route of §7.1 and §10.2; complete since WP-00
 pub fn router(state: AppState) -> Router; // routes + state + the layers of §10.1
-pub async fn root() -> Redirect;                                         // GET /  →  /tree
+pub async fn root() -> Redirect;                                         // GET /  →  /board
 pub async fn healthz(State(state): State<AppState>) -> Response;         // GET /healthz
 
 // auth.rs
@@ -1459,15 +1460,29 @@ pub async fn put_blob(State<AppState>, Bearer, WirePath, Body) -> Result<Respons
 pub async fn events(State<AppState>, Bearer) -> Result<Response, ApiError>;
 
 // pages/layout.rs
-pub enum Tab { Tree, Todos, Search, Sync, Workflows, Add }               // Copy
+pub enum Tab { Board, Tree, Todos, Search, Sync, Workflows, Add }               // Copy
+pub struct Dashboard { pub name: Arc<str>, pub has_remote: bool }
 pub struct Layout<'a> { pub title: &'a str, pub tab: Option<Tab>,
-                        pub user: Option<&'a SignedIn>, pub has_remote: bool }
+                        pub user: Option<&'a SignedIn>, pub store: Dashboard }
 pub fn page(layout: &Layout<'_>, content: maud::Html) -> maud::Html;    // the frame of §10.3
 pub fn csrf_field(user: &SignedIn) -> maud::Html;
 pub fn progress(progress: Progress) -> maud::Html;
+pub enum BoardState { NotStarted, InProgress, Blocked, Done, Cancelled }
+pub fn board_state(entry: &Entry) -> Option<BoardState>;                // None for a note
+pub fn state_words(state: BoardState) -> &'static str;
+pub fn stage_words(status: StageStatus) -> &'static str;
+pub fn state_badge(state: BoardState) -> maud::Html;
+pub fn stage_badge(status: StageStatus) -> maud::Html;
+pub fn kind_glyph(kind: Kind) -> maud::Html;
+pub fn item_ref(index: &Index, entry: &Entry) -> maud::Html;
+pub fn breadcrumb(index: &Index, id: &ItemId, title: &str) -> maud::Html;
+pub fn tags(values: &[String]) -> maud::Html;
+pub fn due_date(due: Option<jiff::civil::Date>, today: jiff::civil::Date) -> maud::Html;
+pub fn card(content: maud::Html) -> maud::Html;
+pub fn filter_pill(href: &str, label: &str, current: bool) -> maud::Html;
 pub enum PageError { NotFound, BadRequest(String), Op(OpError), Store(StoreError),
                      Sync(SyncError), Archive(ArchiveError) }            // IntoResponse: an error page
-pub fn not_implemented(what: &str) -> Response;                          // 501; the body of a stub handler
+pub fn not_implemented(what: &str, tab: Tab, store: Dashboard) -> Response;                          // 501; the body of a stub handler
 ```
 
 The page handlers. Each is
@@ -1484,6 +1499,7 @@ validation and stale comparisons (DATA-2, CONF-1).
 | `pages::login` | `login_form` | `GET /login` | no `SignedIn`; `Query<LoginQuery>` (`next`) |
 | | `login` | `POST /login` | no `SignedIn`; `Request` (check origin, then extract `axum::Form<LoginForm>`: `name`, `password`, `next`) |
 | | `logout` | `POST /logout` | `HeaderMap` (identifies the cookie to revoke), `CsrfForm<NoFields>` |
+| `pages::board` | `board` | `GET /board` | WP-81 adds the filters; initially a framed 501 |
 | `pages::tree` | `tree` | `GET /tree` | |
 | | `subtree` | `GET /tree/{id}` | `Path<String>` |
 | `pages::item` | `show` | `GET /items/{id}` | `Path<String>` |
@@ -1496,6 +1512,7 @@ validation and stale comparisons (DATA-2, CONF-1).
 | | `add_resource` | `POST /items/{id}/resources` | `Path<String>`, `CsrfForm<ResourceForm>` (`hash`, `url`, `title`, `archive`); body by WP-52 |
 | | `archive_resource` | `POST /items/{id}/resources/{rid}/archive` | `Path<(String, String)>`, `CsrfForm<ArchiveForm>` (`hash`); body by WP-52 |
 | `pages::todos` | `list` | `GET /todos` | `Query<TodosQuery>` (`view`, `tag`, `workflow`, `q`, `sort`) |
+| | `advance` | `POST /items/{id}/advance` | WP-81 adds the versioned action; initially a CSRF-checked 501 |
 | | `set_stage` | `POST /items/{id}/stages/{sid}` | `Path<(String, String)>`, `HeaderMap`, `CsrfForm<StageForm>` (`hash`, `status`) |
 | | `edit_stages` | `POST /items/{id}/stages` | `Path<String>`, `CsrfForm<StagesForm>` (`hash`, `action` = `add`, `rename`, `note`, `up`, `down` or `remove`, `stage`, `text`) |
 | | `set_state` | `POST /items/{id}/state` | `Path<String>`, `CsrfForm<StateForm>` (`hash`, `action` = `cancel` or `reopen`) |

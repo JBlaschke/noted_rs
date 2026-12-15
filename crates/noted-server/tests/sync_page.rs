@@ -195,8 +195,8 @@ async fn authoritative_dashboard_has_no_sync_tab_or_routes() {
         vec![],
     ));
     let tree = page(request(&app, "GET", "/tree", "", "").await).await;
-    assert!(!tree.select(".tab-bar a[href='/sync']").exists());
-    assert!(tree.select(".tab-bar a[href='/workflows']").exists());
+    assert!(!tree.select("header a[href='/sync']").exists());
+    assert!(tree.select("header a[href='/workflows']").exists());
     for (method, path) in [
         ("GET", "/sync"),
         ("POST", "/sync/run"),
@@ -283,7 +283,7 @@ async fn served_clone_runs_sync_and_resolves_conflicts_with_native_forms() {
     let status = page(request(&app, "GET", "/sync", cookie, "").await).await;
     assert!(
         status
-            .select(".tab-bar a[href='/sync'][aria-current=page]")
+            .select("header a[href='/sync'][aria-current=page]")
             .exists()
     );
     assert!(status.select("dd").text().contains(REMOTE_URL));

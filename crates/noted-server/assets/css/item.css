@@ -1,0 +1,4 @@
+.item-editor { display: grid; align-items: stretch; max-width: 46rem; }
+.markdown { max-width: 75ch; overflow: auto; }
+.table-scroll { overflow-x: auto; }
+.table-hint { font-size: .875rem; margin-bottom: .25rem; }

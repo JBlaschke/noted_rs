@@ -47,7 +47,7 @@ pub async fn search(
         title: "Search",
         tab: Some(Tab::Search),
         user: Some(&user),
-        has_remote: state.has_remote(),
+        store: state.dashboard(),
     };
     let content = html! {
         form method="get" action="/search" role="search" {

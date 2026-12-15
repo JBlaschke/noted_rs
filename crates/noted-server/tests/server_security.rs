@@ -170,7 +170,7 @@ async fn hosts_headers_assets_health_and_no_remote_routes() {
         send(&app, get("/"), "", StatusCode::SEE_OTHER)
             .await
             .headers()[header::LOCATION],
-        "/tree"
+        "/board"
     );
     send(&app, get("/sync"), "", StatusCode::NOT_FOUND).await;
     send(&app, get("/static/missing"), "", StatusCode::NOT_FOUND).await;
@@ -811,7 +811,8 @@ async fn events_deliver_writes_from_an_independent_store_handle() {
     };
     // This write lands between initial indexing and starting the router's feed.
     let (id, _) =
-        noted_core::ops::create_item(&other, &state.index(), new_item, "fixture").unwrap();
+        noted_core::ops::create_item(&other, &state.index().await.unwrap(), new_item, "fixture")
+            .unwrap();
     let app = router(state.clone());
     let res = send(&app, get("/events"), "", StatusCode::OK).await;
     let mut body = res.into_body().into_data_stream();
@@ -839,7 +840,7 @@ async fn events_deliver_writes_from_an_independent_store_handle() {
     })
     .await
     .unwrap();
-    assert!(state.index().get(&id).is_some());
+    assert!(state.index().await.unwrap().get(&id).is_some());
 }
 
 #[tokio::test]

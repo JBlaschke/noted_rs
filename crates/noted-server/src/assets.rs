@@ -21,7 +21,14 @@ pub const ASSETS: [Asset; 4] = [
     Asset {
         name: "app.css",
         media_type: "text/css; charset=utf-8",
-        bytes: include_bytes!("../assets/app.css"),
+        bytes: concat!(
+            include_str!("../assets/css/base.css"),
+            include_str!("../assets/css/board.css"),
+            include_str!("../assets/css/item.css"),
+            include_str!("../assets/css/tree.css"),
+            include_str!("../assets/css/pages.css"),
+        )
+        .as_bytes(),
     },
     Asset {
         name: "app.js",

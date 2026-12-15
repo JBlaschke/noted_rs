@@ -182,7 +182,7 @@ async fn resource_post(
     };
     let host = state.config().archive.clone();
     let fetcher = state.fetcher();
-    let remote = state.has_remote();
+    let dashboard = state.dashboard();
     state.blocking(move |store, _| {
         let _permit = permit;
         let raw_hash = match &action {
@@ -193,7 +193,7 @@ async fn resource_post(
             if !raw_hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) {
                 return Err(PageError::NotFound);
             }
-            Ok(page(layout::Tab::Tree, "Deleted item", &user, remote, StatusCode::CONFLICT, html! {
+            Ok(page(layout::Tab::Tree, "Deleted item", &user, dashboard.clone(), StatusCode::CONFLICT, html! {
                 p role="alert" {
                     @if added { "Link added before deletion. " }
                     "This item no longer exists. Copy the submitted data below to recover it."
@@ -259,7 +259,7 @@ async fn resource_post(
             ResourceAction::Add(f) if !added => resource_form(&user, id, hash, f),
             _ => action.submitted(),
         };
-        Ok(page(layout::Tab::Tree, &item.title, &user, remote, issue.0, html!{
+        Ok(page(layout::Tab::Tree, &item.title, &user, dashboard, issue.0, html!{
             p role="alert" { @if added {"link added; "} (issue.1) }
             h2 {"Submitted"} (submitted) p {"Version: " (raw_hash.as_deref().unwrap_or_default())}
             h2 {"Current"} (detail(&Index::build(store)?, &item, hash, &user, &item.parent.map(|p| p.to_string()).unwrap_or_default()))
@@ -301,7 +301,7 @@ fn page(
     tab: layout::Tab,
     title: &str,
     user: &SignedIn,
-    remote: bool,
+    dashboard: layout::Dashboard,
     status: StatusCode,
     content: Html,
 ) -> Response {
@@ -311,7 +311,7 @@ fn page(
             &layout::Layout {
                 title,
                 user: Some(user),
-                has_remote: remote,
+                store: dashboard,
                 tab: Some(tab),
             },
             content,
@@ -441,14 +441,14 @@ fn actions(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination:
         ),
     ];
     html! {
-        section.item-actions {
+        section.item-actions data-item-actions {
             h2 { "Organize" }
             a href={(path) "/edit"} { "Edit item" } " "
             a href={"/items/new?parent=" (item.id)} { "Add child" } " "
             a href={"/tree/" (item.id)} { "Browse subtree" }
             @for (action, peer) in ["up", "down"].into_iter().zip(peers(index, item)) {
                 @if let Some(peer) = peer {
-                    form method="post" action={(path) "/move"} {
+                    form data-protect-focus method="post" action={(path) "/move"} {
                         (fields(user, hash))
                         input type="hidden" name="neighbour" value=(peer);
                         input type="hidden" name="parent" value=(item.parent.map(|p| p.to_string()).unwrap_or_default());
@@ -456,14 +456,14 @@ fn actions(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination:
                     }
                 }
             }
-            form method="post" action={(path) "/move"} {
+            form data-protect-focus method="post" action={(path) "/move"} {
                 (fields(user, hash))
                 label { "New parent" (parent_select(index, destination)) }
                 button name="action" value="to" { "Move" }
             }
             @for (name, mode, caption) in confirmations {
                 @let ids = affected(index, item.id, mode);
-                details {
+                details data-protect-open {
                     summary { (caption) }
                     p { "Affected items:" } (links(index, &ids))
                     form method="post" action={(path) "/delete"} {
@@ -485,42 +485,33 @@ fn detail(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination: 
         },
     );
     html! {
-        div.tree-layout {
-            aside.tree-sidebar { (tree::browser(index, None)) }
-            article.item-content {
-                nav aria-label="Breadcrumb" {
-                    a href="/tree" { "Tree" }
-                    @for e in index.ancestors(&item.id).iter().filter_map(|id| index.get(id)) {
-                        " / " (tree::item_link(e))
-                    }
-                    " / " (&item.title)
-                }
-                h2 { (&item.title) } p { (item.tags.join(", ")) }
-                @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
-                @let subtree = index.rollup(&item.id);
-                @if subtree.total != 0 {
-                    label.progress-label.subtree-progress { "This subtree: " (layout::progress(subtree)) }
-                }
-                (todos::stage_controls(user, item, hash))
-                section.markdown { (Html::from_already_escaped(markdown)) }
-                h2 { "Resources" }
-                ul.resources { @for r in &item.resources {
-                    li {
-                        @if let Ok(url) = url::Url::parse(&r.url) && matches!(url.scheme(), "http" | "https") {
-                            a href=(url.as_str()) { (r.title.as_deref().unwrap_or(&r.url)) }
-                        } @else { (&r.url) }
-                        @if let Some(note) = &r.note { " " (note) }
-                        @if let Some(archive) = r.archive { " " a href={"/blobs/" (archive)} { "archived copy" } }
-                        form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/archive"} {
-                            (fields(user, hash)) button { "Archive link" }
-                        }
-                    }
-                } }
-                (resource_form(user, item.id, hash, &ResourceForm::default()))
-                section.backlinks { h2 { "Backlinks" } (links(index, index.backlinks(&item.id))) }
-                section.children { h2 { "Children" } (links(index, index.children(&item.id))) }
-                (actions(index, item, hash, user, destination))
+        article.item-content.card data-item=(item.id) {
+            (layout::breadcrumb(index, &item.id, &item.title))
+            p { (item.tags.join(", ")) }
+            @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
+            @let subtree = index.rollup(&item.id);
+            @if subtree.total != 0 {
+                label.progress-label.subtree-progress data-subtree-progress { "This subtree: " (layout::progress(subtree)) }
             }
+            (todos::stage_controls(user, item, hash))
+            section.markdown { (Html::from_already_escaped(markdown)) }
+            h2 { "Resources" }
+            ul.resources { @for r in &item.resources {
+                li {
+                    @if let Ok(url) = url::Url::parse(&r.url) && matches!(url.scheme(), "http" | "https") {
+                        a href=(url.as_str()) { (r.title.as_deref().unwrap_or(&r.url)) }
+                    } @else { (&r.url) }
+                    @if let Some(note) = &r.note { " " (note) }
+                    @if let Some(archive) = r.archive { " " a href={"/blobs/" (archive)} { "archived copy" } }
+                    form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/archive"} {
+                        (fields(user, hash)) button { "Archive link" }
+                    }
+                }
+            } }
+            (resource_form(user, item.id, hash, &ResourceForm::default()))
+            section.backlinks { h2 { "Backlinks" } (links(index, index.backlinks(&item.id))) }
+            section.children { h2 { "Children" } (links(index, index.children(&item.id))) }
+            (actions(index, item, hash, user, destination))
         }
     }
 }
@@ -531,7 +522,7 @@ pub async fn show(
     Path(raw): Path<String>,
 ) -> Result<Response, PageError> {
     let id = id(&raw)?;
-    let remote = state.has_remote();
+    let dashboard = state.dashboard();
     state
         .blocking(move |store, _| {
             let index = Index::build(store)?;
@@ -540,7 +531,7 @@ pub async fn show(
                 layout::Tab::Tree,
                 &item.title,
                 &user,
-                remote,
+                dashboard,
                 StatusCode::OK,
                 detail(
                     &index,
@@ -611,7 +602,7 @@ fn editor(
                 h2 { "Submitted draft" } p { "Submitted version: " (form.hash.as_deref().unwrap_or("missing")) }
             }
         }
-        form.item-editor action=(target) method="post" {
+        form.item-editor data-draft action=(target) method="post" {
             (layout::csrf_field(user))
             @if let Some((_, hash)) = current { input type="hidden" name="hash" value=(hash); }
             @else {
@@ -643,7 +634,7 @@ pub async fn new_form(
         layout::Tab::Add,
         "New item",
         &user,
-        state.has_remote(),
+        state.dashboard(),
         StatusCode::OK,
         editor(&form, None, &user, &index, None),
     ))
@@ -660,7 +651,7 @@ pub async fn edit_form(
         layout::Tab::Tree,
         "Edit item",
         &user,
-        state.has_remote(),
+        state.dashboard(),
         StatusCode::OK,
         editor(
             &edit_values(&item, hash),
@@ -733,7 +724,7 @@ pub async fn create(
     user: SignedIn,
     CsrfForm(form): CsrfForm<ItemForm>,
 ) -> Result<Response, PageError> {
-    let remote = state.has_remote();
+    let dashboard = state.dashboard();
     state
         .blocking(move |s, _| {
             let index = Index::build(s)?;
@@ -748,7 +739,7 @@ pub async fn create(
                 layout::Tab::Add,
                 "New item",
                 &user,
-                remote,
+                dashboard,
                 issue.0,
                 editor(&form, None, &user, &index, Some(&issue)),
             ))
@@ -773,7 +764,7 @@ fn save_edit(
     id: ItemId,
     form: &ItemForm,
     user: &SignedIn,
-    remote: bool,
+    dashboard: layout::Dashboard,
 ) -> Result<Response, PageError> {
     let (item, hash) = load(s, id)?;
     let issue = match expected(&form.hash, hash).and_then(|h| Ok((h, patch(form, &item)?))) {
@@ -790,7 +781,7 @@ fn save_edit(
         layout::Tab::Tree,
         "Edit item",
         user,
-        remote,
+        dashboard,
         issue.0,
         editor(
             form,
@@ -810,12 +801,12 @@ pub async fn update(
     CsrfForm(form): CsrfForm<ItemForm>,
 ) -> Result<Response, PageError> {
     let id = id(&raw)?;
-    let remote = state.has_remote();
+    let dashboard = state.dashboard();
     state
         .blocking(move |s, _| {
-            match save_edit(s, id, &form, &user, remote) {
+            match save_edit(s, id, &form, &user, dashboard.clone()) {
                 Err(PageError::NotFound) if form.hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) => {
-                    Ok(page(layout::Tab::Tree, "Edit item", &user, remote, StatusCode::CONFLICT, html! {
+                    Ok(page(layout::Tab::Tree, "Edit item", &user, dashboard, StatusCode::CONFLICT, html! {
                         p role="alert" { "This item no longer exists. Copy your draft below to recover it." }
                         p { "Submitted version: " (form.hash.as_deref().unwrap_or("missing")) }
                         fieldset { legend { "Submitted draft" } (draft_fields(&form, true)) }
@@ -861,7 +852,7 @@ fn action_error(
     s: &Store,
     id: ItemId,
     user: &SignedIn,
-    remote: bool,
+    dashboard: layout::Dashboard,
     error: ActionError<'_>,
 ) -> Result<Response, PageError> {
     let (item, hash) = load(s, id)?;
@@ -870,7 +861,7 @@ fn action_error(
         layout::Tab::Tree,
         &item.title,
         user,
-        remote,
+        dashboard,
         error.issue.0,
         html! {p role="alert"{(error.issue.1)} p {"Submitted: " (error.submitted)} (detail(&index,&item,hash,user,error.destination))},
     ))
@@ -881,7 +872,7 @@ fn save_move(
     id: ItemId,
     form: &MoveForm,
     user: &SignedIn,
-    remote: bool,
+    dashboard: layout::Dashboard,
 ) -> Result<Response, PageError> {
     let (item, hash) = load(s, id)?;
     let issue =
@@ -898,7 +889,7 @@ fn save_move(
         s,
         id,
         user,
-        remote,
+        dashboard,
         ActionError {
             issue,
             submitted: format!(
@@ -920,11 +911,11 @@ pub async fn move_item(
     CsrfForm(form): CsrfForm<MoveForm>,
 ) -> Result<Response, PageError> {
     let id = id(&raw)?;
-    let remote = state.has_remote();
+    let dashboard = state.dashboard();
     state
         .blocking(move |s, _| {
             let index = Index::build(s)?;
-            match save_move(s, &index, id, &form, &user, remote) {
+            match save_move(s, &index, id, &form, &user, dashboard.clone()) {
                 Err(PageError::NotFound)
                     if form
                         .hash
@@ -935,7 +926,7 @@ pub async fn move_item(
                         layout::Tab::Tree,
                         "Move item",
                         &user,
-                        remote,
+                        dashboard,
                         StatusCode::CONFLICT,
                         html! {
                             p role="alert" { "This item no longer exists. The move was not saved." }
@@ -960,7 +951,7 @@ pub async fn delete(
     CsrfForm(form): CsrfForm<DeleteForm>,
 ) -> Result<Response, PageError> {
     let id = id(&raw)?;
-    let remote = state.has_remote();
+    let dashboard = state.dashboard();
     state
         .blocking(move |s, _| {
             let index = Index::build(s)?;
@@ -992,7 +983,7 @@ pub async fn delete(
                 s,
                 id,
                 &user,
-                remote,
+                dashboard,
                 ActionError {
                     issue,
                     submitted: form.mode,

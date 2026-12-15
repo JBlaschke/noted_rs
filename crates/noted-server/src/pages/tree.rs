@@ -1,4 +1,4 @@
-//! Tree navigation shared by the browser and item sidebar.
+//! Tree navigation for the full store or a subtree.
 use crate::app::AppState;
 use crate::auth::SignedIn;
 use crate::pages::layout::{self, Layout, PageError, Tab};
@@ -27,7 +27,7 @@ fn branches(index: &Index, roots: &[ItemId]) -> Html {
         if children.is_empty() {
             out.push_str(&html! {li {(label)}}.into_string());
         } else {
-            out.push_str("<li><details id=\"tree-");
+            out.push_str("<li><details data-tree-node id=\"tree-");
             out.push_str(&id.to_string());
             out.push_str("\" open><summary>");
             out.push_str(&label.into_string());
@@ -41,7 +41,7 @@ fn branches(index: &Index, roots: &[ItemId]) -> Html {
 }
 
 pub(super) fn browser(index: &Index, root: Option<ItemId>) -> Html {
-    html! { nav.tree-browser aria-label="Item tree" {
+    html! { nav.tree-browser.card aria-label="Item tree" {
         (branches(index, root.as_ref().map(std::slice::from_ref).unwrap_or(index.roots())))
         @if root.is_none() && !index.lost().is_empty() { h2 {"Lost and found"} (branches(index,index.lost())) }
         @if root.is_none() && !index.unreadable().is_empty() { h2 {"Unreadable items"} ul { @for bad in index.unreadable() { li {(bad.path) ": " (bad.error)} } } }
@@ -62,7 +62,7 @@ async fn page(
             title: "Tree",
             tab: Some(Tab::Tree),
             user: Some(&user),
-            has_remote: state.has_remote(),
+            store: state.dashboard(),
         },
         browser(&index, root),
     )

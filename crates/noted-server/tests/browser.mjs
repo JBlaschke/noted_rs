@@ -61,18 +61,22 @@ async function tab() {
 const measure = `(() => {
   const controls = [...document.querySelectorAll('button,input:not([type=hidden]),select,textarea,summary,a[href]')]
     .filter(el => el.checkVisibility());
-  const rects = controls.map(el => el.getBoundingClientRect());
-  const tabs = [...document.querySelectorAll('.tab-bar a')];
+  const native = el => el.matches('input:is([type=checkbox],[type=radio])');
+  const rects = controls.map(el => (native(el) ? el.closest('label') : el).getBoundingClientRect());
+  const checkboxes = controls.filter(native).every(el => {
+    const {width,height} = el.getBoundingClientRect(); return width < 24 && height < 24;
+  });
+  const tabs = [...document.querySelectorAll('.tab-bar a')].filter(el => el.checkVisibility());
   const main = document.querySelector('main');
-  return {width: document.documentElement.scrollWidth, overflow: main.scrollWidth - main.clientWidth,
+  return {checkboxes, coarse: matchMedia('(pointer:coarse)').matches, width: document.documentElement.scrollWidth, overflow: main.scrollWidth - main.clientWidth,
     minWidth: Math.min(...rects.map(r => r.width)), minHeight: Math.min(...rects.map(r => r.height)),
-    tabs: tabs.length === (location.pathname === '/login' ? 0 : 5) && tabs.every(a => {const r = a.getBoundingClientRect(); return a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}),
+    tabs: tabs.length === (location.pathname === '/login' || innerWidth >= 900 ? 0 : 5) && tabs.every(a => {const r = a.getBoundingClientRect(); return a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}),
     fonts: controls.filter(el => el.matches('input,select,textarea')).every(el => parseFloat(getComputedStyle(el).fontSize) >= 16)};
 })()`;
 const item = '/items/01M9SY6DNVZS8JAG15ZS5YMNRZ';
 const action = `${item}/stages/p7m2xa`;
 const select = `document.querySelector('form[action="${action}"] select')`;
-const hash = `document.querySelector('.item-editor [name=hash]').value`;
+const hash = `document.querySelector('form[data-draft] [name=hash]').value`;
 try {
   await mkdir(output, {recursive: true});
   const phone = await tab();
@@ -85,11 +89,11 @@ try {
   assert.ok(originalBody.startsWith('\nleft\0') && originalBody.includes('\rsolo\r\n'));
   const bodyPath = '/items/' + bodyId;
   await phone.go(bodyPath + '/edit');
-  await phone.js(`document.querySelector('[name=title]').value = 'Body byte check'; document.querySelector('.item-editor button').click()`);
-  await phone.until(`document.querySelector('.item-content h2')?.textContent === 'Body byte check'`);
+  await phone.js(`document.querySelector('[name=title]').value = 'Body byte check'; document.querySelector('form[data-draft] button').click()`);
+  await phone.until(`document.querySelector('main h1')?.textContent === 'Body byte check'`);
   assert.equal(await storedBody(), originalBody);
   await phone.go(bodyPath + '/edit');
-  await phone.js(`const body = document.querySelector('textarea'); body.value = body.value.replace('\\\\0', '�'); document.querySelector('.item-editor button').click()`);
+  await phone.js(`const body = document.querySelector('textarea'); body.value = body.value.replace('\\\\0', '�'); document.querySelector('form[data-draft] button').click()`);
   await phone.until(`location.pathname === '${bodyPath}'`);
   assert.equal(await storedBody(), originalBody.replace('\0', '�').replace(/\r\n?/g, '\n'));
   await phone.go(bodyPath + '/edit');
@@ -97,9 +101,10 @@ try {
   const wideTable = [columns, columns.map(() => '---'), columns.map(c => '[' + c + '](/tree)')]
     .map(row => '| ' + row.join(' | ') + ' |').join('\n');
   await phone.js(`document.querySelector('[name=title]').value = 'unbroken'.repeat(22);
-    document.querySelector('textarea').value = ${JSON.stringify(wideTable)}; document.querySelector('.item-editor button').click()`);
+    document.querySelector('textarea').value = ${JSON.stringify(wideTable)}; document.querySelector('form[data-draft] button').click()`);
   await phone.until(`location.pathname === '${bodyPath}' && document.querySelector('.markdown table')`);
   await phone.send('Emulation.setDeviceMetricsOverride', {width: 320, height: 844, deviceScaleFactor: 1, mobile: true});
+  await phone.send('Emulation.setTouchEmulationEnabled', {enabled: true});
   const table = await phone.js(`(() => {
     const region = document.querySelector('.table-scroll');
     region.focus(); region.scrollLeft = region.scrollWidth;
@@ -116,21 +121,25 @@ try {
     for (const scheme of ['light', 'dark']) {
       await phone.send('Emulation.setDeviceMetricsOverride', {width, height: 844, deviceScaleFactor: 1, mobile: true});
       await phone.send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: scheme}]});
-      for (const path of ['/login', '/tree', '/todos', '/workflows/new-user-account', item + '/edit', item]) {
-        await phone.go(path);
-        await phone.js(`document.querySelectorAll('details').forEach(el => el.open = true)`);
-        const m = await phone.js(measure);
-        assert.ok(m.width === width && m.overflow === 0 && m.minWidth >= 44 && m.minHeight >= 44 && m.tabs && m.fonts,
-          `${path} ${width}/${scheme}: ${JSON.stringify(m)}`);
+      for (const touch of [false, true]) {
+        await phone.send('Emulation.setTouchEmulationEnabled', {enabled: touch});
+        const minimum = touch ? 44 : 24;
+        for (const path of ['/login', '/board', '/tree', '/todos', '/search', '/workflows/new-user-account', item + '/edit', item]) {
+          await phone.go(path);
+          await phone.js(`document.querySelectorAll('details').forEach(el => el.open = true)`);
+          const m = await phone.js(measure);
+          assert.ok(m.width === width && m.overflow === 0 && m.coarse === touch && m.minWidth >= minimum &&
+            m.minHeight >= minimum && m.tabs && (!touch || m.fonts) && m.checkboxes,
+            `${path} ${width}/${scheme}/${touch}: ${JSON.stringify(m)}`);
+        }
       }
-      assert.ok(await phone.js(width < 900 ? `!document.querySelector('.tree-sidebar').checkVisibility()` :
-        `document.querySelector('.tree-sidebar').getBoundingClientRect().right <= document.querySelector('.item-content').getBoundingClientRect().left`));
+      assert.equal(await phone.js(`document.querySelector('.tree-sidebar')`), null);
       const image = await phone.send('Page.captureScreenshot');
       await writeFile(`${output}/${width}-${scheme}.png`, Buffer.from(image.data, 'base64'));
       const status = scheme === 'light' ? 'blocked' : 'in_progress';
       await phone.js(`${select}.value='${status}'; ${select}.form.querySelector('button').click()`);
       await phone.until(`${select}?.selectedOptions[0].defaultSelected && ${select}.value === '${status}'`);
-      console.log(`${width}/${scheme}: width ${width}, controls >=44x44, tabs reachable, native POST ${status}`);
+      console.log(`${width}/${scheme}: width ${width}, fine targets >=24x24, touch targets >=44x44, navigation reachable, native POST ${status}`);
     }
   }
 
@@ -147,18 +156,21 @@ try {
   const timeOrigin = await phone.js('performance.timeOrigin');
   await phone.js(`document.querySelector('form[action="${action}"] button[name=status]').click()`);
   await phone.until(`${select}?.value === 'done'`);
-  await phone.until(`document.querySelector('.tree-sidebar progress').value === 9`);
+  await phone.until(`document.querySelector('[data-subtree-progress] progress').value === 2`);
   await list.until(`${select} === null`);
   assert.equal(await phone.js('performance.timeOrigin'), timeOrigin);
   assert.ok(await phone.js(`Array.from(document.querySelectorAll('.item-content input[name=hash]')).every(el => el.value === ${select}.form.elements.hash.value && el.value !== '${observed}')`));
-  assert.equal(await phone.js(`document.querySelector('.todo-stages progress').value`), 2);
-  assert.equal(await phone.js(`document.querySelector('.tree-sidebar progress').value`), 9);
+  assert.equal(await phone.js(`document.querySelector('[data-stages] progress').value`), 2);
+  // The tree roll-up is now on the Tree page rather than in an item sidebar.
+  const tree = await tab();
+  await tree.go('/tree');
+  assert.equal(await tree.js(`document.querySelector('[data-tree-node] progress').value`), 9);
   await edit.until(`document.querySelector('[role=status]')?.textContent.includes('changed elsewhere')`);
   assert.equal(await edit.js(hash), observed);
   assert.equal(await edit.js('title.value'), 'Browser draft');
-  await edit.js(`document.querySelector('.item-editor button').click()`);
+  await edit.js(`document.querySelector('form[data-draft] button').click()`);
   await edit.until(`performance.getEntriesByType('navigation')[0].responseStatus === 409`);
-  assert.equal(await edit.js(`document.querySelector('.item-editor [name=title]').value`), 'Browser draft');
+  assert.equal(await edit.js(`document.querySelector('form[data-draft] [name=title]').value`), 'Browser draft');
   console.log('Done POST updated both tabs; third tab retained draft and original hash, then retained draft on 409');
 
   // Hold a real refresh after its GET while the reader opens a confirmation and edits a note.
@@ -170,8 +182,8 @@ try {
   await list.go('/todos?view=all');
   await list.js(`${select}.value = 'blocked'; ${select}.form.requestSubmit()`);
   await phone.until(`typeof window.releaseRefresh === 'function'`);
-  await phone.js(`const confirm = document.querySelector('.item-actions details'); confirm.open = true;
-    const stageEdit = document.querySelector('.stage-row details'); stageEdit.open = true;
+  await phone.js(`const confirm = document.querySelector('[data-item-actions] details'); confirm.open = true;
+    const stageEdit = document.querySelector('[data-stage-row] details'); stageEdit.open = true;
     const note = stageEdit.querySelector('button[value=note]').form.elements.text;
     note.value = 'Inline draft'; note.dispatchEvent(new Event('input', {bubbles:true}));
     window.fetch = get; window.releaseRefresh()`);
@@ -189,9 +201,9 @@ try {
     staleSelect.value = 'skipped'; staleSelect.form.querySelector('button').click()`);
   await phone.until(`typeof window.finishConflict === 'function'`);
   await phone.js(`note.value = 'Edited during POST'; note.dispatchEvent(new Event('input', {bubbles:true})); window.finishConflict()`);
-  await phone.until(`document.querySelector('.stage-comparison')`);
+  await phone.until(`document.querySelector('[data-comparison]')`);
   assert.ok(await phone.js(`(() => {
-    const comparison = document.querySelector('.stage-comparison');
+    const comparison = document.querySelector('[data-comparison]');
     const retry = comparison.querySelector('form');
     return stagePosts === 1 && staleSelect.isConnected && staleSelect.value === 'skipped' &&
       staleSelect.form.elements.hash.value === staleHash && comparison.textContent.includes(staleHash) &&
@@ -203,20 +215,20 @@ try {
 
   await phone.go('/items/new?kind=todo');
   await phone.js(`document.querySelector('[name=title]').value = 'Phone checklist';
-    document.querySelector('.item-editor button').click()`);
-  await phone.until(`document.querySelector('.item-content h2')?.textContent === 'Phone checklist' &&
-    document.readyState === 'complete' && document.querySelector('.live-message')`);
-  await phone.js(`const stageName = document.querySelector('.todo-stages > form [name=text]');
+    document.querySelector('form[data-draft] button').click()`);
+  await phone.until(`document.querySelector('main h1')?.textContent === 'Phone checklist' &&
+    document.readyState === 'complete' && document.querySelector('[data-message]')`);
+  await phone.js(`const stageName = document.querySelector('[data-stages] > form [name=text]');
     const original = stageName.form.elements.hash.value;
     stageName.value = 'Retain this stage draft'; stageName.dispatchEvent(new Event('input',{bubbles:true}));
-    document.querySelector('.stage-row button[name=status]').click()`);
-  await phone.until(`document.querySelector('.stage-row select')?.value === 'done' &&
-    document.querySelector('.stage-row button[role=checkbox][aria-checked=true]')?.value === 'not_started' &&
-    document.querySelector('.subtree-progress').textContent.trim().replace(/\\s+/g, ' ') === 'This subtree: 1/1'`);
+    document.querySelector('[data-stage-row] button[name=status]').click()`);
+  await phone.until(`document.querySelector('[data-stage-row] select')?.value === 'done' &&
+    document.querySelector('[data-stage-row] button[role=checkbox][aria-checked=true]')?.value === 'not_started' &&
+    document.querySelector('[data-subtree-progress]').textContent.trim().replace(/\\s+/g, ' ') === 'This subtree: 1/1'`);
   const local = await phone.js(`({draft: stageName.value, connected: stageName.isConnected,
     originalHash: stageName.form.elements.hash.value === original,
-    summary: document.querySelector('.todo-stages > p').textContent.trim().replace(/\\s+/g, ' '),
-    savedHash: document.querySelector('.stage-row select').form.elements.hash.value !== original})`);
+    summary: document.querySelector('[data-stages] > p').textContent.trim().replace(/\\s+/g, ' '),
+    savedHash: document.querySelector('[data-stage-row] select').form.elements.hash.value !== original})`);
   assert.deepEqual(local, {draft: 'Retain this stage draft', connected: true, originalHash: true,
     summary: 'done This todo: 1/1', savedHash: true});
   console.log('390px local Done showed done and 1/1 while the add-stage form retained its draft and hash');
@@ -240,7 +252,7 @@ try {
       return result;
     };
     function unfinished(article) {
-      return [...article.querySelectorAll('.stage-row')].find(row => row.querySelector('select').value !== 'done').querySelector('button[name=status]');
+      return [...article.querySelectorAll('[data-stage-row]')].find(row => row.querySelector('select').value !== 'done').querySelector('button[name=status]');
     }
     const [first, second] = [...document.querySelectorAll('article')].slice(0,2).map(unfinished);
     const firstAction = first.form.getAttribute('action'), secondAction = second.form.getAttribute('action');

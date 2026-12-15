@@ -42,7 +42,7 @@ pub async fn login_form(
     if state.config().users.is_empty() {
         return Ok(Redirect::to(next).into_response());
     }
-    Ok(form_page(next, None).into_response())
+    Ok(form_page(state.dashboard(), next, None).into_response())
 }
 
 /// `POST /login`: checks the password and starts a session. It has no CSRF token, only the
@@ -71,7 +71,7 @@ pub async fn login(State(state): State<AppState>, request: Request) -> Result<Re
                 StatusCode::TOO_MANY_REQUESTS => "too many attempts; try again later",
                 _ => "could not sign in",
             };
-            Ok((status, form_page(next, Some(message))).into_response())
+            Ok((status, form_page(state.dashboard(), next, Some(message))).into_response())
         }
     }
 }
@@ -112,11 +112,11 @@ fn destination(next: Option<&str>) -> &str {
     .unwrap_or("/tree")
 }
 
-fn form_page(next: &str, message: Option<&str>) -> Html {
+fn form_page(store: layout::Dashboard, next: &str, message: Option<&str>) -> Html {
     let frame = layout::Layout {
         title: "Sign in",
         user: None,
-        has_remote: false,
+        store,
         tab: None,
     };
     layout::page(
