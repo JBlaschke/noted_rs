@@ -583,6 +583,37 @@ fn editor_preserves_source_and_retries_same_draft() {
 
 #[cfg(unix)]
 #[test]
+fn editor_paths_with_spaces_and_quoted_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    ok(d, &["init"]);
+    let id = ok(d, &["add", "Editor test"]);
+    let path = d.join("my editor");
+    fs::rename(editor(d, "test -f \"$1\""), &path).unwrap();
+    cmd(d, &["edit", id.trim()])
+        .env("VISUAL", &path)
+        .assert()
+        .success();
+    fs::rename(
+        editor(
+            d,
+            "test \"$1\" = '--wait here'; test \"$2\" = '$(touch unexpected)'; test -f \"$3\"",
+        ),
+        &path,
+    )
+    .unwrap();
+    cmd(d, &["workflow", "edit", "simple"])
+        .env(
+            "VISUAL",
+            format!("'{}' \"--wait here\" '$(touch unexpected)'", path.display()),
+        )
+        .assert()
+        .success();
+    assert!(!d.join("unexpected").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn stale_item_and_workflow_report_private_exact_drafts() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();

@@ -2,6 +2,7 @@
 //! Ctrl-C, suspending for an editor, and the clipboard.
 
 use crossterm::{cursor, execute, terminal};
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
 use std::sync::{Mutex, Once};
@@ -149,24 +150,54 @@ pub fn retain_draft(dir: tempfile::TempDir, path: &Path, error: anyhow::Error) -
     error.context(message)
 }
 
-/// The editor command: `$VISUAL`, else `$EDITOR`, else `vi`, split at spaces.
-pub fn editor_command(visual: Option<&str>, editor: Option<&str>) -> Vec<String> {
-    [visual, editor]
+/// Selects `$VISUAL`, `$EDITOR` or `vi` and builds its argv without invoking a shell.
+pub fn editor_command(visual: Option<&OsStr>, editor: Option<&OsStr>) -> io::Result<Vec<OsString>> {
+    let value = [visual, editor]
         .into_iter()
         .flatten()
-        .find(|cmd| !cmd.trim().is_empty())
-        .unwrap_or("vi")
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect()
+        .find(|v| !v.to_string_lossy().trim().is_empty())
+        .unwrap_or(OsStr::new("vi"));
+    let Some(text) = value.to_str().filter(|_| !Path::new(value).is_file()) else {
+        return Ok(vec![value.to_owned()]);
+    };
+    let mut args = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut started = false;
+    for c in text.chars() {
+        if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '\'' | '"') {
+            quote = Some(c);
+        } else if quote.is_none() && c.is_whitespace() {
+            if started {
+                args.push(OsString::from(std::mem::take(&mut word)));
+                started = false;
+            }
+            continue;
+        } else {
+            word.push(c);
+        }
+        started = true;
+    }
+    if quote.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unclosed quote in editor command",
+        ));
+    }
+    if started {
+        args.push(word.into());
+    }
+    Ok(args)
 }
 
 /// Runs the editor on a file and waits for it. The caller has suspended the terminal.
 pub fn run_editor(path: &Path) -> io::Result<()> {
     let cmd = editor_command(
-        std::env::var("VISUAL").ok().as_deref(),
-        std::env::var("EDITOR").ok().as_deref(),
-    );
+        std::env::var_os("VISUAL").as_deref(),
+        std::env::var_os("EDITOR").as_deref(),
+    )?;
     let status = std::process::Command::new(&cmd[0])
         .args(&cmd[1..])
         .arg(path)

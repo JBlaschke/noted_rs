@@ -1625,7 +1625,7 @@ impl Term {
 pub fn is_active() -> bool;
 pub fn restore();                         // safe to call twice
 pub fn osc52(text: &str) -> String;
-pub fn editor_command(visual: Option<&str>, editor: Option<&str>) -> Vec<String>;
+pub fn editor_command(visual: Option<&OsStr>, editor: Option<&OsStr>) -> io::Result<Vec<OsString>>;
 pub fn run_editor(path: &Path) -> io::Result<()>;
 
 // theme.rs
@@ -1753,6 +1753,9 @@ noted server [--config FILE] hash-password | token create NAME | token revoke NA
   invalid draft is reported and reopened on request.
   **Changed:** (DATA-1, UI-5) On a stale CLI item/workflow or TUI item save, keep the exact
   draft in its private device-local directory and report its path. Never retry against a newer hash.
+  **Changed:** (CONF-4) CLI and TUI use the same editor argv. An existing executable path may
+  contain spaces. Otherwise whitespace separates arguments, single or double quotes group text,
+  and all other characters are literal. The draft path is appended as one argument; no shell runs.
 * `archive` without a flag archives every link of the item that has no archived copy; `--url`
   only that link; `--all` every link again.
 * `conflicts` without a subcommand is `conflicts list`.

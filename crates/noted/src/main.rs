@@ -110,19 +110,8 @@ fn edit_draft(
     let dir = noted_tui::term::draft_directory(store)?;
     let path = dir.path().join(filename);
     std::fs::write(&path, bytes)?;
-    let editor = ["VISUAL", "EDITOR"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .find(|v| !v.is_empty())
-        .unwrap_or_else(|| "vi".into());
     loop {
-        anyhow::ensure!(
-            std::process::Command::new(&editor)
-                .arg(&path)
-                .status()?
-                .success(),
-            "editor failed"
-        );
+        noted_tui::term::run_editor(&path)?;
         let mut draft = Vec::new();
         std::fs::File::open(&path)?
             .take(MAX_DOC_BYTES + 1)
