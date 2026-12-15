@@ -34,3 +34,38 @@ pub fn label(progress: Progress) -> String {
         format!("{}/{}", progress.done, progress.total)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_forms() {
+        let mut rows = vec![];
+        for ascii in [false, true] {
+            for (done, total) in [(0, 5), (3, 5), (5, 5), (0, 0)] {
+                let p = Progress {
+                    done,
+                    total,
+                    ..Progress::default()
+                };
+                // Keep both empty strings visible in the snapshot.
+                rows.push(format!(
+                    "{done}/{total}: {:?} {:?}",
+                    bar(p, CELLS, &Theme { ascii }),
+                    label(p)
+                ));
+            }
+        }
+        insta::assert_snapshot!(rows.join("\n"), @r######"
+        0/5: "▱▱▱▱▱" "0/5"
+        3/5: "▰▰▰▱▱" "3/5"
+        5/5: "▰▰▰▰▰" "5/5"
+        0/0: "" ""
+        0/5: "....." "0/5"
+        3/5: "###.." "3/5"
+        5/5: "#####" "5/5"
+        0/0: "" ""
+        "######);
+    }
+}

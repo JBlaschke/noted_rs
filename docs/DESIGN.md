@@ -1472,20 +1472,21 @@ pub struct Shared {                       // Default; views read it and write on
     pub workflows: Vec<(String, Workflow)>, pub default_workflow: String,
     pub seq: u64, pub actor: String, pub theme: Theme, pub size: (u16, u16),
     pub now: jiff::Timestamp,             // the time of the last Msg::Tick; update reads no clock
-    pub sync: SyncIndicator, pub message: Option<Message>,
+    pub sync: SyncIndicator, pub message: Option<Message>, pub auto_sync_interval: Option<Duration>,
 }
-pub enum SyncIndicator { NoRemote, Synced, Pending(usize), Syncing, Offline, Conflicts(usize) }   // Copy, Default = NoRemote
+pub enum SyncIndicator { NoRemote, Unknown, Synced, Pending(usize), Syncing, Offline, Conflicts(usize) }   // Unknown: remote configured, status not yet known
 pub struct Message { pub text: String, pub error: bool }
 impl Message { pub fn info(text: impl Into<String>) -> Message; pub fn error(text: impl Into<String>) -> Message; }
 pub struct Snapshot { pub store_name: String, pub index: Arc<Index>, pub workflows: Vec<(String, Workflow)>,
                       pub default_workflow: String, pub seq: u64 }       // PartialEq compares the index by pointer
 pub struct ItemLoaded { pub id: ItemId, pub result: Result<ItemDetail, String> }
 pub struct ItemDetail { pub item: Item, pub hash: Hash, pub local_blobs: Vec<Hash> }
+pub struct ObservedIndex(pub Arc<Index>); // pointer equality; retained when opening a tree prompt
 pub enum OpRequest {                      // one variant per function of ops that the TUI uses (D20)
-    Create(NewItem),
+    Create(ObservedIndex, NewItem),
     Update { id: ItemId, patch: ItemPatch, expect: Expect },
-    Move { id: ItemId, to: Placement, expect: Expect },
-    Delete { id: ItemId, mode: DeleteMode },
+    Move { observed: ObservedIndex, id: ItemId, to: Placement, expect: Expect },
+    Delete { observed: ObservedIndex, id: ItemId, mode: DeleteMode },
     SetStage { id: ItemId, stage: String, status: StageStatus, expect: Expect },
     EditStages { id: ItemId, edit: StagesEdit, expect: Expect },
     SetCancelled { id: ItemId, cancelled: bool, expect: Expect },
@@ -1502,6 +1503,7 @@ pub enum Msg {                            // PartialEq
     Resize { width: u16, height: u16 },
     Tick(jiff::Timestamp),                // once a second
     Reloaded(Box<Snapshot>),              // the store changed, or Effect::Reload was carried out
+    Failed(String),                       // local effect error, shown on the status line
     ItemLoaded(Box<ItemLoaded>),
     OpDone(Box<OpDone>),
     Edited { id: ItemId, result: Result<(), String> },
@@ -1521,7 +1523,7 @@ pub enum Effect {                         // PartialEq
     Reload,                               // answered with Msg::Reloaded
     LoadItem(ItemId),                     // answered with Msg::ItemLoaded
     Op { owner: ViewId, request: Box<OpRequest> },   // answered with Msg::OpDone
-    Edit(ItemId),                         // $VISUAL, $EDITOR or vi; answered with Msg::Edited
+    Edit(ItemId, Hash),                   // observed item hash; answered with Msg::Edited
     OpenUrl(String),
     OpenBlob(Hash),
     Copy(String),                         // OSC 52
@@ -1640,13 +1642,23 @@ Rules of the TUI:
   `handle` and its `draw`. A view reads `state.shared`, writes its own field of `State`,
   `shared.message` and `state.prompt`, and asks for everything else with an `Effect`. It changes
   the view with `Effect::Msg(Msg::Go(..))` or `Msg::OpenItem`, never by writing `state.view`.
+  Until a renderer is implemented the frame shows the view name. An implemented view adds
+  `pub(crate) const READY: bool = true;` in its `impl XState` to enable its `draw` in place.
+  `OpenItem` switches views and requests `LoadItem`; the Item view receives both messages.
 * `handle` returns `None` for a key the view has no use for. For other messages `None` and
   `Some(vec![])` mean the same.
 * Mutations go through `Effect::Op` (D20): the event loop calls `ops` with `shared.actor` and
   answers with `Msg::OpDone` to every view; `owner` says who asked. `OpFailed::stale` asks the
   view to reload and say so. The store change itself arrives as `Msg::Reloaded`.
+  Retain the index and target(s) used to offer a tree choice or confirmation until the answer;
+  do not substitute the latest `shared.index`. A stale path can be a dependency, not the target.
+  After an op (even a failed one), refresh without retrying. An editor receives a temporary
+  copy of the full observed file and the result goes through `ops::save_edited_item`.
 * The large payloads of `Msg` and `Effect` are boxed, so that a message stays small.
 * Sync, conflicts and archiving run as `Effect::Job` on the worker thread (D19).
+  `shared.auto_sync_interval` is `None` if there is no remote or automatic sync is disabled.
+  WP-44's Sync handler receives startup and subsequent ticks and reloads even when hidden;
+  manual `u` queues `Job::Sync` whenever a remote exists, independently of the interval.
   `JobFailed::offline` is set for `RemoteError::Transport`; the status line then shows `offline`.
 * Tests need no terminal: `drive` feeds messages into `update` and carries out the store
   effects with `perform`; `render_to_string` draws into a `ratatui` test backend.

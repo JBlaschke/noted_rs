@@ -1,0 +1,16 @@
+---
+source: crates/noted-tui/src/app.rs
+expression: "render_frame(&state, 40, 12, placeholder)"
+---
+Tree
+
+
+
+
+
+
+
+
+
+
+Notebook | 1 tree   2 todos   / search

@@ -210,3 +210,42 @@ pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn key(prompt: &mut Prompt, code: KeyCode) -> Option<Answer> {
+        handle_key(prompt, KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn answers_and_cancellation() {
+        let owner = ViewId::Tree;
+        let mut choice = Prompt::choice(
+            owner,
+            "move",
+            "new parent",
+            vec!["root".into(), "other".into()],
+            0,
+        );
+        assert_eq!(key(&mut choice, KeyCode::Down), None);
+        assert_eq!(key(&mut choice, KeyCode::Enter), Some(Answer::Choice(1)));
+        assert_eq!(key(&mut choice, KeyCode::Esc), Some(Answer::Cancelled));
+        let mut confirm = Prompt::confirm(owner, "delete", "delete subtree?");
+        assert_eq!(key(&mut confirm, KeyCode::Char('q')), None);
+        assert_eq!(
+            key(&mut confirm, KeyCode::Char('n')),
+            Some(Answer::Cancelled)
+        );
+        assert_eq!(key(&mut confirm, KeyCode::Enter), Some(Answer::Yes));
+        let mut line = Prompt::line(owner, "title", "title", "一é");
+        key(&mut line, KeyCode::Left);
+        key(&mut line, KeyCode::Delete);
+        key(&mut line, KeyCode::Backspace);
+        key(&mut line, KeyCode::Char('二'));
+        assert_eq!(
+            key(&mut line, KeyCode::Enter),
+            Some(Answer::Text("二".into()))
+        );
+    }
+}

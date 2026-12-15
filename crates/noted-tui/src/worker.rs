@@ -145,3 +145,38 @@ impl Worker {
         let _ = self.jobs.send(job);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_delivers_progress_and_results_in_submission_order() {
+        struct Fake;
+        impl Jobs for Fake {
+            fn run(&mut self, job: Job, progress: &Sender<Msg>) -> Msg {
+                match job {
+                    Job::Sync => {
+                        progress.send(Msg::SyncStarted).unwrap();
+                        Msg::SyncDone(Box::new(Ok(Default::default())))
+                    }
+                    Job::Status => Msg::Quit,
+                    _ => unreachable!(),
+                }
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let worker = Worker::spawn(Box::new(Fake), tx);
+        worker.submit(Job::Sync);
+        worker.submit(Job::Status);
+        drop(worker);
+        assert_eq!(
+            rx.into_iter().collect::<Vec<_>>(),
+            [
+                Msg::SyncStarted,
+                Msg::SyncDone(Box::new(Ok(Default::default()))),
+                Msg::Quit
+            ]
+        );
+    }
+}

@@ -21,7 +21,7 @@ fn install_hook() {
 }
 
 fn leave_screen() -> io::Result<()> {
-    let screen = execute!(io::stdout(), cursor::Show, terminal::LeaveAlternateScreen);
+    let screen = execute!(io::stdout(), terminal::LeaveAlternateScreen, cursor::Show);
     let raw = terminal::disable_raw_mode();
     screen.and(raw)
 }
@@ -115,5 +115,41 @@ pub fn run_editor(path: &Path) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other(format!("editor exited with {status}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn panic_inside_view_restores_terminal_before_unwind() {
+        static RESTORED: AtomicUsize = AtomicUsize::new(0);
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let state = crate::State::default();
+        install_hook();
+        *ACTIVE.lock().unwrap() = Some(|| {
+            RESTORED.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        assert!(is_active());
+        let mut view_returned = false;
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            terminal
+                .draw(|frame| {
+                    // Fault injection: the drawing area exists, but has no backing cells.
+                    frame.buffer_mut().content.clear();
+                    crate::view(&state, frame);
+                    view_returned = true;
+                })
+                .unwrap();
+        }));
+        assert!(panic.is_err());
+        assert!(!view_returned);
+        assert!(!is_active());
+        restore();
+        assert_eq!(RESTORED.load(Ordering::SeqCst), 1);
     }
 }

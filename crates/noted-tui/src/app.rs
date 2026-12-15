@@ -345,7 +345,7 @@ pub struct OpOk {
     pub changes: Vec<Change>,
 }
 
-/// An op that changed nothing.
+/// A failed op; an I/O failure can occur after the document was committed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpFailed {
     /// The item changed since the view read it (`OpError::is_stale`): reload and say so.
@@ -464,8 +464,8 @@ pub enum Effect {
         /// The mutation.
         request: Box<OpRequest>,
     },
-    /// Suspend the TUI and open the item file in `$VISUAL`, `$EDITOR` or `vi`; answered with
-    /// `Msg::Edited`.
+    /// Edit a temporary full-file draft in `$VISUAL`, `$EDITOR` or `vi`, conditioned on
+    /// the observed hash; answered with `Msg::Edited`.
     Edit(ItemId, Hash),
     /// Open a URL with the system's handler.
     OpenUrl(String),
@@ -482,6 +482,8 @@ pub enum Effect {
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
     let mut effects = Vec::new();
     match &msg {
+        // A queued notification can predate the synchronous refresh after a local edit.
+        Msg::Reloaded(s) if s.seq < state.shared.seq => return effects,
         Msg::Key(key) if key.kind == KeyEventKind::Release => return effects,
         Msg::Key(key) => {
             effects = if let Some(prompt) = &mut state.prompt {
@@ -617,19 +619,24 @@ fn draw_body(state: &State, frame: &mut Frame, area: Rect) {
         ViewId::Search if views::search::SearchState::READY => views::search::draw,
         ViewId::Sync if views::sync::SyncState::READY => views::sync::draw,
         ViewId::Help if views::help::HelpState::READY => views::help::draw,
-        id => {
-            frame.render_widget(Paragraph::new(format!("{id:?}")), area);
-            return;
-        }
+        _ => draw_placeholder,
     };
     draw(state, frame, area);
 }
 
+fn draw_placeholder(state: &State, frame: &mut Frame, area: Rect) {
+    frame.render_widget(Paragraph::new(format!("{:?}", state.view)), area);
+}
+
 /// Draws the current view, the status line and the open prompt.
 pub fn view(state: &State, frame: &mut Frame) {
+    draw_frame(state, frame, draw_body);
+}
+
+fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame, Rect)) {
     let [body, status] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
-    draw_body(state, frame, body);
+    body_view(state, frame, body);
     let shared = &state.shared;
     let sync = match shared.sync {
         SyncIndicator::Synced => "synced".to_string(),
@@ -818,6 +825,22 @@ impl State {
         state.shared.reload(&snapshot);
         state.shared.actor.clone_from(&opts.actor);
         state.shared.theme.ascii = opts.ascii;
+        let hints = keymap::BINDINGS
+            .iter()
+            .filter(|b| {
+                matches!(
+                    b.action,
+                    Action::ViewTree
+                        | Action::ViewTodos
+                        | Action::ViewSearch
+                        | Action::ViewSync
+                        | Action::ViewHelp
+                        | Action::Quit
+                )
+            })
+            .map(|b| format!("{} {}", b.keys, b.help))
+            .collect::<Vec<_>>();
+        state.shared.message = Some(Message::info(hints.join("   ")));
         if has_remote {
             state.shared.sync = SyncIndicator::Unknown;
         }
@@ -998,8 +1021,14 @@ fn dispatch<E>(
 /// Test helper: the frame that [`view`] draws at the given size, as text with one line per
 /// row and trailing spaces removed.
 pub fn render_to_string(state: &State, width: u16, height: u16) -> String {
+    render_frame(state, width, height, view)
+}
+
+fn render_frame(state: &State, width: u16, height: u16, draw: fn(&State, &mut Frame)) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("in-memory backend");
-    terminal.draw(|f| view(state, f)).expect("in-memory frame");
+    let mut sized = state.clone();
+    sized.shared.size = (width, height);
+    terminal.draw(|f| draw(&sized, f)).expect("in-memory frame");
     let buf = terminal.backend().buffer();
     let mut rows = Vec::new();
     for y in 0..height {
@@ -1013,4 +1042,80 @@ pub fn render_to_string(state: &State, width: u16, height: u16) -> String {
         rows.push(row.trim_end().to_owned());
     }
     rows.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "Notebook").unwrap();
+        let state = State::new(snapshot(&store).unwrap(), &TuiOptions::default(), false);
+        // Freeze only the shell and its placeholder; each view owns snapshots of its content.
+        let placeholder = |s: &State, f: &mut Frame| draw_frame(s, f, draw_placeholder);
+        insta::assert_snapshot!("empty_80x24", render_frame(&state, 80, 24, placeholder));
+        insta::assert_snapshot!("empty_40x12", render_frame(&state, 40, 12, placeholder));
+        for (w, h) in [(80, 24), (40, 12)] {
+            let actual = render_to_string(&state, w, h);
+            assert_eq!(actual.lines().count(), usize::from(h));
+            assert_eq!(
+                actual.lines().last(),
+                render_frame(&state, w, h, placeholder).lines().last()
+            );
+        }
+    }
+
+    #[test]
+    fn full_file_editor_uses_a_private_draft_and_observed_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "test").unwrap();
+        let (id, _) = ops::create_item(
+            &store,
+            &Index::default(),
+            NewItem {
+                title: "Initial title".into(),
+                body: "original body\n".into(),
+                ..Default::default()
+            },
+            "test",
+        )
+        .unwrap();
+        let path = noted_core::DocPath::item(&id);
+        let (original, hash) = store.read(&path).unwrap().unwrap();
+        edit_draft(&store, &id, hash, "editor", |draft| {
+            assert!(!draft.starts_with(store.dir()));
+            assert_eq!(std::fs::read(draft)?, original);
+            let updated = String::from_utf8(original.clone())
+                .unwrap()
+                .replace("Initial title", "New title")
+                .replace("original body", "new body");
+            std::fs::write(draft, updated)
+        })
+        .unwrap();
+        let (item, hash) = ops::load_item(&store, &id).unwrap();
+        assert_eq!(item.title, "New title");
+        assert_eq!(item.body, "new body\n");
+        let err = edit_draft(&store, &id, hash, "editor", |draft| {
+            ops::update_item(
+                &store,
+                &id,
+                ItemPatch {
+                    title: Some("Concurrent change".into()),
+                    ..Default::default()
+                },
+                Expect::Hash(hash),
+                "other",
+            )
+            .unwrap();
+            std::fs::write(draft, &original)
+        })
+        .unwrap_err();
+        assert!(err.downcast_ref::<OpError>().unwrap().is_stale());
+        assert_eq!(
+            ops::load_item(&store, &id).unwrap().0.title,
+            "Concurrent change"
+        );
+    }
 }
