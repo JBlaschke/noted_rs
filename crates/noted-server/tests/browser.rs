@@ -25,13 +25,17 @@ async fn dashboard_screenshots() {
     copy_tree(&root.join("../../tests/fixtures/store-basic"), temp.path());
     let store = Store::open(temp.path()).unwrap();
     let mut parent = "01M9SY6DNVZS8JAG15ZS5YMNRZ".parse().unwrap();
-    for _ in 0..8 {
+    for depth in 0..8 {
         let child = ops::NewItem {
             kind: Kind::Note,
             title: "unbroken".repeat(22),
             place: ops::Placement::Last(Some(parent)),
             tags: vec![],
-            body: String::new(),
+            body: if depth == 7 {
+                "\nleft\0right\rsolo\r\nnext\nliteral \\0 and �".into()
+            } else {
+                String::new()
+            },
             workflow: None,
             due: None,
         };
@@ -54,6 +58,7 @@ async fn dashboard_screenshots() {
     .await
     .unwrap();
     let url = server.url();
+    let body_file = temp.path().join(format!("items/{parent}.md"));
     let profile = tempfile::tempdir().unwrap();
     let status = tokio::task::spawn_blocking(move || {
         Command::new("node")
@@ -61,6 +66,8 @@ async fn dashboard_screenshots() {
             .arg(url)
             .arg(profile.path())
             .arg(root.join("../../target/dashboard-screenshots"))
+            .arg(parent.to_string())
+            .arg(body_file)
             .status()
             .unwrap()
     })

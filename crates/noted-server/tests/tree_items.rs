@@ -394,11 +394,44 @@ async fn authenticated_editor_round_trip_and_stage_tick() {
     stale.set("body", "submitted body");
     let conflict = document(b.submit(&stale, 409).await).await;
     assert!(conflict.select("section").text().contains("current title"));
+    assert!(conflict.select("p").text().contains(&stale.values["hash"]));
     let retry = Form::read(&conflict, ".item-editor button");
     assert_eq!(retry.values["body"], "submitted body");
     assert_ne!(retry.values["hash"], stale.values["hash"]);
     b.submit(&retry, 303).await;
 }
+#[tokio::test]
+async fn native_metadata_form_keeps_body_bytes_and_accepts_literal_replacement() {
+    let b = Browser::new("store-basic", false).await;
+    let path = b.create("Byte check", "").await;
+    let id = path.trim_start_matches("/items/").parse().unwrap();
+    let body = "\nleft\0right\rnext\r\nlast\\0�";
+    ops::update_item(
+        &b.store,
+        &id,
+        ops::ItemPatch {
+            body: Some(body.into()),
+            ..Default::default()
+        },
+        noted_core::Expect::Any,
+        "test",
+    )
+    .unwrap();
+    let editor = format!("{path}/edit");
+    let mut form = Form::read(&b.get(&editor).await, ".item-editor button");
+    form.set("title", "Only the title");
+    b.submit(&form, 303).await;
+    assert_eq!(ops::load_item(&b.store, &id).unwrap().0.body, body);
+    let mut form = Form::read(&b.get(&editor).await, ".item-editor button");
+    let edited = form.values["body"].replacen(r"\0", "�", 1);
+    form.set("body", &edited);
+    b.submit(&form, 303).await;
+    assert_eq!(
+        ops::load_item(&b.store, &id).unwrap().0.body,
+        "\nleft�right\nnext\nlast\\0�"
+    );
+}
+
 #[tokio::test]
 async fn tree_actions_respect_original_confirmations_and_neighbours() {
     let b = Browser::new("store-basic", false).await;

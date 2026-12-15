@@ -279,6 +279,9 @@ schema order and framing rules below:
    text.
 2. The UTF-8 body is kept byte for byte, including CRLF, NUL and a missing final newline. An item with an empty
    body ends with the closing `+++` line. (Every body in the fixtures ends with a newline.)
+   **Changed:** A metadata-only native dashboard save retains the original bytes despite browser
+   newline normalization. For bodies containing NUL, the editor shows `\0` for NUL and `\\` for
+   a literal backslash; a replacement character is ordinary editable text (DATA-2, CONF-1).
 3. Every key is written as `key = value`, with one space on each side of `=` and no alignment.
    There are no comments (D4). Inline tables are used only inside arrays where a table header
    cannot represent them (a mixed array or a table inside a nested array).

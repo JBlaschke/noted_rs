@@ -59,6 +59,9 @@ pub struct ItemForm {
     /// The Markdown body.
     #[serde(default)]
     pub body: String,
+    /// The textarea uses visible escapes for NUL and backslash.
+    #[serde(default)]
+    pub escaped_body: bool,
 }
 
 /// The form of `POST /items/{id}/move`.
@@ -529,9 +532,15 @@ pub async fn show(
 }
 
 fn edit_values(item: &Item, hash: Hash) -> ItemForm {
+    let escaped_body = item.body.contains('\0');
     ItemForm {
         title: item.title.clone(),
-        body: item.body.clone(),
+        body: if escaped_body {
+            escape_nuls(&item.body)
+        } else {
+            item.body.clone()
+        },
+        escaped_body,
         tags: item.tags.join(", "),
         due: item
             .todo
@@ -550,7 +559,11 @@ fn draft_fields(form: &ItemForm, show_due: bool) -> Html {
         @if show_due || !form.due.is_empty() {
             label { "Due (YYYY-MM-DD)" input name="due" value=(&form.due); }
         }
-        label { "Markdown body" textarea name="body" { "\n" (&form.body) } }
+        @if form.escaped_body { input type="hidden" name="escaped_body" value="true"; }
+        label { "Markdown body"
+            @if form.escaped_body { span { (r"Use \0 for NUL and \\ for a backslash.") } }
+            textarea name="body" { "\n" (&form.body) }
+        }
     }
 }
 
@@ -567,11 +580,13 @@ fn editor(
     html! {
         @if let Some(issue) = issue {
             p role="alert" { (&issue.1) }
-            @if let Some((item, _)) = current {
-                section { h2 { "Current version" } p { (&item.title) } p { (item.tags.join(", ")) }
+            @if let Some((item, hash)) = current {
+                section { h2 { "Current version" } p { (hash) } p { (&item.title) } p { (item.tags.join(", ")) }
                     @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
-                    pre { (&item.body) }
+                    @if item.body.contains('\0') { pre { (escape_nuls(&item.body)) } }
+                    @else { pre { (&item.body) } }
                 }
+                h2 { "Submitted draft" } p { "Submitted version: " (form.hash.as_deref().unwrap_or("missing")) }
             }
         }
         form.item-editor action=(target) method="post" {
@@ -586,7 +601,7 @@ fn editor(
                 label { "Workflow (todo)" input name="workflow" value=(form.workflow.as_deref().unwrap_or("")); }
             }
             (draft_fields(form, current.is_none_or(|(i, _)| i.kind == Kind::Todo)))
-            button type="submit" { "Save" }
+            button type="submit" { @if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) { "Apply to current version" } @else { "Save" } }
         }
     }
 }
@@ -643,6 +658,29 @@ fn tags(s: &str) -> Vec<String> {
 fn lf(body: &str) -> String {
     body.replace("\r\n", "\n").replace('\r', "\n")
 }
+fn escape_nuls(body: &str) -> String {
+    body.replace('\\', r"\\").replace('\0', r"\0")
+}
+fn submitted_body(form: &ItemForm) -> Result<String, Issue> {
+    let body = lf(&form.body);
+    if !form.escaped_body {
+        return Ok(body);
+    }
+    let mut decoded = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(ch) = chars.next() {
+        decoded.push(if ch == '\\' {
+            match chars.next() {
+                Some('0') => '\0',
+                Some('\\') => '\\',
+                _ => return Err(Issue::invalid(r"use \0 for NUL and \\ for a backslash")),
+            }
+        } else {
+            ch
+        });
+    }
+    Ok(decoded)
+}
 fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
     if form.kind.as_deref().unwrap_or("note") == "note"
         && (!form.due.is_empty() || form.workflow.as_deref().is_some_and(|s| !s.is_empty()))
@@ -652,7 +690,7 @@ fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
     Ok(ops::NewItem {
         title: form.title.clone(),
         tags: tags(&form.tags),
-        body: lf(&form.body),
+        body: submitted_body(form)?,
         kind: match form.kind.as_deref().unwrap_or("note") {
             "note" => Kind::Note,
             "todo" => Kind::Todo,
@@ -696,7 +734,7 @@ pub async fn create(
         .await
 }
 fn patch(form: &ItemForm, item: &Item) -> Result<ops::ItemPatch, Issue> {
-    let body = lf(&form.body);
+    let body = submitted_body(form)?;
     Ok(ops::ItemPatch {
         title: Some(form.title.clone()),
         tags: Some(tags(&form.tags)),
@@ -757,6 +795,7 @@ pub async fn update(
                 Err(PageError::NotFound) if form.hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) => {
                     Ok(page(layout::Tab::Tree, "Edit item", &user, remote, StatusCode::CONFLICT, html! {
                         p role="alert" { "This item no longer exists. Copy your draft below to recover it." }
+                        p { "Submitted version: " (form.hash.as_deref().unwrap_or("missing")) }
                         fieldset { legend { "Submitted draft" } (draft_fields(&form, true)) }
                     }))
                 }

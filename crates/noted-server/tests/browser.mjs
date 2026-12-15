@@ -1,10 +1,10 @@
 // Chrome's pipe transport uses NUL-delimited DevTools messages on descriptors 3 and 4.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdir, writeFile} from 'node:fs/promises';
+import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 
-const [origin, profile, output] = process.argv.slice(2);
+const [origin, profile, output, bodyId, bodyFile] = process.argv.slice(2);
 const chrome = spawn(process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
   '--headless', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--disable-background-networking',
   '--no-first-run', '--disable-component-update', '--disable-sync', '--no-proxy-server',
@@ -80,6 +80,18 @@ try {
   await phone.go('/login');
   await phone.js(`document.querySelector('[name=name]').value='browser'; document.querySelector('[name=password]').value='fake-test-password'; document.querySelector('button').click()`);
   await phone.until(`location.pathname === '/tree' && document.readyState === 'complete'`);
+  const storedBody = async () => (await readFile(bodyFile, 'utf8')).split('\n+++\n\n')[1];
+  const originalBody = await storedBody();
+  assert.ok(originalBody.startsWith('\nleft\0') && originalBody.includes('\rsolo\r\n'));
+  const bodyPath = '/items/' + bodyId;
+  await phone.go(bodyPath + '/edit');
+  await phone.js(`document.querySelector('[name=title]').value = 'Body byte check'; document.querySelector('.item-editor button').click()`);
+  await phone.until(`document.querySelector('.item-content h2')?.textContent === 'Body byte check'`);
+  assert.equal(await storedBody(), originalBody);
+  await phone.go(bodyPath + '/edit');
+  await phone.js(`const body = document.querySelector('textarea'); body.value = body.value.replace('\\\\0', '�'); document.querySelector('.item-editor button').click()`);
+  await phone.until(`location.pathname === '${bodyPath}'`);
+  assert.equal(await storedBody(), originalBody.replace('\0', '�').replace(/\r\n?/g, '\n'));
   for (const width of [320, 390, 768, 1280]) {
     for (const scheme of ['light', 'dark']) {
       await phone.send('Emulation.setDeviceMetricsOverride', {width, height: 844, deviceScaleFactor: 1, mobile: true});
