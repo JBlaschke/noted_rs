@@ -394,11 +394,54 @@ async fn authenticated_editor_round_trip_and_stage_tick() {
     stale.set("body", "submitted body");
     let conflict = document(b.submit(&stale, 409).await).await;
     assert!(conflict.select("section").text().contains("current title"));
+    assert!(conflict.select("p").text().contains(&stale.values["hash"]));
     let retry = Form::read(&conflict, ".item-editor button");
     assert_eq!(retry.values["body"], "submitted body");
     assert_ne!(retry.values["hash"], stale.values["hash"]);
     b.submit(&retry, 303).await;
 }
+#[tokio::test]
+async fn native_metadata_form_keeps_body_bytes_and_accepts_literal_replacement() {
+    let b = Browser::new("store-basic", false).await;
+    let path = b.create("Byte check", "").await;
+    let id = path.trim_start_matches("/items/").parse().unwrap();
+    let body = "\nleft\0right\rnext\r\nlast\\0�";
+    ops::update_item(
+        &b.store,
+        &id,
+        ops::ItemPatch {
+            body: Some(body.into()),
+            ..Default::default()
+        },
+        noted_core::Expect::Any,
+        "test",
+    )
+    .unwrap();
+    let editor = format!("{path}/edit");
+    let mut form = Form::read(&b.get(&editor).await, ".item-editor button");
+    form.set("title", "Only the title");
+    b.submit(&form, 303).await;
+    assert_eq!(ops::load_item(&b.store, &id).unwrap().0.body, body);
+    let stale = document(b.submit(&form, 409).await).await;
+    assert_eq!(
+        stale.select("section pre").text().as_ref(),
+        "\nleft\\0right\nnext\nlast\\\\0�"
+    );
+    let retry = Form::read(&stale, ".item-editor button");
+    assert_eq!(retry.values["body"], form.values["body"]);
+    assert_eq!(retry.values["escaped_body"], "true");
+    assert!(stale.select("p").text().contains(&form.values["hash"]));
+    assert_ne!(retry.values["hash"], form.values["hash"]);
+    let mut form = Form::read(&b.get(&editor).await, ".item-editor button");
+    let edited = form.values["body"].replacen(r"\0", "�", 1);
+    form.set("body", &edited);
+    b.submit(&form, 303).await;
+    assert_eq!(
+        ops::load_item(&b.store, &id).unwrap().0.body,
+        "\nleft�right\nnext\nlast\\0�"
+    );
+}
+
 #[tokio::test]
 async fn tree_actions_respect_original_confirmations_and_neighbours() {
     let b = Browser::new("store-basic", false).await;
@@ -452,6 +495,34 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     b.request("GET", &child, "", 404).await;
 }
 #[tokio::test]
+async fn deleted_move_shows_destination_without_writing() {
+    let b = Browser::new("store-basic", false).await;
+    let destination = b.create("Destination", "").await;
+    let parent = destination.trim_start_matches("/items/");
+    let item = b.get(&b.create("Move this", "").await).await;
+    let mut draft = Form::read(&item, "button[value=to]");
+    draft.set("parent", parent);
+    b.submit(&Form::read(&item, "button[value=subtree]"), 303)
+        .await;
+    let docs = b.store.list().unwrap();
+    let seq = b.store.head_seq();
+    let conflict = document(b.submit(&draft, 409).await).await;
+    assert!(
+        conflict
+            .select("[role=alert]")
+            .text()
+            .contains("no longer exists")
+    );
+    assert!(conflict.select("p").text().contains(&draft.values["hash"]));
+    let destination = conflict.select("select[name=parent] option[selected]");
+    assert_eq!(destination.attr("value").unwrap().as_ref(), parent);
+    assert!(destination.text().contains("Destination"));
+    assert!(!conflict.select("main form").exists());
+    assert_eq!(b.store.list().unwrap(), docs);
+    assert_eq!(b.store.head_seq(), seq);
+}
+
+#[tokio::test]
 async fn damaged_tree_shows_lost_items_children_and_backlinks() {
     let b = Browser::new("store-damaged", false).await;
     let tree = b.get("/tree").await;
@@ -497,6 +568,14 @@ async fn fixture_item_links_resources_and_progress() {
         .find(|a| a.text().contains("Lovelace"))
         .unwrap();
     let page = b.get(&link.attr("href").unwrap()).await;
+    for (selector, label) in [
+        (".subtree-progress", "This subtree:"),
+        (".todo-stages .progress-label", "This todo:"),
+    ] {
+        let scope = page.select(selector);
+        assert!(scope.is("label") && scope.text().contains(label));
+        assert!(scope.select("progress").exists());
+    }
     let archive = "/blobs/4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78";
     for section in [".resources", ".markdown"] {
         assert!(

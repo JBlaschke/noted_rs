@@ -86,7 +86,7 @@ is why this is a new tool and not an integration.
 | D3 | **Flat layout, stable ids.** Each item is `items/<ULID>.md`. The tree is in the front matter (`parent`, `position`), not in directories. A move or rename therefore changes one file and never a path, which keeps links and sync simple. Rejected: directories that mirror the tree (a move renames many paths, and concurrent moves conflict). `noted export` can write a mirrored tree for reading (WP-71). |
 | D4 | **TOML front matter** between `+++` lines, then the Markdown body. `noted` writes front matter in a fixed key order with `serde` + `toml`. Unknown keys are kept. Comments inside front matter are lost when `noted` rewrites the file; the body is kept byte for byte. Rejected: `toml_edit` for format-preserving writes (three-way merge would need a second code path). |
 | D5 | **Sibling order is a fractional key** (`position`, a short string compared bytewise; ties broken by id). Reordering changes only the moved item. Rejected: integer positions and child lists in the parent, which make every reorder touch several files. |
-| D6 | **Every todo has at least one stage.** A todo created without a workflow gets the stages of the built-in `simple` workflow (one stage, "Done") and is drawn as a single checkbox. This removes the special case "todo without stages". |
+| D6 | **Every todo has at least one stage.** The default workflow on a new store is `simple` (one stage, "Done"). **Changed:** A todo whose only stage is named "Done" has one primary completion control: the dashboard checkbox (§10.3) or the terminal stage glyph and tick key (§9). This follows the copied stages, regardless of template slug (CONF-3). |
 | D7 | **Stage statuses are fixed**: `not_started`, `in_progress`, `blocked`, `done`, `skipped`. Stage *names* are free and come from workflow templates (D8) or are edited per todo. A todo is `done` when every stage is done or skipped. `cancelled` is set explicitly. |
 | D8 | **Workflows are templates** (`workflows/<slug>.toml`). Creating a todo copies the stage list into the item. Editing a workflow never changes existing todos. |
 | D9 | **A synced file is a *doc*, keyed by its store-relative path and versioned by the SHA-256 of its bytes.** There are no revision counters. Every write states what it expects to replace (`Expect::Hash`, `Absent` or `Any`); a mismatch is a stale write. The TUI, the web forms and the sync API all use this one mechanism. |
@@ -280,6 +280,9 @@ schema order and framing rules below:
    text.
 2. The UTF-8 body is kept byte for byte, including CRLF, NUL and a missing final newline. An item with an empty
    body ends with the closing `+++` line. (Every body in the fixtures ends with a newline.)
+   **Changed:** A metadata-only native dashboard save retains the original bytes despite browser
+   newline normalization. For bodies containing NUL, the editor shows `\0` for NUL and `\\` for
+   a literal backslash; a replacement character is ordinary editable text (DATA-2, CONF-1).
 3. Every key is written as `key = value`, with one space on each side of `=` and no alignment.
    There are no comments (D4). Inline tables are used only inside arrays where a table header
    cannot represent them (a mixed array or a table inside a nested array).
@@ -1436,6 +1439,9 @@ The page handlers. Each is
 the extractors that follow `SignedIn`. The form and query types are structs of the same module
 with one public `String`, `Option<String>` or `Vec<String>` field per form field; the handler
 parses the values and answers a bad one with the form and status 422.
+**Changed:** `ItemForm` also has a default-false `bool`, `escaped_body`. The edit form sends
+`escaped_body=true` only for the reversible NUL representation of §4.2 and carries it through
+validation and stale comparisons (DATA-2, CONF-1).
 
 | Module | Handler | Route | Further extractors |
 |---|---|---|---|
@@ -2135,6 +2141,10 @@ allow_private = false
 
 * Every form that changes an item carries the item's `hash`. A stale save answers 409 with the
   user's input next to the current version, so nothing typed is lost.
+  **Changed:** Enhanced stage forms display the comparison returned by the first rejected POST,
+  keeping other open forms and their observed hashes intact (UI-1).
+  **Changed:** If the observed item has been deleted, a move answers 409 with the submitted
+  destination, action and version and explains that there is no current item (UI-2).
   A delete confirmation also identifies the affected item versions (§5.4). If a child was
   edited or added since the form was shown, the user must see the new state before confirming
   an operation that would delete that child or move it to a different parent.
@@ -2152,8 +2162,16 @@ allow_private = false
 * `<meta name="viewport" content="width=device-width, initial-scale=1">`. No horizontal scroll
   at 320 px width. Touch targets at least 44 × 44 CSS px. No action is reachable only by hover.
   Inputs use a font size of at least 16 px (so iOS does not zoom).
+  **Changed:** At 320 px, a wide Markdown table may scroll sideways inside its own keyboard-
+  focusable region. A visible hint explains how to reach later columns; the surrounding prose
+  and page fit the viewport, and links keep their touch targets (UI-3).
 * A stage is a row with a native `<select>` for the status and a one-tap "Done" button. Progress
   is a `<progress>` element with the text `3/5` beside it.
+  **Changed:** For D6’s single "Done" stage, one native submit button drawn and announced as a
+  checkbox marks it done, or returns it to `not_started` when checked. “Stage options” shows the
+  exact status and opens the full selector and stage editor without JavaScript (CONF-3).
+  **Changed:** Label the item rollup “This subtree” and its own stage progress “This todo”,
+  including after an enhanced stage update (UI-10).
 * Colours come from CSS custom properties; `prefers-color-scheme` selects light or dark. Status
   is never shown by colour alone (glyph or text too).
 * Without JavaScript every action is a form post and a page load. With it: `/events` refreshes
@@ -2186,6 +2204,8 @@ allow_private = false
   recovered from the laptop (§7.4).
 * Server tests drive the router with `tower::ServiceExt::oneshot` and check status, headers and
   parsed HTML; they cover the Host check, CSRF, stale saves and the no-auth refusal.
+  **Changed:** The opt-in browser test waits for the dashboard script after native navigation
+  before exercising enhanced controls (UI-11).
 * TUI tests feed `Msg` sequences to `update` and snapshot `view` on ratatui's `TestBackend` with
   `insta`.
 * CLI tests use `assert_cmd` on a temporary store.

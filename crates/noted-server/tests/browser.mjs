@@ -1,10 +1,10 @@
 // Chrome's pipe transport uses NUL-delimited DevTools messages on descriptors 3 and 4.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdir, writeFile} from 'node:fs/promises';
+import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 
-const [origin, profile, output] = process.argv.slice(2);
+const [origin, profile, output, bodyId, bodyFile] = process.argv.slice(2);
 const chrome = spawn(process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
   '--headless', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--disable-background-networking',
   '--no-first-run', '--disable-component-update', '--disable-sync', '--no-proxy-server',
@@ -80,6 +80,38 @@ try {
   await phone.go('/login');
   await phone.js(`document.querySelector('[name=name]').value='browser'; document.querySelector('[name=password]').value='fake-test-password'; document.querySelector('button').click()`);
   await phone.until(`location.pathname === '/tree' && document.readyState === 'complete'`);
+  const storedBody = async () => (await readFile(bodyFile, 'utf8')).split('\n+++\n\n')[1];
+  const originalBody = await storedBody();
+  assert.ok(originalBody.startsWith('\nleft\0') && originalBody.includes('\rsolo\r\n'));
+  const bodyPath = '/items/' + bodyId;
+  await phone.go(bodyPath + '/edit');
+  await phone.js(`document.querySelector('[name=title]').value = 'Body byte check'; document.querySelector('.item-editor button').click()`);
+  await phone.until(`document.querySelector('.item-content h2')?.textContent === 'Body byte check'`);
+  assert.equal(await storedBody(), originalBody);
+  await phone.go(bodyPath + '/edit');
+  await phone.js(`const body = document.querySelector('textarea'); body.value = body.value.replace('\\\\0', '�'); document.querySelector('.item-editor button').click()`);
+  await phone.until(`location.pathname === '${bodyPath}'`);
+  assert.equal(await storedBody(), originalBody.replace('\0', '�').replace(/\r\n?/g, '\n'));
+  await phone.go(bodyPath + '/edit');
+  const columns = ['Area', 'Owner', 'Date', 'Status', 'Ticket', 'Budget', 'Notes', 'Result'];
+  const wideTable = [columns, columns.map(() => '---'), columns.map(c => '[' + c + '](/tree)')]
+    .map(row => '| ' + row.join(' | ') + ' |').join('\n');
+  await phone.js(`document.querySelector('[name=title]').value = 'unbroken'.repeat(22);
+    document.querySelector('textarea').value = ${JSON.stringify(wideTable)}; document.querySelector('.item-editor button').click()`);
+  await phone.until(`location.pathname === '${bodyPath}' && document.querySelector('.markdown table')`);
+  await phone.send('Emulation.setDeviceMetricsOverride', {width: 320, height: 844, deviceScaleFactor: 1, mobile: true});
+  const table = await phone.js(`(() => {
+    const region = document.querySelector('.table-scroll');
+    region.focus(); region.scrollLeft = region.scrollWidth;
+    const links = region.querySelectorAll('a');
+    const last = links[links.length - 1].getBoundingClientRect();
+    return {viewport: document.documentElement.scrollWidth, markdown: region.parentElement.scrollWidth - region.parentElement.clientWidth,
+      visible: region.clientWidth, content: region.scrollWidth, moved: region.scrollLeft, focused: region === document.activeElement,
+      hint: document.querySelector('.table-hint').checkVisibility(), columns: links.length,
+      reachable: last.right <= region.getBoundingClientRect().right && last.width >= 44 && last.height >= 44};
+  })()`);
+  assert.ok(table.viewport === 320 && table.markdown === 0 && table.moved > 0 && table.focused && table.hint && table.columns === 8 && table.reachable, JSON.stringify(table));
+  console.log(`320px native table: ${table.visible}px visible, ${table.content}px of columns; last link reachable`);
   for (const width of [320, 390, 768, 1280]) {
     for (const scheme of ['light', 'dark']) {
       await phone.send('Emulation.setDeviceMetricsOverride', {width, height: 844, deviceScaleFactor: 1, mobile: true});
@@ -147,28 +179,53 @@ try {
   assert.ok(await phone.js(`note.isConnected && note.value === 'Inline draft' && confirm.open && confirm.isConnected && confirm.querySelector('[name=hash]').value === note.form.elements.hash.value && ${select}.value === 'done'`));
   console.log('Intervening inline edit and open delete confirmation survived an in-flight refresh');
 
+  await phone.js(`let stagePosts = 0;
+    window.fetch = async (...args) => {
+      const result = await get(...args);
+      if (args[1]?.method === 'POST') { ++stagePosts; await new Promise(resolve => window.finishConflict = resolve); }
+      return result;
+    };
+    const staleSelect = ${select}, staleHash = staleSelect.form.elements.hash.value;
+    staleSelect.value = 'skipped'; staleSelect.form.querySelector('button').click()`);
+  await phone.until(`typeof window.finishConflict === 'function'`);
+  await phone.js(`note.value = 'Edited during POST'; note.dispatchEvent(new Event('input', {bubbles:true})); window.finishConflict()`);
+  await phone.until(`document.querySelector('.stage-comparison')`);
+  assert.ok(await phone.js(`(() => {
+    const comparison = document.querySelector('.stage-comparison');
+    const retry = comparison.querySelector('form');
+    return stagePosts === 1 && staleSelect.isConnected && staleSelect.value === 'skipped' &&
+      staleSelect.form.elements.hash.value === staleHash && comparison.textContent.includes(staleHash) &&
+      retry.elements.status.value === 'skipped' && retry.elements.hash.value !== staleHash &&
+      comparison.querySelector('form[action="${action}"] select').value === 'blocked' &&
+      note.isConnected && note.value === 'Edited during POST' && note.form.elements.hash.value === staleHash;
+  })()`));
+  console.log('First stale click showed both versions from one POST and retained the other open draft');
+
   await phone.go('/items/new?kind=todo');
   await phone.js(`document.querySelector('[name=title]').value = 'Phone checklist';
     document.querySelector('.item-editor button').click()`);
-  await phone.until(`document.querySelector('.item-content h2')?.textContent === 'Phone checklist'`);
+  await phone.until(`document.querySelector('.item-content h2')?.textContent === 'Phone checklist' &&
+    document.readyState === 'complete' && document.querySelector('.live-message')`);
   await phone.js(`const stageName = document.querySelector('.todo-stages > form [name=text]');
     const original = stageName.form.elements.hash.value;
     stageName.value = 'Retain this stage draft'; stageName.dispatchEvent(new Event('input',{bubbles:true}));
     document.querySelector('.stage-row button[name=status]').click()`);
   await phone.until(`document.querySelector('.stage-row select')?.value === 'done' &&
-    document.querySelector('.item-content > .progress').textContent.trim() === '1/1'`);
+    document.querySelector('.stage-row button[role=checkbox][aria-checked=true]')?.value === 'not_started' &&
+    document.querySelector('.subtree-progress').textContent.trim().replace(/\\s+/g, ' ') === 'This subtree: 1/1'`);
   const local = await phone.js(`({draft: stageName.value, connected: stageName.isConnected,
     originalHash: stageName.form.elements.hash.value === original,
     summary: document.querySelector('.todo-stages > p').textContent.trim().replace(/\\s+/g, ' '),
     savedHash: document.querySelector('.stage-row select').form.elements.hash.value !== original})`);
   assert.deepEqual(local, {draft: 'Retain this stage draft', connected: true, originalHash: true,
-    summary: 'done 1/1', savedHash: true});
+    summary: 'done This todo: 1/1', savedHash: true});
   console.log('390px local Done showed done and 1/1 while the add-stage form retained its draft and hash');
   const simple = await phone.js('location.pathname');
   await phone.go('/todos?view=done');
   await phone.js(`const filter = document.querySelector('[name=q]'); filter.value = 'Pending filter';
     filter.dispatchEvent(new Event('input', {bubbles:true}));
     const stage = document.querySelector('form[action^="${simple}/stages/"] select');
+    stage.closest('details').open = true;
     stage.value = 'not_started'; stage.form.requestSubmit()`);
   await phone.until(`!document.querySelector('form[action^="${simple}/stages/"]')`);
   assert.equal(await phone.js(`document.querySelector('[name=q]').value`), 'Pending filter');

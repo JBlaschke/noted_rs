@@ -110,13 +110,12 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
     let fields = version_fields(user, hash);
     html! {
         section.todo-stages {
-            p { (todo.derived_state()) " " (layout::progress(todo.progress())) }
+            p { (todo.derived_state()) " " label.progress-label { "This todo: " (layout::progress(todo.progress())) } }
             @for (i, stage) in todo.stages.iter().enumerate() {
                 @let url = format!("{stages}/{}", stage.id);
-                section.stage-row {
-                    h3 { (&stage.name) }
-                    @if let Some(note) = &stage.note { p { (note) } }
-                    form method="post" action=(&url) {
+                @let simple = todo.stages.len() == 1 && stage.name == "Done";
+                @let status_form = html! {
+                    form.stage-status method="post" action=(&url) {
                         (fields)
                         label { "Status" select name="status" {
                             @for value in StageStatus::ALL {
@@ -125,11 +124,23 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
                         } }
                         button { "Set status" }
                     }
-                    form method="post" action=(&url) {
-                        (fields) button name="status" value="done" { "Done" }
+                };
+                section.stage-row {
+                    h3 { (&stage.name) }
+                    @if let Some(note) = &stage.note { p { (note) } }
+                    @if !simple { (status_form) }
+                    form.stage-status method="post" action=(&url) {
+                        (fields)
+                        @let checked = simple && stage.status == StageStatus::Done;
+                        button name="status" value=(if checked { "not_started" } else { "done" })
+                            role=[simple.then_some("checkbox")] aria-checked=[simple.then_some(checked)]
+                            aria-label=[simple.then_some("Done")] { "Done" }
                     }
                     details {
-                        summary { "Edit stage" }
+                        @if simple {
+                            summary { "Stage options: " span.stage-status-text { (stage.status) } }
+                            (status_form)
+                        } @else { summary { "Edit stage" } }
                         @for (action, label, text) in [("rename", "Name", stage.name.as_str()),
                             ("note", "Note", stage.note.as_deref().unwrap_or_default())] {
                             form method="post" action=(&stages) {

@@ -80,12 +80,17 @@ form[action='/login'] { max-width: 24rem; margin: 2rem auto; }
 .tree-browser ul ul ul ul ul { padding: 0; border: 0; }
 summary { align-content: center; }
 .progress { display: inline-block; font-variant-numeric: tabular-nums; }
+.progress-label { display: inline; }
 progress { width: 4rem; accent-color: var(--accent); }
 .todo-stages .stage-row, .item-actions, .tree-sidebar {
   border-top: 1px solid var(--edge); padding-block: .5rem;
 }
 .stage-row > form { display: inline-flex; max-width: 100%; }
+.stage-row [role=checkbox]::before { content: '☐ '; }
+.stage-row [role=checkbox][aria-checked=true]::before { content: '☑ '; }
 .markdown { max-width: 75ch; overflow: auto; }
+.table-scroll { overflow-x: auto; }
+.table-hint { font-size: .875rem; margin-bottom: .25rem; }
 img { max-width: 100%; height: auto; }
 pre { white-space: pre-wrap; }
 [role=alert], .live-message:not(:empty) { border-inline-start: .3rem solid var(--accent); background: var(--wash); padding: .5rem 1rem; }

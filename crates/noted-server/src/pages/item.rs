@@ -59,6 +59,9 @@ pub struct ItemForm {
     /// The Markdown body.
     #[serde(default)]
     pub body: String,
+    /// The textarea uses visible escapes for NUL and backslash.
+    #[serde(default)]
+    pub escaped_body: bool,
 }
 
 /// The form of `POST /items/{id}/move`.
@@ -474,7 +477,10 @@ fn detail(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination: 
                 }
                 h2 { (&item.title) } p { (item.tags.join(", ")) }
                 @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
-                (layout::progress(index.rollup(&item.id)))
+                @let subtree = index.rollup(&item.id);
+                @if subtree.total != 0 {
+                    label.progress-label.subtree-progress { "This subtree: " (layout::progress(subtree)) }
+                }
                 (todos::stage_controls(user, item, hash))
                 section.markdown { (Html::from_already_escaped(markdown)) }
                 h2 { "Resources" }
@@ -529,9 +535,15 @@ pub async fn show(
 }
 
 fn edit_values(item: &Item, hash: Hash) -> ItemForm {
+    let escaped_body = item.body.contains('\0');
     ItemForm {
         title: item.title.clone(),
-        body: item.body.clone(),
+        body: if escaped_body {
+            escape_nuls(&item.body)
+        } else {
+            item.body.clone()
+        },
+        escaped_body,
         tags: item.tags.join(", "),
         due: item
             .todo
@@ -550,7 +562,11 @@ fn draft_fields(form: &ItemForm, show_due: bool) -> Html {
         @if show_due || !form.due.is_empty() {
             label { "Due (YYYY-MM-DD)" input name="due" value=(&form.due); }
         }
-        label { "Markdown body" textarea name="body" { "\n" (&form.body) } }
+        @if form.escaped_body { input type="hidden" name="escaped_body" value="true"; }
+        label { "Markdown body"
+            @if form.escaped_body { span { (r"Use \0 for NUL and \\ for a backslash.") } }
+            textarea name="body" { "\n" (&form.body) }
+        }
     }
 }
 
@@ -567,11 +583,12 @@ fn editor(
     html! {
         @if let Some(issue) = issue {
             p role="alert" { (&issue.1) }
-            @if let Some((item, _)) = current {
-                section { h2 { "Current version" } p { (&item.title) } p { (item.tags.join(", ")) }
+            @if let Some((item, hash)) = current {
+                section { h2 { "Current version" } p { (hash) } p { (&item.title) } p { (item.tags.join(", ")) }
                     @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
-                    pre { (&item.body) }
+                    pre { "\n" @if item.body.contains('\0') { (escape_nuls(&item.body)) } @else { (&item.body) } }
                 }
+                h2 { "Submitted draft" } p { "Submitted version: " (form.hash.as_deref().unwrap_or("missing")) }
             }
         }
         form.item-editor action=(target) method="post" {
@@ -586,7 +603,7 @@ fn editor(
                 label { "Workflow (todo)" input name="workflow" value=(form.workflow.as_deref().unwrap_or("")); }
             }
             (draft_fields(form, current.is_none_or(|(i, _)| i.kind == Kind::Todo)))
-            button type="submit" { "Save" }
+            button type="submit" { @if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) { "Apply to current version" } @else { "Save" } }
         }
     }
 }
@@ -643,6 +660,29 @@ fn tags(s: &str) -> Vec<String> {
 fn lf(body: &str) -> String {
     body.replace("\r\n", "\n").replace('\r', "\n")
 }
+fn escape_nuls(body: &str) -> String {
+    body.replace('\\', r"\\").replace('\0', r"\0")
+}
+fn submitted_body(form: &ItemForm) -> Result<String, Issue> {
+    let body = lf(&form.body);
+    if !form.escaped_body {
+        return Ok(body);
+    }
+    let mut decoded = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(ch) = chars.next() {
+        decoded.push(if ch == '\\' {
+            match chars.next() {
+                Some('0') => '\0',
+                Some('\\') => '\\',
+                _ => return Err(Issue::invalid(r"use \0 for NUL and \\ for a backslash")),
+            }
+        } else {
+            ch
+        });
+    }
+    Ok(decoded)
+}
 fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
     if form.kind.as_deref().unwrap_or("note") == "note"
         && (!form.due.is_empty() || form.workflow.as_deref().is_some_and(|s| !s.is_empty()))
@@ -652,7 +692,7 @@ fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
     Ok(ops::NewItem {
         title: form.title.clone(),
         tags: tags(&form.tags),
-        body: lf(&form.body),
+        body: submitted_body(form)?,
         kind: match form.kind.as_deref().unwrap_or("note") {
             "note" => Kind::Note,
             "todo" => Kind::Todo,
@@ -696,7 +736,7 @@ pub async fn create(
         .await
 }
 fn patch(form: &ItemForm, item: &Item) -> Result<ops::ItemPatch, Issue> {
-    let body = lf(&form.body);
+    let body = submitted_body(form)?;
     Ok(ops::ItemPatch {
         title: Some(form.title.clone()),
         tags: Some(tags(&form.tags)),
@@ -757,6 +797,7 @@ pub async fn update(
                 Err(PageError::NotFound) if form.hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) => {
                     Ok(page(layout::Tab::Tree, "Edit item", &user, remote, StatusCode::CONFLICT, html! {
                         p role="alert" { "This item no longer exists. Copy your draft below to recover it." }
+                        p { "Submitted version: " (form.hash.as_deref().unwrap_or("missing")) }
                         fieldset { legend { "Submitted draft" } (draft_fields(&form, true)) }
                     }))
                 }
@@ -814,6 +855,43 @@ fn action_error(
         html! {p role="alert"{(error.issue.1)} p {"Submitted: " (error.submitted)} (detail(&index,&item,hash,user,error.destination))},
     ))
 }
+fn save_move(
+    s: &Store,
+    index: &Index,
+    id: ItemId,
+    form: &MoveForm,
+    user: &SignedIn,
+    remote: bool,
+) -> Result<Response, PageError> {
+    let (item, hash) = load(s, id)?;
+    let issue =
+        match expected(&form.hash, hash).and_then(|h| Ok((h, placement(index, &item, form)?))) {
+            Ok((hash, place)) => {
+                match ops::move_item(s, index, &id, place, Expect::Hash(hash), &user.actor) {
+                    Ok(_) => return Ok(redirect(id)),
+                    Err(e) => Issue::op(e)?,
+                }
+            }
+            Err(e) => e,
+        };
+    action_error(
+        s,
+        id,
+        user,
+        remote,
+        ActionError {
+            issue,
+            submitted: format!(
+                "{} {} {} (version {})",
+                form.action,
+                form.parent,
+                form.neighbour,
+                form.hash.as_deref().unwrap_or("missing")
+            ),
+            destination: &form.parent,
+        },
+    )
+}
 /// Move to a parent or before/after the sibling identified by the rendered control.
 pub async fn move_item(
     State(state): State<AppState>,
@@ -826,29 +904,31 @@ pub async fn move_item(
     state
         .blocking(move |s, _| {
             let index = Index::build(s)?;
-            let (item, hash) = load(s, id)?;
-            let issue = match expected(&form.hash, hash)
-                .and_then(|h| Ok((h, placement(&index, &item, &form)?)))
-            {
-                Ok((hash, place)) => {
-                    match ops::move_item(s, &index, &id, place, Expect::Hash(hash), &user.actor) {
-                        Ok(_) => return Ok(redirect(id)),
-                        Err(e) => Issue::op(e)?,
-                    }
+            match save_move(s, &index, id, &form, &user, remote) {
+                Err(PageError::NotFound)
+                    if form
+                        .hash
+                        .as_deref()
+                        .is_some_and(|h| h.parse::<Hash>().is_ok()) =>
+                {
+                    Ok(page(
+                        layout::Tab::Tree,
+                        "Move item",
+                        &user,
+                        remote,
+                        StatusCode::CONFLICT,
+                        html! {
+                            p role="alert" { "This item no longer exists. The move was not saved." }
+                            h2 { "Submitted move" }
+                            p { "Submitted version: " (form.hash.as_deref().unwrap_or_default()) }
+                            p { "Action: " (form.action) }
+                            label { "Destination parent" (parent_select(&index, &form.parent)) }
+                            @if !form.neighbour.is_empty() { p { "Neighbour: " (form.neighbour) } }
+                        },
+                    ))
                 }
-                Err(e) => e,
-            };
-            action_error(
-                s,
-                id,
-                &user,
-                remote,
-                ActionError {
-                    issue,
-                    submitted: format!("{} {} {}", form.action, form.parent, form.neighbour),
-                    destination: &form.parent,
-                },
-            )
+                result => result,
+            }
         })
         .await
 }

@@ -35,8 +35,13 @@ pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
     let mut companion = None;
     let mut image_depth = 0;
     let events = Parser::new_ext(body, options).flat_map(|mut event| {
+        let mut before = None;
         let mut after = None;
         match &mut event {
+            Event::Start(Tag::Table(_)) => {
+                before = Some(Event::Html(r#"<p class="table-hint">Wide table? Scroll sideways to see all columns.</p><div class="table-scroll" tabindex="0">"#.into()));
+            }
+            Event::End(TagEnd::Table) => after = Some(Event::Html("</div>".into())),
             Event::Start(Tag::Image { .. }) => image_depth += 1,
             Event::End(TagEnd::Image) => image_depth -= 1,
             _ if image_depth != 0 => {} // Image descriptions are plain text.
@@ -71,12 +76,15 @@ pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
             }
             _ => {}
         }
-        std::iter::once(event).chain(after)
+        before.into_iter().chain(std::iter::once(event)).chain(after)
     });
     let mut rendered = String::new();
     html::push_html(&mut rendered, events);
     ammonia::Builder::default()
         .add_allowed_classes("a", &["broken"])
+        .add_allowed_classes("p", &["table-hint"])
+        .add_allowed_classes("div", &["table-scroll"])
+        .add_tag_attribute_values("div", "tabindex", &["0"])
         .add_tags(&["input"])
         .set_tag_attribute_value("input", "type", "checkbox")
         .set_tag_attribute_value("input", "disabled", "")
