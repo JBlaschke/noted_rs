@@ -35,7 +35,10 @@ download directory. They check just the selected archive and extract it only if 
 
 ```sh
 archive="noted-$(uname -m)-unknown-linux-musl.tar.gz"
-awk -v archive="$archive" '$2 == archive' SHA256SUMS | sha256sum -c - && tar -xzf "$archive"
+checksum=$(awk -v archive="$archive" '$2 == archive' SHA256SUMS) &&
+  [ -n "$checksum" ] &&
+  printf '%s\n' "$checksum" | sha256sum -c - &&
+  tar -xzf "$archive"
 ```
 
 **macOS:**
@@ -44,7 +47,10 @@ awk -v archive="$archive" '$2 == archive' SHA256SUMS | sha256sum -c - && tar -xz
 arch=$(uname -m)
 if [ "$arch" = arm64 ]; then arch=aarch64; fi
 archive="noted-$arch-apple-darwin.tar.gz"
-awk -v archive="$archive" '$2 == archive' SHA256SUMS | shasum -a 256 -c - && tar -xzf "$archive"
+checksum=$(awk -v archive="$archive" '$2 == archive' SHA256SUMS) &&
+  [ -n "$checksum" ] &&
+  printf '%s\n' "$checksum" | shasum -a 256 -c - &&
+  tar -xzf "$archive"
 ```
 
 Each archive contains a single `noted` executable. From the directory containing the extracted
