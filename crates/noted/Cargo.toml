@@ -11,6 +11,9 @@ publish.workspace = true
 name = "noted"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 noted-core.workspace = true
 noted-sync.workspace = true

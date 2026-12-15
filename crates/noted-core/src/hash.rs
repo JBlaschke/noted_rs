@@ -66,7 +66,7 @@ impl From<Hash> for String {
     }
 }
 
-/// Computes a [`Hash`] from bytes that arrive in pieces (blob uploads and downloads).
+/// Computes a [`struct@Hash`] from bytes that arrive in pieces (blob uploads and downloads).
 #[derive(Debug, Clone, Default)]
 pub struct Hasher(sha2::Sha256);
 

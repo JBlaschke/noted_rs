@@ -86,5 +86,12 @@ insta = "1"
 assert_cmd = "2"
 predicates = "3"
 
+# Every crate lists the dependencies of all its work packages from the start, so that Cargo.lock
+# never changes. Until a work package uses them cargo would warn about each one. Do not remove
+# a dependency to silence a warning. (A cargo older than this lint table prints one warning
+# about the table itself; that is harmless.)
+[workspace.lints.cargo]
+unused_dependencies = "allow"
+
 [profile.dev]
 debug = "line-tables-only"

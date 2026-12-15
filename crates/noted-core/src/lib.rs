@@ -22,6 +22,7 @@ pub mod store;
 pub mod todo;
 pub mod workflow;
 
+pub use config::BlobPolicy;
 pub use hash::{Hash, HashError, Hasher};
 pub use id::{IdError, ItemId, short_id};
 pub use index::{
@@ -32,6 +33,6 @@ pub use item::{FormatError, Item, Kind, Problem, Resource};
 pub use merge::{Conflict, Merged, merge3};
 pub use path::{DocKind, DocPath, PathError};
 pub use position::{PosKey, PosKeyError};
-pub use store::{BlobMeta, Change, ChangePage, Expect, Store, StoreError};
+pub use store::{BlobMeta, BlobWriter, Change, ChangePage, Expect, Store, StoreError};
 pub use todo::{Progress, Stage, StageStatus, Todo, TodoState};
 pub use workflow::{StageDef, Workflow};
