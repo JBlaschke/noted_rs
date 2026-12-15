@@ -10,9 +10,13 @@ use crate::app::AppState;
 
 /// Middleware: answers 403 unless the `Host` header is allowed (§10.1).
 pub async fn host_check(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    if !single(req.headers(), "host")
-        .is_some_and(|h| host_allowed(h, state.hosts(), state.loopback()))
-    {
+    let allowed = single(req.headers(), "host").is_some_and(|host| {
+        host_allowed(host, state.hosts(), state.loopback())
+            || state.origin().is_some_and(|origin| {
+                authority(host).is_some_and(|a| same_authority(&a, origin, 443))
+            })
+    });
+    if !allowed {
         return StatusCode::FORBIDDEN.into_response();
     }
     next.run(req).await
@@ -51,6 +55,39 @@ pub fn host_allowed(host: &str, allowed: &[String], loopback: bool) -> bool {
             a.host().eq_ignore_ascii_case(&name)
                 && (a.port().is_none() || a.port_u16() == authority.port_u16())
         })
+}
+
+pub(crate) fn local_authority(host: &str) -> bool {
+    authority(host).is_some_and(|a| {
+        let name = a.host().to_ascii_lowercase();
+        name == "localhost"
+            || name.ends_with(".localhost")
+            || name
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
+}
+
+pub(crate) fn https_authority(base: &str) -> Option<Authority> {
+    // Validate the origin shape before URL parsing can discard userinfo, a dot path or whitespace.
+    let (scheme, rest) = base.split_once("://")?;
+    let raw = rest.strip_suffix('/').unwrap_or(rest);
+    if !scheme.eq_ignore_ascii_case("https")
+        || raw.is_empty()
+        || raw.ends_with(':')
+        || raw.contains(['/', '\\', '@', '?', '#'])
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let url = url::Url::parse(base).ok()?;
+    authority(&url[url::Position::BeforeHost..url::Position::AfterPort])
+}
+
+fn same_authority(a: &Authority, b: &Authority, default_port: u16) -> bool {
+    a.host().eq_ignore_ascii_case(b.host())
+        && a.port_u16().unwrap_or(default_port) == b.port_u16().unwrap_or(default_port)
 }
 
 pub(crate) fn authority(host: &str) -> Option<Authority> {
@@ -103,15 +140,12 @@ pub fn same_site(headers: &HeaderMap) -> bool {
     let Some((scheme, from)) = origin.split_once("://") else {
         return false;
     };
-    let default_port = match scheme {
+    let default_port = match scheme.to_ascii_lowercase().as_str() {
         "http" => 80,
         "https" => 443,
         _ => return false,
     };
-    authority(from).is_some_and(|from| {
-        from.host().eq_ignore_ascii_case(host.host())
-            && from.port_u16().unwrap_or(default_port) == host.port_u16().unwrap_or(default_port)
-    })
+    authority(from).is_some_and(|from| same_authority(&from, &host, default_port))
 }
 
 pub(crate) fn request_same_site(state: &AppState, headers: &HeaderMap) -> bool {
@@ -125,12 +159,11 @@ pub(crate) fn request_same_site(state: &AppState, headers: &HeaderMap) -> bool {
     // scheme is configured explicitly; forwarded headers are untrusted.
     let mut origin_only = headers.clone();
     origin_only.remove("sec-fetch-site");
-    let scheme = state
-        .config()
-        .base_url
-        .as_deref()
-        .and_then(|url| url.split_once(":"))
-        .map_or("http", |(s, _)| s);
+    let scheme = if state.origin().is_some() {
+        "https"
+    } else {
+        "http"
+    };
     same_site(&origin_only)
         && single(headers, "origin")
             .and_then(|v| v.split_once("://"))

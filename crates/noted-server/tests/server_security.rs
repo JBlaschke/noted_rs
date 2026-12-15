@@ -113,7 +113,7 @@ async fn csrf(response: Response) -> String {
 async fn hosts_headers_assets_health_and_no_remote_routes() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = config(dir.path());
-    cfg.allow_hosts.push("fixture.test".into());
+    cfg.allow_hosts.push("127.0.0.2".into());
     let state = AppState::new(&cfg).unwrap();
     assert!(!state.has_remote());
     assert!(matches!(
@@ -126,7 +126,7 @@ async fn hosts_headers_assets_health_and_no_remote_routes() {
         "127.0.0.1:80",
         "[::1]:7890",
         "ui.localhost",
-        "Fixture.Test",
+        "127.0.0.2",
     ] {
         let body = text(
             send(
@@ -202,6 +202,138 @@ async fn non_loopback_requires_users_and_names_the_fix() {
     cfg.bind = "0.0.0.0:0".into();
     let err = noted_server::start(cfg).await.unwrap_err().to_string();
     assert!(err.contains("[[users]]") && err.contains("hash-password"));
+}
+
+#[test]
+fn proxy_names_require_users_even_on_loopback() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(dir.path());
+    let mut origin = cfg.clone();
+    origin.config.base_url = Some("https://fixture.test".into());
+    let mut alias = cfg.clone();
+    alias.config.allow_hosts.push("fixture.test".into());
+    let mut cli = cfg;
+    cli.allow_hosts.push("fixture.test:8443".into());
+    for public in [origin, alias, cli] {
+        assert!(
+            AppState::new(&public)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("[[users]]")
+        );
+    }
+}
+
+#[tokio::test]
+async fn exposed_credentials_require_a_public_https_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.config.users.push(user());
+    for bind in ["0.0.0.0:0", "127.0.0.1:0"] {
+        cfg.bind = bind.into();
+        cfg.allow_hosts = vec!["fixture.test".into()];
+        for base in [
+            None,
+            Some("https://localhost"),
+            Some("http://fixture.test"),
+            Some("https://fixture.test/path"),
+            Some("https://fixture.test/path/.."),
+            Some("https://fixture.test?query"),
+            Some("https://fixture.test/#fragment"),
+            Some("https://user@fixture.test"),
+            Some("https://@fixture.test"),
+            Some("https://fixture.test:65536"),
+            Some("https://fixture.test:"),
+        ] {
+            cfg.config.base_url = base.map(str::to_owned);
+            assert!(
+                AppState::new(&cfg)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("HTTPS")
+            );
+        }
+    }
+    cfg.config.base_url = Some("HTTPS://bücher.example.test:443/".into());
+    let server = noted_server::start(cfg).await.unwrap();
+    assert_eq!(server.url(), "https://xn--bcher-kva.example.test");
+    assert!(server.local_addr().ip().is_loopback());
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn public_https_origins_admit_sign_in_at_the_effective_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.config.users.push(user());
+    for (base, host, origin, wrong_port) in [
+        (
+            "https://notes.example.test:443",
+            "notes.example.test",
+            "https://notes.example.test",
+            "notes.example.test:8443",
+        ),
+        (
+            "HTTPS://notes.example.test",
+            "notes.example.test",
+            "https://notes.example.test",
+            "notes.example.test:8443",
+        ),
+        (
+            "https://bücher.example.test",
+            "xn--bcher-kva.example.test",
+            "https://xn--bcher-kva.example.test",
+            "xn--bcher-kva.example.test:8443",
+        ),
+        (
+            "https://notes.example.test:443",
+            "notes.example.test:443",
+            "https://notes.example.test",
+            "notes.example.test:8443",
+        ),
+        (
+            "https://notes.example.test:8443",
+            "notes.example.test:8443",
+            "https://notes.example.test:8443",
+            "notes.example.test",
+        ),
+    ] {
+        cfg.config.base_url = Some(base.into());
+        let app = router(AppState::new(&cfg).unwrap());
+        let health = |host| Request::get("/healthz").header(header::HOST, host);
+        send(&app, health(host), "", StatusCode::OK).await;
+        send(&app, health(wrong_port), "", StatusCode::FORBIDDEN).await;
+        let login = |origin: &str| {
+            Request::post("/login")
+                .header(header::HOST, host)
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        };
+        let body = "name=fixture&password=fake-fixture-password";
+        send(
+            &app,
+            login(&format!("https://{wrong_port}")),
+            body,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        let signed = send(&app, login(origin), body, StatusCode::SEE_OTHER).await;
+        let flags = signed.headers()[header::SET_COOKIE].to_str().unwrap();
+        for flag in ["Secure", "HttpOnly"] {
+            assert!(flags.split("; ").any(|v| v == flag));
+        }
+        send(
+            &app,
+            Request::get("/tree")
+                .header(header::HOST, host)
+                .header(header::COOKIE, cookie(&signed)),
+            "",
+            StatusCode::OK,
+        )
+        .await;
+    }
 }
 
 #[tokio::test]
@@ -503,7 +635,47 @@ async fn ten_failed_sign_ins_lock_only_that_name() {
 }
 
 #[tokio::test]
-async fn expiry_and_credential_rotation_reject_old_sessions() {
+async fn rotation_and_removal_persist_across_credential_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.config.users.push(user());
+    for users in [vec![user()], vec![]] {
+        let app = router(AppState::new(&cfg).unwrap());
+        let signed = send(
+            &app,
+            post("/login").header("sec-fetch-site", "same-origin"),
+            "name=fixture&password=fake-fixture-password",
+            StatusCode::SEE_OTHER,
+        )
+        .await;
+        let session = cookie(&signed);
+        let page = || get("/tree").header(header::COOKIE, &session);
+        accessible(&app, page()).await;
+        drop(app);
+        let mut changed = cfg.clone();
+        changed.config.users = users;
+        let changed_app = router(AppState::new(&changed).unwrap());
+        if !changed.config.users.is_empty() {
+            send(&changed_app, page(), "", StatusCode::SEE_OTHER).await;
+        }
+        drop(changed_app);
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(cfg.store.state_dir().join("sessions.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved, serde_json::json!({}));
+        send(
+            &router(AppState::new(&cfg).unwrap()),
+            page(),
+            "",
+            StatusCode::SEE_OTHER,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn expiry_ends_browser_events_and_invalid_session_data_denies_startup() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = config(dir.path());
     cfg.config.users.push(user());
@@ -520,15 +692,6 @@ async fn expiry_and_credential_rotation_reject_old_sessions() {
     accessible(&app, page()).await;
     drop(app);
 
-    let mut rotated = cfg.clone();
-    rotated.config.users[0] = user(); // same name, new salt and PHC
-    send(
-        &router(AppState::new(&rotated).unwrap()),
-        page(),
-        "",
-        StatusCode::SEE_OTHER,
-    )
-    .await;
     let path = cfg.store.state_dir().join("sessions.json");
     let mut rows: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();

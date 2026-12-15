@@ -13,6 +13,7 @@ use noted_server::{AppState, ServeConfig, ServerConfig, auth, config::UserEntry,
 use tower::ServiceExt;
 
 const ARCHIVE: &str = "4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78";
+const ARCHIVE_POLICY: &str = "sandbox; default-src 'none'; form-action 'none'; img-src data:; font-src data:; media-src data:; style-src 'unsafe-inline' data:";
 
 #[tokio::test]
 async fn cancelled_lazy_get_releases_session_lock_during_transfer() {
@@ -160,7 +161,7 @@ async fn archived_fixture_requires_session_and_serves_html_inline() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.headers()[header::CONTENT_SECURITY_POLICY],
-        "sandbox"
+        ARCHIVE_POLICY
     );
     assert_eq!(response.headers()[header::CONTENT_TYPE], "text/html");
     assert_eq!(
@@ -216,7 +217,7 @@ async fn inline_types_and_download_fallbacks() {
         assert_eq!(response.status(), StatusCode::OK, "{media_type:?}");
         assert_eq!(
             response.headers()[header::CONTENT_SECURITY_POLICY],
-            "sandbox"
+            ARCHIVE_POLICY
         );
         assert_eq!(response.headers()[header::CONTENT_TYPE], content_type);
         assert!(!response.headers().contains_key("x-injected"));
@@ -284,7 +285,7 @@ async fn single_ranges_head_and_empty_blobs() {
         assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(
             response.headers()[header::CONTENT_SECURITY_POLICY],
-            "sandbox"
+            ARCHIVE_POLICY
         );
         assert_eq!(response.headers()[header::CONTENT_TYPE], "text/plain");
         assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
@@ -310,7 +311,7 @@ async fn single_ranges_head_and_empty_blobs() {
         assert_eq!(response.headers()[header::CONTENT_RANGE], content_range);
         assert_eq!(
             response.headers()[header::CONTENT_SECURITY_POLICY],
-            "sandbox"
+            ARCHIVE_POLICY
         );
         assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
         assert!(!response.headers().contains_key(header::CONTENT_DISPOSITION));

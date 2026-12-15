@@ -144,6 +144,12 @@ parked versions. Choose one:
   already merged into that document. Sync again to send the new local edit to the server.
 - `noted conflicts drop ID` discards the parked copy and leaves the current document as it is.
 
+Sync can also keep recovery copies, for example when it pulls a deletion or resumes an
+interrupted write. The CLI prints their paths relative to the laptop store. In the TUI, press
+`S` and scroll **Recovery paths** with `j`/`k` or the page keys. The last nonempty list stays
+available for the rest of the session, even after an idle sync. You can inspect those files
+directly, including when there are no parked conflicts.
+
 ## Organize your notes and todos
 
 Run item commands in a store, such as the laptop clone above. The CLI also accepts `--store DIR`
@@ -153,7 +159,7 @@ or `@words` matching exactly one title. Quote references with spaces.
 Notes and todos can both contain child notes or todos. The tree rolls up the stages of
 non-cancelled todos in each subtree. Done and skipped stages count toward completion; a todo
 with all stages done or skipped is complete. The TUI's Todos view (`2`) lists todos from across
-the tree, and `?` shows the current view's keys.
+the tree. Press `?` for the current view's keys, or `F1` in Search, where `?` is part of the query.
 
 Create a reusable checklist with `noted workflow new trip`. In the editor that opens, replace
 the draft with this TOML and save:
@@ -183,7 +189,9 @@ Stage names are yours to choose; stage statuses are `not_started`, `in_progress`
 todos only. Without a custom workflow, a new store uses `simple`, with one stage named **Done**.
 
 Use `noted edit REF` or the TUI's `e` to edit an item's Markdown body in `$VISUAL`, `$EDITOR` or
-`vi`. Use a Markdown link like `[trip notes](noted:ITEM_ID)` to link to another item by its stable
+`vi`. If the item changes while the editor is open, the save reports a private draft path. You can
+open that file to recover your edits; the same applies to `noted workflow edit`. Use a Markdown
+link like `[trip notes](noted:ITEM_ID)` to link to another item by its stable
 ID. To attach an external link and save a copy, for example:
 
 ```sh
@@ -192,8 +200,12 @@ noted archive '@Trip planning' --url https://example.org/
 ```
 
 Archiving fetches the URL from the machine running the command; it requires network access.
-Archived HTML is saved with scripts removed; other media such as PDFs are saved as fetched.
-The original URL stays attached, and the saved copy can sync with the item.
+The built-in archiver removes scripts from HTML; other media such as PDFs are saved as fetched.
+The original URL stays attached, and the saved copy can sync with the item. In the TUI's Item
+view, select **archived copy** under Resources and press `o`. Press `s` in the preview to save
+the complete file to a new path. On a small terminal, press `m` when prompted to read a long
+error or draft recovery path; `Esc` returns to the same archive row. A laptop configured for
+lazy blobs needs a connection on the first open and can reopen the cached copy offline.
 
 ## Files in a store
 
@@ -203,7 +215,7 @@ The original URL stays attached, and the saved copy can sync with the item.
 | `noted.toml`, `workflows/SLUG.toml` | Shared TOML settings and reusable stage templates. |
 | `items/ID.events.jsonl` | Item activity, one JSON object per line. |
 | `blobs/` | Archive bytes keyed by SHA-256, with JSON descriptions. |
-| `.noted/` | Private per-store state on this device: local TOML settings, credentials, the JSON Lines change journal, JSON sync state and parked conflicts. It does not sync. |
+| `.noted/` | Private per-store state on this device: local TOML settings, credentials, the JSON Lines change journal, JSON sync state, parked conflicts and retained editor drafts. It does not sync. |
 
 Use the CLI's `--json` output for scripts (`noted tree --json`, for example). See
 [the format specification](docs/DESIGN.md#4-store-format-schema-1) for details.

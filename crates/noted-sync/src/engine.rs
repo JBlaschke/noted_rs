@@ -41,6 +41,9 @@ pub struct SyncReport {
     pub merged: usize,
     /// The local versions that lost a conflict in this run.
     pub parked: Vec<Parked>,
+    /// Store-relative locations of recovery copies retained or used by this run.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub recovery: BTreeSet<PathBuf>,
     /// The number of pull-and-push rounds.
     pub rounds: u32,
     /// Local/base differences, still-applicable unacknowledged writes, and last-round stale pushes.
@@ -481,7 +484,18 @@ impl Run<'_> {
         self.set_base_hash(p, bytes.map(Hash::of));
         self.save()?;
         checkpoint::check(checkpoint::Point::State)?;
-        self.settled(p, bytes.map(Hash::of))
+        self.settled(p, bytes.map(Hash::of))?;
+        if !self.opts.dry_run && p.kind() == DocKind::Events && bytes.is_some() {
+            // A new confirmed log supersedes any candidate for automatic revival.
+            // Its content-addressed recovery versions remain available.
+            state::optional(std::fs::remove_file(
+                self.store
+                    .dir()
+                    .join(self.deleted_history_dir(p))
+                    .join("latest.json"),
+            ))?;
+        }
+        Ok(())
     }
 
     fn set_base_hash(&mut self, p: &DocPath, h: Option<Hash>) {
@@ -530,12 +544,19 @@ impl Run<'_> {
             BTreeSet::new()
         };
         let mut mismatches = BTreeMap::new();
+        // An event tombstone can precede the item decision, even by a page (or the
+        // rebuilt feed may have neither tombstone). Never save a cursor past deferred work.
+        let mut log_deletes = BTreeMap::new();
         'feed: loop {
             let page = self.changes_after(cursor)?;
             for change in &page.changes {
-                if !self.pull_path(&change.path, change.hash, Some(change.seq))? {
+                if change.path.kind() == DocKind::Events && change.hash.is_none() {
+                    log_deletes.insert(change.path.clone(), Some(change.seq));
+                } else if !self.pull_path(&change.path, change.hash, Some(change.seq))? {
                     inconsistent(&mut mismatches, &change.path)?;
                     continue 'feed;
+                } else {
+                    log_deletes.remove(&change.path);
                 }
                 mismatches.remove(&change.path);
                 unseen.remove(&change.path);
@@ -546,9 +567,21 @@ impl Run<'_> {
                 // Confirm each such absence against the live document endpoint. A concurrent
                 // recreation has to appear in the feed before its bytes can become a base.
                 while let Some(p) = unseen.pop_first() {
+                    if p.kind() == DocKind::Events {
+                        log_deletes.insert(p, None);
+                        continue;
+                    }
                     if !self.pull_path(&p, None, None)? {
                         inconsistent(&mut mismatches, &p)?;
                         unseen.insert(p);
+                        continue 'feed;
+                    }
+                    mismatches.remove(&p);
+                }
+                while let Some((p, seq)) = log_deletes.pop_first() {
+                    if !self.pull_path(&p, None, seq)? {
+                        inconsistent(&mut mismatches, &p)?;
+                        log_deletes.insert(p, seq);
                         continue 'feed;
                     }
                     mismatches.remove(&p);
@@ -560,7 +593,7 @@ impl Run<'_> {
                 }
                 return Ok(cursor);
             }
-            if !rescan && mismatches.is_empty() {
+            if !rescan && mismatches.is_empty() && log_deletes.is_empty() {
                 self.state.last_seq = cursor;
                 self.save()?;
             }
@@ -606,9 +639,29 @@ impl Run<'_> {
             if let Some((b, _)) = &local {
                 validate(p, b, self.state.store_id)?;
             }
-            if l == r || (r.is_none() && l != base) {
+            let attached_log_delete = r.is_none() && self.log_of_surviving_item(p)?;
+            if attached_log_delete {
+                // The deleting client may be an older one with no recovery copy. Keep
+                // and report this clone's exact versions before forgetting the base.
+                if l != base
+                    && let Some(previous) = self.base_bytes(p)?
+                {
+                    self.save_deleted_history(p, &previous, l.is_some())?;
+                }
+                if let Some((working, _)) = &local {
+                    self.save_deleted_history(p, working, true)?;
+                }
+            }
+            if l == r || (r.is_none() && (l != base || attached_log_delete)) {
                 self.commit_base(p, bytes)?;
                 return Ok(true);
+            }
+            if p.kind() == DocKind::Item && l.is_none() && r.is_some() {
+                // The remote edit restores a locally deleted item. Its log may never
+                // appear in this feed: an item-only edit did not revise the remote log.
+                if !self.restore_deleted_history(p)? {
+                    continue;
+                }
             }
             let mut parked = None;
             let (result, kind) = match (&local, bytes) {
@@ -639,6 +692,9 @@ impl Run<'_> {
                 self.preserve(p, local.as_ref().map(|(b, _)| b.as_slice()))?;
             }
             if self.opts.dry_run {
+                if result.is_none() {
+                    self.report.recovery.insert(self.removal_directory(p));
+                }
                 self.projected.insert(
                     p.clone(),
                     result.map(|b| {
@@ -648,21 +704,30 @@ impl Run<'_> {
                 );
                 self.adopt(p, bytes)?;
             } else {
-                let step = Step::Pull {
-                    result: result.as_deref().map(Hash::of),
-                    since: self.store.plan_head()?,
+                let result_hash = result.as_deref().map(Hash::of);
+                let step = Step::Install {
+                    result: result_hash,
                     parked: parked.as_ref().map(|m| m.id.clone()),
+                    removal: result_hash.is_none().then(|| checkpoint::Removal::new(l)),
+                    expects_receipt: result_hash.is_some(),
                 };
+                // Initialize the rename slot before publishing the descriptor, including
+                // after a crash that left an orphan from an earlier pull.
+                state::optional(std::fs::remove_file(self.store.pull_receipt()))?;
+                if let Some(data) = &result {
+                    noted_core::store::fsio::write_atomic(&self.store.pull_stage(), data)?;
+                } else {
+                    state::optional(std::fs::remove_file(self.store.pull_stage()))?;
+                }
                 let mut cp = Checkpoint::prepare(self.store, self.state.store_id, p, bytes, step)?;
                 if let (Some(meta), Some((local, _)), Some(remote)) = (&parked, &local, bytes) {
                     crate::conflicts::park(self.store, meta, local, remote)?;
                 }
                 checkpoint::check(checkpoint::Point::Park)?;
                 let expect = l.map_or(Expect::Absent, Expect::Hash);
-                let write = match result {
-                    Some(b) => self.store.write(p, &b, expect, &self.opts.actor),
-                    None => self.store.delete(p, expect, &self.opts.actor),
-                };
+                let write = self
+                    .store
+                    .install_pull(p, result_hash, expect, &self.opts.actor);
                 match write {
                     Ok(_) => (),
                     Err(StoreError::Stale { .. }) => {
@@ -673,6 +738,7 @@ impl Run<'_> {
                 }
                 checkpoint::check(checkpoint::Point::Local)?;
                 cp.confirm(self.store)?;
+                self.retain_removal(&cp)?;
                 self.adopt(p, bytes)?;
                 Checkpoint::clear(self.store)?;
             }
@@ -693,6 +759,108 @@ impl Run<'_> {
             Checkpoint::clear(self.store)?;
         }
         Ok(())
+    }
+
+    fn log_of_surviving_item(&self, p: &DocPath) -> Result<bool, SyncError> {
+        let Some(id) = p.item_id().filter(|_| p.kind() == DocKind::Events) else {
+            return Ok(false);
+        };
+        let item = DocPath::item(&id);
+        // A v1 log DELETE may have been sent before another client restored the item.
+        // Even an agreed, unchanged item can therefore be the survivor of a deletion.
+        Ok(self.local(&item)?.is_some())
+    }
+
+    fn deleted_history_dir(&self, log: &DocPath) -> PathBuf {
+        Path::new(config::STATE_DIR)
+            .join("conflicts/deleted-events")
+            .join(self.state.store_id.to_string())
+            .join(log.as_str())
+    }
+
+    // A v1 log DELETE checks only that log. Save exact preimages before sending a
+    // deletion or adopting an ambiguous tombstone, including across a lost reply.
+    fn save_deleted_history(
+        &mut self,
+        log: &DocPath,
+        bytes: &[u8],
+        revive: bool,
+    ) -> Result<(), SyncError> {
+        let hash = Hash::of(bytes);
+        let directory = self.deleted_history_dir(log);
+        let copy = directory.join(hash.to_string());
+        if !self.opts.dry_run {
+            noted_core::store::fsio::write_atomic(&self.store.dir().join(&copy), bytes)?;
+            let marker = self.store.dir().join(directory).join("latest.json");
+            if revive {
+                state::write_json(&marker, &hash)?;
+            } else {
+                state::optional(std::fs::remove_file(marker))?;
+            }
+        }
+        self.report.recovery.insert(copy);
+        Ok(())
+    }
+
+    fn deleted_history(&mut self, log: &DocPath) -> Result<Option<Vec<u8>>, SyncError> {
+        let directory = self.deleted_history_dir(log);
+        let marker = self.store.dir().join(&directory).join("latest.json");
+        let Some(hash): Option<Hash> = state::read_json(&marker)? else {
+            return Ok(None);
+        };
+        let copy = directory.join(hash.to_string());
+        let file = self.store.dir().join(&copy);
+        let bytes = state::bounded(std::fs::File::open(&file)?, &file)?;
+        if Hash::of(&bytes) != hash {
+            return Err(invalid(&file, "incorrect deleted activity copy"));
+        }
+        self.report.recovery.insert(copy);
+        Ok(Some(bytes))
+    }
+
+    // Prefer the confirmed ancestor, or the saved deletion candidate after its base was
+    // retired. Newer log revisions still follow the normal feed rules.
+    // Do this before installing the item, so a retry cannot lose
+    // the fact that the missing log belonged to a local item deletion.
+    fn restore_deleted_history(&mut self, item: &DocPath) -> Result<bool, SyncError> {
+        let Some(id) = item.item_id() else {
+            return Ok(true);
+        };
+        let log = DocPath::events(&id);
+        if self.local(&log)?.is_some() {
+            return Ok(true);
+        }
+        let history = match self.base_bytes(&log)? {
+            Some(base) => Some(base),
+            None => self.deleted_history(&log)?,
+        };
+        if let Some(bytes) = history {
+            if self.opts.dry_run {
+                let h = Hash::of(&bytes);
+                self.projected.insert(log.clone(), Some((bytes, h)));
+            } else {
+                use noted_core::store::{BatchAction, BatchDoc};
+                let docs = [
+                    BatchDoc {
+                        path: item.clone(),
+                        expected: None,
+                        action: BatchAction::Check,
+                    },
+                    BatchDoc {
+                        path: log.clone(),
+                        expected: None,
+                        action: BatchAction::Write(bytes),
+                    },
+                ];
+                match self.store.apply_batch(None, &docs, &self.opts.actor) {
+                    Ok(_) => (),
+                    Err(StoreError::Stale { .. }) => return Ok(false),
+                    Err(e) => return Err(doc_error(&log, e)),
+                }
+            }
+            self.record(&log, ActionKind::Pulled);
+        }
+        Ok(true)
     }
 
     fn local_hashes(&self) -> Result<BTreeMap<DocPath, Hash>, SyncError> {
@@ -743,6 +911,16 @@ impl Run<'_> {
             self.upload_blob(p, h)?;
         }
         for p in pending {
+            // A conditional item DELETE may have met an unseen edit (412). The log
+            // DELETE would still match its own base; wait for the item decision first.
+            if p.kind() == DocKind::Events
+                && !local.contains_key(&p)
+                && let Some(item) = p.item_id().map(|id| DocPath::item(&id))
+                && !local.contains_key(&item)
+                && self.base_hash(&item).is_some()
+            {
+                continue;
+            }
             self.push_path(&p, local.get(&p).copied())?;
         }
         Ok(())
@@ -777,6 +955,12 @@ impl Run<'_> {
             validate(p, bytes, self.state.store_id)?;
         } else if p.kind() == DocKind::Config {
             return Err(doc_error(p, "cannot delete store marker"));
+        }
+        if bytes.is_none()
+            && p.kind() == DocKind::Events
+            && let Some(previous) = self.base_bytes(p)?
+        {
+            self.save_deleted_history(p, &previous, !self.log_of_surviving_item(p)?)?;
         }
         if !self.opts.dry_run {
             let step = Step::PushSince {

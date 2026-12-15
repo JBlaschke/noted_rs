@@ -6,6 +6,24 @@ use url::Url;
 
 use crate::ArchiveError;
 
+pub(crate) fn validate_url(url: &Url) -> Result<(), ArchiveError> {
+    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+        return Err(ArchiveError::BadUrl("expected http or https".into()));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(ArchiveError::BadUrl("userinfo is not allowed".into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn display_url(url: &Url) -> String {
+    if matches!(url.scheme(), "http" | "https") {
+        format!("{}{}", url.origin().ascii_serialization(), url.path())
+    } else {
+        "unsupported URL".into()
+    }
+}
+
 /// Whether an address is public: not loopback, private, link-local, unique-local,
 /// unspecified, multicast or another special range (IPv4-mapped IPv6 addresses are judged
 /// by the IPv4 address inside).
@@ -37,9 +55,7 @@ pub fn is_public(addr: IpAddr) -> bool {
 /// Checks the addresses a URL's host resolved to. Unless `allow_private`, a single address
 /// that is not public refuses the URL with `ArchiveError::Forbidden`.
 pub fn check(url: &Url, addrs: &[IpAddr], allow_private: bool) -> Result<(), ArchiveError> {
-    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
-        return Err(ArchiveError::BadUrl(url.to_string()));
-    }
+    validate_url(url)?;
     if addrs.is_empty() {
         return Err(ArchiveError::Resolve {
             host: url.host_str().unwrap_or_default().into(),
@@ -48,7 +64,7 @@ pub fn check(url: &Url, addrs: &[IpAddr], allow_private: bool) -> Result<(), Arc
     }
     if !allow_private && let Some(&addr) = addrs.iter().find(|addr| !is_public(**addr)) {
         return Err(ArchiveError::Forbidden {
-            url: url.to_string(),
+            url: display_url(url),
             addr,
         });
     }

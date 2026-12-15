@@ -273,15 +273,55 @@ fn merge_todo(v: Versions<&Todo>, conflicts: &mut Vec<Conflict>) -> Todo {
             .cloned(),
         due: fields.optional("due", v.map(|t| t.due.as_ref())).copied(),
         extra: fields.extra(v.map(|t| &t.extra)),
-        stages: entries(
-            "todo.stages",
-            v.map(|t| t.stages.as_slice()),
-            |s| &s.id,
-            same_stage,
-            merge_stage,
-            fields.conflicts,
-        ),
+        stages: merge_stages(v.map(|t| t.stages.as_slice()), fields.conflicts),
     }
+}
+
+fn stage_order<'a>(list: &'a [Stage], ids: &BTreeSet<&str>) -> Vec<&'a str> {
+    list.iter()
+        .map(|s| s.id.as_str())
+        .filter(|id| ids.contains(id))
+        .collect()
+}
+
+fn merge_stages(v: Versions<&[Stage]>, conflicts: &mut Vec<Conflict>) -> Vec<Stage> {
+    let mut stages = entries(
+        "todo.stages",
+        v,
+        |s| &s.id,
+        same_stage,
+        merge_stage,
+        conflicts,
+    );
+    if v.local
+        .iter()
+        .map(|s| &s.id)
+        .eq(v.remote.iter().map(|s| &s.id))
+    {
+        return stages;
+    }
+    let surviving: BTreeSet<_> = stages.iter().map(|s| s.id.as_str()).collect();
+    let order = v.map(|list| stage_order(list, &surviving));
+    if let Some(merged) = super::stage_order::merge(
+        order.base.as_deref().unwrap_or_default(),
+        &order.local,
+        &order.remote,
+    ) {
+        let positions: BTreeMap<_, _> = merged
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i))
+            .collect();
+        stages.sort_by_cached_key(|s| positions[s.id.as_str()]);
+    } else {
+        // entries() already emitted remote order followed by local-only survivors.
+        conflicts.push(Conflict {
+            key: "todo.stages.order".into(),
+            local: Some(order.local.join(", ")),
+            remote: Some(order.remote.join(", ")),
+        });
+    }
+    stages
 }
 
 fn ambiguous_entries(item: &Item) -> bool {

@@ -43,7 +43,9 @@ fn assert_item(
         "{name}: repeat"
     );
     expected.normalize();
-    assert_eq!(Item::parse(&result.bytes).unwrap(), expected, "{name}");
+    let parsed = Item::parse(&result.bytes).unwrap();
+    assert!(parsed.validate().is_empty(), "{name}: invalid merged item");
+    assert_eq!(parsed, expected, "{name}");
     assert_eq!(result.bytes, expected.to_bytes(), "{name}: canonical bytes");
     let expected_conflicts: Vec<_> = texts
         .iter()
@@ -399,6 +401,70 @@ fn add_stage(i: &mut Item, id: &str) {
 }
 
 #[test]
+fn reordered_stage_surviving_delete_vs_edit_keeps_its_position() {
+    let mut base = Item::parse(BASE.as_bytes()).unwrap();
+    add_stage(&mut base, "stage3");
+    let mut local = base.clone();
+    tick(&mut local);
+    stages(&mut local).swap(0, 1);
+    let mut remote = base.clone();
+    drop_first(&mut remote);
+    remote.title = "renamed".into();
+    let mut expected = local.clone();
+    expected.title = remote.title.clone();
+    assert_item(
+        "edited and moved survivor",
+        Some(&base.to_bytes()),
+        &local.to_bytes(),
+        &remote.to_bytes(),
+        expected.clone(),
+        &[],
+    );
+    let mut extra = stages(&mut base)[0].clone();
+    extra.id = "added1".into();
+    stages(&mut remote).push(extra.clone());
+    stages(&mut expected).push(extra);
+    for (mine, theirs) in [(&local, &remote), (&remote, &local)] {
+        assert_item(
+            "moved survivor and other-side addition",
+            Some(&base.to_bytes()),
+            &mine.to_bytes(),
+            &theirs.to_bytes(),
+            expected.clone(),
+            &[],
+        );
+    }
+}
+
+#[test]
+fn field_only_survivor_can_follow_an_addition_when_its_inherited_gap_is_gone() {
+    let mut base = Item::parse(BASE.as_bytes()).unwrap();
+    add_stage(&mut base, "stage3");
+    stages(&mut base).swap(0, 1); // B, A, C
+
+    let mut reordered = base.clone();
+    stages(&mut reordered).remove(1);
+    stages(&mut reordered).reverse(); // C, B
+    let mut edited = base.clone();
+    add_stage(&mut edited, "added1");
+    stages(&mut edited)[1].status = StageStatus::Done; // B, edited A, C, D
+
+    let mut expected = reordered.clone();
+    stages(&mut expected).push(stages(&mut edited)[3].clone());
+    stages(&mut expected).push(stages(&mut edited)[1].clone());
+    for (local, remote) in [(&reordered, &edited), (&edited, &reordered)] {
+        assert_item(
+            "field edit and addition do not veto the other reorder",
+            Some(&base.to_bytes()),
+            &local.to_bytes(),
+            &remote.to_bytes(),
+            expected.clone(),
+            &[],
+        );
+    }
+}
+
+#[test]
 fn named_entry_identity_and_order_cases() {
     type Edit = fn(&mut Item);
     let cases: &[(&str, Edit, Edit, Edit)] = &[
@@ -439,6 +505,33 @@ fn named_entry_identity_and_order_cases() {
             tick(i);
             rotate(i);
         }),
+        ("reordered locally and ticked remotely", rotate, tick, |i| {
+            tick(i);
+            rotate(i);
+        }),
+        ("same reorder on both sides", rotate, rotate, rotate),
+        (
+            "one-sided insertion keeps its position",
+            |i| {
+                add_stage(i, "local1");
+                stages(i).swap(1, 2);
+            },
+            tick,
+            |i| {
+                add_stage(i, "local1");
+                stages(i).swap(1, 2);
+                tick(i);
+            },
+        ),
+        (
+            "local reorder survives remote addition",
+            rotate,
+            |i| add_stage(i, "added1"),
+            |i| {
+                rotate(i);
+                add_stage(i, "added1");
+            },
+        ),
         (
             "new stages follow remote then local order",
             |i| {

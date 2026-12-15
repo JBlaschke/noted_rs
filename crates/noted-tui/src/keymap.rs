@@ -61,6 +61,8 @@ pub enum Action {
     Sort,
     /// Filter by a tag (Todos).
     FilterTag,
+    /// Edit the tags of the open item.
+    EditTags,
     /// Archive the selected resource (Item).
     Archive,
     /// Restore the selected parked conflict (Sync).
@@ -115,6 +117,7 @@ const ITEM: &[ViewId] = &[ViewId::Item];
 const SYNC: &[ViewId] = &[ViewId::Sync];
 const ITEMS: &[ViewId] = &[ViewId::Tree, ViewId::Todos, ViewId::Item];
 const TREE_ITEM: &[ViewId] = &[ViewId::Tree, ViewId::Item];
+const TREE_TODOS: &[ViewId] = &[ViewId::Tree, ViewId::Todos];
 const TODOS_ITEM: &[ViewId] = &[ViewId::Todos, ViewId::Item];
 
 const fn bind(keys: &'static str, action: Action, scope: Scope, help: &'static str) -> Binding {
@@ -161,13 +164,25 @@ pub const BINDINGS: &[Binding] = &[
         Scope::Views(TREE_ITEM),
         "add a todo (asks for a workflow)",
     ),
-    bind("r", Action::Rename, Scope::Views(ITEMS), "rename"),
+    bind("r", Action::Rename, Scope::Views(TREE_TODOS), "rename"),
+    bind(
+        "r",
+        Action::Rename,
+        Scope::Views(ITEM),
+        "rename the selected stage",
+    ),
     bind("e", Action::Edit, Scope::Views(ITEMS), "edit in $EDITOR"),
     bind(
         "Space",
         Action::Tick,
-        Scope::Views(ITEMS),
+        Scope::Views(TREE_TODOS),
         "tick the stage, or the next open stage",
+    ),
+    bind(
+        "Space",
+        Action::Tick,
+        Scope::Views(ITEM),
+        "mark the selected stage done",
     ),
     bind(
         "s",
@@ -184,20 +199,38 @@ pub const BINDINGS: &[Binding] = &[
     bind(
         "J",
         Action::ReorderDown,
-        Scope::Views(TREE_ITEM),
+        Scope::Views(TREE),
         "move down among siblings",
     ),
     bind(
         "K",
         Action::ReorderUp,
-        Scope::Views(TREE_ITEM),
+        Scope::Views(TREE),
         "move up among siblings",
+    ),
+    bind(
+        "J",
+        Action::ReorderDown,
+        Scope::Views(ITEM),
+        "move the selected stage down",
+    ),
+    bind(
+        "K",
+        Action::ReorderUp,
+        Scope::Views(ITEM),
+        "move the selected stage up",
     ),
     bind(
         "d",
         Action::Delete,
-        Scope::Views(ITEMS),
+        Scope::Views(TREE_TODOS),
         "delete (asks first)",
+    ),
+    bind(
+        "d",
+        Action::Delete,
+        Scope::Views(ITEM),
+        "delete the selected stage (asks first)",
     ),
     bind(
         "o",
@@ -230,6 +263,7 @@ pub const BINDINGS: &[Binding] = &[
         "change the sort order",
     ),
     bind("#", Action::FilterTag, Scope::Views(TODOS), "filter by tag"),
+    bind("#", Action::EditTags, Scope::Views(ITEM), "edit item tags"),
     bind(
         "x",
         Action::Archive,
@@ -254,6 +288,12 @@ pub const BINDINGS: &[Binding] = &[
     bind("/", Action::ViewSearch, Scope::Global, "search"),
     bind("S", Action::ViewSync, Scope::Global, "sync"),
     bind("?", Action::ViewHelp, Scope::Global, "help"),
+    bind(
+        "F1",
+        Action::ViewHelp,
+        Scope::Views(&[ViewId::Search]),
+        "help",
+    ),
     bind("q", Action::Quit, Scope::Global, "quit"),
 ];
 
@@ -290,6 +330,7 @@ fn lookup(key: KeyEvent, applies: impl Fn(Scope) -> bool) -> Option<Action> {
         KeyCode::End => "End",
         KeyCode::Enter => "Enter",
         KeyCode::Esc => "Esc",
+        KeyCode::F(1) => "F1",
         KeyCode::Tab if key.modifiers.is_empty() => "Tab",
         KeyCode::Tab | KeyCode::BackTab => "S-Tab",
         _ => return None,
@@ -307,6 +348,26 @@ pub fn bindings_for(view: ViewId) -> Vec<&'static Binding> {
         .filter(|b| matches!(b.scope, Scope::Views(views) if views.contains(&view)))
         .chain(BINDINGS.iter().filter(|b| b.scope == Scope::Global))
         .collect()
+}
+
+pub(crate) fn navigation_hint() -> String {
+    BINDINGS
+        .iter()
+        .filter(|b| {
+            b.scope == Scope::Global
+                && matches!(
+                    b.action,
+                    Action::ViewTree
+                        | Action::ViewTodos
+                        | Action::ViewSearch
+                        | Action::ViewSync
+                        | Action::ViewHelp
+                        | Action::Quit
+                )
+        })
+        .map(|b| format!("{} {}", b.keys, b.help))
+        .collect::<Vec<_>>()
+        .join("   ")
 }
 
 #[cfg(test)]

@@ -81,12 +81,12 @@ is why this is a new tool and not an integration.
 
 | # | Decision |
 |---|---|
-| D1 | **Rust for everything that ships**: one static binary `noted` holding CLI, TUI, server and sync client. Edition 2024, MSRV 1.88, license BSD-3-Clause (as the repository's `LICENSE`). Julia is not on the runtime path; the file formats are the interface for it (WP-72). |
+| D1 | **Rust for everything that ships**: one executable `noted` holding CLI, TUI, server and sync client. **Changed:** CONF-9 clarifies release linkage: Linux/musl is statically linked; macOS uses only Apple system libraries and frameworks. Edition 2024, MSRV 1.88, license BSD-3-Clause (as the repository's `LICENSE`). Julia is not on the runtime path; the file formats are the interface for it (WP-72). |
 | D2 | **One tree of items.** A todo is an item with `kind = "todo"`, not a separate entity. Todos and notes nest freely. The Todos view is a query over the tree. |
 | D3 | **Flat layout, stable ids.** Each item is `items/<ULID>.md`. The tree is in the front matter (`parent`, `position`), not in directories. A move or rename therefore changes one file and never a path, which keeps links and sync simple. Rejected: directories that mirror the tree (a move renames many paths, and concurrent moves conflict). `noted export` can write a mirrored tree for reading (WP-71). |
 | D4 | **TOML front matter** between `+++` lines, then the Markdown body. `noted` writes front matter in a fixed key order with `serde` + `toml`. Unknown keys are kept. Comments inside front matter are lost when `noted` rewrites the file; the body is kept byte for byte. Rejected: `toml_edit` for format-preserving writes (three-way merge would need a second code path). |
 | D5 | **Sibling order is a fractional key** (`position`, a short string compared bytewise; ties broken by id). Reordering changes only the moved item. Rejected: integer positions and child lists in the parent, which make every reorder touch several files. |
-| D6 | **Every todo has at least one stage.** A todo created without a workflow gets the stages of the built-in `simple` workflow (one stage, "Done") and is drawn as a single checkbox. This removes the special case "todo without stages". |
+| D6 | **Every todo has at least one stage.** The default workflow on a new store is `simple` (one stage, "Done"). **Changed:** A todo whose only stage is named "Done" has one primary completion control: the dashboard checkbox (§10.3) or the terminal stage glyph and tick key (§9). This follows the copied stages, regardless of template slug (CONF-3). |
 | D7 | **Stage statuses are fixed**: `not_started`, `in_progress`, `blocked`, `done`, `skipped`. Stage *names* are free and come from workflow templates (D8) or are edited per todo. A todo is `done` when every stage is done or skipped. `cancelled` is set explicitly. |
 | D8 | **Workflows are templates** (`workflows/<slug>.toml`). Creating a todo copies the stage list into the item. Editing a workflow never changes existing todos. |
 | D9 | **A synced file is a *doc*, keyed by its store-relative path and versioned by the SHA-256 of its bytes.** There are no revision counters. Every write states what it expects to replace (`Expect::Hash`, `Absent` or `Any`); a mismatch is a stale write. The TUI, the web forms and the sync API all use this one mechanism. |
@@ -128,7 +128,7 @@ crates/noted-core/            model, formats, store, index, merge, ops. No netwo
     src/store/                mod.rs (Store), fsio.rs (atomic write, lock), journal.rs,
                               reconcile.rs, blobs.rs
     src/index/                mod.rs (Index), tree.rs, todos.rs, links.rs, search.rs
-    src/merge/                mod.rs (merge3), item.rs, toml.rs, jsonl.rs
+    src/merge/                mod.rs (merge3), item.rs, stage_order.rs, toml.rs, jsonl.rs
     src/ops.rs                every mutation the front ends offer (D20)
     src/proto.rs              serde types of the sync API (§7.1)
     src/limits.rs             the bounds of D22
@@ -140,7 +140,7 @@ crates/noted-server/          config.rs, app.rs (state, router), auth.rs, guard.
                               assets.rs, pages/{layout,tree,item,todos,workflows,search,sync,login,blobs}.rs
     assets/                   app.css, app.js, manifest.webmanifest, icon.svg
 crates/noted-tui/             app.rs (State, Msg, update), term.rs, keymap.rs, theme.rs, worker.rs,
-                              views/{tree,todos,item,search,sync,help}.rs, widgets/{progress,prompt}.rs
+                              views/{tree,todos,item,search,sync,help}.rs, widgets/{archive,progress,prompt}.rs
 crates/noted/                 the binary: main.rs, cli.rs (clap),
                               cmd/{init,items,todo,workflow,doctor,sync,archive,tui,serve,server_admin}.rs
 tests/fixtures/               committed sample stores and their README (§11)
@@ -201,7 +201,8 @@ The three TUI helper crates were checked to build on `ratatui-core 0.1`, the cor
     blobs/<aa>/<sha256>             attachment or archive, raw bytes    —      synced (as blob)
     blobs/<aa>/<sha256>.json        description of that blob            JSON   synced
     .gitignore                      contains `.noted/`
-    .noted/                         device state; never synced, safe to lose except conflicts/
+    .noted/                         device state; never synced
+        draft-*/                    private working or rejected editor file (§6)
         local.toml                  device name, remote URL, sync and UI preferences   TOML
         credentials.toml            API token for the remote, mode 0600                TOML
         server.toml                 server-only config: users, tokens (§10.1)          TOML
@@ -211,10 +212,18 @@ The three TUI helper crates were checked to build on `ratatui-core 0.1`, the cor
         lock                        advisory lock file
         sync/state.json             last sequence number, base hash per doc            JSON
         sync/base/<path>            base copies for three-way merge
+        sync/inflight.json          current sync step; inflight.bytes holds its remote version when present
+        sync/inflight.install       staged pull result or the original file from a delete (§7.2)
+        sync/inflight.applied       receipt for the installed write (§7.2)
         sync/unacknowledged.json    unresolved conditional writes by path (§7.2)
         conflicts/<ULID>/           parked local versions (§7.4)
         conflicts/unacknowledged/   exact recovery copies for ambiguous writes (§7.2)
+        conflicts/deleted-files/    original files retained after pulled deletions (§7.2)
+        conflicts/deleted-events/   event histories retained for a potential restoration (§7.2)
 ```
+
+**Changed:** SYNC-1, SYNC-2. Keep `.noted/` with an interrupted clone: staged files, retained
+drafts and recovery copies can hold versions that are no longer in the public documents.
 
 * `<slug>` matches `^[a-z0-9]+(?:-[a-z0-9]+)*$`. `<ULID>` is 26 characters of Crockford base32,
   upper case. `<aa>` is the first two hex digits of `<sha256>` (lower case).
@@ -279,6 +288,9 @@ schema order and framing rules below:
    text.
 2. The UTF-8 body is kept byte for byte, including CRLF, NUL and a missing final newline. An item with an empty
    body ends with the closing `+++` line. (Every body in the fixtures ends with a newline.)
+   **Changed:** A metadata-only native dashboard save retains the original bytes despite browser
+   newline normalization. For bodies containing NUL, the editor shows `\0` for NUL and `\\` for
+   a literal backslash; a replacement character is ordinary editable text (DATA-2, CONF-1).
 3. Every key is written as `key = value`, with one space on each side of `=` and no alignment.
    There are no comments (D4). Inline tables are used only inside arrays where a table header
    cannot represent them (a mixed array or a table inside a nested array).
@@ -453,7 +465,10 @@ file is an empty log.
 Frozen as of WP-00. The blocks below show the public items of each module as they are declared
 in the code: real signatures, bodies left out. How to read them:
 
-* Every type derives `Debug` and, unless a comment says otherwise, `Clone`. Plain data types
+**Changed:** CONF-5 aligns the interface descriptions with the declarations at
+`3f505320a86d056ee7740537725badc2068596ca`.
+
+* `Debug` and `Clone` are common on data types; consult the type declaration for its traits. Plain data types
   also derive `PartialEq` (and `Eq` when they hold no `toml::Table`); the small `Copy` enums and
   value types derive `Hash`; the types that are written as JSON or TOML derive `Serialize` and
   `Deserialize`. Error types derive `thiserror::Error`.
@@ -493,7 +508,9 @@ impl PosKey {
     pub fn between(a: Option<&PosKey>, b: Option<&PosKey>) -> PosKey;   // requires a < b when both given
     pub fn as_str(&self) -> &str;
 }
-// Guarantees: a < between(a, b) < b; the result is not empty and does not end in '0';
+// Strictly between the supplied bounds when a nonempty key not ending in '0' fits.
+// Otherwise (including unordered bounds) append 'U' to the lower bound, or return "U"
+// without a lower bound. For example, between(A, A0) == AU; placement handles this in §5.4.
 // between(None, None) == "U". FromStr accepts any non-empty string of the alphabet, also one
 // that ends in '0' (D21).
 
@@ -534,7 +551,7 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 // limits.rs: the bounds of D22 and every other fixed number, as `pub const`s. Front ends take
 // their limits from here and define none of their own.
 //   MAX_DOC_BYTES (1 MiB), MAX_BLOB_BYTES (64 MiB), MAX_CHANGE_PAGE (1000), MAX_FORM_BYTES,
-//   ARCHIVE_MAX_BYTES (50 MiB), ARCHIVE_MAX_ASSET_BYTES (5 MiB), ARCHIVE_TIMEOUT (30 s),
+//   ARCHIVE_MAX_BYTES (50 MiB), ARCHIVE_MAX_ASSET_BYTES (5 MiB), ARCHIVE_PREVIEW_BYTES (32 KiB), ARCHIVE_TIMEOUT (30 s),
 //   MAX_REDIRECTS (5), MAX_SYNC_ROUNDS (5), AUTO_SYNC_IDLE (10 s), AUTO_SYNC_INTERVAL (5 min),
 //   MAX_TITLE_CHARS (200), MAX_STAGE_NAME_CHARS (200), MAX_TAG_CHARS (32), SHORT_ID_LEN (6),
 //   MIN_REF_PREFIX (6), RECONCILE_DEBOUNCE (200 ms), SESSION_LIFETIME (30 days),
@@ -727,6 +744,10 @@ impl Store {
     pub fn visit_items(&self, visit: impl FnMut(DocPath, Result<(Vec<u8>, Hash), StoreError>) -> Result<(), StoreError>) -> Result<(), StoreError>;
     pub fn write(&self, path: &DocPath, bytes: &[u8], expect: Expect, actor: &str) -> Result<Change, StoreError>;
     pub fn delete(&self, path: &DocPath, expect: Expect, actor: &str) -> Result<Change, StoreError>;
+    // **Changed:** SYNC-1: rename slot held under the sync lock (§7.2).
+    pub fn pull_stage(&self) -> PathBuf;
+    pub fn pull_receipt(&self) -> PathBuf;
+    pub fn install_pull(&self, path: &DocPath, result: Option<Hash>, expect: Expect, actor: &str) -> Result<Change, StoreError>;
     pub fn plan_head(&self) -> Result<u64, StoreError>;
     pub fn apply_batch(&self, expected_head: Option<u64>, docs: &[BatchDoc], actor: &str)
         -> Result<Option<Vec<Change>>, StoreError>;
@@ -1061,6 +1082,8 @@ pub mod code {                            // the values of ErrorDetail::code, wi
     pub const NOT_FOUND: &str = "not_found";                              // 404
     pub const STALE: &str = "stale";                                      // 412
     pub const TOO_LARGE: &str = "too_large";                              // 413
+    pub const UPLOAD_BUSY: &str = "upload_busy";                          // 503
+    pub const UPLOAD_TIMEOUT: &str = "upload_timeout";                    // 408
     pub const INVALID: &str = "invalid";                                  // 422
     pub const PRECONDITION_REQUIRED: &str = "precondition_required";      // 428
     pub const BAD_REQUEST: &str = "bad_request";                          // 400
@@ -1148,7 +1171,7 @@ pub enum RemoteError {                    // not Clone
     Protocol(String),                     // an answer this client does not understand, or a call the protocol forbids
     Io(std::io::Error),                   // #[from]; reading the body to send or writing the received one
 }
-pub struct HttpRemote { /* url, token, ureq::Agent */ }
+pub struct HttpRemote { /* url, token, ureq::Agent */ }   // Clone; custom Debug prints only the URL
 impl HttpRemote {
     pub fn new(url: &str, token: Option<&str>) -> Result<HttpRemote, RemoteError>;   // connects to nothing yet
 }
@@ -1164,6 +1187,7 @@ pub struct SyncReport {                   // Default; serde
     pub pushed: usize,
     pub merged: usize,
     pub parked: Vec<Parked>,              // the local versions that lost a conflict in this run
+    pub recovery: BTreeSet<PathBuf>,      // **Changed:** SYNC-2: store-relative recovery locations
     pub rounds: u32,
     pub pending: Vec<DocPath>,            // local/base differences, active unacknowledged or stale writes
     pub actions: Vec<SyncAction>,         // what happened per doc, in order
@@ -1271,9 +1295,10 @@ impl ArchiveOptions {
 }
 pub struct Archived { pub blob: Hash, pub media_type: String, pub title: Option<String>, pub warnings: Vec<String> }
 pub enum ArchiveError {                   // not Clone; no successful archive, blob bytes may already exist
-    BadUrl(String),                       // not an absolute http or https URL
+    BadUrl(String),                       // reason without rejected input
     Forbidden { url: String, addr: std::net::IpAddr },     // the address rules of §8 step 1
     Resolve { host: String, reason: String },
+    ResolverBusy,                         // all archive resolver workers are occupied (§8)
     TooManyRedirects,
     TooLarge { limit: u64 },
     Timeout(Duration),
@@ -1299,7 +1324,7 @@ pub trait Fetch: Send + Sync {
     fn get(&self, request: &FetchRequest) -> Result<FetchResponse, ArchiveError>;   // one GET; follows no redirect
     fn get_counted(&self, request: &FetchRequest) -> Result<FetchResponse, FetchFailure>; // default delegates to get
 }
-pub struct FetchFailure { pub error: ArchiveError, pub body_bytes: u64 }   // charge on failure
+pub struct FetchFailure { pub error: ArchiveError, pub body_bytes: u64 }   // Debug, not Clone; charge on failure
 pub struct HttpFetcher { /* private */ }  // Default; the system resolver and ureq
 impl HttpFetcher { pub fn new() -> HttpFetcher; }
 impl Fetch for HttpFetcher { /* … */ }
@@ -1311,6 +1336,7 @@ pub fn check(url: &Url, addrs: &[IpAddr], allow_private: bool) -> Result<(), Arc
 // inline.rs
 pub struct Asset { pub media_type: String, pub body: Vec<u8> }
 pub struct Inlined { pub html: String, pub title: Option<String>, pub warnings: Vec<String> }
+pub fn readable_html(bytes: &[u8]) -> String; // inert body text for terminal preview
 pub fn inline_html(html: &str, source: &Url, at: jiff::Timestamp,
                    fetch_asset: &mut dyn FnMut(&Url) -> Result<Asset, String>) -> Inlined;   // pure but for the callback
 ```
@@ -1318,7 +1344,7 @@ pub fn inline_html(html: &str, source: &Url, at: jiff::Timestamp,
 The fetcher must connect to one of `FetchRequest::addrs` and must not resolve the host again:
 the addresses were checked, a second lookup could give others. Redirects are followed by the
 archiver, hop by hop, each one resolved and checked. `inline_html` calls `fetch_asset` once per
-distinct absolute asset URL; an `Err` holds the warning for that asset, which stays a link.
+distinct absolute asset URL; an `Err` holds the warning for that asset, which becomes inert.
 
 #### `noted-server`
 
@@ -1329,7 +1355,7 @@ pub struct ServeConfig { pub store: Store, pub bind: String, pub config: ServerC
 pub struct RunningServer { /* private */ }                               // not Clone
 impl RunningServer {
     pub fn local_addr(&self) -> SocketAddr;                              // the real port when the bind had port 0
-    pub fn url(&self) -> String;                                         // "http://127.0.0.1:7890"
+    pub fn url(&self) -> String;                                         // public HTTPS origin, else local HTTP URL
     pub async fn shutdown(self) -> anyhow::Result<()>;                   // as on SIGTERM (§10.1), then waits
     pub async fn wait(self) -> anyhow::Result<()>;
 }
@@ -1345,7 +1371,7 @@ pub struct ServerConfig {                 // Default; serde; unknown keys are er
 }
 pub struct UserEntry { pub name: String, pub password_hash: String }     // argon2id, PHC form
 pub struct TokenEntry { pub name: String, pub sha256: String }           // 64 lower-case hex digits
-pub struct ArchiveSection { pub allow_private: bool }                    // Default = false
+pub struct ArchiveSection { pub allow_private: bool, pub max_bytes: Option<u64> } // defaults: false, 50 MiB
 impl ServerConfig {
     pub fn parse(bytes: &[u8]) -> Result<ServerConfig, FormatError>;
     pub fn to_bytes(&self) -> Vec<u8>;
@@ -1408,14 +1434,15 @@ pub fn stream(state: &AppState, with_paths: bool) -> Response;           // the 
 // api.rs: one handler per route of §7.1
 pub use crate::auth::BearerAuth as Bearer; // WP-41 opts in to dispatch with this alias, replacing its stub struct and extractor
 pub enum ApiError { Unauthorized, NotFound, PreconditionRequired, BadRequest(String),
-                    Store(StoreError) }   // IntoResponse: the error body of §7.1
+                    UploadBusy, UploadTimeout, Store(StoreError) }   // IntoResponse: the error body of §7.1
 pub async fn info(State<AppState>, Bearer) -> Result<Response, ApiError>;
-pub async fn changes(State<AppState>, Bearer, Query<ChangesQuery>) -> Result<Response, ApiError>;
-pub async fn get_doc(State<AppState>, Bearer, Path<String>) -> Result<Response, ApiError>;
-pub async fn put_doc(State<AppState>, Bearer, Path<String>, HeaderMap, Body) -> Result<Response, ApiError>;
-pub async fn delete_doc(State<AppState>, Bearer, Path<String>, HeaderMap) -> Result<Response, ApiError>;
-pub async fn get_blob(State<AppState>, Bearer, Path<String>, HeaderMap) -> Result<Response, ApiError>;   // GET and HEAD
-pub async fn put_blob(State<AppState>, Bearer, Path<String>, Body) -> Result<Response, ApiError>;
+type WirePath = Result<Path<String>, PathRejection>;   // rejected path → JSON 404
+pub async fn changes(State<AppState>, Bearer, Result<Query<ChangesQuery>, QueryRejection>) -> Result<Response, ApiError>; // rejected query → JSON 400
+pub async fn get_doc(State<AppState>, Bearer, WirePath) -> Result<Response, ApiError>;
+pub async fn put_doc(State<AppState>, Bearer, WirePath, HeaderMap, Body) -> Result<Response, ApiError>;
+pub async fn delete_doc(State<AppState>, Bearer, WirePath, HeaderMap) -> Result<Response, ApiError>;
+pub async fn get_blob(State<AppState>, Bearer, WirePath, Method, HeaderMap) -> Result<Response, ApiError>;   // GET and HEAD
+pub async fn put_blob(State<AppState>, Bearer, WirePath, Body) -> Result<Response, ApiError>;
 pub async fn events(State<AppState>, Bearer) -> Result<Response, ApiError>;
 
 // pages/layout.rs
@@ -1435,6 +1462,9 @@ The page handlers. Each is
 the extractors that follow `SignedIn`. The form and query types are structs of the same module
 with one public `String`, `Option<String>` or `Vec<String>` field per form field; the handler
 parses the values and answers a bad one with the form and status 422.
+**Changed:** `ItemForm` also has a default-false `bool`, `escaped_body`. The edit form sends
+`escaped_body=true` only for the reversible NUL representation of §4.2 and carries it through
+validation and stale comparisons (DATA-2, CONF-1).
 
 | Module | Handler | Route | Further extractors |
 |---|---|---|---|
@@ -1492,6 +1522,15 @@ Rules of the server:
 
 #### `noted-tui`
 
+**Changed:** SEC-5, CONF-5, DATA-1. An archive open job and its success or failure carry the
+same request id. Only the latest still-pending open may present its result. Another key,
+navigation, an editor outcome or a reported local failure abandons the pending presentation;
+it does not cancel verification or cache repair. A successful preview retains the footer,
+including an editor's recovery path.
+
+**Changed:** SEC-5, DATA-1, CONF-5. `BlobSaved` identifies both successful and failed exports
+so an export can report its outcome alongside an already displayed recovery error.
+
 ```rust
 // app.rs
 pub struct TuiOptions { pub ascii: bool, pub actor: String, pub no_auto_sync: bool }   // Default
@@ -1500,7 +1539,7 @@ impl ViewId { pub const ALL: [ViewId; 6]; }                              // in t
 pub struct State {                        // Default
     pub shared: Shared,
     pub view: ViewId,                     // the view that is drawn and gets the keys
-    pub back: Vec<ViewId>,                // the views to return to with Esc, the newest last
+    pub back: Vec<Destination>,           // view and optional item location, newest last
     pub prompt: Option<Prompt>,           // gets every key while it is open
     pub quit: bool,
     pub tree: views::tree::TreeState, pub todos: views::todos::TodosState,
@@ -1515,7 +1554,7 @@ pub struct Shared {                       // Default; views read it and write on
     pub sync: SyncIndicator, pub message: Option<Message>, pub auto_sync_interval: Option<Duration>,
 }
 pub enum SyncIndicator { NoRemote, Unknown, Synced, Pending(usize), Syncing, Offline, Conflicts(usize) }   // Unknown: remote configured, status not yet known
-pub struct Message { pub text: String, pub error: bool }
+pub struct Message { pub text: String, pub error: bool, /* private footer presentation */ }
 impl Message { pub fn info(text: impl Into<String>) -> Message; pub fn error(text: impl Into<String>) -> Message; }
 pub struct Snapshot { pub store_name: String, pub index: Arc<Index>, pub workflows: Vec<(String, Workflow)>,
                       pub default_workflow: String, pub seq: u64 }       // PartialEq compares the index by pointer
@@ -1539,6 +1578,8 @@ pub struct OpFailed { pub stale: bool, pub message: String }
 pub struct JobFailed { pub offline: bool, pub message: String }
 pub enum ConflictAction { Show, Restore, Drop }                           // Copy
 pub enum Msg {                            // PartialEq
+    BlobOpened { request: u64, result: Result<String, String> }, // verified preview or failure for this request
+    BlobSaved(Result<(), String>),        // outcome of an explicit export
     Key(crossterm::event::KeyEvent),
     Resize { width: u16, height: u16 },
     Tick(jiff::Timestamp),                // once a second
@@ -1565,7 +1606,7 @@ pub enum Effect {                         // PartialEq
     Op { owner: ViewId, request: Box<OpRequest> },   // answered with Msg::OpDone
     Edit(ItemId, Hash),                   // observed item hash; answered with Msg::Edited
     OpenUrl(String),
-    OpenBlob(Hash),
+    OpenBlob(Hash),                       // update assigns a request id and emits Job::OpenBlob
     Copy(String),                         // OSC 52
     Job(Job),                             // the worker thread; answered with the message the Job names
 }
@@ -1585,6 +1626,8 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect);   // area: the frame 
 
 // worker.rs
 pub enum Job {
+    OpenBlob { request: u64, hash: Hash }, // verify locally or fetch and verify; return BlobOpened
+    SaveBlob(Hash, PathBuf),              // write verified bytes to a new destination
     Sync,                                 // answered with Msg::SyncStarted, then Msg::SyncDone
     Status,                               // Msg::SyncStatus
     Conflict { id: String, action: ConflictAction },                     // Msg::ConflictDone
@@ -1605,7 +1648,7 @@ impl Worker {
 // keymap.rs: the one table that the views and Help read
 pub enum Action { Up, Down, Collapse, Expand, First, Last, Open, Back, AddSibling, AddStage, AddChild, AddTodo,
                   Rename, Edit, Tick, SetStatus, Move, ReorderDown, ReorderUp, Delete, OpenLink, CopyLink,
-                  SyncNow, NextTab, PrevTab, Sort, FilterTag, Archive, Restore,
+                  SyncNow, NextTab, PrevTab, Sort, FilterTag, EditTags, Archive, Restore,
                   ViewTree, ViewTodos, ViewSearch, ViewSync, ViewHelp, Quit }   // Copy
 pub enum Scope { Global, Views(&'static [ViewId]) }                      // Copy
 pub struct Binding { pub keys: &'static str, pub action: Action, pub scope: Scope, pub help: &'static str }
@@ -1624,7 +1667,7 @@ impl Term {
 pub fn is_active() -> bool;
 pub fn restore();                         // safe to call twice
 pub fn osc52(text: &str) -> String;
-pub fn editor_command(visual: Option<&str>, editor: Option<&str>) -> Vec<String>;
+pub fn editor_command(visual: Option<&OsStr>, editor: Option<&OsStr>) -> io::Result<Vec<OsString>>;
 pub fn run_editor(path: &Path) -> io::Result<()>;
 
 // theme.rs
@@ -1750,6 +1793,11 @@ noted server [--config FILE] hash-password | token create NAME | token revoke NA
   temporary copy of the complete item file. On exit they submit its bytes and the captured hash
   to `save_edited_item`. Invalid or stale edits leave the real item and its log unchanged; an
   invalid draft is reported and reopened on request.
+  **Changed:** (DATA-1, UI-5) On a stale CLI item/workflow or TUI item save, keep the exact
+  draft in its private device-local directory and report its path. Never retry against a newer hash.
+  **Changed:** (CONF-4) CLI and TUI use the same editor argv. An existing executable path may
+  contain spaces. Otherwise whitespace separates arguments, single or double quotes group text,
+  and all other characters are literal. The draft path is appended as one argument; no shell runs.
 * `archive` without a flag archives every link of the item that has no archived copy; `--url`
   only that link; `--all` every link again.
 * `conflicts` without a subcommand is `conflicts list`.
@@ -1781,6 +1829,14 @@ Errors are `{"error":{"code":"…","message":"…"}}`.
 | `HEAD` / `GET /api/v1/blobs/{sha256}` | | 200 or 404; `GET` supports `Range` |
 | `PUT /api/v1/blobs/{sha256}` | bytes | 201 or 200 if present; 422 when the hash does not match |
 | `GET /api/v1/events` | | SSE: `hello {seq}`, `changed {seq}`, keep-alive comment every 15 s |
+
+**Changed:** SEC-7: a server reserves one of two blob upload slots before creating a temporary
+writer (503 `upload_busy` if full). The body has a five-minute absolute deadline (408
+`upload_timeout`); between chunks no blocking worker waits for the network. Only a complete,
+hash-verified body is installed. On error or cancellation the temporary writer is discarded;
+in-flight disk work retains its slot through cleanup. Closing and unlinking an unfinished file
+run off the HTTP reactor. Cancellation hands the file and its slot to a per-server cleanup
+thread whose lifetime includes draining abandoned uploads at HTTP runtime shutdown.
 
 `info` and `changes` use `Store::feed_info` and `feed_changes`: short shared observations
 that refuse pending store operations and leave private files untouched. They sync unread
@@ -1816,6 +1872,23 @@ before the file system is touched.
    | `L == null`, `R != null` (deleted here, edited there) | restore the remote file, base := R |
    | otherwise (both changed) | fetch the remote bytes, `merge3(kind, base bytes, local, remote)`, write the result, base := R; park the local bytes if `conflicts` is not empty |
 
+   **Changed:** SYNC-2: an item deletion includes its event log. When an edited item survives
+   a server delete, keep its local log for the conditional push, even if unchanged from base.
+   Decide event tombstones after item changes, including missing paths in a rescan; do not
+   commit a cursor past a deferred tombstone. When a remote item edit reverses a local item
+   deletion, restore a still-missing log from its exact base bytes before restoring the item.
+   Newer log revisions still use the table above. A stale item DELETE defers its companion
+   log DELETE. An uncontested item deletion still removes both live documents. **Changed:**
+   SYNC-2: protocol 1 cannot condition a log DELETE on item absence. Before sending it,
+   save and report the exact confirmed log under `.noted/conflicts/deleted-events/STORE-ID/PATH/HASH`.
+   Retain all versions; `latest.json` identifies a candidate for a companion deletion, retired
+   on agreement on a present log or an explicit standalone local log deletion. If an incoming
+   item restores a missing item and log after the base was removed, recover that copy.
+   A log tombstone arriving while the item is live can be a delayed companion DELETE even
+   if the item already agreed with the server: save and report that clone's copies before
+   clearing its base (the deleting client may be older), and conditionally republish a live log.
+   This conservative rule also covers a standalone remote log deletion for a live item.
+
    When a GET disagrees with the advertised hash (including absence), discard the observation
    and re-read the feed from before the unresolved change. A newer journaled revision may
    supersede it. Do not adopt the mismatched bytes or commit a cursor past the unresolved path;
@@ -1827,7 +1900,30 @@ before the file system is touched.
    save enough information to recognize the planned merge result and finish adopting its remote
    base after an interruption. Re-merging an already merged body against the old base can give
    different bytes or a spurious conflict. Recovery must also preserve edits made after the
-   interruption. Record the page's `seq` only after every change on that page succeeds.
+   interruption. **Changed:** SYNC-1: before publishing a pull checkpoint, stage the exact
+   result (or clear the slot for a delete). Under the ordinary store checks and writer lock,
+   rename the staged file into place, or rename the deleted doc into the slot. Only this
+   delete-slot appearance establishes the deletion. **Changed:** SYNC-1: for a write, clear
+   any old receipt before publishing its plan. Under the store lock, publish the receipt
+   after the checked rename (or checked identical write) and before the journal append.
+   **Changed:** SYNC-1: a matching receipt for this plan proves the write even if an obsolete
+   file occupies the slot. If the receipt is missing or mismatched, or a slot contradicts it,
+   preserve and report the current version, confirmed base, checkpoint remote version (absence
+   distinct from empty), any verified staged result and any published park. With a receipt,
+   adopt the remote base and keep later live edits. Without one, a result already live needs
+   no second write; otherwise re-plan from the confirmed base. To finish an unchanged parked
+   draft, reuse only staged bytes with the planned hash, or recompute and verify that result
+   from the park and base. The slot and document must be on
+   the same filesystem. For legacy pull plans that lack this witness, save the base, current
+   local and checkpoint remote bytes (or absence) as recovery copies before applying the old
+   recovery rules. Preview inspects the same evidence without consuming it.
+   **Changed:** SYNC-1: a pulled deletion confirms its rename before moving the original
+   inode from staging to `.noted/conflicts/deleted-files/STORE-ID/PATH/ID`. Compare its
+   bytes with the pre-delete hash and report the recovery file for a changed version,
+   or its directory for an unchanged or legacy inode. Keep the inode even on a match: an
+   already-open editor can still save through it. A separately recreated live file is
+   never overwritten by either edit. Recovery files may be removed by the user.
+   Record the page's `seq` only after every change on that page succeeds.
    A published park retains its id on recovery. If the process stopped between parking and
    writing and the draft has since changed, keep the parked copy and evaluate the new draft.
    An unacknowledged PUT or DELETE records the canonical endpoint and completed pull cursor.
@@ -1910,8 +2006,17 @@ TOML NaNs compare alike, including in item extensions: the canonical writer emit
   `tags`: a set; apply both sides' additions and removals. `updated`: the later one.
   `todo.stages` and `resources`: match entries by `id`; an entry changed on one side takes that
   side; an entry changed on both merges key by key; an entry removed on one side and unchanged on
-  the other is removed; removed on one side and changed on the other is kept; order = the remote
-  order, then entries only the local side has, in local order. `todo.state`: `cancelled` follows
+  the other is removed; removed on one side and changed on the other is kept. Resource order
+  is remote first, then local-only entries in local order. **Changed:** SYNC-3: compare the
+  relative order of each pair of shared checklist ids with the base and take a change by
+  either side. Jointly added ids must agree on their relative position. Place additions
+  and explicitly repositioned survivors in their gaps between the shared ids; independent
+  additions to the same gap use remote then local order. A stage retained against deletion
+  has a placement edit only if it crossed an id present in all three checklists. Otherwise
+  its inherited gap is optional: it may follow all positioned entries, even if other stages
+  were added or removed on the side that retained it.
+  Cyclic pair choices or incompatible gaps use remote order followed by local-only survivors,
+  and report `todo.stages.order`, parking the complete local file. `todo.state`: `cancelled` follows
   the scalar rule, then `normalize()` derives the rest. Body: equal to the base on one side →
   the other side; else `diffy::merge(base, local, remote)`; if that reports a conflict the body
   is the remote body and a `Conflict` is added. If any version does not parse as an item, the
@@ -1945,7 +2050,20 @@ bar, `noted status` and the Sync page show the number of parked conflicts.
 
 ## 8. Resources and archives
 
+**Changed:** SEC-6: dashboard downloads use the lesser of the synced byte budget and the
+host's `server.toml` `[archive].max_bytes` (default 50 MiB). At most two dashboard archiving
+jobs run per process; both archive forms return 503 before mutation when busy. Plain link
+adds need no slot. At most four system archive lookups may be outstanding per process. A
+timed-out lookup holds its slot until the resolver returns; excess lookups fail immediately.
+
 `archive_url`:
+
+**Changed:** SEC-8. Reject userinfo before resolving an archive entry, redirect or asset.
+Requests retain their query; generated provenance and URL diagnostics use only the HTTP(S)
+origin and path. Malformed input is described without quoting it. Archive CLI progress
+identifies the resource by id. This boundary concerns values generated by noted: it does
+not rewrite the stored link, navigation targets, embedded data, helper output or opaque
+downloaded bytes to remove information independently supplied by their origin.
 
 1. Accept only `http` and `https`. Resolve the host. Unless `allow_private`, refuse loopback,
    private, link-local and unique-local addresses, for the first request and for every redirect
@@ -1967,7 +2085,7 @@ bar, `noted status` and the Sync page show the number of parked conflicts.
    fails or exceeds 5 MiB). Recursively inline quoted and `url()` CSS imports as UTF-8
    stylesheet data URLs, keeping the original import order and qualifiers. Resolve each
    sheet's references against its final URL. Limit nesting to `MAX_REDIRECTS` external
-   stylesheets along any branch; leave failed, cyclic or deeper imports as links with a
+   stylesheets along any branch; replace failed, cyclic or deeper imports with empty sheets and a
    warning. Add a comment with the source URL and time. Other media types are
    stored as fetched.
 5. `put_blob` and write the description doc; this is where `archive_url` returns. A failed
@@ -1988,8 +2106,11 @@ when its server config has `archive.allow_private = false`, so the address check
 request made on a dashboard user's behalf. With private fetching enabled, a dashboard still
 requires the host-approved command above to run an external program.
 
-Archived files are served from `/blobs/{sha256}` with
-`Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff` and the stored media type;
+**Changed:** SEC-4. Every dashboard archive response with blob content (including ranges,
+synced copies and helper output) carries a sandbox and a default-deny resource CSP. Only inline
+styles and embedded data images, stylesheets, fonts and media are allowed. Failed builtin
+asset loads become placeholders or are removed. Ordinary hyperlinks remain explicit links.
+Archived files are served from `/blobs/{sha256}` with `X-Content-Type-Options: nosniff` and the stored media type;
 anything that is not HTML, an image, PDF or plain text is sent as a download.
 
 ---------------------------------------------------------------------------------------------------
@@ -1998,20 +2119,55 @@ anything that is not HTML, an image, PDF or plain text is sent as a download.
 
 `noted tui` opens the store, builds the index, and redraws when the store reports a change.
 
+**Changed:** SEC-5. Open the archived copy from the tree's link picker or the item's separate
+archived-copy row to read it offline. A missing or corrupt lazy copy is fetched and verified
+before presentation. Text archives have a scrollable terminal preview; HTML is reduced to
+body text without resolving links or assets. The preview reads the first 32 KiB and indicates
+truncation. Other types are save-only. `s` in the preview asks for a new path and exports the
+complete verified bytes without overwriting a file or launching a viewer. `Esc` returns to
+the underlying view. The original link remains separately selectable. Scrolling uses the rows
+available below the controls and above the actual footer, including wrapped errors.
+If the error would leave fewer than two rows for the preview, the footer shows a compact
+hint. `m` opens the full error at the current width; the same scroll keys, including `End`,
+read it. `m` or `Esc` returns to the same archive position. Saving reports the latest export
+outcome alongside an existing error without replacing its recovery path.
+
 | View | Content |
 |---|---|
 | **Tree** (`1`) | left: the item tree with a kind glyph, title and, for todos and for notes with todos below, a progress bar and `3/5`; right: preview of the selected item (stages, then rendered body) |
 | **Todos** (`2`) | table: status glyph, title, progress bar, `done/total`, current stage name, due date, tags; tabs Active, Blocked, Open, Done, All; sort by due date, updated or tree order |
 | **Item** (`Enter`) | title, path in the tree, tags; stages with status; body; resources with archive state; backlinks; children |
 | **Search** (`/`) | fuzzy match over titles, then tags and body text; `Enter` opens |
-| **Sync** (`S`) | remote, last sync, pending docs, parked conflicts with show, restore and drop |
+| **Sync** (`S`) | remote, last sync, pending docs, parked conflicts with show, restore and drop, and retained recovery paths |
 | **Help** (`?`) | key list for the current view |
+
+**Changed:** (UI-4) Search keeps printable characters, including `?`, in the query. `F1`
+opens Search Help; the Search footer lists its own shortcuts and `Esc` from Help resumes the query.
+The initial hint follows the view; clearing the status message suppresses the hint as well.
+
+**Changed:** (UI-7) Following an item link remembers the source item and selected link. `Esc`
+loads its current version and restores the selection if still present; another `Esc` goes back again.
+
+**Changed:** (UI-8) Below 80 columns Todos uses compact rows and shows the selected row's
+stage, due date and tags below the list when there is room for three detail lines.
+
+**Changed:** (UI-9) Item Help directs title rename and whole-item deletion to Tree. It lists
+stage creation for todos and stage mutations for a selected stage, with their stage scope explicit.
+
+**Changed:** SYNC-1, SYNC-2: a sync that reports recovery locations points to `S` in the status
+line. Below the parked conflicts, `S` lists every store-relative path from the last nonempty
+recovery report in this session. Long paths wrap and scroll with the arrow or page keys.
+Refreshing status or running an idle sync keeps the list. The paths are read-only; show,
+restore and drop apply only to parked conflicts.
 
 Keys: `j`/`k` and arrows move; `h`/`l` collapse and expand; `g`/`G` first and last; `a` add
 sibling, `A` add child, `t` add todo (asks for a workflow); `r` rename; `e` open in `$EDITOR`
 (the TUI suspends); `space` tick the selected stage or, on a todo row, its next open stage; `s`
 choose a stage status; `m` move (pick a new parent), `J`/`K` reorder among siblings; `d` delete
 (confirm); `o` open a resource or link; `y` copy a `noted:` link; `u` run sync now; `q` quit.
+
+**Changed:** (UI-6) A confirmation accepts only `y`/`Y` as affirmative; `Enter`, `Esc` and
+`n`/`N` cancel. The prompt shows that `Enter` means no.
 
 * Status glyphs: `○` not started, `◐` in progress, `⊘` blocked, `●` done, `⊖` skipped;
   progress `▰▰▰▱▱`. With `ui.ascii` or `--ascii`: `[ ] [~] [!] [x] [-]` and `###..`.
@@ -2026,6 +2182,8 @@ choose a stage status; `m` move (pick a new parent), `J`/`K` reorder among sibli
   the full pull, merge and push. A failed sync shows `offline` and never blocks editing.
 * The body is not edited inside the TUI in v1; one-line prompts cover titles, tags and stage
   names.
+  **Changed:** (CONF-2) In Item, `#` edits the item's space-separated tags; an empty line clears
+  them. The save uses the version displayed when the prompt opened. In Todos, `#` filters rows.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -2052,13 +2210,24 @@ sha256 = "…"                                # from `noted server token create 
 allow_private = false
 ```
 
-* A loopback bind with no `[[users]]` runs without sign-in (actor = the OS user name). The
+* **Changed:** SEC-1: no-auth requires a loopback listener and exclusively local Host names,
+  including the bind name, public origin and configuration/CLI allowlists. Proxies must preserve
+  the external Host; do not forward public traffic to a no-auth service.
+* A local-only bind with no `[[users]]` runs without sign-in (actor = the OS user name). The
   first page establishes a random HttpOnly cookie; the form token is derived from it with a
   process-local secret. A fresh browser or a server restart needs a fresh form. These local
   identities are never promoted to password-authenticated sessions. API access without a
   bearer is allowed only on loopback when both users and tokens are empty. A non-loopback
   bind with no `[[users]]` refuses to start. Server configuration is loaded at startup.
   A configured `base_url` must be an HTTPS origin; omitting it permits ordinary local HTTP.
+  **Changed:** SEC-2: a non-local listener or Host requires a non-local HTTPS `base_url`.
+  Restrict the plain backend to the terminating proxy or a protected network. The browser
+  launch and `RunningServer::url` use that HTTPS origin. A sync bearer requires HTTPS except
+  on direct HTTP to a loopback IP literal or `localhost` (pinned to loopback, no proxy).
+  **Changed:** SEC-1/SEC-2: the configured HTTPS origin uses URL scheme and IDNA
+  canonicalization. Its Host matches by effective HTTPS port: an absent port and `:443`
+  are equivalent; a non-default port must match. A path other than `/` or credentials,
+  query or fragment are invalid in the configured origin.
 * Every request passes the Host check: on loopback the names `localhost`, `127.0.0.1`, `[::1]`,
   `*.localhost`; otherwise the bind host, the host of `base_url` and `allow_hosts`. Others get
   403.
@@ -2069,6 +2238,9 @@ allow_private = false
   work; ten failures lock a name for 15 minutes; a new session row per sign-in. Sessions last 30
   days and live in memory plus `.noted/sessions.json` (hashes only). Each row is bound to its
   configured credential, so removing the user or changing the hash invalidates it on restart.
+  **Changed:** SEC-3: under the session ownership lock, startup prunes expired and unmatched
+  sessions and atomically persists the result before serving. A persistence failure prevents
+  startup; restoring a previous credential does not revive its removed sessions.
   Accepted PHCs use Argon2id v19 with exactly `m=19456,t=2,p=1`, a valid PHC salt, and a
   32-byte output, as produced by `noted server hash-password`. Startup rejects other work
   factors. Unknown names are checked against a configured PHC at the same cost.
@@ -2111,6 +2283,10 @@ allow_private = false
 
 * Every form that changes an item carries the item's `hash`. A stale save answers 409 with the
   user's input next to the current version, so nothing typed is lost.
+  **Changed:** Enhanced stage forms display the comparison returned by the first rejected POST,
+  keeping other open forms and their observed hashes intact (UI-1).
+  **Changed:** If the observed item has been deleted, a move answers 409 with the submitted
+  destination, action and version and explains that there is no current item (UI-2).
   A delete confirmation also identifies the affected item versions (§5.4). If a child was
   edited or added since the form was shown, the user must see the new state before confirming
   an operation that would delete that child or move it to a different parent.
@@ -2128,8 +2304,16 @@ allow_private = false
 * `<meta name="viewport" content="width=device-width, initial-scale=1">`. No horizontal scroll
   at 320 px width. Touch targets at least 44 × 44 CSS px. No action is reachable only by hover.
   Inputs use a font size of at least 16 px (so iOS does not zoom).
+  **Changed:** At 320 px, a wide Markdown table may scroll sideways inside its own keyboard-
+  focusable region. A visible hint explains how to reach later columns; the surrounding prose
+  and page fit the viewport, and links keep their touch targets (UI-3).
 * A stage is a row with a native `<select>` for the status and a one-tap "Done" button. Progress
   is a `<progress>` element with the text `3/5` beside it.
+  **Changed:** For D6’s single "Done" stage, one native submit button drawn and announced as a
+  checkbox marks it done, or returns it to `not_started` when checked. “Stage options” shows the
+  exact status and opens the full selector and stage editor without JavaScript (CONF-3).
+  **Changed:** Label the item rollup “This subtree” and its own stage progress “This todo”,
+  including after an enhanced stage update (UI-10).
 * Colours come from CSS custom properties; `prefers-color-scheme` selects light or dark. Status
   is never shown by colour alone (glyph or text too).
 * Without JavaScript every action is a form post and a page load. With it: `/events` refreshes
@@ -2162,6 +2346,8 @@ allow_private = false
   recovered from the laptop (§7.4).
 * Server tests drive the router with `tower::ServiceExt::oneshot` and check status, headers and
   parsed HTML; they cover the Host check, CSRF, stale saves and the no-auth refusal.
+  **Changed:** The opt-in browser test waits for the dashboard script after native navigation
+  before exercising enhanced controls (UI-11).
 * TUI tests feed `Msg` sequences to `update` and snapshot `view` on ratatui's `TestBackend` with
   `insta`.
 * CLI tests use `assert_cmd` on a temporary store.

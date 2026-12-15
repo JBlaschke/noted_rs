@@ -23,6 +23,7 @@ pub mod views {
 
 /// Widgets that several views use.
 pub mod widgets {
+    pub(crate) mod archive;
     pub mod progress;
     pub mod prompt;
 }

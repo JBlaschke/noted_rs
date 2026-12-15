@@ -92,7 +92,22 @@ impl HttpRemote {
     /// bearer token; `None` for a server that runs without auth on loopback. Connects to
     /// nothing yet.
     pub fn new(url: &str, token: Option<&str>) -> Result<HttpRemote, RemoteError> {
-        let url = base_url(url)?;
+        let endpoint = parse_base_url(url)?;
+        let url = endpoint.as_str().trim_end_matches('/').to_owned();
+        let local_http = token.is_some() && endpoint.scheme() == "http";
+        if local_http {
+            let local = match endpoint.host() {
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                Some(url::Host::Domain("localhost")) => true,
+                _ => false,
+            };
+            if !local {
+                return Err(protocol(
+                    "a bearer token requires HTTPS or a loopback HTTP server",
+                ));
+            }
+        }
         let authorization = token
             .map(|token| {
                 if contains_credential(&url, token) {
@@ -112,12 +127,25 @@ impl HttpRemote {
         let config = ureq::Agent::config_builder()
             .tls_config(tls)
             .http_status_as_error(false)
-            .max_redirects(0)
-            .build();
+            .max_redirects(0);
+        let agent = if local_http {
+            let config = config.proxy(None).build();
+            if endpoint.domain() == Some("localhost") {
+                ureq::Agent::with_parts(
+                    config,
+                    ureq::unversioned::transport::DefaultConnector::default(),
+                    Localhost,
+                )
+            } else {
+                config.into()
+            }
+        } else {
+            config.build().into()
+        };
         Ok(Self {
             url,
             authorization,
-            agent: config.into(),
+            agent,
         })
     }
 
@@ -232,7 +260,33 @@ impl fmt::Debug for HttpRemote {
     }
 }
 
+// An HTTP bearer for localhost must stay on the loopback interface regardless of DNS.
+#[derive(Debug)]
+struct Localhost;
+
+impl ureq::unversioned::resolver::Resolver for Localhost {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        _: &ureq::config::Config,
+        _: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let mut addresses = self.empty();
+        let port = uri.port_u16().unwrap_or(80);
+        addresses.push((std::net::Ipv4Addr::LOCALHOST, port).into());
+        addresses.push((std::net::Ipv6Addr::LOCALHOST, port).into());
+        Ok(addresses)
+    }
+}
+
 pub(crate) fn base_url(input: &str) -> Result<String, RemoteError> {
+    Ok(parse_base_url(input)?
+        .as_str()
+        .trim_end_matches('/')
+        .to_owned())
+}
+
+fn parse_base_url(input: &str) -> Result<url::Url, RemoteError> {
     let u = url::Url::parse(input).map_err(|_| protocol("invalid server URL"))?;
     if !matches!(u.scheme(), "http" | "https")
         || u.host().is_none()
@@ -245,7 +299,7 @@ pub(crate) fn base_url(input: &str) -> Result<String, RemoteError> {
             "expected an HTTP server URL without credentials, query or fragment",
         ));
     }
-    Ok(u.as_str().trim_end_matches('/').to_owned())
+    Ok(u)
 }
 
 pub(crate) fn protocol(msg: impl Into<String>) -> RemoteError {

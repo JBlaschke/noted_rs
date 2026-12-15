@@ -80,15 +80,26 @@ impl ViewId {
     ];
 }
 
+/// A Back destination, including the selected row when leaving an item.
+#[derive(Debug, Clone)]
+pub struct Destination {
+    /// The view to restore.
+    pub view: ViewId,
+    item: Option<views::item::ItemLocation>,
+}
+
 /// The whole state of the TUI.
 #[derive(Debug, Clone, Default)]
 pub struct State {
+    pub(crate) preview: Option<crate::widgets::archive::Preview>,
+    open_request: u64,
+    pending_blob: Option<Hash>,
     /// What every view reads.
     pub shared: Shared,
     /// The view that is drawn and gets the keys.
     pub view: ViewId,
     /// The views to return to with `Esc`, the newest last.
-    pub back: Vec<ViewId>,
+    pub back: Vec<Destination>,
     /// The open prompt; it gets every key while it is open.
     pub prompt: Option<Prompt>,
     /// Set by `Msg::Quit`; the event loop ends.
@@ -163,6 +174,16 @@ pub struct Message {
     pub text: String,
     /// Whether it reports a failure.
     pub error: bool,
+    display: MessageDisplay,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MessageDisplay {
+    Normal,
+    Shortcuts,
+    ArchiveExport,
+    // Keep the current error (e.g. a draft path) alongside only the latest export result.
+    ErrorWithExport(String),
 }
 
 impl Message {
@@ -171,6 +192,7 @@ impl Message {
         Message {
             text: text.into(),
             error: false,
+            display: MessageDisplay::Normal,
         }
     }
 
@@ -179,6 +201,7 @@ impl Message {
         Message {
             text: text.into(),
             error: true,
+            display: MessageDisplay::Normal,
         }
     }
 }
@@ -377,8 +400,15 @@ pub enum ConflictAction {
 /// Everything that can happen.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
-    /// Verified archive file ready for the desktop launcher.
-    BlobReady(std::path::PathBuf),
+    /// Completion of one requested archive preview, including retrieval failures.
+    BlobOpened {
+        /// The open request this result answers.
+        request: u64,
+        /// Inert preview text, or why the archive could not be opened.
+        result: Result<String, String>,
+    },
+    /// Outcome of an explicitly requested archive export.
+    BlobSaved(Result<(), String>),
     /// A key press.
     Key(KeyEvent),
     /// The terminal has a new size.
@@ -451,8 +481,6 @@ pub enum Msg {
 /// What `update` asks the event loop to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
-    /// Open an archive already verified by the worker.
-    OpenFile(std::path::PathBuf),
     /// Feed this message into `update`. `update` does that itself before it returns; the
     /// event loop never sees this variant.
     Msg(Box<Msg>),
@@ -473,7 +501,7 @@ pub enum Effect {
     Edit(ItemId, Hash),
     /// Open a URL with the system's handler.
     OpenUrl(String),
-    /// Open the bytes of a local blob with the system's handler.
+    /// Request a verified terminal preview. `update` assigns the worker request id.
     OpenBlob(Hash),
     /// Put text on the clipboard with OSC 52.
     Copy(String),
@@ -485,10 +513,29 @@ pub enum Effect {
 /// no file and no terminal.
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
     let mut effects = Vec::new();
+    // Abandon only the presentation. A worker already verifying or repairing the cache
+    // still finishes. A new OpenBlob effect below can establish a fresh intent.
+    if matches!(&msg, Msg::Key(key) if key.kind != KeyEventKind::Release)
+        || matches!(
+            msg,
+            Msg::Go(_)
+                | Msg::OpenItem(_)
+                | Msg::Back
+                | Msg::Edited { .. }
+                | Msg::Failed(_)
+                | Msg::BlobSaved(Err(_))
+                | Msg::Quit
+        )
+    {
+        state.pending_blob = None;
+    }
     match &msg {
         // A queued notification can predate the synchronous refresh after a local edit.
         Msg::Reloaded(s) if s.seq < state.shared.seq => return effects,
         Msg::Key(key) if key.kind == KeyEventKind::Release => return effects,
+        Msg::Key(key) if state.preview.is_some() => {
+            return crate::widgets::archive::key(state, *key);
+        }
         Msg::Key(key) => {
             effects = if let Some(prompt) = &mut state.prompt {
                 if let Some(answer) = prompt::handle_key(prompt, *key) {
@@ -509,19 +556,63 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
         Msg::PromptDone { owner, .. } => effects = handle(*owner, state, &msg).unwrap_or_default(),
         _ => {
             match &msg {
-                Msg::Resize { width, height } => state.shared.size = (*width, *height),
+                Msg::Resize { width, height } => {
+                    state.shared.size = (*width, *height);
+                    if let Some(preview) = &mut state.preview {
+                        preview.resize(*width);
+                    }
+                }
                 Msg::Tick(now) => state.shared.now = *now,
-                Msg::BlobReady(path) => effects.push(Effect::OpenFile(path.clone())),
+                Msg::BlobOpened { request, result } => {
+                    if *request != state.open_request {
+                        return effects;
+                    }
+                    let Some(hash) = state.pending_blob.take() else {
+                        return effects;
+                    };
+                    if state.prompt.is_some() || state.quit {
+                        return effects;
+                    }
+                    match result {
+                        Ok(text) => {
+                            state.preview = Some(crate::widgets::archive::Preview::new(
+                                hash,
+                                text.clone(),
+                                state.shared.size.0,
+                            ));
+                        }
+                        Err(error) => state.shared.message = Some(Message::error(error)),
+                    }
+                }
+                Msg::BlobSaved(result) => {
+                    let mut outcome = match result {
+                        Ok(()) => Message::info("archive saved"),
+                        Err(err) => Message::error(err),
+                    };
+                    if let Some(current) = &mut state.shared.message
+                        && current.error
+                        && current.display != MessageDisplay::ArchiveExport
+                    {
+                        current.display = MessageDisplay::ErrorWithExport(outcome.text);
+                    } else {
+                        outcome.display = MessageDisplay::ArchiveExport;
+                        state.shared.message = Some(outcome);
+                    }
+                }
                 Msg::Reloaded(snapshot) => state.shared.reload(snapshot),
                 Msg::Failed(error) => state.shared.message = Some(Message::error(error)),
                 Msg::Go(view) => state.go(*view),
                 Msg::OpenItem(id) => {
-                    state.go(ViewId::Item);
+                    state.remember();
+                    state.view = ViewId::Item;
                     effects.push(Effect::LoadItem(*id));
                 }
                 Msg::Back => {
-                    if let Some(view) = state.back.pop() {
-                        state.view = view;
+                    if let Some(destination) = state.back.pop() {
+                        state.view = destination.view;
+                        if let Some(item) = destination.item {
+                            effects.push(state.item.restore(item));
+                        }
                     }
                 }
                 Msg::Quit => state.quit = true,
@@ -562,6 +653,14 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
     for effect in effects {
         match effect {
             Effect::Msg(msg) => work.extend(update(state, *msg)),
+            Effect::OpenBlob(hash) => {
+                state.open_request = state.open_request.wrapping_add(1);
+                state.pending_blob = Some(hash);
+                work.push(Effect::Job(Job::OpenBlob {
+                    request: state.open_request,
+                    hash,
+                }));
+            }
             other => work.push(other),
         }
     }
@@ -643,10 +742,14 @@ pub fn view(state: &State, frame: &mut Frame) {
     draw_frame(state, frame, draw_body);
 }
 
-fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame, Rect)) {
-    let [body, status] =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
-    body_view(state, frame, body);
+pub(crate) struct FrameParts<'a> {
+    pub(crate) body: Rect,
+    status: Rect,
+    footer: Vec<Line<'a>>,
+    pub(crate) details: Vec<Line<'a>>,
+}
+
+pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
     let shared = &state.shared;
     let sync = match shared.sync {
         SyncIndicator::Synced => "synced".to_string(),
@@ -662,10 +765,18 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
         spans.extend([Span::raw(" | "), Span::raw(sync)]);
     }
     if let Some(msg) = &shared.message {
+        if let MessageDisplay::ErrorWithExport(outcome) = &msg.display {
+            spans.extend([Span::raw(" | "), Span::raw(outcome)]);
+        }
+        let text = if msg.display == MessageDisplay::Shortcuts && state.view == ViewId::Search {
+            "F1 help   Enter open   Esc back"
+        } else {
+            &msg.text
+        };
         spans.extend([
             Span::raw(" | "),
             Span::styled(
-                &*msg.text,
+                text,
                 if msg.error {
                     shared.theme.error()
                 } else {
@@ -674,13 +785,56 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
             ),
         ]);
     }
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(shared.theme.selected()),
+    let line = Line::from(spans);
+    let error = shared.message.as_ref().filter(|msg| msg.error);
+    let lines = if error.is_some() {
+        crate::theme::wrap(&line, area.width.max(1))
+    } else {
+        vec![line]
+    };
+    // The preview needs a controls row and a content row (or the two-line Save as prompt).
+    let (footer, details) = if let Some(preview) = &state.preview
+        && let Some(error) = error
+        && (preview.reading_details() || lines.len() > usize::from(area.height.saturating_sub(2)))
+    {
+        let hint = if preview.reading_details() {
+            Line::from("m / Esc: back to archive")
+        } else if let MessageDisplay::ErrorWithExport(outcome) = &error.display {
+            Line::from(vec![Span::raw("m: details | "), Span::raw(outcome)])
+        } else {
+            Line::from("m: read error details")
+        };
+        (vec![hint], lines)
+    } else {
+        (lines, vec![])
+    };
+    let height = footer.len().min(usize::from(area.height)) as u16;
+    let [body, status] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(height)]).areas(area);
+    FrameParts {
+        body,
         status,
-    );
-    if let Some(prompt) = &state.prompt {
-        prompt::draw(prompt, &shared.theme, frame, body);
+        footer,
+        details,
     }
+}
+
+fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame, Rect)) {
+    let shared = &state.shared;
+    let parts = frame_parts(state, frame.area());
+    let body = parts.body;
+    if let Some(preview) = &state.preview {
+        preview.draw(&shared.theme, frame, body, &parts.details);
+    } else {
+        body_view(state, frame, body);
+        if let Some(prompt) = &state.prompt {
+            prompt::draw(prompt, &shared.theme, frame, body);
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(parts.footer).style(shared.theme.selected()),
+        parts.status,
+    );
 }
 
 /// Opens the terminal and runs the event loop until the user quits. The terminal is restored
@@ -761,6 +915,12 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
                             }
                             Ok(choice)
                         });
+                    if let Err(err) = &result
+                        && !term::is_active()
+                    {
+                        // Also leave the complete path on the normal screen after quitting.
+                        eprintln!("noted: error: {err:#}");
+                    }
                     if matches!(result, Ok(Msg::Quit)) || term.interrupted() {
                         return Ok(Some(Msg::Quit));
                     }
@@ -771,15 +931,11 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
                     editor_size = Some(terminal.size()?);
                     Ok(Some(result.unwrap_or_else(|e| Msg::Edited {
                         id,
-                        result: Err(e.to_string()),
+                        result: Err(format!("{e:#}")),
                     })))
                 }
                 Effect::Job(job) => {
                     worker.submit(job);
-                    Ok(None)
-                }
-                Effect::OpenBlob(hash) => {
-                    worker.submit(Job::OpenBlob(hash));
                     Ok(None)
                 }
                 other => Ok(terminal_effect(other)
@@ -858,7 +1014,6 @@ fn terminal_effect(effect: Effect) -> anyhow::Result<()> {
             );
             open::that_detached(url)?;
         }
-        Effect::OpenFile(path) => open::that_detached(path)?,
         _ => unreachable!("store, job and editor effects already dispatched"),
     }
     Ok(())
@@ -936,7 +1091,7 @@ fn edit_draft(
         .read(&noted_core::DocPath::item(id))?
         .ok_or_else(|| anyhow::anyhow!("item {id} not found"))?;
     anyhow::ensure!(hash == expected, "item {id} changed; reload before editing");
-    let dir = tempfile::tempdir()?;
+    let dir = term::draft_directory(store)?;
     let path = dir.path().join(format!("{id}.md"));
     std::fs::write(&path, bytes)?;
     loop {
@@ -960,7 +1115,7 @@ fn edit_draft(
                 }
                 Err(e @ (OpError::Invalid(_) | OpError::Cycle { .. })) => e.into(),
                 Err(OpError::NotFound(parent)) if parent != *id => OpError::NotFound(parent).into(),
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(term::retain_draft(dir, &path, e.into())),
             }
         };
         match ask(&error.to_string())? {
@@ -983,22 +1138,10 @@ impl State {
         let mut state = State::default();
         state.shared.actor.clone_from(&opts.actor);
         state.shared.theme.ascii = opts.ascii;
-        let hints = keymap::BINDINGS
-            .iter()
-            .filter(|b| {
-                matches!(
-                    b.action,
-                    Action::ViewTree
-                        | Action::ViewTodos
-                        | Action::ViewSearch
-                        | Action::ViewSync
-                        | Action::ViewHelp
-                        | Action::Quit
-                )
-            })
-            .map(|b| format!("{} {}", b.keys, b.help))
-            .collect::<Vec<_>>();
-        state.shared.message = Some(Message::info(hints.join("   ")));
+        state.shared.message = Some(Message {
+            display: MessageDisplay::Shortcuts,
+            ..Message::info(keymap::navigation_hint())
+        });
         if has_remote {
             state.shared.sync = SyncIndicator::Unknown;
         }
@@ -1007,9 +1150,20 @@ impl State {
 
     fn go(&mut self, view: ViewId) {
         if self.view != view {
-            self.back.push(self.view);
+            self.remember();
             self.view = view;
         }
+    }
+
+    fn remember(&mut self) {
+        self.back.push(Destination {
+            view: self.view,
+            item: if self.view == ViewId::Item {
+                self.item.location()
+            } else {
+                None
+            },
+        });
     }
 }
 
@@ -1278,7 +1432,7 @@ mod tests {
             hash,
             "editor",
             |draft| {
-                assert!(!draft.starts_with(store.dir()));
+                assert!(draft.starts_with(store.dir().join(".noted")));
                 assert_eq!(std::fs::read(draft)?, original);
                 let updated = String::from_utf8(original.clone())
                     .unwrap()
@@ -1315,6 +1469,22 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.downcast_ref::<OpError>().unwrap().is_stale());
+        let message = err.to_string();
+        let retained = message.strip_prefix("draft retained at ").unwrap();
+        assert_eq!(std::fs::read(retained).unwrap(), original);
+        let mut state = State::default();
+        update(
+            &mut state,
+            Msg::Edited {
+                id,
+                result: Err(format!("{err:#}")),
+            },
+        );
+        assert!(
+            render_to_string(&state, 40, 24)
+                .replace('\n', "")
+                .contains(retained)
+        );
         assert_eq!(
             ops::load_item(&store, &id).unwrap().0.title,
             "Concurrent change"
@@ -1396,7 +1566,7 @@ mod tests {
                 },
             );
             assert_eq!(prompts, 1);
-            assert!(!previous.unwrap().exists());
+            assert_eq!(previous.unwrap().exists(), outcome == "concurrent");
             match outcome {
                 "correct" => {
                     assert!(matches!(result, Ok(Msg::Edited { result: Ok(()), .. })));

@@ -68,7 +68,7 @@ fn markdown_extensions() {
     let doc =
         render("| x |\n|---|\n| y |\n\n- [x] done\n- [ ] ~~later~~\n\ntext[^a]\n\n[^a]: detail");
     for selector in [
-        "table thead th",
+        ".table-hint + .table-scroll[tabindex='0'] table thead th",
         "table tbody td",
         "li input[type=checkbox][checked][disabled]",
         "li input[type=checkbox][disabled]:not([checked])",

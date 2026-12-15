@@ -83,7 +83,7 @@ pub struct Archived {
 #[derive(Debug, thiserror::Error)]
 pub enum ArchiveError {
     /// Not an absolute `http` or `https` URL.
-    #[error("{0:?} is not an http or https URL")]
+    #[error("invalid archive URL: {0}")]
     BadUrl(String),
     /// The host resolves to an address that the address rules refuse (§8 step 1).
     #[error("{url} is at {addr}, which is not a public address")]
@@ -101,6 +101,9 @@ pub enum ArchiveError {
         /// The resolver's message.
         reason: String,
     },
+    /// All system resolver workers are still occupied.
+    #[error("archive resolver is busy")]
+    ResolverBusy,
     /// More than [`limits::MAX_REDIRECTS`] redirects.
     #[error("too many redirects")]
     TooManyRedirects,
@@ -157,13 +160,17 @@ pub fn archive_url_with(
     opts: &ArchiveOptions,
     fetcher: &dyn Fetch,
 ) -> Result<Archived, ArchiveError> {
+    // Both the CLI and dashboard use this boundary. Protocol and parser traces can
+    // echo the request target or original markup, even when retrieval succeeds.
+    let _quiet = tracing::dispatcher::set_default(&tracing::Dispatch::none());
     let mut download = Download {
         start: Instant::now(),
         remaining: opts.max_bytes,
         opts,
         fetcher,
     };
-    let url = Url::parse(url).map_err(|_| ArchiveError::BadUrl(url.into()))?;
+    let mut url = Url::parse(url).map_err(|err| ArchiveError::BadUrl(err.to_string()))?;
+    url.set_fragment(None);
     let (url, mut asset, title, warnings) = if opts.command.is_empty() {
         let inline::Fetched {
             url,
@@ -293,14 +300,12 @@ impl Download<'_> {
 
     fn addresses(&self, url: &Url) -> Result<Vec<IpAddr>, ArchiveError> {
         let timeout = self.time_left()?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(ArchiveError::BadUrl(url.to_string()));
-        }
+        guard::validate_url(url)?;
         let addrs = match url.host() {
             Some(Host::Domain(host)) => self.fetcher.resolve_with_timeout(host, timeout)?,
             Some(Host::Ipv4(ip)) => vec![ip.into()],
             Some(Host::Ipv6(ip)) => vec![ip.into()],
-            None => return Err(ArchiveError::BadUrl(url.to_string())),
+            None => return Err(ArchiveError::BadUrl("missing host".into())),
         };
         guard::check(url, &addrs, self.opts.allow_private)?;
         Ok(addrs)
@@ -345,16 +350,17 @@ impl Download<'_> {
                         return Err(ArchiveError::TooManyRedirects);
                     }
                     let location = response.location.ok_or_else(|| ArchiveError::Fetch {
-                        url: url.to_string(),
+                        url: guard::display_url(&url),
                         reason: "redirect without location".into(),
                     })?;
                     url = url
                         .join(&location)
-                        .map_err(|_| ArchiveError::BadUrl(location))?;
+                        .map_err(|err| ArchiveError::BadUrl(err.to_string()))?;
+                    url.set_fragment(None);
                 }
                 status => {
                     return Err(ArchiveError::Http {
-                        url: url.to_string(),
+                        url: guard::display_url(&url),
                         status,
                     });
                 }

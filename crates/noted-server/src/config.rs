@@ -93,6 +93,9 @@ pub struct TokenEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArchiveSection {
+    /// Host-owned ceiling on each dashboard archive's total download (default 50 MiB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
     /// Let the archiver fetch from loopback and private addresses. Default: false.
     #[serde(default)]
     pub allow_private: bool,

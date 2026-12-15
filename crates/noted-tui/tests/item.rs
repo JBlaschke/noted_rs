@@ -13,6 +13,14 @@ use noted_tui::{
 const TODO: &str = "01M9SY6DNV";
 const NOTE: &str = "01M6DPMPN2";
 
+fn requested_blob(effects: Vec<Effect>) -> (u64, noted_core::Hash) {
+    let [Effect::Job(noted_tui::worker::Job::OpenBlob { request, hash })] = effects.as_slice()
+    else {
+        panic!("expected archive preview: {effects:?}")
+    };
+    (*request, *hash)
+}
+
 fn open(state: &mut State, store: &Store, prefix: &str) -> ItemId {
     let id = state.shared.index.resolve(prefix).unwrap();
     drive(
@@ -49,6 +57,388 @@ fn keys(state: &mut State, store: &Store, script: &str) -> Vec<Effect> {
 
 fn reload(store: &Store) -> Msg {
     Msg::Reloaded(Box::new(snapshot(store).unwrap()))
+}
+
+#[test]
+fn archived_copy_opens_as_readable_terminal_text_and_returns_to_the_original() {
+    use noted_tui::worker::{Job, Jobs, StoreJobs};
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    open(&mut state, &store, TODO);
+    let actions = keys(&mut state, &store, "\t\tjo");
+    let (request, hash) = requested_blob(actions);
+    let mut worker = StoreJobs::new(store.clone(), "fixture");
+    let ready = worker.run(
+        Job::OpenBlob { request, hash },
+        &std::sync::mpsc::channel().0,
+    );
+    assert!(drive(&mut state, &store, [ready]).is_empty());
+    let page = render_to_string(&state, 80, 32);
+    assert!(page.contains("archive preview") && page.contains("A stand-in for an archived copy"));
+    assert!(!page.contains("font-family") && !page.contains("<p>"));
+    drive(
+        &mut state,
+        &store,
+        [Msg::Resize {
+            width: 32,
+            height: 4,
+        }],
+    );
+    keys(&mut state, &store, "jjj");
+    drive(
+        &mut state,
+        &store,
+        [Msg::Key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE))],
+    );
+    assert!(render_to_string(&state, 32, 4).contains("account=p0042"));
+    assert!(matches!(
+        keys(&mut state, &store, "\x1bko").as_slice(),
+        [Effect::OpenUrl(_)]
+    ));
+}
+
+#[test]
+fn end_reaches_final_archive_row_above_wrapped_export_error() {
+    use noted_tui::worker::{Job, Jobs, StoreJobs};
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    open(&mut state, &store, TODO);
+    let actions = keys(&mut state, &store, "\t\tjo");
+    let (request, hash) = requested_blob(actions);
+    let mut worker = StoreJobs::new(store.clone(), "fixture");
+    let tx = std::sync::mpsc::channel().0;
+    drive(
+        &mut state,
+        &store,
+        [
+            worker.run(Job::OpenBlob { request, hash }, &tx),
+            Msg::Resize {
+                width: 32,
+                height: 7,
+            },
+        ],
+    );
+    // Wide cells in the status prefix participate in the same wrapping as the error.
+    state.shared.store_name = "資料集資料集資料集".into();
+    let end = Msg::Key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+    drive(&mut state, &store, [end.clone()]);
+    assert!(render_to_string(&state, 32, 7).contains("account=p0042"));
+    let exports = tempfile::tempdir().unwrap();
+    let dest = exports.path().join("existing");
+    std::fs::write(&dest, b"original").unwrap();
+    let effects = keys(&mut state, &store, &format!("s{}\n", dest.display()));
+    let [Effect::Job(save)] = effects.as_slice() else {
+        panic!("missing export")
+    };
+    let failed = worker.run(save.clone(), &tx);
+    assert!(matches!(failed, Msg::BlobSaved(Err(_))));
+    drive(&mut state, &store, [failed, end]);
+    let screen = render_to_string(&state, 32, 7);
+    assert!(state.shared.message.as_ref().unwrap().error);
+    assert!(
+        screen.contains("資料集資料集資料集") && !screen.contains("m: read error details"),
+        "{screen}"
+    );
+    assert!(screen.contains("account=p0042"), "{screen}");
+    assert_eq!(std::fs::read(dest).unwrap(), b"original");
+}
+
+#[test]
+fn narrow_preview_and_save_keep_the_full_recovery_error_readable() {
+    use noted_tui::worker::{Job, Jobs, StoreJobs};
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = open(&mut state, &store, TODO);
+    let path: String = (0..24).map(|i| format!("/資料-{i:02}-fixture")).collect();
+    let error = format!("draft retained at {path}/original.md");
+    state.shared.store_name = "fixture".into();
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Edited {
+                id,
+                result: Err(error.clone()),
+            },
+            Msg::Resize {
+                width: 80,
+                height: 24,
+            },
+        ],
+    );
+    let (request, hash) = requested_blob(keys(&mut state, &store, "\t\tjo"));
+    let mut jobs = StoreJobs::new(store.clone(), "fixture");
+    let tx = std::sync::mpsc::channel().0;
+    drive(
+        &mut state,
+        &store,
+        [jobs.run(Job::OpenBlob { request, hash }, &tx)],
+    );
+    let wide = render_to_string(&state, 80, 24);
+    assert!(wide.contains("archive preview") && wide.contains("original.md"));
+    drive(
+        &mut state,
+        &store,
+        [Msg::Resize {
+            width: 32,
+            height: 7,
+        }],
+    );
+    let narrow = render_to_string(&state, 32, 7);
+    assert!(
+        narrow.contains("s save")
+            && narrow.contains("sacctmgr")
+            && narrow.contains("m: read error details"),
+        "{narrow}"
+    );
+    let end = Msg::Key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+    drive(&mut state, &store, [end.clone()]);
+    let at_end = render_to_string(&state, 32, 7);
+    assert!(at_end.contains("account=p0042"));
+
+    keys(&mut state, &store, "m");
+    // Read the visible rows, then the newly revealed row after each scroll, just as a reader can.
+    let mut page = render_to_string(&state, 32, 7);
+    assert!(page.contains("j/k scroll") && page.contains("back to archive"));
+    let mut read: String = page.lines().skip(1).take(5).collect();
+    loop {
+        keys(&mut state, &store, "j");
+        let next = render_to_string(&state, 32, 7);
+        if page == next {
+            break;
+        }
+        read.push_str(next.lines().nth(5).unwrap());
+        page = next;
+    }
+    assert!(read.contains(&error), "{read}");
+    keys(&mut state, &store, "\x1b");
+    assert_eq!(render_to_string(&state, 32, 7), at_end);
+
+    keys(&mut state, &store, "s");
+    assert!(render_to_string(&state, 32, 7).contains("save raw archive as"));
+    let exports = tempfile::tempdir().unwrap();
+    let dest = exports.path().join("recovered.html");
+    let effects = keys(&mut state, &store, &format!("{}\n", dest.display()));
+    let [Effect::Job(save)] = effects.as_slice() else {
+        panic!("missing export")
+    };
+    for expected_success in [true, false] {
+        let result = jobs.run(save.clone(), &tx);
+        assert!(matches!(&result, Msg::BlobSaved(outcome) if outcome.is_ok() == expected_success));
+        drive(&mut state, &store, [result]);
+        assert_eq!(noted_core::Hash::of(&std::fs::read(&dest).unwrap()), hash);
+        assert_eq!(state.shared.message.as_ref().unwrap().text, error);
+        keys(&mut state, &store, "m");
+        drive(&mut state, &store, [end.clone()]);
+        assert!(
+            render_to_string(&state, 32, 7)
+                .replace('\n', "")
+                .contains("original.md")
+        );
+        keys(&mut state, &store, "m");
+        assert!(render_to_string(&state, 32, 7).contains("account=p0042"));
+    }
+}
+
+#[test]
+fn newer_open_wins_even_when_an_older_request_finishes_first() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = state.shared.index.resolve(TODO).unwrap();
+    let (item, version) = ops::load_item(&store, &id).unwrap();
+    let second = store.put_blob(b"second fixture").unwrap();
+    ops::set_archive(
+        &store,
+        &id,
+        &item.resources[1].id,
+        &second,
+        None,
+        Expect::Hash(version),
+        "fixture",
+    )
+    .unwrap();
+    drive(&mut state, &store, [reload(&store)]);
+    open(&mut state, &store, TODO);
+    let (first, hash) = requested_blob(keys(&mut state, &store, "\t\tjo"));
+    let (next, selected) = requested_blob(keys(&mut state, &store, "jjo"));
+    assert_ne!(hash, second);
+    assert_eq!(selected, second);
+    let (latest, _) = requested_blob(keys(&mut state, &store, "o"));
+    let before = render_to_string(&state, 80, 32);
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::BlobOpened {
+                request: first,
+                result: Ok("earlier archive".into()),
+            },
+            Msg::BlobOpened {
+                request: next,
+                result: Err("earlier failure".into()),
+            },
+        ],
+    );
+    assert_eq!(render_to_string(&state, 80, 32), before);
+    drive(
+        &mut state,
+        &store,
+        [Msg::BlobOpened {
+            request: latest,
+            result: Ok("latest archive".into()),
+        }],
+    );
+    assert!(render_to_string(&state, 80, 32).contains("latest archive"));
+}
+
+#[test]
+fn late_open_leaves_navigation_prompt_and_recovery_message_alone() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = open(&mut state, &store, TODO);
+    let (request, _) = requested_blob(keys(&mut state, &store, "\t\tjo"));
+    keys(&mut state, &store, "Anew title");
+    assert!(state.prompt.is_some());
+    let before = render_to_string(&state, 80, 32);
+    drive(
+        &mut state,
+        &store,
+        [Msg::BlobOpened {
+            request,
+            result: Ok("late archive".into()),
+        }],
+    );
+    assert_eq!(render_to_string(&state, 80, 32), before);
+    keys(&mut state, &store, "\x1b");
+    let (request, _) = requested_blob(keys(&mut state, &store, "o"));
+    keys(&mut state, &store, "/query");
+    let search = render_to_string(&state, 80, 32);
+    drive(
+        &mut state,
+        &store,
+        [Msg::BlobOpened {
+            request,
+            result: Err("abandoned retrieval".into()),
+        }],
+    );
+    assert_eq!(render_to_string(&state, 80, 32), search);
+    keys(&mut state, &store, "\x1b");
+    let (request, _) = requested_blob(keys(&mut state, &store, "o"));
+    assert!(matches!(
+        keys(&mut state, &store, "e").as_slice(),
+        [Effect::Edit(..)]
+    ));
+    let draft = "draft retained at fixture/drafts/earlier-item.md";
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Edited {
+                id,
+                result: Err(draft.into()),
+            },
+            Msg::BlobOpened {
+                request,
+                result: Ok("late during editor".into()),
+            },
+        ],
+    );
+    let screen = render_to_string(&state, 80, 32);
+    assert!(screen.contains(draft) && !screen.contains("late during editor"));
+    let (request, _) = requested_blob(keys(&mut state, &store, "o"));
+    drive(
+        &mut state,
+        &store,
+        [Msg::BlobOpened {
+            request,
+            result: Ok("deliberate reopen".into()),
+        }],
+    );
+    let screen = render_to_string(&state, 80, 32);
+    assert!(screen.contains("deliberate reopen") && screen.contains(draft));
+}
+
+#[test]
+fn plain_text_preview_preserves_lines_and_marks_its_byte_limit() {
+    use noted_core::{BlobMeta, limits::ARCHIVE_PREVIEW_BYTES};
+    use noted_tui::worker::{Job, Jobs, StoreJobs};
+    let (_state, store, _dir) = common::fixture("store-basic");
+    let mut bytes = b"first line\r\nsecond\tline\n".to_vec();
+    bytes.resize(ARCHIVE_PREVIEW_BYTES as usize, b'.');
+    bytes.extend_from_slice(b"past the preview limit");
+    let hash = store.put_blob(&bytes).unwrap();
+    let meta = BlobMeta {
+        schema: 1,
+        sha256: hash,
+        size: bytes.len() as u64,
+        media_type: "TEXT/plain".into(),
+        file_name: None,
+    };
+    store
+        .write(
+            &DocPath::blob_meta(&hash),
+            &meta.to_bytes(),
+            Expect::Absent,
+            "fixture",
+        )
+        .unwrap();
+    let mut jobs = StoreJobs::new(store, "fixture");
+    let Msg::BlobOpened {
+        result: Ok(text), ..
+    } = jobs.run(
+        Job::OpenBlob { request: 1, hash },
+        &std::sync::mpsc::channel().0,
+    )
+    else {
+        panic!("missing preview")
+    };
+    assert!(text.starts_with("first line\nsecond line\n"));
+    assert!(text.contains("preview truncated") && !text.contains("past the preview limit"));
+}
+
+#[test]
+fn binary_archive_exports_only_to_an_explicit_new_path() {
+    use noted_tui::worker::{Job, Jobs, StoreJobs};
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let bytes = b"synthetic binary bytes";
+    let hash = store.put_blob(bytes).unwrap(); // Unknown media type.
+    let id = state.shared.index.resolve(TODO).unwrap();
+    let (item, version) = ops::load_item(&store, &id).unwrap();
+    ops::set_archive(
+        &store,
+        &id,
+        &item.resources[0].id,
+        &hash,
+        None,
+        Expect::Hash(version),
+        "fixture",
+    )
+    .unwrap();
+    drive(&mut state, &store, [reload(&store)]);
+    open(&mut state, &store, TODO);
+    let (request, selected) = requested_blob(keys(&mut state, &store, "\t\tjo"));
+    assert_eq!(selected, hash);
+    let mut worker = StoreJobs::new(store.clone(), "fixture");
+    let tx = std::sync::mpsc::channel().0;
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Resize {
+                width: 80,
+                height: 10,
+            },
+            worker.run(Job::OpenBlob { request, hash }, &tx),
+        ],
+    );
+    let page = render_to_string(&state, 80, 10);
+    assert!(page.contains("no text preview") && !page.contains("synthetic binary bytes"));
+    assert!(keys(&mut state, &store, "s\x1b").is_empty());
+    let exports = tempfile::tempdir().unwrap();
+    let dest = exports.path().join("snapshot.bin");
+    let effects = keys(&mut state, &store, &format!("s{}\n", dest.display()));
+    assert_eq!(effects, [Effect::Job(Job::SaveBlob(hash, dest.clone()))]);
+    let save = || Job::SaveBlob(hash, dest.clone());
+    assert!(matches!(worker.run(save(), &tx), Msg::BlobSaved(Ok(()))));
+    assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+    std::fs::write(&dest, b"existing").unwrap();
+    assert!(matches!(worker.run(save(), &tx), Msg::BlobSaved(Err(_))));
+    assert_eq!(std::fs::read(dest).unwrap(), b"existing");
 }
 
 #[test]
@@ -143,6 +533,26 @@ fn cancelled_creations_and_stale_sibling_placement_write_nothing() {
 }
 
 #[test]
+fn help_distinguishes_notes_todos_and_selected_stages() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    open(&mut state, &store, NOTE);
+    keys(&mut state, &store, "?");
+    let note = render_to_string(&state, 80, 40);
+    assert!(note.contains("Use Tree (1) to rename or delete the item itself"));
+    assert!(!note.contains("stage"));
+    keys(&mut state, &store, "\x1b");
+    open(&mut state, &store, TODO);
+    keys(&mut state, &store, "?");
+    let todo = render_to_string(&state, 80, 40);
+    assert!(todo.contains("r: rename the selected stage"));
+    assert!(todo.contains("d: delete the selected stage"));
+    keys(&mut state, &store, "\x1b\t?");
+    let body = render_to_string(&state, 80, 40);
+    assert!(body.contains("a: add a stage"));
+    assert!(!body.contains("rename the selected stage"));
+}
+
+#[test]
 fn add_stage_ignores_notes_and_key_release() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let note = open(&mut state, &store, NOTE);
@@ -159,6 +569,26 @@ fn add_stage_ignores_notes_and_key_release() {
     );
     assert!(drive(&mut state, &store, [Msg::Key(release)]).is_empty());
     assert!(state.prompt.is_none());
+}
+
+#[test]
+fn tag_prompt_edits_observed_item_through_ops() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = open(&mut state, &store, TODO);
+    let initial = ops::load_item(&store, &id).unwrap().0.tags;
+    keys(&mut state, &store, "#");
+    assert!(render_to_string(&state, 80, 32).contains(&initial.join(" ")));
+    keys(&mut state, &store, " z-test z-test\n");
+    let saved = ops::load_item(&store, &id).unwrap().0.tags;
+    assert_eq!(saved, [initial, vec!["z-test".to_owned()]].concat());
+    keys(&mut state, &store, "# INVALID\n");
+    assert!(state.shared.message.as_ref().unwrap().error);
+    keys(&mut state, &store, "# stale");
+    phone_tick(&store, id);
+    drive(&mut state, &store, [reload(&store)]);
+    keys(&mut state, &store, "\n");
+    assert_eq!(ops::load_item(&store, &id).unwrap().0.tags, saved);
+    assert!(state.shared.message.as_ref().unwrap().error);
 }
 
 #[test]
@@ -263,7 +693,7 @@ fn archive_uses_displayed_version_and_copy_opens_offline() {
         keys(&mut state, &store, "\t\tx"),
         [Effect::Job(job.clone())]
     );
-    assert_eq!(keys(&mut state, &store, "jo"), [Effect::OpenBlob(blob)]);
+    assert_eq!(requested_blob(keys(&mut state, &store, "jo")).1, blob);
     phone_tick(&store, id);
     use noted_tui::worker::{Jobs, StoreJobs};
     assert!(matches!(
@@ -331,12 +761,10 @@ fn canned_archive_runs_on_worker_and_opens_cached_bytes() {
     assert!(matches!(done, Msg::ArchiveDone { result: Ok(_), .. }));
     drive(&mut state, &store, [done, reload(&store)]);
     let effects = keys(&mut state, &store, "jo");
-    let [Effect::OpenBlob(hash)] = effects.as_slice() else {
-        panic!("expected cached copy: {effects:?}")
-    };
+    let (_, hash) = requested_blob(effects);
     let mut bytes = String::new();
     store
-        .open_blob(hash)
+        .open_blob(&hash)
         .unwrap()
         .unwrap()
         .read_to_string(&mut bytes)
@@ -346,7 +774,7 @@ fn canned_archive_runs_on_worker_and_opens_cached_bytes() {
     let rid = &item.resources.last().unwrap().id;
     let count = archive_history::backdate_archive(&store, &id, rid);
     drive(&mut state, &store, [reload(&store)]);
-    assert_eq!(keys(&mut state, &store, "o"), [Effect::OpenBlob(*hash)]);
+    assert_eq!(requested_blob(keys(&mut state, &store, "o")).1, hash);
     assert_eq!(archive_history::archive_events(&store, &id, rid), count);
     let jobs = keys(&mut state, &store, "x");
     let [Effect::Job(refresh)] = jobs.as_slice() else {
@@ -362,6 +790,7 @@ fn canned_archive_runs_on_worker_and_opens_cached_bytes() {
 
 #[test]
 fn uncached_copy_and_original_remain_separately_selectable() {
+    use noted_tui::worker::{Job, Jobs, StoreJobs};
     let (mut state, store, _dir) = common::fixture("store-basic");
     let id = state.shared.index.resolve(TODO).unwrap();
     let item = ops::load_item(&store, &id).unwrap().0;
@@ -374,8 +803,52 @@ fn uncached_copy_and_original_remain_separately_selectable() {
         keys(&mut state, &store, "\t\to"),
         [Effect::OpenUrl(resource.url.clone())]
     );
-    assert_eq!(keys(&mut state, &store, "jo"), [Effect::OpenBlob(hash)]);
+    let (request, selected) = requested_blob(keys(&mut state, &store, "jo"));
+    assert_eq!(selected, hash);
+    let mut jobs = StoreJobs::new(store.clone(), "fixture");
+    let reply = jobs.run(
+        Job::OpenBlob { request, hash },
+        &std::sync::mpsc::channel().0,
+    );
+    drive(&mut state, &store, [reply]);
+    let message = state.shared.message.as_ref().unwrap();
+    assert!(message.error && message.text.contains("not available locally"));
+    let (request, _) = requested_blob(keys(&mut state, &store, "o"));
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Failed("store read failed".into()),
+            Msg::BlobOpened {
+                request,
+                result: Err("late retrieval failure".into()),
+            },
+        ],
+    );
+    assert_eq!(
+        state.shared.message.as_ref().unwrap().text,
+        "store read failed"
+    );
     assert!(!store.has_blob(&hash));
+}
+
+#[test]
+fn back_from_item_link_restores_source_and_selected_link() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    keys(&mut state, &store, "/Storage quota");
+    let search = render_to_string(&state, 80, 24);
+    keys(&mut state, &store, "\n\t");
+    let source = render_to_string(&state, 80, 8);
+    keys(&mut state, &store, "o");
+    let linked = render_to_string(&state, 80, 8);
+    assert!(linked.contains("Onboard new user"));
+    assert_ne!(source, linked);
+    keys(&mut state, &store, "\x1b");
+    assert_eq!(render_to_string(&state, 80, 8), source);
+    keys(&mut state, &store, "o");
+    assert_eq!(render_to_string(&state, 80, 8), linked);
+    keys(&mut state, &store, "\x1b\x1b");
+    assert_eq!(render_to_string(&state, 80, 24), search);
 }
 
 #[test]

@@ -27,7 +27,7 @@ pub fn archive(ctx: &Context, args: &cli::ArchiveArgs) -> anyhow::Result<()> {
     for resource in resources {
         match save(ctx, &store, &id, resource, hash) {
             Ok(next) => hash = next,
-            Err(e) => failures.push(format!("{}: {e:#}", resource.url)),
+            Err(e) => failures.push(format!("resource {}: {e:#}", resource.id)),
         }
     }
     ensure!(
@@ -78,7 +78,7 @@ fn save(
     .hash
     .context("missing archived item version")?;
     if !ctx.global.quiet {
-        println!("{} {}", resource.url, archived.blob);
+        println!("{} {}", resource.id, archived.blob);
     }
     Ok(next)
 }

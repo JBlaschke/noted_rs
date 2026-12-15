@@ -56,6 +56,13 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           binary="target/$TARGET/release/noted"
+          case "$TARGET" in
+            x86_64-*) machine='Advanced Micro Devices X86-64' ;;
+            aarch64-*) machine='AArch64' ;;
+            *) exit 1 ;;
+          esac
+          readelf -hW "$binary" > header.txt
+          grep -Eq "Machine:[[:space:]]+$machine$" header.txt
           readelf -lW "$binary" > segments.txt
           readelf -dW "$binary" > dynamic.txt
           if grep -q INTERP segments.txt || grep -q NEEDED dynamic.txt; then
@@ -74,7 +81,15 @@ jobs:
           '
       - name: Check macOS binary
         if: runner.os == 'macOS'
-        run: '"target/$TARGET/release/noted" --version'
+        run: |
+          binary="target/$TARGET/release/noted"
+          arch="${TARGET%%-*}"
+          if [[ "$arch" == aarch64 ]]; then arch=arm64; fi
+          test "$(lipo -archs "$binary")" = "$arch"
+          otool -L "$binary" > libraries.txt
+          awk 'NR > 1 && $1 !~ /^\/(usr\/lib|System\/Library\/Frameworks)\// { print; exit 1 }
+               END { if (NR < 2) exit 1 }' libraries.txt
+          "$binary" --version
       - uses: actions/upload-artifact@v7
         with:
           name: noted-${{ matrix.target }}

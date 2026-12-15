@@ -77,6 +77,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     let last = search.hits.len().saturating_sub(1);
     let selected = search.selected_row();
     let row = match keymap::action(ViewId::Search, key)? {
+        Action::ViewHelp => return Some(vec![Effect::Msg(Box::new(Msg::Go(ViewId::Help)))]),
         Action::Up => selected.map_or(last, |row| row.saturating_sub(1)),
         Action::Down => selected.map_or(0, |row| (row + 1).min(last)),
         Action::First => 0,

@@ -495,6 +495,48 @@ struct LaptopTui {
     child: Process,
     feeder: Process,
     output: mpsc::Receiver<Vec<u8>>,
+    pending: Vec<u8>,
+    screen: AsciiScreen,
+}
+
+// The test launches --ascii in the 100x32 PTY above. Replay the backend's
+// positioned writes (including spaces); reject unknown controls rather than
+// letting an unsupported erase or cursor move produce a false match.
+struct AsciiScreen {
+    rows: [[u8; 100]; 32],
+    row: usize,
+    col: usize,
+}
+
+impl AsciiScreen {
+    fn apply(&mut self, mut bytes: &[u8]) {
+        while let Some((&next, rest)) = bytes.split_first() {
+            if next != 0x1b {
+                assert!(
+                    (b' '..=b'~').contains(&next),
+                    "unexpected display byte {next}"
+                );
+                self.rows[self.row][self.col] = next;
+                self.col += 1;
+                bytes = rest;
+                continue;
+            }
+            let csi = rest.strip_prefix(b"[").expect("expected CSI");
+            let end = csi.iter().position(|b| (0x40..=0x7e).contains(b)).unwrap();
+            let args = std::str::from_utf8(&csi[..end]).unwrap();
+            match (csi[end], args) {
+                (b'H', position) => {
+                    let (row, col) = position.split_once(';').unwrap();
+                    self.row = row.parse::<usize>().unwrap() - 1;
+                    self.col = col.parse::<usize>().unwrap() - 1;
+                }
+                (b'm', _) => {} // Style only.
+                (b'h', "?1049") | (b'J', "2") => self.rows.fill([b' '; 100]),
+                other => panic!("unsupported screen control: {other:?}"),
+            }
+            bytes = &csi[end + 1..];
+        }
+    }
 }
 
 impl LaptopTui {
@@ -539,24 +581,44 @@ impl LaptopTui {
             child,
             feeder,
             output,
+            pending: Vec::new(),
+            screen: AsciiScreen {
+                rows: [[b' '; 100]; 32],
+                row: 0,
+                col: 0,
+            },
         };
         tui.wait_text(ready_text);
         tui
     }
 
     fn wait_text(&mut self, text: &str) {
+        // Ratatui hides the cursor at the end of each draw. Pipe reads can
+        // split a control sequence or contain several complete draws.
+        const END_DRAW: &[u8] = b"\x1b[?25l";
         let deadline = Instant::now() + DEADLINE;
-        let mut frame = Vec::new();
         loop {
+            while let Some(end) = self
+                .pending
+                .windows(END_DRAW.len())
+                .position(|w| w == END_DRAW)
+            {
+                self.screen.apply(&self.pending[..end]);
+                self.pending.drain(..end + END_DRAW.len());
+                if self
+                    .screen
+                    .rows
+                    .iter()
+                    .any(|row| row.windows(text.len()).any(|w| w == text.as_bytes()))
+                {
+                    return;
+                }
+            }
             let chunk = self
                 .output
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap_or_else(|e| panic!("waiting for TUI to display {text:?}: {e}"));
-            frame.extend(chunk);
-            if frame.windows(text.len()).any(|s| s == text.as_bytes()) {
-                return;
-            }
-            frame.drain(..frame.len().saturating_sub(text.len()));
+                .unwrap_or_else(|e| panic!("waiting for TUI row containing {text:?}: {e}"));
+            self.pending.extend(chunk);
         }
     }
 
@@ -724,7 +786,9 @@ fn offline_tui_and_phone_form_converge_after_one_u() {
 
     let log = format!("items/{id}.events.jsonl");
     let histories = [&laptop, &lab.host].map(|dir| fs::read(dir.join(&log)).unwrap());
+    tui.wait_text("0/1 Task laptop");
     tui.keys(b"u");
+    tui.wait_text("1/1 Task laptop");
     // Watch atomic replacements of these two paths. A terminal redraw may emit only
     // the changed characters of a status message, and a CLI sync here could mask a bug.
     wait_for("laptop title, phone stage and both logs", || {

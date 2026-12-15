@@ -84,17 +84,21 @@ fn archive_selectors_partial_failure_and_identical_refresh() {
         c.env("NOTED_ARCHIVE_COMMAND", &argv);
         c
     };
-    let good = "https://1.1.1.1/page";
-    let refused = "http://127.0.0.1/refused";
+    let good = "https://1.1.1.1/page?fixture=synthetic-choice";
+    let refused = "http://127.0.0.1/refused?fixture=synthetic-choice";
     run(&["link", id, refused, "--archive"])
         .assert()
         .failure()
         .stderr(contains("added; archiving failed"));
     run(&["link", id, good]).assert().success();
-    run(&["archive", id])
+    let partial = run(&["-vvv", "archive", id])
         .assert()
         .failure()
         .stderr(contains("1 of 2 links archived"));
+    let output = partial.get_output();
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("synthetic-choice"));
+    }
     let store = noted_core::Store::open(d).unwrap();
     let id_value = id.parse().unwrap();
     let snapshot = || noted_core::ops::load_item(&store, &id_value).unwrap();
@@ -131,6 +135,54 @@ fn archive_selectors_partial_failure_and_identical_refresh() {
         snapshot().0.resources[1].archive,
         before.0.resources[1].archive
     );
+}
+
+#[test]
+fn dashboard_archive_entry_point_scopes_transport_traces_to_the_request() {
+    use noted_archive::{ArchiveError, Fetch, FetchRequest, FetchResponse, archive_url_with};
+    use std::net::IpAddr;
+
+    struct Transport;
+    impl Fetch for Transport {
+        fn resolve(&self, _: &str) -> Result<Vec<IpAddr>, ArchiveError> {
+            unreachable!("loopback literal")
+        }
+        fn get(&self, request: &FetchRequest) -> Result<FetchResponse, ArchiveError> {
+            assert_eq!(request.url.query(), Some("pick=synthetic-trace-label"));
+            tracing::trace!("fixture transport: {}", request.url);
+            Ok(FetchResponse {
+                status: 200,
+                location: None,
+                content_type: Some("text/plain".into()),
+                body: b"fixture".to_vec(),
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = noted_core::Store::init(&dir.path().join("store"), "fixture").unwrap();
+    let path = dir.path().join("trace.txt");
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(std::sync::Mutex::new(fs::File::create(&path).unwrap()))
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let options = noted_archive::ArchiveOptions {
+            allow_private: true,
+            ..Default::default()
+        };
+        archive_url_with(
+            &store,
+            "http://127.0.0.1/page?pick=synthetic-trace-label",
+            &options,
+            &Transport,
+        )
+        .unwrap();
+        tracing::trace!("outside archive retrieval");
+    });
+    let diagnostics = fs::read_to_string(path).unwrap();
+    assert!(diagnostics.contains("outside archive retrieval"));
+    assert!(!diagnostics.contains("synthetic-trace-label"));
 }
 
 #[cfg(unix)]
@@ -275,15 +327,29 @@ fn archive_transfers_between_clones_and_opens_offline() {
     let hex = hash.to_string();
     let path = |s: &Store| s.dir().join("blobs").join(&hex[..2]).join(&hex);
     let open = || {
-        StoreJobs::new(reader.clone(), "fixture")
-            .run(Job::OpenBlob(hash), &std::sync::mpsc::channel().0)
+        StoreJobs::new(reader.clone(), "fixture").run(
+            Job::OpenBlob { request: 1, hash },
+            &std::sync::mpsc::channel().0,
+        )
     };
     fs::remove_file(path(&server)).unwrap();
     assert!(get().starts_with("HTTP/1.1 404"));
-    assert!(matches!(open(), Msg::Failed(_)));
+    assert!(matches!(
+        open(),
+        Msg::BlobOpened {
+            request: 1,
+            result: Err(_)
+        }
+    ));
     assert!(!path(&reader).exists());
     fs::write(path(&server), b"corrupt").unwrap();
-    assert!(matches!(open(), Msg::Failed(_)));
+    assert!(matches!(
+        open(),
+        Msg::BlobOpened {
+            request: 1,
+            result: Err(_)
+        }
+    ));
     assert!(!get().starts_with("HTTP/1.1 200"));
     assert!(!path(&reader).exists());
     fs::write(path(&server), bytes).unwrap();
@@ -293,10 +359,15 @@ fn archive_transfers_between_clones_and_opens_offline() {
     assert!(range.starts_with("HTTP/1.1 206") && range.ends_with("cross"));
     assert_eq!(fs::read(path(&reader)).unwrap(), bytes);
     fs::write(path(&reader), vec![0; bytes.len()]).unwrap();
-    assert!(matches!(open(),Msg::BlobReady(file) if fs::read(&file).unwrap()==bytes));
+    assert!(
+        matches!(open(), Msg::BlobOpened { request: 1, result: Ok(text) } if text.trim() == "cross-clone archive")
+    );
+    assert_eq!(fs::read(path(&reader)).unwrap(), bytes);
     runtime.block_on(upstream.shutdown()).unwrap();
     assert!(get().ends_with(std::str::from_utf8(bytes).unwrap()));
-    assert!(matches!(open(),Msg::BlobReady(file) if fs::read(&file).unwrap()==bytes));
+    assert!(
+        matches!(open(), Msg::BlobOpened { request: 1, result: Ok(text) } if text.trim() == "cross-clone archive")
+    );
     assert_eq!(history(&reader), original);
     assert_eq!(history(&server), original);
     runtime.block_on(dashboard.shutdown()).unwrap();
@@ -579,4 +650,86 @@ fn editor_preserves_source_and_retries_same_draft() {
     let text = fs::read_to_string(path).unwrap();
     assert!(text.contains("intervening"));
     assert!(!text.contains("would overwrite"));
+}
+
+#[cfg(unix)]
+#[test]
+fn editor_paths_with_spaces_and_quoted_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    ok(d, &["init"]);
+    let id = ok(d, &["add", "Editor test"]);
+    let path = d.join("my editor");
+    fs::rename(editor(d, "test -f \"$1\""), &path).unwrap();
+    cmd(d, &["edit", id.trim()])
+        .env("VISUAL", &path)
+        .assert()
+        .success();
+    fs::rename(
+        editor(
+            d,
+            "test \"$1\" = '--wait here'; test \"$2\" = '$(touch unexpected)'; test -f \"$3\"",
+        ),
+        &path,
+    )
+    .unwrap();
+    cmd(d, &["workflow", "edit", "simple"])
+        .env(
+            "VISUAL",
+            format!("'{}' \"--wait here\" '$(touch unexpected)'", path.display()),
+        )
+        .assert()
+        .success();
+    assert!(!d.join("unexpected").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_item_and_workflow_report_private_exact_drafts() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    ok(d, &["init"]);
+    let id = ok(d, &["add", "Draft test"]);
+    for (args, path) in [
+        (
+            vec!["edit", id.trim()],
+            d.join(format!("items/{}.md", id.trim())),
+        ),
+        (
+            vec!["workflow", "edit", "simple"],
+            d.join("workflows/simple.toml"),
+        ),
+    ] {
+        let original = fs::read(&path).unwrap();
+        let script = editor(
+            d,
+            "printf '\\n# new live version\\n' >> \"$REAL\"; printf '\\n# unsaved\\r\\n' >> \"$1\"; echo \"$1\" > draft-path",
+        );
+        let rejected = cmd(d, &args)
+            .env("VISUAL", script)
+            .env("REAL", &path)
+            .assert()
+            .code(1);
+        let retained = fs::read_to_string(d.join("draft-path")).unwrap();
+        let retained = Path::new(retained.trim());
+        let stderr = String::from_utf8_lossy(&rejected.get_output().stderr);
+        assert!(stderr.contains(&format!("draft retained at {}", retained.display())));
+        assert_eq!(
+            fs::metadata(retained.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o077,
+            0
+        );
+        assert_eq!(
+            fs::read(retained).unwrap(),
+            [original.as_slice(), b"\n# unsaved\r\n"].concat()
+        );
+        assert_eq!(
+            fs::read(path).unwrap(),
+            [original.as_slice(), b"\n# new live version\n"].concat()
+        );
+    }
 }

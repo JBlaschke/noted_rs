@@ -6,6 +6,10 @@ use std::time::Duration;
 pub const MAX_DOC_BYTES: u64 = 1 << 20;
 /// Largest blob in bytes: 64 MiB.
 pub const MAX_BLOB_BYTES: u64 = 64 << 20;
+/// Most simultaneous blob uploads to one server, including unfinished disk writes.
+pub const MAX_BLOB_UPLOADS: usize = 2;
+/// Absolute time budget for receiving a blob body.
+pub const BLOB_UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 /// Most entries in one page of changes.
 pub const MAX_CHANGE_PAGE: usize = 1000;
 /// Largest form body the web pages accept, in bytes (a doc plus the other fields).
@@ -17,8 +21,15 @@ pub const ARCHIVE_MAX_BYTES: u64 = 50 << 20;
 pub const ARCHIVE_MAX_ASSET_BYTES: u64 = 5 << 20;
 /// Time allowed for one archive, including its assets or the external command.
 pub const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Most dashboard archive jobs admitted at once per process.
+pub const ARCHIVE_MAX_CONCURRENT: usize = 2;
+/// Most outstanding system archive lookups per process, including timed-out callers.
+pub const ARCHIVE_MAX_RESOLVERS: usize = 4;
 /// Most redirects followed for one fetched URL.
 pub const MAX_REDIRECTS: u32 = 5;
+
+/// Maximum source bytes interpreted for a terminal archive preview. Export retains the rest.
+pub const ARCHIVE_PREVIEW_BYTES: u64 = 32 << 10;
 
 /// Most pull-and-push rounds of one `sync` call.
 pub const MAX_SYNC_ROUNDS: u32 = 5;
