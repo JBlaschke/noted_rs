@@ -5,6 +5,7 @@ use std::{collections::HashSet, fmt, net::Ipv6Addr};
 use jiff::{Timestamp, civil::Date};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use toml::de::{DeTable, DeValue};
 use toml::{Table, Value};
 
 use crate::frontmatter;
@@ -131,18 +132,12 @@ impl Item {
         }
         let text = std::str::from_utf8(bytes).map_err(|_| FormatError::NotUtf8)?;
         let (front, body) = frontmatter::split(text)?;
-        let table = front.parse::<Table>().map_err(|e| FormatError::Toml {
-            line: e.span().map(|span| {
-                2 + front
-                    .bytes()
-                    .take(span.start)
-                    .filter(|&b| b == b'\n')
-                    .count()
-            }),
+        let table = DeTable::parse(front).map_err(|e| FormatError::Toml {
+            line: e.span().map(|span| file_line(front, span.start)),
             message: e.message().into(),
         })?;
         let mut fields = Fields {
-            table,
+            table: own_table(front, table.into_inner())?,
             prefix: String::new(),
         };
         Ok(Item {
@@ -151,7 +146,12 @@ impl Item {
             title: fields.required("title")?,
             parent: fields.optional("parent")?,
             position: fields.required("position")?,
-            tags: fields.optional("tags")?.unwrap_or_default(),
+            tags: fields
+                .table
+                .remove("tags")
+                .map(|v| v.try_into().map_err(|e| field("tags", e.message())))
+                .transpose()?
+                .unwrap_or_default(),
             created: fields.time("created")?.ok_or_else(|| missing("created"))?,
             updated: fields.time("updated")?.ok_or_else(|| missing("updated"))?,
             todo: fields
@@ -165,7 +165,7 @@ impl Item {
         })
     }
 
-    /// Writes the canonical form of §4.2. `Item::parse(&x.to_bytes()) == Ok(x)`.
+    /// Writes the canonical form of §4.2, preserving the stored (possibly stale) todo state.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Front::default();
         out.string("id", &self.id.to_string());
@@ -491,6 +491,45 @@ fn missing(key: &str) -> FormatError {
     field(key, "required key is missing")
 }
 
+fn file_line(front: &str, offset: usize) -> usize {
+    2 + front.bytes().take(offset).filter(|&b| b == b'\n').count()
+}
+
+// Going through Serde's untyped data model here confuses literal tables whose
+// first key is `$__toml_private_datetime` with TOML's native datetime value.
+fn own_table(front: &str, table: DeTable<'_>) -> Result<Table, FormatError> {
+    table
+        .into_iter()
+        .map(|(k, v)| Ok((k.into_inner().into_owned(), own_value(front, v)?)))
+        .collect()
+}
+
+fn own_value(front: &str, value: toml::Spanned<DeValue<'_>>) -> Result<Value, FormatError> {
+    let start = value.span().start;
+    let invalid = |message: &str| FormatError::Toml {
+        line: Some(file_line(front, start)),
+        message: message.into(),
+    };
+    Ok(match value.into_inner() {
+        DeValue::String(s) => Value::String(s.into_owned()),
+        DeValue::Integer(i) => Value::Integer(
+            i64::from_str_radix(i.as_str(), i.radix())
+                .map_err(|_| invalid("integer is out of range"))?,
+        ),
+        DeValue::Float(f) => {
+            Value::Float(f.as_str().parse().map_err(|_| invalid("invalid float"))?)
+        }
+        DeValue::Boolean(b) => Value::Boolean(b),
+        DeValue::Datetime(d) => Value::Datetime(d),
+        DeValue::Array(a) => Value::Array(
+            a.into_iter()
+                .map(|v| own_value(front, v))
+                .collect::<Result<_, _>>()?,
+        ),
+        DeValue::Table(t) => Value::Table(own_table(front, t)?),
+    })
+}
+
 // Remove only the fields understood by this schema. The remaining table becomes `extra`.
 struct Fields {
     table: Table,
@@ -512,6 +551,9 @@ impl Fields {
         self.table
             .remove(key)
             .map(|v| {
+                if !v.is_str() {
+                    return Err(field(&format!("{}{key}", self.prefix), "expected a string"));
+                }
                 v.try_into()
                     .map_err(|e| field(&format!("{}{key}", self.prefix), e.message()))
             })
@@ -765,6 +807,14 @@ mod tests {
 
     #[test]
     fn unreadable_input_has_a_precise_error() {
+        for (original, wrong, key_name) in [
+            ("kind = 'note'", "kind = {note = {}}", "kind"),
+            ("title = 'Example'", "title = 2020-01-02", "title"),
+        ] {
+            assert!(
+                matches!(read(&NOTE.replace(original, wrong)), Err(FormatError::Field { key, .. }) if key == key_name)
+            );
+        }
         assert_eq!(Item::parse(b""), Err(FormatError::NoFrontMatter));
         assert_eq!(
             Item::parse(b"+++\nid = 1\n"),
@@ -867,6 +917,14 @@ more = {"odd.key" = []}
         // NaN is a TOML float but IEEE NaN != NaN. Compare its spelling on successive writes.
         let nan = read(&format!("{NOTE}value = nan")).unwrap().to_bytes();
         assert_eq!(Item::parse(&nan).unwrap().to_bytes(), nan);
+    }
+
+    #[test]
+    fn arbitrary_quoted_keys_remain_table_keys() {
+        let front = format!("{NOTE}[extension]\n'$__toml_private_datetime' = '2000-01-02'\n");
+        let item = read(&front).unwrap();
+        assert!(item.extra["extension"].is_table());
+        assert_eq!(Item::parse(&item.to_bytes()).unwrap(), item);
     }
 
     #[test]
