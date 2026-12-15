@@ -352,6 +352,21 @@ fn binary_unchanged_description_is_immutable_and_conflicts_are_validated() {
 }
 
 #[test]
+fn failed_description_write_keeps_verified_blob_bytes() {
+    let (dir, s) = store();
+    let mut net = Canned::default();
+    let raw = b"shared content";
+    net.ok("/", "text/plain", raw);
+    let hash = Hash::of(raw);
+    // A directory at the doc's exact path prevents publication after put_blob succeeds.
+    std::fs::create_dir_all(dir.path().join(DocPath::blob_meta(&hash).as_str())).unwrap();
+    assert!(!s.has_blob(&hash));
+    let result = archive_url_with(&s, ORIGIN, &Default::default(), &net);
+    assert!(matches!(result, Err(ArchiveError::Store(_))), "{result:?}");
+    assert_eq!(bytes(&s, &hash), raw);
+}
+
+#[test]
 fn size_time_and_redirect_budgets_span_the_whole_download() {
     let (_dir, s) = store();
     let mut net = Canned::default();

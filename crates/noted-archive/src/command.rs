@@ -19,13 +19,15 @@ mod supervision {
     pub(super) fn exited(child: &mut Child) -> std::io::Result<bool> {
         // Keep even an exited leader waitable: its PID cannot be reused as another group ID.
         let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-        Ok(waitid(WaitId::Pid(Pid::from_child(child)), options)?.is_some())
+        let pid = Pid::from_child(child);
+        Ok(rustix::io::retry_on_intr(|| waitid(WaitId::Pid(pid), options))?.is_some())
     }
 
     pub(super) fn stop(child: &mut Child) -> std::io::Result<()> {
         // Check that the leader is still our child before addressing its group.
         let leader_exited = exited(child)?;
-        match kill_process_group(Pid::from_child(child), Signal::KILL) {
+        match rustix::io::retry_on_intr(|| kill_process_group(Pid::from_child(child), Signal::KILL))
+        {
             Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
             // Darwin reports EPERM when the group contains only its zombie leader.
             Err(rustix::io::Errno::PERM) if cfg!(target_os = "macos") && leader_exited => Ok(()),
@@ -120,12 +122,12 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn wrapper_workers_release_their_pipe_on_timeout_and_oversize() {
+    fn wrapper_workers_release_their_pipe_on_timeout_oversize_and_leader_failure() {
         use rustix::fs::OFlags;
         use std::os::unix::fs::OpenOptionsExt;
         use std::time::Instant;
 
-        for case in ["timeout", "oversize"] {
+        for case in ["timeout", "oversize", "failed leader"] {
             let dir = tempfile::tempdir().unwrap();
             let fifo = dir.path().join("worker-pipe");
             assert!(
@@ -142,7 +144,14 @@ mod tests {
                 .unwrap();
             // The background worker owns the pipe until killed. EOF proves that it closed,
             // even on hosts where an orphan's zombie PID is not promptly reaped by init.
-            let script = r#"(exec 3>"$2"; printf R >&3; if [ "$3" = oversize ]; then printf extra > "$1"; fi; exec sleep 30) & wait"#;
+            let script = r#"
+                (exec 3>"$2"; printf R >&3; : > "$2.ready";
+                 if [ "$3" = oversize ]; then printf extra > "$1"; fi; exec sleep 30) &
+                if [ "$3" = 'failed leader' ]; then
+                    while [ ! -f "$2.ready" ]; do sleep 0.01; done
+                    exit 23
+                fi
+                wait"#;
             let argv = [
                 "/bin/sh",
                 "-c",
@@ -164,6 +173,10 @@ mod tests {
                     .ok_or_else(|| ArchiveError::Command("worker did not start".into()))
             });
             match case {
+                "failed leader" => assert!(
+                    matches!(&result,Err(ArchiveError::Command(reason)) if reason.contains("23")),
+                    "{case}: {result:?}"
+                ),
                 "timeout" => assert!(
                     matches!(result, Err(ArchiveError::Timeout(_))),
                     "{case}: {result:?}"
