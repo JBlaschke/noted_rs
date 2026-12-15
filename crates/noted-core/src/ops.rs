@@ -280,12 +280,23 @@ fn prepare(
 }
 
 fn apply(store: &Store, docs: &[BatchDoc], actor: &str) -> Result<Vec<Change>, OpError> {
-    store.apply_batch(None, docs, actor)?.ok_or_else(|| {
+    commit(store, None, docs, actor)?.ok_or_else(|| {
         StoreError::Io(std::io::Error::other(
             "unfenced batch unexpectedly invalidated",
         ))
         .into()
     })
+}
+
+fn commit(
+    store: &Store,
+    head: Option<u64>,
+    docs: &[BatchDoc],
+    actor: &str,
+) -> Result<Option<Vec<Change>>, StoreError> {
+    #[cfg(test)]
+    tests::run_before_commit();
+    store.apply_batch(head, docs, actor)
 }
 
 fn save(
@@ -422,6 +433,7 @@ fn placement(
     index: &Index,
     id: ItemId,
     to: Placement,
+    preferred: Option<&Slot>,
 ) -> Result<(Option<ItemId>, PosKey), OpError> {
     let parent = match to {
         Placement::First(p) | Placement::Last(p) => p,
@@ -443,6 +455,12 @@ fn placement(
         }
     };
     let (left, right) = slots.split_at(i);
+    if let Some(slot) = preferred
+        && left.last().is_none_or(|l| l < slot)
+        && right.first().is_none_or(|r| slot < r)
+    {
+        return Ok((parent, slot.0.clone()));
+    }
     Ok((parent, gap(id, left.last(), right.first())?))
 }
 
@@ -464,14 +482,10 @@ fn current_placement(
     id: ItemId,
     to: Placement,
 ) -> Result<(Option<ItemId>, PosKey), OpError> {
-    let current = placement(live, id, to)?;
-    if placement(index, id, to)? != current {
-        return Err(invalid(
-            "position",
-            "neighbours changed since the index was built",
-        ));
-    }
-    Ok(current)
+    let preferred = placement(index, id, to, None)
+        .ok()
+        .map(|(_, key)| (key, id));
+    placement(live, id, to, preferred.as_ref())
 }
 
 fn dependency(path: DocPath, hash: Hash) -> BatchDoc {
@@ -519,7 +533,7 @@ fn tree_commit(
         let head = store.plan_head()?;
         let live = Index::build(store)?;
         let docs = plan(&live)?;
-        if let Some(changes) = store.apply_batch(Some(head), &docs, actor)? {
+        if let Some(changes) = commit(store, Some(head), &docs, actor)? {
             return Ok(changes
                 .into_iter()
                 .filter(|c| c.path.kind() == crate::path::DocKind::Item)
@@ -639,6 +653,7 @@ pub fn save_edited_item(
     }
     if Hash::of(bytes) == expected {
         validate_item(&original)?;
+        apply(store, &[dependency(DocPath::item(id), expected)], actor)?;
         return Ok(None);
     }
     let mut edited = Item::parse(bytes).map_err(|e| invalid("document", e))?;
@@ -771,16 +786,22 @@ pub fn delete_item(
 ) -> Result<Vec<Change>, OpError> {
     let expected = affected(index, *id, mode)?;
     tree_commit(store, actor, |live| {
-        checked_item(store, id, Expect::Hash(expected[id]))?;
+        for (key, hash) in &expected {
+            let path = DocPath::item(key);
+            let actual = match live.get(key) {
+                Some(entry) => Some(entry.hash),
+                // An unreadable item is missing from the index but is not absent on disk.
+                None => store.read(&path)?.map(|d| d.1),
+            };
+            check(&path, actual, Expect::Hash(*hash))?;
+        }
         let current = affected(live, *id, mode)?;
-        for key in expected.keys().chain(current.keys()) {
-            if expected.get(key) != current.get(key) {
-                return Err(StoreError::Stale {
-                    path: DocPath::item(key),
-                    current: live.get(key).map(|e| e.hash),
-                }
-                .into());
+        if let Some((key, hash)) = current.iter().find(|(key, _)| !expected.contains_key(key)) {
+            return Err(StoreError::Stale {
+                path: DocPath::item(key),
+                current: Some(*hash),
             }
+            .into());
         }
         let root = live.get(id).ok_or(OpError::NotFound(*id))?;
         let mut writes = Vec::new();
@@ -1059,6 +1080,253 @@ pub fn save_workflow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Interleave exactly one competing writer after a public op has finished planning.
+    thread_local! { static BEFORE_COMMIT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) }; }
+
+    pub(super) fn run_before_commit() {
+        if let Some(run) = BEFORE_COMMIT.take() {
+            run();
+        }
+    }
+
+    fn interleave(run: impl FnOnce() + 'static) {
+        BEFORE_COMMIT.set(Some(Box::new(run)));
+    }
+
+    fn setup() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "operations").unwrap();
+        (dir, store)
+    }
+
+    fn add(store: &Store, parent: Option<ItemId>) -> ItemId {
+        create_item(
+            store,
+            &Index::build(store).unwrap(),
+            NewItem {
+                title: "test todo".into(),
+                kind: Kind::Todo,
+                place: Placement::Last(parent),
+                ..Default::default()
+            },
+            "creator",
+        )
+        .unwrap()
+        .0
+    }
+
+    #[test]
+    fn competing_log_append_rejects_the_entire_stage_edit() {
+        let (_dir, s) = setup();
+        let id = add(&s, None);
+        let (item, hash) = load_item(&s, &id).unwrap();
+        let stage = &item.todo.unwrap().stages[0].id;
+        let path = DocPath::events(&id);
+        let (mut log, h) = s.read(&path).unwrap().unwrap();
+        log.extend_from_slice(b"independent event\n");
+        let writer = s.clone();
+        let observed = log.clone();
+        let seq = s.plan_head().unwrap();
+        interleave(move || {
+            writer
+                .write(&DocPath::events(&id), &observed, Expect::Hash(h), "other")
+                .unwrap();
+        });
+        assert!(
+            set_stage(
+                &s,
+                &id,
+                stage,
+                StageStatus::Done,
+                Expect::Hash(hash),
+                "stage"
+            )
+            .unwrap_err()
+            .is_stale()
+        );
+        assert_eq!(s.read(&path).unwrap().unwrap().0, log);
+        assert_eq!(load_item(&s, &id).unwrap().1, hash);
+        assert_eq!(s.plan_head().unwrap(), seq + 1);
+    }
+
+    #[test]
+    fn competing_descendant_edit_cannot_partially_delete_or_reparent() {
+        for mode in [DeleteMode::Subtree, DeleteMode::Reparent] {
+            let (_dir, s) = setup();
+            let root = add(&s, None);
+            let first = add(&s, Some(root));
+            let second = add(&s, Some(root));
+            let index = Index::build(&s).unwrap();
+            let before = s.list().unwrap();
+            let seq = s.plan_head().unwrap();
+            let writer = s.clone();
+            interleave(move || {
+                update_item(
+                    &writer,
+                    &second,
+                    ItemPatch {
+                        title: Some("concurrent edit".into()),
+                        ..Default::default()
+                    },
+                    Expect::Any,
+                    "other",
+                )
+                .unwrap();
+            });
+            assert!(
+                delete_item(&s, &index, &root, mode, "delete")
+                    .unwrap_err()
+                    .is_stale()
+            );
+            for (p, h) in before {
+                if p != DocPath::item(&second) {
+                    assert_eq!(s.read(&p).unwrap().unwrap().1, h);
+                }
+            }
+            assert_eq!(load_item(&s, &second).unwrap().0.parent, Some(root));
+            assert_eq!(load_item(&s, &first).unwrap().0.parent, Some(root));
+            assert_eq!(s.plan_head().unwrap(), seq + 1);
+        }
+    }
+
+    #[test]
+    fn reciprocal_moves_and_editor_reparents_cannot_create_a_cycle() {
+        for editor in [false, true] {
+            let (_dir, s) = setup();
+            let a = add(&s, None);
+            let b = add(&s, None);
+            let index = Index::build(&s).unwrap();
+            let writer = s.clone();
+            let (mut draft, hash) = load_item(&s, &a).unwrap();
+            draft.parent = Some(b);
+            interleave(move || {
+                move_item(
+                    &writer,
+                    &Index::build(&writer).unwrap(),
+                    &b,
+                    Placement::Last(Some(a)),
+                    Expect::Any,
+                    "other",
+                )
+                .unwrap();
+            });
+            let err = if editor {
+                save_edited_item(&s, &a, &draft.to_bytes(), hash, "editor").unwrap_err()
+            } else {
+                move_item(
+                    &s,
+                    &index,
+                    &a,
+                    Placement::Last(Some(b)),
+                    Expect::Any,
+                    "move",
+                )
+                .unwrap_err()
+            };
+            assert!(err.is_stale());
+            assert_eq!(load_item(&s, &a).unwrap().1, hash);
+            assert_eq!(load_item(&s, &b).unwrap().0.parent, Some(a));
+        }
+    }
+
+    #[test]
+    fn unchanged_editor_draft_checks_hash_at_commit() {
+        let (_dir, s) = setup();
+        let id = add(&s, None);
+        let writer = s.clone();
+        let (bytes, hash) = s.read(&DocPath::item(&id)).unwrap().unwrap();
+        interleave(move || {
+            update_item(
+                &writer,
+                &id,
+                ItemPatch {
+                    title: Some("intervening edit".into()),
+                    ..Default::default()
+                },
+                Expect::Any,
+                "other",
+            )
+            .unwrap();
+        });
+        assert!(
+            save_edited_item(&s, &id, &bytes, hash, "editor")
+                .unwrap_err()
+                .is_stale()
+        );
+        assert_eq!(load_item(&s, &id).unwrap().0.title, "intervening edit");
+    }
+
+    #[test]
+    fn child_added_after_tree_scan_invalidates_deletion() {
+        let (_dir, s) = setup();
+        let root = add(&s, None);
+        let index = Index::build(&s).unwrap();
+        let writer = s.clone();
+        interleave(move || {
+            add(&writer, Some(root));
+        });
+        assert!(
+            delete_item(&s, &index, &root, DeleteMode::Subtree, "delete")
+                .unwrap_err()
+                .is_stale()
+        );
+        let live = Index::build(&s).unwrap();
+        assert_eq!(
+            live.get(&root).unwrap().hash,
+            index.get(&root).unwrap().hash
+        );
+        assert_eq!(live.children(&root).len(), 1);
+    }
+
+    #[test]
+    fn last_child_creation_replans_after_a_concurrent_insert() {
+        let (_dir, s) = setup();
+        let root = add(&s, None);
+        let writer = s.clone();
+        interleave(move || {
+            add(&writer, Some(root));
+        });
+        let id = add(&s, Some(root));
+        let live = Index::build(&s).unwrap();
+        assert_eq!(live.children(&root).len(), 2);
+        assert_eq!(live.children(&root)[1], id);
+    }
+
+    #[test]
+    fn creation_checks_config_and_template_bytes() {
+        for config in [true, false] {
+            let (_dir, s) = setup();
+            let index = Index::build(&s).unwrap();
+            let writer = s.clone();
+            interleave(move || {
+                if config {
+                    let path = DocPath::config();
+                    let (mut bytes, hash) = writer.read(&path).unwrap().unwrap();
+                    bytes.extend_from_slice(b"\n# concurrent edit\n");
+                    writer
+                        .write(&path, &bytes, Expect::Hash(hash), "other")
+                        .unwrap();
+                } else {
+                    let mut w = Workflow::simple();
+                    w.name = "Changed".into();
+                    save_workflow(&writer, "simple", &w, Expect::Any, "other").unwrap();
+                }
+            });
+            let new = NewItem {
+                kind: Kind::Todo,
+                title: "create".into(),
+                workflow: (!config).then(|| "simple".into()),
+                ..Default::default()
+            };
+            assert!(
+                create_item(&s, &index, new, "create")
+                    .unwrap_err()
+                    .is_stale()
+            );
+            assert!(Index::build(&s).unwrap().entries().is_empty());
+        }
+    }
 
     fn slot(key: &str, n: u128) -> Slot {
         (key.parse().unwrap(), ItemId::from_parts(0, n))
