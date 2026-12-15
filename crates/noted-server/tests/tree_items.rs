@@ -586,6 +586,8 @@ async fn fixture_item_links_resources_and_progress() {
         assert!(scope.is("label") && scope.text().contains(label));
         assert!(scope.select("progress").exists());
     }
+    assert!(page.select(".attributes button.btn.secondary[value=cancel]").exists());
+    assert!(!page.select("[data-stages] button[value=cancel]").exists());
     let archive = "/blobs/4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78";
     for section in [".resources", ".markdown"] {
         assert!(

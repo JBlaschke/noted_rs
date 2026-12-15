@@ -522,7 +522,7 @@ fn resources(item: &Item, hash: Hash, user: &SignedIn) -> Html {
                     @if let Some(note) = &r.note { " " (note) }
                     @if let Some(archive) = r.archive { " " a href={"/blobs/" (archive)} { "archived copy" } }
                     @else { form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/archive"} {
-                        (fields(user, hash)) button { "Archive link" }
+                        (fields(user, hash)) button.btn.secondary.small { "Archive link" }
                     } }
                 }
             } }
@@ -629,6 +629,13 @@ fn detail(
                     dt { "Tags" } dd { @if item.tags.is_empty() { "None" } @else { (layout::tags(&item.tags)) } }
                     dt { "Created" } dd { (item.created) } dt { "Last change" } dd { (item.updated) }
                 }
+                    @if let Some(todo) = &item.todo {
+            form data-state-form method="post" action=(format!("/items/{}/state", item.id)) {
+                (fields(user,hash))
+                @if todo.state == noted_core::TodoState::Cancelled { button.btn.secondary name="action" value="reopen" { "Reopen" } }
+                @else { button.btn.secondary name="action" value="cancel" { "Cancel todo" } }
+            }
+                    }
                     details data-protect-open { summary { "Edit attributes" }
                         form method="post" action={"/items/" (item.id)} {
                             (fields(user,hash)) input type="hidden" name="intent" value="attributes";

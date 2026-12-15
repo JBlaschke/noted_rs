@@ -68,7 +68,7 @@
       else article.remove();
     } else if (fresh) {
       // Keep protected forms connected, including their selection and observed hash.
-      for (const part of ['[data-item-heading]', '[data-item-values]', '[data-activity-count]', '[data-activity-list]', '[data-item-actions]', '[data-subtree-progress]', '[data-stages] > p']) {
+      for (const part of ['[data-state-form]', '[data-item-heading]', '[data-item-values]', '[data-activity-count]', '[data-activity-list]', '[data-item-actions]', '[data-subtree-progress]', '[data-stages] > p']) {
         const old = article.querySelector(part);
         const replacement = fresh.querySelector(part);
         if (old && replacement && !holdsDraft(old)) old.replaceWith(replacement);

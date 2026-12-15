@@ -369,6 +369,7 @@ async fn served_clone_runs_sync_and_resolves_conflicts_with_native_forms() {
             .any(|change| change.path == restore_path && change.actor == "editor")
     );
 
+    assert!(updated.select("details:not([open]) button.danger[value=drop]").exists());
     let drop_form = conflict_form(&drop_path);
     let drop = submit(&app, cookie, &updated, &drop_form, "button[value=drop]").await;
     assert_eq!(drop.status(), StatusCode::SEE_OTHER);

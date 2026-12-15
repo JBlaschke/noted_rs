@@ -157,11 +157,7 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash) -> Html {
                 (fields) label { "Stage name" input name="text"; }
                 button name="action" value="add" { "Add stage" }
             }
-            form method="post" action=(format!("/items/{}/state", item.id)) {
-                (fields)
-                @if todo.state == TodoState::Cancelled { button name="action" value="reopen" { "Reopen" } }
-                @else { button name="action" value="cancel" { "Cancel todo" } }
-            }
+
         }
     }
 }
