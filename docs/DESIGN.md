@@ -729,6 +729,7 @@ impl Store {
     pub fn delete(&self, path: &DocPath, expect: Expect, actor: &str) -> Result<Change, StoreError>;
     // **Changed:** SYNC-1: rename slot held under the sync lock (§7.2).
     pub fn pull_stage(&self) -> PathBuf;
+    pub fn pull_receipt(&self) -> PathBuf;
     pub fn install_pull(&self, path: &DocPath, result: Option<Hash>, expect: Expect, actor: &str) -> Result<Change, StoreError>;
     pub fn plan_head(&self) -> Result<u64, StoreError>;
     pub fn apply_batch(&self, expected_head: Option<u64>, docs: &[BatchDoc], actor: &str)
@@ -1849,7 +1850,12 @@ before the file system is touched.
    interruption. **Changed:** SYNC-1: before publishing a pull checkpoint, stage the exact
    result (or clear the slot for a delete). Under the ordinary store checks and writer lock,
    rename the staged file into place, or rename the deleted doc into the slot. Only this
-   transition establishes installation, even if the subsequent journal append failed. On
+   delete-slot appearance establishes the deletion. **Changed:** SYNC-1: for a write, clear
+   any old receipt before publishing its plan. Under the store lock, publish the receipt
+   after the checked rename (or checked identical write) and before the journal append.
+   A missing install slot alone proves nothing: with no matching receipt preserve and report
+   the current version, confirmed base and checkpoint remote version (absence distinct from
+   empty), then re-plan from the confirmed base unless the planned result is already live. On
    restart adopt the installed pull's remote base without modifying the live path; otherwise
    re-evaluate the local edit or finish the published park. The slot and document must be on
    the same filesystem. For legacy pull plans that lack this witness, save the base, current

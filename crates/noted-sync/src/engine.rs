@@ -685,9 +685,11 @@ impl Run<'_> {
                     result: result_hash,
                     parked: parked.as_ref().map(|m| m.id.clone()),
                     removal: result_hash.is_none().then(|| checkpoint::Removal::new(l)),
+                    expects_receipt: result_hash.is_some(),
                 };
                 // Initialize the rename slot before publishing the descriptor, including
                 // after a crash that left an orphan from an earlier pull.
+                state::optional(std::fs::remove_file(self.store.pull_receipt()))?;
                 if let Some(data) = &result {
                     noted_core::store::fsio::write_atomic(&self.store.pull_stage(), data)?;
                 } else {

@@ -476,6 +476,11 @@ impl Store {
         self.state_dir().join("sync/inflight.install")
     }
 
+    /// Receipt published after a checked pull write, before its journal append.
+    pub fn pull_receipt(&self) -> PathBuf {
+        self.state_dir().join("sync/inflight.applied")
+    }
+
     /// Conditionally installs a staged pull (or moves a deleted doc into the empty slot).
     pub fn install_pull(
         &self,
@@ -495,19 +500,23 @@ impl Store {
         self.transaction(|journal, file| {
             let checked = self.check_doc(path, expect, result, &mut fsio::ExactNames::default())?;
             let change = checked.apply_with(self, journal, file, actor, |dest| {
-                if result.is_some() {
+                if let Some(hash) = result {
                     if let Some(parent) = dest.parent() {
                         fs::create_dir_all(parent)?;
                     }
-                    fs::rename(&stage, dest)
+                    fs::rename(&stage, dest)?;
+                    fsio::write_atomic(&self.pull_receipt(), hash.as_bytes())
                 } else {
                     fs::rename(dest, &stage)
                 }
             })?;
             // A merge can already equal the local document. Complete its checked no-op
             // without replacing the inode or appending another journal entry.
-            if checked.current == result && result.is_some() {
+            if let Some(hash) = result
+                && checked.current == result
+            {
                 fs::remove_file(stage)?;
+                fsio::write_atomic(&self.pull_receipt(), hash.as_bytes())?;
             }
             Ok(change)
         })
