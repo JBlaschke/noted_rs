@@ -2,7 +2,7 @@
 //! the cache `.noted/index.json` of sizes, modification times and hashes.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, Metadata};
+use std::fs::{File, Metadata};
 use std::io;
 use std::path::Path;
 use std::time::SystemTime;
@@ -77,9 +77,13 @@ fn walk(
     root: &Path,
     relative: &str,
     scope: Scope,
+    open: &mut impl FnMut(&Path) -> io::Result<Option<File>>,
     visit: &mut impl FnMut(DocPath, File) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
-    for entry in fs::read_dir(root.join(relative))? {
+    let Some(entries) = fsio::read_dir_exact(root, Path::new(relative))? else {
+        return Ok(());
+    };
+    for entry in entries {
         let entry = entry?;
         let kind = entry.file_type()?;
         let name = entry.file_name();
@@ -96,7 +100,7 @@ fn walk(
         if kind.is_file() {
             if let Ok(doc) = DocPath::parse(&text)
                 && (scope == Scope::AllDocs || doc.kind() == DocKind::Item)
-                && let Some(file) = fsio::open_exact(root, Path::new(&text))?
+                && let Some(file) = open(Path::new(&text))?
             {
                 visit(doc, file)?;
             }
@@ -108,7 +112,7 @@ fn walk(
                             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
                 }))
         {
-            walk(root, &text, scope, visit)?;
+            walk(root, &text, scope, open, visit)?;
         }
     }
     Ok(())
@@ -119,7 +123,7 @@ pub(super) fn visit_files(
     scope: Scope,
     mut visit: impl FnMut(DocPath, File) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
-    walk(root, "", scope, &mut visit)
+    walk(root, "", scope, &mut fsio::bulk_opener(root), &mut visit)
 }
 
 /// Snapshot the disk state, retaining even unparseable or oversized documents in the feed.
