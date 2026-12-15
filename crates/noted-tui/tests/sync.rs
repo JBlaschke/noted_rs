@@ -161,6 +161,81 @@ fn local_status_and_conflict_actions() {
 }
 
 #[test]
+fn last_recovery_paths_remain_readable_after_an_idle_sync() {
+    let paths: Vec<_> = (1..=4)
+        .map(|i| {
+            format!(
+                ".noted/conflicts/deleted-events/{:026}/events/{i:026}.jsonl/{i:064x}",
+                1
+            )
+        })
+        .collect();
+    for width in [80, 40] {
+        let height = 8;
+        let mut state = State::default();
+        state.shared.store_name = "Field notebook".into();
+        state.shared.sync = SyncIndicator::Unknown;
+        let mut fake = Fake::default();
+        fake.send(&mut state, Msg::Resize { width, height });
+        fake.result = Ok(SyncReport {
+            pulled: 4,
+            recovery: paths.iter().map(Into::into).collect(),
+            ..Default::default()
+        });
+        fake.send(&mut state, ch('u'));
+        assert!(
+            render_to_string(&state, width, height)
+                .lines()
+                .last()
+                .unwrap()
+                .contains("S: recovery")
+        );
+        fake.result = Ok(Default::default());
+        fake.send(&mut state, ch('u'));
+        fake.send(&mut state, ch('S')); // also refreshes status, with no parked conflicts
+
+        let body = usize::from(height - 1);
+        let mut screen = render_to_string(&state, width, height);
+        assert!(screen.contains("Recovery paths (4)"));
+        let mut seen: String = screen.lines().take(body).collect();
+        let wrapped_rows: usize = paths
+            .iter()
+            .map(|p| p.len().div_ceil(usize::from(width)))
+            .sum();
+        for _ in 0..wrapped_rows {
+            fake.send(&mut state, key(KeyCode::Down));
+            let next = render_to_string(&state, width, height);
+            if next != screen {
+                seen.push_str(next.lines().nth(body - 1).unwrap());
+                screen = next;
+            }
+        }
+        assert!(
+            seen.ends_with(&paths.concat()),
+            "incomplete recovery paths at {width} columns"
+        );
+
+        fake.status.parked.push(parked("draft"));
+        fake.send(&mut state, ch('S'));
+        fake.send(&mut state, ch('R')); // reading a path cannot restore a parked draft
+        assert_eq!(fake.status.parked.len(), 1);
+        fake.send(&mut state, ch('g'));
+        fake.send(&mut state, key(KeyCode::Enter));
+        assert!(render_to_string(&state, width, height).contains("Parked at:"));
+        fake.send(&mut state, key(KeyCode::Esc));
+
+        fake.result = Ok(SyncReport {
+            recovery: ["new-location".into()].into(),
+            ..Default::default()
+        });
+        fake.send(&mut state, ch('u'));
+        fake.send(&mut state, key(KeyCode::PageDown));
+        let screen = render_to_string(&state, width, height);
+        assert!(screen.contains("Recovery paths (1)") && screen.contains("new-location"));
+    }
+}
+
+#[test]
 fn manual_sync_failure_leaves_tree_editable() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     state.shared.sync = SyncIndicator::Unknown;

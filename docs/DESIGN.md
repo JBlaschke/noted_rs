@@ -2056,6 +2056,12 @@ anything that is not HTML, an image, PDF or plain text is sent as a download.
 | **Sync** (`S`) | remote, last sync, pending docs, parked conflicts with show, restore and drop |
 | **Help** (`?`) | key list for the current view |
 
+**Changed:** SYNC-1, SYNC-2: a sync that reports recovery locations points to `S` in the status
+line. Below the parked conflicts, `S` lists every store-relative path from the last nonempty
+recovery report in this session. Long paths wrap and scroll with the arrow or page keys.
+Refreshing status or running an idle sync keeps the list. The paths are read-only; show,
+restore and drop apply only to parked conflicts.
+
 Keys: `j`/`k` and arrows move; `h`/`l` collapse and expand; `g`/`G` first and last; `a` add
 sibling, `A` add child, `t` add todo (asks for a workflow); `r` rename; `e` open in `$EDITOR`
 (the TUI suspends); `space` tick the selected stage or, on a todo row, its next open stage; `s`
