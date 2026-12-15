@@ -245,6 +245,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         Msg::Key(k) => key(state, *k),
         Msg::Paste(text) => {
             if let Some(input) = &mut ed.input {
+                let text = text.replace("\r\n", "\n").replace('\r', "\n");
                 ed.preview_pending |= input.insert_str(text) && ed.preview;
             }
             vec![]

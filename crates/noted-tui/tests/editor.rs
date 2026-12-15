@@ -139,6 +139,20 @@ fn save_changes_only_body_and_updated_then_noops_on_the_new_hash() {
 }
 
 #[test]
+fn terminal_paste_preserves_lines_as_one_edit() {
+    for (paste, expected) in [
+        ("a\rb\r\n\t界\n".to_owned(), "a\nb\n\t界\n".to_owned()),
+        ("row\r".repeat(2000), "row\n".repeat(2000)),
+    ] {
+        let mut s = Session::open("Cluster operations", Some(""));
+        s.send([Msg::Paste(paste), ctrl('s')]);
+        assert_eq!(s.body(), expected);
+        s.send([ctrl('u'), ctrl('s')]);
+        assert_eq!(s.body(), "");
+    }
+}
+
+#[test]
 fn newline_styles_and_trailing_empty_lines_survive_edit_undo_and_paste() {
     for (body, eol) in [
         ("a\r\n\tb\r\n\r\n", "\r\n"),
