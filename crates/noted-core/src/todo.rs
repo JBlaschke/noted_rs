@@ -1,8 +1,5 @@
 //! Todos: stages, their statuses, the derived state and progress (§4.3, §5.2).
 
-// Stub of WP-00: WP-11 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -135,56 +132,185 @@ impl fmt::Display for StageStatus {
 impl Stage {
     /// A stage with a fresh id and the given name, not started.
     pub fn new(name: &str) -> Stage {
-        todo!()
+        Stage {
+            id: crate::id::short_id(),
+            name: name.into(),
+            status: StageStatus::NotStarted,
+            note: None,
+            updated: None,
+            extra: toml::Table::new(),
+        }
     }
 }
 
 impl Todo {
     /// A todo with the given stages and the state derived from them.
     pub fn new(workflow: Option<String>, stages: Vec<Stage>) -> Todo {
-        todo!()
+        let mut todo = Todo {
+            workflow,
+            stages,
+            state: TodoState::Open,
+            due: None,
+            extra: toml::Table::new(),
+        };
+        todo.state = todo.derived_state();
+        todo
     }
 
     /// The stage counts of this todo.
     pub fn progress(&self) -> Progress {
-        todo!()
+        let mut counts = Progress::default();
+        for stage in &self.stages {
+            counts.total += 1;
+            match stage.status {
+                StageStatus::Done | StageStatus::Skipped => counts.done += 1,
+                StageStatus::InProgress => counts.in_progress += 1,
+                StageStatus::Blocked => counts.blocked += 1,
+                StageStatus::NotStarted => (),
+            }
+        }
+        counts
     }
 
     /// The state that follows from the stored state and the stages: `Cancelled` if stored as
     /// such, else `Done` if every stage is finished, else `Open`.
     pub fn derived_state(&self) -> TodoState {
-        todo!()
+        if self.state == TodoState::Cancelled {
+            TodoState::Cancelled
+        } else if self.next_stage().is_none() {
+            TodoState::Done
+        } else {
+            TodoState::Open
+        }
     }
 
     /// Open and at least one stage in progress.
     pub fn is_active(&self) -> bool {
-        todo!()
+        self.state != TodoState::Cancelled
+            && self
+                .stages
+                .iter()
+                .any(|s| s.status == StageStatus::InProgress)
     }
 
     /// Open, at least one stage blocked and none in progress.
     pub fn is_blocked(&self) -> bool {
-        todo!()
+        let progress = self.progress();
+        self.state != TodoState::Cancelled && progress.blocked != 0 && progress.in_progress == 0
     }
 
     /// The first stage that is neither done nor skipped: the one `tick` marks.
     pub fn next_stage(&self) -> Option<&Stage> {
-        todo!()
+        self.stages.iter().find(|s| !s.status.is_finished())
     }
 
     /// The stage with the given id.
     pub fn stage(&self, id: &str) -> Option<&Stage> {
-        todo!()
+        self.stages.iter().find(|s| s.id == id)
     }
 }
 
 impl Progress {
     /// Adds the counts of `other`; used for roll-ups.
     pub fn add(&mut self, other: Progress) {
-        todo!()
+        self.done = self.done.saturating_add(other.done);
+        self.total = self.total.saturating_add(other.total);
+        self.in_progress = self.in_progress.saturating_add(other.in_progress);
+        self.blocked = self.blocked.saturating_add(other.blocked);
     }
 
     /// Whether there is no stage at all (a note without todos below it).
     pub fn is_empty(&self) -> bool {
         self.total == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use StageStatus::*;
+
+    fn checklist(statuses: &[StageStatus]) -> Todo {
+        Todo::new(
+            None,
+            statuses
+                .iter()
+                .map(|status| Stage {
+                    status: *status,
+                    ..Stage::new("step")
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn progress_counts_done_and_skipped() {
+        let todo = checklist(&StageStatus::ALL);
+        assert_eq!(
+            todo.progress(),
+            Progress {
+                done: 2,
+                total: 5,
+                in_progress: 1,
+                blocked: 1
+            }
+        );
+    }
+
+    #[test]
+    fn derived_state_uses_completion() {
+        assert_eq!(checklist(&[]).derived_state(), TodoState::Done);
+        assert_eq!(checklist(&[Done, Skipped]).state, TodoState::Done);
+        let mut todo = checklist(&[Skipped, Blocked, NotStarted]);
+        todo.state = TodoState::Done;
+        assert_eq!(todo.derived_state(), TodoState::Open);
+        assert_eq!(todo.next_stage(), todo.stage(&todo.stages[1].id));
+    }
+
+    #[test]
+    fn in_progress_takes_precedence_over_blocked() {
+        let mut todo = checklist(&[Blocked, InProgress]);
+        assert!(todo.is_active() && !todo.is_blocked());
+        todo.stages.pop();
+        assert!(todo.is_blocked() && !todo.is_active());
+        todo.state = TodoState::Cancelled;
+        assert!(!todo.is_blocked() && !todo.is_active());
+    }
+
+    #[test]
+    fn roll_up_adds_own_counts_of_non_cancelled_todos() {
+        let mut sum = Progress::default();
+        assert!(sum.is_empty());
+        let mut cancelled = checklist(&[Done]);
+        cancelled.state = TodoState::Cancelled;
+        for todo in [
+            cancelled,
+            checklist(&[Skipped, Blocked]),
+            checklist(&[InProgress]),
+        ] {
+            if todo.derived_state() != TodoState::Cancelled {
+                sum.add(todo.progress());
+            }
+        }
+        assert_eq!(
+            sum,
+            Progress {
+                done: 1,
+                total: 3,
+                in_progress: 1,
+                blocked: 1
+            }
+        );
+    }
+
+    #[test]
+    fn reopening_rechecks_the_stages() {
+        for (status, expected) in [(Done, TodoState::Done), (NotStarted, TodoState::Open)] {
+            let mut todo = checklist(&[status]);
+            todo.state = TodoState::Cancelled;
+            assert_eq!(todo.derived_state(), TodoState::Cancelled);
+            todo.state = TodoState::Open;
+            assert_eq!(todo.derived_state(), expected);
+        }
     }
 }
