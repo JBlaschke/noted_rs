@@ -671,6 +671,9 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
             ),
         ]);
     }
+    if shared.message.is_none() {
+        spans.extend([Span::raw(" | "), Span::raw(keymap::footer(state.view))]);
+    }
     let line = Line::from(spans);
     let lines = if shared.message.as_ref().is_some_and(|m| m.error) {
         crate::theme::wrap(&line, frame.area().width.max(1))
@@ -993,22 +996,6 @@ impl State {
         let mut state = State::default();
         state.shared.actor.clone_from(&opts.actor);
         state.shared.theme.ascii = opts.ascii;
-        let hints = keymap::BINDINGS
-            .iter()
-            .filter(|b| {
-                matches!(
-                    b.action,
-                    Action::ViewTree
-                        | Action::ViewTodos
-                        | Action::ViewSearch
-                        | Action::ViewSync
-                        | Action::ViewHelp
-                        | Action::Quit
-                )
-            })
-            .map(|b| format!("{} {}", b.keys, b.help))
-            .collect::<Vec<_>>();
-        state.shared.message = Some(Message::info(hints.join("   ")));
         if has_remote {
             state.shared.sync = SyncIndicator::Unknown;
         }

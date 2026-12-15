@@ -257,6 +257,12 @@ pub const BINDINGS: &[Binding] = &[
     bind("/", Action::ViewSearch, Scope::Global, "search"),
     bind("S", Action::ViewSync, Scope::Global, "sync"),
     bind("?", Action::ViewHelp, Scope::Global, "help"),
+    bind(
+        "F1",
+        Action::ViewHelp,
+        Scope::Views(&[ViewId::Search]),
+        "help",
+    ),
     bind("q", Action::Quit, Scope::Global, "quit"),
 ];
 
@@ -293,6 +299,7 @@ fn lookup(key: KeyEvent, applies: impl Fn(Scope) -> bool) -> Option<Action> {
         KeyCode::End => "End",
         KeyCode::Enter => "Enter",
         KeyCode::Esc => "Esc",
+        KeyCode::F(1) => "F1",
         KeyCode::Tab if key.modifiers.is_empty() => "Tab",
         KeyCode::Tab | KeyCode::BackTab => "S-Tab",
         _ => return None,
@@ -310,6 +317,29 @@ pub fn bindings_for(view: ViewId) -> Vec<&'static Binding> {
         .filter(|b| matches!(b.scope, Scope::Views(views) if views.contains(&view)))
         .chain(BINDINGS.iter().filter(|b| b.scope == Scope::Global))
         .collect()
+}
+
+pub(crate) fn footer(view: ViewId) -> String {
+    if view == ViewId::Search {
+        return "F1 help   Enter open   Esc back".into();
+    }
+    BINDINGS
+        .iter()
+        .filter(|b| {
+            b.scope == Scope::Global
+                && matches!(
+                    b.action,
+                    Action::ViewTree
+                        | Action::ViewTodos
+                        | Action::ViewSearch
+                        | Action::ViewSync
+                        | Action::ViewHelp
+                        | Action::Quit
+                )
+        })
+        .map(|b| format!("{} {}", b.keys, b.help))
+        .collect::<Vec<_>>()
+        .join("   ")
 }
 
 #[cfg(test)]

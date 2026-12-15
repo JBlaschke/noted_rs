@@ -40,6 +40,11 @@ fn fixture_search_results_and_item_round_trip() {
     keys(&mut state, &store, [KeyCode::Home, KeyCode::Down]);
     assert_eq!(state.view, ViewId::Search);
     let frame = render_to_string(&state, 80, 10);
+    assert!(frame.contains("F1 help") && !frame.contains("q quit"));
+    keys(&mut state, &store, [KeyCode::F(1)]);
+    assert!(render_to_string(&state, 80, 20).contains("Help: Search"));
+    keys(&mut state, &store, [KeyCode::Esc]);
+    assert_eq!(render_to_string(&state, 80, 10), frame);
     insta::assert_snapshot!("fixture_search", frame);
 
     let expected = state.shared.index.get(&results[1].id).unwrap();
@@ -163,8 +168,7 @@ fn generated_help_snapshots_cover_every_binding() {
     ] {
         drive(&mut state, &store, [Msg::Go(origin)]);
         if origin == ViewId::Search {
-            // In Search, '?' is part of the query. Exercise the renderer via public routing.
-            drive(&mut state, &store, [Msg::Go(ViewId::Help)]);
+            keys(&mut state, &store, [KeyCode::F(1)]);
         } else {
             type_text(&mut state, &store, "?");
         }

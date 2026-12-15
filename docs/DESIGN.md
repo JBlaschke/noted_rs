@@ -2013,6 +2013,9 @@ anything that is not HTML, an image, PDF or plain text is sent as a download.
 | **Sync** (`S`) | remote, last sync, pending docs, parked conflicts with show, restore and drop |
 | **Help** (`?`) | key list for the current view |
 
+**Changed:** (UI-4) Search keeps printable characters, including `?`, in the query. `F1`
+opens Search Help; the Search footer lists its own shortcuts and `Esc` from Help resumes the query.
+
 Keys: `j`/`k` and arrows move; `h`/`l` collapse and expand; `g`/`G` first and last; `a` add
 sibling, `A` add child, `t` add todo (asks for a workflow); `r` rename; `e` open in `$EDITOR`
 (the TUI suspends); `space` tick the selected stage or, on a todo row, its next open stage; `s`
