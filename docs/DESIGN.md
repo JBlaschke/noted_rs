@@ -2022,6 +2022,9 @@ sibling, `A` add child, `t` add todo (asks for a workflow); `r` rename; `e` open
 choose a stage status; `m` move (pick a new parent), `J`/`K` reorder among siblings; `d` delete
 (confirm); `o` open a resource or link; `y` copy a `noted:` link; `u` run sync now; `q` quit.
 
+**Changed:** (UI-6) A confirmation accepts only `y`/`Y` as affirmative; `Enter`, `Esc` and
+`n`/`N` cancel. The prompt shows that `Enter` means no.
+
 * Status glyphs: `○` not started, `◐` in progress, `⊘` blocked, `●` done, `⊖` skipped;
   progress `▰▰▰▱▱`. With `ui.ascii` or `--ascii`: `[ ] [~] [!] [x] [-]` and `###..`.
 * The terminal is restored on exit, on panic, on Ctrl-C and on process-directed Unix SIGINT.
