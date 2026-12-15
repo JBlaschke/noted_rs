@@ -123,7 +123,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | Since | Risk | Closed by |
 |---|---|---|
-| WP-00 | The Linux MSRV build awaits CI. On Apple Silicon macOS, `cargo build --workspace --locked` passed with Rust 1.88.0 at `d5aa3fd`; Cargo 1.88 warns that it ignores `lints.cargo`. | the Linux `msrv` job of CI on the first push |
+| WP-00 | The locked Rust 1.88.0 workspace build passes on macOS. Native Linux arm64 verification of `60ea5d5` is running in a separate disposable environment; earlier Linux store tests used a macOS cross-compiler. | Native Linux result; the hosted `ubuntu-latest` `msrv` job still awaits the first push. |
 | WP-00 | The CI workflow was read, never run. | the first push |
 | WP-00 | `tui-markdown` is built without its highlighting feature (it needs the C library `onig`), so the TUI preview has no code highlighting. | accepted; revisit with WP-70 |
 
