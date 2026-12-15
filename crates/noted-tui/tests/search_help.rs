@@ -1,0 +1,243 @@
+mod common;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use noted_core::{Store, ops};
+use noted_tui::{
+    Msg, State, ViewId,
+    app::{drive, render_to_string, snapshot},
+    keymap::{BINDINGS, Scope},
+};
+
+fn key(code: KeyCode) -> Msg {
+    Msg::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn keys(state: &mut State, store: &Store, codes: impl IntoIterator<Item = KeyCode>) {
+    assert!(drive(state, store, codes.into_iter().map(key)).is_empty());
+}
+
+fn type_text(state: &mut State, store: &Store, text: &str) {
+    keys(state, store, text.chars().map(KeyCode::Char));
+}
+
+fn reload(state: &mut State, store: &Store) {
+    drive(
+        state,
+        store,
+        [Msg::Reloaded(Box::new(snapshot(store).unwrap()))],
+    );
+}
+
+#[test]
+fn fixture_search_results_and_item_round_trip() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    type_text(&mut state, &store, "/slurm");
+    let results = state.shared.index.search("slurm", usize::MAX);
+    assert!(results.len() > 1);
+    keys(&mut state, &store, [KeyCode::End]);
+    let last = state.shared.index.get(&results.last().unwrap().id).unwrap();
+    assert!(render_to_string(&state, 80, 3).contains(&format!("> {}", last.title)));
+    keys(&mut state, &store, [KeyCode::Home, KeyCode::Down]);
+    assert_eq!(state.view, ViewId::Search);
+    let frame = render_to_string(&state, 80, 10);
+    insta::assert_snapshot!("fixture_search", frame);
+
+    let expected = state.shared.index.get(&results[1].id).unwrap();
+    let title = expected.title.clone();
+    keys(&mut state, &store, [KeyCode::Enter]);
+    assert_eq!(state.view, ViewId::Item);
+    assert!(
+        render_to_string(&state, 80, 10)
+            .lines()
+            .next()
+            .unwrap()
+            .contains(&title)
+    );
+    keys(&mut state, &store, [KeyCode::Esc]);
+    assert_eq!(state.view, ViewId::Search);
+    assert_eq!(render_to_string(&state, 80, 10), frame);
+    keys(&mut state, &store, [KeyCode::Esc]);
+    assert_eq!(state.view, ViewId::Tree);
+}
+
+#[test]
+fn query_consumes_shortcuts_and_edits_unicode() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    type_text(&mut state, &store, "/");
+    assert!(render_to_string(&state, 60, 6).contains("type to search"));
+    keys(&mut state, &store, [KeyCode::Enter]);
+    type_text(&mut state, &store, "q?12/jk界é");
+    assert!(render_to_string(&state, 60, 6).starts_with("/ q?12/jk界é\nno matches\n"));
+    keys(
+        &mut state,
+        &store,
+        [KeyCode::Left, KeyCode::Backspace, KeyCode::Delete],
+    );
+    type_text(&mut state, &store, "🦀");
+    keys(&mut state, &store, [KeyCode::Left]);
+    type_text(&mut state, &store, "好");
+    keys(
+        &mut state,
+        &store,
+        [KeyCode::Right, KeyCode::Backspace, KeyCode::Enter],
+    );
+    assert!(render_to_string(&state, 60, 6).starts_with("/ q?12/jk好\nno matches\n"));
+    assert!(
+        render_to_string(&state, 7, 3)
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with('好')
+    );
+    assert_eq!(state.view, ViewId::Search);
+    assert!(!state.quit);
+    keys(&mut state, &store, [KeyCode::Esc]);
+    assert_eq!(state.view, ViewId::Tree);
+}
+
+#[test]
+fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let (original, _) = ops::create_item(
+        &store,
+        &state.shared.index,
+        ops::NewItem {
+            title: "Original result".into(),
+            body: "waypoint\n".into(),
+            ..Default::default()
+        },
+        "other",
+    )
+    .unwrap();
+    reload(&mut state, &store);
+    type_text(&mut state, &store, "/waypoint");
+    assert!(render_to_string(&state, 60, 6).contains("> Original result"));
+
+    ops::create_item(
+        &store,
+        &state.shared.index,
+        ops::NewItem {
+            title: "Waypoint".into(),
+            ..Default::default()
+        },
+        "other",
+    )
+    .unwrap();
+    reload(&mut state, &store);
+    let frame = render_to_string(&state, 60, 6);
+    assert!(frame.find("Waypoint\n").unwrap() < frame.find("> Original result").unwrap());
+    keys(&mut state, &store, [KeyCode::Enter]);
+    assert_eq!(state.view, ViewId::Item);
+    assert!(render_to_string(&state, 60, 6).contains("Original result"));
+
+    ops::delete_item(
+        &store,
+        &state.shared.index,
+        &original,
+        ops::DeleteMode::Subtree,
+        "other",
+    )
+    .unwrap();
+    reload(&mut state, &store);
+    keys(&mut state, &store, [KeyCode::Esc, KeyCode::Enter]);
+    assert_eq!(state.view, ViewId::Search);
+    let frame = render_to_string(&state, 60, 6);
+    assert!(frame.contains("Waypoint"));
+    assert!(!frame.contains("Original result"));
+    assert!(!frame.contains("> Waypoint"));
+    keys(&mut state, &store, [KeyCode::Up, KeyCode::Enter]);
+    assert_eq!(state.view, ViewId::Item);
+    assert!(render_to_string(&state, 60, 6).contains("Waypoint"));
+}
+
+#[test]
+fn generated_help_snapshots_cover_every_binding() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let mut frames = Vec::new();
+    for origin in [
+        ViewId::Tree,
+        ViewId::Todos,
+        ViewId::Item,
+        ViewId::Sync,
+        ViewId::Search,
+    ] {
+        drive(&mut state, &store, [Msg::Go(origin)]);
+        if origin == ViewId::Search {
+            // In Search, '?' is part of the query. Exercise the renderer via public routing.
+            drive(&mut state, &store, [Msg::Go(ViewId::Help)]);
+        } else {
+            type_text(&mut state, &store, "?");
+        }
+        assert_eq!(state.view, ViewId::Help);
+        let frame = render_to_string(&state, 70, 35);
+        let body = frame
+            .lines()
+            .take(34)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>();
+        for binding in BINDINGS {
+            let applies = match binding.scope {
+                Scope::Global => true,
+                Scope::Views(views) => views.contains(&origin),
+            };
+            if origin != ViewId::Search {
+                assert_eq!(
+                    body.contains(&format!("{}: {}", binding.keys, binding.help).as_str()),
+                    applies
+                );
+            }
+        }
+        if origin == ViewId::Search {
+            assert!(body.contains(&"Down: move down"));
+            assert!(body.contains(&"Esc: back"));
+            assert!(
+                !body
+                    .iter()
+                    .any(|line| line.starts_with(['q', '?', '/', '1', '2', 'j', 'k']))
+            );
+        }
+        frames.push(body.join("\n"));
+        keys(&mut state, &store, [KeyCode::Esc]);
+        assert_eq!(state.view, origin);
+    }
+    for binding in BINDINGS {
+        for key in binding.keys.split_whitespace() {
+            assert!(
+                frames.iter().flat_map(|frame| frame.lines()).any(|line| {
+                    line.split_once(": ").is_some_and(|(keys, help)| {
+                        help == binding.help && keys.split_whitespace().any(|shown| shown == key)
+                    })
+                }),
+                "missing {key}: {}",
+                binding.help
+            );
+        }
+    }
+    insta::assert_snapshot!("generated_help", frames.join("\n\n"));
+}
+
+#[test]
+fn narrow_help_wraps_and_scrolls_through_the_last_binding() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    drive(
+        &mut state,
+        &store,
+        [Msg::Resize {
+            width: 14,
+            height: 7,
+        }],
+    );
+    type_text(&mut state, &store, "?");
+    insta::assert_snapshot!("narrow_help_top", render_to_string(&state, 14, 7));
+    keys(&mut state, &store, [KeyCode::PageDown]);
+    assert!(render_to_string(&state, 14, 7).contains("g Home: first\nrow"));
+    keys(&mut state, &store, [KeyCode::End]);
+    let bottom = render_to_string(&state, 14, 7);
+    assert!(bottom.contains("q: quit"));
+    keys(&mut state, &store, [KeyCode::Down, KeyCode::PageDown]);
+    assert_eq!(render_to_string(&state, 14, 7), bottom);
+    keys(&mut state, &store, [KeyCode::Up]);
+    assert_ne!(render_to_string(&state, 14, 7), bottom);
+    keys(&mut state, &store, [KeyCode::Esc]);
+    assert_eq!(state.view, ViewId::Tree);
+}

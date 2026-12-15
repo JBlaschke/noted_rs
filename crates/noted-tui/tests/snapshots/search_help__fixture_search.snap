@@ -1,0 +1,14 @@
+---
+source: crates/noted-tui/tests/search_help.rs
+expression: frame
+---
+/ slurm
+  Slurm account policy
+> Read the "Slurm accounting" chapter
+  Onboard new user: A. Lovelace - Create the account with `sacctmgr`; see <https
+
+
+
+
+
+Cluster notes | 1 tree   2 todos   / search   S sync   ? help   q quit
