@@ -176,7 +176,7 @@ async fn resource_post(
                     (rid, f.url.as_str(), None, change.hash.ok_or(PageError::NotFound)?)
                 }
                 ResourceAction::Archive(rid, _) => {
-                    let r = item.resources.iter().find(|r| r.id == *rid)
+                    let r = item.resource(rid)
                         .ok_or_else(|| PageError::BadRequest("unknown resource".into()))?;
                     (rid.clone(), r.url.as_str(), r.archive, current)
                 }
@@ -191,6 +191,13 @@ async fn resource_post(
                     store, &id, &rid, &archived.blob, archived.title.as_deref(),
                     Expect::Hash(hash), &user.actor,
                 )?;
+            } else {
+                let (_, observed) = load(store, id)?;
+                if hash != observed {
+                    return Err(OpError::Store(noted_core::StoreError::Stale {
+                        path: noted_core::DocPath::item(&id), current: Some(observed),
+                    }).into());
+                }
             }
             Ok(())
         };

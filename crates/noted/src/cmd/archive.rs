@@ -47,11 +47,7 @@ pub fn archive_resource(
     rid: &str,
 ) -> anyhow::Result<()> {
     let (item, hash) = ops::load_item(store, id)?;
-    let resource = item
-        .resources
-        .iter()
-        .find(|r| r.id == rid)
-        .context("added link no longer exists")?;
+    let resource = item.resource(rid).context("added link no longer exists")?;
     save(ctx, store, id, resource, hash)?;
     Ok(())
 }

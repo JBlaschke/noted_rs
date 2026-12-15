@@ -283,15 +283,7 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
                     Effect::Msg(Box::new(Msg::OpenItem(*id)))
                 }
                 Target::Url(url) => Effect::OpenUrl(url.clone()),
-                Target::Resource(rid) => Effect::OpenUrl(
-                    detail
-                        .item
-                        .resources
-                        .iter()
-                        .find(|r| &r.id == rid)?
-                        .url
-                        .clone(),
-                ),
+                Target::Resource(rid) => Effect::OpenUrl(detail.item.resource(rid)?.url.clone()),
                 Target::Copy(_, hash) => Effect::OpenBlob(*hash),
                 _ => return None,
             };

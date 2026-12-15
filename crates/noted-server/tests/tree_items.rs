@@ -175,6 +175,22 @@ async fn resource_forms_recover_from_refusal_and_edit_during_download() {
     use noted_archive::{ArchiveError, Fetch, FetchRequest, FetchResponse};
     use std::sync::{Arc, Mutex};
     const URL: &str = "https://fixture.invalid/page";
+    const ARGV: &str = r#"["host-approved-test-command"]"#;
+    // Exercise the public-only dashboard even when the host approved a command.
+    if std::env::var("NOTED_ARCHIVE_COMMAND").as_deref() != Ok(ARGV) {
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "resource_forms_recover_from_refusal_and_edit_during_download"
+                ])
+                .env("NOTED_ARCHIVE_COMMAND", ARGV)
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    }
     #[derive(Default)]
     struct Canned {
         edit: Mutex<Option<(Store, ItemId)>>,
@@ -213,14 +229,39 @@ async fn resource_forms_recover_from_refusal_and_edit_during_download() {
     }
     let fetch = Arc::new(Canned::default());
     let b = Browser::configured("store-basic", false, |s| s.with_fetcher(fetch.clone())).await;
+    let config = noted_core::DocPath::config();
+    let (bytes, hash) = b.store.read(&config).unwrap().unwrap();
+    let approved = String::from_utf8(bytes)
+        .unwrap()
+        .replace("command = []", &format!("command = {ARGV}"));
+    b.store
+        .write(
+            &config,
+            approved.as_bytes(),
+            noted_core::Expect::Hash(hash),
+            "fixture",
+        )
+        .unwrap();
     let path = b.create("Archive", "").await;
     let id = path.trim_start_matches("/items/").parse().unwrap();
     let mut add = Form::read(&b.get(&path).await, "form[action$='/resources'] button");
+    let mut invalid = add.clone();
+    invalid.set("url", "invalid URL");
+    let rejected = document(b.submit(&invalid, 422).await).await;
+    assert_eq!(
+        Form::read(&rejected, "form[action$='/resources'] button").values["url"],
+        "invalid URL"
+    );
+    invalid.values.remove("csrf");
+    b.submit(&invalid, 403).await;
     add.set("url", URL);
     fetch.fail.store(true, std::sync::atomic::Ordering::SeqCst);
     let failed = document(b.submit(&add, 422).await).await;
     assert!(failed.select("[role=alert]").text().contains("link added"));
-    b.submit(&add, 409).await;
+    let conflict = document(b.submit(&add, 409).await).await;
+    let retry = Form::read(&conflict, "form[action$='/resources'] button");
+    assert_eq!(retry.values["url"], URL);
+    assert_ne!(retry.values["hash"], add.values["hash"]);
     let archive = Form::read(&failed, ".resources button");
     *fetch.edit.lock().unwrap() = Some((b.store.clone(), id));
     let stale = document(b.submit(&archive, 409).await).await;
@@ -230,6 +271,9 @@ async fn resource_forms_recover_from_refusal_and_edit_during_download() {
     b.submit(&Form::read(&stale, ".resources button"), 303)
         .await;
     let doc = b.get(&path).await;
+    let before = ops::load_item(&b.store, &id).unwrap();
+    b.submit(&Form::read(&doc, ".resources button"), 303).await;
+    assert_eq!(ops::load_item(&b.store, &id).unwrap(), before);
     assert!(doc.select(&format!(".resources a[href='{URL}']")).exists());
     let blob = doc
         .select(".resources a[href^='/blobs/']")

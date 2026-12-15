@@ -118,6 +118,54 @@ fn archive_selectors_partial_failure_and_identical_refresh() {
 
 #[cfg(unix)]
 #[test]
+fn link_archive_rejects_an_intervening_edit_and_can_retry() {
+    let dir = fixture("store-basic");
+    let d = dir.path();
+    let id = ok(d, &["add", "Archive race"]);
+    let id = id.trim();
+    let helper = editor(
+        d,
+        "\"$1\" link \"$2\" https://other.invalid/edit\nprintf fixture > \"$3\"",
+    );
+    let argv = serde_json::json!([helper, env!("CARGO_BIN_EXE_noted"), id, "{out}"]).to_string();
+    let config = d.join("noted.toml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("command = []", &format!("command = {argv}")),
+    )
+    .unwrap();
+    let url = "https://1.1.1.1/page";
+    cmd(d, &["link", id, url, "--archive"])
+        .env("NOTED_ARCHIVE_COMMAND", &argv)
+        .assert()
+        .failure()
+        .stderr(contains("added; archiving failed"));
+    let store = noted_core::Store::open(d).unwrap();
+    let snapshot = || {
+        noted_core::ops::load_item(&store, &id.parse().unwrap())
+            .unwrap()
+            .0
+    };
+    let item = snapshot();
+    assert_eq!(item.resources.len(), 2);
+    assert!(item.resources.iter().all(|r| r.archive.is_none()));
+    editor(d, "printf fixture > \"$3\"");
+    cmd(d, &["archive", id, "--url", url])
+        .env("NOTED_ARCHIVE_COMMAND", &argv)
+        .assert()
+        .success();
+    assert!(snapshot().resources[0].archive.is_some());
+    cmd(d, &["link", id, "https://1.1.1.1/second", "--archive"])
+        .env("NOTED_ARCHIVE_COMMAND", &argv)
+        .assert()
+        .success();
+    assert!(snapshot().resources[2].archive.is_some());
+}
+
+#[cfg(unix)]
+#[test]
 fn offline_commands() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
