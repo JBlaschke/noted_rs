@@ -1052,8 +1052,8 @@ event log is moved by sync as raw bytes, so a record that one binary does not kn
     under a `noted.toml` that states 1 is refused (above), with the message that names the
     server's store. The client's `check_info` checks only what `Info` states (protocol, schema,
     `max_schema`, store id); it cannot see a doc. A server does not scan its store per request.
-  * A push sends `noted.toml` before every workflow, item and log, and a stale `noted.toml`
-    push ends the round; a pull installs `noted.toml` before anything that needs it (§7.2).
+  * A push sends `noted.toml` before every blob, workflow, item and log, and a stale,
+    refused or unanswered `noted.toml` push ends the round; a pull installs `noted.toml` before anything that needs it (§7.2).
   * A v1.2 server never raises the schema on its own: only an op does, from a page, or a
     pushed `noted.toml`.
 
