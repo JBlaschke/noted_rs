@@ -4308,10 +4308,10 @@ as a form post without JavaScript.
   an empty `<div data-editor-preview hidden>` styled as rendered Markdown. A form with an editor
   field has `data-draft` and a Cancel link with `data-cancel`. Without JavaScript this is the
   whole field: a textarea in a form.
-* **Editor (D35).** A page with an editor field (`Layout::editor`) also loads
-  `/static/editor-glue.js` (`defer`); no other page does. For each `textarea[data-editor]` the glue adds, before the field, three
-  switches, `<button aria-pressed>`: "Editor", "Vim" (shown while the editor is on) and
-  "Preview" (when the textarea has `data-preview`).
+* **Editor (D35).** A page with an editor field (`editor` set in its `Layout`) also loads
+  `/static/editor-glue.js` (`defer`); no other page does. For each `textarea[data-editor]` the
+  glue adds, before the field, three switches, `<button aria-pressed>`: "Editor", "Vim" (shown
+  while the editor is on) and "Preview" (when the textarea has `data-preview`).
   * **Defaults.** Where `(pointer: fine)` matches: editor, vim and preview on. Elsewhere: the
     plain textarea, vim off, preview on. The browser keeps each choice in `localStorage` under
     `noted.editor.rich`, `noted.editor.vim` and `noted.editor.preview` (`"on"` or `"off"`); a
