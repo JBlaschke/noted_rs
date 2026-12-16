@@ -4513,9 +4513,9 @@ changes.
     `frame_sizes_and_styles`, `palette_replays_view_keys_and_the_editor_owns_input` and
     `view_hints_are_bound_and_survive_messages` (`tests/architecture.rs`) keep what they check
     with the command section in place of the palette and the hint row. `tests/editor.rs`
-    keeps every check; since the editor now opens in vim's Normal mode, its tests that type text
-    either press `i` first or set `[ui] vim = false`, and `escape_offers_save_discard_and_keep_
-    editing` runs without vim (with vim, `:q` refuses as §9 says).
+    keeps every script: `TuiOptions::default()` has vim off, so they run with the keys of the
+    table without vim; the scripts with vim are new tests beside them. Only its two snapshots
+    change.
   * `noted-server`: `tests/board.rs` (columns by label, no card button, the moves),
     `tests/tree_items.rs` (pills, the item page's sections and sidebar),
     `tests/todos_workflows.rs` (the stage handlers in `pages::stages`, the workflow form with
