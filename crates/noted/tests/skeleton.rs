@@ -8,7 +8,27 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 
 /// Commands that still are stubs, each with the fewest arguments that parse.
-const NOT_IMPLEMENTED: &[&[&str]] = &[];
+const NOT_IMPLEMENTED: &[&[&str]] = &[
+    &["todo", "needs", "a", "1"],
+    &["todo", "note", "a", "1"],
+    &["label", "ls"],
+    &["label", "add", "a", "x"],
+    &["label", "remove", "a", "x"],
+    &["label", "define", "x"],
+    &["label", "rename", "x", "y"],
+    &["label", "delete", "x"],
+    &["board"],
+    &["board", "init"],
+    &["board", "columns"],
+    &["board", "mv", "a", "--unsorted"],
+    &["workflow", "stages", "paper"],
+    &["workflow", "stage", "paper", "add", "A"],
+    &["workflow", "stage", "paper", "rename", "1", "A"],
+    &["workflow", "stage", "paper", "describe", "1"],
+    &["workflow", "stage", "paper", "needs", "1"],
+    &["workflow", "stage", "paper", "mv", "1", "2"],
+    &["workflow", "stage", "paper", "rm", "1"],
+];
 
 /// Commands that a work package has implemented; only their `--help` is checked here.
 const IMPLEMENTED: &[&[&str]] = &[
@@ -53,6 +73,8 @@ const IMPLEMENTED: &[&[&str]] = &[
 
 /// The command groups, which have a `--help` of their own.
 const GROUPS: &[&[&str]] = &[
+    &["label"],
+    &["workflow", "stage", "paper"],
     &["remote"],
     &["conflicts"],
     &["todo"],
@@ -108,6 +130,8 @@ fn help_lists_the_commands_of_the_design() {
         "rm",
         "todo",
         "link",
+        "label",
+        "board",
         "archive",
         "workflow",
         "doctor",

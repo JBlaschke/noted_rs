@@ -180,6 +180,8 @@ fn run(ctx: &Context, command: Option<Command>) -> anyhow::Result<()> {
         Command::Mv(args) => cmd::items::mv(ctx, &args),
         Command::Rm(args) => cmd::items::rm(ctx, &args),
         Command::Todo(args) => cmd::todo::todo(ctx, &args),
+        Command::Label(args) => cmd::label::label(ctx, &args),
+        Command::Board(args) => cmd::board::board(ctx, &args),
         Command::Link(args) => cmd::items::link(ctx, &args),
         Command::Archive(args) => cmd::archive::archive(ctx, &args),
         Command::Workflow(args) => cmd::workflow::workflow(ctx, &args),

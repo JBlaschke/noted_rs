@@ -34,9 +34,9 @@ fn stage<'a>(todo: &'a Todo, reference: Option<&str>) -> anyhow::Result<&'a Stag
 
 /// `noted todo …`.
 pub fn todo(ctx: &Context, args: &cli::TodoArgs) -> anyhow::Result<()> {
-    let (store, index) = ctx.store_and_index()?;
     let (reference, which, status) = match &args.command {
         TodoCommand::Ls { view, tag, json } => {
+            let (store, index) = ctx.store_and_index()?;
             let filter = TodoFilter {
                 view: (*view).into(),
                 tag: tag.clone(),
@@ -64,6 +64,9 @@ pub fn todo(ctx: &Context, args: &cli::TodoArgs) -> anyhow::Result<()> {
             }
             return Ok(());
         }
+        TodoCommand::Needs { .. } | TodoCommand::Note { .. } => {
+            return Err(crate::not_implemented());
+        }
         TodoCommand::Set {
             item,
             stage,
@@ -71,6 +74,7 @@ pub fn todo(ctx: &Context, args: &cli::TodoArgs) -> anyhow::Result<()> {
         } => (item, Some(stage.as_str()), (*status).into()),
         TodoCommand::Tick { item, stage } => (item, stage.as_deref(), StageStatus::Done),
         TodoCommand::Cancel { item } | TodoCommand::Reopen { item } => {
+            let (store, index) = ctx.store_and_index()?;
             let id = resolve(&index, item)?;
             ops::set_cancelled(
                 &store,
@@ -82,6 +86,7 @@ pub fn todo(ctx: &Context, args: &cli::TodoArgs) -> anyhow::Result<()> {
             return Ok(());
         }
     };
+    let (store, index) = ctx.store_and_index()?;
     let id = resolve(&index, reference)?;
     let (item, hash) = ops::load_item(&store, &id)?;
     let s = stage(item.todo.as_ref().context("item is not a todo")?, which)?;

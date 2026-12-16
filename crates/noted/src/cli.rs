@@ -79,6 +79,10 @@ pub enum Command {
     Rm(RmArgs),
     /// List todos and change their stages
     Todo(TodoArgs),
+    /// Manage labels on items and in the store
+    Label(LabelArgs),
+    /// Show the board or arrange its cards
+    Board(BoardArgs),
     /// Add a link to an item
     Link(LinkArgs),
     /// Archive the links of an item into the store
@@ -229,8 +233,8 @@ pub struct AddArgs {
     /// of the store]
     #[arg(long, value_name = "SLUG")]
     pub workflow: Option<String>,
-    /// A tag; may be repeated
-    #[arg(long = "tag", value_name = "TAG")]
+    /// A label; may be repeated
+    #[arg(long = "label", visible_alias = "tag", value_name = "LABEL", value_parser = label_name)]
     pub tags: Vec<String>,
     /// The title
     #[arg(value_name = "TITLE")]
@@ -323,8 +327,8 @@ pub enum TodoCommand {
         /// Which todos to list
         #[arg(long, value_enum, default_value_t = ViewArg::Open)]
         view: ViewArg,
-        /// Only todos with this tag
-        #[arg(long, value_name = "TAG")]
+        /// Only todos with this label
+        #[arg(long = "label", visible_alias = "tag", value_name = "LABEL", value_parser = label_name)]
         tag: Option<String>,
         /// Print JSON
         #[arg(long)]
@@ -362,6 +366,20 @@ pub enum TodoCommand {
         /// The todo
         #[arg(value_name = "REF")]
         item: String,
+    },
+    /// Set the prerequisites of a stage
+    Needs {
+        #[arg(value_name = "REF")]
+        item: String,
+        stage: String,
+        needed: Vec<String>,
+    },
+    /// Edit the text of a stage
+    Note {
+        #[arg(value_name = "REF")]
+        item: String,
+        stage: String,
+        text: Option<String>,
     },
 }
 
@@ -425,6 +443,100 @@ impl From<StatusArg> for StageStatus {
     }
 }
 
+fn label_name(value: &str) -> Result<String, String> {
+    noted_core::item::is_tag(value)
+        .then(|| value.to_owned())
+        .ok_or_else(|| format!("invalid label {value:?}"))
+}
+
+/// `noted label`
+#[derive(Debug, Args)]
+pub struct LabelArgs {
+    #[command(subcommand)]
+    pub command: LabelCommand,
+}
+
+/// Operations on labels and their definitions.
+#[derive(Debug, Subcommand)]
+pub enum LabelCommand {
+    /// List defined and carried labels
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add labels to an item
+    Add(LabelChange),
+    /// Remove labels from an item
+    Remove(LabelChange),
+    /// Create or update a label definition
+    Define {
+        #[arg(value_parser = label_name)]
+        name: String,
+        #[arg(long, value_name = "HEX")]
+        color: Option<String>,
+        #[arg(long, value_name = "TEXT")]
+        description: Option<String>,
+    },
+    /// Rename a label throughout the store
+    Rename {
+        #[arg(value_parser = label_name)]
+        old: String,
+        #[arg(value_parser = label_name)]
+        new: String,
+    },
+    /// Delete a label throughout the store
+    Delete {
+        #[arg(value_parser = label_name)]
+        name: String,
+    },
+}
+
+/// Item and labels for an add or remove command.
+#[derive(Debug, Args)]
+pub struct LabelChange {
+    #[arg(value_name = "REF")]
+    pub item: String,
+    #[arg(required=true,value_name="LABEL",value_parser=label_name)]
+    pub labels: Vec<String>,
+}
+
+/// `noted board`
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct BoardArgs {
+    #[arg(long)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub command: Option<BoardCommand>,
+}
+
+/// Operations on board columns and cards.
+#[derive(Debug, Subcommand)]
+pub enum BoardCommand {
+    /// Initialize the default board columns
+    Init,
+    /// List or set the board columns
+    Columns {
+        #[arg(value_name="LABEL",value_parser=label_name)]
+        labels: Vec<String>,
+    },
+    /// Move a card to a column and position
+    Mv {
+        #[arg(value_name = "REF")]
+        item: String,
+        #[arg(required_unless_present="unsorted", conflicts_with="unsorted", value_parser=label_name)]
+        column: Option<String>,
+        #[arg(long)]
+        unsorted: bool,
+        #[arg(long, group = "place")]
+        top: bool,
+        #[arg(long, group = "place", value_name = "REF")]
+        before: Option<String>,
+        #[arg(long, group = "place", value_name = "REF")]
+        after: Option<String>,
+    },
+}
+
 /// `noted link`
 #[derive(Debug, Args)]
 pub struct LinkArgs {
@@ -485,6 +597,39 @@ pub enum WorkflowCommand {
         #[arg(value_name = "SLUG")]
         slug: String,
     },
+    /// List a workflow's stages and prerequisites
+    Stages {
+        slug: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change the stages of a workflow
+    Stage {
+        slug: String,
+        #[command(subcommand)]
+        command: WorkflowStageCommand,
+    },
+}
+
+/// Edits to a workflow stage, addressed by number, id or name prefix.
+#[derive(Debug, Subcommand)]
+pub enum WorkflowStageCommand {
+    /// Add a stage
+    Add {
+        name: String,
+        #[arg(long, value_name = "N")]
+        after: Option<String>,
+    },
+    /// Rename a stage
+    Rename { n: String, name: String },
+    /// Edit a stage description
+    Describe { n: String, text: Option<String> },
+    /// Set a stage's prerequisites
+    Needs { n: String, m: Vec<String> },
+    /// Move a stage to another row
+    Mv { n: String, to: usize },
+    /// Remove a stage
+    Rm { n: String },
 }
 
 /// `noted doctor`
@@ -594,11 +739,29 @@ mod tests {
             "noted todo tick",
             "noted todo cancel",
             "noted todo reopen",
+            "noted todo needs",
+            "noted todo note",
+            "noted label ls",
+            "noted label add",
+            "noted label remove",
+            "noted label define",
+            "noted label rename",
+            "noted label delete",
+            "noted board init",
+            "noted board columns",
+            "noted board mv",
             "noted link",
             "noted archive",
             "noted workflow ls",
             "noted workflow new",
             "noted workflow edit",
+            "noted workflow stages",
+            "noted workflow stage add",
+            "noted workflow stage rename",
+            "noted workflow stage describe",
+            "noted workflow stage needs",
+            "noted workflow stage mv",
+            "noted workflow stage rm",
             "noted doctor",
             "noted server hash-password",
             "noted server token create",
