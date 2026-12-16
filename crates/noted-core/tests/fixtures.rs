@@ -176,6 +176,23 @@ fn store_v12_has_the_files_of_the_readme() {
     for name in ["onboarding", "simple"] {
         assert!(root.join(format!("workflows/{name}.toml")).is_file());
     }
+    for (id, has_log) in [
+        ("01M8RQKRF80000000000000001", false), // N1
+        ("01M8RQKSEG0000000000000002", true),  // T1
+        ("01M8RQKTDR0000000000000003", false), // T2
+        ("01M8RQKVD00000000000000004", true),  // T3
+        ("01M8RQKWC80000000000000005", false), // T4
+        ("01M8RQKXBG0000000000000006", false), // T5
+        ("01M8RQKYAR0000000000000007", false), // T6
+        ("01M8RQKZA00000000000000008", false), // T7
+        ("01M8RQM0980000000000000009", false), // N2
+    ] {
+        assert!(root.join(format!("items/{id}.md")).is_file());
+        assert_eq!(
+            root.join(format!("items/{id}.events.jsonl")).is_file(),
+            has_log
+        );
+    }
 }
 
 #[test]
