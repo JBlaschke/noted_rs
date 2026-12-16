@@ -288,3 +288,73 @@ fn oversized_delimiters() {
         assert!(doc == original);
     }
 }
+
+#[test]
+fn document_resumes_at_every_line() {
+    let mut doc = DocState::new(4096);
+    let mut inputs = Vec::new();
+    let mut checkpoints = Vec::new();
+    let mut expected = Vec::new();
+    for ((lang, _), (_, sample)) in LANGUAGES.iter().zip(SAMPLES) {
+        let before = doc.clone();
+        for line in [format!("```{lang}"), sample.to_string(), "```".into()] {
+            checkpoints.push(doc.clone());
+            expected.push(doc.line(&line));
+            inputs.push(line);
+        }
+        assert_eq!(doc, before, "{lang}");
+    }
+    for (start, mut resumed) in checkpoints.into_iter().enumerate() {
+        for (line, spans) in inputs[start..].iter().zip(&expected[start..]) {
+            assert_eq!(resumed.line(line), *spans, "{start}: {line}");
+        }
+        assert_eq!(resumed, doc);
+    }
+}
+
+#[test]
+fn multiline_language_checkpoints() {
+    for (name, open, close, kind) in [
+        ("c", "/*", "*/", TokenKind::Comment),
+        ("python", "x = \"\"\"", "\"\"\"", TokenKind::String),
+        ("lua", "--[[", "]]", TokenKind::Comment),
+        ("toml", "x = '''", "'''", TokenKind::String),
+        ("julia", "#=", "=#", TokenKind::Comment),
+    ] {
+        let lang = Lang::by_name(name).unwrap();
+        let mut state = LineState::new(lang, 128);
+        state.line(open);
+        let mut resumed = state.clone();
+        let mut fresh = LineState::new(lang, 128);
+        fresh.line(open);
+        for line in ["inside", close, "x = 42"] {
+            let spans = fresh.line(line);
+            if line == "inside" {
+                assert_eq!(spans[0].kind, kind, "{name}");
+            }
+            assert_eq!(resumed.line(line), spans, "{name}: {line}");
+        }
+        assert_eq!(resumed, fresh);
+    }
+}
+
+#[test]
+fn exact_block_charges() {
+    let lang = Lang::by_name("rust").unwrap();
+    let code = "fn\n\nlong line\n42\n7";
+    // With max_line 3 the charges are 3, 1, 4, 3, 2 respectively.
+    for (bytes, number, fewer) in [
+        (8, false, false),
+        (10, false, false),
+        (11, true, false),
+        (12, true, false),
+        (13, true, true),
+    ] {
+        let mut budget = Budget::bytes(bytes);
+        let spans = block(lang, code, 3, &mut budget);
+        assert_eq!(spans[2], plain(9));
+        assert_eq!(spans[3][0].kind == TokenKind::Number, number);
+        assert_eq!(spans[4][0].kind == TokenKind::Number, fewer);
+        assert!(!budget.take(1));
+    }
+}
