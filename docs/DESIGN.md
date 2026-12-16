@@ -15,7 +15,7 @@ that owns the file fills them in. The code is the reference: where it and §5 di
 wins and this file is corrected. Changing a public item of §5 means updating this file in the
 same change.
 
-**Changed (v1.2):** M9 (labels, stage graphs and editors) adds D27 to D37 and the items of §5
+**Changed (v1.2):** M9 (labels, stage graphs and editors) adds D27 to D38 and the items of §5
 marked "v1.2". The M9 skeleton (WP-101a … WP-101c) declares them in the code with these
 signatures, as WP-00 did for v1;
 from then on the same rule holds.
@@ -48,6 +48,7 @@ from then on the same rule holds.
 | R15 | A board with drag and drop that is independent of the workflow state: GitHub-style labels, columns as label filters; stages as a section under the description with a clickable graph on top, each stage with Markdown text; richer resources | D27, D28, D30, D33; §10.2 |
 | R16 | A richer TUI with panels and a live-searched command section, closer to the Codex and Claude terminal interfaces | D36; §9 "Panels", "Command section" |
 | R17 | Workflows are a full graph of stage dependencies, shown by the tracker of R15 | D29, D33 |
+| R18 | Link parent and child tasks on both their graphs; do not duplicate the DAG | D38: one node per linked todo, child → parent on both trackers; §4.3, §9, §10.2 |
 
 Settled with the owner for M9: labels replace tags as one concept; columns are label filters,
 with Unsorted first and Todo, Doing, Blocked and Done in a store that `noted init` makes; an
@@ -138,11 +139,12 @@ is why this is a new tool and not an integration.
 | D30 | **A stage's text is its `note` (v1.2).** The existing key `note` holds the stage's Markdown and may now have several lines. A v1.1 note is one line of valid Markdown, so nothing is migrated. Where v1.1 showed the note on one line, front ends show its first line. Creating a todo copies each template stage's `description` into the stage's `note`. Rejected: a second key `text` beside `note` (two fields for one purpose); the text as a child item (settled by the owner). |
 | D31 | **Card order is an optional rank (v1.2).** `[todo] rank` is a `PosKey` (D5). A column lists its open cards ranked by rank (ties by id), then unranked by id; its closed half by the item's `updated`, newest first, then by id, whatever the ranks (D28), and the rank of a closed card is kept and not shown. A move or a drag within a column sets the card's rank between its new neighbours and changes only that item and its event log, never a neighbour. Where the neighbours leave no rank between them (equal or adjacent ranks, or a first card with the smallest key `0` above a drop at the top), the move is refused with a message that names the neighbours that exist and says which card to move further down first (§5.4). `noted board init` ranks the cards it places in tree order. Rejected: a fixed sort (a drag within a column would not hold); a list of ids per column in `noted.toml` (every move would also change the config and conflict on sync). |
 | D32 | **Highlighting is one small crate, `noted-highlight` (v1.2)**, used by the server and the TUI, so that `noted-core` stays free of it. It wraps `syntect` (`default-fancy`: pure Rust regexes, no `onig`) with the syntax set of `two-face`, the engine of syntax-render. It maps scopes to a fixed set of token kinds and returns the tokens of one line from a resumable line state. It resolves a fence's language from the info string and stops at a budget, after which code is drawn plain. Each front end colours the kinds itself. The dashboard writes a class `syn-KIND` per token; the hand-written stylesheet `css/syntax.css` defines the colour tokens `--tok-*`, light and dark, and gives each class one of them; the browser editor's highlight style uses the same tokens (D35), so there is one palette (§5.7, §10.3). The TUI has its own palette of the sixteen named colours. The dev profile builds the highlighting crates with `opt-level = 3` (§3). Rejected: syntect's themes and scope class names (two palettes, a class list that depends on the grammars, and RGB colours in a terminal need a known background); highlighting inside `noted-core`; `tree-sitter` (C, one grammar crate per language). |
-| D33 | **The stage graph has one layout (v1.2)**: a pure function in `noted-core` (`graph::layout`) from stages and dependencies to layers, rows and edges. A long edge passes through placeholder points, so every edge joins neighbouring layers. The dashboard draws it as server-rendered SVG whose nodes are links to the stage entries, with no script and no inline style; the TUI draws it with box characters and falls back to a list where it does not fit. Rejected: a layout in each front end (two answers to one question); a graph library in the browser (a script and a build step for a static picture). |
+| D33 | **The stage graph has one layout (v1.2)**: a pure function in `noted-core` (`graph::layout`) from local stages, parent presence and child count to layers, rows and edges. A long prerequisite edge passes through bends so each segment joins neighbouring layers. The dashboard draws server-rendered SVG with plain links to stage entries and the D38 destinations, no script and no inline style; the TUI draws it with box characters and falls back to a navigable list where it does not fit. Rejected: a layout in each front end; a graph library in the browser for a static picture. |
 | D34 | **The TUI editor is our own widget (v1.2).** A pure core in `noted-tui/src/editor/` (a line buffer that keeps the loaded bytes, a modal layer, a grouped history) and a widget that draws it with highlighting from cached line states. Vim keys are on by default; `[ui] vim = false` turns them off, and the editor then works as in v1.1. The least vim set of §9 is complete, with counts and operators over motions and text objects. Rejected: `edtui` (no counts, no general operator and motion grammar, cannot take our colours, keeps up to 100 copies of the buffer for undo); `ratatui-textarea` (cannot colour tokens). |
 | D35 | **The browser editor is a vendored CodeMirror 6 bundle (v1.2).** One prebuilt `editor.js` with `@replit/codemirror-vim` and the 18 languages of §5.7 (Q11), committed with its sources, lockfile, refresh script and notices (§3), compiled into the binary. A small hand-written `editor-glue.js` mounts it in a shadow root over a textarea marked `data-editor`, so the CSP stays `default-src 'self'`. The textarea stays the form field; without JavaScript nothing changes. The bundle is loaded only where an editor is switched on and is served precompressed (gzip; brotli where the browser offers it). With a fine pointer the editor, vim keys and the live preview are on. With a coarse pointer the page keeps the plain textarea with vim off, and an "Editor" switch turns the editor on. The browser remembers the three choices. The preview is rendered by the server (`POST /preview`) and highlighted by D32 with the same colour tokens. Rejected: a light-DOM mount with a nonce per response (a weaker policy; it is the fallback if the Safari check, Q13, fails); Monaco or an editor framework (size, web workers); Node in `cargo build`. |
 | D36 | **The TUI is drawn in panels (v1.2).** The main regions of a view are rounded panels with their name in the top border. The panel that has the keys has its border and name in the accent colour; the others are dim. A command section docked at the bottom (`:` or `Ctrl-P`) lists the actions of the current view and filters them as one types. A status line under it shows the store, the view, the sync state and the last message. Below 60 columns only the focused panel is shown. Rejected: D23's frame without chrome for the TUI (the owner asked for distinct panels); a palette floating over the view (it hides what it acts on). |
 | D37 | **Schema 2, protocol 1 (v1.2).** A store is schema 2 once it holds something a v1.1 binary would misread: label definitions or board columns in `noted.toml`, stage dependencies, a stage or resource note of several lines, or workflow stage ids or dependencies. Every op that writes such a thing into a schema 1 store raises `noted.toml` to `schema = 2` in the same batch; `noted doctor --fix` raises a store that got such a thing by hand. Opening, reading or syncing a store rewrites nothing, and a schema 1 store stays schema 1 until then: a store is schema 2 exactly when schema 2 content was written into it. `Store::init` creates a schema 1 store (the v1.1 bytes), and a store that only it made stays schema 1; `noted init` raises it only because it then calls `ops::board_init`, which sets the four default columns and defines their four labels (§4.5). A v1.2 binary reads schemas 1 and 2. Two rules hold wherever a doc is installed (an op, a server PUT, a pull, a clone, a restore): the schema never goes down, and a doc that needs schema 2 is never installed under a schema 1 `noted.toml` (§4.7). A v1.1 binary that opens a schema 2 store stops with its existing message. A v1.1 process that was already running is not stopped by anything, so the **upgrade rule** is that every v1.1 process on a store is stopped before a v1.2 feature is first used in it (§4.7, Q10). The sync API keeps its routes and bodies, so the protocol stays 1: a v1.2 client states the highest schema it reads in a header on every request, a v1.2 server of a schema 2 store refuses a request that does not state 2 (a v1.1 client reports the refusal as a plain error), `Info` gains `max_schema`, and a push sends `noted.toml` before what depends on it (§7.1, §7.2). Rejected: staying at schema 1 (a v1.1 binary would reject the new `noted.toml` keys with an unclear message and could bypass the stage lock); migrating at open (it rewrites files the user did not touch); protocol 2 (v1.1 clients of schema 1 stores would stop working); a fence against a running v1.1 process (it would need a change to v1.1, which cannot be made). |
+| D38 | **Link the trackers of related todos (v1.2).** On each todo's tracker show its direct todo children before its stages and its direct todo parent after them. One node represents each visible neighbour; the arrow points child → parent on both trackers. These are read-only links derived from the acyclic tree projection, never copies of neighbours' stages or cross-item prerequisites. No format, schema, mutation, lock, merge or sync rule changes. §4.3 defines the bounds and layout; §9 and §10.2 define navigation. |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -173,7 +175,7 @@ crates/noted-core/            model, formats, store, index, merge, ops. No netwo
     src/proto.rs              serde types of the sync API (§7.1)
     src/limits.rs             the bounds of D22
     src/label.rs              v1.2: label definitions, Color and contrast (D27)
-    src/graph.rs              v1.2: stage dependencies: waiting, cycles, the graph layout (D29, D33)
+    src/graph.rs              v1.2: waiting, cycles, tracker links and layout (D29, D33, D38)
     src/index/board.rs        v1.2: the board and label queries (D28, D31)
     src/merge/needs.rs        v1.2: `needs` sets and cycles that a merge makes (§7.3)
     src/merge/config.rs       v1.2: labels and columns of noted.toml, workflow stages by id (§7.3)
@@ -288,6 +290,9 @@ and `two-face` in `[workspace.dependencies]`, the eight overrides below, their l
 and `tests/profile.rs`; the editor's buffer package wrote `editor/{buffer,history}.rs`, an
 `editor/mod.rs` that declares only those two, the line `pub mod editor;` of the TUI's `lib.rs`
 and `EDITOR_HISTORY_STEPS` and `EDITOR_HISTORY_BYTES` in `limits`.
+WP-108b also started early: the skeleton base includes its motions at `9fabbb3`.
+Integrate the reviewed motions (including `f488fb2`) before merging the skeleton;
+keep the real module and its tests. §5.6 gives the reviewed declarations.
 **Changed (v1.1):** WP-80 adds `pages/board.rs` and the `assets/css/` files, WP-85 adds
 `views/editor.rs` and `widgets/markdown.rs`, each as a declared stub for the work package that
 fills it in. **Changed (v1.2):** the skeleton adds every file marked v1.2 above as a declared
@@ -726,12 +731,12 @@ graph: an edge runs from each needed stage to the stage that needs it.
      aside, which leaves no cycle. They are returned marked `broken`, are not drawn as lines,
      and the front ends list them under the graph ("Cycle: A needs C"), in list order of the
      needing stage, then of the needed one.
-  2. Each stage goes to the layer one past the deepest of its remaining effective needs (layer
-     0 without needs). An edge that spans k > 1 layers gets k − 1 bend points, one in each layer
-     between.
-  3. **Bound.** If the stages and bend points together are more than `GRAPH_MAX_NODES` (200),
-     `layout` returns `None` before it allocates them (counting them is linear in the edges),
-     and every front end shows the list alone with the line "Too many dependencies to draw;
+  2. In the local layout each stage goes to the layer one past the deepest of its remaining
+     effective needs (local layer 0 without needs). An edge that spans k > 1 layers gets k − 1
+     bend points, one in each layer between.
+  3. **Bound.** Count the stages, bends and all D38 nodes below. If the sum exceeds `GRAPH_MAX_NODES` (200),
+     `layout` returns `None` before it allocates them (counting is linear in stages and needs),
+     and every front end shows the lists instead with the line "Too many dependencies to draw;
      the list shows them all." A chain with an extra edge from the first stage to each later
      one has quadratically many bend points; the bound catches it.
   4. Order in a layer: stages in list order, each bend point after the stages, by its edge (the
@@ -739,7 +744,42 @@ graph: an edge runs from each needed stage to the stage that needs it.
      the layers and one up, each a stable sort by the mean row of the node's neighbours in the
      previous layer; a node without such neighbours keeps its row.
   5. Separate parts of the graph and stages without needs or dependents are laid out together
-     by the same rule; nothing else is special.
+     by the same rule. Do the two ordering passes on the local graph alone.
+
+**Parent and child links (D38).** For a todo present in the displayed index, use the tree
+as displayed, not arbitrary `noted:` links or the raw parent chain. If the id is in the
+sorted `Index::lost()` (binary search), it has no projected parent. Otherwise resolve
+`Entry::parent` with `Index::get`. Keep that parent only if it is a todo. Scan the borrowed
+`Index::children(&id)` once, in its existing `(position, id)` order; count only entries
+resolved by `get` that are todos. Do not cross a note to reach a grandparent or grandchild.
+An unreadable or missing parent gives no link; members of a parent cycle do not link to
+each other, but keep their ordinary projected children. An unknown id or a note has no tracker.
+Each link names its relation (`Child` or `Parent`), title, `work_state(entry)` and the item's
+own `entry.progress.done/total`, including `0/0`; do not read another item's stages or use its roll-up.
+
+Carry at most the first `GRAPH_MAX_CHILDREN` (8) child entry references and one parent;
+only count the remaining todos. Never collect, sort, clone titles for, or allocate graph
+nodes for the full child set. This bound applies to the tracker; the item's existing
+Children section remains the destination for browsing all children. Show the tracker when
+there is an effective stage need **or** at least one such relation (Q14).
+
+After arranging the local stages, prepend one layer if there are children: rows `Child(0)`
+through `Child(min(count,8)-1)` in tree order, then `MoreChildren(count-8)` only if positive.
+Append one layer with `Parent` at row 0 if there is a parent. A relation points **from child
+to parent** on both items' trackers. Draw one relation edge from each child row (including
+the overflow row) to the lowest stage index in the first local layer, and one from the
+lowest stage index in the last local layer to `Parent` if present. These attachment points
+stand for the current todo, not prerequisites of the attached stage. With no local needs all
+stages share a layer. With no stages and any link, use a singleton local layer `Here` ("This
+todo") for both attachment points. With neither stages nor links there are no layers. Keep
+relation edges separate, in child-row order then parent last; they need no bends and never
+enter cycle breaking, waiting or stage operations. All positions, including `Edge::bends`,
+use final layer numbers. Without links the old layout is unchanged.
+
+Include `Here`, each visible child, the overflow and the parent in the pre-allocation count
+of rule 3; equality fits. Compare using capped counts and overflow-safe arithmetic even for
+`usize::MAX` children. Do not drop links to squeeze in below the bound. On `None` keep the
+stage list and the bounded, named link list, including the same overflow destination.
 
 ### 4.4 Workflow file
 
@@ -1226,8 +1266,9 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 //   HIGHLIGHT_MAX_LINE_BYTES (4 KiB), HIGHLIGHT_STEP_TIME (8 ms of editor highlighting per
 //   draw), EDITOR_HISTORY_STEPS (1000 undo steps), EDITOR_HISTORY_BYTES (4 MiB of text
 //   held for undo; the oldest steps go first), BOARD_COLUMN_CARDS (50 cards drawn per half of a
-//   column, open and closed each, on the dashboard's board), GRAPH_MAX_NODES (200 stages and bend points in a drawn
-//   dependency graph, §4.3), MAX_PLAN_ATTEMPTS (5 plans of one op whose journal head moved
+//   column, open and closed each, on the dashboard's board), GRAPH_MAX_NODES (200 nodes of all
+//   kinds in a drawn tracker), GRAPH_MAX_CHILDREN (8 individual child links, §4.3; usize),
+//   MAX_PLAN_ATTEMPTS (5 plans of one op whose journal head moved
 //   while it planned: `move_card`, the bulk ops and `raise_schema`, §5.4)
 ```
 
@@ -1381,7 +1422,7 @@ pub fn actor(device: &str) -> String;     // "<OS user>@<device>"
 `Item`, `Todo`, `Stage` and `Resource` have no serde derives: `Item::parse` and `Item::to_bytes`
 are the only way in and out, so that the canonical form of §4.2 has one writer.
 
-**v1.2 (WP-101a declares these; D27–D31, D37).** Changed and new items of the model. A field
+**v1.2 (WP-101a declares these; D27–D31, D33, D37, D38).** Changed and new items of the model. A field
 added to a struct is shown with the struct's other fields left out (`..`).
 
 ```rust
@@ -1401,7 +1442,7 @@ impl Item { pub fn needs_schema_2(&self) -> bool; }      // a stage with needs, 
 // `Item::validate` reports what it reported in v1.1 except a note of several lines; it does
 // not report the `needs` diagnostics of §4.2 (they are `graph::diagnose`'s).
 
-// graph.rs (D29, D33): pure, no store. A stage id that several stages carry (a hand edit that
+// graph.rs (D29, D33, D38): pure, no store. A stage id that several stages carry (a hand edit that
 // `validate` reports) names the first of them in list order.
 pub fn effective_needs<'a>(todo: &'a Todo, stage: &str) -> Vec<&'a str>;   // §4.3, in list order
 pub fn waiting_for<'a>(todo: &'a Todo, stage: &str) -> Vec<&'a Stage>;     // unfinished effective needs and,
@@ -1427,8 +1468,14 @@ pub fn check_change(old: Option<&Todo>, new: &Todo) -> Result<(), Refusal>;   //
 // The cycle witness: for the first new need, in list order of the needing stage S and then
 // of the needed stage T, that closes a cycle, the ids of S and of the shortest chain of needs
 // from T back to S, found breadth first with needs taken in list order.
-pub struct Layout { pub layers: Vec<Vec<Node>>, pub edges: Vec<Edge> }    // layer 0 first; rows top to bottom
-pub enum Node { Stage(usize), Bend(usize) }               // Copy; index into todo.stages, or into `edges`
+// Bounded view of the existing index, shared by both renderers. No store I/O.
+pub struct TrackerLinks<'a> { pub parent: Option<&'a Entry>, pub children: Vec<&'a Entry>, pub child_count: usize }
+pub fn tracker_links<'a>(index: &'a Index, item: &ItemId) -> TrackerLinks<'a>; // §4.3; count includes hidden todos
+pub struct Layout { pub layers: Vec<Vec<Node>>, pub edges: Vec<Edge>, pub link_edges: Vec<(Node, Node)> }
+pub enum Node { Stage(usize), Bend(usize), Child(usize), MoreChildren(usize), Here, Parent }
+// Copy; stage index, edge index, visible child index, hidden count, current todo, direct parent.
+// link_edges are directed (from, to); locate either endpoint by its Node in layers.
+// Only `edges` refers to stage prerequisites. `position(stage)` remains stage-specific.
 pub struct Edge {
     pub from: usize, pub to: usize,                       // stage indexes: `from` is needed by `to`
     pub bends: Vec<(usize, usize)>,                       // (layer, row) of each Bend, in layer order
@@ -1436,7 +1483,8 @@ pub struct Edge {
 }
 impl Layout { pub fn position(&self, stage: usize) -> Option<(usize, usize)>; }   // (layer, row); None
                                                           // for an index that is not a stage
-pub fn layout(stages: &[Stage]) -> Option<Layout>;        // pure; §4.3; None over GRAPH_MAX_NODES, decided
+pub fn layout(stages: &[Stage], has_parent: bool, child_count: usize) -> Option<Layout>; // total child todos
+                                                          // pure; §4.3; None over GRAPH_MAX_NODES, decided
                                                           // before the nodes are allocated
 
 // workflow.rs
@@ -2735,8 +2783,9 @@ pub fn timeline(item: &Item, events: &[Event], index: &Index,
                                                          // `labels`: the page's StoreConfig::labels, for the
                                                          // pills of a `labels` event (`label_pill`)
 
-// pages/graph.rs (D33)
-pub fn tracker(item: &ItemId, todo: &Todo, layout: &noted_core::graph::Layout) -> maud::Html;   // inline <svg>
+// pages/graph.rs (D33, D38)
+pub fn tracker(item: &ItemId, todo: &Todo, links: &TrackerLinks<'_>, layout: Option<&noted_core::graph::Layout>)
+    -> maud::Html;                                       // §10.2 SVG if Some; link list also on None
 
 // pages/stages.rs
 pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash, open: Option<&str>,
@@ -2745,7 +2794,7 @@ pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash, open: Opt
                                                           // entries (§10.2), so pages/item.rs only places
                                                           // it; `open`: the stage id of `?stage=`; `ctx`:
                                                           // the page's one RenderCtx (its index for
-                                                          // `noted:` links, the item's resources, the
+                                                          // `noted:` links and tracker_links, the item's resources, the
                                                           // page's budget after the body spent from it);
                                                           // it never builds an index or a budget of its own
 
@@ -3108,7 +3157,7 @@ pub fn offers(state: &State, action: Action) -> bool;        // true when `handl
 impl Theme {
     pub fn todo(&self, state: WorkState) -> Span<'static>;  // was BoardState
     pub fn border(&self, focused: bool) -> Style;            // accent when focused, else dim
-    pub fn border_set(&self) -> ratatui::symbols::border::Set;   // rounded; `+ - |` with ascii
+    pub fn border_set(&self) -> ratatui::symbols::border::Set<'_>;   // rounded; `+ - |` with ascii
     pub fn syntax(&self, kind: TokenKind) -> Style;          // the palette of §9
     pub fn label(&self, def: Option<&LabelDef>) -> Style;    // the nearest named colour, §9
 }
@@ -3134,8 +3183,8 @@ impl Prompt {
     pub fn commands(state: &State) -> Prompt;                // was `palette`; the same list and filter
 }
 
-// widgets/graph.rs (D33)
-pub fn draw_graph(todo: &Todo, layout: &Layout, selected: Option<usize>, theme: &Theme, width: u16)
+// widgets/graph.rs (D33, D38)
+pub fn draw_graph(todo: &Todo, links: &TrackerLinks<'_>, layout: &Layout, selected: Option<Node>, theme: &Theme, width: u16)
     -> Option<Vec<Line<'static>>>;                           // None when it does not fit `width`; then the list
 pub fn needs_suffix(todo: &Todo, stage: usize, theme: &Theme) -> Option<Span<'static>>;   // "← Draft, Data"
 
@@ -3177,17 +3226,28 @@ impl Buffer {
                                                              // one buffer
 }
 pub fn normalize_paste(text: &str) -> std::borrow::Cow<'_, str>;   // CR LF and lone CR become LF
-// editor/motion.rs
+// editor/motion.rs: the rules are §9 "Motions and ranges"
 pub enum Motion { Left, Right, Up, Down, WordNext, WordBack, WordEnd, LineStart, FirstNonBlank, LineEnd,
-                  FirstLine, LastLine, Line(usize), SearchNext, SearchPrev }   // Copy
+                  FirstLine, LastLine, Line(usize), SearchNext, SearchPrev }   // Copy; Line(n) is 1-based (nG)
 pub enum TextObject { InnerWord, AWord, InnerQuote(char), InnerParen, InnerParagraph }   // Copy
-pub struct Range { pub from: Pos, pub to: Pos, pub linewise: bool }   // `to` exclusive
+pub struct Range { pub from: Pos, pub to: Pos, pub lines: Option<(usize, usize)> }   // Copy; `to` exclusive;
+                                                             // `lines`: for a linewise range its first and
+                                                             // last selected line, else None
+impl Range { pub fn linewise(&self) -> bool; }               // lines.is_some()
 pub fn motion(buffer: &Buffer, at: Pos, motion: Motion, count: usize, search: Option<&str>) -> Pos;
-pub fn range(buffer: &Buffer, at: Pos, motion: Motion, count: usize, search: Option<&str>) -> Range;   // vim's exclusive and inclusive rules
-pub fn object(buffer: &Buffer, at: Pos, object: TextObject) -> Option<Range>;
+                                                             // an insertion position (a line's end included)
+pub fn range(buffer: &Buffer, at: Pos, motion: Motion, count: usize, search: Option<&str>) -> Range;
+                                                             // ordered; vim's exclusive and inclusive rules
+pub fn object(buffer: &Buffer, at: Pos, object: TextObject) -> Option<Range>;   // None: no such object here
+pub fn display_col(buffer: &Buffer, at: Pos) -> usize;       // the first cell of `at` (clamped), from 0; linear
+                                                             // in the line
+pub fn at_display_col(buffer: &Buffer, line: usize, wanted: usize) -> Pos;   // on `line` (clamped) the character
+                                                             // that covers cell `wanted`, or the line's end past it
+pub fn normal_pos(buffer: &Buffer, at: Pos) -> Pos;          // Normal mode's resting place: `at` clamped, and on a
+                                                             // non-empty line's end its last character
 // Motions step through lines by `Buffer::line` and through a line by char boundaries; display
-// width (the column that `j` and `k` keep, a tab, a wide character) is the motions' and the
-// widget's, never the buffer's. A count makes one range: `1000dd` is one `Range` and one
+// width (§9 "Motions and ranges": per character, the same in the widget) is the motions' and
+// the widget's, never the buffer's. A count makes one range: `1000dd` is one `Range` and one
 // `History::edit`.
 // editor/history.rs
 pub struct History { /* groups of replacements, bounded by limits::EDITOR_HISTORY_* */ }   // Default (those bounds), Clone, Debug
@@ -4485,16 +4545,29 @@ Editor, 100×16, vim on, the preview beside the text:
  noted  Cluster notes  Editor · Onboard new user: A. Lovelace                           ↑ 3 pending
 ```
 
-**Item (v1.2: stages as a graph, D29, D30, D33).**
+**Item (v1.2: stages as a graph, D29, D30, D33, D38).**
 
-* When a stage of the todo has needs, the Stages panel begins with the graph:
-  `widgets::graph::draw_graph` draws `graph::layout` from left to right, each node as the
-  stage's status glyph and name (cut with `…`), each edge with `─ ┬ ╰ ╯ │` and an arrow `▶`
+* When any stage has an effective need or the todo has a tracker link, the Stages panel
+  begins with the tracker. Use `tracker_links` on `Shared::index`; pass its parent presence
+  and total child count to `layout`. `widgets::graph::draw_graph` draws each stage node as the
+  stage's status glyph and name (cut with `…`), each prerequisite edge with `─ ┬ ╰ ╯ │` and an arrow `▶`
   into the stage that needs the other (`- + ' |` and `>` with `ui.ascii`). The selected stage's
   node is bold and in the accent colour. When the graph does not fit the panel's width there is
   no graph; the list says the same. Edges set aside to break a cycle (§4.3) are listed under
   the graph, dim: `Cycle: Request Okta PAM OPA needs Send welcome mail`. Then an empty row and
-  the list.
+  the list. Draw the link arrows left to right as §4.3 specifies; label the nodes `Child:`
+  or `Parent:` with title, work state and `done/total`; overflow reads `+N more children`.
+  Preserve the relation, state and count in the list even if the title must wrap.
+* Use one selection for the graph and list. In Stages, `j`/`k` select visible children in
+  index order, overflow, stages in their list order, then parent (and back); skip bends and
+  `Here`. Retain the usual initial stage selection when there is one; otherwise select the
+  first link. Mark the selected node and its row with `›` (`>` in ASCII), including without
+  colour. The same bounded link rows work at 40 columns and when `layout` is `None`.
+  `Enter` on a linked item sends the existing `Msg::OpenItem` with its displayed id; on
+  overflow focus this item's Children panel and select its first child row. No op or new
+  message. Keep the selection by target id across refresh, not by child ordinal; if gone,
+  use the initial selection. Stage actions (`Space`, `s`, `n`, `e` on a stage, etc.) retain
+  their targets; never offer or dispatch a stage edit on a relation row.
 * The list keeps the stages' order. A row is the status glyph, the name and, dim, `← ` and the
   names of the stage's effective needs (`needs_suffix`); a waiting stage has `waiting` before
   them, so that the word, not the colour, says it. Under the selected stage its note is
@@ -4505,7 +4578,8 @@ Editor, 100×16, vim on, the preview beside the text:
   waits for (`OpError::Waiting`); the message says `stage X waits for A and B`. `s` may set a
   waiting stage back to `not_started` (§4.3).
 * `e` opens the editor on what the focused panel holds: the selected stage's note (Stages), the
-  selected resource's note (Resources), else the body. The hint row says which (`e stage
+  selected resource's note (Resources), else the body. On a tracker relation or overflow `e`
+  is unavailable. The hint row says which (`e stage
   text`, `e note`, `e edit`).
 * A resource row shows the first line of its note under the resource, dim, after `└`.
 * `T` adds a todo as the last child of the open item (asks for a workflow); `c` cancels the
@@ -4591,8 +4665,9 @@ keys are text.
   elsewhere` when the stored one changed after the editor loaded it. The bottom border shows,
   right-aligned and dim, `Editor::status` (`NORMAL`, `NORMAL 2d` while a count or an operator is
   pending, `INSERT`, `VISUAL`, `V-LINE`; nothing without vim) and the line and column, 1-based,
-  the column in characters (`6:9`). Lines wrap between words by display width; `j`/`k` move by
-  text line. A tab is drawn as spaces to the next multiple of four; another control character,
+  the column in characters (`6:9`). Lines wrap between words by display width, per character
+  as "Motions and ranges" below says; `j`/`k` move by text line. A tab is drawn as spaces
+  to the next multiple of four; another control character,
   a CR kept inside a line included, as its caret form (`^M`, `^@`), dim.
 * **Highlighting (D32).** The text is Markdown: `HighlightCache` colours it by `Theme::syntax`
   with `DocState`, fenced code in its language (§5.7). Each draw goes on from the first line
@@ -4642,23 +4717,23 @@ This is the least set of D34, and all of it works with counts:
 
 | Mode | Keys | What they do |
 |---|---|---|
-| Normal | `h` `j` `k` `l`, arrows | left, down, up, right; `h` and `l` stay in the line |
-| | `w` `b` `e` | next word start, previous word start, word end; a word is a run of letters, digits and `_`, or a run of other non-blank characters |
+| Normal | `h` `j` `k` `l`, arrows | left, down, up, right; `h` and `l` stay in the line; `j` and `k` keep the wanted column |
+| | `w` `b` `e` | next word start, previous word start, word end; a word is a run of letters, digits and `_`, or a run of other non-blank characters; an empty line is a stop for `w` and `b` |
 | | `0` `^` `$`, `Home` `End` | line start, first non-blank character, line end |
-| | `gg` `G`, N`G` | first line, last line (the empty line after a final break included), line N |
+| | `gg` `G`, N`G` | first line, last line (the empty line after a final break included), line N, each at its first non-blank character |
 | | `PgUp` `PgDn` | a page up or down |
 | | `1`–`9`, then digits | a count for the motion or command that follows |
 | | `i` `a` `I` `A` `o` `O` | Insert before the cursor, after it, at the first non-blank, at the line end, on a new line below, above; `o` on the last line adds a break at its end and a line after it, also when the last line is empty |
 | | `x` | delete the character under the cursor |
 | | `dd` `cc` `yy` | delete, change, yank whole lines; N`dd` is one range and one change; `dd` on the last line removes it with the break before it, and on the only line empties it |
 | | `D` `C` | as `d$`, `c$` |
-| | `d` `c` `y` + motion | delete, change or yank over the motion (`dw`, `d$`, `c2w`, `dG`, `d/word`); `cw` acts as `ce`, as in vim |
-| | `d` `c` `y` + object | `iw` the word, `aw` the word with its following blanks; `i"`, `i'`, `` i` `` inside quotes on the line; `i(`, `i)`, `ib` inside parentheses, across lines; `ip` the paragraph |
+| | `d` `c` `y` + motion | delete, change or yank over the motion (`dw`, `d$`, `c2w`, `dG`, `d/word`); see “Motions and ranges” below for counted `w`, `cw` and a vertical motion that cannot move |
+| | `d` `c` `y` + object | `iw` the word (on blanks the blanks), `aw` the word with its following blanks; `i"`, `i'`, `` i` `` inside quotes on the line; `i(`, `i)`, `ib` inside parentheses, across lines; `ip` the paragraph (the rules below) |
 | | `p` `P` | put the register after or before the cursor; whole lines go below or above, as one insertion: below a line, a break at its end and then the lines; above, the lines each followed by a break at its start |
 | | `u` `Ctrl-R` | undo, redo |
 | | `.` | repeat the last change with its inserted text; a new count replaces its count |
 | | `v` `V` | Visual, Visual line |
-| | `/` text `Enter` | search forward, plain text, case-sensitive, wrapping at the end; `n` `N` next, previous |
+| | `/` text `Enter` | search forward for the literal text, case-sensitive, from beyond the cursor, wrapping at the end; `n` `N` next, previous |
 | | `:` | the command line, shown in the hint row: `:w` save, `:q` leave, `:wq` and `:x` save and leave, `:q!` leave without saving; `Esc` cancels; another command gives `not an editor command: …` |
 | | `Esc` | clears a pending count or operator; nothing else |
 | Insert | text, `Enter`, `Tab`, `Backspace`, `Delete`, arrows, `Home`, `End`, `PgUp`, `PgDn` | as usual; `Tab` inserts spaces to the next multiple of four, as in v1.1 |
@@ -4674,6 +4749,74 @@ This is the least set of D34, and all of it works with counts:
 A key that the table does not give a meaning in Normal or Visual mode does nothing and clears
 what is pending. `:q` with text that differs from the stored text writes nothing and says
 `unsaved changes · :w saves · :q! discards`; `:q!` leaves at once and the text is gone.
+
+**Motions and ranges** (`editor/motion.rs`, WP-108b, and the grammar, WP-108c). The rules of
+the table above, stated once:
+
+* **Positions and counts.** A motion gives an insertion position, which may be a line's end;
+  in Normal and Visual mode the cursor then rests at `normal_pos` (on a non-empty line's end,
+  its last character). A count of 0 is 1, and a count is clamped to the text: a motion goes
+  as far as the text allows (`100j` to the last line, `9w` before the last word to the
+  text's end), and a search counts on around the wrap.
+* **The wanted column.** Over consecutive vertical moves (`j`, `k`, the arrows, `PgUp`,
+  `PgDn`) the editor keeps the display column the first of them started from and places the
+  cursor with `at_display_col`; any other motion or edit sets it anew. After `$` it is the
+  line's end, so each `j` then goes to the end of its line.
+* **Widths** are per character: `unicode-width` of each `char` (0 for a combining or
+  zero-width character), a tab to the next multiple of 4 counted from the start of the line,
+  another control character two cells (its caret form). The editor widget (§9 "Editor",
+  WP-116a) draws and places the cursor by the same rule, so the wanted column does not drift.
+* **Words.** A line break is a blank between words. An empty line is a stop for `w` and `b`;
+  `e` passes it.
+* **Exclusive and inclusive.** `e` and `$` are inclusive: the character at the end is in the
+  range. `h`, `l`, `w`, `b`, `0`, `^` and the searches are exclusive. An exclusive range
+  whose end is at column 0 of a later line than its start ends at the end of the line before
+  instead, and is linewise when it starts at or before the first non-blank character of its
+  line (vim's rule).
+  For an operator's `w`, if the **last counted step** crosses a break, stop at the end of
+  the line that step started on (so `dw` on its last word does not join lines); from an
+  empty line stop at the next line's start, then apply the column-0 rule above. If a step
+  has already reached the actual empty last line and the count asks for another, that step
+  cannot advance: keep the endpoint there and apply the column-0 rule. Do not shorten the
+  previous step. Delete and yank use the same range and selected line identities.
+* **Linewise ranges.** Vertical and line-jump motions (`j`, `k`, `gg`, `G`, N`G`) are
+  linewise, as are `dd`, `cc`, `yy`, `ip` and Visual line. A linewise range runs from the
+  start of its first line to the start of the line after its last, so it holds the break
+  after its last line; when its last line is the text's last, it holds the break before its
+  first line instead (none when it starts at line 0). It is deleted with one `History::edit`
+  over `from..to`, and `lines` names its first and last line for the register.
+* **The grammar's rules.** On a non-blank, counted `cw` includes the current word's end as
+  its first end, even when the cursor is already on that scalar. For count N, continue for
+  N−1 more word ends. A literal `ce` at the current word's end advances to the next end;
+  `cw` with count one does not. On a blank, use the ordinary counted operator `w` range. An
+  operator with `j` or `k` that cannot move does nothing (`range` itself gives the one line).
+* **Objects.** `iw` on a blank is the run of blanks; `aw` on a word is the word and the blanks
+  after it, or, when none follow, the blanks before it. On blanks, `aw` starts at the run's
+  beginning and includes the next word, even on a later line. If an actual empty line is
+  reached first, stop at its start. If neither stop exists, return `None`: the buffer and
+  register stay unchanged. On an empty line both objects are `None`. A quote
+  object needs an enclosing pair on the cursor's line, the quotes paired from the line's
+  start; ignore a delimiter immediately preceded by an **odd** run of backslashes (an even
+  run leaves it a delimiter). The cursor may be on either quote. A parenthesis
+  object takes the innermost pair around the cursor, or the one whose `(` is under it,
+  nesting across lines; a pair ahead of the cursor is not looked for. A blank line is an
+  empty or white-space-only line; a paragraph is a run of non-blank lines, and `ip` on a
+  blank line is the run of blank lines.
+* **Search** is literal and case-sensitive, starts beyond the cursor (before it for `N`),
+  wraps at the end, and counts overlapping matches each. A search with no pattern, an empty
+  one, one that holds a line break or one that does not occur leaves the cursor where it is.
+
+**Differences from vim, recorded** (the review of WP-108b, compared with nvim 0.13):
+
+* a blank line is empty or white space only, as Markdown has it (vim: empty only);
+* counts are clamped to the text, never refused;
+* `i(` and `ib` do not look ahead on the line for a pair after the cursor;
+* overlapping matches of a search count each;
+* on a wanted column inside a tab or a wide character, the cursor is on that character;
+* `de`, `ye` and `ce` all use the same characterwise `WordEnd` range. On the `b` in
+  `a\nb\n` it covers `b\n` with `lines = None`. Neovim can promote **delete** here to a
+  linewise register. We deliberately keep the common range and register kind; an EOF `e`
+  does not silently change a subsequent put into a whole-line put.
 
 **Without vim** (`[ui] vim = false`). The editor is always in Insert mode and has the keys of
 v1.1 (`ratatui-textarea`'s defaults):
@@ -5137,14 +5280,15 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
   * From 900 px the columns are side by side, each 272 px wide, in a region that scrolls
     sideways when they do not fit; the page itself does not. Below 900 px they are stacked, each
     a `<details>` with its pill and count in the summary, open unless it has no open card.
-* **Item page (v1.2, D29, D30, D33).** The header is as in v1.1 with the labels as pills after
+* **Item page (v1.2, D29, D30, D33, D38).** The header is as in v1.1 with the labels as pills after
   the state badge. The main column, top to bottom:
   1. *body*, rendered (fenced code highlighted, §5.7), with "Edit";
   2. *stages* (todo only), a section headed "Stages" with "This todo 2/4" and its progress bar:
-     * the **tracker**, when a stage has an effective need: `pages::graph::tracker`, an inline
-       `<svg>` drawn from `graph::layout`, left to right. A node is a rounded box with the
-       stage's status glyph and name (cut at 24 characters with `…`; the full name in its
-       `<title>`), and is a link to `/items/{id}?stage={sid}#stage-{sid}`. An edge is a path
+     * the **tracker**, when any stage has an effective need or the todo has a tracker link:
+       resolve `tracker_links(ctx.index, &item.id)` once and pass the bounded result and
+       optional layout to `pages::graph::tracker`. Draw the SVG left to right. A stage node
+       is a rounded box with the stage's status glyph and name (cut at 24 characters with `…`; the full name in its
+       `<title>`), and is a link to `/items/{id}?stage={sid}#stage-{sid}`. A prerequisite edge is a path
        from a need to the stage that needs it, through its bends, ending in an arrow. The
        classes of the nodes and edges give the colours (`s-done`, `s-in-progress`, …, `waiting`,
        `current` for `next_stage`); the status is also in the glyph. The SVG has no `style`
@@ -5152,6 +5296,14 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
        48 px between layers and 16 px between rows, and the SVG is drawn at that size in a
        region that scrolls sideways when it is wider than the column (§10.3). Edges set aside
        to break a cycle are not drawn; under the tracker, muted: "Cycle: A needs C" (§4.3);
+       D38 relation arrows use a distinct stroke pattern. A link node is a native SVG
+       `<a href="/items/ID">` with visible `Parent:` or `Child:`, title cut to fit, work-state
+       words and `done/total`. Give it a keyboard-accessible name including the relation,
+       uncut title, state and progress; keep the SVG links exposed to assistive technology.
+       `Here` is unlinked. `+N more children` is an ordinary link to `/items/{id}#child-items`.
+       Below the SVG, include the same named item and overflow links in a wrapping HTML list;
+       on an over-bound layout omit the SVG and keep the explanation, link list and stage
+       entries. All destinations work with scripts disabled and at 320 px;
      * the **stage entries**, in the stages' order, each a `<details id="stage-{sid}">`. Its
        summary is one line: the stage checkbox of v1.1, the name, the status badge when the
        status is neither `not_started` nor `done`, and, muted, "waiting for A, B" when it waits
@@ -5160,7 +5312,7 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
        text page) and "Options" (v1.1's status, rename, up, down, remove, and v1.2 "Needs": one
        checkbox per other stage). At first the entry of `next_stage` is open, or the one the
        query `stage` names, and the others are closed. "Add stage" follows the last entry;
-  3. *child items*, as v1.1;
+  3. *child items*, as v1.1; `id="child-items"` on the existing `data-child-items` region;
   4. *linked items*, as v1.1;
   5. *resources*, one card per resource (`id="resource-{rid}"`), the full width of the column:
      the title (or the URL) as a link to the URL, under it the host, muted; the note rendered
@@ -5332,7 +5484,7 @@ as a form post without JavaScript.
 * **Weakened (v1.2), on purpose:** the exception of UI-3, a region that scrolls sideways inside
   a page that does not, now also covers the stage tracker at every width and the board's
   columns from 900 px. Each such region can be focused with the keyboard, has a name, and has
-  the visible hint of UI-3. Everything the tracker shows is also in the stage entries under it,
+  the visible hint of UI-3. Every tracker destination is also in its link list or stage entries,
   and every column can also be reached below 900 px, where the columns are stacked.
 * **Precompressed assets.** `/static/editor.js` is sent as brotli or gzip as `Accept-Encoding`
   allows (§5.6); browsers offer brotli only over HTTPS, so a local HTTP dashboard gets gzip.
@@ -5367,8 +5519,11 @@ as a form post without JavaScript.
   controls (`data-stage-controls`, the Options `<details>` with `data-protect-open`) are kept
   while open or holding a draft, so they still submit the hash they were opened with and get
   the 409 of that hash, with the typed text kept; the tracker (`data-tracker`) and the
-  timeline (`data-activity-count`, `data-activity-list`) are replaced. Nothing else of v1.1's
-  rule changes.
+  timeline (`data-activity-count`, `data-activity-list`) are replaced. Keep a `data-tracker`
+  container even when empty: a neighbour added, renamed, moved or removed can change the
+  tracker without a new version of the current item. Replace its contents (graph and list)
+  from the fresh page, including transitions to/from empty; keep the hook and `child-items`
+  destination and preserve protected stage drafts, focus in their controls and observed hashes.
 * **`data-` attributes (v1.2),** added to those of v1.1 and listed in the module comment of
   `pages/layout.rs`:
 
@@ -5389,7 +5544,7 @@ as a form post without JavaScript.
   | `data-stage-summary` | the entry's `<summary>`: checkbox form, name, badge, waiting line | `item.js` |
   | `data-stage-form` | the quick form in the summary (v1.1 name) | `core.js` (posted with `fetch`), `item.js` |
   | `data-stage-controls` | the entry's Options `<details>` (also `data-protect-open`) | `item.js` |
-  | `data-tracker` | the tracker region with its cycle line | `item.js` |
+  | `data-tracker` | stable region for the SVG, cycle line and relation links, empty when none apply | `item.js` |
 
 * **Drag and drop (D28).** Where the primary pointer is fine, `board.js` makes the cards of
   `data-board` draggable. A drop between two cards posts the card form with `slot=after` and
@@ -5678,7 +5833,15 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   `GRAPH_MAX_NODES`, decided before allocation; `position` of an index that is not a stage is
   `None`; a proptest: every stage placed once, every unbroken edge joins neighbouring layers
   through one bend per layer, the broken edges are exactly the later-to-earlier edges inside
-  cycle groups, and two runs give equal results.
+  cycle groups, and two runs give equal results. For D38 test parent only, children only and
+  both against exact layers, rows, shifted stage and bend positions, and ordered `link_edges`.
+  Include zero stages (`Here` only with links), independent stages with no needs, exactly 8,
+  9 and `usize::MAX` children (one accurate overflow), and a layout with bends, children,
+  overflow and parent at exactly 200 nodes, then 201 (`None`). The relation edge count is
+  visible child rows plus parent presence, independent of local fan-out. Prove the bounded
+  `tracker_links` projection on a temporary index with interleaved notes, tied positions,
+  a note parent, missing parent, parent cycle and an ordinary child of a cycle member;
+  check both directions, own progress rather than roll-up, exact total and retained prefix.
 * **Index** (WP-105; `noted-core/tests/index.rs`): `board` and `column_of` on `store-v12` give
   the numbers above; `labels` and `labelled` the label counts; ranked open cards before
   unranked ones, ties by id; the closed half by `updated`, newest first, ties by id, whatever
@@ -5856,13 +6019,29 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * WP-108b: every motion, range and text object of the vim table, with counts, on text with
     wide characters, tabs and control characters (cursor to cell by display width), and on a
     text whose last line is the empty line after a final break; a count of 1000 gives one
-    range;
+    range. Check both ordered ends and inclusive `lines`, including identical deletion bounds
+    for different line selections at EOF. Cover the column-0 and counted last-word exceptions,
+    empty-line stops, odd/even escapes, blank paragraphs, nested parentheses, clamped counts
+    and overlapping literal search both ways. In `head\ntail\n` from `t`, operator `w` takes
+    `tail` with `lines = None`; counts 2 and 1000 take `tail\n` with `lines = Some((1, 1))`.
+    Deleting that line leaves `head\n`, including its final empty line; from `a` in `tail`,
+    count 2 takes only `ail`, characterwise. From the first space in `a  `, `aw` is `None`
+    and `iw` takes both spaces; in `a  \n\nb` and `a  \nb`, `aw` takes `  \n` and `  \nb`
+    respectively;
   * WP-108c: a table-driven test with a row for every entry of both key tables of §9 (start
     text and cursor, keys, expected text, cursor, mode and register), with rows for `G`, `dd`,
     `o` and `p` on the empty last line, `1000dd` undone by one `u`, a movement that ends a run
     without vim (real keys), and `.` after its group was dropped from the history: operators over motions,
     `.`, Visual, search, the `:` commands, digits as counts and as text; `Editor::key` with a
-    page of 10 and of 30 rows moves by that page;
+    page of 10 and of 30 rows moves by that page. Drive real keys from `a` in `a b cc dd`:
+    `cwX<Esc>` gives `X b cc dd`; `c2wX<Esc>` and `ceX<Esc>` each give `X cc dd`. From `t`
+    in `cat bat song`, `cwX<Esc>` gives `caX bat song`; from the first blank in `a  b`, it
+    gives `aXb`. From `t` in `head\ntail\n`, `yw` yanks characterwise `tail`, `y2w` yanks
+    just the line `tail`. With a populated register, `daw` on trailing blanks without a stop
+    changes neither text nor register. Check `dj`/`dk`
+    at their limits (no edit, register or history change), EOF linewise yank/delete and put
+    using `lines`, and `de`/`ye`/`ce` on the `b` in `a\nb\n` (characterwise register `b\n`).
+    Check the wanted cell across a short line and back, and `$` then consecutive vertical moves;
   * WP-108d: `HighlightCache` after any edit equals a fresh run (proptest); an edit near the
     top re-highlights only to the met state (counted in lines, not time); `behind()` after a
     `None`; a line over `max_line` is plain. A text of 900 KiB with a line of 150 KiB placed
@@ -5912,8 +6091,14 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     `/labels/NAME` (that page answering 200 for a column is WP-114's case); `/todos` with
     "Label", pills, the advance button and "waiting";
   * WP-113a (`tests/stages.rs`): the stages section of T1 and T3: the tracker (nodes as links
-    to entries, edges, the cycle line, no `style`, marker ids with the item id), no tracker on
-    T5, the list fallback when `layout` is `None`; the entry of `next_stage` open, or the one
+    to entries, edges, the cycle line, no `style`, marker ids with the item id), an empty
+    tracker region on unmodified T5, the list fallback when `layout` is `None`. On a copy,
+    put T5 under T1: follow the rendered child href with GET, then the parent href back;
+    assert the destination ids, accessible names, state/progress and no copied stages. Add
+    enough todo children for overflow; follow its href and resolve the fragment to the
+    current item's actual children, including omitted todos. Repeat using the over-bound
+    HTML list; assert no changed paths or journal advance across navigation. Also check
+    a stage-less linked todo. Stage entries: the entry of `next_stage` open, or the one
     `stage` names; a waiting stage's checkbox disabled and a post to start it 422 "waits for";
     `advance` 422 when every open stage waits, writing no path; a reset to `not_started`
     allowed; needs saved and
@@ -5984,7 +6169,11 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     original hash; the same with the other stage ticked in this tab (acknowledged): the
     tracker, the summaries and the stage forms without a draft follow, the open form is kept;
     a page rendered again with `data-unsaved` is not replaced by a change made elsewhere and
-    says "changed elsewhere"; a tracker node opens its entry without JavaScript;
+    says "changed elsewhere"; a stage node opens its entry without JavaScript. Follow child,
+    parent and overflow links by keyboard without JS at phone width. With JS and Options
+    holding a draft, change a linked child's title elsewhere: graph and link list follow,
+    draft and original hash survive. Add/remove the only link on a no-needs todo: the
+    tracker appears/disappears while its hook and the children anchor survive;
   * a resource card with a rendered note and a working local archive link.
   Safari is not covered (Q13).
 * **TUI** (`noted-tui/tests/`, driving `update`, snapshots with `insta`):
@@ -6011,8 +6200,13 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     worker and writes nothing; `mutate` reads no current hash); `noted tui` resolves `[ui] vim` local over user
     over default, and `TuiOptions::default()` has vim off;
   * WP-115: Item snapshots of T1 and T3 (graph, cycle line, list when the graph does not fit)
-    at the three sizes, coloured, plain and ASCII; T1 Okta's note drawn with its `sh` block
-    coloured; `n` saves `SetNeeds` with the hash shown; the messages for `Waiting` and
+    at the three sizes, coloured, plain and ASCII; also draw the copied T1 with T5 moved
+    under it. Drive real Item selection and Enter from parent to child and back, including
+    the no-needs case and narrow/over-bound list. With >8 children select overflow and
+    assert focus and actual child id in Children. Verify no op or changed paths on any
+    navigation; the same stage keys still act only on the selected stage. Include the linked
+    copy in the M9 frame checks. T1 Okta's note drawn with its `sh` block coloured; `n` saves
+    `SetNeeds` with the hash shown; the messages for `Waiting` and
     `StageCycle`, the `Waiting` one from a real status write on a waiting stage of T1 through
     the worker, after which the store holds the same paths and bytes as before; `s` may reset to `not_started`; `e` sends `Msg::OpenText` for the focused
     stage or resource with the hash shown (the editor that opens is WP-116b's); `T`, `c` and `#`;
@@ -6029,7 +6223,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     step budget the lines not reached are plain and `animating()` is true until they are, and
     a nested fence is drawn as `DocState` reads it;
     vim scripts beside the old ones; `:` and `Ctrl-P` in the editor open no command section (§9);
-    snapshots at 100×30 and 50×20;
+    snapshots at 100×30 and 50×20; compare drawn cursor cells with the motions' display columns
+    on a wrapped line with a tab, a control, a wide character and a combining mark;
   * WP-116b: a stale save of an `Id`
     target finds the stage again, also when two stages with empty descriptions exchanged rows
     elsewhere (the text goes to the stage with that id, not to the row), of an `Id` whose
@@ -6203,3 +6398,4 @@ Each has a default so that work is not blocked. Changing one later costs most wh
 | Q11 | Are the 16 languages of §5.7 enough? | yes: both editors, the preview and the saved pages colour those 16 and leave other fences plain. **Answered 2026-12-16:** the list must hold C and C++, CUDA, Python, Rust, Julia, JSON, YAML, TOML, Java, JavaScript, TypeScript and Lua, so Java (`@codemirror/lang-java` in the browser) and Lua (the `lua` legacy mode) are added: 18 languages. CUDA has no grammar in two-face or CodeMirror: `cuda`, `cu` and `cuh` are aliases of `cpp`, and CUDA is coloured as C++. The bundle's size, packages and hashes are what WP-101c measures, not the spike's numbers (D35, §3, §5.7, §10.3). Closed | low: a row in the list of §5.7 and a rebuild of the bundle, which grows |
 | Q12 | Is one step of undo enough for the board? | yes: the message after a move has Undo; there is no history of moves, and label changes elsewhere have no undo. **Answered 2026-12-16:** yes, one step, as specified (§10.2, §10.3, §9). Closed | low: a move history in the browser |
 | Q13 | Does the browser editor work in Safari (on macOS and on an iPhone) and in Firefox? **The owner checks this before the release** (D35, §10.3). | assumed yes; agents check Chromium only (§11 "Browser"); **the owner checks Safari and Firefox** before the release | medium: the light-DOM mount of D35 with a nonce per response, a weaker CSP |
+| Q14 | Should a todo with related todos but no effective stage needs show the tracker? | yes: an effective need **or** a direct todo link shows it, even with zero stages (D38). With neither, show the ordinary stages section alone. | low: visibility in the two views and their tests; no stored change |
