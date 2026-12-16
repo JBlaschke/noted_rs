@@ -489,11 +489,17 @@ Choices:
 * M-1, M-2, M-3: fixed in `motion.rs` as vim does it (an exclusive motion that ends at column
   0; `dw` on the last word of a line does not join lines; an empty line is a stop for `w` and
   `b`).
-* M-4: `cw` is the grammar's (WP-108c): on a non-blank it is `ce`, on a blank it is the range
-  of `w`. `motion.rs` does not change for it.
+  At the `t` in `head\ntail\n`, `dw` takes `tail` characterwise; `d2w` and `y2w`
+  reach the final empty line and select the line `tail` linewise.
+* M-4: `cw` is the grammar's (WP-108c). On a non-blank the current word's end counts as
+  the first end even if the cursor is already on it. At `a` in `a b cc dd`, `cwX<Esc>`
+  leaves `X b cc dd`, while `c2wX<Esc>` and `ceX<Esc>` leave `X cc dd` (Neovim 0.13).
+  On a blank, use the ordinary counted `w` operator range.
 * M-5: `iw` on blanks is the run of blanks; `aw` on blanks is the blanks and the next word;
-  `aw` on a last word without following blanks takes the blanks before it; on an empty line
-  both are `None`, which is a no-op. `ip` on a blank line is the run of blank lines. A blank
+  `aw` from blanks stops at an intervening empty line; without a next word or an empty-line
+  stop it leaves both text and register unchanged. `aw` on a last word without following
+  blanks takes the blanks before it; on an empty line both objects are `None`, which is a
+  no-op. `ip` on a blank line is the run of blank lines. A blank
   line is an empty or whitespace-only line, as Markdown has it: a recorded difference from
   vim, which takes only empty lines.
 * M-8: counts clamp (recorded). An operator with `j` or `k` that cannot move (`dj` on the
