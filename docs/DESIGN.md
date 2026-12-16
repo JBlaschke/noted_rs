@@ -4550,7 +4550,8 @@ changes.
     (the form with `stage_id`), `tests/render.rs` (highlighted code), `tests/browser.mjs` and
     `tests/shots.mjs`. WP-101 splits `tests/todos_workflows.rs` by module, each test unchanged:
     the tests of the four stage handlers go to a new `tests/stages.rs`, the workflow tests to
-    `tests/workflows.rs`, the todo list tests to `tests/todos.rs`, and the old file is removed.
+    `tests/workflows.rs`, the todo list tests to `tests/todos.rs`, the board test to
+    `tests/board.rs`, and the old file is removed.
   * `noted-core` and the rest: `BoardState` becomes `WorkState` (WP-101), with no other change.
 
 ---------------------------------------------------------------------------------------------------

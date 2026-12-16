@@ -66,11 +66,23 @@ M5  WP-30 → WP-50
     WP-50 + WP-51 + WP-23 + WP-32 → WP-52
 M6  M4 → WP-60 → WP-61
     M4 → WP-62 | WP-63
-M7  optional: WP-70 … WP-74, WP-90, WP-92
+M7  optional: WP-71 … WP-73, WP-92   (WP-70 is done in M9, WP-74 in M8; WP-90 is withdrawn)
 M8  WP-61 → WP-80 → WP-81 | WP-82 | WP-83 → WP-84
     WP-61 → WP-85 → WP-86 | WP-87
     WP-84 + WP-86 + WP-87 → WP-88 → WP-89
     WP-61 → WP-91   (the fix for the first hosted CI run; independent of the rework)
+M9  WP-89 → WP-100 → WP-101 → WP-102 | WP-103
+    WP-102 → WP-104 | WP-105 | WP-106
+    WP-102 + WP-105 → WP-107
+    WP-103 → WP-108                     (beside WP-104 … WP-107)
+    WP-102 … WP-107 → WP-109 | WP-110 | WP-111
+    WP-110 → WP-112 | WP-114
+    WP-104 + WP-110 → WP-113
+    WP-104 + WP-111 → WP-115
+    WP-108 + WP-111 → WP-116
+    WP-111 → WP-117
+    WP-112 + WP-113 + WP-114 → WP-118
+    WP-109 + WP-115 … WP-118 → WP-119 | WP-120 → WP-121 → WP-122
 ```
 
 * M2 (TUI) and M3 (web) are independent of each other and can run at the same time.
@@ -79,6 +91,19 @@ M8  WP-61 → WP-80 → WP-81 | WP-82 | WP-83 → WP-84
 * WP-40 (merge) needs only WP-11 and WP-15 and can start as soon as the item format exists.
 * The first usable tool is the end of M1 (CLI on a local store). The first tool that meets the
   three steps of requirement R5 is the end of M4.
+* M9 runs in these waves, at most four WPs at once; the WPs of one wave own disjoint files, and
+  two H WPs of one wave that change `DESIGN.md` change different sections:
+  1. WP-101 alone (every change to `Cargo.toml`, `Cargo.lock`, the module lists and the
+     routes);
+  2. WP-102 | WP-103;
+  3. WP-104 | WP-105 | WP-106 | WP-108;
+  4. WP-107 (WP-108 may still run);
+  5. WP-109 | WP-110 | WP-111, once the core (WP-102 … WP-107) is merged;
+  6. WP-112 | WP-113 | WP-114 | WP-115;
+  7. WP-116 | WP-117 | WP-118;
+  8. WP-119 | WP-120, the two independent reviews;
+  9. WP-121, split by files into WPs of at most four at once;
+  10. WP-122.
 
 | Milestone | Demonstration |
 |---|---|
@@ -90,6 +115,7 @@ M8  WP-61 → WP-80 → WP-81 | WP-82 | WP-83 → WP-84
 | M5 | `noted archive` stores a web page; it opens from the TUI and the dashboard without network. |
 | M6 | The review findings are fixed; a release binary runs behind a reverse proxy from the README alone. |
 | M8 | `noted serve` opens on a board of cards in four columns; a tap on a card's button moves it; an item page shows its parent, child items and linked items as such, in the look of the Ticket Tracker. `noted tui` looks and feels like the Codex, Claude Code and OpenCode terminal interfaces (little chrome, a dim hint row, composer prompts, a command palette), and `e` edits a body without leaving it. |
+| M9 | On a copy of `store-v12`, `noted serve` shows a board of label columns; a card dragged to another column stays there after a reload, and "Move to" does the same without JavaScript. T3's page draws its stages as a graph with the cycle named, a waiting stage cannot be ticked, and its body opens in a highlighting editor with vim keys and a live preview. `noted tui` shows the same board and graph in panels, opens a command section with `:`, edits a stage's text in its own editor with vim on, and edits a workflow's stages. `noted doctor` reports the four findings of T3. A v1.1 binary refuses the store with its own message. |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -428,12 +454,12 @@ M8  WP-61 → WP-80 → WP-81 | WP-82 | WP-83 → WP-84
 
 | WP | Tier | What | After |
 |---|---|---|---|
-| WP-70 | M | Syntax highlighting of code blocks in the web UI (`syntect` + `two-face`, as in the reference projects) | WP-31 |
+| WP-70 | M | Syntax highlighting of code blocks in the web UI (`syntect` + `two-face`, as in the reference projects). **Done in M9** (D32): WP-103 and WP-110, and the TUI too | WP-31 |
 | WP-71 | L | `noted export DIR`: a read-only directory tree that mirrors the item tree, and a single-file HTML export | WP-13 |
 | WP-72 | M | `julia/Noted.jl`: read a store (TOML and JSON from the standard library and JSON.jl), query todos and events, talk to the sync API; a conformance test compares its summary of the fixture store with `noted tree --json` | WP-17 |
 | WP-73 | H | Offline use in the phone browser: a service worker that caches pages and queues stage changes, replayed with hash preconditions | WP-41 |
 | WP-74 | M | Editing bodies inside the TUI with `ratatui-textarea`. **Scheduled** as WP-85 and WP-86 of M8 | WP-23 |
-| WP-90 | H | Board by workflow: one column per stage of one workflow, and moving a card to any column. Needs stage ids in workflow templates (§4.4) and in `Entry` (the index knows the current stage by name only), and a new operation in `ops` that sets several stages at once (D24) | WP-81 |
+| WP-90 | H | Board by workflow: one column per stage of one workflow, and moving a card to any column. Needs stage ids in workflow templates (§4.4) and in `Entry` (the index knows the current stage by name only), and a new operation in `ops` that sets several stages at once (D24). **Withdrawn** in v1.2: the board is label columns, independent of the workflows (D28, R15) | WP-81 |
 | WP-92 | H | `Index::apply` without a full scan: one changed item updates its entry and the roll-ups, links and search data that depend on it, with a test that the result equals `Index::build` after every step of a random series of operations. Found by WP-80: the dashboard's cached index still pays one full build for each write (CONF-7: 1.4 s at 10,000 items on macOS/APFS, 0.14 s on Linux/ext4); a page view without a write pays nothing | WP-80 |
 
 ### M8 — front-end rework (v1.1)
@@ -442,10 +468,12 @@ The reasons are the findings `UX-1` … `UX-25` of [`review/ui-rework.md`](revie
 contract is D23–D26 and the "**Changed (v1.1)**" parts of §3, §9, §10.2, §10.3 and §11. Three
 rules hold for every WP of this milestone, besides those of §2:
 
-* **Looks change, behaviour does not.** Routes, form fields, status codes, stored bytes, hashes
-  and events stay as they are unless the contract names a change. A test is changed only where
-  it asserts markup, class names or a rendered frame that the WP redesigns; its other
-  assertions stay, and no test is deleted. The report lists every changed test with the reason.
+* **Behaviour changes only as the contract says.** Routes, form fields, status codes, stored
+  bytes, hashes and events stay as they are unless the contract names a change; in M8 it names
+  none, so there looks change and behaviour does not. A test is changed only where it asserts
+  what the contract changes (markup, class names or a rendered frame that the WP redesigns, or
+  a behaviour that §11 lists as changed); its other assertions stay, and no test is deleted. The
+  report lists every changed test with the reason.
 * **Look at it.** A report says DONE only after its author has looked at the result: the pages
   in a browser at 390 and 1280 px in light and dark (with `noted-server/tests/shots.mjs` of
   WP-80, on a copy of the fixture store), the frames in a real terminal or as rendered
@@ -680,7 +708,8 @@ WP of this milestone, the first as it now reads, and four more:
   `limits` and so builds against no stub of the core. At most four WPs run at once, and the WPs
   of one wave own disjoint files (§3 lists the waves).
 
-A WP marked **second review** is reviewed by a second model before it is merged (§1).
+A WP marked **second review** is reviewed by a run of another model before it is merged. The
+other H WPs that touch stored data get the second high-effort run of §1.
 
 **WP-101 — The M9 skeleton** · Tier **H** · second review · After: WP-100; runs alone
 * Owns: the files named below. In any other file it owns only the lines that a rename, a move
@@ -702,8 +731,8 @@ A WP marked **second review** is reviewed by a second model before it is merged 
     file still parses. `config::SCHEMA` stays 1; WP-102 raises it.
   * The moves of §3: the four stage handlers with their form types, `StageAnswer` and
     `stage_controls` to `pages/stages.rs`; `version_fields` to `pages/layout.rs`; the route
-    table. `tests/todos_workflows.rs` is split into `tests/{stages,workflows,todos}.rs`, each
-    test unchanged (§11).
+    table. `tests/todos_workflows.rs` is split into `tests/{stages,workflows,todos}.rs` and its
+    board test moves to `tests/board.rs`, each test unchanged (§11).
   * The vendored editor (§3, D35): `tools/web-editor/` from `spikes/web-editor/` of branch
     `spike/m9-web` (`c087125`), without its experiments, changed only as §3 and §10.3 say:
     `NotedEditor.mount(textarea, {vim, onSave, onQuit})`, colours as `var(--…)`, the `:`
@@ -866,7 +895,7 @@ second review · After: WP-102, WP-105
   * a paste turns CR LF and CR into LF;
   * after any edit, `HighlightCache` equals a fresh run (proptest).
 
-**WP-109 — Command line for v1.2** · Tier **M** · After: WP-107
+**WP-109 — Command line for v1.2** · Tier **M** · After: the core (WP-102 … WP-107)
 * Owns: `crates/noted/src/cmd/{label,board,todo,workflow,doctor,init,items}.rs`,
   `crates/noted/tests/v12_commands.rs` (new), its lines in `skeleton.rs`, in
   `crates/noted/tests/local.rs` the lines that `show` and `todo tick` change, and the lines of
@@ -880,7 +909,7 @@ second review · After: WP-102, WP-105
   `noted.toml` of §4.5; `readme_commands.rs` passes and the lines moved to `IMPLEMENTED`.
 
 **WP-110 — Dashboard frame, highlighting and activity** · Tier **H** · second review ·
-After: WP-107
+After: the core (WP-102 … WP-107)
 * Owns: `noted-server/src/{render,assets}.rs`, `noted-server/src/pages/{layout,activity}.rs`,
   `noted-server/assets/css/{base,labels,syntax}.css`, `noted-server/tests/{render.rs,shots.mjs}`,
   `noted-server/tests/frame.rs` (new). In the other page modules and server tests: only the
@@ -895,7 +924,9 @@ After: WP-107
   * in `render.rs`, fenced code by `noted-highlight` within `page_budget()`, and the ammonia
     allowlist of §10.3;
   * the encodings of §5.6 in `assets.rs`;
-  * `activity::timeline` (§10.2).
+  * `activity::timeline` (§10.2);
+  * `shots.mjs` on a copy of `store-v12`, with every page of v1.2 (the board, the label pages,
+    T1 and T3, a stage text page, a workflow), so that the later WPs only run it.
 * Accept:
   * router tests: the navigation with "Labels" and the current entry; every page links
     `/label-colors.css` after `/static/app.css`; `editor-glue.js` is linked only where
@@ -912,9 +943,10 @@ After: WP-107
   * screenshots of every page at 320, 390 and 1280 px in light and dark;
   * the v1.1 server tests pass under the first rule.
 
-**WP-111 — TUI frame: panels, command section and status line** · Tier **H** · After: WP-107
-* Owns: `noted-tui/src/{app,term,keymap,theme}.rs`,
-  `noted-tui/src/widgets/{panel,command,prompt,markdown}.rs`,
+**WP-111 — TUI frame: panels, command section and status line** · Tier **H** · After: the
+core (WP-102 … WP-107)
+* Owns: `noted-tui/src/{app,term,keymap,theme}.rs`, `noted-tui/src/widgets/` except
+  `editor.rs` and `graph.rs`,
   `noted-tui/src/views/{tree,search,sync,help}.rs`, `crates/noted/src/cmd/tui.rs`,
   `noted-tui/tests/{architecture,tree,search_help,sync}.rs`, `noted-tui/tests/common/`, every
   snapshot under `noted-tui/tests/snapshots/` and `noted-tui/src/snapshots/`. In
@@ -1073,8 +1105,9 @@ WP-110
 After: WP-112, WP-113, WP-114
 * Owns: `noted-server/assets/editor-glue.js`, `noted-server/assets/css/editor.css`,
   `noted-server/src/pages/preview.rs`, `noted-server/tests/{browser.rs,browser.mjs,preview.rs}`
-  (`preview.rs` new). When the bundle must change, also `tools/web-editor/`, the `editor.js*`
-  assets, `bundle.sha256` and `THIRD_PARTY_NOTICES`.
+  (`preview.rs` new), and the editor parts of the pages: in `pages/{layout,item,workflows}.rs`
+  the lines of `editor_field` and `Layout::editor`. When the bundle must change, also
+  `tools/web-editor/`, the `editor.js*` assets, `bundle.sha256` and `THIRD_PARTY_NOTICES`.
 * Do: §10.3 "Editor field" (its look) and "Editor (D35)"; `POST /preview`; and the opt-in
   browser test for the pages of M9.
 * Accept:
@@ -1099,8 +1132,8 @@ After: WP-112, WP-113, WP-114
     and a workflow at 390 and 1280 px, in light and dark, in `target/dashboard-screenshots/`;
   * the hash-pin test passes. The report says that Safari was not run (Q13).
 
-**WP-119 — Review of the v1.2 data path** · Tier **H** · second model · After: WP-106, WP-107,
-WP-109
+**WP-119 — Review of the v1.2 data path** · Tier **H** · second model · After: WP-109,
+WP-115 … WP-118 (every front end, because forms and keys reach the ops too)
 * Owns: `docs/review/m9-data.md` (findings only; no code changes)
 * Do: one independent run in the form of WP-60 (a), over formats, merge, ops, sync and the CLI,
   against D27–D31, D37, §4, §7.2 and §7.3:
@@ -1114,8 +1147,8 @@ WP-109
   * hand-edited files with a dangling need, a cycle or two column labels are read tolerantly.
 * Accept: the findings file exists; every finding can be reproduced from its text.
 
-**WP-120 — Front-end review** · Tier **H** · second model · After: WP-115, WP-116, WP-117,
-WP-118
+**WP-120 — Front-end review** · Tier **H** · second model · After: WP-115 … WP-118; beside
+WP-119
 * Owns: `docs/review/ui-3.md` (findings only; no code changes)
 * Do: one independent run in the form of WP-88:
   * both front ends against R11–R17, D23 (v1.2), D27, D28, D32–D36 and the v1.2 parts of §9 and
@@ -1165,3 +1198,9 @@ WP-120
 | The rework (M8) breaks behaviour that v1 and its fix wave established | The first M8 rule (tests keep their behavioural assertions); the data path is untouched (no WP of M8 owns a file of `noted-core` or `noted-sync`); WP-84 repeats the browser checks of v1 and WP-88 the stale-save and laptop-and-phone paths. |
 | Several WPs restyle at once and the result is uneven | WP-80 and WP-85 fix the vocabulary first (the third M8 rule); each page WP owns its own stylesheet file, so branches do not collide; WP-88 looks at the whole. |
 | The reading of "stages" or of phone offline use is wrong | Q1 and Q2 in `DESIGN.md` §12; answer Q1 before WP-11 starts, because it changes the item format. |
+| Schema 2 locks a v1.1 binary out of a store (Q10) | Nothing raises the schema on open (§4.7); only an op that writes schema 2 content does, in the same batch. A v1.2 client refuses a server whose `max_schema` is too low before it transfers anything (WP-106). WP-119 checks both directions with a v1.1 binary built from `8816edc`, the merge that ended M8, because the repository has no tags. The README gives the order of the upgrade (WP-122). |
+| The vendored editor bundle changes unseen | `bundle.sha256`, exact versions and the size bound are checked by a Rust test in every `cargo test` (WP-101); `refresh.sh --check` runs in `web-editor.yml` whenever the bundle or its sources change. |
+| The snapshot churn of M9 hides a regression | WP-111 owns every TUI snapshot and lists all 71 in its report; the view WPs after it own disjoint snapshot prefixes; every v1.1 `Msg` script keeps passing (the first M8 rule). |
+| Highlighting is too slow in the dev profile | The `opt-level = 3` overrides of §3 (WP-101, with a test that finds them); every caller passes a `Budget`, and past it text is plain and complete (WP-103). |
+| Parallel waves collide in shared files | WP-101 makes every change to the manifests, the lockfile, the module lists and the routes, and moves the stage handlers out of `pages/todos.rs`; the WPs of a wave own disjoint files (§3). |
+| The editor misbehaves in Safari or on an iPhone, where no agent can test (Q13) | Touch screens get the plain textarea by default (§10.3); the owner checks Safari and an iPhone before the release, and the README states the result (WP-122). |
