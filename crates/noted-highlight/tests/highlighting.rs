@@ -55,7 +55,17 @@ fn info_and_budget() {
     assert!(!exact.take(0));
     assert_eq!(Lang::from_info("js,opts"), Lang::by_name("javascript"));
     assert_eq!(Lang::from_info("md title"), Some(Lang::markdown()));
-    for info in ["", "   ", "bogus", "{rs}"] {
+    for info in [
+        "{python}",
+        "{.python}",
+        ".python",
+        "{python, echo=false}",
+        "{python setup}",
+    ] {
+        assert_eq!(Lang::from_info(info), Lang::by_name("python"));
+    }
+    assert_eq!(Lang::from_info("{rs}"), Lang::by_name("rust"));
+    for info in ["", "   ", "bogus", "{r setup}"] {
         assert_eq!(Lang::from_info(info), None);
     }
     let mut expired = Budget::new(42, std::time::Duration::ZERO);

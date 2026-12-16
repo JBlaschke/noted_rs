@@ -41,11 +41,7 @@ impl Lang {
     }
     /// Resolve the language at the start of a fence info string.
     pub fn from_info(info: &str) -> Option<Self> {
-        Self::by_name(
-            info.trim_start()
-                .split(|c: char| c.is_whitespace() || c == '{' || c == ',')
-                .next()?,
-        )
+        Self::by_name(info_word(info).0)
     }
     /// Return the canonical language name.
     pub fn name(self) -> &'static str {
@@ -63,4 +59,15 @@ impl Lang {
             other => other,
         }
     }
+}
+
+/// Split out the language word and the info string suffix after it.
+pub(crate) fn info_word(info: &str) -> (&str, &str) {
+    let info = info.trim_start();
+    let info = info.strip_prefix('{').unwrap_or(info);
+    let info = info.strip_prefix('.').unwrap_or(info);
+    let end = info
+        .find(|c: char| c.is_whitespace() || matches!(c, '{' | '}' | ','))
+        .unwrap_or(info.len());
+    info.split_at(end)
 }
