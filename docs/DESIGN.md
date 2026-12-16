@@ -116,7 +116,7 @@ is why this is a new tool and not an integration.
 | D29 | **Stages form a graph (v1.2).** A stage may list, in `needs`, the ids of stages of the same todo that it needs. It is *waiting* while one of them is neither done nor skipped. Waiting is derived and never stored. While a stage waits, `ops` set it only to `not_started`, and the refusal names the stages it waits for. A prerequisite may be reopened under a finished dependent: nothing cascades, and the dependent is shown as done and waiting. `ops` refuse a dependency that would close a cycle. The list order stays the display order and need not follow the graph. Rejected: dependencies by stage name (names are free and change); cascading a reopen (it would silently change other stages); dependencies between todos (the item tree and links cover them). |
 | D30 | **A stage's text is its `note` (v1.2).** The existing key `note` holds the stage's Markdown and may now have several lines. A v1.1 note is one line of valid Markdown, so nothing is migrated. Where v1.1 showed the note on one line, front ends show its first line. Creating a todo copies each template stage's `description` into the stage's `note`. Rejected: a second key `text` beside `note` (two fields for one purpose); the text as a child item (settled by the owner). |
 | D31 | **Card order is an optional rank (v1.2).** `[todo] rank` is a `PosKey` (D5). A column lists ranked cards by rank (ties by id), then unranked cards by id. A move or a drag within a column sets the card's rank between its new neighbours and changes only that file. `noted board init` ranks the cards it places in tree order. Rejected: a fixed sort (a drag within a column would not hold); a list of ids per column in `noted.toml` (every move would also change the config and conflict on sync). |
-| D32 | **Highlighting is one small crate, `noted-highlight` (v1.2)**, used by the server and the TUI, so that `noted-core` stays free of it. It wraps `syntect` (`default-fancy`: pure Rust regexes, no `onig`) with the syntax set of `two-face`, the engine of syntax-render. It maps scopes to a fixed set of token kinds and returns the tokens of one line from a resumable line state. It resolves a fence's language from the info string and stops at a budget, after which code is drawn plain. Each front end colours the kinds itself: the dashboard with classes and colour tokens in `base.css`, light and dark, which the browser editor uses too (D35); the TUI with its own palette of the sixteen named colours. The dev profile builds the highlighting crates with `opt-level = 3` (§3). Rejected: syntect's theme colours and generated stylesheet (the browser editor must share one palette, and RGB colours in a terminal need a known background); highlighting inside `noted-core`; `tree-sitter` (C, one grammar crate per language). |
+| D32 | **Highlighting is one small crate, `noted-highlight` (v1.2)**, used by the server and the TUI, so that `noted-core` stays free of it. It wraps `syntect` (`default-fancy`: pure Rust regexes, no `onig`) with the syntax set of `two-face`, the engine of syntax-render. It maps scopes to a fixed set of token kinds and returns the tokens of one line from a resumable line state. It resolves a fence's language from the info string and stops at a budget, after which code is drawn plain. Each front end colours the kinds itself. The dashboard writes a class `syn-KIND` per token; the stylesheet `css/syntax.css` is generated from the kind table (`noted_highlight::stylesheet`), committed, and gives each class the colour token `--syn-KIND` of `base.css`, light and dark; the browser editor maps its highlight tags to the same tokens (D35), so there is one palette (§10.3). The TUI has its own palette of the sixteen named colours. The dev profile builds the highlighting crates with `opt-level = 3` (§3). Rejected: syntect's themes and scope class names (two palettes, a class list that depends on the grammars, and RGB colours in a terminal need a known background); highlighting inside `noted-core`; `tree-sitter` (C, one grammar crate per language). |
 | D33 | **The stage graph has one layout (v1.2)**: a pure function in `noted-core` (`graph::layout`) from stages and dependencies to layers, rows and edges. A long edge passes through placeholder points, so every edge joins neighbouring layers. The dashboard draws it as server-rendered SVG whose nodes are links to the stage entries, with no script and no inline style; the TUI draws it with box characters and falls back to a list where it does not fit. Rejected: a layout in each front end (two answers to one question); a graph library in the browser (a script and a build step for a static picture). |
 | D34 | **The TUI editor is our own widget (v1.2).** A pure core in `noted-tui/src/editor/` (a line buffer that keeps the loaded bytes, a modal layer, a grouped history) and a widget that draws it with highlighting from cached line states. Vim keys are on by default; `[ui] vim = false` turns them off, and the editor then works as in v1.1. The least vim set of §9 is complete, with counts and operators over motions and text objects. Rejected: `edtui` (no counts, no general operator and motion grammar, cannot take our colours, keeps up to 100 copies of the buffer for undo); `ratatui-textarea` (cannot colour tokens). |
 | D35 | **The browser editor is a vendored CodeMirror 6 bundle (v1.2).** One prebuilt `editor.js` with `@replit/codemirror-vim` and 16 languages, committed with its sources, lockfile, refresh script and notices (§3), compiled into the binary. A small hand-written `editor-glue.js` mounts it in a shadow root over a textarea marked `data-editor`, so the CSP stays `default-src 'self'`. The textarea stays the form field; without JavaScript nothing changes. The bundle is loaded only where an editor is switched on and is served precompressed (gzip; brotli where the browser offers it). With a fine pointer the editor, vim keys and the live preview are on. With a coarse pointer the page keeps the plain textarea with vim off, and an "Editor" switch turns the editor on. The browser remembers the three choices. The preview is rendered by the server (`POST /preview`) and highlighted by D32 with the same colour tokens. Rejected: a light-DOM mount with a nonce per response (a weaker policy; it is the fallback if the Safari check, Q13, fails); Monaco or an editor framework (size, web workers); Node in `cargo build`. |
@@ -522,7 +522,8 @@ graph: an edge runs from each needed stage to the stage that needs it.
   that was started before a merge or a hand edit added a need is shown as it is, marked
   waiting. `ops` refuse to set a waiting stage to anything but `not_started` (`OpError::
   Waiting`, which names the stages it waits for), and refuse a dependency that names an
-  unknown stage, the stage itself or one that closes a cycle (`OpError::Cycle`).
+  unknown stage or the stage itself (`OpError::Invalid`) or that closes a cycle
+  (`OpError::StageCycle`, which names the stages of the cycle).
 * Reopening a finished stage that others need is allowed and changes nothing else. Its
   dependents keep their status; a finished dependent is shown as done and waiting.
 * `Progress`, the derived state and *active*/*blocked* do not look at `needs`. A waiting stage
@@ -538,8 +539,8 @@ graph: an edge runs from each needed stage to the stage that needs it.
   deepest of its effective needs (stages without needs in layer 0), and orders the stages of a
   layer by list order, then reduces crossings by one pass of the barycentre rule down and one
   up. Before that, the edges inside a cycle that run from a later stage in list order to an
-  earlier one are set aside, which leaves no cycle; they are returned marked `broken` and drawn
-  as such.
+  earlier one are set aside, which leaves no cycle. They are returned marked `broken`, are not
+  drawn as lines, and the front ends list them under the graph ("Cycle: A needs C").
 
 ### 4.4 Workflow file
 
@@ -584,8 +585,10 @@ needs = ["okta", "slurm"]
 
 * The keys of a template stage, in written order: `id`, `name`, `needs`, `description`.
 * `id` is a slug (§4.1) of at most 32 characters, unique in the file. It is optional; a stage
-  that another stage needs must have one. `needs` lists ids of the same file. Ops that edit a
-  workflow's stages give every stage an id (`id::short_id`).
+  that another stage needs must have one. `needs` lists ids of the same file. The op that
+  first sets `needs` in a workflow gives every stage without an id a fresh `id::short_id`;
+  after that, a stage added to that workflow gets one too. Other edits leave a workflow
+  without ids as it is, so it stays readable by v1.1.
 * Unlike an item, a workflow is checked strictly: an unknown or repeated id in `needs`, a stage
   that needs itself, a cycle, a repeated `id` or more than 32 needs make `Workflow::parse` fail
   with `FormatError::Field` (key `stages[N].needs` or `stages[N].id`, N from 0). A merge never
@@ -852,6 +855,11 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 //   MIN_REF_PREFIX (6), RECONCILE_DEBOUNCE (200 ms), SESSION_LIFETIME (30 days),
 //   LOGIN_MAX_FAILURES (10), LOGIN_LOCK (15 min), LOGIN_MAX_CONCURRENT (2),
 //   SHUTDOWN_GRACE (8 s), SSE_KEEP_ALIVE (15 s)
+// v1.2: MAX_LABELS (64), MAX_BOARD_COLUMNS (16), MAX_STAGE_NEEDS (32),
+//   MAX_LABEL_DESCRIPTION_CHARS (200), HIGHLIGHT_MAX_BYTES (128 KiB of code per page or per
+//   editor buffer), HIGHLIGHT_PAGE_TIME (250 ms per rendered page or preview),
+//   HIGHLIGHT_MAX_LINE_BYTES (4 KiB), HIGHLIGHT_STEP_TIME (8 ms of editor highlighting per
+//   key or tick), PREVIEW_DEBOUNCE (250 ms, browser and TUI)
 ```
 
 ### 5.2 `noted-core`: model
@@ -1003,6 +1011,75 @@ pub fn actor(device: &str) -> String;     // "<OS user>@<device>"
 
 `Item`, `Todo`, `Stage` and `Resource` have no serde derives: `Item::parse` and `Item::to_bytes`
 are the only way in and out, so that the canonical form of §4.2 has one writer.
+
+**v1.2 (WP-101 declares these; D27–D31, D37).** Changed and new items of the model. A field
+added to a struct is shown with the struct's other fields left out (`..`).
+
+```rust
+// todo.rs
+pub struct Stage { .., pub needs: Vec<String>, .. }       // after `status`; stage ids, sorted (§4.3)
+pub struct Todo  { .., pub rank: Option<PosKey>, .. }     // after `due` (D31)
+impl Todo {
+    pub fn next_stage(&self) -> Option<&Stage>;           // changed: skips waiting stages (§4.3)
+    pub fn is_waiting(&self, stage: &str) -> bool;        // = !graph::waiting_for(..).is_empty()
+}
+// `Stage::note` keeps its type; it is Markdown and may have several lines (D30).
+// `Item::normalize` also sorts and dedupes every `needs`, removes the final line breaks of
+// every stage and resource note and drops a note that is empty or only white space.
+// `Item::validate` also reports the `needs` problems of §4.2; it no longer reports a note of
+// several lines.
+
+// graph.rs (D29, D33): pure, no store
+pub fn effective_needs<'a>(todo: &'a Todo, stage: &str) -> Vec<&'a str>;   // §4.3, in list order
+pub fn waiting_for<'a>(todo: &'a Todo, stage: &str) -> Vec<&'a Stage>;     // unfinished effective needs and,
+                                                                           // for a stage in a cycle, the cycle; list order
+pub fn cycles(todo: &Todo) -> Vec<Vec<String>>;           // each cycle's stage ids in list order; cycles by first member
+pub fn closes_cycle(todo: &Todo, stage: &str, needs: &[String]) -> Option<Vec<String>>;  // the cycle it would make
+pub struct Layout { pub layers: Vec<Vec<Node>>, pub edges: Vec<Edge> }    // layer 0 first; rows top to bottom
+pub enum Node { Stage(usize), Bend(usize) }               // Copy; index into todo.stages, or into `edges`
+pub struct Edge {
+    pub from: usize, pub to: usize,                       // stage indexes: `from` is needed by `to`
+    pub bends: Vec<(usize, usize)>,                       // (layer, row) of each Bend, in layer order
+    pub broken: bool,                                     // set aside to break a cycle; no bends
+}
+impl Layout { pub fn position(&self, stage: usize) -> (usize, usize); }   // (layer, row)
+pub fn layout(stages: &[Stage]) -> Layout;                // pure; the rule of §4.3
+
+// workflow.rs
+pub struct StageDef { pub id: Option<String>, pub name: String,
+                      pub needs: Vec<String>, pub description: Option<String> }   // §4.4
+// `Workflow::parse` checks the rules of §4.4; `instantiate` maps `needs` to the fresh ids and
+// copies `description` into `note`.
+
+// label.rs (D27)
+pub struct Color(/* [u8; 3] */);          // Copy, Eq, Hash; Display "#rrggbb" lower case; FromStr "#" + 6 hex, any case
+pub struct ColorError(pub String);
+pub enum Ink { Black, White }             // Copy; the text colour on a label
+impl Color {
+    pub fn rgb(&self) -> [u8; 3];
+    pub fn luminance(&self) -> f64;       // WCAG 2 relative luminance
+    pub fn contrast(&self, other: Color) -> f64;          // WCAG ratio, 1.0 ..= 21.0
+    pub fn ink(&self) -> Ink;             // the higher contrast against this colour; a tie gives Black
+}
+pub struct LabelDef { pub color: Color, pub description: Option<String> }
+pub struct BoardConfig { pub columns: Vec<String> }       // Default: no columns
+pub const DEFAULT_COLUMNS: [&str; 4] = ["todo", "doing", "blocked", "done"];
+pub fn default_labels() -> Vec<(String, LabelDef)>;       // the four definitions of §4.5, by name
+
+// config.rs
+pub const SCHEMA: u32 = 2;                // was 1
+pub const MIN_SCHEMA: u32 = 1;            // the oldest schema this binary reads
+pub struct StoreConfig { .., pub board: BoardConfig,
+                         pub labels: std::collections::BTreeMap<String, LabelDef> }
+pub struct UiConfig { pub ascii: Option<bool>, pub vim: Option<bool> }
+impl StoreConfig {
+    pub fn new(id: ItemId, name: &str) -> StoreConfig;    // changed: schema 2, the default columns and labels
+    pub fn needs_schema_2(&self) -> bool;                 // holds labels or columns (§4.7)
+}
+pub fn resolve_vim(local: &LocalConfig, user: &UserConfig) -> bool;      // §4.5 order; default true
+// `StoreError::Schema { found }` is now raised for a schema outside MIN_SCHEMA ..= SCHEMA; its
+// message names both ends: "the store has schema 3; this version of noted supports schemas 1 and 2".
+```
 
 ### 5.3 `noted-core`: store
 
