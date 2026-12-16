@@ -2205,7 +2205,9 @@ raise are added there once, for every op that goes through it.
   * *The gap rule.* With neighbours `(l, il)` and `(r, ir)` (either may be missing), the op
     tries, in this order, `PosKey::between(l, r)`, `l` and `r`, and takes the first key `k`
     for which `(l, il) < (k, id) < (r, ir)` holds in the `(rank, id)` order; a missing
-    neighbour imposes nothing. If none fits, the op refuses with `NoRank { before, after }`,
+    neighbour imposes nothing. If none of those three fits, it tries the least key above `l`
+    (`l` followed by `0`, or `0` if there is no lower neighbour) against the same bounds.
+    If that does not fit either, the op refuses with `NoRank { before, after }`,
     each the id of that neighbour or `None` where there is none, and writes nothing. It
     happens with tied ranks `(U, id1)`, `(U, id2)` and an id outside `id1 .. id2`, with
     adjacent keys such as `A` and `A0` and ids that do not fit, and at the top of a column
@@ -2231,9 +2233,11 @@ raise are added there once, for every op that goes through it.
     `config` (`Stale` at once when either changed), the index built at that head
     (`Index::build`, as `tree_commit` does) and a new plan; after `MAX_PLAN_ATTEMPTS` plans in
     all it gives `Stale` for the card with its current hash. A refused plan writes nothing.
-    An answer that depends on the index (`Stale` for the anchor, `NoRank`) is checked against
-    the head as a commit is: before returning it the op takes `plan_head()`, and when the head
-    is past `seq` (or past the head of the index it built) it plans again in the same way,
+    An answer that depends on the index (`Stale` for the anchor, `NoRank`, or no rank within
+    the item's size limit) uses a check-only batch at the plan's head. It checks `config`, the
+    card, the anchor and the rank endpoints, each path once. A missing anchor is checked for
+    absence; an unreadable anchor is observed at its path and a now-readable one is replanned.
+    A changed card or config is stale; if the head or other evidence changed the op plans again,
     with the original `expect`, `config` and anchor id, so an anchor or a gap that the store
     has made possible since is used; these plans count toward `MAX_PLAN_ATTEMPTS`. An open
     card whose `Before` or `After` names the card itself is refused with `Invalid` (key
@@ -2280,7 +2284,9 @@ raise are added there once, for every op that goes through it.
     cancelled and carries no column label gets the label of its `WorkState` (`todo`, `doing`,
     `blocked`, `done`) when that label is a column, and a rank after the last rank of any card
     in that column, open or closed, in tree order (one `labels` event each). A cancelled todo has no such state: it stays in
-    Unsorted, in its closed half. Run twice, the second run writes nothing.
+    Unsorted, in its closed half. The batch checks every item path whose hash the scan read,
+    even if its bytes did not parse or its id did not match the filename: a repair can
+    change the tree order. Run twice, the second run writes nothing.
 * `edit_workflow` loads the workflow, resolves each `StageKey` in it (an `Id` that is not
   there, or a `Row` out of range, gives `Stale` for the workflow), changes, checks (§4.4) and
   saves it under `expect`; existing todos do not change (D8). `SetNeeds` first gives every
@@ -5982,11 +5988,14 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     head (a neighbour moved through `ops` meanwhile) plans again and its rank fits the column
     as stored; a move to `Top` given an index from before `id1`, the column's only ranked card
     at `(0, id1)`, was moved to `End`: the stale index has no gap, the head is checked before
-    `NoRank` is returned, and the new plan fits and writes; `Before(a)` with `a` also the right
+    `NoRank` is returned, and the new plan fits and writes. With the head unchanged, a hand
+    edit of that endpoint to `U` also makes the move fit; an oversized replacement of the
+    anchor gives `Stale` at its path with its live hash and no writes. `Before(a)` with `a` also the right
     neighbour puts `a` in the batch once; an open card `Before` or `After` itself is `Invalid`
     and writes nothing; a module test of the private planning loop gives `Stale` after
     `MAX_PLAN_ATTEMPTS` plans when the head moves on every plan; the gap rule, including tied ranks `(U, id1)`, `(U, id2)` with an id outside them
-    (`NoRank` naming both) and adjacent keys; a column whose only ranked card is `(0, id1)`
+    (`NoRank` naming both) and adjacent keys; when neither endpoint fits by id, the gap
+    from `A` to `A00` uses `A0`, and the gap above `00` uses `0`; a column whose only ranked card is `(0, id1)`
     and a card `id2 > id1` moved to `Top` and to `Before(id1)`: `NoRank { before: None,
     after: Some(id1) }`, and neither card nor any event log is written; after `id1` is moved
     to `End` the same drop fits; `CardSlot::Rank` restores a rank exactly (Undo);
