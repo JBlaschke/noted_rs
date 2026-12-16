@@ -369,6 +369,51 @@ kind = "todo"
 title = "Onboard new user: A. Lovelace"
 parent = "01JF3Z7A0000000000000000AB"
 position = "U"
+tags = ["hpc", "onboarding"]
+created = "2026-12-14T09:30:00Z"
+updated = "2026-12-14T10:02:11Z"
+
+[todo]
+workflow = "new-user-account"
+state = "open"
+due = "2026-12-20"
+
+[[todo.stages]]
+id = "k3f9qz"
+name = "Request Okta PAM OPA"
+status = "done"
+updated = "2026-12-14T09:45:00Z"
+
+[[todo.stages]]
+id = "p7m2xa"
+name = "Provision Slurm account"
+status = "in_progress"
+note = "waiting for the project code"
+
+[[resources]]
+id = "r8c1dn"
+url = "https://slurm.schedmd.com/sacctmgr.html"
+title = "sacctmgr manual"
+archive = "sha256:9f2c…"
+archived_at = "2026-12-14T09:50:00Z"
++++
+
+Account request from the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
+~~~
+
+(The `archive` value is shortened here; a real one has 64 hex digits.) This example is a
+schema 1 file, and v1.2 writes it byte for byte as it stands
+(`crates/noted-core/tests/item_format.rs` reads it from here, unchanged).
+
+**Changed (v1.2):** the same item with the schema 2 keys:
+
+~~~markdown
++++
+id = "01JF3Z8K4T9XQ2M7N5P6R8S0VW"
+kind = "todo"
+title = "Onboard new user: A. Lovelace"
+parent = "01JF3Z7A0000000000000000AB"
+position = "U"
 tags = ["doing", "hpc", "onboarding"]
 created = "2026-12-14T09:30:00Z"
 updated = "2026-12-14T10:02:11Z"
@@ -415,13 +460,11 @@ archived_at = "2026-12-14T09:50:00Z"
 Account request from the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
 ~~~
 
-(The `archive` value is shortened here; a real one has 64 hex digits.) **Changed (v1.2):** the
-example shows the schema 2 keys: the label `doing` is the todo's board column (D28), `rank` its
-place in that column (D31), `needs` the stages a stage waits for (D29) and a `note` of several
-lines (D30). The third stage is *waiting* (§4.3) until the second one is finished. Up to v1.1
-this section held the same item without `rank`, `needs` and the note of several lines;
-`crates/noted-core/tests/item_format.rs` keeps that example as a pinned copy, and its v1.1
-bytes still round-trip (§11).
+The label `doing` is the todo's board column (D28), `rank` its place in that column (D31),
+`needs` the stages a stage waits for (D29), and the first stage has a `note` of several lines
+(D30). The third stage is *waiting* (§4.3) until the second one is finished. A test of the
+formats package (§11) reads this second block, after the line that ends "schema 2 keys:",
+and checks that it parses, validates and is canonical.
 
 **Canonical form.** `Item::to_bytes` writes exactly one form, and a file in that form is not
 changed by `Item::parse` followed by `Item::to_bytes`. The items of `tests/fixtures/` are in this
@@ -3044,46 +3087,57 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   (`color` and `description` null when not defined). Labels are sorted by name.
 * `label add` and `label remove` call `ops::set_labels`. Adding a label that is not defined is
   allowed (D27) and prints nothing extra.
-* `label define` calls `ops::define_label`. A new definition needs `--color`
-  (`noted: error: a new label needs --color`); for an existing one, a flag that is not given
-  keeps its value. `HEX` is `#` and six hex digits, either case.
-* `label rename` and `label delete` call `ops::rename_label` and `ops::delete_label` and print
-  the number of items changed. `rename` refuses a target that is defined or carried
-  (`noted: error: label done exists`); there is no merge of two labels.
+* `label define` calls `ops::define_label`. A new definition without `--color` has no colour
+  and is drawn neutral (§4.5); for an existing one, a flag that is not given keeps its value,
+  and `--color none` removes the colour. `HEX` is `#` and six hex digits, either case.
+* `label rename` and `label delete` read `noted.toml` (`ops::load_config`), call
+  `ops::rename_label` and `ops::delete_label` with its hash, and print the number of items
+  changed. `rename` refuses a target that is defined, carried or a column (`noted: error:
+  label done exists`) and a target equal to the source; there is no merge of two labels. The
+  change covers the items that carry the label when the command runs (§5.4 "Bulk ops").
 * `board` prints the columns of `Index::board` in order: a heading `Unsorted (N)`, then
   `LABEL (N)` per column, each followed by its cards as in `todo ls` (short id, title,
   progress), and last `N cancelled todos are not shown` when N > 0. `--json` prints `{columns:
   [{label, cards: [id…]}], cancelled}` (`label` null for Unsorted).
-* `board init` calls `ops::board_init` and prints the number of todos sorted in. On a store that
-  has columns it only sorts todos without a column label; run twice, it changes nothing.
+* `board init` calls `ops::board_init` with the hash of the `noted.toml` it reads first and
+  prints the number of todos sorted in. On a store that has columns it only sorts todos
+  without a column label; run twice, it changes nothing.
 * `board columns` without labels prints the columns one per line; with labels it calls
   `ops::set_columns`. Labels that become columns need not be defined. There is no command to
   clear the columns; `noted.toml` is the place for that.
 * `board mv` calls `ops::move_card`: `COLUMN` is a column label, `--unsorted` the Unsorted
   column; the card goes to the end of the ranked cards unless `--top`, `--before` or `--after`
-  (a card of that column) says otherwise. It changes no stage (D28).
+  (a card of that column) says otherwise. It builds the index and reads `noted.toml` once and
+  passes both (§5.4). It changes no stage (D28) and no other card; when no rank fits it says so
+  (`noted: error: no place between 01J… and 01J…; move one of them to the top or the end
+  first`).
 * `todo needs` calls `edit_stages(SetNeeds)`: STAGE and every NEEDED are `STAGE` arguments as
   above; with no NEEDED, STAGE waits for nothing. An unknown stage, the stage itself and a cycle
-  are refused (`noted: error: stage Draft would close a cycle: Draft, Review, Draft`).
+  are refused (`noted: error: stage Draft would close a cycle: Draft, Review, Draft`, the
+  witness of §5.2).
 * `todo note` calls `edit_stages(SetNote)`. With `TEXT` that is the note (`""` removes it).
   Without `TEXT` the editor of `edit` opens on the current note in a temporary file; on exit the
   file's text is saved against the item's hash captured before, and a stale save keeps the draft
   as for `edit`.
-* `todo set` and `todo tick` refuse a waiting stage, naming what it waits for (`noted: error:
-  stage Send welcome mail waits for Request Okta PAM OPA and Provision Slurm account`).
+* `todo set` and `todo tick` refuse to give a waiting stage any status but `not_started`,
+  naming what it waits for (`noted: error: stage Send welcome mail waits for Request Okta PAM
+  OPA and Provision Slurm account`); setting it back to `not_started` is allowed.
   **Changed (v1.2):** `tick` without `STAGE` finishes `Todo::next_stage` (§4.3), which skips
   waiting stages; when every unfinished stage waits it refuses as above.
 * `show` lists after each stage what it needs (`needs: Draft, Data`), marks a waiting stage
   `waiting` and prints a stage note of several lines indented below its stage; its JSON gains
   `needs` (ids) and `waiting` per stage and `rank`. The stage list is in list order (§4.3).
 * `workflow stages` prints the stages of the workflow in order: number, `id` (or `-`), name and
-  `needs` by id. `workflow stage` calls `ops::edit_workflow`; `N`, `M` and `TO` are 1-based
-  stage numbers, a template `id` or a unique name prefix, turned into the 0-based indexes of
-  `WorkflowEdit`. `describe` without `TEXT` opens the editor like `todo note`. Existing todos
-  do not change (D8).
-* `doctor` also lists dangling `needs`, cycles and started waiting stages (§4.3), and todos
-  with more than one column label (§7.3); `--fix` changes none of them, because which edge or
-  label to drop is the user's choice.
+  `needs` by id. `workflow stage` calls `ops::edit_workflow`; `N` and `M` are 1-based stage
+  numbers, a template `id` or a unique name prefix, turned into `StageKey::Id` for a stage
+  that has an id and `StageKey::Row` otherwise; `TO` is a 1-based number. `describe` without
+  `TEXT` opens the editor like `todo note`. Existing todos do not change (D8).
+* `doctor` also lists, per todo, the diagnostics of `graph::diagnose` (§4.2: dangling,
+  self and repeated needs, too many needs, cycle groups, started waiting stages), todos with
+  more than one column label (§7.3) and every doc that needs schema 2 under a schema 1
+  `noted.toml` (§4.7). `--fix` raises such an inconsistent store to schema 2 (one hash-checked
+  write of `noted.toml`) and changes none of the other findings, because which edge or label
+  to drop is the user's choice; each is repaired by the ordinary op on that todo.
 * `init` writes the schema 2 `noted.toml` of §4.5, with the four columns and their labels.
 
 ---------------------------------------------------------------------------------------------------
