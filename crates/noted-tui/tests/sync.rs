@@ -176,7 +176,16 @@ fn sync_hints_follow_the_selected_row() {
             .trim()
             .to_string()
     };
+    let check_help = |state: &State, can_open: bool| {
+        let mut state = state.clone();
+        update(&mut state, ch('?'));
+        let help = render_to_string(&state, 100, 64);
+        assert!(help.contains("Help: Sync"));
+        assert_eq!(help.contains("Enter: open"), can_open);
+        assert_eq!(help.contains("R: restore the parked version"), can_open);
+    };
     assert_eq!(hints(&state), "esc back · ? help");
+    check_help(&state, false);
     fake.status.remote = Some("https://notes.example".into());
     state.shared.sync = SyncIndicator::Unknown;
     fake.status.parked = vec![parked("draft")];
@@ -185,6 +194,7 @@ fn sync_hints_follow_the_selected_row() {
         hints(&state),
         "u sync · enter show · R restore · esc back · ? help"
     );
+    check_help(&state, true);
     fake.result = Ok(SyncReport {
         recovery: ["recovered".into()].into(),
         ..Default::default()
@@ -192,6 +202,7 @@ fn sync_hints_follow_the_selected_row() {
     fake.send(&mut state, ch('u'));
     fake.send(&mut state, key(KeyCode::Down));
     assert_eq!(hints(&state), "u sync · esc back · ? help");
+    check_help(&state, false);
 }
 
 #[test]
