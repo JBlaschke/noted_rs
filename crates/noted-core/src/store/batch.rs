@@ -69,7 +69,7 @@ impl Store {
             self.check_schema(
                 mutations
                     .iter()
-                    .filter_map(|(doc, bytes)| bytes.map(|b| (doc.path, b))),
+                    .filter_map(|(doc, bytes)| bytes.map(|b| (doc, b))),
             )?;
             if let [(doc, bytes)] = mutations.as_slice() {
                 return Ok(Some(vec![doc.apply(self, journal, file, *bytes, actor)?]));

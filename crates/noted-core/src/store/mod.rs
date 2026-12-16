@@ -457,7 +457,7 @@ impl Store {
                 bytes.map(Hash::of),
                 &mut fsio::ExactNames::default(),
             )?;
-            self.check_schema(bytes.map(|b| (path, b)))?;
+            self.check_schema(bytes.map(|b| (&checked, b)))?;
             checked.apply(self, journal, file, bytes, actor)
         })
     }
@@ -504,7 +504,7 @@ impl Store {
         self.validate_mutation(path, bytes.as_deref())?;
         self.transaction(|journal, file| {
             let checked = self.check_doc(path, expect, result, &mut fsio::ExactNames::default())?;
-            self.check_schema(bytes.as_deref().map(|b| (path, b)))?;
+            self.check_schema(bytes.as_deref().map(|b| (&checked, b)))?;
             let change = checked.apply_with(self, journal, file, actor, |dest| {
                 if let Some(hash) = result {
                     if let Some(parent) = dest.parent() {
@@ -558,6 +558,7 @@ impl Store {
                 "a differently spelled entry occupies this path",
             ));
         }
+        let mut prior_schema = None;
         if path.kind() == DocKind::Config
             && write_hash.is_some()
             && let Some(mut marker) = existing
@@ -566,13 +567,14 @@ impl Store {
             // Validate the same marker descriptor that satisfied the hash precondition.
             marker.rewind()?;
             match fsio::read_bytes(marker) {
-                Ok(bytes)
-                    if StoreConfig::parse(&bytes).is_ok_and(|old| old.id != self.inner.id) =>
-                {
-                    return Err(invalid(path, "store id cannot change"));
+                Ok(bytes) => {
+                    if StoreConfig::parse(&bytes).is_ok_and(|old| old.id != self.inner.id) {
+                        return Err(invalid(path, "store id cannot change"));
+                    }
+                    prior_schema = declared_schema(&bytes);
                 }
                 // A damaged current config can still be repaired with validated bytes.
-                Ok(_) | Err(StoreError::TooLarge { .. }) => (),
+                Err(StoreError::TooLarge { .. }) => (),
                 Err(error) => return Err(error),
             }
         }
@@ -581,6 +583,7 @@ impl Store {
             dest,
             current,
             proposed: write_hash,
+            prior_schema,
         })
     }
 
@@ -683,6 +686,7 @@ impl Store {
 }
 
 struct CheckedDoc<'a> {
+    prior_schema: Option<u32>,
     path: &'a DocPath,
     dest: Option<PathBuf>,
     current: Option<Hash>,
@@ -760,21 +764,22 @@ fn invalid(path: &DocPath, reason: impl std::fmt::Display) -> StoreError {
     }
 }
 
+// Even a marker whose other fields are damaged can declare a schema.
+fn declared_schema(bytes: &[u8]) -> Option<u32> {
+    #[derive(Deserialize)]
+    struct Header {
+        schema: u32,
+    }
+    let text = crate::workflow::utf8_text(bytes).ok()?;
+    Some(toml::from_str::<Header>(text).ok()?.schema)
+}
+
 pub(crate) fn parse_config(bytes: &[u8]) -> Result<StoreConfig, StoreError> {
     StoreConfig::parse(bytes).map_err(|err| {
-        // The model reports all config errors as FormatError. Identify version skew without
-        // depending on its diagnostic text or on the other schema's fields.
-        #[derive(Deserialize)]
-        struct Header {
-            schema: u32,
-        }
-        if let Ok(text) = crate::workflow::utf8_text(bytes)
-            && let Ok(header) = toml::from_str::<Header>(text)
-            && !(crate::config::MIN_SCHEMA..=crate::config::SCHEMA).contains(&header.schema)
+        if let Some(found) = declared_schema(bytes)
+            && !(crate::config::MIN_SCHEMA..=crate::config::SCHEMA).contains(&found)
         {
-            return StoreError::Schema {
-                found: header.schema,
-            };
+            return StoreError::Schema { found };
         }
         invalid(&DocPath::config(), err)
     })
@@ -859,47 +864,32 @@ impl Store {
     // Called after all preconditions hold, before staging any mutations, under the writer lock.
     fn check_schema<'a>(
         &self,
-        writes: impl IntoIterator<Item = (&'a DocPath, &'a [u8])>,
+        writes: impl IntoIterator<Item = (&'a CheckedDoc<'a>, &'a [u8])>,
     ) -> Result<(), StoreError> {
         let mut proposed = None;
         let mut needs_two = None;
-        for (path, bytes) in writes {
-            if path.kind() == DocKind::Config {
-                proposed = Some(parse_config(bytes)?.schema);
+        for (doc, bytes) in writes {
+            if doc.path.kind() == DocKind::Config {
+                let to = parse_config(bytes)?.schema;
+                if let Some(from) = doc.prior_schema
+                    && from > to
+                {
+                    return Err(StoreError::SchemaDown { from, to });
+                }
+                proposed = Some(to);
             }
-            if required_schema(path, bytes) > crate::config::MIN_SCHEMA {
-                needs_two.get_or_insert(path);
+            if required_schema(doc.path, bytes) > crate::config::MIN_SCHEMA {
+                needs_two.get_or_insert(doc.path);
             }
         }
-        let schema = if let Some(to) = proposed {
-            // Preserve the v1.1 repair of a missing or unreadable marker. Even a marker
-            // whose other fields are damaged can still declare its schema.
-            #[derive(Deserialize)]
-            struct Header {
-                schema: u32,
-            }
-            let current = match self.read(&DocPath::config()) {
-                Ok(Some((b, _))) => crate::workflow::utf8_text(&b)
-                    .ok()
-                    .and_then(|s| toml::from_str::<Header>(s).ok()),
-                Ok(None) | Err(StoreError::TooLarge { .. }) => None,
-                Err(e) => return Err(e),
+        if let Some(path) = needs_two {
+            let schema = match proposed {
+                Some(to) => to,
+                None => self.config()?.schema,
             };
-            if let Some(Header { schema: from }) = current
-                && from > to
-            {
-                return Err(StoreError::SchemaDown { from, to });
+            if schema == crate::config::MIN_SCHEMA {
+                return Err(StoreError::NeedsSchema { path: path.clone() });
             }
-            to
-        } else if needs_two.is_some() {
-            self.config()?.schema
-        } else {
-            return Ok(());
-        };
-        if schema == crate::config::MIN_SCHEMA
-            && let Some(path) = needs_two
-        {
-            return Err(StoreError::NeedsSchema { path: path.clone() });
         }
         Ok(())
     }
