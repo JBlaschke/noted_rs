@@ -1,5 +1,8 @@
 use StageStatus::*;
-use noted_core::graph::{cycle_groups, effective_needs, waiting_for};
+use noted_core::graph::{
+    Diagnostic, Refusal, check_change, cycle_groups, diagnose, effective_needs, waiting_for,
+};
+use noted_core::limits::MAX_STAGE_NEEDS;
 use noted_core::{Progress, Stage, StageStatus, Todo, TodoState};
 
 fn stage(id: &str, status: StageStatus, needs: &[&str]) -> Stage {
@@ -107,4 +110,229 @@ fn long_chain_uses_no_recursive_graph_walk() {
     assert!(cycle_groups(&todo).is_empty());
     todo.stages[4999].needs.push("0".into());
     assert_eq!(cycle_groups(&todo), [(0..5000).collect::<Vec<_>>()]);
+}
+
+#[test]
+fn t3_damage_can_be_repaired_independently_and_in_sequence() {
+    let original = Todo::new(
+        None,
+        vec![
+            stage("Drain", Done, &["zzzzzz"]),
+            stage("Reinstall", InProgress, &["Test"]),
+            stage("Test", NotStarted, &["Reinstall"]),
+        ],
+    );
+    let dangling = Diagnostic::DanglingNeed {
+        stage: "Drain".into(),
+        need: "zzzzzz".into(),
+    };
+    let started = Diagnostic::StartedWhileWaiting {
+        stage: "Reinstall".into(),
+    };
+    let cycle = Diagnostic::Cycle {
+        stages: vec!["Reinstall".into(), "Test".into()],
+    };
+    assert_eq!(
+        diagnose(&original),
+        [dangling.clone(), started.clone(), cycle.clone()]
+    );
+    assert_eq!(original.next_stage(), original.stage("Reinstall"));
+    assert!(original.is_active());
+    assert!(!original.is_blocked());
+    assert_eq!(
+        original.progress(),
+        Progress {
+            done: 1,
+            total: 3,
+            in_progress: 1,
+            blocked: 0
+        }
+    );
+    let mut reordered = original.clone();
+    reordered.stages.reverse();
+    reordered.stages[1].name = "renamed".into();
+    assert_eq!(check_change(Some(&original), &original), Ok(()));
+    assert_eq!(check_change(Some(&original), &reordered), Ok(()));
+
+    for order in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
+        let mut todo = original.clone();
+        for repair in order {
+            let mut new = todo.clone();
+            match repair {
+                0 => new.stages[0].needs.clear(),
+                1 => new.stages[2].needs.clear(),
+                _ => new.stages[1].status = NotStarted,
+            }
+            assert_eq!(check_change(Some(&todo), &new), Ok(()));
+            let mut expected = Vec::new();
+            if !new.stages[0].needs.is_empty() {
+                expected.push(dangling.clone());
+            }
+            if new.stages[1].status == InProgress {
+                expected.push(started.clone());
+            }
+            if !new.stages[2].needs.is_empty() {
+                expected.push(cycle.clone());
+            }
+            assert_eq!(diagnose(&new), expected);
+            todo = new;
+        }
+    }
+    let mut other_edge = original.clone();
+    other_edge.stages[1].needs.clear();
+    assert_eq!(check_change(Some(&original), &other_edge), Ok(()));
+    assert_eq!(diagnose(&other_edge), [dangling]);
+}
+
+#[test]
+fn status_lock_uses_final_graph_on_create_edit_reset_and_reopen() {
+    let original = Todo::new(
+        None,
+        vec![
+            stage("use", NotStarted, &[]),
+            stage("make", NotStarted, &[]),
+        ],
+    );
+    for status in StageStatus::ALL {
+        let mut new = original.clone();
+        new.stages[0].needs.push("make".into());
+        new.stages[0].status = status;
+        let expected = if status == NotStarted {
+            Ok(())
+        } else {
+            Err(Refusal::Waiting {
+                stage: "use".into(),
+                waits_for: vec!["make".into()],
+            })
+        };
+        assert_eq!(check_change(None, &new), expected);
+        assert_eq!(check_change(Some(&original), &new), expected);
+        let mut finished = new.clone();
+        finished.stages[1].status = Done;
+        assert_eq!(check_change(Some(&original), &finished), Ok(()));
+        assert_eq!(check_change(Some(&finished), &new), Ok(()));
+        for other in StageStatus::ALL {
+            let mut changed = new.clone();
+            changed.stages[0].status = other;
+            assert_eq!(
+                check_change(Some(&new), &changed).is_ok(),
+                other == status || other == NotStarted
+            );
+        }
+    }
+    let todo = Todo::new(
+        None,
+        vec![stage("x", Done, &["y"]), stage("y", Skipped, &["x"])],
+    );
+    assert_eq!(todo.state, TodoState::Done);
+    assert_eq!(todo.next_stage(), None);
+    assert_eq!(
+        check_change(None, &todo),
+        Err(Refusal::Waiting {
+            stage: "x".into(),
+            waits_for: vec!["y".into()]
+        })
+    );
+}
+
+#[test]
+fn raw_needs_report_damage_without_normalizing_or_locking_old_bytes() {
+    let mut todo = Todo::new(
+        None,
+        vec![
+            stage("s", NotStarted, &["missing", "s", "missing", "p", "p"]),
+            stage("p", Done, &[]),
+        ],
+    );
+    let bad = Refusal::UnknownNeed {
+        stage: "s".into(),
+        need: "missing".into(),
+    };
+    assert_eq!(check_change(None, &todo), Err(bad));
+    assert_eq!(
+        diagnose(&todo),
+        [
+            Diagnostic::DanglingNeed {
+                stage: "s".into(),
+                need: "missing".into()
+            },
+            Diagnostic::SelfNeed { stage: "s".into() },
+            Diagnostic::RepeatedNeed {
+                stage: "s".into(),
+                need: "missing".into()
+            },
+            Diagnostic::RepeatedNeed {
+                stage: "s".into(),
+                need: "p".into()
+            },
+        ]
+    );
+    let damaged = todo.clone();
+    todo.stages[0].needs.retain(|s| s != "missing");
+    assert_eq!(check_change(Some(&damaged), &todo), Ok(()));
+    assert_eq!(
+        check_change(None, &todo),
+        Err(Refusal::UnknownNeed {
+            stage: "s".into(),
+            need: "s".into()
+        })
+    );
+    // The raw entry bound is independent of whether two entries make one edge.
+    todo.stages[0].needs = vec!["p".into(); MAX_STAGE_NEEDS];
+    assert_eq!(check_change(None, &todo), Ok(()));
+    let mut over = todo.clone();
+    over.stages[0].needs.push("p".into());
+    let limit = Diagnostic::TooManyNeeds {
+        stage: "s".into(),
+        count: MAX_STAGE_NEEDS + 1,
+    };
+    assert_eq!(diagnose(&over).last(), Some(&limit));
+    assert_eq!(effective_needs(&over, "s"), ["p"]);
+    assert_eq!(
+        check_change(Some(&todo), &over),
+        Err(Refusal::TooManyNeeds { stage: "s".into() })
+    );
+    assert_eq!(check_change(Some(&over), &over), Ok(()));
+    assert_eq!(check_change(Some(&over), &todo), Ok(()));
+    assert_eq!(over.stages[0].needs.len(), MAX_STAGE_NEEDS + 1);
+}
+
+#[test]
+fn witness_is_shortest_then_list_order_for_first_new_closing_edge() {
+    let old = Todo::new(
+        None,
+        vec![
+            stage("oldA", NotStarted, &["oldB"]),
+            stage("oldB", NotStarted, &["oldA"]),
+            stage("source", NotStarted, &["irrelevant"]),
+            stage("target", NotStarted, &["short2", "short1", "long"]),
+            stage("long", NotStarted, &["detour"]),
+            stage("short1", NotStarted, &["source"]),
+            stage("short2", NotStarted, &["source"]),
+            stage("detour", NotStarted, &["source"]),
+            stage("other", NotStarted, &["source"]),
+            stage("irrelevant", NotStarted, &[]),
+        ],
+    );
+    let mut new = old.clone();
+    new.stages[2]
+        .needs
+        .extend(["other".into(), "target".into()]);
+    new.stages[9].needs.push("missing".into());
+    assert_eq!(
+        check_change(Some(&old), &new),
+        Err(Refusal::Cycle {
+            stages: ["source", "target", "short1", "source"]
+                .map(String::from)
+                .to_vec()
+        })
+    );
+    new.stages.swap(0, 9);
+    assert_eq!(
+        check_change(Some(&old), &new),
+        Err(Refusal::UnknownNeed {
+            stage: "irrelevant".into(),
+            need: "missing".into()
+        })
+    );
 }

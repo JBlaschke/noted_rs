@@ -1,9 +1,9 @@
 // Stub of WP-101a: WP-104 implements tracker_links, layout and Layout::position.
 #![allow(unused_variables, dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::{Entry, Index, ItemId, Stage, Todo};
+use crate::{Entry, Index, ItemId, Stage, StageStatus, Todo, limits::MAX_STAGE_NEEDS};
 
 fn stage_ids(stages: &[Stage]) -> HashMap<&str, usize> {
     let mut ids = HashMap::with_capacity(stages.len());
@@ -65,7 +65,7 @@ impl<'a> StageGraph<'a> {
                 .any(|&t| !self.stages[t].status.is_finished())
     }
 
-    fn waiters_for(&self, i: usize) -> Vec<&'a Stage> {
+    fn waits_for(&self, i: usize) -> Vec<&'a Stage> {
         let mut waits = vec![false; self.stages.len()];
         for &target in &self.needs[i] {
             waits[target] = !self.stages[target].status.is_finished();
@@ -157,7 +157,7 @@ pub fn waiting_for<'a>(todo: &'a Todo, stage: &str) -> Vec<&'a Stage> {
     graph
         .ids
         .get(stage)
-        .map(|&i| graph.waiters_for(i))
+        .map(|&i| graph.waits_for(i))
         .unwrap_or_default()
 }
 /// Cyclic groups of stages, indexed in list order.
@@ -190,7 +190,45 @@ pub enum Diagnostic {
 }
 /// Reports dependency problems without modifying the todo.
 pub fn diagnose(todo: &Todo) -> Vec<Diagnostic> {
-    todo!()
+    let graph = StageGraph::new(&todo.stages);
+    let mut problems = Vec::new();
+    for (i, stage) in todo.stages.iter().enumerate() {
+        let mut seen = HashSet::new();
+        for need in &stage.needs {
+            if !seen.insert(need) {
+                problems.push(Diagnostic::RepeatedNeed {
+                    stage: stage.id.clone(),
+                    need: need.clone(),
+                });
+            } else if need == &stage.id {
+                problems.push(Diagnostic::SelfNeed {
+                    stage: stage.id.clone(),
+                });
+            } else if !graph.ids.contains_key(need.as_str()) {
+                problems.push(Diagnostic::DanglingNeed {
+                    stage: stage.id.clone(),
+                    need: need.clone(),
+                });
+            }
+        }
+        if stage.needs.len() > MAX_STAGE_NEEDS {
+            problems.push(Diagnostic::TooManyNeeds {
+                stage: stage.id.clone(),
+                count: stage.needs.len(),
+            });
+        }
+        if stage.status != StageStatus::NotStarted && graph.is_waiting(i) {
+            problems.push(Diagnostic::StartedWhileWaiting {
+                stage: stage.id.clone(),
+            });
+        }
+    }
+    for group in graph.groups {
+        problems.push(Diagnostic::Cycle {
+            stages: group.iter().map(|&i| todo.stages[i].id.clone()).collect(),
+        });
+    }
+    problems
 }
 /// A forbidden transition between two versions of a todo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,7 +250,88 @@ pub enum Refusal {
 }
 /// Checks the stage lock for a create or an edit.
 pub fn check_change(old: Option<&Todo>, new: &Todo) -> Result<(), Refusal> {
-    todo!()
+    let before = old.map_or(&[][..], |todo| todo.stages.as_slice());
+    let old_ids = stage_ids(before);
+    let graph = StageGraph::new(&new.stages);
+    for (i, stage) in new.stages.iter().enumerate() {
+        // A duplicated id still denotes only its first stage. Item validation owns
+        // the refusal for the duplicate itself.
+        if graph.ids[stage.id.as_str()] != i {
+            continue;
+        }
+        let previous = old_ids.get(stage.id.as_str()).map(|&p| &before[p]);
+        if stage.status != StageStatus::NotStarted
+            && previous.map(|s| s.status) != Some(stage.status)
+            && graph.is_waiting(i)
+        {
+            return Err(Refusal::Waiting {
+                stage: stage.id.clone(),
+                waits_for: graph.waits_for(i).iter().map(|s| s.id.clone()).collect(),
+            });
+        }
+        let old_needs = previous.map_or(&[][..], |s| s.needs.as_slice());
+        if old_needs == stage.needs {
+            continue;
+        }
+        let existing: HashSet<_> = old_needs.iter().collect();
+        for need in &stage.needs {
+            if !existing.contains(need)
+                && (need == &stage.id || !graph.ids.contains_key(need.as_str()))
+            {
+                return Err(Refusal::UnknownNeed {
+                    stage: stage.id.clone(),
+                    need: need.clone(),
+                });
+            }
+        }
+        if stage.needs.len() > MAX_STAGE_NEEDS && stage.needs.len() > old_needs.len() {
+            return Err(Refusal::TooManyNeeds {
+                stage: stage.id.clone(),
+            });
+        }
+        if let Some(group) = graph.group_of[i] {
+            for &target in &graph.needs[i] {
+                if graph.group_of[target] == Some(group)
+                    && !existing.contains(&new.stages[target].id)
+                {
+                    return Err(Refusal::Cycle {
+                        stages: cycle_witness(&graph, i, target),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// The edge from source to target is in an SCC, so BFS from target reaches source.
+fn cycle_witness(graph: &StageGraph<'_>, source: usize, target: usize) -> Vec<String> {
+    let mut parents = vec![None; graph.stages.len()];
+    parents[target] = Some(target);
+    let mut queue = VecDeque::from([target]);
+    while let Some(i) = queue.pop_front() {
+        if i == source {
+            break;
+        }
+        for &next in &graph.needs[i] {
+            if parents[next].is_none() {
+                parents[next] = Some(i);
+                queue.push_back(next);
+            }
+        }
+    }
+    let mut chain = vec![graph.stages[source].id.clone()];
+    let mut node = source;
+    while let Some(parent) = parents[node] {
+        if node == target {
+            break;
+        }
+        chain.push(graph.stages[parent].id.clone());
+        node = parent;
+    }
+    chain.push(graph.stages[source].id.clone());
+    chain.reverse();
+    chain
 }
 /// The direct todo neighbours of an item, borrowed from the index.
 #[derive(Debug, Clone, PartialEq, Eq)]
