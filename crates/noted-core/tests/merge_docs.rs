@@ -1080,6 +1080,18 @@ fn adjacent_note_line_edits_combine_in_either_order_but_the_body_keeps_diffy() {
 }
 
 #[test]
+fn surrounding_lines_identify_repeated_note_lines() {
+    for field in NOTE_FIELDS {
+        field.check(
+            Some("intro\nalpha\nbeta\n\nend"),
+            Some("intro\n\nbeta\n\nend"),
+            Some("intro\nalpha\nBETA\n\nend"),
+            Some("intro\n\nBETA\n\nend"),
+        );
+    }
+}
+
+#[test]
 fn interleaved_note_edits_retain_line_endings_indentation_and_spaces() {
     for field in NOTE_FIELDS {
         field.check(

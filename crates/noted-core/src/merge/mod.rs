@@ -118,23 +118,34 @@ fn lines_with_offsets(text: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
-// Use every line that occurs on both sides as an anchor, or decline this alignment.
-// If both sequences of shared lines match (including multiplicity), their pairing
-// is the unique longest common subsequence. Only the gaps between them changed.
+// Dropping lines with no possible partner leaves exactly the same index-pair
+// alignments. Keep their original byte offsets so the gaps retain their exact text.
 fn anchored_edits<'a>(
     base: &str,
     base_lines: &HashSet<&str>,
     side: &'a str,
 ) -> Option<Vec<LineEdit<'a>>> {
     let side_lines: HashSet<_> = side.split_inclusive('\n').collect();
-    let mut anchors = lines_with_offsets(side).filter(|(_, line)| base_lines.contains(line));
+    let old: Vec<_> = lines_with_offsets(base)
+        .filter(|(_, line)| side_lines.contains(line))
+        .collect();
+    let new: Vec<_> = lines_with_offsets(side)
+        .filter(|(_, line)| base_lines.contains(line))
+        .collect();
+    let partners = if old.iter().map(|p| p.1).eq(new.iter().map(|p| p.1)) {
+        // All shared occurrences match in order (including zero for wholesale
+        // replacements). Every maximum alignment must use every one of them.
+        None
+    } else {
+        Some(unique_partners(&old, &new)?)
+    };
     let mut edits = Vec::new();
     let (mut b, mut s) = (0, 0);
-    for (offset, line) in lines_with_offsets(base).filter(|(_, line)| side_lines.contains(line)) {
-        let (side_offset, matched) = anchors.next()?;
-        if matched != line {
-            return None;
-        }
+    for (i, (offset, line)) in old.into_iter().enumerate() {
+        let Some(j) = partners.as_ref().map_or(Some(i), |p| p[i]) else {
+            continue;
+        };
+        let side_offset = new[j].0;
         if b != offset || s != side_offset {
             edits.push(LineEdit {
                 base: b..offset,
@@ -144,9 +155,6 @@ fn anchored_edits<'a>(
         b = offset + line.len();
         s = side_offset + line.len();
     }
-    if anchors.next().is_some() {
-        return None;
-    }
     if b != base.len() || s != side.len() {
         edits.push(LineEdit {
             base: b..base.len(),
@@ -154,6 +162,52 @@ fn anchored_edits<'a>(
         });
     }
     Some(edits)
+}
+
+// Ask Myers for one maximum alignment; its choice of edit script alone cannot
+// tell us which physical line survived. Request full context to enumerate its pairs.
+fn unique_partners(old: &[(usize, &str)], new: &[(usize, &str)]) -> Option<Vec<Option<usize>>> {
+    let original: String = old.iter().map(|p| p.1).collect();
+    let modified: String = new.iter().map(|p| p.1).collect();
+    let patch = diffy::DiffOptions::new()
+        .set_context_len(old.len().max(new.len()))
+        .create_patch(&original, &modified);
+    let mut partners = Vec::with_capacity(old.len());
+    let mut j = 0;
+    let mut matches = 0;
+    for line in patch.hunks().iter().flat_map(|h| h.lines()) {
+        match line {
+            diffy::Line::Context(_) => {
+                partners.push(Some(j));
+                j += 1;
+                matches += 1;
+            }
+            diffy::Line::Delete(_) => partners.push(None),
+            diffy::Line::Insert(_) => j += 1,
+        }
+    }
+
+    // A competing alignment of length L skips at most old.len()-L old and
+    // new.len()-L new lines. Every prefix of its path is inside that diagonal
+    // band. For each prefix maximize (matched pairs, used a non-candidate pair):
+    // different skip orders with the same pairs are not different alignments.
+    let mut row = vec![(0, false); new.len() + 1];
+    for (i, (_, line)) in old.iter().enumerate() {
+        let start = (i + 1).saturating_sub(old.len() - matches).max(1);
+        let end = (i + 1 + new.len() - matches).min(new.len());
+        let mut diagonal = row[start - 1];
+        let mut left = (0, false);
+        for col in start..=end {
+            let above = row[col];
+            left = left.max(above);
+            if *line == new[col - 1].1 {
+                left = left.max((diagonal.0 + 1, diagonal.1 || partners[i] != Some(col - 1)));
+            }
+            row[col] = left;
+            diagonal = above;
+        }
+    }
+    (row[new.len()] == (matches, false)).then_some(partners)
 }
 
 fn note_lines(base: &str, local: &str, remote: &str) -> Option<String> {
