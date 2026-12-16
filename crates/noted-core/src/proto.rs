@@ -10,6 +10,12 @@ pub use crate::store::{Change, ChangePage};
 
 /// The protocol version this code speaks.
 pub const PROTOCOL: u32 = 1;
+/// Request header advertising the highest supported schema.
+pub const SCHEMA_HEADER: &str = "Noted-Schema";
+fn one() -> u32 {
+    // v1.1 adapter: WP-106b replaces this body.
+    1
+}
 /// The path prefix of the API.
 pub const API_PREFIX: &str = "/api/v1";
 
@@ -24,6 +30,9 @@ pub struct Info {
     pub name: String,
     /// The schema of the store.
     pub schema: u32,
+    /// Highest schema supported by the server.
+    #[serde(default = "one")]
+    pub max_schema: u32,
     /// The sequence number of its newest change.
     pub seq: u64,
     /// The version of the server binary.

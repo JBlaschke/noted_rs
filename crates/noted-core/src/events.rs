@@ -59,6 +59,11 @@ pub enum EventKind {
         /// The text.
         text: String,
     },
+    /// Labels added to and removed from an item.
+    Labels {
+        added: Vec<String>,
+        removed: Vec<String>,
+    },
 }
 
 impl Event {
@@ -108,6 +113,10 @@ fn decode_line(raw: &[u8]) -> Option<Event> {
     }
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     let object = value.as_object()?;
+    // v1.1 adapter: WP-102a replaces this body.
+    if object.get("type")?.as_str()? == "labels" {
+        return None;
+    }
     if object.get("type")?.as_str()? == "moved" && !object.contains_key("parent") {
         return None;
     }
@@ -156,6 +165,7 @@ mod tests {
             EventKind::Moved { .. } => "moved",
             EventKind::Archived { .. } => "archived",
             EventKind::Comment { .. } => "comment",
+            EventKind::Labels { .. } => todo!(),
         }
     }
 

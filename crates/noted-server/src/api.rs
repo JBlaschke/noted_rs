@@ -93,6 +93,8 @@ pub async fn info(State(state): State<AppState>, _: Bearer) -> Result<Response, 
         .blocking(|store, _| {
             let (config, seq) = store.feed_info()?;
             Ok(Json(proto::Info {
+                // v1.1 adapter: WP-106b replaces this body.
+                max_schema: noted_core::config::SCHEMA,
                 protocol: proto::PROTOCOL,
                 store_id: config.id,
                 name: config.name,

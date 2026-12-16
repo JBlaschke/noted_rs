@@ -16,8 +16,14 @@ pub const SIMPLE: &str = "simple";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageDef {
+    /// Stable template stage id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// The stage name, 1 to 200 characters.
     pub name: String,
+    /// Template prerequisite ids.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
     /// Optional help text, shown when the stage is selected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -41,6 +47,11 @@ const WORKFLOW_KEYS: &[&str] = &["name", "description", "stages"];
 const STAGE_KEYS: &[&str] = &["name", "description"];
 
 impl Workflow {
+    /// Whether these contents require schema 2.
+    pub fn needs_schema_2(&self) -> bool {
+        todo!()
+    }
+
     /// Reads a workflow file. Unknown keys are errors that name the key.
     pub fn parse(bytes: &[u8]) -> Result<Workflow, FormatError> {
         let text = utf8_text(bytes)?;
@@ -70,6 +81,9 @@ impl Workflow {
             name: "Simple".to_string(),
             description: None,
             stages: vec![StageDef {
+                // v1.1 adapter: WP-102a replaces this body.
+                id: None,
+                needs: vec![],
                 name: "Done".to_string(),
                 description: None,
             }],
@@ -90,6 +104,8 @@ impl Workflow {
                     }
                 };
                 Stage {
+                    // v1.1 adapter: WP-102a replaces this body.
+                    needs: vec![],
                     id,
                     name: def.name.clone(),
                     status: StageStatus::NotStarted,
@@ -375,6 +391,9 @@ name = "Provision Slurm account"
             description: None,
             stages: (0..300)
                 .map(|i| StageDef {
+                    // v1.1 adapter: WP-102a replaces this body.
+                    id: None,
+                    needs: vec![],
                     name: format!("stage {i}"),
                     description: None,
                 })

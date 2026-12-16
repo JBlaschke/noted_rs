@@ -100,6 +100,10 @@ pub struct ChangePage {
 /// Why a store call failed.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    #[error("{path} needs schema 2 and noted.toml states 1")]
+    NeedsSchema { path: DocPath },
+    #[error("cannot lower schema from {from} to {to}")]
+    SchemaDown { from: u32, to: u32 },
     /// The doc is not what the caller expected to replace.
     #[error("{path} was changed in the meantime")]
     Stale {
@@ -805,4 +809,15 @@ fn validate(path: &DocPath, bytes: &[u8]) -> Result<Option<ItemId>, StoreError> 
         }
     }
     Ok(None)
+}
+
+/// Lowest schema that can hold the document.
+pub fn required_schema(_path: &DocPath, _bytes: &[u8]) -> u32 {
+    todo!()
+}
+impl Store {
+    /// Documents requiring a higher schema than the store declares.
+    pub fn inconsistent_docs(&self) -> Result<Vec<(DocPath, Hash)>, StoreError> {
+        todo!()
+    }
 }

@@ -1,6 +1,6 @@
 //! Glyphs and styles, in the Unicode and the ASCII form (§9).
 
-use noted_core::{BoardState, Entry, Kind, StageStatus};
+use noted_core::{Entry, Kind, StageStatus, WorkState};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
@@ -227,20 +227,20 @@ impl Theme {
     }
 
     /// The state glyph and colour used wherever a board todo appears.
-    pub fn todo(&self, state: BoardState) -> Span<'static> {
+    pub fn todo(&self, state: WorkState) -> Span<'static> {
         let status = match state {
-            BoardState::Done => StageStatus::Done,
-            BoardState::Cancelled => StageStatus::Skipped,
-            BoardState::Blocked => StageStatus::Blocked,
-            BoardState::InProgress => StageStatus::InProgress,
-            BoardState::NotStarted => StageStatus::NotStarted,
+            WorkState::Done => StageStatus::Done,
+            WorkState::Cancelled => StageStatus::Skipped,
+            WorkState::Blocked => StageStatus::Blocked,
+            WorkState::InProgress => StageStatus::InProgress,
+            WorkState::NotStarted => StageStatus::NotStarted,
         };
         Span::styled(self.stage(status), self.status(status))
     }
 
     /// The single identifying glyph of an indexed item.
     pub fn glyph(&self, entry: &Entry) -> Span<'static> {
-        noted_core::board_state(entry)
+        noted_core::work_state(entry)
             .map_or_else(|| Span::raw(self.kind(entry.kind)), |s| self.todo(s))
     }
 

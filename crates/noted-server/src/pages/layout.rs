@@ -139,7 +139,7 @@ pub fn progress(progress: Progress) -> Html {
     html! { @if progress.total != 0 { span.progress { progress value=(progress.done) max=(progress.total) {} " " (progress.done) "/" (progress.total) } } }
 }
 
-pub use noted_core::{BoardState, board_state};
+pub use noted_core::{WorkState, work_state};
 
 // Keep the words in native selects and column headings identical to their badges.
 struct Badge {
@@ -160,13 +160,13 @@ impl Badge {
         Self { tone, glyph, words }
     }
 
-    fn state(state: BoardState) -> Self {
+    fn state(state: WorkState) -> Self {
         match state {
-            BoardState::NotStarted => Self::stage(StageStatus::NotStarted),
-            BoardState::InProgress => Self::stage(StageStatus::InProgress),
-            BoardState::Blocked => Self::stage(StageStatus::Blocked),
-            BoardState::Done => Self::stage(StageStatus::Done),
-            BoardState::Cancelled => Self {
+            WorkState::NotStarted => Self::stage(StageStatus::NotStarted),
+            WorkState::InProgress => Self::stage(StageStatus::InProgress),
+            WorkState::Blocked => Self::stage(StageStatus::Blocked),
+            WorkState::Done => Self::stage(StageStatus::Done),
+            WorkState::Cancelled => Self {
                 tone: "warn",
                 glyph: "⊖",
                 words: "Cancelled",
@@ -185,7 +185,7 @@ pub fn stage_words(status: StageStatus) -> &'static str {
 }
 
 /// The human-readable todo state for a column heading.
-pub fn state_words(state: BoardState) -> &'static str {
+pub fn state_words(state: WorkState) -> &'static str {
     Badge::state(state).words
 }
 
@@ -195,7 +195,7 @@ pub fn stage_badge(status: StageStatus) -> Html {
 }
 
 /// Renders a todo's derived board state as a badge.
-pub fn state_badge(state: BoardState) -> Html {
+pub fn state_badge(state: WorkState) -> Html {
     Badge::state(state).render()
 }
 
@@ -211,7 +211,7 @@ pub fn kind_glyph(kind: Kind) -> Html {
 /// A linked title with its kind, state and subtree progress.
 pub fn item_ref(index: &Index, entry: &Entry) -> Html {
     html! { span.item-ref { (kind_glyph(entry.kind))
-        @if let Some(state) = board_state(entry) { (state_badge(state)) }
+        @if let Some(state) = work_state(entry) { (state_badge(state)) }
         a href={"/items/" (entry.id)} { (&entry.title) } (progress(index.rollup(&entry.id)))
     } }
 }

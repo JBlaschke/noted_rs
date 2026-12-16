@@ -543,15 +543,15 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
     let mut metadata = Vec::new();
     let mut line = Line::default();
     if let Some(entry) = index.get(&item.id)
-        && let Some(status) = noted_core::board_state(entry)
+        && let Some(status) = noted_core::work_state(entry)
     {
         line.push_span(theme.todo(status));
         let label = match status {
-            noted_core::BoardState::NotStarted => "not started",
-            noted_core::BoardState::InProgress => "in progress",
-            noted_core::BoardState::Blocked => "blocked",
-            noted_core::BoardState::Done => "done",
-            noted_core::BoardState::Cancelled => "cancelled",
+            noted_core::WorkState::NotStarted => "not started",
+            noted_core::WorkState::InProgress => "in progress",
+            noted_core::WorkState::Blocked => "blocked",
+            noted_core::WorkState::Done => "done",
+            noted_core::WorkState::Cancelled => "cancelled",
         };
         line.push_span(format!(" {label}"));
     }

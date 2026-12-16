@@ -259,7 +259,7 @@ pub(super) fn overview(
     html! { article.card.todo-preview data-item=(entry.id) {
         h2 { @if !board { (layout::kind_glyph(entry.kind)) " " } a href={"/items/" (entry.id)} { (&entry.title) } }
         div.todo-meta {
-            @if !board && let Some(state) = layout::board_state(entry) { (layout::state_badge(state)) }
+            @if !board && let Some(state) = layout::work_state(entry) { (layout::state_badge(state)) }
             (layout::progress(entry.progress))
             @if let Some(stage) = &todo.current_stage { span { (stage) } }
         }
@@ -517,7 +517,7 @@ fn submit_change(
                 }
                 @if matches!(reason, Rejection::Stale) { h2 { "Current version" }
                 @if let Some((item, hash)) = current { h3 { (&item.title) }
-                    @if let Some(todo) = &item.todo && todo.state == TodoState::Cancelled { (layout::state_badge(layout::BoardState::Cancelled)) }
+                    @if let Some(todo) = &item.todo && todo.state == TodoState::Cancelled { (layout::state_badge(layout::WorkState::Cancelled)) }
                     (stage_controls(user, item, *hash))
                 } @else { p { "item does not exist" } } }
             }

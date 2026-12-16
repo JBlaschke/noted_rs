@@ -67,7 +67,31 @@ pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(8);
 /// Interval of the keep-alive comment on SSE streams.
 pub const SSE_KEEP_ALIVE: Duration = Duration::from_secs(15);
 
+/// Maximum label definitions.
+pub const MAX_LABELS: usize = 64;
+/// Maximum configured board columns.
+pub const MAX_BOARD_COLUMNS: usize = 16;
+/// Maximum prerequisites of a stage.
+pub const MAX_STAGE_NEEDS: usize = 32;
+/// Maximum characters in a label description.
+pub const MAX_LABEL_DESCRIPTION_CHARS: usize = 200;
+/// Code bytes highlighted per page or editor draw.
+pub const HIGHLIGHT_MAX_BYTES: usize = 128 * 1024;
+/// Highlighting deadline for one page.
+pub const HIGHLIGHT_PAGE_TIME: Duration = Duration::from_millis(250);
+/// Longest line highlighted.
+pub const HIGHLIGHT_MAX_LINE_BYTES: usize = 4 * 1024;
+/// Highlighting deadline for one editor draw.
+pub const HIGHLIGHT_STEP_TIME: Duration = Duration::from_millis(8);
+
 /// Most undo groups the TUI editor keeps; the oldest go first.
 pub const EDITOR_HISTORY_STEPS: usize = 1000;
 /// Most bytes of removed and inserted text the TUI editor keeps for undo: 4 MiB.
 pub const EDITOR_HISTORY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum cards drawn per half-column.
+pub const BOARD_COLUMN_CARDS: usize = 50;
+/// Maximum stages and bends drawn in a graph.
+pub const GRAPH_MAX_NODES: usize = 200;
+/// Maximum plans for one operation.
+pub const MAX_PLAN_ATTEMPTS: usize = 5;

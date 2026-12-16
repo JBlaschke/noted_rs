@@ -8,10 +8,12 @@
 pub mod config;
 pub mod events;
 pub mod frontmatter;
+pub mod graph;
 pub mod hash;
 pub mod id;
 pub mod index;
 pub mod item;
+pub mod label;
 pub mod limits;
 pub mod merge;
 pub mod ops;
@@ -26,8 +28,8 @@ pub use config::BlobPolicy;
 pub use hash::{Hash, HashError, Hasher};
 pub use id::{IdError, ItemId, short_id};
 pub use index::{
-    BoardState, Entry, HitField, Index, RefError, SearchHit, TodoFilter, TodoSort, TodoSummary,
-    TodoView, Unreadable, board_state,
+    Entry, HitField, Index, RefError, SearchHit, TodoFilter, TodoSort, TodoSummary, TodoView,
+    Unreadable, WorkState, work_state,
 };
 pub use item::{FormatError, Item, Kind, Problem, Resource};
 pub use merge::{Conflict, Merged, merge3};

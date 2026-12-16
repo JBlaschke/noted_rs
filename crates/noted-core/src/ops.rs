@@ -5,7 +5,17 @@
 //! saw (`Entry::hash`); a doc that changed since gives `OpError::Store(StoreError::Stale)` and
 //! changes nothing. The `Change` an op returns is the one of the item file.
 
+mod schema;
+pub use schema::{load_config, raise_schema};
+mod stages;
+pub use stages::{edit_stages, set_resource_note};
+mod workflow;
+pub use workflow::edit_workflow;
+mod labels;
+pub use labels::{define_label, delete_label, rename_label, set_labels};
+mod board;
 use crate::position::PosKey;
+pub use board::{board_init, move_card, set_columns};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::events::{Event, EventKind};
@@ -85,6 +95,8 @@ pub enum DeleteMode {
 /// One change to the stage list of a todo. Stages are named by their id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StagesEdit {
+    /// Replace the prerequisites of one stage.
+    SetNeeds { stage: String, needs: Vec<String> },
     /// Add a stage (not started) after the stage `after`; `None` = at the end.
     Add {
         /// The name of the new stage.
@@ -136,6 +148,24 @@ pub struct NewResource {
 /// the store may already have committed the operation and its events.
 #[derive(Debug, thiserror::Error)]
 pub enum OpError {
+    #[error("stage {stage} waits for {}", .waits_for.join(" and "))]
+    Waiting {
+        stage: String,
+        waits_for: Vec<String>,
+    },
+    #[error("stage cycle: {}", .stages.join(" -> "))]
+    StageCycle { stages: Vec<String> },
+    #[error("unknown label {0}")]
+    UnknownLabel(String),
+    #[error("label {0} already exists")]
+    LabelExists(String),
+    #[error("{0} is not a column")]
+    NotAColumn(String),
+    #[error("no place between {before:?} and {after:?}")]
+    NoRank {
+        before: Option<ItemId>,
+        after: Option<ItemId>,
+    },
     /// The store refused; a stale `expect` is `StoreError::Stale`.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -1019,64 +1049,6 @@ pub fn set_stage(
     })
 }
 
-/// Adds, renames, annotates, moves or removes a stage.
-pub fn edit_stages(
-    store: &Store,
-    id: &ItemId,
-    edit: StagesEdit,
-    expect: Expect,
-    actor: &str,
-) -> Result<Change, OpError> {
-    change(store, id, expect, actor, |item| {
-        let at = item.updated;
-        match edit {
-            StagesEdit::Add { name, after } => {
-                let stage = Stage {
-                    id: fresh_id(item),
-                    name,
-                    status: StageStatus::NotStarted,
-                    note: None,
-                    updated: Some(at),
-                    extra: Default::default(),
-                };
-                let t = todo(item)?;
-                let i = match after {
-                    Some(s) => stage_index(*id, t, &s)? + 1,
-                    None => t.stages.len(),
-                };
-                t.stages.insert(i, stage);
-            }
-            StagesEdit::Rename { stage, name } => {
-                let t = todo(item)?;
-                let i = stage_index(*id, t, &stage)?;
-                t.stages[i].name = name;
-                t.stages[i].updated = Some(at);
-            }
-            StagesEdit::SetNote { stage, note } => {
-                let t = todo(item)?;
-                let i = stage_index(*id, t, &stage)?;
-                t.stages[i].note = note;
-                t.stages[i].updated = Some(at);
-            }
-            StagesEdit::Move { stage, to } => {
-                let t = todo(item)?;
-                let i = stage_index(*id, t, &stage)?;
-                let s = t.stages.remove(i);
-                t.stages.insert(to.min(t.stages.len()), s);
-            }
-            StagesEdit::Remove { stage } => {
-                let t = todo(item)?;
-                let i = stage_index(*id, t, &stage)?;
-                if t.stages.len() == 1 {
-                    return Err(OpError::LastStage);
-                }
-                t.stages.remove(i);
-            }
-        }
-        Ok(None)
-    })
-}
-
 /// Cancels a todo (`true`) or reopens it (`false`; the state is then derived again).
 pub fn set_cancelled(
     store: &Store,
@@ -1224,6 +1196,46 @@ pub fn save_workflow(
         .into_iter()
         .next()
         .ok_or_else(|| StoreError::Io(std::io::Error::other("missing workflow change")).into())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CardSlot {
+    Top,
+    End,
+    Before(ItemId),
+    After(ItemId),
+    Rank(Option<PosKey>),
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StageKey {
+    Id(String),
+    Row(usize),
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowEdit {
+    Add {
+        name: String,
+        after: Option<StageKey>,
+    },
+    Rename {
+        stage: StageKey,
+        name: String,
+    },
+    Describe {
+        stage: StageKey,
+        description: Option<String>,
+    },
+    SetNeeds {
+        stage: StageKey,
+        needs: Vec<StageKey>,
+    },
+    Move {
+        stage: StageKey,
+        to: usize,
+    },
+    Remove {
+        stage: StageKey,
+    },
 }
 
 #[cfg(test)]

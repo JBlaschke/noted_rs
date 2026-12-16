@@ -551,6 +551,7 @@ fn activity(store: &Store, item: &Item) -> Result<Html, PageError> {
                     EventKind::State {to,..} => { "Changed state to " (to) },
                     EventKind::Moved {..} => { "Moved item" },
                     EventKind::Archived {..} => { "Archived resource" },
+                    EventKind::Labels {..} => { @let () = todo!(); },
                     EventKind::Comment {text} => { (text) },
                 } }
             } } }
@@ -594,7 +595,7 @@ fn detail(
                 @if include_title { h1 { (&item.title) } }
                 div.item-toolbar {
                     (layout::kind_glyph(item.kind))
-                    @if let Some(state) = index.get(&item.id).and_then(layout::board_state) { (layout::state_badge(state)) }
+                    @if let Some(state) = index.get(&item.id).and_then(layout::work_state) { (layout::state_badge(state)) }
                     a.btn.secondary href={"/items/" (item.id) "/edit"} { "Edit" }
                 }
             }
@@ -629,7 +630,7 @@ fn detail(
                     (activity(store,item)?)
                 }
                 aside.attributes.card { h2 { "Attributes" } dl.values data-item-values {
-                    @if let Some(state) = index.get(&item.id).and_then(layout::board_state) { dt { "State" } dd { (layout::state_badge(state)) } }
+                    @if let Some(state) = index.get(&item.id).and_then(layout::work_state) { dt { "State" } dd { (layout::state_badge(state)) } }
                     dt { "Parent" } dd { @if let Some(p) = item.parent.and_then(|p| index.get(&p)) { (layout::item_ref(index,p)) } @else { "Root" } }
                     @if let Some(todo) = &item.todo { dt { "Due date" } dd { @if todo.due.is_some() { (layout::due_date(todo.due,today)) } @else { "None" } }
                         dt { "Workflow" } dd { (workflow_name) } }

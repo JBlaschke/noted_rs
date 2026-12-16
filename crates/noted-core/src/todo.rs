@@ -53,6 +53,8 @@ pub struct Stage {
     pub name: String,
     /// The status.
     pub status: StageStatus,
+    /// Stage ids this stage depends on.
+    pub needs: Vec<String>,
     /// Optional one-line note.
     pub note: Option<String>,
     /// When the status last changed.
@@ -70,6 +72,8 @@ pub struct Todo {
     pub state: TodoState,
     /// Optional due date.
     pub due: Option<jiff::civil::Date>,
+    /// Optional board rank.
+    pub rank: Option<crate::PosKey>,
     /// The stages, at least one (D6).
     pub stages: Vec<Stage>,
     /// Unknown keys of the `[todo]` table, kept as they are.
@@ -143,6 +147,8 @@ impl Stage {
     /// A stage with a fresh id and the given name, not started.
     pub fn new(name: &str) -> Stage {
         Stage {
+            // v1.1 adapter: WP-102a replaces this body.
+            needs: vec![],
             id: crate::id::short_id(),
             name: name.into(),
             status: StageStatus::NotStarted,
@@ -154,9 +160,16 @@ impl Stage {
 }
 
 impl Todo {
+    /// Whether this stage waits for a prerequisite.
+    pub fn is_waiting(&self, _stage: &str) -> bool {
+        todo!()
+    }
+
     /// A todo with the given stages and the state derived from them.
     pub fn new(workflow: Option<String>, stages: Vec<Stage>) -> Todo {
         let mut todo = Todo {
+            // v1.1 adapter: WP-102a replaces this body.
+            rank: None,
             workflow,
             stages,
             state: TodoState::Open,
@@ -246,6 +259,8 @@ mod tests {
             statuses
                 .iter()
                 .map(|status| Stage {
+                    // v1.1 adapter: WP-102a replaces this body.
+                    needs: vec![],
                     status: *status,
                     ..Stage::new("step")
                 })

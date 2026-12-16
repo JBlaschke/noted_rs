@@ -67,6 +67,9 @@ impl WorkflowForm {
                 .enumerate()
                 .filter(|(_, name)| !name.trim().is_empty())
                 .map(|(i, name)| StageDef {
+                    // v1.1 adapter: WP-102a replaces this body.
+                    id: None,
+                    needs: vec![],
                     name: name.clone(),
                     description: self.stage_description.get(i).and_then(|s| optional(s)),
                 })

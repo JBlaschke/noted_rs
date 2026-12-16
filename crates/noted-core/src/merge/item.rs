@@ -263,6 +263,8 @@ fn merge_todo(v: Versions<&Todo>, conflicts: &mut Vec<Conflict>) -> Todo {
         cancelled.local
     };
     Todo {
+        // v1.1 adapter: WP-102a replaces this body.
+        rank: None,
         state: if cancel {
             TodoState::Cancelled
         } else {
@@ -412,6 +414,8 @@ fn same_todo(a: &Todo, b: &Todo) -> bool {
 
 fn merge_stage(v: Versions<&Stage>, f: &mut Fields<'_>) -> Stage {
     Stage {
+        // v1.1 adapter: WP-102a replaces this body.
+        needs: vec![],
         id: v.remote.id.clone(),
         name: f.scalar("name", v.map(|s| &s.name)).clone(),
         status: f.scalar("status", v.map(|s| s.status)),
