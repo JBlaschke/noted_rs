@@ -471,3 +471,122 @@ the calm, typographic look of the agent CLIs it was modelled on, and the editor'
 8. UI2-7 — tree rows: no per-row button, one-line phone rows.
 9. UI2-8 — no hash and no `next` field on the stale advance page.
 10. UI2-21 — distinct todo kind glyph.
+
+## Closure check after WP-89
+
+Commit checked: `8cd7a38` (merge of WP-89b on `wp/89-check`), debug build. Every row below
+was reproduced in the running program: the dashboard through curl and headless Chrome
+(DevTools, 390 px touch and 1280 px, light and dark), the TUI in tmux at 100×30, 80×24 and
+50×20. `cargo test -p noted-server --test browser -- --ignored` passes.
+
+| Id | Verdict | Evidence |
+|---|---|---|
+| UI2-1 | closed | Own tick on a probe todo at 390 px, with nothing open, with "x" in Stage name and with Options open: badge, Attributes State, "Activity · 3" and Last change update every time; the typed "x" stays, and adding it afterwards gives 409 with the file unchanged. A CLI change while Edit attributes and a stage note are open updates the header and keeps both drafts; their save gives 409, never an overwrite. Two tabs agree after a tick; without JS tick, attributes and advance work |
+| UI2-2 | closed | One bar per card and row, plus "1 child · subtree 1/4" (`board-1280`, `todos-1280`) |
+| UI2-3 | closed | "Cancel todo" is `.btn.secondary` in Attributes; "Archive link" is `.btn.secondary.small` |
+| UI2-4 | closed | The body autolink renders as `<a href="/items/01M6PDA7KK…">Slurm account policy</a>` |
+| UI2-5 | closed | `<time datetime="2026-12-01T15:00:00Z" …>1 Dec 2026, 15:00</time>` |
+| UI2-6 | closed | Breadcrumb above the title; glyph, badge and Edit on one row at 390 and 1280 px |
+| UI2-7 | partly | No per-row button, and "New note"/"New todo" sit in the header; at 320 px a row still spans 3–4 lines (title, badge and bar, date, tags), though the marker stays on the first line |
+| UI2-8 | closed | Without JS, stale advance, stage status, rename and cancel/reopen show the todo title, "This todo changed since the page was loaded", "You set "Send welcome mail" to ⊘ Blocked" and hidden `hash`/`next`. Apply did exactly the submitted change; reusing the old hash gave 409 again. With JS the block fits 390 px (left 13, right 376) and Apply set exactly that stage to blocked |
+| UI2-9 | closed | 422 "due date: 2026-13-45 is not a date (use YYYY-MM-DD)" |
+| UI2-10 | closed | Cards have no badge and no kind glyph |
+| UI2-11 | closed | The empty option reads "Default (Simple)" ("Update kind options" and the wrapped Cancel at 390 px remain; see below) |
+| UI2-12 | partly | Snippets are plain text on both front ends ("Create the account with sacctmgr; see https://…"); the "Slurm account policy" hit still has no snippet on either, although its body says "One Slurm account per project." |
+| UI2-13 | closed | Options are indented with "— "; Onboarding's list omits itself and its subtree; forged posts with `parent` = itself, a child and a grandchild get 422 "cannot move item … under itself or one of its descendants" |
+| UI2-14 sign-in | closed | A wrong password keeps `value="tester"` and shows "incorrect name or password" |
+| UI2-14 `/todos` | closed | Advance buttons stay on one line at 1280 px |
+| UI2-14 Drop | closed | `/sync` on a clone with a parked conflict: "Restore locally" is secondary, `<summary>Drop` opens "Confirm: Drop" (`.btn.danger`) |
+| UI2-14 `/login` | closed | `/login` on loopback without users → 303 `/board` |
+| UI2-20 | closed | `paste-buffer -p` (CR) and `-p -r` (LF), and a CR LF buffer, keep their lines; a CR LF body saved with CR LF endings and LF bodies stay LF (`od -c` of the file); one `Ctrl-U` undoes a paste. In a line prompt the line breaks become spaces |
+| UI2-21 | closed | One glyph per row: `▸ ◐ Onboard new user…`; `--ascii`: `[~]`, `[!]`, `[x]`, `[ ]` |
+| UI2-22 | closed | The 6 fixture todos plus 8 made ones (one done, one skipped, one blocked, all done, cancelled, done+blocked, active+blocked, untouched) show the same state on `/todos?view=all` and in the TUI Todos "All" |
+| UI2-23 | closed | "◐ in progress · Cluster operations / Onboarding · 2026-12-20 · #hpc #onboarding · new-user-account", then "2026-12-14 10:02"; the stage rows say "in progress", "not started" |
+| UI2-24 | closed | Tree bars form one column at 100 and 80 columns; Todos headers "Title Progress Stage Due Tags" |
+| UI2-25 | closed | Stages, Body, Children, Links, Resources; `Tab`/`Shift-Tab` reach each region at 100×30 and 50×20, stop at the ends, and keep the selected row on screen |
+| UI2-26 | closed | At 00:19 UTC, a todo due 2026-12-15 is "· overdue" on Board, Todos, Tree and the item page with server `TZ=Asia/Tokyo` and Europe/London, and on none of them with `TZ=America/Los_Angeles`; the TUI paints the due date red under Tokyo and dim under Los Angeles |
+| UI2-27 URL | partly | No longer cut between the slashes, but the URL fills the line and breaks inside the host: "sacctmgr; see https://slurm.sch" / "edmd.com/sacctmgr.html." (80×24 tree preview) |
+| UI2-27 conflicts | closed | Header "! 1 conflict" after one parked conflict |
+| UI2-27 `Ctrl-U` | deferred | As decided |
+| UI2-27 sync hints | partly | Without a remote, Help omits sync and the footer no longer offers `u`, but the Sync view's footer still reads "enter show · R restore · esc back" under "No remote configured" |
+| UI2-27 `##` | closed | "## A heading" renders as bold "A heading" |
+| UI2-30 | closed | Eight tabs in one window load and the returning tab catches up (browser test). With `visibilitychange` driven in the page, the stream closes when hidden and on return the page refreshes, or, with a draft, shows "changed elsewhere" and keeps it. Seven visible windows: UI2-40 |
+
+§11 laptop and phone, by hand: `noted clone` of the server, rename in the TUI with `r` ("↑ 1
+pending"), a stage of the same todo ticked through the dashboard form (303), then one `u`:
+"pulled 1, merged 1, pushed 1", the TUI shows the new title and 2/3, and the dashboard shows the
+new title.
+
+### UI2-40 — Low — Seven visible dashboard windows still block the seventh
+
+**Where:** `assets/app.js` (`connect`/`disconnect` on `visibilitychange`).
+
+**Seen:** `/board` in six visible windows of one Chrome profile loads (`!document.hidden`,
+`complete`, `<h1>` Board). In a seventh visible window `Page.navigate` does not return within
+10 s. Six open `/events` streams would explain this. Tabs behind others in one window are fine.
+
+**Expected:** §11: opening a page never waits for others to close.
+
+**Reproduce:** Headless Chrome over DevTools: seven `Target.createTarget {newWindow: true}` with
+focus emulation, each navigated to `http://127.0.0.1:7811/board`.
+
+**Smallest fix:** Share one stream between windows through a `BroadcastChannel` leader, or
+close the stream of a window without focus after a short delay.
+
+### UI2-41 — Low — "Apply" on a todo finished elsewhere shows a raw `next` field
+
+**Where:** `pages/todos.rs` `submit_change` (non-409 branch, line 479).
+
+**Seen:** A stale advance gives 409. If the todo has meanwhile become all done, "Apply to current
+version" answers 422 "stage: no open stage", a visible text input labelled **next** holding
+`/board`, and the Apply button again. Every other 422 of this page does the same (e.g. a
+malformed hash shows a field labelled **action** holding `reopen`).
+
+**Expected:** §10.3: no stored identifier or raw field visible; a sentence a user can act on.
+
+**Reproduce:** `./post.sh … /items/01M7Q2QA2TPJ05ZW666J0EXH48/advance hash=<current> next=/board`
+on K. Johnson (4/4).
+
+**Smallest fix:** Always render the submitted fields hidden; for "no open stage" say "All
+stages are already done" and offer only "Back to todo".
+
+### UI2-42 — Medium — The item edit and move conflict pages show raw hashes
+
+**Where:** `pages/item.rs:777`, `:781`, `:1055`, `:1182` (also `workflows.rs:292`).
+
+**Seen:** A stale item edit shows "Current version" followed by the 64-digit hash and
+"Submitted version: <hash>". A plain 422 (invalid date) shows the same "Current version" block
+with the hash although nothing is stale. This was already there before WP-89; the todo
+comparison (UI2-8) no longer does it.
+
+**Expected:** §10.3, as UI2-8: no hash visible.
+
+**Reproduce:** Open an item's Edit, change it with `noted todo set` elsewhere, save; or save
+with `due=2026-13-45`.
+
+**Smallest fix:** Drop the `p { (hash) }` and "Submitted version" lines; show "Current version"
+only on 409.
+
+### UI2-43 — Low — `noted todo ls` uses another state rule
+
+**Where:** CLI `todo ls` (crate `noted`).
+
+**Seen:** "S one-done" and "S one-skipped" (1/4) print `○`; the dashboard and the TUI show
+◐ In progress.
+
+**Expected:** D24, §10.2: one rule (`board_state`) on every front end.
+
+**Reproduce:** `noted todo ls --view all` next to `/todos?view=all`.
+
+**Smallest fix:** Take the glyph from `noted_core::index::todos::board_state`.
+
+**Looks finished.** At 1280 px, in both themes, the board, Todos, item and maintenance pages
+look finished, and so does the TUI at 100×30 and 50×20 (calm regions, aligned bars, one glyph
+per row, footers that fit). At 390 px most pages work. Five things do not look finished:
+(1) tree rows at 320–390 px spanning 3–4 lines (UI2-7);
+(2) raw hashes on the item conflict page (UI2-42);
+(3) the new-item form at 390 px, with a stray "Update kind options" button and "Cancel"
+wrapping onto its own line;
+(4) a todo with the default workflow reads "○ Not started · 0/1 Done" with a "✓ Done" button
+on Board and Todos and "Done" in the TUI Stage column, so its stage name looks like a state;
+(5) the Sync view footer without a remote (UI2-27).
