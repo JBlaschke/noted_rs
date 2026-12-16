@@ -55,6 +55,237 @@ fn log(s: &Store, id: &ItemId) -> Vec<u8> {
 }
 
 #[test]
+fn shared_stage_lock_checks_final_status_by_id_and_reports_names() {
+    use noted_core::Stage;
+    let (_dir, s, index) = fixture();
+    let id = index.roots()[2];
+    let path = DocPath::item(&id);
+    let (mut base, _) = load_item(&s, &id).unwrap();
+    let stages = &mut base.todo.as_mut().unwrap().stages;
+    stages[0].name = "First".into();
+    let first = stages[0].id.clone();
+    let mut next = Stage::new("Next");
+    next.id = "second".into();
+    stages.push(next);
+    let hand = |item: &noted_core::Item| {
+        let bytes = item.to_bytes();
+        fs::write(s.dir().join(path.as_str()), &bytes).unwrap();
+        Hash::of(&bytes)
+    };
+    let check_waiting = |error| {
+        assert!(
+            matches!(error,OpError::Waiting {stage,waits_for} if stage=="Next" && waits_for==["First"])
+        )
+    };
+    let no_edge = hand(&base);
+    let mut waiting = base.clone();
+    waiting.todo.as_mut().unwrap().stages[1].needs = vec![first.clone()];
+    let mut start = waiting.clone();
+    start.todo.as_mut().unwrap().stages[1].status = StageStatus::InProgress;
+    start.todo.as_mut().unwrap().stages.reverse();
+    let edit = |item: &noted_core::Item, h| save_edited_item(&s, &id, &item.to_bytes(), h, ACTOR);
+    // Adds the edge and starts the dependent in one edit; reordering must not mask it.
+    check_waiting(rejected(&s, || edit(&start, no_edge)));
+    let hash = hand(&waiting);
+    check_waiting(rejected(&s, || {
+        set_stage(
+            &s,
+            &id,
+            "second",
+            StageStatus::InProgress,
+            Expect::Hash(hash),
+            ACTOR,
+        )
+    }));
+    check_waiting(rejected(&s, || edit(&start, hash)));
+    let mut cycle = waiting.clone();
+    cycle.todo.as_mut().unwrap().stages[0]
+        .needs
+        .push("second".into());
+    assert!(
+        matches!(rejected(&s,|| edit(&cycle,hash)),OpError::StageCycle{stages} if stages==["First","Next","First"])
+    );
+    cycle.todo.as_mut().unwrap().stages[0].needs = vec!["missing".into()];
+    assert!(
+        matches!(rejected(&s,|| edit(&cycle,hash)),OpError::Invalid(problems) if problems[0].key == format!("todo.stages[{first}].needs"))
+    );
+
+    start.todo.as_mut().unwrap().stages[1].status = StageStatus::Done;
+    let saved = edit(&start, hash).unwrap().unwrap();
+    set_stage(
+        &s,
+        &id,
+        &first,
+        StageStatus::NotStarted,
+        Expect::Hash(saved.hash.unwrap()),
+        ACTOR,
+    )
+    .unwrap();
+    let (reopened, _) = load_item(&s, &id).unwrap();
+    assert_eq!(
+        reopened.todo.as_ref().unwrap().stages[0],
+        start.todo.as_ref().unwrap().stages[0]
+    );
+    assert!(reopened.todo.as_ref().unwrap().is_waiting("second"));
+    update_item(
+        &s,
+        &id,
+        ItemPatch {
+            title: Some("edited".into()),
+            ..Default::default()
+        },
+        Expect::Any,
+        ACTOR,
+    )
+    .unwrap();
+    update_item(
+        &s,
+        &id,
+        ItemPatch {
+            tags: Some(vec!["one".into()]),
+            ..Default::default()
+        },
+        Expect::Any,
+        ACTOR,
+    )
+    .unwrap();
+    let (mut labels, hash) = load_item(&s, &id).unwrap();
+    labels.tags = vec!["two".into()];
+    edit(&labels, hash).unwrap();
+    assert_eq!(load_item(&s, &id).unwrap().0.todo, reopened.todo);
+}
+
+#[test]
+fn whole_file_need_limit_compares_distinct_ids_but_raw_diagnostics_count_entries() {
+    use noted_core::graph::{Diagnostic, diagnose};
+    use noted_core::limits::MAX_STAGE_NEEDS;
+    let (_dir, s, index) = fixture();
+    let id = index.roots()[2];
+    let path = DocPath::item(&id);
+    let (mut item, _) = load_item(&s, &id).unwrap();
+    let stages = &mut item.todo.as_mut().unwrap().stages;
+    let source = stages[0].id.clone();
+    let mut targets = Vec::new();
+    for i in 0..=MAX_STAGE_NEEDS {
+        let mut stage = noted_core::Stage::new("Prerequisite");
+        stage.id = format!("a{i:05}");
+        targets.push(stage.id.clone());
+        stages.push(stage);
+    }
+    let plain = String::from_utf8(item.to_bytes()).unwrap();
+    let draft = |needs: &[String]| {
+        plain.replacen(
+            "[[todo.stages]]",
+            &format!(
+                "[[todo.stages]]\nneeds = {}",
+                serde_json::to_string(needs).unwrap()
+            ),
+            1,
+        )
+    };
+    let raw = draft(&vec![targets[0].clone(); MAX_STAGE_NEEDS + 1]);
+    let hash = Hash::of(raw.as_bytes());
+    fs::write(s.dir().join(path.as_str()), &raw).unwrap();
+    let problems = diagnose(&load_item(&s, &id).unwrap().0.todo.unwrap());
+    assert!(problems.contains(&Diagnostic::TooManyNeeds {
+        stage: source.clone(),
+        count: MAX_STAGE_NEEDS + 1
+    }));
+    let snapshot_before = snapshot(&s);
+    assert_eq!(
+        save_edited_item(&s, &id, raw.as_bytes(), hash, ACTOR).unwrap(),
+        None
+    );
+    assert_eq!(snapshot(&s), snapshot_before);
+    assert!(
+        matches!(rejected(&s,|| save_edited_item(&s,&id,draft(&targets).as_bytes(),hash,ACTOR)),OpError::Invalid(p) if p[0].key==format!("todo.stages[{source}].needs"))
+    );
+    assert_eq!(s.read(&path).unwrap().unwrap().0, raw.as_bytes());
+
+    update_item(
+        &s,
+        &id,
+        ItemPatch {
+            title: Some("normalized".into()),
+            ..Default::default()
+        },
+        Expect::Hash(hash),
+        ACTOR,
+    )
+    .unwrap();
+    let (one, h) = load_item(&s, &id).unwrap();
+    assert_eq!(one.todo.unwrap().stages[0].needs, targets[..1]);
+    let mut bounded = targets[..MAX_STAGE_NEEDS].to_vec();
+    bounded.push(targets[0].clone());
+    save_edited_item(&s, &id, draft(&bounded).as_bytes(), h, ACTOR).unwrap();
+    assert_eq!(
+        load_item(&s, &id).unwrap().0.todo.unwrap().stages[0].needs,
+        targets[..MAX_STAGE_NEEDS]
+    );
+}
+
+#[test]
+fn labels_delta_and_exact_paths_for_edits_reorders_and_invalid_tag_repair() {
+    use noted_core::limits::MAX_CHANGE_PAGE;
+    let (_dir, s, index) = fixture();
+    let id = index.roots()[2];
+    let path = DocPath::item(&id);
+    let event_path = DocPath::events(&id);
+    for editor in [false, true] {
+        let (mut old, _) = load_item(&s, &id).unwrap();
+        old.tags = vec!["kept".into(), "BAD".into(), "old".into()];
+        fs::write(s.dir().join(path.as_str()), old.to_bytes()).unwrap();
+        for changed in [true, false] {
+            let (mut item, hash) = load_item(&s, &id).unwrap();
+            let head = s.plan_head().unwrap();
+            let prefix = log(&s, &id);
+            item.body.push('x');
+            item.tags = vec!["new".into(), "kept".into()];
+            if editor {
+                // to_bytes sorts tags: give the editor the actual reordered, repeated list.
+                let bytes = String::from_utf8(item.to_bytes()).unwrap().replace(
+                    "tags = [\"kept\", \"new\"]",
+                    "tags = [\"new\", \"kept\", \"new\"]",
+                );
+                save_edited_item(&s, &id, bytes.as_bytes(), hash, ACTOR).unwrap();
+            } else {
+                update_item(
+                    &s,
+                    &id,
+                    ItemPatch {
+                        tags: Some(item.tags),
+                        body: Some(item.body),
+                        ..Default::default()
+                    },
+                    Expect::Hash(hash),
+                    ACTOR,
+                )
+                .unwrap();
+            }
+            let paths: std::collections::BTreeSet<_> = s
+                .changes_since(head, MAX_CHANGE_PAGE)
+                .unwrap()
+                .changes
+                .into_iter()
+                .map(|c| c.path)
+                .collect();
+            let history = log(&s, &id);
+            let appended = history.strip_prefix(prefix.as_slice()).unwrap();
+            if changed {
+                assert_eq!(paths, [path.clone(), event_path.clone()].into());
+                assert_eq!(appended.iter().filter(|&&b| b == b'\n').count(), 1);
+                assert!(
+                    matches!(events::parse(appended).as_slice(),[e] if e.kind == EventKind::Labels{added:vec!["new".into()],removed:vec!["old".into()]})
+                );
+            } else {
+                assert_eq!(paths, [path.clone()].into());
+                assert!(appended.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn editor_preserves_whole_draft_and_appends_semantic_events() {
     let (_dir, s, i) = fixture();
     let id = i.roots()[2];

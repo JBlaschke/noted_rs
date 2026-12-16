@@ -44,7 +44,13 @@ pub(super) fn raise(
     docs: &mut Vec<BatchDoc>,
     observed: Option<&[u8]>,
 ) -> Result<(), StoreError> {
-    if !docs.iter().any(|doc| matches!(&doc.action, BatchAction::Write(b) if required_schema(&doc.path, b) == SCHEMA)) { return Ok(()); }
+    let needs_raise = docs.iter().any(|doc| match &doc.action {
+        BatchAction::Write(bytes) => required_schema(&doc.path, bytes) == SCHEMA,
+        _ => false,
+    });
+    if !needs_raise {
+        return Ok(());
+    }
     let path = DocPath::config();
     if let Some(doc) = docs.iter_mut().find(|d| d.path == path) {
         let bytes = match &doc.action {
@@ -100,4 +106,54 @@ pub fn raise_schema(store: &Store, actor: &str) -> Result<Option<Change>, OpErro
         path,
     }
     .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raise_preserves_all_three_batch_shapes_versions_and_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "test").unwrap();
+        let path = DocPath::config();
+        let (raw, hash) = marker(&store).unwrap();
+        let text = String::from_utf8(raw.clone()).unwrap();
+        let edited = format!("{text}\n[labels.work]\n");
+        let workflow = write_doc(
+            DocPath::workflow("added").unwrap(),
+            None,
+            b"name='new'\n[[stages]]\nname='first'\nneeds=[]\n".to_vec(),
+        )
+        .unwrap();
+        for (action, expected) in [
+            (None, &text),
+            (Some(BatchAction::Check), &text),
+            (
+                Some(BatchAction::Write(edited.as_bytes().to_vec())),
+                &edited,
+            ),
+        ] {
+            let mut docs = vec![workflow.clone()];
+            if let Some(action) = action {
+                docs.push(BatchDoc {
+                    path: path.clone(),
+                    expected: Some(hash),
+                    action,
+                });
+            }
+            raise(&store, &mut docs, Some(&raw)).unwrap();
+            assert_eq!(docs.len(), 2);
+            assert_eq!(docs[0].path, workflow.path);
+            assert_eq!(docs[0].expected, None);
+            assert!(
+                matches!((&docs[0].action,&workflow.action), (BatchAction::Write(a), BatchAction::Write(b)) if a == b)
+            );
+            assert_eq!(docs[1].path, path);
+            assert_eq!(docs[1].expected, Some(hash));
+            assert!(
+                matches!(&docs[1].action, BatchAction::Write(b) if *b == expected.replace("schema = 1", "schema = 2").as_bytes())
+            );
+        }
+    }
 }

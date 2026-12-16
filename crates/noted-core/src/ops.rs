@@ -1408,6 +1408,98 @@ mod tests {
         (dir, store)
     }
 
+    #[test]
+    fn stale_marker_refuses_first_item_raise_including_its_event() {
+        let (_dir, store) = setup();
+        let id = add(&store, None);
+        let (mut item, hash) = load_item(&store, &id).unwrap();
+        item.tags = vec!["work".into()];
+        item.todo.as_mut().unwrap().stages[0].note = Some("line\nnext".into());
+        let path = DocPath::config();
+        let (mut config, config_hash) = load_config(&store).unwrap();
+        config.name = "other".into();
+        let changed = config.to_bytes();
+        let writer = store.clone();
+        let mut before = store.preview_snapshot().unwrap();
+        before.docs.insert(path.clone(), Hash::of(&changed));
+        interleave(move || {
+            writer
+                .write(
+                    &DocPath::config(),
+                    &changed,
+                    Expect::Hash(config_hash),
+                    "other",
+                )
+                .unwrap();
+        });
+        let error = save_edited_item(&store, &id, &item.to_bytes(), hash, "editor").unwrap_err();
+        assert!(
+            matches!(error, OpError::Store(StoreError::Stale{ path: p, current }) if p == path && current == Some(before.docs[&path]))
+        );
+        before.head += 1;
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+    }
+
+    #[test]
+    fn doctor_replans_on_changed_marker_or_scanned_document() {
+        let (_dir, store) = setup();
+        let workflow = DocPath::workflow("simple").unwrap();
+        let mut raw = store.read(&workflow).unwrap().unwrap().0;
+        let original = raw.clone();
+        raw.extend_from_slice(b"needs=[]\n");
+        std::fs::write(store.dir().join(workflow.as_str()), &raw).unwrap();
+        let mut before = store.preview_snapshot().unwrap();
+        let file = store.dir().join(workflow.as_str());
+        before.docs.insert(workflow, Hash::of(&original));
+        interleave(move || std::fs::write(file, original).unwrap());
+        // The head did not move; only the collected document's hash invalidates the plan.
+        assert_eq!(raise_schema(&store, "doctor").unwrap(), None);
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+
+        let path = DocPath::config();
+        let raw = String::from_utf8(store.read(&path).unwrap().unwrap().0).unwrap();
+        let raw = format!("{raw}\n[labels.old]\n");
+        let file = store.dir().join(path.as_str());
+        std::fs::write(&file, &raw).unwrap();
+        let edit = raw.replace("labels.old", "labels.new");
+        let expected = edit.replace("schema = 1", "schema = 2");
+        interleave(move || std::fs::write(file, edit).unwrap());
+        assert_eq!(raise_schema(&store, "doctor").unwrap().unwrap().path, path);
+        before.docs.insert(path, Hash::of(expected.as_bytes()));
+        assert_eq!(store.preview_snapshot().unwrap().docs, before.docs);
+    }
+
+    #[test]
+    fn doctor_stops_after_max_plan_attempts_with_only_the_competing_writes() {
+        use crate::limits::MAX_PLAN_ATTEMPTS;
+        fn move_head(store: Store, log: DocPath, attempt: usize) {
+            interleave(move || {
+                store
+                    .write(&log, attempt.to_string().as_bytes(), Expect::Any, "other")
+                    .unwrap();
+                if attempt < MAX_PLAN_ATTEMPTS {
+                    move_head(store, log, attempt + 1);
+                }
+            });
+        }
+        let (_dir, store) = setup();
+        let path = DocPath::config();
+        let mut raw = store.read(&path).unwrap().unwrap().0;
+        raw.extend_from_slice(b"\n[board]\n");
+        std::fs::write(store.dir().join(path.as_str()), &raw).unwrap();
+        let log = DocPath::events(&ItemId::generate());
+        let mut before = store.preview_snapshot().unwrap();
+        move_head(store.clone(), log.clone(), 1);
+        assert!(
+            matches!(raise_schema(&store,"doctor"),Err(OpError::Store(StoreError::Stale{path:p,current})) if p==path && current==Some(Hash::of(&raw)))
+        );
+        before
+            .docs
+            .insert(log, Hash::of(MAX_PLAN_ATTEMPTS.to_string().as_bytes()));
+        before.head += MAX_PLAN_ATTEMPTS as u64;
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+    }
+
     fn add(store: &Store, parent: Option<ItemId>) -> ItemId {
         create_item(
             store,
