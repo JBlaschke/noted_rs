@@ -269,17 +269,19 @@ pub fn status(store: &Store) -> Result<SyncStatus, SyncError> {
 }
 
 pub(crate) fn check_info(info: &proto::Info, local: Option<ItemId>) -> Result<(), SyncError> {
-    for (what, found, supported) in [
-        ("protocol", info.protocol, proto::PROTOCOL),
-        ("schema", info.schema, config::SCHEMA),
-    ] {
-        if found != supported {
-            return Err(SyncError::Unsupported {
-                what,
-                found,
-                supported,
-            });
-        }
+    if info.protocol != proto::PROTOCOL {
+        return Err(SyncError::Unsupported {
+            what: "protocol",
+            found: info.protocol,
+            supported: proto::PROTOCOL,
+        });
+    }
+    if !(config::MIN_SCHEMA..=config::SCHEMA).contains(&info.schema) {
+        return Err(SyncError::Unsupported {
+            what: "schema",
+            found: info.schema,
+            supported: config::SCHEMA,
+        });
     }
     if let Some(local) = local
         && info.store_id != local
@@ -1031,5 +1033,33 @@ impl Run<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn info_accepts_only_supported_actual_store_schemas() {
+        let mut info = proto::Info {
+            protocol: proto::PROTOCOL,
+            store_id: ItemId::from_parts(1, 1),
+            name: "test".into(),
+            schema: 1,
+            max_schema: config::SCHEMA,
+            seq: 0,
+            version: "test".into(),
+        };
+        for schema in [1, 2] {
+            info.schema = schema;
+            assert!(check_info(&info, Some(info.store_id)).is_ok());
+        }
+        for schema in [0, 3] {
+            info.schema = schema;
+            assert!(
+                matches!(check_info(&info, None), Err(SyncError::Unsupported {what:"schema",found,supported:2}) if found == schema)
+            );
+        }
     }
 }

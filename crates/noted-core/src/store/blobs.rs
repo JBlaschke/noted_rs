@@ -34,7 +34,7 @@ impl BlobMeta {
     pub fn parse(bytes: &[u8]) -> Result<BlobMeta, FormatError> {
         let meta: Self = serde_json::from_str(utf8_text(bytes)?)
             .map_err(|e| field_error("description", &e.to_string()))?;
-        if meta.schema != crate::config::SCHEMA {
+        if meta.schema != 1 {
             return Err(field_error("schema", "unsupported blob description schema"));
         }
         if meta.size > MAX_BLOB_BYTES {

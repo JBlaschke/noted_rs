@@ -64,7 +64,7 @@ pub struct Resource {
     pub url: String,
     /// Optional title.
     pub title: Option<String>,
-    /// Optional one-line note.
+    /// Optional Markdown note.
     pub note: Option<String>,
     /// The blob that holds the archived copy; written as `sha256:<64 hex>`.
     pub archive: Option<Hash>,
@@ -123,7 +123,13 @@ pub enum FormatError {
 impl Item {
     /// Whether these contents require schema 2.
     pub fn needs_schema_2(&self) -> bool {
-        todo!()
+        let multiline =
+            |note: &Option<String>| note.as_ref().is_some_and(|s| s.contains(['\r', '\n']));
+        self.todo
+            .iter()
+            .flat_map(|t| &t.stages)
+            .any(|s| !s.needs.is_empty() || multiline(&s.note))
+            || self.resources.iter().any(|r| multiline(&r.note))
     }
 
     /// Reads an item file. Tolerant (D21): fails only when the file cannot be understood at
@@ -186,12 +192,7 @@ impl Item {
             out.string("parent", &parent.to_string());
         }
         out.string("position", self.position.as_str());
-        if !self.tags.is_empty() {
-            let mut tags: Vec<_> = self.tags.iter().map(String::as_str).collect();
-            tags.sort_unstable();
-            tags.dedup();
-            out.value("tags", &Value::from(tags));
-        }
+        out.string_set("tags", &self.tags);
         out.time("created", self.created);
         out.time("updated", self.updated);
         out.scalars(&self.extra);
@@ -205,7 +206,7 @@ impl Item {
         frontmatter::join(&out.0, &self.body).into_bytes()
     }
 
-    /// Sorts and deduplicates tags, derives `todo.state` and truncates timestamp fractions.
+    /// Canonicalizes labels, prerequisites, notes, derived state and timestamp precision.
     pub fn normalize(&mut self) {
         self.tags.sort_unstable();
         self.tags.dedup();
@@ -214,12 +215,16 @@ impl Item {
         if let Some(todo) = &mut self.todo {
             todo.state = todo.derived_state();
             for stage in &mut todo.stages {
+                stage.needs.sort_unstable();
+                stage.needs.dedup();
+                normalize_note(&mut stage.note);
                 if let Some(time) = &mut stage.updated {
                     truncate_seconds(time);
                 }
             }
         }
         for resource in &mut self.resources {
+            normalize_note(&mut resource.note);
             if let Some(time) = &mut resource.archived_at {
                 truncate_seconds(time);
             }
@@ -278,7 +283,6 @@ impl Item {
                     &stage.name,
                     limits::MAX_STAGE_NAME_CHARS,
                 );
-                check_note(&mut problems, &path, &stage.note);
                 if let Some(time) = stage.updated {
                     check_time(&mut problems, &format!("{path}.updated"), time);
                 }
@@ -294,7 +298,6 @@ impl Item {
                     "expected an absolute HTTP or HTTPS URL",
                 );
             }
-            check_note(&mut problems, &path, &r.note);
             if let Some(time) = r.archived_at {
                 check_time(&mut problems, &format!("{path}.archived_at"), time);
             }
@@ -330,6 +333,14 @@ impl Front {
     fn string(&mut self, key: &str, value: &str) {
         self.value(key, &Value::String(value.into()));
     }
+    fn string_set(&mut self, key: &str, values: &[String]) {
+        if !values.is_empty() {
+            let mut sorted: Vec<_> = values.iter().map(String::as_str).collect();
+            sorted.sort_unstable();
+            sorted.dedup();
+            self.value(key, &Value::from(sorted));
+        }
+    }
     fn optional(&mut self, key: &str, value: &Option<String>) {
         if let Some(s) = value {
             self.string(key, s);
@@ -346,12 +357,16 @@ impl Front {
         if let Some(due) = todo.due {
             self.string("due", &due.to_string());
         }
+        if let Some(rank) = &todo.rank {
+            self.string("rank", rank.as_str());
+        }
         self.scalars(&todo.extra);
         for stage in &todo.stages {
             self.header("todo.stages", true);
             self.string("id", &stage.id);
             self.string("name", &stage.name);
             self.string("status", stage.status.as_str());
+            self.string_set("needs", &stage.needs);
             self.optional("note", &stage.note);
             if let Some(time) = stage.updated {
                 self.time("updated", time);
@@ -637,8 +652,7 @@ fn read_todo(mut fields: Fields) -> Result<Todo, FormatError> {
         })
         .transpose()?;
     Ok(Todo {
-        // v1.1 adapter: WP-102a replaces this body.
-        rank: None,
+        rank: fields.optional("rank")?,
         workflow: fields.optional("workflow")?,
         state: fields.required("state")?,
         due,
@@ -649,8 +663,16 @@ fn read_todo(mut fields: Fields) -> Result<Todo, FormatError> {
 
 fn read_stage(mut fields: Fields) -> Result<Stage, FormatError> {
     Ok(Stage {
-        // v1.1 adapter: WP-102a replaces this body.
-        needs: vec![],
+        needs: fields
+            .table
+            .remove("needs")
+            .map(|value| {
+                value
+                    .try_into()
+                    .map_err(|e| field(&format!("{}needs", fields.prefix), e.message()))
+            })
+            .transpose()?
+            .unwrap_or_default(),
         id: fields.required("id")?,
         name: fields.required("name")?,
         status: fields.required("status")?,
@@ -718,9 +740,12 @@ fn check_time(out: &mut Vec<Problem>, key: &str, time: Timestamp) {
     }
 }
 
-fn check_note(out: &mut Vec<Problem>, path: &str, note: &Option<String>) {
-    if note.as_ref().is_some_and(|s| s.contains(['\n', '\r'])) {
-        report(out, &format!("{path}.note"), "expected one line");
+fn normalize_note(note: &mut Option<String>) {
+    if let Some(text) = note {
+        text.truncate(text.trim_end_matches(['\r', '\n']).len());
+        if text.trim().is_empty() {
+            *note = None;
+        }
     }
 }
 
@@ -1004,7 +1029,6 @@ more = {"odd.key" = []}
                 "todo.workflow",
                 "todo.stages[0].name",
                 "todo.stages[1].id",
-                "todo.stages[1].note",
                 "resources[0].url",
                 "resources[1].id"
             ]
@@ -1041,6 +1065,8 @@ more = {"odd.key" = []}
                 "",
                 "\n+++\n",
                 "x\r\n+++\n",
+                "start\r\n+++\r\nend",
+                "head\n''' and \"\"\" and \\ and \0\n",
                 "x\t\0\u{7f}",
                 "a🦀שלום",
                 "a\"b\\c'd",
@@ -1060,6 +1086,9 @@ more = {"odd.key" = []}
             statuses in prop::option::of(prop::collection::vec(0usize..5, 1..6)),
             archived in prop::option::of(any::<[u8; 32]>()),
             tags in prop::collection::btree_set("[a-z]{1,5}", 0..6),
+            needs in prop::collection::btree_set("[a-z0-9]{6}", 0..6),
+            rank in prop::option::of("[A-Za-z0-9]{1,8}"),
+            text in prop::option::of(unusual_text()),
         ) {
             let mut item = note();
             item.id = ItemId::from_parts(42, random);
@@ -1071,19 +1100,20 @@ more = {"odd.key" = []}
             if let Some(hash) = archived {
                 item.resources.push(Resource {
                     id: "res001".into(), url: "https://example.org/path".into(),
-                    title: Some(item.title.clone()), note: None, archive: Some(Hash::from_bytes(hash)),
+                    title: Some(item.title.clone()), note: text.clone(), archive: Some(Hash::from_bytes(hash)),
                     archived_at: Some(item.created), extra: item.extra.clone(),
                 });
             }
             if let Some(statuses) = statuses {
                 item.kind = Kind::Todo;
                 let stages = statuses.into_iter().enumerate().map(|(i, status)| Stage {
-                    // v1.1 adapter: WP-102a replaces this body.
-                    needs:vec![],
+                    needs: needs.iter().cloned().collect(),
                     id: format!("{i:06}"), status: StageStatus::ALL[status], name: item.title.clone(),
-                    updated: Some(item.created), note: None, extra: item.extra.clone(),
+                    updated: Some(item.created), note: text.clone(), extra: item.extra.clone(),
                 }).collect();
-                item.todo = Some(Todo::new(None, stages));
+                let mut todo = Todo::new(None, stages);
+                todo.rank = rank.map(|s| s.parse().unwrap());
+                item.todo = Some(todo);
             }
             let bytes = item.to_bytes();
             let parsed = Item::parse(&bytes)?;
@@ -1092,11 +1122,106 @@ more = {"odd.key" = []}
         }
 
         #[test]
+        fn readable_noncanonical_files_reach_a_byte_fixed_point(
+            body in unusual_text(), text in unusual_text(),
+            needs in prop::collection::vec("[abc]", 0..12),
+            crlf in any::<bool>(),
+        ) {
+            let front = format!("{NOTE}tags=['z','a','a']\nx = [nan, {{t = 2026-01-01}}]\n[todo]\nstate='open'\n[[todo.stages]]\nid='stage1'\nname='s'\nstatus='done'\nneeds={}\nnote={}\n", Value::from(needs), basic_string(&text));
+            let front = if crlf { front.replace('\n', "\r\n") } else { front };
+            let bytes = Item::parse(frontmatter::join(&front, &body).as_bytes())?.to_bytes();
+            prop_assert_eq!(Item::parse(&bytes)?.to_bytes(), bytes);
+        }
+
+        #[test]
         fn parse_arbitrary_bytes(raw in prop::collection::vec(any::<u8>(), 0..512), text in any::<String>()) {
             let _ = Item::parse(&raw);
             let _ = Item::parse(&[b"+++\n", raw.as_slice()].concat());
             let _ = Item::parse(&[b"+++\n", raw.as_slice(), b"\n+++\n"].concat());
             let _ = read(&text);
+        }
+    }
+
+    #[test]
+    fn schema_two_contents_and_note_normalization() {
+        let mut item = read(&format!("{NOTE}tags=['doing']\n[todo]\nstate='open'\nrank='k'\n[[todo.stages]]\nid='stage1'\nname='one'\nstatus='not_started'\nneeds=[]\n[[resources]]\nid='res001'\nurl='https://example.org'\n").replace("'note'", "'todo'")).unwrap();
+        assert!(!item.needs_schema_2());
+        assert!(
+            !String::from_utf8(item.to_bytes())
+                .unwrap()
+                .contains("needs")
+        );
+        let todo = item.todo.as_mut().unwrap();
+        assert!(!todo.extra.contains_key("rank"));
+        assert!(!todo.stages[0].extra.contains_key("needs"));
+        todo.stages[0].needs = vec!["b".into(), "b".into(), "a".into()];
+        assert!(item.needs_schema_2());
+        item.normalize();
+        let stage = &mut item.todo.as_mut().unwrap().stages[0];
+        assert_eq!(stage.needs, ["a", "b"]);
+        stage.needs.clear();
+        stage.note = Some("  one \r\n\r".into());
+        assert!(item.needs_schema_2());
+        item.normalize();
+        assert_eq!(
+            item.todo.as_ref().unwrap().stages[0].note.as_deref(),
+            Some("  one ")
+        );
+        assert!(!item.needs_schema_2());
+        item.resources[0].note = Some(" \n\t".into());
+        assert!(item.needs_schema_2());
+        assert_eq!(item.validate(), []);
+        item.normalize();
+        assert_eq!(item.resources[0].note, None);
+        assert!(!item.needs_schema_2());
+    }
+
+    #[test]
+    fn invalid_rank_and_needs_types_name_the_field() {
+        for (extension, key) in [
+            ("rank='!'", "todo.rank"),
+            ("rank=2", "todo.rank"),
+            ("needs='a'", "todo.stages[0].needs"),
+            ("needs=['a',2]", "todo.stages[0].needs"),
+        ] {
+            let table = if extension.starts_with("rank") {
+                ""
+            } else {
+                "[[todo.stages]]\nid='stage1'\nname='one'\nstatus='not_started'\n"
+            };
+            let result = read(&format!("{NOTE}[todo]\nstate='open'\n{table}{extension}"));
+            assert!(matches!(result, Err(FormatError::Field {key: k,..}) if k == key));
+        }
+    }
+
+    #[test]
+    fn note_value_forms_keep_the_fence_unambiguous_and_body_exact() {
+        let mut item = read(&format!(
+            "{NOTE}[[resources]]\nid='res001'\nurl='https://example.org'\n"
+        ))
+        .unwrap();
+        let cases = [
+            ("one line", "\"one line\""),
+            ("one \\ path", "'one \\ path'"),
+            ("two\nlines", "\"\"\"\ntwo\nlines\"\"\""),
+            ("two\n\\paths", "'''\ntwo\n\\paths'''"),
+            ("one\n+++\ntwo", "\"one\\n+++\\ntwo\""),
+            (
+                "\"\"\"\r\n+++\r\n'''\\\t\0\u{7f}\n",
+                "\"\\\"\\\"\\\"\\r\\n+++\\r\\n'''\\\\\\t\\u0000\\u007F\\n\"",
+            ),
+        ];
+        for (note, value) in cases {
+            item.resources[0].note = Some(note.into());
+            for body in ["", "\r\n+++\r\n\0\\", "last\n"] {
+                item.body = body.into();
+                let bytes = item.to_bytes();
+                let text = std::str::from_utf8(&bytes).unwrap();
+                let (front, preserved) = frontmatter::split(text).unwrap();
+                assert!(front.contains(&format!("\nnote = {value}\n")), "{front}");
+                assert_eq!(preserved, body);
+                assert_eq!(Item::parse(&bytes).unwrap(), item);
+            }
         }
     }
 }

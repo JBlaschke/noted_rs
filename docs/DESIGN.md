@@ -6346,6 +6346,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     `config.rs:1322–1329` (the fixtures' schema equals `SCHEMA`) checks 1, the schema the
     fixtures have; `workflow.rs:347–358` (instantiate) expects a described stage's `note` to be
     its description; the workflow `STAGE_KEYS` gain `id` and `needs`.
+    In `item.rs`, `validation_collects_independent_problems` keeps all its expected
+    diagnostics except `todo.stages[1].note`: §4.2 now permits multiline notes.
     `noted-sync/tests/transport.rs:235` (`unsupported_info_stops_before_creating_local_sync_state`)
     refuses an `Info` of schema 3 instead of 2, since 2 is now read.
   * WP-102c, wave 4 (the `labels` event of the shared write path, §4.6):

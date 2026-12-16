@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::ItemId;
+use crate::item::is_tag;
 use crate::todo::{StageStatus, TodoState};
 
 /// The id of an event: a ULID, like an item id.
@@ -79,10 +80,14 @@ impl Event {
 
     /// The event as one JSON line, with the final newline.
     pub fn to_line(&self) -> String {
-        let event = Event {
+        let mut event = Event {
             at: whole_seconds(self.at),
             ..self.clone()
         };
+        if let EventKind::Labels { added, removed } = &mut event.kind {
+            added.sort_unstable();
+            removed.sort_unstable();
+        }
         // Every field is a string or a plain enum, so the encoding cannot fail.
         let mut line = serde_json::to_string(&event).unwrap_or_default();
         line.push('\n');
@@ -113,14 +118,17 @@ fn decode_line(raw: &[u8]) -> Option<Event> {
     }
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     let object = value.as_object()?;
-    // v1.1 adapter: WP-102a replaces this body.
-    if object.get("type")?.as_str()? == "labels" {
-        return None;
-    }
     if object.get("type")?.as_str()? == "moved" && !object.contains_key("parent") {
         return None;
     }
-    serde_json::from_value(value).ok()
+    let event: Event = serde_json::from_value(value).ok()?;
+    if let EventKind::Labels { added, removed } = &event.kind
+        && ((added.is_empty() && removed.is_empty())
+            || added.iter().chain(removed).any(|name| !is_tag(name)))
+    {
+        return None;
+    }
+    Some(event)
 }
 
 /// The log `existing` with `event` appended as its last line.
@@ -165,7 +173,7 @@ mod tests {
             EventKind::Moved { .. } => "moved",
             EventKind::Archived { .. } => "archived",
             EventKind::Comment { .. } => "comment",
-            EventKind::Labels { .. } => todo!(),
+            EventKind::Labels { .. } => "labels",
         }
     }
 
@@ -268,6 +276,57 @@ mod tests {
             events.iter().map(type_name).collect::<Vec<_>>(),
             ["created", "comment"]
         );
+    }
+
+    #[test]
+    fn labels_use_sorted_arrays_and_skip_an_empty_delta() {
+        let mut e = event(EventKind::Labels {
+            added: vec!["z".into(), "a".into()],
+            removed: vec!["y".into(), "b".into()],
+        });
+        let line = e.to_line();
+        assert!(
+            line.ends_with(
+                "\"type\":\"labels\",\"added\":[\"a\",\"z\"],\"removed\":[\"b\",\"y\"]}\n"
+            )
+        );
+        assert_eq!(parse(line.as_bytes())[0].to_line(), line);
+        e.kind = EventKind::Labels {
+            added: vec![],
+            removed: vec![],
+        };
+        assert!(parse(e.to_line().as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn invalid_label_names_skip_the_whole_record_and_keep_its_neighbors() {
+        let mut log = format!("{CREATED}\n");
+        let too_long = "a".repeat(crate::limits::MAX_TAG_CHARS + 1);
+        for (added, removed) in [
+            (vec!["not a label"], vec![]),
+            (vec![], vec!["_bad"]),
+            (vec!["good", "BAD"], vec!["old"]),
+            (vec!["new"], vec!["old", &too_long]),
+        ] {
+            let invalid = event(EventKind::Labels {
+                added: added.into_iter().map(String::from).collect(),
+                removed: removed.into_iter().map(String::from).collect(),
+            });
+            log.push_str(&invalid.to_line());
+        }
+        let valid = event(EventKind::Labels {
+            added: vec!["0".into(), "a".repeat(crate::limits::MAX_TAG_CHARS)],
+            removed: vec!["a-b_c".into()],
+        });
+        log.push_str(&valid.to_line());
+        log.push_str(COMMENT);
+        let expected = [
+            parse(CREATED.as_bytes()),
+            vec![valid],
+            parse(COMMENT.as_bytes()),
+        ]
+        .concat();
+        assert_eq!(parse(log.as_bytes()), expected);
     }
 
     #[test]
