@@ -114,11 +114,11 @@ fn check_relations(drawing: &Layout, count: usize, parent: bool, first: Node, la
 
 #[test]
 fn relation_matrix_preserves_rows_and_shifts_bends() {
-    let stages = stages(&[&[], &[0], &[0, 1]]);
+    let triangle = stages(&[&[], &[0], &[0, 1]]);
     for parent in [false, true] {
         for count in [0, GRAPH_MAX_CHILDREN, GRAPH_MAX_CHILDREN + 1, usize::MAX] {
             let offset = usize::from(count != 0);
-            let drawing = layout(&stages, parent, count).unwrap();
+            let drawing = layout(&triangle, parent, count).unwrap();
             check_relations(&drawing, count, parent, S(0), S(2));
             assert_eq!(drawing.layers.len(), offset + 3 + usize::from(parent));
             assert_eq!(
@@ -139,7 +139,7 @@ fn relation_matrix_preserves_rows_and_shifts_bends() {
             }
         }
     }
-    let independent = layout(&self::stages(&[&[], &[]]), true, 1).unwrap();
+    let independent = layout(&stages(&[&[], &[]]), true, 1).unwrap();
     assert_eq!(
         independent.layers,
         [vec![Child(0)], vec![S(0), S(1)], vec![Parent]]
@@ -161,6 +161,13 @@ fn cap_counts_intermediate_bends_and_all_link_nodes_before_drawing() {
         local.edges.iter().map(|e| e.bends.len()).sum::<usize>(),
         171
     );
+    let eight = layout(&chain, true, GRAPH_MAX_CHILDREN).unwrap();
+    assert_eq!(
+        eight.layers.iter().map(Vec::len).sum::<usize>(),
+        GRAPH_MAX_NODES
+    );
+    assert_eq!(eight.layers[1..21], local.layers);
+    check_relations(&eight, GRAPH_MAX_CHILDREN, true, S(0), S(19));
     assert!(layout(&chain, true, 9).is_none());
     chain[2].needs.pop();
     let local = layout(&chain, false, 0).unwrap();
@@ -283,8 +290,8 @@ fn id(i: u32) -> ItemId {
 }
 
 fn write_item(dir: &Path, i: u32, parent: u32, position: &str, kind: &str, table: &str) {
+    let parent = id(parent);
     let id = id(i);
-    let parent = self::id(parent);
     let bytes = format!(
         "+++\nid = \"{id}\"\nparent = \"{parent}\"\ntitle = \"item {i}\"\nkind = \"{kind}\"\nposition = \"{position}\"\ncreated = \"2026-01-01T00:00:00Z\"\nupdated = \"2026-01-01T00:00:00Z\"\n{table}+++\n"
     );
