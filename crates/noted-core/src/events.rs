@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::ItemId;
+use crate::item::is_tag;
 use crate::todo::{StageStatus, TodoState};
 
 /// The id of an event: a ULID, like an item id.
@@ -121,7 +122,9 @@ fn decode_line(raw: &[u8]) -> Option<Event> {
         return None;
     }
     let event: Event = serde_json::from_value(value).ok()?;
-    if matches!(&event.kind, EventKind::Labels { added, removed } if added.is_empty() && removed.is_empty())
+    if let EventKind::Labels { added, removed } = &event.kind
+        && ((added.is_empty() && removed.is_empty())
+            || added.iter().chain(removed).any(|name| !is_tag(name)))
     {
         return None;
     }
@@ -293,6 +296,37 @@ mod tests {
             removed: vec![],
         };
         assert!(parse(e.to_line().as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn invalid_label_names_skip_the_whole_record_and_keep_its_neighbors() {
+        let mut log = format!("{CREATED}\n");
+        let too_long = "a".repeat(crate::limits::MAX_TAG_CHARS + 1);
+        for (added, removed) in [
+            (vec!["not a label"], vec![]),
+            (vec![], vec!["_bad"]),
+            (vec!["good", "BAD"], vec!["old"]),
+            (vec!["new"], vec!["old", &too_long]),
+        ] {
+            let invalid = event(EventKind::Labels {
+                added: added.into_iter().map(String::from).collect(),
+                removed: removed.into_iter().map(String::from).collect(),
+            });
+            log.push_str(&invalid.to_line());
+        }
+        let valid = event(EventKind::Labels {
+            added: vec!["0".into(), "a".repeat(crate::limits::MAX_TAG_CHARS)],
+            removed: vec!["a-b_c".into()],
+        });
+        log.push_str(&valid.to_line());
+        log.push_str(COMMENT);
+        let expected = [
+            parse(CREATED.as_bytes()),
+            vec![valid],
+            parse(COMMENT.as_bytes()),
+        ]
+        .concat();
+        assert_eq!(parse(log.as_bytes()), expected);
     }
 
     #[test]
