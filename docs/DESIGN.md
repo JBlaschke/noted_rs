@@ -111,7 +111,7 @@ is why this is a new tool and not an integration.
 | D24 | **The board is a query, not a model.** Its columns are Not started, In progress, Blocked and Done, each derived from the stages of the todo (§10.2). Stages stay checklist steps of one todo (D6–D8, Q1); a card changes column because its stages changed, and no board position is stored or synced. Rejected for now: one column per workflow stage with drag and drop, which needs stage ids in workflow templates and a new operation (WP-90). **Changed (v1.2):** replaced by D28. The board's columns are labels (D27) and a card's place is stored; stages and board no longer drive each other. The four derived classes stay as the *work state* of a todo (`WorkState`, formerly `BoardState`), used for glyphs and badges and once by `noted board init` (§6). WP-90 is withdrawn. |
 | D25 | **The TUI edits bodies itself** in a multi-line editor built on `ratatui-textarea` (§9). It saves only the body, through `ops::update_item` with the hash it loaded. `$VISUAL`/`$EDITOR` stays available for the whole file. This answers Q6. **Changed (v1.2):** the editor is our own widget (D34), with highlighting and a vim mode; `ratatui-textarea` is removed. The editor also edits stage texts, resource notes and workflow stage descriptions. The save rules (hash-checked, body only, bytes kept, stale retry, drafts) stay. |
 | D26 | **Touch sizes follow the pointer.** Controls are at least 44 × 44 CSS px where the primary pointer is coarse (`@media (pointer: coarse)`), and at least 24 × 24 CSS px elsewhere, so that the desktop layout can be dense (§10.3). |
-| D27 | **Labels replace tags (v1.2).** An item's labels are its existing `tags` list: the key on disk, the name pattern `^[a-z0-9][a-z0-9_-]{0,31}$` and the set merge stay, so every tag is a label as it stands and no item is rewritten. A label may be defined in `noted.toml` under `[labels.NAME]` with a `color` (`#rrggbb`) and a `description` (§4.5). A label that an item carries and the config does not define is valid and drawn neutral. A pill always shows the name, so nothing is told by colour alone. Its text is black or white, whichever contrasts more with the label colour (at least 4.5:1 for every colour). A border from the colour tokens keeps a pale or a dark label visible in both themes. The colours reach the page through a generated stylesheet `/labels.css`, so the CSP still forbids inline styles. Renaming or deleting a label changes every item that carries it (§6). The word shown to users is "label". Rust names that say `tag` today stay; new ones say `label`. Rejected: a new key `labels` on disk (a v1.1 binary would see items without tags, and every item would change on its next save); capitals or spaces in names (they would break the tag pattern that v1.1 checks); a fixed palette of named colours (the owner asked for GitHub-style labels). |
+| D27 | **Labels replace tags (v1.2).** An item's labels are its existing `tags` list: the key on disk, the name pattern `^[a-z0-9][a-z0-9_-]{0,31}$` and the set merge stay, so every tag is a label as it stands and no item is rewritten. A label may be defined in `noted.toml` under `[labels.NAME]` with a `color` (`#rrggbb`) and a `description` (§4.5). A label that an item carries and the config does not define is valid and drawn neutral. A pill always shows the name, so nothing is told by colour alone. Its text is black or white, whichever contrasts more with the label colour (at least 4.5:1 for every colour). A border from the colour tokens keeps a pale or a dark label visible in both themes. The colours reach the page through a generated stylesheet `/label-colors.css`, so the CSP still forbids inline styles. Renaming or deleting a label changes every item that carries it (§6). The word shown to users is "label". Rust names that say `tag` today stay; new ones say `label`. Rejected: a new key `labels` on disk (a v1.1 binary would see items without tags, and every item would change on its next save); capitals or spaces in names (they would break the tag pattern that v1.1 checks); a fixed palette of named colours (the owner asked for GitHub-style labels). |
 | D28 | **The board is label columns (v1.2).** `[board] columns` in `noted.toml` lists the column labels in order. The board shows every todo that is not cancelled. A todo is in the column of the first column label it carries, in column order; a todo with none is in a leading *Unsorted* column. A move is `ops::move_card`: one hash-checked write that removes every column label of the todo, adds the target's label and sets the card's rank (D31). Ticking a stage never moves a card, and moving a card never changes a stage or the todo's state. A finished todo keeps its place and is drawn as done. A cancelled todo leaves the board until it is reopened, and the board says how many are hidden. Cards move by drag and drop (`app.js`), by a "Move to" control that works without JavaScript and on a phone, and by keys in the TUI. The message after a move offers Undo. The card's "Done" button is gone. `noted init` writes the columns `todo`, `doing`, `blocked` and `done` with their label definitions. An existing store gets columns, and its todos a place, only from `noted board init` or the board page's matching button (§6, §10.2). Rejected: GitLab's closed list at the end (ticking the last stage would move a card); a column key apart from labels (settled by the owner); several boards, limits per column, assignees, milestones (not in M9). |
 | D29 | **Stages form a graph (v1.2).** A stage may list, in `needs`, the ids of stages of the same todo that it needs. It is *waiting* while one of them is neither done nor skipped. Waiting is derived and never stored. While a stage waits, `ops` set it only to `not_started`, and the refusal names the stages it waits for. A prerequisite may be reopened under a finished dependent: nothing cascades, and the dependent is shown as done and waiting. `ops` refuse a dependency that would close a cycle. The list order stays the display order and need not follow the graph. Rejected: dependencies by stage name (names are free and change); cascading a reopen (it would silently change other stages); dependencies between todos (the item tree and links cover them). |
 | D30 | **A stage's text is its `note` (v1.2).** The existing key `note` holds the stage's Markdown and may now have several lines. A v1.1 note is one line of valid Markdown, so nothing is migrated. Where v1.1 showed the note on one line, front ends show its first line. Creating a todo copies each template stage's `description` into the stage's `note`. Rejected: a second key `text` beside `note` (two fields for one purpose); the text as a child item (settled by the owner). |
@@ -285,7 +285,13 @@ package to `Cargo.lock` besides itself.
 
 ---------------------------------------------------------------------------------------------------
 
-## 4. Store format (schema 1)
+## 4. Store format (schema 2)
+
+**Changed (v1.2):** this section describes schema 2 (D37). What schema 2 adds is marked v1.2: a
+stage's `needs` and the todo's `rank` (§4.2), notes of several lines, workflow stage ids and
+`needs` (§4.4), and the `[board]` and `[labels.NAME]` tables of `noted.toml` (§4.5). A schema 1
+store is a schema 2 store without them, and §4.7 says how the two meet. The layout of §4.1 does
+not change.
 
 ### 4.1 Layout
 
@@ -338,7 +344,7 @@ kind = "todo"
 title = "Onboard new user: A. Lovelace"
 parent = "01JF3Z7A0000000000000000AB"
 position = "U"
-tags = ["hpc", "onboarding"]
+tags = ["doing", "hpc", "onboarding"]
 created = "2026-12-14T09:30:00Z"
 updated = "2026-12-14T10:02:11Z"
 
@@ -346,18 +352,32 @@ updated = "2026-12-14T10:02:11Z"
 workflow = "new-user-account"
 state = "open"
 due = "2026-12-20"
+rank = "k"
 
 [[todo.stages]]
 id = "k3f9qz"
 name = "Request Okta PAM OPA"
 status = "done"
+note = """
+Ask in the *okta-requests* channel.
+
+```sh
+okta-pam request --role opa
+```"""
 updated = "2026-12-14T09:45:00Z"
 
 [[todo.stages]]
 id = "p7m2xa"
 name = "Provision Slurm account"
 status = "in_progress"
+needs = ["k3f9qz"]
 note = "waiting for the project code"
+
+[[todo.stages]]
+id = "w4n8ce"
+name = "Send welcome mail"
+status = "not_started"
+needs = ["k3f9qz", "p7m2xa"]
 
 [[resources]]
 id = "r8c1dn"
@@ -370,7 +390,10 @@ archived_at = "2026-12-14T09:50:00Z"
 Account request from the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
 ~~~
 
-(The `archive` value is shortened here; a real one has 64 hex digits.)
+(The `archive` value is shortened here; a real one has 64 hex digits.) **Changed (v1.2):** the
+example shows the schema 2 keys: the label `doing` is the todo's board column (D28), `rank` its
+place in that column (D31), `needs` the stages a stage waits for (D29) and a `note` of several
+lines (D30). The third stage is *waiting* (§4.3) until the second one is finished.
 
 **Canonical form.** `Item::to_bytes` writes exactly one form, and a file in that form is not
 changed by `Item::parse` followed by `Item::to_bytes`. The items of `tests/fixtures/` are in this
@@ -388,20 +411,27 @@ schema order and framing rules below:
    **Changed:** A metadata-only native dashboard save retains the original bytes despite browser
    newline normalization. For bodies containing NUL, the editor shows `\0` for NUL and `\\` for
    a literal backslash; a replacement character is ordinary editable text (DATA-2, CONF-1).
+   **Changed (v1.2), stated plainly:** a body that is changed in a browser, in the plain text
+   area or in the editor of D35, is stored with LF line endings only: the server turns every CR
+   LF and every lone CR of the submitted text into LF. This is the v1.1 behaviour and stays. A
+   save that does not change the body (title, labels, stages) keeps its bytes, CR LF and NUL
+   included. The TUI editor and `$EDITOR` keep CR LF (§9). The README says this (PLAN.md, M9).
 3. Every key is written as `key = value`, with one space on each side of `=` and no alignment.
    There are no comments (D4). Inline tables are used only inside arrays where a table header
    cannot represent them (a mixed array or a table inside a nested array).
 4. Order: the top-level keys `id`, `kind`, `title`, `parent`, `position`, `tags`, `created`,
    `updated`, then the unknown top-level keys whose values are not tables, in alphabetical
-   order; then `[todo]` with `workflow`, `state`, `due` and its unknown keys (alphabetical);
-   then one `[[todo.stages]]` table per stage with `id`, `name`, `status`, `note`, `updated`
-   and its unknown keys; then the unknown sub-tables of `todo`; then one `[[resources]]` table
+   order; then `[todo]` with `workflow`, `state`, `due`, `rank` and its unknown keys
+   (alphabetical); then one `[[todo.stages]]` table per stage with `id`, `name`, `status`,
+   `needs`, `note`, `updated` and its unknown keys; then the unknown sub-tables of `todo`; then
+   one `[[resources]]` table
    per resource with `id`, `url`, `title`, `note`, `archive`, `archived_at` and its unknown
    keys; then the unknown top-level tables and arrays of tables, in alphabetical order.
 5. One empty line stands before every table header (`[todo]`, `[[todo.stages]]`,
    `[[resources]]`, an unknown table) and nowhere else in the front matter.
-6. An optional key without a value is left out; so are an empty `tags` array and an empty
-   `resources` list.
+6. An optional key without a value is left out; so are an empty `tags` array, an empty
+   `needs` array and an empty `resources` list. `needs` is written sorted and without
+   duplicates, like `tags`.
 7. A string is a basic string (`"…"`, with `\t` and `\uXXXX` escapes for control characters)
    unless it contains `"` or `\`. A string with `"` or `\` and without `'` is a literal string
    (`'…'`), which needs no escapes. The rare other cases (`"` or `\` together with `'`, a
@@ -409,6 +439,17 @@ schema order and framing rules below:
    serializer decides this except that a multiline value containing a `+++` line uses an
    escaped basic string to avoid writing a closing fence. Non-bare keys use escaped basic
    strings. The fixtures contain the first two value forms.
+   **Changed (v1.2):** a stage or resource `note` may have several lines (D30), so the
+   multi-line form is now common. It is still the form that the `toml 1.2` writer chooses: a
+   multi-line basic string, `"""` and a line break, the lines as they are, and `"""` directly
+   after the last character (as in the example); a multi-line literal string `'''` when the
+   note holds `\`; escapes only where the writer needs them (control characters other than LF
+   and tab, more than two `"` in a row). The `+++` rule holds unchanged: a note with a line that
+   is exactly `+++` (also with a CR before the LF) is written as one escaped basic string with
+   `\n`, so the file never holds a closing fence inside the front matter. The fixture
+   `store-v12` holds a note of each of these three kinds and so pins their bytes. `ops` store a
+   note without its final line breaks, and leave out a note that is empty or only white space,
+   so a one-line note stays `note = "…"`.
 8. Arrays are written on one line as `["a", "b"]`. Timestamps are strings in the form
    `2026-12-14T09:30:00Z` (UTC, whole seconds, `Z`); dates are strings `2026-12-20`. An
    unknown key keeps its TOML type (an unknown date-time stays a date-time); an unknown inline
@@ -427,6 +468,11 @@ precision; a TOML NaN round-trips in bytes but does not compare equal to itself.
 Missing or wrongly typed required fields give format errors. A kind/table mismatch, absent
 or empty stages, and repeated short ids (including across stages and resources) are readable
 and reported by `validate`. The store checks the filename; the index checks parentage.
+**Changed (v1.2):** `needs` that is not an array of strings, and `rank` that is not a valid
+`PosKey`, are format errors like a bad `position`. A `needs` entry that names no stage of the
+todo, names the stage itself or repeats, more than 32 entries, and a cycle are readable and
+reported by `validate`; §4.3 says how they are read. A note of several lines is no longer a
+problem.
 
 | Key | Type | Rules |
 |---|---|---|
@@ -435,13 +481,14 @@ and reported by `validate`. The store checks the filename; the index checks pare
 | `title` | string | Required, one line, 1–200 characters. |
 | `parent` | string | Optional item id. Absent = root item. |
 | `position` | string | Required. `PosKey` (§5.1). |
-| `tags` | array of strings | Optional. Each `^[a-z0-9][a-z0-9_-]{0,31}$`. Written sorted and without duplicates. |
+| `tags` | array of strings | Optional. Each `^[a-z0-9][a-z0-9_-]{0,31}$`. Written sorted and without duplicates. **v1.2:** these are the item's labels (D27); a label need not be defined in `noted.toml`. |
 | `created`, `updated` | string | Required. RFC 3339, UTC, whole seconds. Readers also accept TOML date-times. |
 | `todo.workflow` | string | Optional slug of the template the stages were copied from. Informational. |
 | `todo.state` | `"open"` \| `"done"` \| `"cancelled"` | Only `cancelled` is authoritative. Otherwise it is derived from the stages and rewritten on every save, so that `grep 'state *= "open"'` works. |
 | `todo.due` | string | Optional date `YYYY-MM-DD`. |
-| `todo.stages[]` | tables | At least one (D6). `id`: 6 characters `[a-z0-9]`, unique in the item, random. `name`: 1–200 characters. `status`: D7. Optional `note` (one line) and `updated`. |
-| `resources[]` | tables | `id` as for stages. `url`: absolute `http` or `https` URL. Optional `title`, `note`, `archive` (`sha256:<64 hex>`), `archived_at`. |
+| `todo.rank` | string | **v1.2.** Optional `PosKey`: the card's place in its board column (D31). Absent = after the ranked cards. |
+| `todo.stages[]` | tables | At least one (D6). `id`: 6 characters `[a-z0-9]`, unique in the item, random. `name`: 1–200 characters. `status`: D7. Optional `note` (one line) and `updated`. **Changed (v1.2):** `note` is Markdown and may have several lines (D30). Optional `needs`: array of stage ids of the same todo, sorted, no duplicates, at most `MAX_STAGE_NEEDS` (32); see §4.3. |
+| `resources[]` | tables | `id` as for stages. `url`: absolute `http` or `https` URL. Optional `title`, `note`, `archive` (`sha256:<64 hex>`), `archived_at`. **Changed (v1.2):** `note` is Markdown and may have several lines. |
 | anything else | any | Kept as is (`extra` of `Item`, `Todo`, `Stage`, `Resource`) and written after the known keys of its table (rule 4 above). |
 
 Links in the body:
@@ -462,6 +509,38 @@ Links in the body:
   itself included.
 * Reopening a cancelled todo sets `state` back to the derived value.
 
+**Stage dependencies (v1.2, D29).** The stages of a todo and their `needs` form a directed
+graph: an edge runs from each needed stage to the stage that needs it.
+
+* The *effective* needs of a stage are its `needs` without entries that name no stage of the
+  todo or the stage itself, and without repeats. Only effective needs count anywhere below.
+* A stage is **waiting** when one of its effective needs is neither `done` nor `skipped`.
+  Waiting is derived on every read and never stored. A stage in a cycle (reachable from
+  itself over effective needs) is waiting too, whatever the stages of the cycle hold, until
+  the cycle is broken; `validate` reports the cycle with the ids of its stages.
+* The five statuses stay (D7). A waiting stage may hold any status a file gives it: a stage
+  that was started before a merge or a hand edit added a need is shown as it is, marked
+  waiting. `ops` refuse to set a waiting stage to anything but `not_started` (`OpError::
+  Waiting`, which names the stages it waits for), and refuse a dependency that names an
+  unknown stage, the stage itself or one that closes a cycle (`OpError::Cycle`).
+* Reopening a finished stage that others need is allowed and changes nothing else. Its
+  dependents keep their status; a finished dependent is shown as done and waiting.
+* `Progress`, the derived state and *active*/*blocked* do not look at `needs`. A waiting stage
+  counts as what its status says.
+* `Todo::next_stage` is the first stage in list order that is not finished and not waiting;
+  when every unfinished stage waits, it is the first unfinished one. The ordered list stays the
+  display order (§9, §10) and the order of `advance`.
+* Removing a stage removes its id from every `needs` of the todo in the same op. A merge may
+  leave a dangling id (§7.3); it is ignored as above and removed on the next save of an op that
+  edits that stage's needs. `noted doctor` lists dangling ids, cycles and started waiting
+  stages.
+* The graph layout (§5.2 `graph::layout`, D33) places each stage in the layer one past the
+  deepest of its effective needs (stages without needs in layer 0), and orders the stages of a
+  layer by list order, then reduces crossings by one pass of the barycentre rule down and one
+  up. Before that, the edges inside a cycle that run from a later stage in list order to an
+  earlier one are set aside, which leaves no cycle; they are returned marked `broken` and drawn
+  as such.
+
 ### 4.4 Workflow file
 
 ```toml
@@ -478,6 +557,42 @@ name = "Provision Slurm account"
 
 `noted init` writes `workflows/simple.toml` (one stage named "Done"). Unknown keys are rejected
 in workflow and config files (they are small and hand-written; a typo should be reported).
+
+**Changed (v1.2):** a template stage may have an `id` and `needs` (D29), and its `description`
+is Markdown of any length (D30):
+
+```toml
+name = "New user account"
+description = "Steps to set up a new cluster user"
+
+[[stages]]
+id = "okta"
+name = "Request Okta PAM OPA"
+description = """
+Ask in the *okta-requests* channel."""
+
+[[stages]]
+id = "slurm"
+name = "Provision Slurm account"
+needs = ["okta"]
+
+[[stages]]
+id = "mail"
+name = "Send welcome mail"
+needs = ["okta", "slurm"]
+```
+
+* The keys of a template stage, in written order: `id`, `name`, `needs`, `description`.
+* `id` is a slug (§4.1) of at most 32 characters, unique in the file. It is optional; a stage
+  that another stage needs must have one. `needs` lists ids of the same file. Ops that edit a
+  workflow's stages give every stage an id (`id::short_id`).
+* Unlike an item, a workflow is checked strictly: an unknown or repeated id in `needs`, a stage
+  that needs itself, a cycle, a repeated `id` or more than 32 needs make `Workflow::parse` fail
+  with `FormatError::Field` (key `stages[N].needs` or `stages[N].id`, N from 0). A merge never
+  makes such a file, because `stages` merges as one value (§7.3).
+* `Workflow::instantiate` gives every stage a fresh `id::short_id`, maps `needs` from template
+  ids to the new ids, copies `description` into the stage's `note` (D30) and sets every status
+  to `not_started`. The template ids are not stored in the todo.
 
 A workflow or config file that `noted` writes itself (`Workflow::to_bytes`,
 `StoreConfig::to_bytes`, `LocalConfig::to_bytes`) has the spacing of an item file: `key = value`,
@@ -500,6 +615,55 @@ max_bytes = 52428800
 command   = []          # optional external archiver template; the executing host must approve it (§8)
 ```
 
+**Changed (v1.2):** `noted.toml` of schema 2, as `noted init` writes it (the comments are for
+the reader):
+
+```toml
+schema = 2
+id = "01JF3Z0000000000000000ST0R"
+name = "Johannes' notes"
+
+[todo]
+default_workflow = "simple"
+
+[archive]
+max_bytes = 52428800
+command = []
+
+[board]
+columns = ["todo", "doing", "blocked", "done"]   # column labels, in order (D28)
+
+[labels.blocked]
+color = "#d73a4a"
+description = "Waits for something outside"
+
+[labels.doing]
+color = "#fbca04"
+description = "In progress"
+
+[labels.done]
+color = "#0e8a16"
+description = "Finished"
+
+[labels.todo]
+color = "#c5def5"
+description = "Not started"
+```
+
+* `StoreConfig::to_bytes` writes `schema`, `id`, `name`, `[todo]`, `[archive]`, then `[board]`
+  when it has columns, then one `[labels.NAME]` table per defined label in alphabetical order
+  of NAME, each with `color`, then `description` when present.
+* `[board] columns`: label names (`is_tag`), no repeats. A column label need not be defined.
+* `[labels.NAME]`: NAME is a label name (`is_tag`). `color` is required, `#` and six hex
+  digits; it is read in either case and written in lower case. `description` is optional, one
+  line, at most `MAX_LABEL_DESCRIPTION_CHARS` (200) characters.
+* A config that breaks one of these rules fails `StoreConfig::parse` with `FormatError::Field`
+  (key `board.columns`, `labels.NAME.color`, …), like an unknown key: the file is small and
+  hand-written, and a merge never makes such a file (§7.3). The counts `MAX_LABELS` (64) and
+  `MAX_BOARD_COLUMNS` (16) are checked by `ops` when they write, not when a file is read.
+* A schema 1 `noted.toml` may hold these tables too (a v1.2 binary reads them whatever the
+  schema says); the op that writes the first of them sets `schema = 2` (D37, §4.7).
+
 ```toml
 # .noted/local.toml — this device only
 device = "laptop"
@@ -512,11 +676,13 @@ blobs     = "eager"     # or "lazy": fetch a blob only when it is opened
 
 [ui]
 ascii = false
+vim   = true            # v1.2: vim keys in the TUI editor (D34); default true
 ```
 
 User-wide defaults live in `<config dir>/noted/config.toml` (`default_store`, `[ui]`).
 Precedence: flag > environment (`NOTED_STORE`, `NOTED_CONFIG`) > `.noted/local.toml` > user
-config > built-in default. Store discovery: `--store`, `NOTED_STORE`, the nearest ancestor of
+config > built-in default. **Changed (v1.2):** `[ui] vim` follows the same order (there is no
+flag); the browser keeps its own choices (D35). Store discovery: `--store`, `NOTED_STORE`, the nearest ancestor of
 the working directory that holds a `noted.toml`, then `default_store`.
 
 ### 4.6 JSON files
@@ -551,9 +717,41 @@ Event types (`events::EventKind`); the keys of a type follow `id`, `at`, `actor`
 | `moved` | `parent` (item id, or `null` for the root) | the item gets another parent; reordering among siblings writes no event |
 | `archived` | `resource` (resource id) | a resource gets an archived copy |
 | `comment` | `text` | a remark is added to the log |
+| `labels` | `added`, `removed` (arrays of label names, sorted) | **v1.2:** `ops::set_labels` or `ops::move_card` changes the item's labels; renaming or deleting a label in every item (§6) writes none |
 
 Readers skip unknown types and lines that do not parse. An item needs no event log: a missing
-file is an empty log.
+file is an empty log. A v1.1 binary skips `labels` events, so they need no new schema.
+
+### 4.7 Compatibility (v1.2)
+
+* **Versions.** `config::SCHEMA` becomes 2; a v1.2 binary reads stores of schema 1 and 2
+  (`config::MIN_SCHEMA = 1`). The sync protocol stays 1 (`proto::PROTOCOL`) and `/api/v1` does
+  not change. `proto::Info` gains `max_schema`, the highest schema the server's binary reads
+  (`#[serde(default)]`, read as 1 when absent).
+* **Nothing is rewritten on open.** Opening, reconcile, indexing, reading, `doctor` without a
+  fix, rendering a page and syncing never change a file to raise the schema or to add the new
+  keys. A file changes only when an op changes it, and then it is written in the schema 2
+  canonical form, which for a file without the new keys is the schema 1 form byte for byte.
+* **When a store becomes schema 2.** The ops that write one of the things that a v1.1 binary
+  would misread raise `noted.toml` to `schema = 2` in the same batch (`Store::apply_batch`,
+  hash-checked): defining a label or setting board columns (`noted.toml`), giving a stage
+  `needs`, writing a note of several lines, and saving a workflow with stage ids or `needs`.
+  Labels on items, `rank` and `labels` events do not raise it: a v1.1 binary reads them as
+  tags, an unknown key and an unknown event. `noted init` writes schema 2.
+* **A v1.2 binary with a schema 1 store** reads it as it is, shows no columns on the board
+  (one Unsorted column, with the button of §10.2) and leaves it schema 1 until such an op.
+* **A v1.1 binary with a schema 2 store** stops at open with its own message (`StoreError::
+  Schema`, "the store has schema 2; this version of noted supports schema 1"). It cannot
+  reach the new keys, so it cannot bypass a stage lock or drop a label table.
+* **Sync.** A v1.2 client refuses, before any transfer, a remote whose `protocol` is not 1, a
+  remote store whose `schema` is above its own `SCHEMA`, and a local store whose schema is
+  above the remote's `max_schema` (`SyncError::Unsupported` names which; the message tells the
+  user to update the server). A v1.1 client of a v1.2 server syncs while the store is schema 1
+  and stops with its existing message once it is 2. A v1.2 server never writes schema 2 on its
+  own: only an op does, from a page or from a pushed `noted.toml`.
+* **Fixtures.** The fixtures of v1.1 stay schema 1 and are read unchanged; `tests/fixtures/
+  store-v12` is a schema 2 store with labels, columns, ranks, `needs`, a cycle made by a merge,
+  a dangling need and notes of several lines (§11).
 
 ---------------------------------------------------------------------------------------------------
 
