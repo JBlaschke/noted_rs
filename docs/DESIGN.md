@@ -698,7 +698,8 @@ graph: an edge runs from each needed stage to the stage that needs it.
     it waits for);
   * a `needs` entry that is new for its stage and names no stage of the todo or the stage
     itself (`OpError::Invalid`, key `todo.stages[ID].needs`);
-  * a stage whose needs grew and now have more than `MAX_STAGE_NEEDS` entries (`Invalid`);
+  * a stage whose number of distinct ids in `needs` grew and now exceeds `MAX_STAGE_NEEDS`
+    (`Invalid`), counting even dangling and self ids. Diagnostics count raw entries, including repeats;
   * a new entry that closes a cycle (`OpError::StageCycle`, which names the stages of one
     such cycle, §5.2).
 

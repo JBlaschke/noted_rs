@@ -274,7 +274,9 @@ pub fn check_change(old: Option<&Todo>, new: &Todo) -> Result<(), Refusal> {
             continue;
         }
         let existing: HashSet<_> = old_needs.iter().collect();
+        let mut distinct = HashSet::new();
         for need in &stage.needs {
+            distinct.insert(need);
             if !existing.contains(need)
                 && (need == &stage.id || !graph.ids.contains_key(need.as_str()))
             {
@@ -284,7 +286,7 @@ pub fn check_change(old: Option<&Todo>, new: &Todo) -> Result<(), Refusal> {
                 });
             }
         }
-        if stage.needs.len() > MAX_STAGE_NEEDS && stage.needs.len() > old_needs.len() {
+        if distinct.len() > MAX_STAGE_NEEDS && distinct.len() > existing.len() {
             return Err(Refusal::TooManyNeeds {
                 stage: stage.id.clone(),
             });

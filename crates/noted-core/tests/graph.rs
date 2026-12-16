@@ -291,7 +291,7 @@ fn raw_needs_report_damage_without_normalizing_or_locking_old_bytes() {
             need: "s".into()
         })
     );
-    // The raw entry bound is independent of whether two entries make one edge.
+    // Another copy changes the raw diagnostic, not the set the lock compares.
     todo.stages[0].needs = vec!["p".into(); MAX_STAGE_NEEDS];
     assert_eq!(check_change(None, &todo), Ok(()));
     let mut over = todo.clone();
@@ -302,10 +302,8 @@ fn raw_needs_report_damage_without_normalizing_or_locking_old_bytes() {
     };
     assert_eq!(diagnose(&over).last(), Some(&limit));
     assert_eq!(effective_needs(&over, "s"), ["p"]);
-    assert_eq!(
-        check_change(Some(&todo), &over),
-        Err(Refusal::TooManyNeeds { stage: "s".into() })
-    );
+    assert_eq!(check_change(Some(&todo), &over), Ok(()));
+    assert_eq!(check_change(None, &over), Ok(()));
     assert_eq!(check_change(Some(&over), &over), Ok(()));
     assert_eq!(check_change(Some(&over), &todo), Ok(()));
     assert_eq!(over.stages[0].needs.len(), MAX_STAGE_NEEDS + 1);
@@ -351,18 +349,26 @@ fn witness_is_shortest_then_list_order_for_first_new_closing_edge() {
     );
 }
 
-#[test]
-fn distinct_over_limit_needs_can_be_kept_or_reduced() {
+fn todo_with_known_needs(count: usize) -> Todo {
     let mut stages = vec![stage("use", NotStarted, &[])];
-    for i in 0..MAX_STAGE_NEEDS + 2 {
+    for i in 0..count {
         let id = format!("need{i}");
         stages[0].needs.push(id.clone());
         stages.push(stage(&id, Done, &[]));
     }
-    let over = Todo::new(None, stages);
+    Todo::new(None, stages)
+}
+
+#[test]
+fn distinct_over_limit_needs_can_be_kept_or_reduced() {
+    let over = todo_with_known_needs(MAX_STAGE_NEEDS + 2);
     let mut fewer = over.clone();
     fewer.stages[0].needs.pop();
     assert_eq!(check_change(Some(&over), &fewer), Ok(()));
+    assert_eq!(check_change(Some(&fewer), &fewer), Ok(()));
+    let mut substituted = fewer.clone();
+    substituted.stages[0].needs[0] = over.stages.last().unwrap().id.clone();
+    assert_eq!(check_change(Some(&fewer), &substituted), Ok(()));
     let mut reordered = fewer.clone();
     reordered.stages[0].needs.reverse();
     assert_eq!(check_change(Some(&fewer), &reordered), Ok(()));
@@ -375,6 +381,54 @@ fn distinct_over_limit_needs_can_be_kept_or_reduced() {
     });
     assert_eq!(check_change(Some(&fewer), &over), limit);
     assert_eq!(check_change(None, &fewer), limit);
+}
+
+#[test]
+fn growth_compares_distinct_ids_even_at_equal_raw_lengths() {
+    let over = todo_with_known_needs(MAX_STAGE_NEEDS + 1);
+    let mut at_limit = over.clone();
+    at_limit.stages[0].needs.pop();
+    let mut repeated = at_limit.clone();
+    let first = repeated.stages[1].id.clone();
+    repeated.stages[0].needs.push(first.clone());
+    assert_eq!(check_change(None, &at_limit), Ok(()));
+    assert_eq!(check_change(Some(&at_limit), &repeated), Ok(()));
+    assert_eq!(
+        effective_needs(&at_limit, "use"),
+        effective_needs(&repeated, "use")
+    );
+    repeated.stages[0].needs.fill(first);
+    let refusal = Err(Refusal::TooManyNeeds {
+        stage: "use".into(),
+    });
+    assert_eq!(check_change(Some(&repeated), &over), refusal);
+    assert_eq!(check_change(Some(&at_limit), &over), refusal);
+    assert_eq!(check_change(None, &over), refusal);
+}
+
+#[test]
+fn distinct_count_includes_retained_unresolved_and_self_ids() {
+    for bad in ["absent", "use"] {
+        let mut over = todo_with_known_needs(MAX_STAGE_NEEDS + 1);
+        over.stages[0].needs[0] = bad.into();
+        let mut at_limit = over.clone();
+        at_limit.stages[0].needs.pop();
+        assert_eq!(
+            check_change(Some(&at_limit), &over),
+            Err(Refusal::TooManyNeeds {
+                stage: "use".into()
+            })
+        );
+        let mut repaired = over.clone();
+        repaired.stages[0].needs[0] = repaired.stages[1].id.clone();
+        assert_eq!(check_change(Some(&over), &repaired), Ok(()));
+        if bad == "absent" {
+            let mut resolved = over.clone();
+            resolved.stages.push(stage(bad, NotStarted, &[]));
+            assert_eq!(check_change(Some(&over), &resolved), Ok(()));
+            assert!(resolved.is_waiting("use"));
+        }
+    }
 }
 
 #[test]
