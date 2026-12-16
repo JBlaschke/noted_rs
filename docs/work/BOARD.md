@@ -119,8 +119,8 @@ it is merged and the gates pass on `main`.
 |---|---|
 | ahead | WP-103 A#medium (Sonnet#high, merged) · WP-108a Sonnet#high (S#high, merged) · WP-108b A#medium (initial review Sonnet#high; closure S#high, merged) |
 | 1 | WP-101a² A#high (S#high, merged) |
-| 2 | WP-101b² A#high (S#high, recheck) · WP-101c² A#high (S#high, merged) |
-| 3 | WP-102a² A#high (S#high) · WP-102b² A#high (S#high) · WP-108d A#high |
+| 2 | WP-101b² A#high (S#high, merged) · WP-101c² A#high (S#high, merged) |
+| 3 | WP-102a² A#high (S#high, building) · WP-102b² A#high (S#high, building) · WP-108d A#high (building) |
 | 4 | WP-102c² A#high (S#high) · WP-104 A#high · WP-105 A#medium · WP-106a² A#xhigh (S#high) |
 | 5 | WP-106b² A#xhigh (S#high) · WP-107a² A#high (S#high) · WP-107b² A#high (S#high) · WP-107c² A#high (S#high) |
 | 6 | WP-106c² A#xhigh (S#high) · WP-110a A#high · WP-110c² A#medium (S#high) · WP-111a A#high |
@@ -146,6 +146,12 @@ Notes for M9 dispatch prompts:
 * The reviewer of a ² package gets the branch read-only, the contract sections and the
   questions a gate does not answer; its findings go back to the author's session, and the
   reviewer closes them before the merge.
+* **WP-112:** `index_at_head()` can return `StoreError::Io(WouldBlock)` if the journal advances
+  on all five verification attempts. No specific card or config was observed stale; return
+  503 with a retry message. **WP-114:** `item::render_item` takes a status and a sidebar form
+  for rejected label edits; use it for the full item page with the submitted input. Keep
+  this slot in WP-113b’s sidebar. The router preserves `no-cache` for the generated label
+  stylesheet’s CSS 200 or conditional 304; its ETag and conditional response are WP-114’s.
 * Disk: about 30 GB free. A worktree's `target/` is removed when its package is merged; no
   `--release` build outside WP-119.
 
@@ -257,6 +263,8 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | Date | Decision |
 |---|---|
+| 2026-12-16 | **Wave 3 started from `c87b453` after the combined gates passed.** Three Astra#high worktrees run in parallel: `wp/102a` for formats and schema 2, `wp/102b` for pure stage dependency semantics, `wp/108d` for incremental TUI highlighting. Independent Sol reviews follow 102a and 102b. The hand-authored v1.2 fixture is Git tree `5a578601d5a2`; 102a reports any canonicalization by path. |
+| 2026-12-16 | **WP-101b merged at `c87b453`; the three-part skeleton is complete.** Sol closed W-1…W-5 on `6cccfcb`: global flags and workflow slug/help, bounded index verification, stylesheet response policy and full item-page label refusal. The wiring branch passed 711 tests (4 ignored); the earlier WP-101c merge passed 697 (4 ignored) and Chromium. The combined `main` passed fmt, locked clippy, rustdoc, pinned Rust 1.88 and **715 tests (4 ignored)**, plus the opt-in Chromium suite and offline editor rebuild. No Node/npm/npx invocation in the ordinary Cargo gates or app build. All 692 baseline test identities accounted for: nine moved tests with identical bodies, one fixture-count rename, 22 additions (714 listed). On copied schema-1 data the union matched all 44 native pages/headers after accounting for the intended child anchor, session token and checkbox attribute order; 38 CLI JSON responses were byte-identical and four `--label` spellings matched `--tag`. All 24 authoritative fixture data files stayed unchanged. Local comparison data and test identities are in `target/m9-skeleton-union/`, captures in `target/wp101b/` and `target/wp101c/`. Both clean worktrees removed; branches retained. |
 | 2026-12-16 | **WP-101c merged locally at `f669127`**, from reviewed `5d6d0ee`. Sol closed B-1…B-4: the dirty `:q` keeps focus and the next `:q!` reaches the same editor; the browser and Rust agree on full fence info including U+0085 and U+FEFF; fine/coarse pointers measure 14/16 px; the offline hash test requires the named sources. The 18 grammars and legacy refresh passed in Chromium. The bundle is 1,027,947 bytes (gzip 388,286, Brotli 292,891), 38 bundled packages; the offline refresh reproduced it. The branch passed fmt, locked clippy, tests (697 passed, 4 ignored) and rustdoc. Fixture count test renamed for three stores; four tests added. `target/wp101c/` retains 72 controls-open and 54 default captures and the keyboard/fence/font probe. The textarea remains native until WP-118a. |
 | 2026-12-16 | **Wave 2: both packages returned for review fixes before merge.** On WP-101b `f6b9b76`, 706 tests passed (4 ignored); all nine test moves kept their assertions. Sol found board globals and workflow-slug help could misparse, `index_at_head` could retry indefinitely, the session layer suppressed the label stylesheet’s cache policy, and a rejected label edit needed access to the full item renderer. On WP-101c `ff536db`, 697 tests passed (4 ignored); the bundle reproduced offline and the 14 fixture docs matched §11. In Chromium a refused Vim `:q` lost focus, Rust and the browser disagreed on Unicode fence delimiters, and coarse pointers got 14 px text. Both Astra builders are correcting their branches; the same independent Sol reviewers will check them again. WP-118b should retain keyboard-only `:q` → `:q!`, real rendered fence selection and the 14/16 px pointer-size checks in the integrated suite. |
 | 2026-12-16 | Wave 2 started in parallel from `ed8d286` after the post-merge checks on `main` passed: fmt, locked clippy, workspace tests (693 passed, 4 ignored), rustdoc and pinned Rust 1.88. The opt-in Chromium suite also passed on `main`. WP-101b (`wp/101b`, Astra#high) owns routes, commands, workflow loading and the test split; WP-101c (`wp/101c`, separate Astra#high) owns assets, the reproducible browser editor bundle and the 14-doc fixture. Each gets an independent Sol review before merge; the combined result must pass the gates before wave 3. The shared baseline of 692 test identities across 49 binaries is saved locally at `target/wp101a/test-identities.json`. |
