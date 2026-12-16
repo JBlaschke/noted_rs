@@ -111,3 +111,35 @@ impl<'de> serde::Deserialize<'de> for Color {
         text.parse().map_err(serde::de::Error::custom)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn colours_parse_case_insensitively_and_use_srgb_luminance() {
+        let c: Color = "#0EfF67".parse().unwrap();
+        assert_eq!(c.rgb(), [14, 255, 103]);
+        assert_eq!(c.to_string(), "#0eff67");
+        for s in [
+            "000000", "#fff", "#abcdef0", "#zzzzzz", "#éffff", " #abcdef",
+        ] {
+            assert!(s.parse::<Color>().is_err());
+        }
+        assert_eq!(Color([255, 0, 0]).luminance(), 0.2126);
+        assert!((Color([0; 3]).contrast(Color([255; 3])) - 21.0).abs() < 1e-12);
+        assert_eq!(Color([117; 3]).ink(), Ink::White);
+        assert_eq!(Color([118; 3]).ink(), Ink::Black);
+    }
+
+    proptest! {
+        #[test]
+        fn ink_has_the_higher_contrast_and_meets_wcag_aa(rgb in any::<[u8;3]>()) {
+            let c = Color(rgb);
+            let (ink, other) = match c.ink() { Ink::Black => (Color([0;3]), Color([255;3])), Ink::White => (Color([255;3]), Color([0;3])) };
+            prop_assert!(c.contrast(ink) >= c.contrast(other));
+            prop_assert!(c.contrast(ink) >= 4.5);
+        }
+    }
+}

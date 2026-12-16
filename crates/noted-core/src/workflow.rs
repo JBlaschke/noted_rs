@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use crate::id::short_id;
 use crate::item::FormatError;
 use crate::limits::{MAX_STAGE_NAME_CHARS, MAX_STAGE_NEEDS, MAX_TAG_CHARS, MAX_TITLE_CHARS};
-use crate::todo::{Stage, StageStatus};
+use crate::todo::Stage;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -111,42 +111,32 @@ impl Workflow {
     /// The stages of a new todo: one per stage of the template, each with a fresh id and the
     /// status `not_started`.
     pub fn instantiate(&self) -> Vec<Stage> {
-        let mut used = HashSet::with_capacity(self.stages.len());
-        let ids: Vec<_> = self
+        let mut used: HashSet<_> = self
             .stages
             .iter()
-            .map(|_| {
-                loop {
-                    let id = short_id();
-                    if used.insert(id.clone()) {
-                        break id;
-                    }
-                }
-            })
+            .filter_map(|def| def.id.clone())
             .collect();
-        let mapping: HashMap<_, _> = self
-            .stages
-            .iter()
-            .zip(&ids)
-            .filter_map(|(s, id)| Some((s.id.as_ref()?, id)))
-            .collect();
-        self.stages
-            .iter()
-            .zip(&ids)
-            .map(|(def, id)| Stage {
-                needs: def
-                    .needs
-                    .iter()
-                    .filter_map(|n| mapping.get(n).map(|id| (*id).clone()))
-                    .collect(),
-                id: id.clone(),
-                name: def.name.clone(),
-                status: StageStatus::NotStarted,
-                note: def.description.clone(),
-                updated: None,
-                extra: toml::Table::new(),
-            })
-            .collect()
+        let mut mapping = HashMap::new();
+        let mut stages = Vec::with_capacity(self.stages.len());
+        for def in &self.stages {
+            let mut stage = Stage::new(&def.name);
+            while !used.insert(stage.id.clone()) {
+                stage.id = short_id();
+            }
+            if let Some(id) = &def.id {
+                mapping.insert(id, stage.id.clone());
+            }
+            stage.note.clone_from(&def.description);
+            stages.push(stage);
+        }
+        for (def, stage) in self.stages.iter().zip(&mut stages) {
+            stage.needs = def
+                .needs
+                .iter()
+                .filter_map(|n| mapping.get(n).cloned())
+                .collect();
+        }
+        stages
     }
 
     /// The rules of §4.4 that the serde shape does not express.
@@ -294,6 +284,7 @@ pub(crate) fn field_error(key: &str, reason: &str) -> FormatError {
 mod tests {
     use super::*;
     use crate::id::is_short_id;
+    use crate::todo::StageStatus;
     use std::fs;
     use std::path::Path;
 
@@ -334,6 +325,85 @@ name = "Provision Slurm account"
         assert_eq!(workflow.stages[0].name, "Request Okta PAM OPA");
         assert!(workflow.stages[0].description.is_some());
         assert_eq!(workflow.stages[1].description, None);
+    }
+
+    #[test]
+    fn template_dependencies_are_strict_and_errors_name_the_responsible_stage() {
+        let stage = |fields: &str| format!("[[stages]]\nname = 'stage'\n{fields}\n");
+        let first = stage("id='first'");
+        let bad_cases = [
+            ("id='Not a slug'", "id"),
+            ("id=''", "id"),
+            ("id=0", "id"),
+            ("id='first'", "id"),
+            ("needs=['missing']", "needs"),
+            ("needs=['first','first']", "needs"),
+            ("id='second'\nneeds=['second']", "needs"),
+            ("needs=1", "needs"),
+            ("needs=[1]", "needs"),
+        ];
+        for (fields, suffix) in bad_cases {
+            let text = format!("name='example'\n{first}{}", stage(fields));
+            assert!(
+                matches!(Workflow::parse(text.as_bytes()), Err(FormatError::Field {key, ..}) if key == format!("stages[1].{suffix}")),
+                "{fields}"
+            );
+        }
+        let text = format!(
+            "name='example'\n{first}{}",
+            stage(&format!("id='{}'", "x".repeat(MAX_TAG_CHARS + 1)))
+        );
+        assert!(
+            matches!(Workflow::parse(text.as_bytes()), Err(FormatError::Field {key,..}) if key == "stages[1].id")
+        );
+        let cycle = format!(
+            "name='example'\n{}{}{}",
+            stage("id='a'\nneeds=['b']"),
+            stage("id='b'\nneeds=['c']"),
+            stage("id='c'\nneeds=['a']")
+        );
+        assert!(
+            matches!(Workflow::parse(cycle.as_bytes()), Err(FormatError::Field {key,..}) if key == "stages[2].needs")
+        );
+
+        let mut text = String::from("name='many'\n");
+        for n in 0..=MAX_STAGE_NEEDS {
+            text.push_str(&stage(&format!("id='s{n}'")));
+        }
+        let needs: Vec<_> = (0..=MAX_STAGE_NEEDS).map(|n| format!("'s{n}'")).collect();
+        let dependent = |needs: &[String]| stage(&format!("needs=[{}]", needs.join(",")));
+        assert!(
+            Workflow::parse(format!("{text}{}", dependent(&needs[..MAX_STAGE_NEEDS])).as_bytes())
+                .is_ok()
+        );
+        assert!(
+            matches!(Workflow::parse(format!("{text}{}",dependent(&needs)).as_bytes()), Err(FormatError::Field {key,..}) if key == format!("stages[{}].needs",MAX_STAGE_NEEDS+1))
+        );
+    }
+
+    #[test]
+    fn forward_needs_of_an_idless_stage_are_written_in_order_and_remapped() {
+        let source = "name = \"Flow\"\n\n[[stages]]\nname = \"Finish\"\nneeds = [\"z\", \"a\"]\ndescription = \"two\\nlines\"\n\n[[stages]]\nid = \"z\"\nname = \"Z\"\n\n[[stages]]\nid = \"a\"\nname = \"A\"\n";
+        let workflow = Workflow::parse(source.as_bytes()).unwrap();
+        let bytes = workflow.to_bytes();
+        let canonical = source
+            .replace("[\"z\", \"a\"]", "[\"a\", \"z\"]")
+            .replace("\"two\\nlines\"", "\"\"\"\ntwo\nlines\"\"\"");
+        assert_eq!(bytes, canonical.as_bytes());
+        assert_eq!(Workflow::parse(&bytes).unwrap().to_bytes(), bytes);
+        let stages = workflow.instantiate();
+        assert_eq!(stages[0].note.as_deref(), Some("two\nlines"));
+        assert_eq!(
+            stages[0].needs,
+            [stages[1].id.clone(), stages[2].id.clone()]
+        );
+        assert!(stages.iter().all(|s| is_short_id(&s.id)));
+        let mut plain = Workflow::simple();
+        plain.stages[0].description = Some("two\nlines".into());
+        assert!(!plain.needs_schema_2());
+        plain.stages[0].id = Some("done".into());
+        assert!(plain.needs_schema_2());
+        assert!(workflow.needs_schema_2());
     }
 
     #[test]

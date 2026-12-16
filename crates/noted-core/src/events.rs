@@ -276,6 +276,26 @@ mod tests {
     }
 
     #[test]
+    fn labels_use_sorted_arrays_and_skip_an_empty_delta() {
+        let mut e = event(EventKind::Labels {
+            added: vec!["z".into(), "a".into()],
+            removed: vec!["y".into(), "b".into()],
+        });
+        let line = e.to_line();
+        assert!(
+            line.ends_with(
+                "\"type\":\"labels\",\"added\":[\"a\",\"z\"],\"removed\":[\"b\",\"y\"]}\n"
+            )
+        );
+        assert_eq!(parse(line.as_bytes())[0].to_line(), line);
+        e.kind = EventKind::Labels {
+            added: vec![],
+            removed: vec![],
+        };
+        assert!(parse(e.to_line().as_bytes()).is_empty());
+    }
+
+    #[test]
     fn skips_broken_and_unknown_lines() {
         let renamed = r#"{"id":"01M7W57FJZ4NAJV2GPGBHZNKZE","at":"2026-11-20T09:40:00Z","actor":"jo@laptop","type":"renamed","title":"x"}"#;
         let log = format!("{CREATED}\nthis is not JSON\n{renamed}\n{COMMENT}\n");

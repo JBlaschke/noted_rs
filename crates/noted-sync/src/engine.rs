@@ -1035,3 +1035,31 @@ impl Run<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn info_accepts_only_supported_actual_store_schemas() {
+        let mut info = proto::Info {
+            protocol: proto::PROTOCOL,
+            store_id: ItemId::from_parts(1, 1),
+            name: "test".into(),
+            schema: 1,
+            max_schema: config::SCHEMA,
+            seq: 0,
+            version: "test".into(),
+        };
+        for schema in [1, 2] {
+            info.schema = schema;
+            assert!(check_info(&info, Some(info.store_id)).is_ok());
+        }
+        for schema in [0, 3] {
+            info.schema = schema;
+            assert!(
+                matches!(check_info(&info, None), Err(SyncError::Unsupported {what:"schema",found,supported:2}) if found == schema)
+            );
+        }
+    }
+}

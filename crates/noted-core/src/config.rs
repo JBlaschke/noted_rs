@@ -799,6 +799,110 @@ mod tests {
     }
 
     #[test]
+    fn columns_and_optional_label_fields_round_trip_with_schema_one_or_two() {
+        let mut config = StoreConfig::new(store_id(), "example");
+        assert!(!config.needs_schema_2());
+        config.board.columns.push("column-only".into());
+        assert!(config.needs_schema_2());
+        config.board.columns.clear();
+        config.labels.insert("empty".into(), LabelDef::default());
+        assert!(config.needs_schema_2());
+        config.labels.insert(
+            "neutral".into(),
+            LabelDef {
+                color: None,
+                description: Some("info".into()),
+            },
+        );
+        config.labels.insert(
+            "red".into(),
+            LabelDef {
+                color: Some("#FF0000".parse().unwrap()),
+                description: None,
+            },
+        );
+        config.board.columns = vec!["red".into(), "column-only".into()];
+        for schema in [1, 2] {
+            config.schema = schema;
+            let text = String::from_utf8(config.to_bytes()).unwrap();
+            assert!(text.ends_with("\n[board]\ncolumns = [\"red\", \"column-only\"]\n\n[labels.empty]\n\n[labels.neutral]\ndescription = \"info\"\n\n[labels.red]\ncolor = \"#ff0000\"\n"));
+            assert_eq!(
+                StoreConfig::parse(text.replace("#ff0000", "#FF0000").as_bytes()).unwrap(),
+                config
+            );
+        }
+        let defaults = crate::label::default_labels();
+        let fixture =
+            StoreConfig::parse(&fs::read(fixture("store-v12/noted.toml")).unwrap()).unwrap();
+        assert_eq!(defaults.len(), 4);
+        for name in crate::label::DEFAULT_COLUMNS {
+            assert_eq!(
+                defaults.iter().find(|(key, _)| key == name).unwrap().1,
+                fixture.labels[name]
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_board_and_label_fields_report_their_paths() {
+        let base = String::from_utf8(StoreConfig::new(store_id(), "test").to_bytes()).unwrap();
+        let long = format!(
+            "[labels.red]\ndescription = '{}'",
+            "é".repeat(crate::limits::MAX_LABEL_DESCRIPTION_CHARS + 1)
+        );
+        for (extension, path) in [
+            ("[board]\ncolumns='red'", "board.columns"),
+            ("[board]\ncolumns=['red','red']", "board.columns"),
+            ("[board]\ncolumns=['Bad']", "board.columns"),
+            ("[board]\ncolumn=[]", "board.column"),
+            ("[labels.Bad]", "labels.Bad"),
+            ("[labels]\nred=1", "labels.red"),
+            ("[labels.red]\ncolour='red'", "labels.red.colour"),
+            ("[labels.red]\ncolor='#zzzzzz'", "labels.red.color"),
+            ("[labels.red]\ndescription=1", "labels.red.description"),
+            (
+                "[labels.red]\ndescription=\"a\\nb\"",
+                "labels.red.description",
+            ),
+            (&long, "labels.red.description"),
+        ] {
+            let result = StoreConfig::parse(format!("{base}\n{extension}").as_bytes());
+            assert!(
+                matches!(result, Err(FormatError::Field { key,.. }) if key == path),
+                "{extension}"
+            );
+        }
+    }
+
+    #[test]
+    fn device_vim_overrides_user_vim_and_defaults_to_on() {
+        let local = LocalConfig::new("test");
+        assert!(resolve_vim(&local, &UserConfig::default()));
+        let user = UserConfig::parse(b"[ui]\nvim=false").unwrap();
+        assert!(!resolve_vim(&local, &user));
+        let local = LocalConfig::parse(b"device='test'\n[ui]\nvim=true").unwrap();
+        assert!(resolve_vim(&local, &user));
+        assert_eq!(local.to_bytes(), b"device = \"test\"\n\n[ui]\nvim = true\n");
+        assert!(LocalConfig::parse(b"device='test'\n[ui]\nvim=1").is_err());
+        assert!(UserConfig::parse(b"[ui]\nvim=1").is_err());
+    }
+
+    #[test]
+    fn reading_config_does_not_apply_operation_count_limits() {
+        let mut config = StoreConfig::new(store_id(), "test");
+        config.schema = 2;
+        for n in 0..=crate::limits::MAX_LABELS {
+            config
+                .labels
+                .insert(format!("label-{n}"), LabelDef::default());
+        }
+        config.board.columns = (0..=crate::limits::MAX_BOARD_COLUMNS)
+            .map(|n| format!("column-{n}"))
+            .collect();
+        assert_eq!(StoreConfig::parse(&config.to_bytes()).unwrap(), config);
+    }
+
+    #[test]
     fn store_config_rejects_an_invalid_id() {
         let error = error_text(StoreConfig::parse(
             b"schema = 1\nid = \"01JF3Z0000000000000000STOR\"\nname = \"Example\"\n",
