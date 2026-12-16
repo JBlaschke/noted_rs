@@ -52,6 +52,28 @@ fn fixture(name: &str) -> tempfile::TempDir {
     d
 }
 
+#[test]
+fn list_commands_keep_the_schema_one_todo_json() {
+    let dir = fixture("store-basic");
+    let old = serde_json::json!({"state":"open", "workflow":"simple", "due":null,
+        "active":false, "blocked":false, "current_stage":"Done"});
+    for args in [&["ls", "--json"][..], &["todo", "ls", "--json"]] {
+        let entries: Vec<Value> = serde_json::from_str(&ok(dir.path(), args)).unwrap();
+        let entry = entries
+            .iter()
+            .find(|e| e["id"] == "01M9FFQXW3BXVFA0N05TY65W3N")
+            .unwrap();
+        assert_eq!(entry["todo"], old);
+    }
+    let mut summary: noted_core::TodoSummary = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&summary).unwrap(), old);
+    summary.rank = Some("U".parse().unwrap());
+    summary.waits_for.push("Draft".into());
+    let value = serde_json::to_value(&summary).unwrap();
+    assert_eq!(value["rank"], "U");
+    assert_eq!(value["waits_for"], serde_json::json!(["Draft"]));
+}
+
 #[cfg(unix)]
 fn editor(dir: &Path, script: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
