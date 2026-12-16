@@ -1,9 +1,9 @@
 7a81cb8c564042102c07d618fb5dac995076cf7a994aa8195f5690749985bf3f  ../../crates/noted-server/assets/editor.js
-f9153de15b37c73f5c805cfc12bffa9e042ac8fd00790c6543f12263bc873ee5  ../../crates/noted-server/assets/editor.js.gz
+3d468852c820141ab99d30cd091fa3d02a66e525627aae7450c4ba33bddcbb89  ../../crates/noted-server/assets/editor.js.gz
 6fbffb22ac5fe07c4e7137b750ec8673a6c26cc00288006a5a16c28b22cf4097  ../../crates/noted-server/assets/editor.js.br
 b2ef908f87b69158847036ae27818357bc26ca5c1384ba95ef0e413b832b2a86  package.json
 3c04035b93a8d2616cc16a83441b1c7df450cd1542d2856a6f48b1c1ade43186  package-lock.json
-cb0b026fa71439b5658e739ca91e53ac76380ce110795dea0a6221ab10be6478  build.mjs
+41feb6a457eb298f261bfae3505bb5cf6a46aecd234c9cce095985885c3c29cc  build.mjs
 866d560e296675ff70cd5eae942330dbaa4e6fd150195666a8fc7c6afd78f912  notices.mjs
 0782bcf9477d0d76101826c127068daf2342ce62b4aa066d611915d40e524740  bundled.txt
 b353a2d30fb54c657448ec780fbb21f7aa9c3ef3f8529d6f77b8c22fd9113172  src/editor.js

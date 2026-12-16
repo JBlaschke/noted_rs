@@ -9,7 +9,8 @@ const result = await build({
   minify: true, legalComments: 'none', charset: 'utf8', sourcemap: false, metafile: true,
 });
 const bytes = result.outputFiles[0].contents;
-const gzip = gzipSync(bytes, {level: 9});
+// The default match strategy differs between upstream Node's zlib and system zlib.
+const gzip = gzipSync(bytes, {level: 9, strategy: constants.Z_FILTERED});
 gzip[9] = 255; // OS-independent header (mtime is already zero).
 await mkdir('../../crates/noted-server/assets', {recursive: true});
 await writeFile(out, bytes);
