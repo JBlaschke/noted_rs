@@ -341,6 +341,17 @@ fn marker_schema(bytes: &[u8]) -> Result<u32, SyncError> {
         .schema)
 }
 
+// A structural merge can drop an empty schema-2 table. Judge the server's
+// marker by its own bytes before the merge or any adoption of its base.
+fn server_marker_schema(bytes: &[u8]) -> Result<u32, SyncError> {
+    let schema = marker_schema(bytes)?;
+    let path = DocPath::config();
+    if required_schema(&path, bytes) > schema {
+        return Err(SyncError::Inconsistent { path, server: true });
+    }
+    Ok(schema)
+}
+
 fn transfer_error(path: &DocPath, error: RemoteError) -> SyncError {
     match error {
         RemoteError::Rejected {
@@ -664,6 +675,11 @@ impl Run<'_> {
     ) -> Result<bool, SyncError> {
         let base = self.base_hash(p);
         if advertised == base {
+            if p.kind() == DocKind::Config
+                && let Some(bytes) = self.base_bytes(p)?
+            {
+                server_marker_schema(&bytes)?;
+            }
             return Ok(true);
         }
         let first = self.local(p)?;
@@ -677,6 +693,14 @@ impl Run<'_> {
             return Ok(false);
         }
         let bytes = remote.as_ref().map(|(b, _)| b.as_slice());
+        if let Some(b) = bytes {
+            validate(p, b, self.state.store_id)?;
+            if p.kind() == DocKind::Config {
+                server_marker_schema(b)?;
+            }
+        } else if p.kind() == DocKind::Config {
+            return Err(doc_error(p, "cannot delete store marker"));
+        }
         self.take_revision(p, bytes, r, seq)?;
         Ok(true)
     }
@@ -687,7 +711,7 @@ impl Run<'_> {
         let p = DocPath::config();
         let (bytes, hash) = fetch(self.remote, &p, self.state.store_id)?
             .ok_or_else(|| doc_error(&p, "server marker is missing"))?;
-        let schema = marker_schema(&bytes)?;
+        let schema = server_marker_schema(&bytes)?;
         if Some(hash) != self.base_hash(&p) {
             let seq = if let Some(since) = self.confirmation_cursor(&p, Some(hash)) {
                 // An early GET matching an outstanding PUT cannot acknowledge it,
@@ -729,11 +753,6 @@ impl Run<'_> {
         r: Option<Hash>,
         seq: Option<u64>,
     ) -> Result<(), SyncError> {
-        if let Some(b) = bytes {
-            validate(p, b, self.state.store_id)?;
-        } else if p.kind() == DocKind::Config {
-            return Err(doc_error(p, "cannot delete store marker"));
-        }
         let first = self.apply_revision(p, bytes, r, seq);
         let Err(SyncError::Store(StoreError::NeedsSchema { .. })) = first else {
             return first;

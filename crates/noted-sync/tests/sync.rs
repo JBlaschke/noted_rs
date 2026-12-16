@@ -1090,6 +1090,90 @@ fn bad_server_item_retries_marker_once_bad_marker_does_not_retry_itself() {
 }
 
 #[test]
+fn empty_server_label_table_is_refused_before_a_rename_can_merge_it_away() {
+    for retrying_item in [false, true] {
+        let site = Site::fixture("store-basic");
+        let laptop = site.clone("laptop");
+        let marker = DocPath::config();
+        write(&laptop, &marker, &name("local rename"));
+        let cursor = SyncState::load(&laptop).unwrap().unwrap().last_seq;
+        let mut calls = vec![Call::Info, Call::Changes(cursor)];
+        if retrying_item {
+            let item = archived_todo();
+            fs::write(
+                site.server.dir().join(item.as_str()),
+                multiline_todo(&site.server).to_bytes(),
+            )
+            .unwrap();
+            site.server.reconcile().unwrap();
+            calls.push(Call::Get(item));
+        }
+        calls.push(Call::Get(marker.clone()));
+        fs::write(
+            site.server.dir().join(marker.as_str()),
+            [MARKER, b"\n[labels]\n"].concat(),
+        )
+        .unwrap();
+        site.server.reconcile().unwrap();
+        let server = site.server.preview_snapshot().unwrap();
+        let before = tree(laptop.dir());
+        for dry_run in [true, false] {
+            let mut probe = recorded(&site.remote);
+            probe.limit = 1;
+            let err = sync(
+                &laptop,
+                &probe,
+                &SyncOptions {
+                    dry_run,
+                    ..options()
+                },
+            )
+            .unwrap_err();
+            assert_inconsistent(err, &marker, true);
+            assert_eq!(probe.calls.into_inner(), calls);
+            assert_eq!(tree(laptop.dir()), before);
+            assert_eq!(site.server.preview_snapshot().unwrap(), server);
+        }
+    }
+}
+
+#[test]
+fn early_get_checks_the_actual_server_marker_after_info() {
+    for dry_run in [true, false] {
+        let site = Site::fixture("store-basic");
+        let laptop = site.clone("laptop");
+        let marker = DocPath::config();
+        write(&laptop, &marker, &name("local rename"));
+        raise_with_note(&site.server);
+        let before = tree(laptop.dir());
+        let damaged = [MARKER, b"\n[board]\n"].concat();
+        let probe = Probe::new(&site.remote, |call, _, after| {
+            if after && *call == Call::Info {
+                fs::write(site.server.dir().join(marker.as_str()), &damaged).unwrap();
+                site.server.reconcile().unwrap();
+            }
+            Ok(())
+        });
+        let err = sync(
+            &laptop,
+            &probe,
+            &SyncOptions {
+                dry_run,
+                ..options()
+            },
+        )
+        .unwrap_err();
+        assert_inconsistent(err, &marker, true);
+        assert_eq!(
+            probe.calls.into_inner(),
+            [Call::Info, Call::Get(marker.clone())]
+        );
+        assert_eq!(tree(laptop.dir()), before);
+        assert_eq!(bytes(&site.server, &marker), damaged);
+    }
+}
+
+#[test]
 fn changed_item_is_checked_again_before_pushing_its_blob() {
     let site = Site::fixture("store-basic");
     let laptop = site.clone("laptop");
