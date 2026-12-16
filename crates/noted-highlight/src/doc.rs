@@ -24,8 +24,7 @@ impl DocState {
     }
     /// Highlight Markdown or the contents of the currently open fence.
     pub fn line(&mut self, line: &str) -> Vec<Span> {
-        if line.len() > self.max_line
-            || self.markdown.failed()
+        if self.markdown.failed()
             || self
                 .fence
                 .as_ref()
@@ -78,14 +77,24 @@ impl DocState {
         } else if let Some((marker, width, info)) =
             delimiter.filter(|(c, _, s)| *c != '`' || !s.contains('`'))
         {
+            let (word, suffix) = crate::lang::info_word(info);
+            let word_end = text.len() - suffix.len();
+            let language = if word_end <= self.max_line {
+                Lang::by_name(word)
+            } else {
+                None
+            };
             self.fence = Some(Fence {
                 depth,
                 marker,
                 width,
-                code: Lang::from_info(info).map(|l| LineState::new(l, self.max_line)),
+                code: language.map(|l| LineState::new(l, self.max_line)),
             });
         } else {
             return self.markdown.line(line);
+        }
+        if line.len() > self.max_line {
+            return uniform(line.len(), TokenKind::Plain);
         }
         let mut spans = uniform(text.len(), TokenKind::Mark);
         append(&mut spans, text.len(), line.len(), TokenKind::Plain);

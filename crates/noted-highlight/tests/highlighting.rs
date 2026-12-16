@@ -266,3 +266,25 @@ fn quote_end_reprocesses_line() {
     doc.line("> ```");
     assert!(original == doc);
 }
+
+#[test]
+fn oversized_delimiters() {
+    let mut doc = DocState::new(9);
+    let original = doc.clone();
+    let long = " ".repeat(150 * 1024);
+    for (opener, known) in [
+        (format!("```{{.rust}}{long}"), true),
+        (format!("```  rust{long}"), true),
+        (format!("```   rust{long}"), false),
+    ] {
+        assert_eq!(doc.line(&opener), plain(opener.len()));
+        let spans = doc.line("fn x() {}");
+        assert_eq!(spans.iter().any(|s| s.kind == TokenKind::Function), known);
+        if !known {
+            assert_eq!(spans, plain(9));
+        }
+        let closer = format!("```{long}");
+        assert_eq!(doc.line(&closer), plain(closer.len()));
+        assert!(doc == original);
+    }
+}
