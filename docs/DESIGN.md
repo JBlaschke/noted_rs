@@ -169,7 +169,7 @@ crates/noted-server/          config.rs, app.rs (state, router), auth.rs, guard.
                               v1.2: pages/{stages,labels,preview,activity,graph}.rs
     assets/                   css/{base,board,item,tree,pages}.css (served as one app.css, §10.3),
                               app.js, manifest.webmanifest, icon.svg,
-                              v1.2: css/{labels,editor}.css, editor-glue.js, editor.js,
+                              v1.2: css/{labels,editor,syntax}.css, editor-glue.js, editor.js,
                               editor.js.gz, editor.js.br (D35)
 crates/noted-tui/             app.rs (State, Msg, update), term.rs, keymap.rs, theme.rs, worker.rs,
                               views/{tree,todos,item,editor,search,sync,help}.rs,
@@ -1527,6 +1527,124 @@ Rules of the ops:
 * `save_workflow` creates or replaces `workflows/<slug>.toml`; existing todos are not changed
   (D8). `list_workflows` leaves out files that do not parse.
 
+**v1.2 (WP-101 declares these; D24, D27–D31, D37).**
+
+```rust
+// index/mod.rs
+pub struct TodoSummary { .., pub rank: Option<PosKey>,
+                         pub waiting: u32 }               // stages that wait (§4.3)
+// `current_stage` is now the name of `Todo::next_stage`.
+
+// index/todos.rs: renamed, not removed (D24)
+pub enum WorkState { NotStarted, InProgress, Blocked, Done, Cancelled }   // Copy; was BoardState
+pub fn work_state(entry: &Entry) -> Option<WorkState>;                   // was board_state; None for a note
+// `BoardState` and `board_state` are removed; WP-101 renames every use (the crate root
+// re-export, `pages/layout.rs`, `cmd/items.rs`, `theme.rs`, `views/item.rs`).
+
+// index/board.rs (D28, D31)
+pub struct Board {
+    pub columns: Vec<Column>,             // Unsorted first, then [board] columns in order
+    pub cancelled: usize,                 // cancelled todos, which the board leaves out
+}
+pub struct Column {
+    pub label: Option<String>,            // None = Unsorted
+    pub cards: Vec<ItemId>,               // ranked by (rank, id), then unranked by id
+}
+pub struct LabelUse { pub name: String, pub items: usize, pub todos: usize }
+impl Index {
+    pub fn board(&self, columns: &[String]) -> Board;     // every todo that is not cancelled
+    pub fn column_of(&self, id: &ItemId, columns: &[String]) -> Option<Option<String>>;
+                                                          // None = not on the board; Some(None) = Unsorted
+    pub fn labels(&self) -> Vec<LabelUse>;                // every label an item carries, by name
+    pub fn labelled(&self, label: &str) -> Vec<ItemId>;   // items carrying it, in tree order
+}
+
+// ops.rs
+pub enum StagesEdit {
+    ..,                                                   // Add, Rename, SetNote, Move, Remove as before
+    SetNeeds { stage: String, needs: Vec<String> },       // replaces the stage's needs (§4.3)
+}
+// SetNote takes Markdown of several lines. Remove also takes the stage out of every `needs`.
+pub enum CardSlot {                       // where a card goes in its target column
+    Top, End,                             // before the first / after the last ranked card
+    Before(ItemId), After(ItemId),        // next to a card of that column
+    Rank(Option<PosKey>),                 // exactly this rank (Undo, §10.2)
+}
+pub enum WorkflowEdit {                   // stages addressed by 0-based index; `expect` guards the file
+    Add { name: String, after: Option<usize> },           // None = at the end
+    Rename { stage: usize, name: String },
+    Describe { stage: usize, description: Option<String> },
+    SetNeeds { stage: usize, needs: Vec<usize> },
+    Move { stage: usize, to: usize },
+    Remove { stage: usize },              // refused for the only stage; removed from every needs
+}
+pub enum OpError {
+    ..,                                   // the variants above stay
+    Waiting { stage: String, waits_for: Vec<String> },   // names; "stage X waits for A and B"
+    StageCycle { stages: Vec<String> },   // names along the cycle the edit would close
+    UnknownLabel(String),                 // neither defined nor carried by any item
+    LabelExists(String),                  // the target of a rename is defined or carried
+    NotAColumn(String),                   // a move to a label that is not a board column
+}
+pub fn load_config(store: &Store) -> Result<(StoreConfig, Hash), OpError>;
+pub fn set_labels(store: &Store, id: &ItemId, add: &[String], remove: &[String], expect: Expect,
+                  actor: &str) -> Result<Change, OpError>;
+pub fn move_card(store: &Store, index: &Index, id: &ItemId, column: Option<&str>, slot: CardSlot,
+                 expect: Expect, actor: &str) -> Result<Change, OpError>;
+pub fn define_label(store: &Store, name: &str, def: LabelDef, expect: Expect, actor: &str)
+    -> Result<Change, OpError>;                           // create or change a definition
+pub fn rename_label(store: &Store, index: &Index, from: &str, to: &str, actor: &str)
+    -> Result<Vec<Change>, OpError>;
+pub fn delete_label(store: &Store, index: &Index, name: &str, actor: &str)
+    -> Result<Vec<Change>, OpError>;
+pub fn set_columns(store: &Store, columns: &[String], expect: Expect, actor: &str)
+    -> Result<Change, OpError>;
+pub fn board_init(store: &Store, index: &Index, actor: &str) -> Result<Vec<Change>, OpError>;
+pub fn edit_workflow(store: &Store, slug: &str, edit: WorkflowEdit, expect: Expect, actor: &str)
+    -> Result<Change, OpError>;
+
+// proto.rs
+pub struct Info { .., #[serde(default = "one")] pub max_schema: u32 }    // §4.7
+```
+
+Rules of the v1.2 ops:
+
+* **Schema.** An op whose result needs schema 2 (§4.7) and finds `noted.toml` at schema 1
+  writes the item or workflow and `noted.toml` with `schema = 2` in one `apply_batch`, both
+  hash-checked; a stale `noted.toml` gives `Stale` and changes nothing. The returned `Change`
+  is the one of the item or workflow file (the Vec ops return every change).
+* `set_stage` refuses a waiting stage any status but `not_started` (`Waiting`); `advance` (the
+  page and CLI action that finishes `next_stage`) refuses when every unfinished stage waits.
+* `edit_stages(SetNeeds)` sorts and dedupes the list and refuses an unknown id or the stage
+  itself (`Invalid`), more than `MAX_STAGE_NEEDS` (`Invalid`) and a cycle (`StageCycle`).
+  `SetNote` stores the note as §4.2 rule 7 says.
+* `set_labels` applies `remove`, then `add`, checks each name with `is_tag` and appends a
+  `labels` event when the set changed. `update_item` with `tags` appends the same event. A
+  label that is not defined is allowed (D27).
+* `move_card` refuses a note or a cancelled todo (`NotATodo`, `Invalid`) and a column that is
+  not in `[board] columns` (`NotAColumn`). It removes every column label from the todo, adds
+  `column` (none for Unsorted), sets `rank` from `slot` between the ranked neighbours in the
+  caller's index, and appends a `labels` event when the labels changed. A place among unranked
+  cards puts the card after the last ranked card: the nearest place that changes only its own
+  file (D31). `Before`/`After` of a card that is not in that column gives `Stale` for it. It
+  changes no stage and no state (D28).
+* `define_label` and `set_columns` change only `noted.toml`; they refuse more than
+  `MAX_LABELS` definitions or `MAX_BOARD_COLUMNS` columns, a bad name and a repeated column
+  (`Invalid`).
+* `rename_label` and `delete_label` write `noted.toml` (definition and columns) and every item
+  that carries the label in one `apply_batch`, each with the hash of the caller's index, so a
+  change since then gives `Stale` and nothing is written. They write no events. `delete_label`
+  of a label that is only carried, or only defined, is allowed; one that is neither gives
+  `UnknownLabel`.
+* `board_init` (§6 `noted board init`): when `[board] columns` is empty it sets
+  `DEFAULT_COLUMNS` and defines those of them that are not defined (`default_labels`). Then
+  every todo that is not cancelled and carries no column label gets the label of its
+  `WorkState` (`todo`, `doing`, `blocked`, `done`) when that label is a column, and a rank
+  after the column's last rank, in tree order. One batch; run twice, the second run writes
+  nothing.
+* `edit_workflow` loads, changes, checks (§4.4) and saves the workflow; existing todos do not
+  change (D8). `save_workflow` stays for whole files (the CLI and tests).
+
 ### 5.5 `noted-sync`
 
 ```rust
@@ -1582,7 +1700,9 @@ pub struct SyncStatus {                   // serde; read without contacting the 
 pub enum SyncError {                      // not Clone
     NoRemote,
     WrongStore { local: ItemId, remote: ItemId },
-    Unsupported { what: &'static str, found: u32, supported: u32 },   // what: "protocol" or "schema"
+    Unsupported { what: &'static str, found: u32, supported: u32 },   // what: "protocol" or "schema";
+                                          // v1.2 adds "server schema": the local store's schema is
+                                          // above the server's `max_schema` (§4.7, §7.2 step 1)
     Remote(RemoteError),                  // #[from]
     Store(StoreError),                    // #[from]
     State { path: PathBuf, reason: String },   // a file under .noted/ that sync owns cannot be understood
@@ -1916,6 +2036,82 @@ Rules of the server:
 * Store, sync and archive calls run inside `AppState::blocking` (D19).
 * HTML is written with `maud::Html` (`Markup` is its deprecated name).
 
+**v1.2 (WP-101 declares these; D27, D28, D32, D33, D35).**
+
+```rust
+// assets.rs
+pub struct Asset { .., pub gzip: Option<&'static [u8]>, pub br: Option<&'static [u8]> }   // precompressed forms
+pub const ASSETS: [Asset; 6];             // + editor-glue.js, editor.js (with editor.js.gz and editor.js.br)
+// `asset` answers with the `br` form when `Accept-Encoding` allows br, else gzip when it allows
+// gzip, else the plain bytes; `Content-Encoding` accordingly; `Vary: Accept-Encoding` on every
+// asset that has a compressed form; the ETag is the content hash of the bytes sent, so each
+// encoding has its own. `Cache-Control: no-cache` as before. A q=0 entry is a refusal.
+
+// render.rs
+pub struct RenderCtx<'a> { .., pub budget: &'a std::cell::RefCell<noted_highlight::Budget> }
+pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String;    // unchanged signature;
+// a fenced block whose language resolves (§5.7) and fits the budget is written as
+// <pre class="syn-code"><code><span class="syn-KIND">…</span>…</code></pre>; any other is
+// <pre><code> as before. The ammonia allowlist gains exactly these classes (§10.3).
+pub fn page_budget() -> noted_highlight::Budget;   // limits::HIGHLIGHT_PAGE_TIME, HIGHLIGHT_MAX_BYTES
+
+// pages/layout.rs
+pub enum Tab { .., Labels }               // after Workflows
+pub use noted_core::{WorkState, work_state};             // replaces BoardState, board_state
+pub fn state_words(state: WorkState) -> &'static str;
+pub fn state_badge(state: WorkState) -> maud::Html;
+pub fn label_pill(name: &str, href: Option<&str>) -> maud::Html;   // <a|span class="label l-NAME">NAME</a|span>
+pub fn labels(values: &[String]) -> maud::Html;          // replaces `tags`: pills linking to /labels/NAME
+pub struct EditorField<'a> {              // a Markdown text area that editor-glue.js may enhance
+    pub name: &'a str,                    // the form field: "body", "text"
+    pub value: &'a str,
+    pub label: &'a str,                   // the visible <label>
+    pub preview: Option<&'a ItemId>,      // Some = live preview against this item's links
+    pub rows: u32,                        // at least 16 for a body, 8 for a stage text or note
+}
+pub fn editor_field(field: &EditorField<'_>) -> maud::Html;          // the markup of §10.3
+pub fn sidebar(sections: maud::Html) -> maud::Html;                  // the wider item sidebar (§10.2)
+
+// pages/activity.rs
+pub fn timeline(events: &[Event], index: &Index, today: jiff::civil::Date) -> maud::Html;   // §10.2
+
+// pages/graph.rs (D33)
+pub fn tracker(item: &ItemId, todo: &Todo, layout: &noted_core::graph::Layout) -> maud::Html;   // inline <svg>
+
+// pages/labels.rs
+pub fn label_css(config: &StoreConfig) -> String;        // the body of GET /label-colors.css
+```
+
+New and moved page handlers (same form as the table above):
+
+| Module | Handler | Route | Further extractors |
+|---|---|---|---|
+| `pages::board` | `board` | `GET /board` | `Query<BoardQuery>` (`tag`, `workflow`, `q`, `parent`, and for the Undo message `moved`, `from`, `was`) |
+| | `move_card` | `POST /items/{id}/card` | `Path<String>`, `HeaderMap`, `CsrfForm<CardForm>` (`hash`, `column`, `slot` = `top`, `end`, `before`, `after` or `rank`, `anchor`, `rank`, `next`) |
+| | `init` | `POST /board/init` | `CsrfForm<NoFields>` |
+| | `columns` | `POST /board/columns` | `CsrfForm<ColumnsForm>` (`hash` of `noted.toml`, `action` = `add`, `left`, `right` or `remove`, `column`) |
+| `pages::labels` | `list` | `GET /labels` | |
+| | `show` | `GET /labels/{name}` | `Path<String>` |
+| | `define` | `POST /labels` | `CsrfForm<LabelForm>` (`hash`, `name`, `color`, `description`) |
+| | `edit` | `POST /labels/{name}` | `Path<String>`, `CsrfForm<LabelEditForm>` (`hash`, `action` = `save`, `rename` or `delete`, `name`, `color`, `description`) |
+| | `colors` | `GET /label-colors.css` | `HeaderMap` |
+| | `set_labels` | `POST /items/{id}/labels` | `Path<String>`, `CsrfForm<LabelsForm>` (`hash`, repeated `add` and `remove`, `next`) |
+| `pages::stages` | `advance`, `set_stage`, `edit_stages`, `set_state` | as before | moved from `pages::todos` unchanged; `StagesForm` gains repeated `need` and the action `needs`; `note` takes several lines |
+| | `text_form` | `GET /items/{id}/stages/{sid}/text` | `Path<(String, String)>` |
+| `pages::item` | `note_form` | `GET /items/{id}/resources/{rid}/note` | `Path<(String, String)>` |
+| | `set_note` | `POST /items/{id}/resources/{rid}/note` | `Path<(String, String)>`, `CsrfForm<NoteForm>` (`hash`, `text`) |
+| `pages::preview` | `preview` | `POST /preview` | `Query<PreviewQuery>` (`item`), `CsrfForm<PreviewForm>` (`body`, `escaped_body`) |
+| `pages::workflows` | `edit_stages` | `POST /workflows/{slug}/stages` | `Path<String>`, `CsrfForm<WorkflowStagesForm>` (`hash`, `action` = `add`, `rename`, `describe`, `needs`, `up`, `down` or `remove`, `stage`, `text`, repeated `need`) |
+
+`pages::todos` keeps `list`. Status codes and answers of the new routes are in §10.2. `ops`
+gains one more function for the resource note:
+
+```rust
+// ops.rs (v1.2)
+pub fn set_resource_note(store: &Store, id: &ItemId, resource: &str, note: Option<String>,
+                         expect: Expect, actor: &str) -> Result<Change, OpError>;   // §4.2 rule 7
+```
+
 #### `noted-tui`
 
 **Changed:** SEC-5, CONF-5, DATA-1. An archive open job and its success or failure carry the
@@ -2231,7 +2427,7 @@ Errors are `{"error":{"code":"…","message":"…"}}`.
 
 | Method and path | Request | Response |
 |---|---|---|
-| `GET /api/v1/info` | | `{protocol, store_id, name, schema, seq, version}` |
+| `GET /api/v1/info` | | `{protocol, store_id, name, schema, seq, version, max_schema}` (`max_schema` v1.2, §4.7) |
 | `GET /api/v1/changes?since=N&limit=M` | | `{seq, more, changes:[{seq, path, hash\|null, at, actor}]}` |
 | `GET /api/v1/docs/{*path}` | | bytes, `ETag: "<hash>"`; 404 when absent or deleted |
 | `PUT /api/v1/docs/{*path}` | bytes; `If-Match: "<hash>"` or `If-None-Match: *` | 200 `{seq, hash}`; 412 `{current: hash\|null}`; 422 invalid; 428 no precondition; 413 too large |
@@ -2263,6 +2459,12 @@ before the file system is touched.
 
 1. `info`. Stop if `store_id` differs from the local `noted.toml` (wrong server), or if
    `protocol` or `schema` is newer than this binary supports.
+   **Changed (v1.2):** `protocol` must be 1; the remote `schema` must lie in
+   `MIN_SCHEMA ..= SCHEMA`; and the local store's schema must not exceed the remote's
+   `max_schema` (1 when the server does not send it), else `Unsupported { what: "server
+   schema" }`, whose message says to update the server. `check_info` was an exact equality and
+   becomes these three checks; `clone_store` makes the first two. The checks run again before
+   the push of step 3 when a pull or an op raised the local schema.
    If the URL changed for the same store, or `info.seq < last_seq`, the saved cursor no longer
    identifies the remote timeline. Keep the bases but scan from zero; for each base path missing
    from the complete feed, confirm that the document is absent and apply the same rows below.
