@@ -2,6 +2,49 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::{Conflict, Fields, Versions};
+
+pub(super) fn entries<T: Clone>(
+    key: &str,
+    v: Versions<&[T]>,
+    id: fn(&T) -> &str,
+    same: fn(&T, &T) -> bool,
+    merge_fields: fn(Versions<&T>, &mut Fields<'_>) -> T,
+    conflicts: &mut Vec<Conflict>,
+) -> Vec<T> {
+    let mut stages = super::entries(key, v, id, same, merge_fields, conflicts);
+    if v.local.iter().map(id).eq(v.remote.iter().map(id)) {
+        return stages;
+    }
+    let surviving: BTreeSet<_> = stages.iter().map(id).collect();
+    let order = v.map(|list| {
+        list.iter()
+            .map(id)
+            .filter(|s| surviving.contains(s))
+            .collect::<Vec<_>>()
+    });
+    if let Some(merged) = merge(
+        order.base.as_deref().unwrap_or_default(),
+        &order.local,
+        &order.remote,
+    ) {
+        let positions: BTreeMap<_, _> = merged
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| (s, i))
+            .collect();
+        stages.sort_by_cached_key(|s| positions[id(s)]);
+    } else {
+        // entries already emitted remote order followed by local-only survivors.
+        conflicts.push(Conflict {
+            key: format!("{key}.order"),
+            local: Some(order.local.join(", ")),
+            remote: Some(order.remote.join(", ")),
+        });
+    }
+    stages
+}
+
 pub(super) fn merge<'a>(
     base: &[&'a str],
     local: &[&'a str],

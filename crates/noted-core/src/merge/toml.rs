@@ -5,16 +5,12 @@ use std::collections::BTreeSet;
 use ::toml::de::{DeTable, DeValue};
 use ::toml::{Table, Value};
 
-use super::{Conflict, Merged, choose, unmergeable};
+use super::{Conflict, Merged, Versions, choose, unmergeable};
 use crate::workflow::{decode, utf8_text};
+use crate::{DocKind, Workflow, config::StoreConfig};
 
 /// Merges three versions of a TOML doc; the shortcuts on equal bytes were already taken.
-pub(crate) fn merge<T>(
-    base: Option<&[u8]>,
-    local: &[u8],
-    remote: &[u8],
-    read_doc: fn(&[u8]) -> Result<T, crate::FormatError>,
-) -> Merged {
+pub(crate) fn merge(kind: DocKind, base: Option<&[u8]>, local: &[u8], remote: &[u8]) -> Merged {
     let (Some(base), Some(local_table), Some(remote_table)) = (
         base.map_or(Some(Table::new()), parse),
         parse(local),
@@ -23,9 +19,21 @@ pub(crate) fn merge<T>(
         return unmergeable(local, remote);
     };
     let mut conflicts = Vec::new();
-    let table = merge_keys("", Some(&base), &local_table, &remote_table, &mut conflicts);
+    let versions = Versions {
+        base: Some(&base),
+        local: &local_table,
+        remote: &remote_table,
+    };
+    let Ok(table) = super::config::merge(kind, versions, &mut conflicts) else {
+        return unmergeable(local, remote);
+    };
+    let valid = |bytes: &[u8]| match kind {
+        DocKind::Config => StoreConfig::parse(bytes).is_ok(),
+        DocKind::Workflow => Workflow::parse(bytes).is_ok(),
+        _ => unreachable!("only config and workflow are TOML docs"),
+    };
     match ::toml::to_string(&table) {
-        Ok(text) if read_doc(text.as_bytes()).is_ok() => Merged {
+        Ok(text) if valid(text.as_bytes()) => Merged {
             bytes: text.into_bytes(),
             conflicts,
         },
@@ -74,23 +82,39 @@ pub(super) fn merge_keys(
             local.get(key),
             remote.get(key),
         );
-        let same = |x: Option<&Value>, y: Option<&Value>| match (x, y) {
-            (Some(x), Some(y)) => same_value(x, y),
-            (None, None) => true,
-            _ => false,
-        };
-        let value = choose(Some(b), l, r, same, || {
-            conflicts.push(Conflict {
-                key: format!("{prefix}{key}"),
-                local: l.map(text),
-                remote: r.map(text),
-            })
-        });
-        if let Some(value) = value {
-            out.insert(key.clone(), value.clone());
+        if let Some(value) = scalar(
+            &format!("{prefix}{key}"),
+            Versions {
+                base: Some(b),
+                local: l,
+                remote: r,
+            },
+            conflicts,
+        ) {
+            out.insert(key.clone(), value);
         }
     }
     out
+}
+
+pub(super) fn scalar(
+    key: &str,
+    v: Versions<Option<&Value>>,
+    conflicts: &mut Vec<Conflict>,
+) -> Option<Value> {
+    let same = |x: Option<&Value>, y: Option<&Value>| match (x, y) {
+        (Some(x), Some(y)) => same_value(x, y),
+        (None, None) => true,
+        _ => false,
+    };
+    choose(Some(v.base.flatten()), v.local, v.remote, same, || {
+        conflicts.push(Conflict {
+            key: key.into(),
+            local: v.local.map(text),
+            remote: v.remote.map(text),
+        })
+    })
+    .cloned()
 }
 
 fn text(value: &Value) -> String {

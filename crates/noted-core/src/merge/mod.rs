@@ -7,12 +7,12 @@ mod needs;
 mod stage_order;
 pub mod toml;
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
-use crate::config::StoreConfig;
 use crate::limits::MAX_DOC_BYTES;
 use crate::path::DocKind;
-use crate::workflow::Workflow;
 
 /// The result of a merge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,8 +49,7 @@ pub fn merge3(kind: DocKind, base: Option<&[u8]>, local: &[u8], remote: &[u8]) -
     }
     let merged = match kind {
         DocKind::Item => item::merge(base, local, remote),
-        DocKind::Config => toml::merge(base, local, remote, StoreConfig::parse),
-        DocKind::Workflow => toml::merge(base, local, remote, Workflow::parse),
+        DocKind::Config | DocKind::Workflow => toml::merge(kind, base, local, remote),
         DocKind::Events => jsonl::merge(base, local, remote),
         DocKind::BlobMeta => return clean(remote),
     };
@@ -126,4 +125,153 @@ fn choose<T: Copy>(
     }
     conflict();
     remote
+}
+
+#[derive(Clone, Copy)]
+struct Versions<T> {
+    base: Option<T>,
+    local: T,
+    remote: T,
+}
+
+impl<T> Versions<T> {
+    fn try_map<U, E>(self, f: impl Fn(T) -> Result<U, E>) -> Result<Versions<U>, E> {
+        Ok(Versions {
+            base: self.base.map(&f).transpose()?,
+            local: f(self.local)?,
+            remote: f(self.remote)?,
+        })
+    }
+
+    fn map<U>(self, f: impl Fn(T) -> U) -> Versions<U> {
+        Versions {
+            base: self.base.map(&f),
+            local: f(self.local),
+            remote: f(self.remote),
+        }
+    }
+
+    fn iter(self) -> impl Iterator<Item = T> {
+        self.base.into_iter().chain([self.local, self.remote])
+    }
+}
+
+struct Fields<'a> {
+    prefix: &'a str,
+    conflicts: &'a mut Vec<Conflict>,
+}
+
+impl Fields<'_> {
+    fn scalar<T: Copy + PartialEq + Serialize>(&mut self, key: &str, v: Versions<T>) -> T {
+        self.formatted(key, v, scalar_text)
+    }
+
+    fn formatted<T: Copy + PartialEq>(
+        &mut self,
+        key: &str,
+        v: Versions<T>,
+        text: impl Fn(T) -> Option<String>,
+    ) -> T {
+        choose(
+            v.base,
+            v.local,
+            v.remote,
+            |a, b| a == b,
+            || {
+                self.conflicts.push(Conflict {
+                    key: format!("{}{key}", self.prefix),
+                    local: text(v.local),
+                    remote: text(v.remote),
+                });
+            },
+        )
+    }
+
+    fn optional<'v, T: PartialEq + Serialize>(
+        &mut self,
+        key: &str,
+        v: Versions<Option<&'v T>>,
+    ) -> Option<&'v T> {
+        self.scalar(key, v.with_absence())
+    }
+
+    fn extra(&mut self, v: Versions<&::toml::Table>) -> ::toml::Table {
+        toml::merge_keys(self.prefix, v.base, v.local, v.remote, self.conflicts)
+    }
+
+    fn text(&mut self, key: &str, v: Versions<Option<&str>>) -> Option<String> {
+        merge_text(
+            &format!("{}{key}", self.prefix),
+            v.base.flatten(),
+            v.local,
+            v.remote,
+            self.conflicts,
+        )
+    }
+}
+
+impl<T: Copy> Versions<Option<T>> {
+    // An absent ancestor has no optional keys. Thus an addition on one side
+    // and absence on the other is always a clean addition, even on creation.
+    fn with_absence(self) -> Self {
+        Self {
+            base: Some(self.base.flatten()),
+            ..self
+        }
+    }
+}
+
+// All the known item fields merged by the scalar rule serialize as strings or null.
+fn scalar_text<T: Serialize>(value: T) -> Option<String> {
+    serde_json::to_value(value)
+        .ok()?
+        .as_str()
+        .map(str::to_owned)
+}
+
+// Visit each identity once, in output order. Removed-vs-edited is explicitly
+// edit-wins for entries; fields within surviving entries use the scalar rule.
+fn entries<T: Clone>(
+    key: &str,
+    v: Versions<&[T]>,
+    id: fn(&T) -> &str,
+    same: fn(&T, &T) -> bool,
+    merge: fn(Versions<&T>, &mut Fields<'_>) -> T,
+    conflicts: &mut Vec<Conflict>,
+) -> Vec<T> {
+    let maps = v.map(|list| {
+        list.iter()
+            .map(|entry| (id(entry), entry))
+            .collect::<BTreeMap<_, _>>()
+    });
+    let mut out = Vec::new();
+    for entry in v
+        .remote
+        .iter()
+        .chain(v.local.iter().filter(|e| !maps.remote.contains_key(id(e))))
+    {
+        let id = id(entry);
+        let base = maps.base.as_ref().and_then(|m| m.get(id)).copied();
+        match (maps.local.get(id), maps.remote.get(id)) {
+            (Some(&l), Some(&r)) if base.is_some_and(|b| same(b, l)) => out.push(r.clone()),
+            (Some(&l), Some(&r)) if base.is_some_and(|b| same(b, r)) => out.push(l.clone()),
+            (Some(&local), Some(&remote)) => {
+                let prefix = format!("{key}[{id}].");
+                out.push(merge(
+                    Versions {
+                        base,
+                        local,
+                        remote,
+                    },
+                    &mut Fields {
+                        prefix: &prefix,
+                        conflicts,
+                    },
+                ));
+            }
+            _ if base.is_none_or(|b| !same(b, entry)) => out.push(entry.clone()),
+            _ => (),
+        }
+    }
+    out
 }

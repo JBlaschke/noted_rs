@@ -1,12 +1,9 @@
 //! The merge of item files: key by key, stages and resources by id, the body by lines.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use serde::Serialize;
-use toml::Table;
-
-use super::toml::{merge_keys, same_table};
-use super::{Conflict, Merged, choose, merge_text, needs, unmergeable};
+use super::toml::same_table;
+use super::{Conflict, Fields, Merged, Versions, entries, needs, stage_order, unmergeable};
 use crate::frontmatter;
 use crate::item::{Item, Resource};
 use crate::todo::{Stage, Todo, TodoState};
@@ -45,100 +42,6 @@ pub(crate) fn merge(base: Option<&[u8]>, local: &[u8], remote: &[u8]) -> Merged 
         return unmergeable(local, remote);
     }
     Merged { bytes, conflicts }
-}
-
-#[derive(Clone, Copy)]
-struct Versions<T> {
-    base: Option<T>,
-    local: T,
-    remote: T,
-}
-
-impl<T> Versions<T> {
-    fn map<U>(self, f: impl Fn(T) -> U) -> Versions<U> {
-        Versions {
-            base: self.base.map(&f),
-            local: f(self.local),
-            remote: f(self.remote),
-        }
-    }
-
-    fn iter(self) -> impl Iterator<Item = T> {
-        self.base.into_iter().chain([self.local, self.remote])
-    }
-}
-
-struct Fields<'a> {
-    prefix: &'a str,
-    conflicts: &'a mut Vec<Conflict>,
-}
-
-impl Fields<'_> {
-    fn scalar<T: Copy + PartialEq + Serialize>(&mut self, key: &str, v: Versions<T>) -> T {
-        self.formatted(key, v, scalar_text)
-    }
-
-    fn formatted<T: Copy + PartialEq>(
-        &mut self,
-        key: &str,
-        v: Versions<T>,
-        text: impl Fn(T) -> Option<String>,
-    ) -> T {
-        choose(
-            v.base,
-            v.local,
-            v.remote,
-            |a, b| a == b,
-            || {
-                self.conflicts.push(Conflict {
-                    key: format!("{}{key}", self.prefix),
-                    local: text(v.local),
-                    remote: text(v.remote),
-                });
-            },
-        )
-    }
-
-    fn optional<'v, T: PartialEq + Serialize>(
-        &mut self,
-        key: &str,
-        v: Versions<Option<&'v T>>,
-    ) -> Option<&'v T> {
-        self.scalar(key, v.with_absence())
-    }
-
-    fn extra(&mut self, v: Versions<&Table>) -> Table {
-        merge_keys(self.prefix, v.base, v.local, v.remote, self.conflicts)
-    }
-
-    fn text(&mut self, key: &str, v: Versions<Option<&str>>) -> Option<String> {
-        merge_text(
-            &format!("{}{key}", self.prefix),
-            v.base.flatten(),
-            v.local,
-            v.remote,
-            self.conflicts,
-        )
-    }
-}
-
-impl<T: Copy> Versions<Option<T>> {
-    // An absent ancestor has no optional keys. Thus an addition on one side
-    // and absence on the other is always a clean addition, even on creation.
-    fn with_absence(self) -> Self {
-        Self {
-            base: Some(self.base.flatten()),
-            ..self
-        }
-    }
-}
-
-// All the known item fields merged by the scalar rule serialize as strings or null.
-fn scalar_text<T: Serialize>(value: T) -> Option<String> {
-    serde_json::to_value(value)
-        .ok()?
-        .as_str()
-        .map(str::to_owned)
 }
 
 fn kind_and_todo(v: Versions<&Item>, fields: &mut Fields<'_>) -> (crate::Kind, Option<Todo>) {
@@ -259,55 +162,15 @@ fn merge_todo(v: Versions<&Todo>, conflicts: &mut Vec<Conflict>) -> Todo {
             .cloned(),
         due: fields.optional("due", v.map(|t| t.due.as_ref())).copied(),
         extra: fields.extra(v.map(|t| &t.extra)),
-        stages: merge_stages(v.map(|t| t.stages.as_slice()), fields.conflicts),
+        stages: stage_order::entries(
+            "todo.stages",
+            v.map(|t| t.stages.as_slice()),
+            |s| &s.id,
+            same_stage,
+            merge_stage,
+            fields.conflicts,
+        ),
     }
-}
-
-fn stage_order<'a>(list: &'a [Stage], ids: &BTreeSet<&str>) -> Vec<&'a str> {
-    list.iter()
-        .map(|s| s.id.as_str())
-        .filter(|id| ids.contains(id))
-        .collect()
-}
-
-fn merge_stages(v: Versions<&[Stage]>, conflicts: &mut Vec<Conflict>) -> Vec<Stage> {
-    let mut stages = entries(
-        "todo.stages",
-        v,
-        |s| &s.id,
-        same_stage,
-        merge_stage,
-        conflicts,
-    );
-    if v.local
-        .iter()
-        .map(|s| &s.id)
-        .eq(v.remote.iter().map(|s| &s.id))
-    {
-        return stages;
-    }
-    let surviving: BTreeSet<_> = stages.iter().map(|s| s.id.as_str()).collect();
-    let order = v.map(|list| stage_order(list, &surviving));
-    if let Some(merged) = super::stage_order::merge(
-        order.base.as_deref().unwrap_or_default(),
-        &order.local,
-        &order.remote,
-    ) {
-        let positions: BTreeMap<_, _> = merged
-            .into_iter()
-            .enumerate()
-            .map(|(i, id)| (id, i))
-            .collect();
-        stages.sort_by_cached_key(|s| positions[s.id.as_str()]);
-    } else {
-        // entries() already emitted remote order followed by local-only survivors.
-        conflicts.push(Conflict {
-            key: "todo.stages.order".into(),
-            local: Some(order.local.join(", ")),
-            remote: Some(order.remote.join(", ")),
-        });
-    }
-    stages
 }
 
 fn ambiguous_entries(item: &Item) -> bool {
@@ -318,53 +181,6 @@ fn ambiguous_entries(item: &Item) -> bool {
             .iter()
             .flat_map(|t| &t.stages)
             .any(|s| !ids.insert(&s.id))
-}
-
-// Visit each identity once, in output order. Removed-vs-edited is explicitly
-// edit-wins for entries; fields within surviving entries use the scalar rule.
-fn entries<T: Clone>(
-    key: &str,
-    v: Versions<&[T]>,
-    id: fn(&T) -> &String,
-    same: fn(&T, &T) -> bool,
-    merge: fn(Versions<&T>, &mut Fields<'_>) -> T,
-    conflicts: &mut Vec<Conflict>,
-) -> Vec<T> {
-    let maps = v.map(|list| {
-        list.iter()
-            .map(|entry| (id(entry), entry))
-            .collect::<BTreeMap<_, _>>()
-    });
-    let mut out = Vec::new();
-    for entry in v
-        .remote
-        .iter()
-        .chain(v.local.iter().filter(|e| !maps.remote.contains_key(id(e))))
-    {
-        let id = id(entry);
-        let base = maps.base.as_ref().and_then(|m| m.get(id)).copied();
-        match (maps.local.get(id), maps.remote.get(id)) {
-            (Some(&l), Some(&r)) if base.is_some_and(|b| same(b, l)) => out.push(r.clone()),
-            (Some(&l), Some(&r)) if base.is_some_and(|b| same(b, r)) => out.push(l.clone()),
-            (Some(&local), Some(&remote)) => {
-                let prefix = format!("{key}[{id}].");
-                out.push(merge(
-                    Versions {
-                        base,
-                        local,
-                        remote,
-                    },
-                    &mut Fields {
-                        prefix: &prefix,
-                        conflicts,
-                    },
-                ));
-            }
-            _ if base.is_none_or(|b| !same(b, entry)) => out.push(entry.clone()),
-            _ => (),
-        }
-    }
-    out
 }
 
 fn same_stage(a: &Stage, b: &Stage) -> bool {
