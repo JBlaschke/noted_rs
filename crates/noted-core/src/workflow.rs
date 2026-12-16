@@ -1,10 +1,10 @@
 //! Workflow templates: named stage lists that are copied into new todos (D8, §4.4).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::id::short_id;
 use crate::item::FormatError;
-use crate::limits::{MAX_STAGE_NAME_CHARS, MAX_TITLE_CHARS};
+use crate::limits::{MAX_STAGE_NAME_CHARS, MAX_STAGE_NEEDS, MAX_TAG_CHARS, MAX_TITLE_CHARS};
 use crate::todo::{Stage, StageStatus};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -44,12 +44,14 @@ pub struct Workflow {
 }
 
 const WORKFLOW_KEYS: &[&str] = &["name", "description", "stages"];
-const STAGE_KEYS: &[&str] = &["name", "description"];
+const STAGE_KEYS: &[&str] = &["id", "name", "needs", "description"];
 
 impl Workflow {
     /// Whether these contents require schema 2.
     pub fn needs_schema_2(&self) -> bool {
-        todo!()
+        self.stages
+            .iter()
+            .any(|s| s.id.is_some() || !s.needs.is_empty())
     }
 
     /// Reads a workflow file. Unknown keys are errors that name the key.
@@ -61,6 +63,18 @@ impl Workflow {
             for (i, stage) in stages.iter().enumerate() {
                 if let Some(stage) = stage.as_table() {
                     unknown_keys(stage, STAGE_KEYS, &format!("stages[{i}]"))?;
+                    if stage.get("id").is_some_and(|id| !id.is_str()) {
+                        return Err(field_error(&format!("stages[{i}].id"), "expected a string"));
+                    }
+                    if stage.get("needs").is_some_and(|v| {
+                        !v.as_array()
+                            .is_some_and(|a| a.iter().all(toml::Value::is_str))
+                    }) {
+                        return Err(field_error(
+                            &format!("stages[{i}].needs"),
+                            "expected an array of strings",
+                        ));
+                    }
                 }
             }
         }
@@ -72,7 +86,12 @@ impl Workflow {
     /// Writes the workflow file.
     pub fn to_bytes(&self) -> Vec<u8> {
         // These are plain strings and lists, so serialization cannot fail.
-        toml::to_string(self).unwrap_or_default().into_bytes()
+        let mut canonical = self.clone();
+        for stage in &mut canonical.stages {
+            stage.needs.sort_unstable();
+            stage.needs.dedup();
+        }
+        toml::to_string(&canonical).unwrap_or_default().into_bytes()
     }
 
     /// The built-in workflow `simple`: one stage named "Done" (D6).
@@ -81,7 +100,6 @@ impl Workflow {
             name: "Simple".to_string(),
             description: None,
             stages: vec![StageDef {
-                // v1.1 adapter: WP-102a replaces this body.
                 id: None,
                 needs: vec![],
                 name: "Done".to_string(),
@@ -93,26 +111,40 @@ impl Workflow {
     /// The stages of a new todo: one per stage of the template, each with a fresh id and the
     /// status `not_started`.
     pub fn instantiate(&self) -> Vec<Stage> {
-        let mut ids = HashSet::with_capacity(self.stages.len());
-        self.stages
+        let mut used = HashSet::with_capacity(self.stages.len());
+        let ids: Vec<_> = self
+            .stages
             .iter()
-            .map(|def| {
-                let id = loop {
+            .map(|_| {
+                loop {
                     let id = short_id();
-                    if ids.insert(id.clone()) {
+                    if used.insert(id.clone()) {
                         break id;
                     }
-                };
-                Stage {
-                    // v1.1 adapter: WP-102a replaces this body.
-                    needs: vec![],
-                    id,
-                    name: def.name.clone(),
-                    status: StageStatus::NotStarted,
-                    note: None,
-                    updated: None,
-                    extra: toml::Table::new(),
                 }
+            })
+            .collect();
+        let mapping: HashMap<_, _> = self
+            .stages
+            .iter()
+            .zip(&ids)
+            .filter_map(|(s, id)| Some((s.id.as_ref()?, id)))
+            .collect();
+        self.stages
+            .iter()
+            .zip(&ids)
+            .map(|(def, id)| Stage {
+                needs: def
+                    .needs
+                    .iter()
+                    .filter_map(|n| mapping.get(n).map(|id| (*id).clone()))
+                    .collect(),
+                id: id.clone(),
+                name: def.name.clone(),
+                status: StageStatus::NotStarted,
+                note: def.description.clone(),
+                updated: None,
+                extra: toml::Table::new(),
             })
             .collect()
     }
@@ -123,15 +155,81 @@ impl Workflow {
         if self.stages.is_empty() {
             return Err(field_error("stages", "a workflow needs at least one stage"));
         }
+        let mut ids = HashMap::new();
         for (i, stage) in self.stages.iter().enumerate() {
             check_name(
                 &format!("stages[{i}].name"),
                 &stage.name,
                 MAX_STAGE_NAME_CHARS,
             )?;
+            if let Some(id) = &stage.id {
+                let key = format!("stages[{i}].id");
+                if !crate::path::is_slug(id) || id.len() > MAX_TAG_CHARS {
+                    return Err(field_error(
+                        &key,
+                        "expected a slug of at most 32 characters",
+                    ));
+                }
+                if ids.insert(id, i).is_some() {
+                    return Err(field_error(&key, "repeated stage id"));
+                }
+            }
         }
-        Ok(())
+        let mut edges = Vec::with_capacity(self.stages.len());
+        for (i, stage) in self.stages.iter().enumerate() {
+            let key = format!("stages[{i}].needs");
+            if stage.needs.len() > MAX_STAGE_NEEDS {
+                return Err(field_error(&key, "too many prerequisites"));
+            }
+            let mut targets = Vec::with_capacity(stage.needs.len());
+            for need in &stage.needs {
+                let Some(&target) = ids.get(need) else {
+                    return Err(field_error(&key, "unknown stage id"));
+                };
+                if target == i {
+                    return Err(field_error(&key, "stage needs itself"));
+                }
+                if targets.contains(&target) {
+                    return Err(field_error(&key, "repeated prerequisite"));
+                }
+                targets.push(target);
+            }
+            edges.push(targets);
+        }
+        check_cycles(&edges)
     }
+}
+
+// An explicit DFS stack keeps long, valid template chains off the call stack.
+fn check_cycles(edges: &[Vec<usize>]) -> Result<(), FormatError> {
+    let mut active = vec![false; edges.len()];
+    let mut finished = vec![false; edges.len()];
+    for start in 0..edges.len() {
+        if finished[start] {
+            continue;
+        }
+        let mut stack = vec![(start, edges[start].iter())];
+        active[start] = true;
+        while let Some((stage, targets)) = stack.last_mut() {
+            if let Some(&target) = targets.next() {
+                if active[target] {
+                    return Err(field_error(
+                        &format!("stages[{stage}].needs"),
+                        "prerequisite cycle",
+                    ));
+                }
+                if !finished[target] {
+                    active[target] = true;
+                    stack.push((target, edges[target].iter()));
+                }
+            } else {
+                active[*stage] = false;
+                finished[*stage] = true;
+                stack.pop();
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A name that is not blank, is at most `max` characters long and is one line.
@@ -367,7 +465,7 @@ name = "Provision Slurm account"
         for (stage, def) in stages.iter().zip(&workflow.stages) {
             assert_eq!(stage.name, def.name);
             assert_eq!(stage.status, StageStatus::NotStarted);
-            assert_eq!(stage.note, None);
+            assert_eq!(stage.note, def.description);
             assert_eq!(stage.updated, None);
             assert!(stage.extra.is_empty());
             assert!(is_short_id(&stage.id), "{}", stage.id);
@@ -391,7 +489,6 @@ name = "Provision Slurm account"
             description: None,
             stages: (0..300)
                 .map(|i| StageDef {
-                    // v1.1 adapter: WP-102a replaces this body.
                     id: None,
                     needs: vec![],
                     name: format!("stage {i}"),

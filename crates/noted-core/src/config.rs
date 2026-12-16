@@ -1,6 +1,7 @@
 //! Configuration: `noted.toml` (synced), `.noted/local.toml` (this device) and the user-wide
 //! `config.toml`; store discovery and the precedence chain (§4.5).
 
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -9,13 +10,14 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::id::ItemId;
-use crate::item::FormatError;
+use crate::item::{FormatError, is_tag};
+use crate::label::{BoardConfig, Color, LabelDef};
 use crate::limits::{ARCHIVE_MAX_BYTES, AUTO_SYNC_INTERVAL};
 use crate::path::DocPath;
 use crate::workflow::{SIMPLE, decode, field_error, unknown_keys, utf8_text};
 
 /// The store schema this code reads and writes.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 /// Oldest schema this binary reads.
 pub const MIN_SCHEMA: u32 = 1;
 /// The name of the device-state directory inside a store.
@@ -157,6 +159,10 @@ struct RawStore {
     todo: RawTodo,
     #[serde(default)]
     archive: RawArchive,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    board: Option<BoardConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    labels: BTreeMap<String, LabelDef>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -240,7 +246,7 @@ struct RawUser {
     ui: RawUi,
 }
 
-const STORE_KEYS: &[&str] = &["schema", "id", "name", "todo", "archive"];
+const STORE_KEYS: &[&str] = &["schema", "id", "name", "todo", "archive", "board", "labels"];
 const TODO_KEYS: &[&str] = &["default_workflow"];
 const ARCHIVE_KEYS: &[&str] = &["max_bytes", "command"];
 const LOCAL_KEYS: &[&str] = &["device", "remote", "ui"];
@@ -251,17 +257,15 @@ const USER_KEYS: &[&str] = &["default_store", "ui"];
 impl StoreConfig {
     /// Whether these contents require schema 2.
     pub fn needs_schema_2(&self) -> bool {
-        todo!()
+        !self.board.columns.is_empty() || !self.labels.is_empty()
     }
 
-    /// The configuration that `noted init` writes: the current schema, the given id and name,
-    /// defaults elsewhere.
+    /// The initial schema 1 configuration, with the given id and name.
     pub fn new(id: ItemId, name: &str) -> StoreConfig {
         StoreConfig {
-            // v1.1 adapter: WP-102a replaces this body.
             board: Default::default(),
             labels: Default::default(),
-            schema: SCHEMA,
+            schema: MIN_SCHEMA,
             id,
             name: name.to_string(),
             todo: TodoConfig {
@@ -281,12 +285,13 @@ impl StoreConfig {
         unknown_keys(&table, STORE_KEYS, "")?;
         check_sub(&table, "todo", TODO_KEYS)?;
         check_sub(&table, "archive", ARCHIVE_KEYS)?;
+        check_board_and_labels(&table)?;
         let raw: RawStore = decode(text)?;
-        if raw.schema != SCHEMA {
+        if !(MIN_SCHEMA..=SCHEMA).contains(&raw.schema) {
             return Err(field_error(
                 "schema",
                 &format!(
-                    "schema {} is not supported, this noted reads schema {SCHEMA}",
+                    "schema {} is not supported, this noted reads schemas {MIN_SCHEMA} and {SCHEMA}",
                     raw.schema
                 ),
             ));
@@ -298,9 +303,8 @@ impl StoreConfig {
             ));
         }
         Ok(StoreConfig {
-            // v1.1 adapter: WP-102a replaces this body.
-            board: Default::default(),
-            labels: Default::default(),
+            board: raw.board.unwrap_or_default(),
+            labels: raw.labels,
             schema: raw.schema,
             id: raw.id,
             name: raw.name,
@@ -317,6 +321,8 @@ impl StoreConfig {
     /// Writes `noted.toml`.
     pub fn to_bytes(&self) -> Vec<u8> {
         to_toml(&RawStore {
+            board: (!self.board.columns.is_empty()).then(|| self.board.clone()),
+            labels: self.labels.clone(),
             schema: self.schema,
             id: self.id,
             name: self.name.clone(),
@@ -329,6 +335,59 @@ impl StoreConfig {
             },
         })
     }
+}
+
+fn check_board_and_labels(table: &toml::Table) -> Result<(), FormatError> {
+    if let Some(board) = table.get("board") {
+        let board = board
+            .as_table()
+            .ok_or_else(|| field_error("board", "expected a table"))?;
+        unknown_keys(board, &["columns"], "board")?;
+        if let Some(columns) = board.get("columns") {
+            let invalid =
+                || field_error("board.columns", "expected a list of distinct label names");
+            let mut seen = HashSet::new();
+            for column in columns.as_array().ok_or_else(invalid)? {
+                let name = column.as_str().filter(|s| is_tag(s)).ok_or_else(invalid)?;
+                if !seen.insert(name) {
+                    return Err(invalid());
+                }
+            }
+        }
+    }
+    if let Some(labels) = table.get("labels") {
+        for (name, def) in labels
+            .as_table()
+            .ok_or_else(|| field_error("labels", "expected a table"))?
+        {
+            let path = format!("labels.{name}");
+            if !is_tag(name) {
+                return Err(field_error(&path, "invalid label name"));
+            }
+            let def = def
+                .as_table()
+                .ok_or_else(|| field_error(&path, "expected a table"))?;
+            unknown_keys(def, &["color", "description"], &path)?;
+            if def
+                .get("color")
+                .is_some_and(|v| v.as_str().and_then(|s| s.parse::<Color>().ok()).is_none())
+            {
+                return Err(field_error(&format!("{path}.color"), "expected #rrggbb"));
+            }
+            if def.get("description").is_some_and(|v| {
+                !v.as_str().is_some_and(|s| {
+                    !s.contains(['\r', '\n'])
+                        && s.chars().count() <= crate::limits::MAX_LABEL_DESCRIPTION_CHARS
+                })
+            }) {
+                return Err(field_error(
+                    &format!("{path}.description"),
+                    "expected one line of at most 200 characters",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl LocalConfig {
@@ -681,8 +740,8 @@ fn check_sub(table: &toml::Table, name: &str, known: &[&str]) -> Result<(), Form
 }
 
 /// Resolves vim mode from device and user settings.
-pub fn resolve_vim(_local: &LocalConfig, _user: &UserConfig) -> bool {
-    todo!()
+pub fn resolve_vim(local: &LocalConfig, user: &UserConfig) -> bool {
+    local.ui.vim.or(user.ui.vim).unwrap_or(true)
 }
 
 #[cfg(test)]
@@ -782,7 +841,7 @@ mod tests {
     #[test]
     fn store_config_rejects_other_schemas_and_bad_workflow_slugs() {
         let schema = error_text(StoreConfig::parse(
-            b"schema = 2\nid = \"01M6DMBEVAF3CDF7Y8388PS6GG\"\nname = \"n\"\n",
+            b"schema = 3\nid = \"01M6DMBEVAF3CDF7Y8388PS6GG\"\nname = \"n\"\n",
         ));
         assert!(schema.contains("schema"), "{schema}");
         let slug = error_text(StoreConfig::parse(
@@ -1372,7 +1431,7 @@ mod tests {
         for relative in ["store-basic/noted.toml", "store-damaged/noted.toml"] {
             let bytes = fs::read(fixture(relative)).expect("the fixture");
             let config = StoreConfig::parse(&bytes).expect("parses");
-            assert_eq!(config.schema, SCHEMA, "{relative}");
+            assert_eq!(config.schema, 1, "{relative}");
             assert_eq!(config.todo.default_workflow, SIMPLE, "{relative}");
             assert_eq!(config.archive.max_bytes, ARCHIVE_MAX_BYTES, "{relative}");
             assert_eq!(config.to_bytes(), bytes, "{relative}");

@@ -232,7 +232,7 @@ fn bearer_endpoints_require_protected_transport() {
 fn unsupported_info_stops_before_creating_local_sync_state() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::init(dir.path(), "client").unwrap();
-    for (protocol, schema, what) in [(2, 1, "protocol"), (1, 2, "schema")] {
+    for (protocol, schema, what) in [(2, 1, "protocol"), (1, 3, "schema")] {
         let info = proto::Info {
             // v1.1 adapter: WP-106b replaces this body.
             max_schema: noted_core::config::SCHEMA,

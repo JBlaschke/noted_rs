@@ -138,7 +138,7 @@ pub enum StoreError {
     #[error("{} is not a noted store (no noted.toml)", .0.display())]
     NotAStore(PathBuf),
     /// The store has a schema this binary does not support.
-    #[error("the store has schema {found}; this version of noted supports schema 1")]
+    #[error("the store has schema {found}; this version of noted supports schemas 1 and 2")]
     Schema {
         /// The schema found in `noted.toml`.
         found: u32,
@@ -768,7 +768,7 @@ pub(crate) fn parse_config(bytes: &[u8]) -> Result<StoreConfig, StoreError> {
         }
         if let Ok(text) = crate::workflow::utf8_text(bytes)
             && let Ok(header) = toml::from_str::<Header>(text)
-            && header.schema != crate::config::SCHEMA
+            && !(crate::config::MIN_SCHEMA..=crate::config::SCHEMA).contains(&header.schema)
         {
             return StoreError::Schema {
                 found: header.schema,

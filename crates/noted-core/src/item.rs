@@ -64,7 +64,7 @@ pub struct Resource {
     pub url: String,
     /// Optional title.
     pub title: Option<String>,
-    /// Optional one-line note.
+    /// Optional Markdown note.
     pub note: Option<String>,
     /// The blob that holds the archived copy; written as `sha256:<64 hex>`.
     pub archive: Option<Hash>,
@@ -123,7 +123,13 @@ pub enum FormatError {
 impl Item {
     /// Whether these contents require schema 2.
     pub fn needs_schema_2(&self) -> bool {
-        todo!()
+        let multiline =
+            |note: &Option<String>| note.as_ref().is_some_and(|s| s.contains(['\r', '\n']));
+        self.todo
+            .iter()
+            .flat_map(|t| &t.stages)
+            .any(|s| !s.needs.is_empty() || multiline(&s.note))
+            || self.resources.iter().any(|r| multiline(&r.note))
     }
 
     /// Reads an item file. Tolerant (D21): fails only when the file cannot be understood at
@@ -186,12 +192,7 @@ impl Item {
             out.string("parent", &parent.to_string());
         }
         out.string("position", self.position.as_str());
-        if !self.tags.is_empty() {
-            let mut tags: Vec<_> = self.tags.iter().map(String::as_str).collect();
-            tags.sort_unstable();
-            tags.dedup();
-            out.value("tags", &Value::from(tags));
-        }
+        out.string_set("tags", &self.tags);
         out.time("created", self.created);
         out.time("updated", self.updated);
         out.scalars(&self.extra);
@@ -205,7 +206,7 @@ impl Item {
         frontmatter::join(&out.0, &self.body).into_bytes()
     }
 
-    /// Sorts and deduplicates tags, derives `todo.state` and truncates timestamp fractions.
+    /// Canonicalizes labels, prerequisites, notes, derived state and timestamp precision.
     pub fn normalize(&mut self) {
         self.tags.sort_unstable();
         self.tags.dedup();
@@ -214,12 +215,16 @@ impl Item {
         if let Some(todo) = &mut self.todo {
             todo.state = todo.derived_state();
             for stage in &mut todo.stages {
+                stage.needs.sort_unstable();
+                stage.needs.dedup();
+                normalize_note(&mut stage.note);
                 if let Some(time) = &mut stage.updated {
                     truncate_seconds(time);
                 }
             }
         }
         for resource in &mut self.resources {
+            normalize_note(&mut resource.note);
             if let Some(time) = &mut resource.archived_at {
                 truncate_seconds(time);
             }
@@ -278,7 +283,6 @@ impl Item {
                     &stage.name,
                     limits::MAX_STAGE_NAME_CHARS,
                 );
-                check_note(&mut problems, &path, &stage.note);
                 if let Some(time) = stage.updated {
                     check_time(&mut problems, &format!("{path}.updated"), time);
                 }
@@ -294,7 +298,6 @@ impl Item {
                     "expected an absolute HTTP or HTTPS URL",
                 );
             }
-            check_note(&mut problems, &path, &r.note);
             if let Some(time) = r.archived_at {
                 check_time(&mut problems, &format!("{path}.archived_at"), time);
             }
@@ -330,6 +333,14 @@ impl Front {
     fn string(&mut self, key: &str, value: &str) {
         self.value(key, &Value::String(value.into()));
     }
+    fn string_set(&mut self, key: &str, values: &[String]) {
+        if !values.is_empty() {
+            let mut sorted: Vec<_> = values.iter().map(String::as_str).collect();
+            sorted.sort_unstable();
+            sorted.dedup();
+            self.value(key, &Value::from(sorted));
+        }
+    }
     fn optional(&mut self, key: &str, value: &Option<String>) {
         if let Some(s) = value {
             self.string(key, s);
@@ -346,12 +357,16 @@ impl Front {
         if let Some(due) = todo.due {
             self.string("due", &due.to_string());
         }
+        if let Some(rank) = &todo.rank {
+            self.string("rank", rank.as_str());
+        }
         self.scalars(&todo.extra);
         for stage in &todo.stages {
             self.header("todo.stages", true);
             self.string("id", &stage.id);
             self.string("name", &stage.name);
             self.string("status", stage.status.as_str());
+            self.string_set("needs", &stage.needs);
             self.optional("note", &stage.note);
             if let Some(time) = stage.updated {
                 self.time("updated", time);
@@ -637,8 +652,7 @@ fn read_todo(mut fields: Fields) -> Result<Todo, FormatError> {
         })
         .transpose()?;
     Ok(Todo {
-        // v1.1 adapter: WP-102a replaces this body.
-        rank: None,
+        rank: fields.optional("rank")?,
         workflow: fields.optional("workflow")?,
         state: fields.required("state")?,
         due,
@@ -649,8 +663,16 @@ fn read_todo(mut fields: Fields) -> Result<Todo, FormatError> {
 
 fn read_stage(mut fields: Fields) -> Result<Stage, FormatError> {
     Ok(Stage {
-        // v1.1 adapter: WP-102a replaces this body.
-        needs: vec![],
+        needs: fields
+            .table
+            .remove("needs")
+            .map(|value| {
+                value
+                    .try_into()
+                    .map_err(|e| field(&format!("{}needs", fields.prefix), e.message()))
+            })
+            .transpose()?
+            .unwrap_or_default(),
         id: fields.required("id")?,
         name: fields.required("name")?,
         status: fields.required("status")?,
@@ -718,9 +740,12 @@ fn check_time(out: &mut Vec<Problem>, key: &str, time: Timestamp) {
     }
 }
 
-fn check_note(out: &mut Vec<Problem>, path: &str, note: &Option<String>) {
-    if note.as_ref().is_some_and(|s| s.contains(['\n', '\r'])) {
-        report(out, &format!("{path}.note"), "expected one line");
+fn normalize_note(note: &mut Option<String>) {
+    if let Some(text) = note {
+        text.truncate(text.trim_end_matches(['\r', '\n']).len());
+        if text.trim().is_empty() {
+            *note = None;
+        }
     }
 }
 
@@ -1004,7 +1029,6 @@ more = {"odd.key" = []}
                 "todo.workflow",
                 "todo.stages[0].name",
                 "todo.stages[1].id",
-                "todo.stages[1].note",
                 "resources[0].url",
                 "resources[1].id"
             ]

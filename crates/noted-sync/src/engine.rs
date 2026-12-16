@@ -269,17 +269,19 @@ pub fn status(store: &Store) -> Result<SyncStatus, SyncError> {
 }
 
 pub(crate) fn check_info(info: &proto::Info, local: Option<ItemId>) -> Result<(), SyncError> {
-    for (what, found, supported) in [
-        ("protocol", info.protocol, proto::PROTOCOL),
-        ("schema", info.schema, config::SCHEMA),
-    ] {
-        if found != supported {
-            return Err(SyncError::Unsupported {
-                what,
-                found,
-                supported,
-            });
-        }
+    if info.protocol != proto::PROTOCOL {
+        return Err(SyncError::Unsupported {
+            what: "protocol",
+            found: info.protocol,
+            supported: proto::PROTOCOL,
+        });
+    }
+    if !(config::MIN_SCHEMA..=config::SCHEMA).contains(&info.schema) {
+        return Err(SyncError::Unsupported {
+            what: "schema",
+            found: info.schema,
+            supported: config::SCHEMA,
+        });
     }
     if let Some(local) = local
         && info.store_id != local

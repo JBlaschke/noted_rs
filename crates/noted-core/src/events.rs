@@ -79,10 +79,14 @@ impl Event {
 
     /// The event as one JSON line, with the final newline.
     pub fn to_line(&self) -> String {
-        let event = Event {
+        let mut event = Event {
             at: whole_seconds(self.at),
             ..self.clone()
         };
+        if let EventKind::Labels { added, removed } = &mut event.kind {
+            added.sort_unstable();
+            removed.sort_unstable();
+        }
         // Every field is a string or a plain enum, so the encoding cannot fail.
         let mut line = serde_json::to_string(&event).unwrap_or_default();
         line.push('\n');
@@ -113,14 +117,15 @@ fn decode_line(raw: &[u8]) -> Option<Event> {
     }
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     let object = value.as_object()?;
-    // v1.1 adapter: WP-102a replaces this body.
-    if object.get("type")?.as_str()? == "labels" {
-        return None;
-    }
     if object.get("type")?.as_str()? == "moved" && !object.contains_key("parent") {
         return None;
     }
-    serde_json::from_value(value).ok()
+    let event: Event = serde_json::from_value(value).ok()?;
+    if matches!(&event.kind, EventKind::Labels { added, removed } if added.is_empty() && removed.is_empty())
+    {
+        return None;
+    }
+    Some(event)
 }
 
 /// The log `existing` with `event` appended as its last line.
@@ -165,7 +170,7 @@ mod tests {
             EventKind::Moved { .. } => "moved",
             EventKind::Archived { .. } => "archived",
             EventKind::Comment { .. } => "comment",
-            EventKind::Labels { .. } => todo!(),
+            EventKind::Labels { .. } => "labels",
         }
     }
 

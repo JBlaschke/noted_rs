@@ -216,7 +216,7 @@ pub fn archive_url_with(
     let blob = store.put_blob(&asset.body)?;
     let path = DocPath::blob_meta(&blob);
     let meta = BlobMeta {
-        schema: noted_core::config::SCHEMA,
+        schema: 1,
         sha256: blob,
         size,
         media_type: asset.media_type.clone(),
