@@ -5383,7 +5383,11 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * the lock in the shared write path: `set_stage` and `save_edited_item` that start a waiting
     stage are refused with `Waiting` and write nothing; `update_item` (which changes no stage)
     on a todo that already has a started waiting stage (retained damage, §4.2) is not refused,
-    and neither is a label-only edit of it by `update_item` or `save_edited_item`;
+    and neither is a label-only edit of it by `update_item` or `save_edited_item`; the lock
+    looks at the final todo: a `save_edited_item` that finishes a prerequisite and starts its
+    dependent in the same save is allowed, one that adds an unmet need and starts the
+    dependent in the same save is refused with nothing written, and reopening a finished
+    stage that others need is allowed and changes no other stage;
   * the labels event in the shared write path: `update_item` and `save_edited_item` that change
     the labels append exactly one `labels` event with the right `added` and `removed`, and
     write exactly the item and its event log; one whose label set does not change (the labels
@@ -5442,8 +5446,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     with a blob to upload); pull installs `noted.toml` before any doc; a PUT of a
     schema 2 doc under a schema 1 server config is `422 needs_schema`, one that lowers the
     schema `422 schema_down`, both written nowhere;
-  * `clone_store` of a schema 2 server; an interrupted raise (the process stops between the
-    config and the item) finishes on the next run; `restore_conflict` of a parked `noted.toml`
+  * `clone_store` of a schema 2 server; a clone of a server holding `store-v12`, one finding
+    of T3 repaired by an op (the dangling need removed) and a sync, with the other three
+    findings still there: nothing is refused and both stores end equal; an interrupted raise
+    (the process stops between the config and the item) finishes on the next run; `restore_conflict` of a parked `noted.toml`
     of schema 1 into a schema 2 store is `SchemaDown`, writes nothing, leaves no
     `restore.json` or `restore.before`, and keeps the parked copy;
   * the checkpoints of a raise: a feed with an item that needs schema 2 on its first page and
@@ -5463,8 +5469,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * the opt-in version matrix (`#[ignore]`, needs the v1.1 binary built from `8816edc`): v1.1
     client and v1.2 server, v1.2 client and v1.1 server, v1.1 opening a schema 2 store.
 * **Ops** (`noted-core/tests/ops_{stages,labels,board}.rs`):
-  * WP-107a: `Waiting` for each status but `not_started`; `set_stage` and `tick` may reset to
-    `not_started`; `advance` refuses when every unfinished stage waits; `SetNeeds` sorts,
+  * WP-107a: `set_stage` gives `Waiting` for each status but `not_started` and may reset to
+    `not_started` (`todo tick` and `advance` are actions of the CLI and the page, tested by
+    WP-109b and WP-113a); `SetNeeds` sorts,
     dedupes and refuses an unknown id, itself, more than `MAX_STAGE_NEEDS` and a cycle (the
     witness); `Remove` takes the stage out of every `needs`; `SetNote` and
     `set_resource_note` store the three note forms; `edit_workflow` gives ids on the first
@@ -5565,7 +5572,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     to entries, edges, the cycle line, no `style`, marker ids with the item id), no tracker on
     T5, the list fallback when `layout` is `None`; the entry of `next_stage` open, or the one
     `stage` names; a waiting stage's checkbox disabled and a post to start it 422 "waits for";
-    `advance` 422 when every open stage waits; a reset to `not_started` allowed; needs saved and
+    `advance` 422 when every open stage waits, writing no path; a reset to `not_started`
+    allowed; needs saved and
     a cycle 422 with the witness; the stage text page (200, 404, save, 409 with typed and
     current text, 413/422 for a long text, empty removes, a note with NUL through
     `escaped_text`, the editor field with `editor-glue.js` linked); a note with a fenced `sh`
@@ -5658,7 +5666,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * WP-115: Item snapshots of T1 and T3 (graph, cycle line, list when the graph does not fit)
     at the three sizes, coloured, plain and ASCII; T1 Okta's note drawn with its `sh` block
     coloured; `n` saves `SetNeeds` with the hash shown; the messages for `Waiting` and
-    `StageCycle`; `s` may reset to `not_started`; `e` sends `Msg::OpenText` for the focused
+    `StageCycle`, the `Waiting` one from a real status write on a waiting stage of T1 through
+    the worker, after which the store holds the same paths and bytes as before; `s` may reset to `not_started`; `e` sends `Msg::OpenText` for the focused
     stage or resource with the hash shown (the editor that opens is WP-116's); `T`, `c` and `#`;
     `Tab`; the command section of Item, for each panel, lists what `offers` accepts and each
     entry replays through `handle` (a table over every entry);
@@ -5700,7 +5709,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   reports exactly the four findings of T3, and `--fix` changes none of them; `--fix` raises a
   copy of `store-basic` that got a label table in `noted.toml` by hand (marker only) and one
   that got a stage `needs` by hand (item only), each with one write of `noted.toml`, and still
-  repairs a stale derived `todo.state` as v1.1 does; `board mv --top`
+  repairs a stale derived `todo.state` as v1.1 does; `todo tick` of a waiting stage of T1
+  prints the "waits for" error, exits with 1 and writes no path, and `todo tick` without
+  `STAGE` finishes `next_stage`, skipping the waiting stages; `board mv --top`
   over a first card ranked `0` with a smaller id prints `no place above ID; move ID further
   down first` and exits with 1; `todo needs` names the witness of a cycle.
 * **What changes in the present tests.** Where M9 changes what a page or a frame shows, the
