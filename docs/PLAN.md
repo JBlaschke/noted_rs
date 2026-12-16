@@ -120,15 +120,16 @@ M9  WP-89 → WP-100 → WP-101a → WP-101b | WP-101c
 
   Where two WPs of M9 change one file, they are in different waves in this order: `graph.rs`
   (102b, 104), `store/mod.rs` (102a, 102c), `noted-sync/src/engine.rs` (102a, 106b),
-  `tests/fixtures/store-v12/` (101c, 102a), the TUI's `app.rs`, `tests/architecture.rs` and
-  snapshots (111a, 111b, 111c, then the views), `pages/layout.rs` (101b, 110a, 118a), the
-  server's page modules and tests (110a, 110b, then the page WPs), `noted-server/src/api.rs`
-  (101b, 106b), the README command reference (101b, 109). The disjointness was checked
-  mechanically: each WP's "Owns" line,
-  with its allowances for forced lines, expanded to paths (braces expanded, snapshot prefixes
-  matched against `git ls-files`, new files added by name), and the paths of every pair of
-  WPs in one wave intersected: 47 pairs, none shares a path. The orchestrator runs the same
-  check again when it changes a wave and on the split of WP-121.
+  `noted-server/src/api.rs` (101b, 106b), `tests/fixtures/store-v12/` (101c, 102a), the
+  fixtures README (101c, 122), the TUI's `app.rs` (101b, 111a, 111b, 111c, 116),
+  `tests/architecture.rs` and the snapshots (111a, 111b, 111c, then the views),
+  `pages/layout.rs` (101b, 110a, 118a), the server's page modules and tests (101b, 110a,
+  110b, then the page WPs), `assets/css/item.css` (101c, 113b), `cmd/{todo,workflow,items}.rs`
+  and the README (101b, 109, 122). The disjointness was checked mechanically: each WP's
+  "Owns" line, with its allowances for forced lines, expanded to paths (braces expanded,
+  snapshot prefixes matched against `git ls-files`, new files added by name), and the paths of
+  every pair of WPs in one wave intersected: 47 pairs, none shares a path. The orchestrator
+  runs the same check again when it changes a wave and on the split of WP-121.
 
 | Milestone | Demonstration |
 |---|---|
