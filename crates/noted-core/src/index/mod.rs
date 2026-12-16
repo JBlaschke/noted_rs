@@ -138,15 +138,21 @@ impl Index {
             }
             Ok(())
         })?;
-        index.unreadable.sort_by(|a, b| a.path.cmp(&b.path));
-        for sources in index.backlinks.values_mut() {
-            sources.sort_unstable();
-        }
-        index.tree = tree::Tree::build(&index.entries);
-        Ok(index)
+        Ok(index.finish())
     }
 
-    fn insert(&mut self, mut item: crate::Item, hash: Hash) {
+    /// Completes the tree and canonical ordering after all observations have been inserted.
+    pub(crate) fn finish(mut self) -> Self {
+        self.unreadable.sort_by(|a, b| a.path.cmp(&b.path));
+        for sources in self.backlinks.values_mut() {
+            sources.sort_unstable();
+        }
+        self.tree = tree::Tree::build(&self.entries);
+        self
+    }
+
+    /// Inserts one distinct observation whose item id matches its file name.
+    pub(crate) fn insert(&mut self, mut item: crate::Item, hash: Hash) {
         let id = item.id;
         let targets = links::extract(&item.body).items;
         for target in &targets {
@@ -308,5 +314,69 @@ impl Index {
                 candidates,
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, path::Path};
+
+    #[test]
+    fn collected_items_keep_the_observed_tree_hashes_and_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "projection").unwrap();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/store-damaged/items");
+        let items = dir.path().join("items");
+        for file in fs::read_dir(fixture).unwrap() {
+            let file = file.unwrap();
+            fs::copy(file.path(), items.join(file.file_name())).unwrap();
+        }
+        let original = Index::build(&store).unwrap();
+        let mut observations = Vec::new();
+        store
+            .visit_items(|path, result| {
+                let (bytes, hash) = result?;
+                observations.push((path, bytes, hash));
+                Ok(())
+            })
+            .unwrap();
+        fs::rename(&items, dir.path().join("observed-items")).unwrap();
+
+        let mut index = Index::default();
+        for (path, bytes, hash) in observations {
+            if let Ok(item) = crate::Item::parse(&bytes) {
+                assert_eq!(path.item_id(), Some(item.id));
+                index.insert(item, hash);
+            }
+        }
+        let index = index.finish();
+        assert_eq!(index.entries(), original.entries());
+        assert_eq!(index.lost(), original.lost());
+        assert_eq!(index.lost().len(), 4);
+        let filter = TodoFilter {
+            view: TodoView::All,
+            sort: TodoSort::Tree,
+            ..Default::default()
+        };
+        let order = index.todos(&filter);
+        assert_eq!(order, original.todos(&filter));
+        let cards: Vec<_> = order
+            .iter()
+            .map(|id| {
+                let entry = index.get(id).unwrap();
+                (entry.title.as_str(), work_state(entry).unwrap())
+            })
+            .collect();
+        assert_eq!(
+            cards,
+            [
+                ("Healthy todo", WorkState::NotStarted),
+                ("Stale state: stored open, is done", WorkState::Done),
+                ("Stale state: stored done, is open", WorkState::InProgress),
+                ("Child of the orphan", WorkState::InProgress),
+            ]
+        );
     }
 }
