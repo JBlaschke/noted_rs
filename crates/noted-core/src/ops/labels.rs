@@ -34,7 +34,8 @@ pub fn set_labels(
         for name in remove.iter().chain(add) {
             valid_name(name)?;
         }
-        item.tags.retain(|tag| !remove.contains(tag));
+        let removed: BTreeSet<_> = remove.iter().collect();
+        item.tags.retain(|tag| !removed.contains(tag));
         item.tags.extend_from_slice(add);
         Ok(None)
     })
@@ -125,7 +126,7 @@ fn edit_carriers(
             if let Ok(item) = Item::parse(&bytes)
                 && path.item_id() == Some(item.id)
             {
-                collision |= item.tags.iter().any(|t| Some(t.as_str()) == to);
+                collision = collision || to.is_some_and(|name| item.tags.iter().any(|t| t == name));
                 if item.tags.iter().any(|t| t == from) {
                     carriers.push((item, hash));
                 }
@@ -253,6 +254,41 @@ mod tests {
                 removed: vec!["old".into()]
             }
         );
+    }
+
+    #[test]
+    fn destination_first_carried_during_a_plan_is_a_collision() {
+        let (_dir, store, hash) = setup();
+        let source = carrier(&store);
+        let original = store.preview_snapshot().unwrap();
+        let other = store.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        interleave(move || {
+            create_item(
+                &other,
+                &Index::build(&other).unwrap(),
+                NewItem {
+                    title: "Concurrent note".into(),
+                    tags: vec!["new".into()],
+                    ..Default::default()
+                },
+                "other",
+            )
+            .unwrap();
+            tx.send(other.preview_snapshot().unwrap()).unwrap();
+        });
+        assert!(
+            matches!(rename_label(&store, "old", "new", &hash, "rename"), Err(OpError::LabelExists(s)) if s == "new")
+        );
+        let after = store.preview_snapshot().unwrap();
+        assert_eq!(after, rx.try_recv().unwrap());
+        for path in [
+            DocPath::config(),
+            DocPath::item(&source),
+            DocPath::events(&source),
+        ] {
+            assert_eq!(after.docs[&path], original.docs[&path]);
+        }
     }
 
     #[test]

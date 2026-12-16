@@ -325,6 +325,35 @@ fn bulk_changes_the_definition_column_and_every_carrier_including_a_lost_note() 
 }
 
 #[test]
+fn bulk_normalization_reports_the_state_before_the_label_delta() {
+    let (_dir, store) = fixture("store-v12");
+    let id = "01M8RQKSEG0000000000000002".parse().unwrap();
+    let path = DocPath::item(&id);
+    let log = DocPath::events(&id);
+    let (mut item, _) = ops::load_item(&store, &id).unwrap();
+    item.todo.as_mut().unwrap().state = noted_core::TodoState::Done;
+    fs::write(store.dir().join(path.as_str()), item.to_bytes()).unwrap();
+    store.reconcile().unwrap();
+    let prefix = bytes(&store, &log);
+    ops::rename_label(&store, "doing", "active", &marker(&store), ACTOR).unwrap();
+    let history = bytes(&store, &log);
+    let appended = events::parse(history.strip_prefix(prefix.as_slice()).unwrap());
+    assert_eq!(
+        appended.into_iter().map(|e| e.kind).collect::<Vec<_>>(),
+        [
+            EventKind::State {
+                from: noted_core::TodoState::Done,
+                to: noted_core::TodoState::Open
+            },
+            EventKind::Labels {
+                added: vec!["active".into()],
+                removed: vec!["doing".into()]
+            }
+        ]
+    );
+}
+
+#[test]
 fn label_lifetime_is_definition_carrier_or_column() {
     let (_dir, store) = fixture("store-v12");
     let (mut config, hash) = ops::load_config(&store).unwrap();
