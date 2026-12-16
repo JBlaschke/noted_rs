@@ -1574,6 +1574,87 @@ fn new_marker_during_doc_put_preserves_the_ack_and_defers_the_next_put_or_delete
 }
 
 #[test]
+fn raise_during_dependent_put_rechecks_server_capacity_before_the_next_request() {
+    let site = Site::new();
+    let laptop = site.clone("laptop");
+    let first = DocPath::workflow("first").unwrap();
+    let second = DocPath::workflow("second").unwrap();
+    let simple = Workflow::simple().to_bytes();
+    write(&laptop, &first, &simple);
+    write(&laptop, &second, &simple);
+    let cursor = SyncState::load(&laptop).unwrap().unwrap().last_seq;
+    let mut server = site.server.preview_snapshot().unwrap();
+    server.docs.insert(first.clone(), Hash::of(&simple));
+    server.head += 1;
+    let mut probe = Probe::new(&site.remote, |call, _, after| {
+        if after && *call == Call::Put(first.clone()) {
+            let mut workflow = Workflow::simple();
+            workflow.stages[0].id = Some("done".into());
+            ops::save_workflow(
+                &laptop,
+                "raised",
+                &workflow,
+                Expect::Absent,
+                "during upload",
+            )
+            .unwrap();
+        }
+        Ok(())
+    });
+    probe.legacy_info = true;
+    assert!(matches!(
+        sync(&laptop, &probe, &options()),
+        Err(SyncError::Unsupported {
+            what: "server schema",
+            found: 2,
+            supported: 1
+        })
+    ));
+    assert_eq!(
+        probe.calls.into_inner(),
+        [Call::Info, Call::Changes(cursor), Call::Put(first.clone())]
+    );
+    assert_eq!(site.server.preview_snapshot().unwrap(), server);
+    assert_eq!(read_base(&laptop, &first).unwrap(), Some(simple));
+    assert_eq!(read_base(&laptop, &second).unwrap(), None);
+}
+
+#[test]
+fn rename_during_eager_download_defers_the_next_blob_get() {
+    let site = Site::new();
+    let mut hashes = [blob(&site.server, b"one"), blob(&site.server, b"two")];
+    hashes.sort();
+    let laptop = site.clone("laptop");
+    for h in hashes {
+        fs::remove_file(
+            laptop
+                .dir()
+                .join(DocPath::blob_meta(&h).as_str())
+                .with_extension(""),
+        )
+        .unwrap();
+    }
+    let marker = DocPath::config();
+    let cursor = SyncState::load(&laptop).unwrap().unwrap().last_seq;
+    let server = site.server.preview_snapshot().unwrap();
+    let probe = Probe::new(&site.remote, |call, _, after| {
+        if after && call == &Call::GetBlob {
+            write(&laptop, &marker, &name("local rename"));
+        }
+        Ok(())
+    });
+    let report = sync(&laptop, &probe, &options()).unwrap();
+    assert_eq!(
+        probe.calls.into_inner(),
+        [Call::Info, Call::Changes(cursor), Call::GetBlob]
+    );
+    assert_eq!(report.pending, std::slice::from_ref(&marker));
+    assert!(laptop.has_blob(&hashes[0]));
+    assert!(!laptop.has_blob(&hashes[1]));
+    assert_eq!(site.server.preview_snapshot().unwrap(), server);
+}
+
+#[test]
 fn needs_schema_on_page_one_takes_marker_before_staging_then_finishes_page_two() {
     for dry_run in [true, false] {
         let site = Site::fixture("store-basic");
