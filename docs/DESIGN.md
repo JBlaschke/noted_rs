@@ -206,8 +206,10 @@ julia/Noted.jl/               optional (WP-72)
 ```
 
 **Changed (v1.2):** the stage handlers (`set_stage`, `edit_stages`, `set_state`, `advance`) move
-from `pages/todos.rs` to `pages/stages.rs` unchanged, so that the item page and the board are
-built by different work packages; WP-101 moves them and edits the route table. `pages/graph.rs`
+from `pages/todos.rs` to `pages/stages.rs` unchanged, with their form types, `StageAnswer` and
+`stage_controls`, so that the item page and the board are built by different work packages;
+`version_fields`, which both modules use, moves to `pages/layout.rs`. WP-101 moves them and edits
+the route table. `pages/graph.rs`
 draws the stage tracker (SVG), `pages/activity.rs` the timeline, `pages/labels.rs` the label
 pages and the generated `/label-colors.css`, and `pages/preview.rs` answers `POST /preview`.
 
@@ -4544,10 +4546,11 @@ changes.
     table without vim; the scripts with vim are new tests beside them. Only its three snapshots
     change.
   * `noted-server`: `tests/board.rs` (columns by label, no card button, the moves),
-    `tests/tree_items.rs` (pills, the item page's sections and sidebar),
-    `tests/todos_workflows.rs` (the workflow form with `stage_id`; WP-101 moves the tests of the
-    four stage handlers unchanged to a new `tests/stages.rs`, beside their new module),
-    `tests/render.rs` (highlighted code), `tests/browser.mjs` and `tests/shots.mjs`.
+    `tests/tree_items.rs` (pills, the item page's sections and sidebar), the workflow tests
+    (the form with `stage_id`), `tests/render.rs` (highlighted code), `tests/browser.mjs` and
+    `tests/shots.mjs`. WP-101 splits `tests/todos_workflows.rs` by module, each test unchanged:
+    the tests of the four stage handlers go to a new `tests/stages.rs`, the workflow tests to
+    `tests/workflows.rs`, the todo list tests to `tests/todos.rs`, and the old file is removed.
   * `noted-core` and the rest: `BoardState` becomes `WorkState` (WP-101), with no other change.
 
 ---------------------------------------------------------------------------------------------------

@@ -653,6 +653,503 @@ rules hold for every WP of this milestone, besides those of §2:
 * Accept: every finding is closed or explicitly deferred with a reason; the README test of
   WP-62 passes.
 
+### M9 — labels, stage graphs and editors (v1.2)
+
+The reasons are the owner's requests R11 … R17 (`DESIGN.md` §1); the contract is D27–D37 and
+the parts of §3–§12 marked "v1.2" or "**Changed (v1.2)**". The three rules of M8 hold for every
+WP of this milestone, the first as it now reads, and four more:
+
+* **Behaviour changes only as the contract says** (the first M8 rule). §11 "What changes in the
+  present tests" lists the tests that change. The report lists every changed test and snapshot
+  with the reason.
+* **Look at it** (the second M8 rule) on a copy of `tests/fixtures/store-v12/`: pages with
+  `noted-server/tests/shots.mjs` at 320, 390 and 1280 px in light and dark, frames as rendered
+  snapshots and in a real terminal at 120×40, 80×24 and 40×12.
+* **One vocabulary** (the third M8 rule). A page WP edits only its own stylesheet file, takes
+  components from `css/base.css` and helpers from `pages/layout.rs`, and gets the index from
+  `AppState`. A TUI view draws its panels with `widgets::panel::Panel` and its rows, colours
+  and text with `theme.rs` and `widgets/`. The word shown to users is "label" (D27).
+* **The store stays as it is unless an op writes schema 2 content.** No WP writes into
+  `store-basic` or `store-damaged`. Tests that need schema 2 copy `store-v12`, or let an op
+  raise a copy of `store-basic` (§4.7).
+* **Order.** WP-101 runs alone and makes every change of `Cargo.toml`, `Cargo.lock`, a
+  `lib.rs` or `mod.rs`, the server's route table and the module and view lists of the TUI's
+  `app.rs`. No later WP adds a dependency, a module or a route. The one exception is WP-116,
+  which removes `ratatui-textarea` (§3). The core (WP-102 … WP-107) is merged before a front-end
+  WP starts. The exception is WP-108, the pure editor core, which uses only `noted-highlight` and
+  `limits` and so builds against no stub of the core. At most four WPs run at once, and the WPs
+  of one wave own disjoint files (§3 lists the waves).
+
+A WP marked **second review** is reviewed by a second model before it is merged (§1).
+
+**WP-101 — The M9 skeleton** · Tier **H** · second review · After: WP-100; runs alone
+* Owns: the files named below. In any other file it owns only the lines that a rename, a move
+  or a new field, variant or item of §5 (v1.2) forces.
+* Do:
+  * Dependencies: `syntect` and `two-face` (§3) in `[workspace.dependencies]`, the crate
+    `noted-highlight` as a member and as a dependency of `noted-server` and `noted-tui`, the
+    `opt-level = 3` overrides of §3, and `Cargo.lock`. `ratatui-textarea` stays.
+  * Every file marked v1.2 in §3 as a declared stub, and every item marked v1.2 in §5 with the
+    signature given there and a `todo!()` body, including the constants of `limits` with their
+    values. The first line of a stub names the WP of this section that implements it, in Rust,
+    CSS and JavaScript alike. A new route or handler answers `layout::not_implemented`. A new
+    `match` arm that no v1.1 path reaches calls `todo!()`.
+  * The renames and changed signatures of §5 at every use, with unchanged behaviour:
+    `BoardState`/`board_state` → `WorkState`/`work_state`, `layout::tags` → `layout::labels`,
+    `Prompt::palette` → `Prompt::commands`, `Theme::todo`, `RenderCtx::budget`,
+    `widgets::markdown::render` (its `budget`), `Layout::editor` (`false` at every present use)
+    and `Info::max_schema`. New config fields are read with their defaults, so that every v1.1
+    file still parses. `config::SCHEMA` stays 1; WP-102 raises it.
+  * The moves of §3: the four stage handlers with their form types, `StageAnswer` and
+    `stage_controls` to `pages/stages.rs`; `version_fields` to `pages/layout.rs`; the route
+    table. `tests/todos_workflows.rs` is split into `tests/{stages,workflows,todos}.rs`, each
+    test unchanged (§11).
+  * The vendored editor (§3, D35): `tools/web-editor/` from `spikes/web-editor/` of branch
+    `spike/m9-web` (`c087125`), without its experiments, changed only as §3 and §10.3 say:
+    `NotedEditor.mount(textarea, {vim, onSave, onQuit})`, colours as `var(--…)`, the `:`
+    commands. Also `assets/editor.js`, `editor.js.gz` and `editor.js.br`; `bundle.sha256`;
+    `THIRD_PARTY_NOTICES`; the hash-pin test `noted-server/tests/editor_bundle.rs` (new);
+    `.github/workflows/web-editor.yml`; `Asset::{gzip, br}` and the six `ASSETS`, served plain
+    until WP-110. This needs Node and npm.
+  * `assets/css/{labels,editor,syntax}.css` as stubs, joined into `/static/app.css` in the
+    order of §10.3. `assets/editor-glue.js` is a stub as well.
+  * The fixture `tests/fixtures/store-v12/` exactly as §11 specifies, written by hand in
+    canonical form. Also its section in `tests/fixtures/README.md` and its paths and counts in
+    `crates/noted-core/tests/fixtures.rs`.
+  * `crates/noted-highlight/tests/profile.rs`, which reads the root `Cargo.toml` and finds the
+    overrides of §3.
+  * The CLI: clap for every command and flag of §6 "v1.2 commands" (`--label`, with `--tag` as
+    its alias). Each new command prints `noted: error: not implemented` and exits with 1. Their
+    lines go under `NOT_IMPLEMENTED` in `crates/noted/tests/skeleton.rs`, and their lines go
+    into the command reference of `README.md` (the `text` block that
+    `crates/noted/tests/readme_commands.rs` compares with the clap help).
+  * Where an item cannot be declared as §5 writes it, change §5 and report it (tier H).
+* Accept:
+  * the three gates pass with `--locked`, and `cargo +1.88 build --workspace --locked`;
+  * the diff of `Cargo.lock` adds exactly `noted-highlight` and the eleven packages of §3 and
+    changes no version; `cargo tree -i syntect` shows only `noted-highlight`;
+  * every v1.1 test passes, changed only by the renames and moves above. `cargo test --
+    --list` before and after shows the same tests per crate, plus WP-101's new ones;
+  * `tools/web-editor/refresh.sh --check` passes, with the Node version of `engines`. The
+    hash-pin test passes, `editor.js` is at most 1,100,000 bytes, and `GET /static/editor.js`
+    answers 200;
+  * each new command gives the not-implemented error with exit code 1, and
+    `readme_commands.rs` passes;
+  * `fixtures.rs` finds the 14 docs of `store-v12`; `store-basic` and `store-damaged` are
+    unchanged;
+  * the report lists every stub file and the WP its first line names.
+
+**WP-102 — Formats, stage semantics and schema 2** · Tier **H** · second review ·
+After: WP-101
+* Owns: `noted-core/src/{item,todo,workflow,config,label}.rs`; `noted-core/src/graph.rs`
+  except `layout` and `Layout::position` (WP-104); the schema checks in
+  `noted-core/src/store/{mod,blobs}.rs`; in `noted-archive/src/lib.rs`, the schema of a blob
+  description; in `noted-sync/src/engine.rs`, the schema line of `check_info`;
+  `noted-core/tests/{item_format,store}.rs`; the bytes of `tests/fixtures/store-v12/` where
+  they are not canonical (said in the report).
+* Do: §4.2 (v1.2: `needs`, `rank`, notes of several lines in the three forms of rule 7,
+  `normalize`, `validate`). The stage semantics of §4.3 in `graph.rs` and `todo.rs`:
+  `effective_needs`, `waiting_for`, `cycles`, `closes_cycle`, `Todo::next_stage`, `is_waiting`.
+  §4.4 (ids, `needs`, `description`, the rules that make `Workflow::parse` fail,
+  `instantiate`). §4.5 (`[labels.NAME]`, `[board]`, `[ui] vim`, `resolve_vim`). `label.rs`
+  (D27). §4.7 and D37: `SCHEMA = 2`, `MIN_SCHEMA`, `StoreConfig::new` and `needs_schema_2`,
+  `StoreError::Schema` outside the range with the message of §4.7, and blob descriptions at
+  schema 1. `check_info` accepts `MIN_SCHEMA ..= SCHEMA`; the rest of §7.2 step 1 is WP-106's.
+* Accept, the rows Formats and Schema of §11 and the semantic half of Graph:
+  * `Item::parse(to_bytes(x)) == x` by proptest, with `needs`, `rank`, labels and notes of
+    several lines (with `"`, `\`, `'`, `+++` lines and control characters); every file of
+    `store-v12` is canonical;
+  * `StoreConfig` and `Workflow` round trips, one failing case per rule of §4.4, and
+    `instantiate` maps `needs` and copies descriptions;
+  * reading never fails on a dangling need, a self need or a cycle, and `validate` reports
+    each; a note of several lines is no longer reported;
+  * `effective_needs`, `waiting_for`, `cycles` and `closes_cycle` on a chain, a diamond, two
+    separate parts, a cycle and T3; `next_stage` skips waiting stages and, when all wait, gives
+    the first unfinished one;
+  * `Color` parse and display; `Color::ink` reaches 4.5:1 for every colour (proptest);
+  * opening, reading and indexing a copy of `store-basic` change no byte; schemas 1 and 2
+    open; `schema = 3` is refused with the message of §4.7; `StoreConfig::new` is schema 2
+    with the four columns and labels; an archived blob's description says `"schema":1`;
+  * `store-basic` and `store-damaged` keep their numbers.
+
+**WP-103 — `noted-highlight`** · Tier **H** · After: WP-101
+* Owns: `crates/noted-highlight/src/`, `crates/noted-highlight/tests/` except `profile.rs`, and
+  the scope table of `DESIGN.md` §5.7 (rows that two-face's grammars need)
+* Do: §5.7 in full (D32). Nothing panics on any input.
+* Accept, the row Highlighting of §11:
+  * the language list and its aliases are pinned, and every fence rule of §5.7 has a case;
+  * one sample per language gives kinds that a snapshot pins;
+  * tokens from a resumed `LineState` equal a run from the start (proptest over split points);
+  * spans cover each line exactly and in order for arbitrary text (proptest);
+  * past the budget and over `HIGHLIGHT_MAX_LINE_BYTES` the text is plain and complete;
+  * `DocState` handles open, closed, unclosed, tilde and quoted fences;
+  * each row of the scope table maps as written;
+  * no test measures time. The report gives the time for 2,000 lines and for 1 MiB in the
+    dev profile.
+
+**WP-104 — Stage graph layout** · Tier **H** · After: WP-102
+* Owns: `graph::layout` and `Layout::position` in `noted-core/src/graph.rs`, with their tests
+* Do: the layout rule of §4.3 (D33), as a pure function.
+* Accept, the layout half of the row Graph of §11:
+  * `layout` on a chain, a diamond, a long edge (its bends), two separate parts, a cycle and
+    T3, whose one broken edge is "Reinstall needs Test";
+  * a proptest on random graphs: every stage is placed once; every edge that is not broken
+    joins neighbouring layers through one bend per layer; the broken edges are exactly the
+    later-to-earlier edges inside cycles and have no bends; two runs give equal results.
+
+**WP-105 — Index: board, labels and waiting** · Tier **M** · After: WP-102
+* Owns: `noted-core/src/index/{mod,board,todos}.rs`, `noted-core/tests/index.rs`
+* Do: the index items of §5.4 (v1.2): `TodoSummary::{rank, waiting}`, `current_stage` from
+  `next_stage`, and `Index::{board, column_of, labels, labelled}` by D28 and D31. `Index::apply`
+  keeps them current.
+* Accept: on `store-v12`, `board` and `column_of` give the numbers of §11, and `labels` and
+  `labelled` the label counts; ranked cards come before unranked ones, ties by id; `waiting`
+  and `current_stage` are right for each todo; after every step of a series of ops,
+  `Index::apply` equals `Index::build` in these fields.
+
+**WP-106 — Merge and sync for schema 2** · Tier **H** · second review · After: WP-102
+* Owns: `noted-core/src/merge/`, `noted-core/src/proto.rs`,
+  `noted-core/tests/merge_{docs,items,laws}.rs`, `noted-sync/src/{engine,clone}.rs`,
+  `noted-sync/tests/sync.rs`, and in `noted-server/src/api.rs` only `info`
+* Do: §7.3 (v1.2): `needs` as sets, stage notes by lines like a body, `rank`, labels as the
+  tag set, the tables of `noted.toml` per key, and workflow stages by id. A cycle that only the
+  merge makes is kept (§4.3). §7.2 step 1 (v1.2): the three checks of `check_info`, the two of
+  `clone_store`, and the check again before a push once the local schema has risen.
+  `Info::max_schema` from the server.
+* Accept, the rows Merge and Sync of §11:
+  * `needs` merge as sets, and a stage note merges by lines;
+  * two devices that each define a label, or each add a column, merge without a conflict; one
+    label given two colours keeps the remote colour and parks the local file;
+  * a merge that makes a cycle is kept and read as §4.3 says; workflow stages merge by id;
+  * the merge laws hold for readable schema 2 versions, and every result parses;
+  * a server whose `max_schema` is below the store's schema is refused before anything is
+    written, with the message of §4.7; an `Info` without `max_schema` counts as 1;
+  * syncing a copy of `store-basic` changes no byte of it.
+
+**WP-107 — Operations for labels, the board, needs and workflow stages** · Tier **H** ·
+second review · After: WP-102, WP-105
+* Owns: `noted-core/src/ops.rs`, `noted-core/tests/operations.rs`,
+  `noted-core/tests/ops_v12.rs` (new)
+* Do: the ops of §5.4 (v1.2) and their rules, `set_resource_note` (§5.6), and the schema raise
+  of §4.7: a schema-1 store gets `schema = 2` in the same `apply_batch` as the content that
+  needs it.
+* Accept, the rows Ops and Schema of §11:
+  * `Waiting` for each status but `not_started`;
+  * `SetNeeds` sorts, dedupes and refuses an unknown id, the stage itself, more than
+    `MAX_STAGE_NEEDS` and a cycle; `Remove` takes the stage out of every `needs`;
+  * `set_labels` and `move_card` append one `labels` event, and the other ops none;
+  * `move_card` writes one file, changes no stage and no state, and ranks between the
+    neighbours. It refuses a note, a cancelled todo and a label that is not a column, gives
+    `Stale` for an anchor outside the column, and with `CardSlot::Rank` restores a rank
+    exactly;
+  * `define_label` and `set_columns` refuse more than their limits;
+  * `rename_label` and `delete_label` change every carrier and `noted.toml` in one batch, and
+    write nothing when one of them is stale;
+  * `board_init` on `store-basic` places every open todo by its work state, and a second run
+    writes nothing;
+  * `edit_workflow` gives ids on the first `needs` and leaves todos unchanged;
+  * each op that writes schema 2 content raises `schema` in the same batch, and with a stale
+    `noted.toml` it writes nothing.
+
+**WP-108 — TUI editor core** · Tier **H** · After: WP-103; may run beside WP-104 … WP-107
+* Owns: `noted-tui/src/editor/`
+* Do: `editor/` of §5.6 and the key tables and line rule of §9 "Editor": the vim layer, the
+  keys without vim, history groups within `EDITOR_HISTORY_STEPS` and `EDITOR_HISTORY_BYTES`,
+  paste, and `HighlightCache` over `DocState`. It uses no terminal, store or clock.
+* Accept, the editor-core rows of TUI in §11:
+  * table-driven tests, with a row for every entry of both key tables of §9. A row gives the
+    start text with the cursor, the keys, and the expected text, cursor, mode and register.
+    Counts, operators over motions and text objects, `.`, Visual and the `:` commands are
+    covered;
+  * `Buffer::new(t).text() == t` by proptest, with CR, LF, CR LF, NUL and no final break;
+  * undo and redo of groups, and the history bounds;
+  * a paste turns CR LF and CR into LF;
+  * after any edit, `HighlightCache` equals a fresh run (proptest).
+
+**WP-109 — Command line for v1.2** · Tier **M** · After: WP-107
+* Owns: `crates/noted/src/cmd/{label,board,todo,workflow,doctor,init,items}.rs`,
+  `crates/noted/tests/v12_commands.rs` (new), its lines in `skeleton.rs`, in
+  `crates/noted/tests/local.rs` the lines that `show` and `todo tick` change, and the lines of
+  the README command reference that a changed help forces
+* Do: §6 "v1.2 commands", with the changed `add`, `todo ls`, `todo set`, `todo tick`, `show`,
+  `doctor` and `init`.
+* Accept: each command with its `--json` form on a copy of `store-v12` or `store-basic` (§11
+  CLI); `noted doctor` on `store-v12` reports exactly the four findings of T3; `noted board`
+  prints the board of §11; `board init` twice on `store-basic` changes nothing the second time;
+  `todo tick` of a waiting stage names what it waits for; `init` writes the schema 2
+  `noted.toml` of §4.5; `readme_commands.rs` passes and the lines moved to `IMPLEMENTED`.
+
+**WP-110 — Dashboard frame, highlighting and activity** · Tier **H** · second review ·
+After: WP-107
+* Owns: `noted-server/src/{render,assets}.rs`, `noted-server/src/pages/{layout,activity}.rs`,
+  `noted-server/assets/css/{base,labels,syntax}.css`, `noted-server/tests/{render.rs,shots.mjs}`,
+  `noted-server/tests/frame.rs` (new). In the other page modules and server tests: only the
+  lines that a changed helper forces.
+* Do:
+  * the frame of §10.3 (v1.2): "Labels" in the navigation, 1280 px, `/label-colors.css` after
+    `/static/app.css`, and `editor-glue.js` where `Layout::editor` is set;
+  * the helpers of `layout.rs` (§5.6): `label_pill`, `labels`, `state_words` and `state_badge`
+    on `WorkState`, `sidebar` with the rules of §10.3, and `editor_field` with the markup of
+    §10.3. The module comment lists the `data-` attributes of v1.2;
+  * `labels.css` (the pill, `--label-edge`, the undefined label) and `syntax.css` (§5.7);
+  * in `render.rs`, fenced code by `noted-highlight` within `page_budget()`, and the ammonia
+    allowlist of §10.3;
+  * the encodings of §5.6 in `assets.rs`;
+  * `activity::timeline` (§10.2).
+* Accept:
+  * router tests: the navigation with "Labels" and the current entry; every page links
+    `/label-colors.css` after `/static/app.css`; `editor-glue.js` is linked only where
+    `Layout::editor` is set; `/static/app.css` holds the eight files in order;
+  * asset requests with `br`, `gzip`, both, none and `q=0` get the right bytes,
+    `Content-Encoding`, `Vary` and ETag, and a 304;
+  * the fences of N2: `rust`, `sh`, `julia` and `toml` are `pre.syn-code` with `syn-*` spans,
+    and `nosuchlang` is plain; past the budget code is plain and complete; ammonia keeps
+    `syn-code` and `syn-*` and drops any other class;
+  * the contrast test of §5.7, which reads `base.css` and `syntax.css`;
+  * the timeline's sentences, day headings and folding for a log with each event type;
+  * the markup of `editor_field` and `label_pill`, where `l-NAME` appears only for a defined
+    label;
+  * screenshots of every page at 320, 390 and 1280 px in light and dark;
+  * the v1.1 server tests pass under the first rule.
+
+**WP-111 — TUI frame: panels, command section and status line** · Tier **H** · After: WP-107
+* Owns: `noted-tui/src/{app,term,keymap,theme}.rs`,
+  `noted-tui/src/widgets/{panel,command,prompt,markdown}.rs`,
+  `noted-tui/src/views/{tree,search,sync,help}.rs`, `crates/noted/src/cmd/tui.rs`,
+  `noted-tui/tests/{architecture,tree,search_help,sync}.rs`, `noted-tui/tests/common/`, every
+  snapshot under `noted-tui/tests/snapshots/` and `noted-tui/src/snapshots/`. In
+  `views/{todos,item,editor,board,workflows}.rs`: only the lines that the frame forces.
+* Do:
+  * §9 (v1.2): "Model", "Frame", "Command section", "Prompts" with the pick list, "Panels of
+    the views" for Tree, Search, Sync and Help, "Rows", "Colour", "Labels" and "Text";
+  * `widgets::markdown` colours fenced code with `Theme::syntax` while `Shared::budget` lasts;
+  * `keymap::BINDINGS` is the keys table of §9, with `T` and `c` in Tree;
+  * the plumbing for the views: `Snapshot` and `Shared` carry `noted.toml` and its hash.
+    `Shared::vim` comes from `TuiOptions` (`noted tui` passes `config::resolve_vim`).
+    `Shared::{budget, step_budget, timed}`, `mutate` for the new `OpRequest`s, `perform` for
+    `Effect::LoadWorkflow`, and the routing of `Msg::OpenText` and `Msg::WorkflowLoaded`.
+    Board and Workflows show a placeholder in a panel until WP-117;
+  * update §5.6 where a signature changed.
+* Accept:
+  * text and styled snapshots of the frame at 120×40, 80×24 and 40×12, also with `ui.ascii`
+    and with `NO_COLOR`;
+  * rounded panels, the focused one in the accent colour; below 60 columns only the focused
+    panel; the status line with each sync state; no cell in reverse video and none with a
+    background colour;
+  * the command section lists exactly the actions of the view and its focused panel and
+    filters them by words, ignoring case. `Enter` has the key's effect (one action in each of
+    Tree, Todos and Item), and `Esc`, and `Backspace` on an empty input, close it. In Search
+    `:` is text and `Ctrl-P` opens it; the editor has none;
+  * no key has two actions in one view, and every action of a view is in its command section;
+  * a pick list toggles with `Space`, and `Enter` answers with picked options that the filter
+    hides too;
+  * fenced code in a rendered body is coloured within the budget and dim after it;
+  * the three tests of `architecture.rs` that §11 names keep what they check;
+  * all 71 snapshots are looked at and listed in the report, and every v1.1 `Msg` script
+    passes.
+
+**WP-112 — Board and todo list** · Tier **M** · After: WP-110
+* Owns: `noted-server/src/pages/{board,todos}.rs`, `noted-server/assets/css/board.css`,
+  `noted-server/assets/app.js`, `noted-server/tests/{board,todos}.rs`
+* Do: §10.2 (v1.2): "Board" with Move to, Undo, Columns and the set-up button; the routes
+  `POST /items/{id}/card`, `/board/init` and `/board/columns`; the `/todos` part of "Todos,
+  tree, search". §10.3 "Drag and drop" in `app.js`.
+* Accept, router tests on `store-v12`:
+  * each column holds the cards of §11 in rank order, and Unsorted is drawn only with cards;
+    the board says one cancelled todo is not shown; a column stops at `BOARD_COLUMN_CARDS`
+    with "N more";
+  * a card shows what §10.2 lists and has no stage button, and "waiting for" when every open
+    stage waits;
+  * each "Move to" button without JavaScript (another column, Up, Down) redirects with
+    `moved`, `from` and `was`, writes one file and changes no stage; with
+    `Accept: application/json` the answer is a `CardAnswer`;
+  * Undo restores the column and the rank exactly; a stale move and a stale Undo are 409 and
+    write nothing; each 422 of the route table has a case;
+  * the set-up button on a copy of `store-basic` places every open todo, and then reads "Place
+    unsorted todos by their state";
+  * the columns form: `add`, `left`, `right` and `remove`, a 409 and the 422s;
+  * `/todos` has the filter "Label", pills, the advance button labelled with `next_stage`, and
+    "waiting" without a button;
+  * the checks of §11 for a new page; `app.js` passes `node --check` and names no class of
+    the stylesheets;
+  * the drag and drop is looked at in Chrome; its browser test is WP-118's.
+
+**WP-113 — Item page: stages, tracker, resources and tree** · Tier **H** · After: WP-104,
+WP-110
+* Owns: `noted-server/src/pages/{item,stages,graph,tree}.rs`,
+  `noted-server/assets/css/{item,tree}.css`, `noted-server/tests/{tree_items,stages}.rs`
+* Do: §10.2 (v1.2): "Item page", "Stage text and resource note pages", the routes of the
+  stages, the stage text and the resource note, and the `/tree` part of "Todos, tree,
+  search". `pages::graph::tracker`. `Layout::editor` and `editor_field` on the item's edit and
+  new forms and on the two text pages.
+* Accept, router tests on `store-v12`:
+  * the six sections of the main column in order, and the sidebar with the attributes only;
+  * the tracker of T1 and T3: one node per stage, each a link to its entry, the edges, and the
+    cycle line of T3. It has no `style` attribute, its marker ids carry the item id, and T5
+    has no tracker;
+  * the entry of `next_stage` is open, or the one that `stage` names;
+  * a waiting stage's checkbox is disabled and says why. Posting another status for it is 422
+    with "waits for", and so is `advance` when every open stage waits;
+  * the needs checkboxes save, and a cycle is 422 naming its stages;
+  * the stage text and resource note pages answer 200 and 404, save, show the typed and the
+    current text on a 409, refuse a text that is too long with 422, and remove the text when
+    it is empty;
+  * a resource card loads nothing from another origin and shows the archive state;
+  * a save that changes only the title keeps CR LF, a lone CR and NUL in the body; a changed
+    body is stored with LF only;
+  * `editor-glue.js` is linked on the four forms only; `/tree` rows have pills;
+  * the moved stage tests pass, changed only in the redirect target of §10.2;
+  * the checks of §11 for a new page.
+
+**WP-114 — Label, workflow and search pages** · Tier **M** · After: WP-110
+* Owns: `noted-server/src/pages/{labels,workflows,search}.rs`,
+  `noted-server/assets/css/pages.css`, `noted-server/tests/{labels,workflows,search}.rs`
+  (`labels.rs` new)
+* Do: §10.2 (v1.2): "Label pages" with their routes, `/label-colors.css` and
+  `POST /items/{id}/labels`; "Workflows" with `stage_id` and `POST /workflows/{slug}/stages`,
+  each description an editor field without a preview; pills in search hits.
+* Accept:
+  * every label route with each answer of §10.2's table;
+  * rename and delete change every carrier and the columns and say how many items they
+    change, and a stale form writes nothing;
+  * `/label-colors.css` has one rule per defined label with `Color::ink`, an ETag and a 304;
+  * workflow rows keep their ids and needs, a new row gets an id when the workflow has ids, and
+    a removed row leaves every `needs`. Needs, up and down have their 409 and 422 cases. Todos
+    made from the workflow do not change (D8), and the list shows "← A, B";
+  * search hits have pills;
+  * the checks of §11 for a new page, and the v1.1 tests pass under the first rule.
+
+**WP-115 — TUI Item view: graph, needs and texts** · Tier **M** · After: WP-104, WP-111
+* Owns: `noted-tui/src/views/item.rs`, `noted-tui/src/widgets/graph.rs`,
+  `noted-tui/tests/item.rs`, and the snapshots `item__*` and `tree__view_item_*`
+* Do: §9 "Panels of the views" for Item, and "Item (v1.2)".
+* Accept:
+  * snapshots of T1 and T3 at 120×40, 80×24 and 40×12, coloured, plain and ASCII: the graph,
+    the cycle line, and the list where the graph does not fit (`draw_graph` gives `None`);
+  * `n` opens a pick list and saves `EditStages(SetNeeds)` with the hash shown;
+  * the messages for `Waiting` and `StageCycle`;
+  * `e` sends `Msg::OpenText` for the focused stage or resource, and opens the body otherwise;
+  * `T`, `c` and `#` send their requests, and `Tab` moves the focus;
+  * every v1.1 script of the view passes.
+
+**WP-116 — TUI editor view** · Tier **H** · After: WP-108, WP-111
+* Owns: `noted-tui/src/views/editor.rs`, `noted-tui/src/widgets/editor.rs`,
+  `noted-tui/tests/editor.rs` and the snapshots `editor__*`, in `noted-tui/src/app.rs` only
+  the lines of the editor (`State::animating`, `Msg::OpenText`). It removes `ratatui-textarea`
+  from `noted-tui/Cargo.toml`, `[workspace.dependencies]`, `Cargo.lock` and the dependency
+  table of `DESIGN.md` §3.
+* Do: §9 "Editor" in full on the core of WP-108. Vim follows `Shared::vim`. Highlighting comes
+  from `HighlightCache` within `step_budget`, and the preview from a cache keyed by the
+  revision, never inside `update`. The `TextTarget`s and the save rules of v1.1 apply.
+* Accept:
+  * every script of `tests/editor.rs` passes unchanged (vim off), and new scripts run with vim;
+  * each `TextTarget` saves through its op with its hash, and a stale save keeps the text;
+  * `:w` saves, `:q` refuses with unsaved changes, and `:q!` leaves;
+  * snapshots at 100×30 with the preview and at 50×20 without, looked at;
+  * `cargo tree -i ratatui-textarea` finds nothing, and the lockfile loses exactly that
+    package. The Rust 1.88 build passes;
+  * in a real terminal, a body of 2,000 lines is edited and saved without visible lag in the
+    dev profile.
+
+**WP-117 — TUI Todos, Board and Workflows views** · Tier **M** · After: WP-111
+* Owns: `noted-tui/src/views/{todos,board,workflows}.rs`,
+  `noted-tui/tests/{todos,board,workflows}.rs` (the last two new), and the snapshots
+  `todos__*`, `tree__view_todos_*`, `board__*` and `workflows__*`
+* Do: §9 "Board (v1.2)", "Workflows (v1.2)", and the Todos panel with its keys (`#`, `T`,
+  `c`).
+* Accept, by driving `update`:
+  * Board: `H`, `L`, `J`, `K` and `m` send `MoveCard` with the hash shown; `U` after a move
+    sends `Rank`; a stale move says so;
+  * the column keys send `SetColumns` and `DefineLabel` with `config_hash`; on Unsorted they
+    say "Unsorted is not a column"; `I` sends `BoardInit`;
+  * Workflows: selecting a template sends `LoadWorkflow`; `a`, `r`, `n`, `J`, `K` and `d`
+    send `EditWorkflow` with the hash loaded; `e` opens the description (`StageDescription`);
+  * Todos: the label filter, `T` and `c` (`SetCancelled`);
+  * snapshots of Board and Workflows on `store-v12`, and of Board without columns, at 120×40,
+    80×24 and 40×12, coloured, plain and ASCII;
+  * every v1.1 script of Todos passes.
+
+**WP-118 — Browser editor, live preview and the browser test** · Tier **H** · second review ·
+After: WP-112, WP-113, WP-114
+* Owns: `noted-server/assets/editor-glue.js`, `noted-server/assets/css/editor.css`,
+  `noted-server/src/pages/preview.rs`, `noted-server/tests/{browser.rs,browser.mjs,preview.rs}`
+  (`preview.rs` new). When the bundle must change, also `tools/web-editor/`, the `editor.js*`
+  assets, `bundle.sha256` and `THIRD_PARTY_NOTICES`.
+* Do: §10.3 "Editor field" (its look) and "Editor (D35)"; `POST /preview`; and the opt-in
+  browser test for the pages of M9.
+* Accept:
+  * router tests for `POST /preview`: a 200 fragment with `no-store`; CSRF, 413 and 422 for a
+    bad `\0` escape; an unknown `item` renders as none; code is highlighted;
+  * `editor-glue.js` passes `node --check`;
+  * the opt-in browser test passes at 320, 390, 768 and 1280 px, in light and dark, with and
+    without touch emulation, and with JavaScript off for every action. It keeps the checks of
+    WP-84, and:
+    * no CSP violation is reported on any page, with the editor on and off;
+    * text typed into the editor is stored as typed;
+    * a title-only save of a body with CR LF and NUL keeps both;
+    * a stale save shows the 409 page with the typed text;
+    * with JavaScript off, the edit page is the plain form, unchanged;
+    * with touch emulation at 390 px, the page opens with the plain textarea and vim off;
+    * no page scrolls sideways at 320 px;
+    * a card dragged to another column is there after a reload, and Undo puts it back;
+      "Move to" works with JavaScript off;
+    * `:w` saves, and `:q` with changes refuses;
+    * the live preview follows typing and shows highlighted code;
+  * screenshots of the board, an item with its tracker, the stage text editor, the label page
+    and a workflow at 390 and 1280 px, in light and dark, in `target/dashboard-screenshots/`;
+  * the hash-pin test passes. The report says that Safari was not run (Q13).
+
+**WP-119 — Review of the v1.2 data path** · Tier **H** · second model · After: WP-106, WP-107,
+WP-109
+* Owns: `docs/review/m9-data.md` (findings only; no code changes)
+* Do: one independent run in the form of WP-60 (a), over formats, merge, ops, sync and the CLI,
+  against D27–D31, D37, §4, §7.2 and §7.3:
+  * the canonical form of every new key;
+  * the schema raise is atomic;
+  * a v1.1 binary, built from `8816edc` (the end of M8), on a schema 2 store stops with its
+    message and writes nothing;
+  * a v1.1 client with a v1.2 server, and a v1.2 client with a v1.1 server;
+  * the merge laws on schema 2;
+  * no op, form or command gets past the stage lock;
+  * hand-edited files with a dangling need, a cycle or two column labels are read tolerantly.
+* Accept: the findings file exists; every finding can be reproduced from its text.
+
+**WP-120 — Front-end review** · Tier **H** · second model · After: WP-115, WP-116, WP-117,
+WP-118
+* Owns: `docs/review/ui-3.md` (findings only; no code changes)
+* Do: one independent run in the form of WP-88:
+  * both front ends against R11–R17, D23 (v1.2), D27, D28, D32–D36 and the v1.2 parts of §9 and
+    §10, in Chrome and Firefox at phone and desktop width, and in a real terminal at 120×40,
+    80×24 and 40×12 with and without colour;
+  * each of R11–R17 marked met or not, with the evidence;
+  * what M9 could have broken: the stale-save paths, use without JavaScript, the byte rules,
+    the laptop and phone scenario of §11, and the keys of v1.1.
+* Accept: the findings file exists; every finding can be reproduced from its text.
+
+**WP-121 — Fix wave** · Tier **M**, **H** for a finding in the data path · After: WP-119,
+WP-120
+* Owns: whatever a finding names. The wave is split by files as WP-89 was (WP-121a, …), and
+  the WPs of one wave own disjoint files.
+* Do: one change per finding with a regression test, as in WP-61. Last, a closure check by a
+  run that fixed nothing, as WP-89e.
+* Accept: every finding is closed, or deferred with a reason.
+
+**WP-122 — README and fixture notes** · Tier **L** · After: WP-121
+* Owns: `README.md`, `tests/fixtures/README.md`
+* Do: bring the README up to v1.2:
+  * labels and the board, including `noted board init` for an existing store;
+  * stage needs and stage texts;
+  * both editors and their vim keys (`[ui] vim`, the browser's switches);
+  * the order of the upgrade: the server first, then every device. A v1.1 binary stops on a
+    schema 2 store (Q10);
+  * a body edited in the browser is stored with LF line breaks, and a save that does not touch
+    the body keeps it as it is;
+  * how to refresh the vendored bundle (`tools/web-editor/refresh.sh`, Node);
+  * the state of the Safari check (Q13).
+  Check the fixtures README against the fixtures as they are.
+* Accept: the README tests pass; every command and key that the README names exists in the
+  clap help or in `keymap::BINDINGS`.
+
 ---------------------------------------------------------------------------------------------------
 
 ## 5. Risks
