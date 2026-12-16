@@ -1544,7 +1544,9 @@ WP-110a, WP-110c
   each description an editor field without a preview; pills in search hits.
 * Accept: the case WP-114 of §11 "Dashboard" in full: among others `/labels/NAME` 200 for a
   column label that nothing carries, rename and delete with their counts and a stale form
-  that writes nothing, a rename onto a column refused, a neutral rule for a label without a
+  that writes nothing (409 only for a stale marker or exhausted plans, the submitted input
+  kept), a carrier added during a rename taken by the op's next plan and redirected, a
+  rename onto a column refused, a neutral rule for a label without a
   colour, an id-less workflow row that keeps its draft on a 409; the checks of §11 for a new
   page; the v1.1 tests pass under the first M9 rule.
 

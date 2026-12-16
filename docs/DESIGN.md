@@ -5037,7 +5037,7 @@ fields do not fit); the table gives the other answers. "Redirect" is 303 to a se
 | `GET /labels` | | 200: the label list and the New label form |
 | `POST /labels` | `hash` (of `noted.toml`), `name`, `color`, `description` | `ops::define_label` for a name that has no definition yet. Redirect to `/labels/{name}`. 409 stale; 422 a bad name, colour or description, more than `MAX_LABELS`, a name already defined. Both show the form again with the input |
 | `GET /labels/{name}` | | 200 for a defined label, one that an item carries, or a board column; 404 otherwise, a bad name included |
-| `POST /labels/{name}` | `hash`, `action` (`save`, `rename`, `delete`), `color` and `description` (`save`), `name` (`rename`: the new name) | `save`: `define_label` keeps or creates the definition, redirect to `/labels/{name}`; `rename`: `ops::rename_label`, redirect to `/labels/{new}`; `delete`: `ops::delete_label`, redirect to `/labels`. 409 when `hash` is not the hash of `noted.toml` now, or an item changed during the call; 422 a bad colour or name, `LabelExists`; 404 an unknown label |
+| `POST /labels/{name}` | `hash`, `action` (`save`, `rename`, `delete`), `color` and `description` (`save`), `name` (`rename`: the new name) | `save`: `define_label` keeps or creates the definition, redirect to `/labels/{name}`; `rename`: `ops::rename_label`, redirect to `/labels/{new}`; `delete`: `ops::delete_label`, redirect to `/labels`. 409 only when `hash` is not the hash of `noted.toml` now (the marker shown is stale) or when the op gives `Stale` after `MAX_PLAN_ATTEMPTS` plans; a carrier added or changed during the call is taken by the op's next plan and the route redirects as on success; 422 a bad colour or name, `LabelExists`. 409 and 422 show the page again with the submitted input (colour, description, new name) and the reason; 404 an unknown label |
 | `GET /label-colors.css` | | 200 `text/css; charset=utf-8`, the body of `labels::label_css`, ETag the content hash, `Cache-Control: no-cache`; 304 when `If-None-Match` matches |
 | `POST /items/{id}/labels` | `hash`, repeated `add`, repeated `remove`, `next` | `ops::set_labels`. Redirect to `next`, default the item. 409 stale, 422 a bad name: the item page with the reason and the input |
 | `GET /items/{id}` | query `stage` (v1.2: a stage id) | 200; the entry of that stage is open (below) |
@@ -5921,7 +5921,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     new and note pages link `editor-glue.js` and no other item page does;
   * WP-114 (`tests/{labels,workflows,search}.rs`): every label route with each answer of §10.2,
     `/labels/NAME` 200 for a column label that no item carries and that is not defined;
-    rename and delete with counts, a stale form writing nothing, a rename onto a column refused;
+    rename and delete with counts, a stale form writing nothing (409 with the submitted new
+    name kept), a carrier added through `ops` between the GET and the POST of a rename
+    renamed too and the POST redirected, a rename onto a column refused;
     `/label-colors.css` with `Color::ink`, an ETag and a 304, neutral for a label without a
     colour; workflow rows by `stage_id`, a new row's id, a removed row leaving every `needs`,
     an id-less row keeping its draft on 409, needs/up/down with their 409 and 422; todos made
