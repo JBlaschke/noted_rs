@@ -5289,9 +5289,11 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     below; at 100 columns the editor opens split with the preview, below 100 on the text, `F2`
     switches the preference or the pane, a resize keeps the rule; a stale save of an `Id`
     target finds the stage again, of a `Row` target keeps the text and is not retried, of a
-    gone template keeps the text; a reply marks saved only the text it carried; the preview
-    is cached by target, revision and width and never computed in `update`, and a preview of
-    an older revision is not shown; a styled snapshot while typing in a fenced `rust` block
+    gone template keeps the text; a reply marks saved only the text it carried; each
+    `TextTarget` saves through its op with the hash it was opened with (T1 Okta's note, a
+    fenced `sh` block added, saved and then drawn coloured in Item); the preview
+    is cached by target, revision and width and never computed in `update`, follows the text
+    after `Msg::RefreshEditorPreview`, and a preview of an older revision is not shown; a styled snapshot while typing in a fenced `rust` block
     shows its tokens coloured, with a spent step budget the lines not reached are plain and
     `animating()` is true until they are, and a nested fence is drawn as `DocState` reads it;
     vim scripts beside the old ones; `:` and `Ctrl-P` in the editor open no command section (§9);
