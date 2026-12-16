@@ -1264,15 +1264,18 @@ wave 5 · After: WP-102c
 * Do: §5.4 (v1.2): `move_card`, which writes the item and, when its labels changed, its event
   log, and nothing else; a move is an intent (card hash, `noted.toml` hash, anchor id) planned
   from the given index and seq, with the head and the neighbours checked in the batch and a
-  new plan from the store when the head moved, at most `MAX_PLAN_ATTEMPTS`; ranks by the gap
-  rule, with `OpError::NoRank` where no rank fits, and `Stale` for a changed card, a changed
-  `noted.toml` or an anchor that left the column's open half; a closed card changes its column
+  new plan from the store when the head moved, at most `MAX_PLAN_ATTEMPTS`, also before an
+  answer that depends on the index (`NoRank`, `Stale` for the anchor) is returned; each path
+  once in the batch; ranks by the gap rule, with `OpError::NoRank` where no rank fits, and
+  `Stale` for a changed card, a changed `noted.toml` or an anchor that left the column's open
+  half; `Invalid` for an open card anchored to itself; a closed card changes its column
   only (rank kept, slot not used, Q9); neighbours and anchors are open cards; `set_columns`;
   `board_init` by the rules of "Bulk ops".
 * Accept: the case WP-107c of §11 "Ops" in full: among others the exact paths written, tied
   ranks with `NoRank`, a drop at the top over a first card ranked `0` (`NoRank` with no
   `before`, nothing written), an anchor that left the column (stale) and one whose text changed (not
-  stale), a move from an index behind the head, `CardSlot::Rank` restoring a rank
+  stale), a move from an index behind the head, a `NoRank` of a stale index that the
+  current head makes possible, `CardSlot::Rank` restoring a rank
   exactly, and a closed card moved with its rank unchanged and no anchor checked.
 
 **WP-108a — TUI editor core: buffer and history** · Tier **H** · started ahead of the skeleton

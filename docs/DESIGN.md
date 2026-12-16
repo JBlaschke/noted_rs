@@ -2164,12 +2164,22 @@ raise are added there once, for every op that goes through it.
     journal seq `seq` (it may hold later ones). The plan is written in one `apply_batch` with
     `Some(seq)` as the head, in this order: the card with `expect`; `noted.toml` as a `Check`
     with `config`; the anchor and each neighbour that the rank was computed from as a `Check`
-    with its hash in that index; the event log when the labels changed. When the head moved
+    with its hash in that index, each path once (the anchor of `Before(a)` or `After(a)` is
+    usually a neighbour too, and `apply_batch` refuses a repeated path); the event log when
+    the labels changed. When the head moved
     (`Ok(None)`) or the `Check` of the anchor or a neighbour fails, the op plans again in the
     phases of "Planning": `plan_head()`, the card against `expect` and `noted.toml` against
     `config` (`Stale` at once when either changed), the index built at that head
     (`Index::build`, as `tree_commit` does) and a new plan; after `MAX_PLAN_ATTEMPTS` plans in
-    all it gives `Stale` for the card with its current hash. A refused plan writes nothing. So the
+    all it gives `Stale` for the card with its current hash. A refused plan writes nothing.
+    An answer that depends on the index (`Stale` for the anchor, `NoRank`) is checked against
+    the head as a commit is: before returning it the op takes `plan_head()`, and when the head
+    is past `seq` (or past the head of the index it built) it plans again in the same way,
+    with the original `expect`, `config` and anchor id, so an anchor or a gap that the store
+    has made possible since is used; these plans count toward `MAX_PLAN_ATTEMPTS`. An open
+    card whose `Before` or `After` names the card itself is refused with `Invalid` (key
+    `rank`, "cannot place a card beside itself") before any planning, as v1.1's `move_item`
+    refuses its position; a closed card does not use the slot. So the
     rank always comes from the column as it is at the write, the op reads only the card,
     `noted.toml`, the anchor and the neighbours on the first plan, and it scans the store only
     when the store moved on under it.
@@ -5749,7 +5759,11 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     text changed or a card that arrived in the column after the index was taken, where the
     card lands next to the anchor as it now is; a move given an index whose seq is behind the
     head (a neighbour moved through `ops` meanwhile) plans again and its rank fits the column
-    as stored; a module test of the private planning loop gives `Stale` after
+    as stored; a move to `Top` given an index from before `id1`, the column's only ranked card
+    at `(0, id1)`, was moved to `End`: the stale index has no gap, the head is checked before
+    `NoRank` is returned, and the new plan fits and writes; `Before(a)` with `a` also the right
+    neighbour puts `a` in the batch once; an open card `Before` or `After` itself is `Invalid`
+    and writes nothing; a module test of the private planning loop gives `Stale` after
     `MAX_PLAN_ATTEMPTS` plans when the head moves on every plan; the gap rule, including tied ranks `(U, id1)`, `(U, id2)` with an id outside them
     (`NoRank` naming both) and adjacent keys; a column whose only ranked card is `(0, id1)`
     and a card `id2 > id1` moved to `Top` and to `Before(id1)`: `NoRank { before: None,
