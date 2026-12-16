@@ -93,12 +93,12 @@ fn document_fences() {
     for (name, code) in [("toml", "x = 42"), ("julia", "function x()")] {
         let mut doc = DocState::new(32);
         let original = doc.clone();
-        assert_eq!(doc.line(&format!("> ~~~~{name}"))[0].kind, TokenKind::Mark);
+        assert_eq!(doc.line(&format!("~~~~{name}"))[0].kind, TokenKind::Mark);
         let mut state = LineState::new(Lang::by_name(name).unwrap(), 32);
         for line in [code, "```", "~~~", &"x".repeat(150 * 1024), code] {
             assert_eq!(doc.line(line), state.line(line));
         }
-        doc.line("> ~~~~~ ");
+        doc.line("~~~~~ ");
         assert!(doc == original);
     }
     let mut doc = DocState::new(32);
@@ -117,11 +117,11 @@ fn fence_delimiters_and_markdown_resume() {
         doc.line("   > > ````rs\r").last().unwrap().kind,
         TokenKind::Plain
     );
-    for line in ["```", "~~~~", "```` extra"] {
+    for line in ["> > ```", "> > ~~~~", "> > ```` extra"] {
         doc.line(line);
     }
     assert!(
-        doc.line("fn square() {}")
+        doc.line("> > fn square() {}")
             .iter()
             .any(|s| s.kind == TokenKind::Function)
     );
@@ -224,4 +224,35 @@ fn list_fences() {
             );
         }
     }
+}
+
+#[test]
+fn quoted_closer_is_content() {
+    let mut doc = DocState::new(128);
+    let original = doc.clone();
+    doc.line("```markdown");
+    doc.line("> ```");
+    doc.line("```");
+    assert!(doc == original);
+}
+#[test]
+fn quote_end_reprocesses_line() {
+    let mut doc = DocState::new(128);
+    let original = doc.clone();
+    doc.line("> > ~~~unknown");
+    assert!(
+        doc.line("# outside")
+            .iter()
+            .any(|s| s.kind == TokenKind::Heading)
+    );
+    let mut doc = original.clone();
+    doc.line("> > ~~~unknown");
+    doc.line("> ```rs");
+    assert!(
+        doc.line("> fn f() {}")
+            .iter()
+            .any(|s| s.kind == TokenKind::Function)
+    );
+    doc.line("> ```");
+    assert!(original == doc);
 }

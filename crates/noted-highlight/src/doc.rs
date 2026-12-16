@@ -8,6 +8,7 @@ pub struct DocState {
 }
 #[derive(Clone, PartialEq, Eq)]
 struct Fence {
+    depth: usize,
     marker: char,
     width: usize,
     code: Option<LineState>,
@@ -34,7 +35,18 @@ impl DocState {
             return uniform(line.len(), TokenKind::Plain);
         }
         let text = line.strip_suffix('\r').unwrap_or(line);
-        let content = text.trim_start_matches([' ', '>']);
+        let mut depth = 0;
+        let content = text.trim_start_matches(|c| match c {
+            '>' => {
+                depth += 1;
+                true
+            }
+            ' ' => true,
+            _ => false,
+        });
+        if self.fence.as_ref().is_some_and(|f| depth < f.depth) {
+            self.fence = None;
+        }
         let content = if self.fence.is_none() {
             skip_list_marker(content)
         } else {
@@ -51,7 +63,10 @@ impl DocState {
             });
         if let Some(fence) = &mut self.fence {
             if delimiter.is_some_and(|(c, n, rest)| {
-                c == fence.marker && n >= fence.width && rest.trim().is_empty()
+                depth == fence.depth
+                    && c == fence.marker
+                    && n >= fence.width
+                    && rest.trim().is_empty()
             }) {
                 self.fence = None;
             } else {
@@ -64,6 +79,7 @@ impl DocState {
             delimiter.filter(|(c, _, s)| *c != '`' || !s.contains('`'))
         {
             self.fence = Some(Fence {
+                depth,
                 marker,
                 width,
                 code: Lang::from_info(info).map(|l| LineState::new(l, self.max_line)),
