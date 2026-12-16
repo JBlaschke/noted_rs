@@ -379,3 +379,31 @@ pub fn editor_field(_field: &EditorField<'_>) -> maud::Html {
 pub fn sidebar(_sections: maud::Html) -> maud::Html {
     todo!()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pending_label_page_uses_the_signed_in_frame_without_an_editor() {
+        let store = Dashboard {
+            name: "Fixture store".into(),
+            has_remote: false,
+        };
+        let response = not_implemented("Labels", Tab::Labels, store);
+        let pending = response.extensions().get::<PendingPage>().unwrap();
+        let user = SignedIn {
+            actor: "fixture".into(),
+            csrf: "fake-fixture-token".into(),
+        };
+        let page = pending.render(&user, false);
+        assert_eq!(page.status(), StatusCode::NOT_IMPLEMENTED);
+        let bytes = axum::body::to_bytes(page.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&bytes).unwrap();
+        assert!(html.contains("Fixture store"));
+        assert!(html.contains("/logout"));
+        assert!(!html.contains("/static/editor-glue.js"));
+    }
+}
