@@ -5213,8 +5213,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     `advance` 422 when every open stage waits; a reset to `not_started` allowed; needs saved and
     a cycle 422 with the witness; the stage text page (200, 404, save, 409 with typed and
     current text, 413/422 for a long text, empty removes, a note with NUL through
-    `escaped_text`, the editor field with `editor-glue.js` linked); a note with a fenced `sh` block saved by the plain form, shown again
-    unchanged in the form and rendered with `syn-*` spans in the entry; the moved stage tests;
+    `escaped_text`, the editor field with `editor-glue.js` linked); a note with a fenced `sh`
+    block saved by the plain form, shown again unchanged in the form and rendered with `syn-*`
+    spans in the entry; the moved stage tests;
   * WP-113b (`tests/tree_items.rs`): the item page's sections in order and the sidebar with the
     attributes only; resource cards (rendered note, host, archive state, a local
     `/blobs/{sha256}` link on a copy of `store-basic`, which has the blob; nothing from another
