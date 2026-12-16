@@ -1,0 +1,178 @@
+# M9 (v1.2): brief for the design
+
+Written by the orchestrator on 2026-12-16 for WP-100 (the M9 contract) and its reviewer. It
+says what is settled, what the design decides, and what the design must hand back. Where this
+brief and `DESIGN.md` differ, the design changes `DESIGN.md`.
+
+## 1. What the owner asked for
+
+1. The text editor in the browser and in the TUI has full syntax highlighting (as in
+   <https://github.com/JBlaschke/syntax-render>) and a live Markdown preview that can be
+   switched off and is on by default.
+2. The text editor has a vim mode, in the TUI and in the browser; in the browser it can be
+   switched off.
+3. In the TUI the workflow stages are editable too.
+4. The dashboard is still clunky: (a) the sidebar is too narrow, cramped above all when its
+   options are expanded; (b) the activity feed should look more like GitHub's or GitLab's.
+5. The board has no drag and drop, and its "Done" button is mean: an accidental click is hard
+   to undo. (a) The board is independent of the workflow state: GitHub-style labels, and the
+   columns are label filters. (b) Workflow stages are a section below the description, like
+   child items, with a stage tracker on top in the form of a clickable DAG, so that a stage can
+   carry expressive Markdown with full syntax highlighting. (c) Linked resources are less
+   cramped and rendered more richly.
+6. The TUI looks richer, possibly with distinct panels, and leans further into the Codex and
+   Claude terminal interfaces with a live-searched command section.
+7. Workflows are a full DAG (stage dependencies), which the graphical tracker of 5(b) shows.
+
+## 2. Settled
+
+Answered by the owner:
+
+* **Labels replace tags.** One concept. Every existing tag is a label as it stands. A label
+  may have a colour and a description, defined in the synced `noted.toml`. A label that an
+  item carries and the config does not define is valid and drawn neutral.
+* **Board columns are label filters.** `noted.toml` lists the column labels in order. A todo
+  without any column label is in a leading "Unsorted" column. Moving a card from one column
+  to another removes the label of the first and adds the label of the second, as one
+  hash-checked operation in `noted_core::ops`. A new store starts with Todo, Doing, Blocked
+  and Done. An existing store gets columns, and its todos a place, only by an explicit
+  command; opening or syncing a store never rewrites items for this.
+* **A stage with unfinished prerequisites is locked.** It is shown as waiting and cannot be
+  started or ticked until every stage it needs is done or skipped; the refusal names the
+  stages it waits for.
+* **CodeMirror 6 is vendored** for the browser editor as a prebuilt, committed bundle that is
+  compiled into the binary. `cargo build` needs no Node. Without JavaScript the textarea stays.
+
+Decided by the orchestrator (the owner was told and did not object):
+
+* The card's "Done" button goes. Cards move by drag and drop, and by a "Move to" control that
+  works on a phone and without JavaScript. A move can be undone from the message that
+  confirms it.
+* The board and the stages do not drive each other: ticking a stage never moves a card, and
+  moving a card never changes a stage or the todo's state. `todo.state` stays derived from the
+  stages (D7), and `cancelled` stays explicit.
+* A stage's Markdown text is stored in the todo's own file, not as a child item.
+* Vim mode: in the browser off by default where the primary pointer is coarse and remembered
+  per browser; in the TUI on by default with a switch in `[ui]`.
+* **The TUI editor is our own widget** (a line buffer, a modal layer, cached highlight
+  states), not `edtui`. The spike found that `edtui 0.11.11` has no counts and no general
+  operator-with-motion grammar (`2l`, `d$`, `cc`, `C`, `daw`, `ip` fail), misplaces `ciw` at
+  the end of a line, cannot take our colour mapping, and keeps up to 100 whole-buffer undo
+  snapshots. The owner asked for a vim mode, and those are the first keys a vim user presses.
+  `ratatui-textarea` cannot colour tokens at all. The least set of keys is in §4 below.
+* **Highlighting is `syntect` (`default-fancy`, no `onig`) with `two-face`'s syntax set**, the
+  engine of `syntax-render`, in the editors and in rendered Markdown, in both front ends.
+* Not in M9: several boards, assignees, milestones, limits per column, an offline phone,
+  WP-92.
+
+## 3. What the spikes found
+
+`docs/work/spikes/m9-tui-editor.md` (branch `spike/m9-tui`) and
+`docs/work/spikes/m9-web-editor.md` (branch `spike/m9-web`) hold the evidence. In short:
+
+* `syntect 5.3.0` and `two-face 0.5.3` build with Rust 1.88 against the present lockfile with
+  nothing upgraded and no C library. They add 11 packages and about 1 MB of syntax and theme
+  data.
+* Highlighting in an unoptimized build is unusable (2,000 lines: 9.6 s). With `opt-level = 3`
+  for the highlighting crates in the dev profile it is 0.86 s for 2,000 lines, 21 s for 1 MiB,
+  and 2 ms for one edited line from a cached line state. So: the profile override, line-state
+  caching, work off the `update` path, and a budget with a plain fallback, on the server too.
+* The Markdown grammar highlights fenced `rust`, `python`, `sh`, `c` and `cpp` in their own
+  colours, and not `julia` or `toml`. Fenced code needs its language resolved from the info
+  string by our code.
+* On the server, `ClassedHTMLGenerator` output passes the existing `ammonia` sanitizer when
+  `pre.syn-code` and the generator's own `span` classes are allowed; a stylesheet for light
+  and dark is generated from two themes (7 kB). No change to the CSP.
+* In the TUI a theme's RGB colours are safe only in true colour with a known background.
+  `theme.rs` maps scopes to its own small palette for 16 and 256 colours and for `NO_COLOR`.
+* A highlighted preview of 2,000 lines costs 37 ms: render it from a cache keyed by revision,
+  never inside `update`.
+* Panels and a docked command section are a change of frame and focus: `app::frame_parts` is
+  the one source of geometry, `Prompt::palette` already filters `keymap::available` live. Of
+  the 69 snapshots most frame, tree, todos and item ones change.
+
+(The browser findings are added below when that spike reports.)
+
+## 4. What the design decides
+
+For each: one choice, the reason in a sentence, what was rejected. Leanings are the
+orchestrator's and may be overruled with a reason.
+
+**Formats and compatibility**
+* The key on disk for labels (`tags` kept, or `labels` written and `tags` still read), label
+  names (today's tag pattern must stay valid), the label and board tables of `noted.toml`.
+* Stage dependencies in an item (`needs` by stage id) and in a workflow file (stable stage
+  ids there); the stage's Markdown text; what becomes of the one-line `note`. Canonical form
+  (§4.2 rules 4 and 7) for each new key, with the `+++` rule for multi-line strings.
+* Schema and protocol: whether schema stays 1. Whatever is chosen, an old store opens without
+  a migration step, nothing is rewritten by opening, a new binary and an old one never
+  corrupt each other's data (config files reject unknown keys today: say what an old binary
+  does with a new `noted.toml`, and make it fail plainly). Fixtures and their counts follow.
+* Tolerant reading (D21): a dependency on a missing stage, a cycle, a status that the lock
+  would have refused. Reading never fails; `validate` and `noted doctor` report.
+* What "current", "active", "blocked" and the roll-up of §4.3 mean in a DAG, and whether a
+  prerequisite may be reopened under a finished dependent. Lean: allowed, nothing cascades.
+* Merge (§7.3): `needs` as a set per stage, the stage text by `diffy` like the body, a cycle
+  that only the merge creates, labels as today's tag set, the label and board tables of the
+  config (today a config table is one value: two devices that each add a label must not
+  conflict), workflow stages by id.
+* Order of cards in a column. Lean: an optional stored rank (`PosKey`), so that a drag within
+  a column holds and changes one file; else a fixed sort, said plainly on the page.
+* Whether finished and cancelled todos stay on the board (GitLab: lists of open issues, a
+  closed list at the end).
+
+**Shared code**
+* Where highlighting lives (lean: a small new crate used by the server and the TUI, so that
+  `noted-core` stays light), its interface (tokens by line with a resumable state; fenced
+  language resolution; the budget), and the language list that tests pin.
+* Where the layout of the stage graph lives. Lean: a pure function in `noted-core` that turns
+  stages and dependencies into layers, rows and edges, drawn as server-rendered SVG with
+  links (no script, no inline style) on the dashboard and with box characters in the TUI.
+
+**Dashboard**
+* The item page: description, then the stage tracker and the stages as a section of
+  expandable entries (status, what it waits for, rendered Markdown, edit in place), then child
+  items; resources as roomy cards (title, host, note as Markdown, archive state and a way to
+  the archived copy). No request to another origin, ever (CSP; no favicons from the network).
+* The board: columns from the config, drag and drop in `app.js` over the same form posts,
+  "Move to", undo, column management, labels as coloured pills (status never by colour alone;
+  contrast in light and dark for a free colour), a label filter.
+* The label pages: list, create, edit, delete, and what a delete or rename does to items.
+* The sidebar width and its behaviour when sections are open; the activity feed as a
+  timeline grouped by day with an icon, the actor, a sentence and a link per event, and
+  related events folded.
+* The editor: what the spike recommends; the preview endpoint; where the vim and preview
+  switches live; stage texts and resource notes use the same editor.
+
+**TUI**
+* The frame: panels (what is bordered, focus, the narrow layouts at 80×24 and 40×12), the
+  status line, the command section (how it opens, what it lists, live filtering, arguments).
+  D23's "almost no chrome" for the TUI is replaced; say what replaces it.
+* The editor: modes, the keys, the `:` commands, the preview split, non-vim mode, and the
+  rules that stay (hash-checked save, stale retry, drafts, bytes kept). Least vim set:
+  `h j k l w b e 0 ^ $ gg G`, counts, `i a I A o O`, `x dd dw d$ D cc cw C yy p P`, operators
+  `d c y` with motions and with the text objects `iw aw i" i( ip`, `u`, `Ctrl-R`, `v` and `V`
+  with `d y c`, `/ n N`, `.`, `:w :q :wq :x :q!`.
+* Stages in the Item view: the graph, dependencies and stage text editable; a Workflows view
+  that edits templates (point 3); labels and the board in the Todos view; and the gaps found
+  earlier: a key for a child todo, keys to cancel and reopen.
+
+**Command line**
+* Commands for labels, the board (among them the explicit placing of existing todos), stage
+  dependencies and stage text, and workflow stages with ids and dependencies.
+
+## 5. What the design hands back
+
+* `docs/DESIGN.md`: decisions D27 and later; the decisions they change marked "**Changed
+  (v1.2)**" (at least D6–D8, D14, D15, D23, D24, D25); §3 (crates, modules, dependencies with
+  the reason for each new one), §4, §5 (signatures, so that packages can be written against
+  them), §6, §7.3, §9, §10, §11. Q1 and the other open questions it answers are closed.
+* `docs/PLAN.md`: a section "M9" in the form of M8, with the milestone's own rules and the
+  work packages from WP-101 on: tier, "After", Owns, Do, Accept. Packages of one wave own
+  disjoint files. A skeleton package comes first and alone: it adds the dependencies and the
+  lockfile, the new crate and modules as stubs, the stylesheet files, the vendored bundle and
+  the fixtures, so that no later package touches `Cargo.toml`, a `lib.rs` or the lockfile.
+  The core packages (formats, ops, merge, index) come before any front end. The last packages
+  are an independent review of both front ends, a fix wave and the README.
+* Not `docs/work/BOARD.md`: the orchestrator writes the waves from the plan.
+* A report in the form of `AGENTS.md`, listing every decision of §4 above with its choice.
