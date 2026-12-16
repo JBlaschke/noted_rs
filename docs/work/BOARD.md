@@ -120,7 +120,7 @@ it is merged and the gates pass on `main`.
 | ahead | WP-103 A#medium (Sonnet#high, merged) · WP-108a Sonnet#high (S#high, merged) · WP-108b A#medium (initial review Sonnet#high; closure S#high, merged) |
 | 1 | WP-101a² A#high (S#high, merged) |
 | 2 | WP-101b² A#high (S#high, merged) · WP-101c² A#high (S#high, merged) |
-| 3 | WP-102a² A#high (S#high, building) · WP-102b² A#high (S#high, building) · WP-108d A#high (building) |
+| 3 | WP-102a² A#high (S#high, building) · WP-102b² A#high (S#high, review fix) · WP-108d A#high (checking) |
 | 4 | WP-102c² A#high (S#high) · WP-104 A#high · WP-105 A#medium · WP-106a² A#xhigh (S#high) |
 | 5 | WP-106b² A#xhigh (S#high) · WP-107a² A#high (S#high) · WP-107b² A#high (S#high) · WP-107c² A#high (S#high) |
 | 6 | WP-106c² A#xhigh (S#high) · WP-110a A#high · WP-110c² A#medium (S#high) · WP-111a A#high |
@@ -152,6 +152,11 @@ Notes for M9 dispatch prompts:
   for rejected label edits; use it for the full item page with the submitted input. Keep
   this slot in WP-113b’s sidebar. The router preserves `no-cache` for the generated label
   stylesheet’s CSS 200 or conditional 304; its ETag and conditional response are WP-114’s.
+* **WP-102c:** verify the stage-need growth limit through whole-file saves. A repeated ID alone
+  cannot make an edit over-limit; replacing 33 copies of one old ID with 33 distinct known IDs
+  must fail even though both lists have 33 entries. Compare distinct IDs on each side of the
+  transition, and assert the exact paths written. A raw stored list can still have both the
+  repeat and the over-limit diagnostics.
 * Disk: about 30 GB free. A worktree's `target/` is removed when its package is merged; no
   `--release` build outside WP-119.
 
@@ -263,6 +268,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | Date | Decision |
 |---|---|
+| 2026-12-16 | Sol returned WP-102b `1837af3` for one transition bug: 32 distinct prerequisites plus a repeat were refused, while replacing 33 copies of one with 33 distinct prerequisites was allowed. The fix compares distinct submitted IDs, including retained unresolved ones, on both sides; diagnostics still count raw entries. The same review verified iterative SCCs on a 50,000-stage cycle, ordered waits on 4,096 four-stage graphs and list-order shortest cycle witnesses. |
 | 2026-12-16 | **Wave 3 started from `c87b453` after the combined gates passed.** Three Astra#high worktrees run in parallel: `wp/102a` for formats and schema 2, `wp/102b` for pure stage dependency semantics, `wp/108d` for incremental TUI highlighting. Independent Sol reviews follow 102a and 102b. The hand-authored v1.2 fixture is Git tree `5a578601d5a2`; 102a reports any canonicalization by path. |
 | 2026-12-16 | **WP-101b merged at `c87b453`; the three-part skeleton is complete.** Sol closed W-1…W-5 on `6cccfcb`: global flags and workflow slug/help, bounded index verification, stylesheet response policy and full item-page label refusal. The wiring branch passed 711 tests (4 ignored); the earlier WP-101c merge passed 697 (4 ignored) and Chromium. The combined `main` passed fmt, locked clippy, rustdoc, pinned Rust 1.88 and **715 tests (4 ignored)**, plus the opt-in Chromium suite and offline editor rebuild. No Node/npm/npx invocation in the ordinary Cargo gates or app build. All 692 baseline test identities accounted for: nine moved tests with identical bodies, one fixture-count rename, 22 additions (714 listed). On copied schema-1 data the union matched all 44 native pages/headers after accounting for the intended child anchor, session token and checkbox attribute order; 38 CLI JSON responses were byte-identical and four `--label` spellings matched `--tag`. All 24 authoritative fixture data files stayed unchanged. Local comparison data and test identities are in `target/m9-skeleton-union/`, captures in `target/wp101b/` and `target/wp101c/`. Both clean worktrees removed; branches retained. |
 | 2026-12-16 | **WP-101c merged locally at `f669127`**, from reviewed `5d6d0ee`. Sol closed B-1…B-4: the dirty `:q` keeps focus and the next `:q!` reaches the same editor; the browser and Rust agree on full fence info including U+0085 and U+FEFF; fine/coarse pointers measure 14/16 px; the offline hash test requires the named sources. The 18 grammars and legacy refresh passed in Chromium. The bundle is 1,027,947 bytes (gzip 388,286, Brotli 292,891), 38 bundled packages; the offline refresh reproduced it. The branch passed fmt, locked clippy, tests (697 passed, 4 ignored) and rustdoc. Fixture count test renamed for three stores; four tests added. `target/wp101c/` retains 72 controls-open and 54 default captures and the keyboard/fence/font probe. The textarea remains native until WP-118a. |
