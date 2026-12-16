@@ -1,18 +1,182 @@
-// Stub of WP-101a: WP-102b implements stage semantics; WP-104 implements tracker_links, layout and Layout::position.
+// Stub of WP-101a: WP-104 implements tracker_links, layout and Layout::position.
 #![allow(unused_variables, dead_code)]
 
+use std::collections::HashMap;
+
 use crate::{Entry, Index, ItemId, Stage, Todo};
+
+fn stage_ids(stages: &[Stage]) -> HashMap<&str, usize> {
+    let mut ids = HashMap::with_capacity(stages.len());
+    for (i, stage) in stages.iter().enumerate() {
+        ids.entry(stage.id.as_str()).or_insert(i);
+    }
+    ids
+}
+
+struct StageGraph<'a> {
+    stages: &'a [Stage],
+    ids: HashMap<&'a str, usize>,
+    needs: Vec<Vec<usize>>,
+    groups: Vec<Vec<usize>>,
+    group_of: Vec<Option<usize>>,
+}
+
+impl<'a> StageGraph<'a> {
+    fn new(stages: &'a [Stage]) -> Self {
+        let ids = stage_ids(stages);
+        let mut dependents = vec![Vec::new(); stages.len()];
+        for (i, stage) in stages.iter().enumerate() {
+            for need in &stage.needs {
+                if let Some(&target) = ids.get(need.as_str())
+                    && need != &stage.id
+                    && dependents[target].last() != Some(&i)
+                {
+                    dependents[target].push(i);
+                }
+            }
+        }
+        // Transposing in stage order gives ordered adjacency lists without sorting.
+        let mut needs = vec![Vec::new(); stages.len()];
+        for (target, dependents) in dependents.iter().enumerate() {
+            for &i in dependents {
+                needs[i].push(target);
+            }
+        }
+        let groups = cyclic_components(&needs, &dependents);
+        let mut group_of = vec![None; stages.len()];
+        for (group, members) in groups.iter().enumerate() {
+            for &i in members {
+                group_of[i] = Some(group);
+            }
+        }
+        Self {
+            stages,
+            ids,
+            needs,
+            groups,
+            group_of,
+        }
+    }
+
+    fn is_waiting(&self, i: usize) -> bool {
+        self.group_of[i].is_some()
+            || self.needs[i]
+                .iter()
+                .any(|&t| !self.stages[t].status.is_finished())
+    }
+
+    fn waiters_for(&self, i: usize) -> Vec<&'a Stage> {
+        let mut waits = vec![false; self.stages.len()];
+        for &target in &self.needs[i] {
+            waits[target] = !self.stages[target].status.is_finished();
+        }
+        if let Some(group) = self.group_of[i] {
+            for &member in &self.groups[group] {
+                waits[member] = member != i;
+            }
+        }
+        self.stages
+            .iter()
+            .zip(waits)
+            .filter_map(|(s, waits)| waits.then_some(s))
+            .collect()
+    }
+}
+
+// Kosaraju's two passes. A frame in the first DFS remembers the remaining edges so
+// finishing order is the same as with recursion, even when paths meet.
+fn cyclic_components(needs: &[Vec<usize>], dependents: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut seen = vec![false; needs.len()];
+    let mut finished = Vec::with_capacity(needs.len());
+    let mut frames = Vec::new();
+    for root in 0..needs.len() {
+        if seen[root] {
+            continue;
+        }
+        seen[root] = true;
+        frames.push((root, needs[root].iter()));
+        while let Some((i, edges)) = frames.last_mut() {
+            if let Some(&next) = edges.next() {
+                if !seen[next] {
+                    seen[next] = true;
+                    frames.push((next, needs[next].iter()));
+                }
+            } else {
+                finished.push(*i);
+                frames.pop();
+            }
+        }
+    }
+    let mut component = vec![None; needs.len()];
+    let mut stack = Vec::new();
+    for root in finished.into_iter().rev() {
+        if component[root].is_some() {
+            continue;
+        }
+        component[root] = Some(root);
+        stack.push(root);
+        while let Some(i) = stack.pop() {
+            for &next in &dependents[i] {
+                if component[next].is_none() {
+                    component[next] = Some(root);
+                    stack.push(next);
+                }
+            }
+        }
+    }
+    // Bucket by component, in first-member order rather than DFS order.
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut bucket = vec![None; needs.len()];
+    for (i, root) in component.into_iter().enumerate() {
+        if let Some(root) = root {
+            let group = *bucket[root].get_or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[group].push(i);
+        }
+    }
+    groups.retain(|members| members.len() > 1);
+    groups
+}
+
 /// Prerequisite ids after resolving them against the stage list.
 pub fn effective_needs<'a>(todo: &'a Todo, stage: &str) -> Vec<&'a str> {
-    todo!()
+    let graph = StageGraph::new(&todo.stages);
+    let Some(&i) = graph.ids.get(stage) else {
+        return Vec::new();
+    };
+    graph.needs[i]
+        .iter()
+        .map(|&t| todo.stages[t].id.as_str())
+        .collect()
 }
 /// Unfinished prerequisites and other stages in the same cycle group.
 pub fn waiting_for<'a>(todo: &'a Todo, stage: &str) -> Vec<&'a Stage> {
-    todo!()
+    let graph = StageGraph::new(&todo.stages);
+    graph
+        .ids
+        .get(stage)
+        .map(|&i| graph.waiters_for(i))
+        .unwrap_or_default()
 }
 /// Cyclic groups of stages, indexed in list order.
 pub fn cycle_groups(todo: &Todo) -> Vec<Vec<usize>> {
-    todo!()
+    StageGraph::new(&todo.stages).groups
+}
+
+pub(super) fn next_stage(stages: &[Stage]) -> Option<&Stage> {
+    let first = stages.iter().find(|s| !s.status.is_finished())?;
+    if first.needs.is_empty() {
+        return Some(first);
+    }
+    let graph = StageGraph::new(stages);
+    stages
+        .iter()
+        .enumerate()
+        .find(|(i, s)| !s.status.is_finished() && !graph.is_waiting(*i))
+        .map(|(_, s)| s)
+        .or(Some(first))
 }
 /// A readable problem in a stored dependency graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
