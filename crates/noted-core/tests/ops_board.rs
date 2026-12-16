@@ -469,6 +469,7 @@ fn board_init_places_legacy_cards_in_tree_order_with_one_event_and_is_idempotent
     let expected = [
         ("01M9SY6DNV", "doing"),
         ("01M9DEGG4Q", "blocked"),
+        ("01M7Q2QA2T", "done"),
         ("01M8S1XAQ5", "doing"),
         ("01M9FFQXW3", "todo"),
     ];

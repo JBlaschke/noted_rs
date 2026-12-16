@@ -37,10 +37,15 @@ fn stale(store: &Store, path: DocPath) -> Result<OpError, StoreError> {
 fn retry_plan<T>(
     store: &Store,
     path: DocPath,
-    mut plan: impl FnMut(usize) -> Result<Option<T>, OpError>,
+    shown_head: Option<u64>,
+    mut plan: impl FnMut(u64, bool) -> Result<Option<T>, OpError>,
 ) -> Result<T, OpError> {
     for attempt in 0..MAX_PLAN_ATTEMPTS {
-        if let Some(value) = plan(attempt)? {
+        let head = match (attempt, shown_head) {
+            (0, Some(seq)) => seq,
+            _ => store.plan_head()?,
+        };
+        if let Some(value) = plan(head, attempt == 0)? {
             return Ok(value);
         }
     }
@@ -59,40 +64,25 @@ fn card_window(
         .columns
         .iter()
         .find(|c| c.label.as_deref() == column)?;
-    let ranked: Vec<_> = target
-        .open
-        .iter()
-        .copied()
-        .filter(|i| *i != id)
-        .map_while(|i| {
-            index
-                .get(&i)?
-                .todo
-                .as_ref()?
-                .rank
-                .clone()
-                .map(|rank| (rank, i))
-        })
-        .collect();
+    let cards: Vec<_> = target.open.iter().copied().filter(|i| *i != id).collect();
+    let rank = |id: &ItemId| index.get(id)?.todo.as_ref()?.rank.as_ref();
+    let ranked = cards.partition_point(|id| rank(id).is_some());
     let split = match slot {
         CardSlot::Top => 0,
-        CardSlot::End => ranked.len(),
+        CardSlot::End => ranked,
         CardSlot::Before(a) | CardSlot::After(a) => {
-            if !target.open.contains(a) {
-                return None;
-            }
-            ranked
-                .iter()
-                .position(|s| s.1 == *a)
-                .map_or(ranked.len(), |i| {
-                    i + usize::from(matches!(slot, CardSlot::After(_)))
-                })
+            let i = cards.iter().position(|id| id == a)?;
+            (i + usize::from(matches!(slot, CardSlot::After(_)))).min(ranked)
         }
         CardSlot::Rank(_) => unreachable!("exact ranks have no neighbours"),
     };
+    let endpoint = |i: usize| {
+        let id = cards.get(i)?;
+        Some((rank(id)?.clone(), *id))
+    };
     Some(PositionWindow {
-        left: split.checked_sub(1).map(|i| ranked[i].clone()),
-        right: ranked.get(split).cloned(),
+        left: split.checked_sub(1).and_then(endpoint),
+        right: endpoint(split),
     })
 }
 
@@ -141,87 +131,121 @@ pub fn move_card(
     config: &Hash,
     actor: &str,
 ) -> Result<Change, OpError> {
-    retry_plan(store, DocPath::item(id), |attempt| {
-        let head = if attempt == 0 {
-            seq
-        } else {
-            store.plan_head()?
+    let intent = MoveIntent {
+        id: *id,
+        column,
+        slot,
+        expect,
+        config: *config,
+    };
+    retry_plan(store, DocPath::item(id), Some(seq), |head, first| {
+        intent.attempt(store, first.then_some(index), head, actor)
+    })
+}
+
+struct MoveIntent<'a> {
+    id: ItemId,
+    column: Option<&'a str>,
+    slot: CardSlot,
+    expect: Expect,
+    config: Hash,
+}
+
+impl MoveIntent<'_> {
+    fn place(
+        &self,
+        store: &Store,
+        index: &Index,
+        columns: &[String],
+        item: &mut Item,
+        anchor: Option<ItemId>,
+    ) -> Result<Vec<BatchDoc>, OpError> {
+        let Some(window) = card_window(index, columns, self.column, self.id, &self.slot) else {
+            let id = anchor.ok_or_else(|| invalid("column", "missing target column"))?;
+            return Err(stale(store, DocPath::item(&id))?);
         };
-        let (cfg, marker, _) = checked_config(store, Expect::Hash(*config))?;
-        let (old, hash) = checked_item(store, id, expect)?;
+        assign_rank(item, &window)?;
+        let ids: BTreeSet<_> = anchor
+            .into_iter()
+            .chain(window.left.map(|s| s.1))
+            .chain(window.right.map(|s| s.1))
+            .collect();
+        Ok(ids
+            .into_iter()
+            .filter_map(|i| index.get(&i))
+            .map(|e| dependency(DocPath::item(&e.id), e.hash))
+            .collect())
+    }
+
+    fn attempt(
+        &self,
+        store: &Store,
+        shown: Option<&Index>,
+        head: u64,
+        actor: &str,
+    ) -> Result<Option<Change>, OpError> {
+        let (cfg, marker, _) = checked_config(store, Expect::Hash(self.config))?;
+        let (old, hash) = checked_item(store, &self.id, self.expect)?;
         let mut item = old.clone();
         let open = todo(&mut item)?.derived_state() == TodoState::Open;
         let columns = &cfg.board.columns;
-        if let Some(column) = column
+        if let Some(column) = self.column
             && !columns.iter().any(|c| c == column)
         {
             return Err(OpError::NotAColumn(column.into()));
         }
         item.tags.retain(|tag| !columns.contains(tag));
-        item.tags.extend(column.map(str::to_owned));
+        item.tags.extend(self.column.map(str::to_owned));
         item.updated = change_time();
-        let mut checks = vec![dependency(DocPath::config(), *config)];
+        let mut checks = vec![dependency(DocPath::config(), self.config)];
         if open {
-            if let CardSlot::Rank(rank) = &slot {
+            if let CardSlot::Rank(rank) = &self.slot {
                 todo(&mut item)?.rank = rank.clone();
             } else {
-                let anchor = match slot {
+                let anchor = match self.slot {
                     CardSlot::Before(a) | CardSlot::After(a) => Some(a),
                     _ => None,
                 };
-                if anchor == Some(*id) {
+                if anchor == Some(self.id) {
                     return Err(invalid("rank", "cannot place a card beside itself"));
                 }
                 let fresh;
-                let index = if attempt == 0 {
+                let index = if let Some(index) = shown {
                     index
                 } else {
                     fresh = Index::build(store)?;
                     &fresh
                 };
-                let Some(window) = card_window(index, columns, column, *id, &slot) else {
-                    let path = DocPath::item(
-                        &anchor.ok_or_else(|| invalid("column", "missing target column"))?,
-                    );
-                    let error = stale(store, path)?;
-                    if store.plan_head()? != head {
-                        return Ok(None);
-                    }
-                    return Err(error);
-                };
-                if let Err(error) = assign_rank(&mut item, &window) {
-                    if store.plan_head()? != head {
-                        return Ok(None);
-                    }
-                    return Err(error);
+                match self.place(store, index, columns, &mut item, anchor) {
+                    Ok(deps) => checks.extend(deps),
+                    // A refusal about this gap is meaningful only at its plan's head.
+                    Err(
+                        OpError::NoRank { .. }
+                        | OpError::Store(StoreError::Stale { .. })
+                        | OpError::Invalid(_),
+                    ) if store.plan_head()? != head => return Ok(None),
+                    Err(e) => return Err(e),
                 }
-                let ids: BTreeSet<_> = anchor
-                    .into_iter()
-                    .chain(window.left.map(|s| s.1))
-                    .chain(window.right.map(|s| s.1))
-                    .collect();
-                checks.extend(
-                    ids.into_iter()
-                        .filter_map(|i| index.get(&i))
-                        .map(|e| dependency(DocPath::item(&e.id), e.hash)),
-                );
             }
         }
         let mut docs = prepare(store, &mut item, Some((&old, hash)), vec![], actor, None)?;
         docs.splice(1..1, checks);
         match commit(store, Some(head), docs, Some(&marker), actor) {
             Ok(Some(changes)) => Ok(Some(
-                changes.into_iter().next().ok_or(OpError::NotFound(*id))?,
+                changes
+                    .into_iter()
+                    .next()
+                    .ok_or(OpError::NotFound(self.id))?,
             )),
             Err(StoreError::Stale { path, .. })
-                if path != DocPath::config() && path != DocPath::item(id) =>
+                if path != DocPath::config() && path != DocPath::item(&self.id) =>
             {
                 Ok(None)
             }
             Ok(None) => Ok(None),
             Err(e) => Err(e.into()),
         }
-    })
+    }
 }
 /// Replaces the configured board columns.
 pub fn set_columns(
@@ -248,75 +272,254 @@ pub fn set_columns(
         .pop()
         .ok_or_else(|| invalid("board.columns", "missing configuration change"))
 }
+#[derive(Default)]
+struct InitScan {
+    unplaced: BTreeMap<ItemId, (Item, Hash)>,
+    tails: BTreeMap<String, (Slot, Hash)>,
+}
+
+impl InitScan {
+    fn collect(store: &Store, columns: &[String]) -> Result<Self, StoreError> {
+        let mut scan = Self::default();
+        store.visit_items(|path, doc| {
+            let (bytes, hash) = match doc {
+                Ok(doc) => doc,
+                Err(StoreError::TooLarge { .. }) => return Ok(()),
+                Err(e) => return Err(e),
+            };
+            let Ok(item) = Item::parse(&bytes) else {
+                return Ok(());
+            };
+            if path.item_id() != Some(item.id) || item.kind != Kind::Todo {
+                return Ok(());
+            }
+            let Some(todo) = &item.todo else {
+                return Ok(());
+            };
+            if let Some(column) = columns.iter().find(|c| item.tags.contains(c)) {
+                if let Some(rank) = &todo.rank {
+                    let slot = (rank.clone(), item.id);
+                    if scan.tails.get(column).is_none_or(|(tail, _)| *tail < slot) {
+                        scan.tails.insert(column.clone(), (slot, hash));
+                    }
+                }
+            } else if todo.derived_state() != TodoState::Cancelled {
+                scan.unplaced.insert(item.id, (item, hash));
+            }
+            Ok(())
+        })?;
+        Ok(scan)
+    }
+}
+
+fn plan_init(
+    store: &Store,
+    mut cfg: StoreConfig,
+    config: Hash,
+    actor: &str,
+) -> Result<Option<Vec<BatchDoc>>, OpError> {
+    let mut docs = vec![initial_columns(&mut cfg, config)?];
+    let columns = &cfg.board.columns;
+    let mut scan = InitScan::collect(store, columns)?;
+    // The tree's treatment of missing parents and cycles belongs to the index.
+    // Use it only for ordering and work state, with the carrier versions of the scan.
+    if scan.unplaced.is_empty() {
+        return Ok(Some(docs));
+    }
+    let index = Index::build(store)?;
+    let mut tails = BTreeMap::new();
+    let order = index.todos(&TodoFilter {
+        view: TodoView::All,
+        sort: TodoSort::Tree,
+        ..TodoFilter::default()
+    });
+    for id in order {
+        let Some((old, hash)) = scan.unplaced.remove(&id) else {
+            continue;
+        };
+        let Some(e) = index.get(&id).filter(|e| e.hash == hash) else {
+            return Ok(None);
+        };
+        let column = match work_state(e) {
+            Some(WorkState::NotStarted) => "todo",
+            Some(WorkState::InProgress) => "doing",
+            Some(WorkState::Blocked) => "blocked",
+            Some(WorkState::Done) => "done",
+            _ => continue,
+        };
+        if !columns.iter().any(|c| c == column) {
+            continue;
+        }
+        if let Some((slot, hash)) = scan.tails.remove(column) {
+            docs.push(dependency(DocPath::item(&slot.1), hash));
+            tails.insert(column, slot);
+        }
+        let mut item = old.clone();
+        item.updated = change_time();
+        item.tags.push(column.into());
+        let window = PositionWindow {
+            left: tails.get(column).cloned(),
+            right: None,
+        };
+        assign_rank(&mut item, &window)?;
+        if let Some(rank) = &todo(&mut item)?.rank {
+            tails.insert(column, (rank.clone(), id));
+        }
+        docs.extend(prepare(
+            store,
+            &mut item,
+            Some((&old, hash)),
+            vec![],
+            actor,
+            None,
+        )?);
+    }
+    if !scan.unplaced.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(docs))
+}
+
 /// Initializes the board and places eligible cards.
 pub fn board_init(store: &Store, config: &Hash, actor: &str) -> Result<Vec<Change>, OpError> {
-    retry_plan(store, DocPath::config(), |_| {
-        let head = store.plan_head()?;
-        let (mut cfg, marker, _) = checked_config(store, Expect::Hash(*config))?;
-        let mut docs = vec![initial_columns(&mut cfg, *config)?];
-        // Index::build visits every item under one scan lock. Use that fresh scan for
-        // tree order and work state, then load each carrier at exactly its scanned hash.
-        let scan = Index::build(store)?;
-        let columns = &cfg.board.columns;
-        let mut tails = BTreeMap::new();
-        for e in scan.entries() {
-            if let Some(rank) = e.todo.as_ref().and_then(|t| t.rank.as_ref())
-                && let Some(column) = columns.iter().find(|c| e.tags.contains(c))
-            {
-                let tail = tails
-                    .entry(column.as_str())
-                    .or_insert_with(|| (rank.clone(), e.id));
-                if (&tail.0, tail.1) < (rank, e.id) {
-                    *tail = (rank.clone(), e.id);
-                }
-            }
-        }
-        let order = scan.todos(&TodoFilter {
-            view: TodoView::Open,
-            sort: TodoSort::Tree,
-            ..TodoFilter::default()
-        });
-        for id in order {
-            let Some(e) = scan.get(&id) else { continue };
-            if columns.iter().any(|c| e.tags.contains(c)) {
-                continue;
-            }
-            let column = match work_state(e) {
-                Some(WorkState::NotStarted) => "todo",
-                Some(WorkState::InProgress) => "doing",
-                Some(WorkState::Blocked) => "blocked",
-                _ => continue,
-            };
-            if !columns.iter().any(|c| c == column) {
-                continue;
-            }
-            let (old, hash) = match checked_item(store, &id, Expect::Hash(e.hash)) {
-                Err(error) if error.is_stale() => return Ok(None),
-                result => result?,
-            };
-            let mut item = old.clone();
-            item.updated = change_time();
-            item.tags.push(column.into());
-            let window = PositionWindow {
-                left: tails.get(column).cloned(),
-                right: None,
-            };
-            assign_rank(&mut item, &window)?;
-            if let Some(rank) = &todo(&mut item)?.rank {
-                tails.insert(column, (rank.clone(), id));
-            }
-            docs.extend(prepare(
-                store,
-                &mut item,
-                Some((&old, hash)),
-                vec![],
-                actor,
-                None,
-            )?);
-        }
+    retry_plan(store, DocPath::config(), None, |head, _| {
+        let (cfg, marker, _) = checked_config(store, Expect::Hash(*config))?;
+        let Some(docs) = plan_init(store, cfg, *config, actor)? else {
+            return Ok(None);
+        };
         match commit(store, Some(head), docs, Some(&marker), actor) {
             Err(StoreError::Stale { path, .. }) if path != DocPath::config() => Ok(None),
             result => Ok(result?),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(store: &Store, title: &str) -> ItemId {
+        create_item(
+            store,
+            &Index::build(store).unwrap(),
+            NewItem {
+                kind: Kind::Todo,
+                title: title.into(),
+                ..NewItem::default()
+            },
+            "setup",
+        )
+        .unwrap()
+        .0
+    }
+
+    #[test]
+    fn exhausted_plans_count_head_movement_on_commits_and_negative_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "test").unwrap();
+        let mut pair = [card(&store, "first"), card(&store, "second")];
+        pair.sort();
+        let [anchor, id] = pair;
+        set_columns(&store, &["todo".into()], Expect::Any, "setup").unwrap();
+        let config = load_config(&store).unwrap().1;
+        move_card(
+            &store,
+            &Index::build(&store).unwrap(),
+            store.plan_head().unwrap(),
+            &anchor,
+            Some("todo"),
+            CardSlot::Rank(Some("0".parse().unwrap())),
+            Expect::Any,
+            &config,
+            "setup",
+        )
+        .unwrap();
+        let noise = DocPath::workflow("unrelated").unwrap();
+        for slot in [
+            CardSlot::End,
+            CardSlot::Top,
+            CardSlot::Before(ItemId::generate()),
+        ] {
+            let before = store.preview_snapshot().unwrap();
+            let shown = Index::build(&store).unwrap();
+            let path = DocPath::item(&id);
+            let hash = before.docs[&path];
+            let intent = MoveIntent {
+                id,
+                column: Some("todo"),
+                slot,
+                expect: Expect::Hash(hash),
+                config,
+            };
+            let mut attempts = 0;
+            let err = retry_plan(&store, path.clone(), Some(before.head), |head, first| {
+                attempts += 1;
+                let bytes = format!("name='revision {head}'\n[[stages]]\nname='step'\n");
+                store
+                    .write(&noise, bytes.as_bytes(), Expect::Any, "other")
+                    .unwrap();
+                intent.attempt(&store, first.then_some(&shown), head, "move")
+            })
+            .unwrap_err();
+            assert!(
+                matches!(err, OpError::Store(StoreError::Stale { path: p,current:Some(h) }) if p==path && h==hash)
+            );
+            assert_eq!(attempts, MAX_PLAN_ATTEMPTS);
+            let mut after = store.preview_snapshot().unwrap();
+            let mut expected = before.docs;
+            expected.remove(&noise);
+            after.docs.remove(&noise);
+            assert_eq!(after.docs, expected);
+            assert_eq!(after.head - before.head, attempts as u64);
+        }
+    }
+
+    #[test]
+    fn bulk_plan_rejects_changed_carrier_or_log_and_recollects_new_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "test").unwrap();
+        let id = card(&store, "first");
+        let (cfg, marker, hash) = checked_config(&store, Expect::Any).unwrap();
+        for path in [DocPath::item(&id), DocPath::events(&id)] {
+            let head = store.plan_head().unwrap();
+            let docs = plan_init(&store, cfg.clone(), hash, "board")
+                .unwrap()
+                .unwrap();
+            let (mut bytes, old) = store.read(&path).unwrap().unwrap();
+            bytes.extend(b"\n");
+            store
+                .write(&path, &bytes, Expect::Hash(old), "other")
+                .unwrap();
+            let before = store.preview_snapshot().unwrap();
+            assert!(
+                matches!(commit(&store,Some(head),docs,Some(&marker),"board"), Err(StoreError::Stale {path:p,..}) if p==path)
+            );
+            assert_eq!(store.preview_snapshot().unwrap(), before);
+        }
+        let head = store.plan_head().unwrap();
+        let docs = plan_init(&store, cfg, hash, "board").unwrap().unwrap();
+        let later = card(&store, "second");
+        let before = store.preview_snapshot().unwrap();
+        assert!(
+            commit(&store, Some(head), docs, Some(&marker), "board")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+        let actual = board_init(&store, &hash, "board")
+            .unwrap()
+            .into_iter()
+            .map(|c| c.path)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            actual,
+            BTreeSet::from([
+                DocPath::config(),
+                DocPath::item(&id),
+                DocPath::events(&id),
+                DocPath::item(&later),
+                DocPath::events(&later)
+            ])
+        );
+    }
 }
