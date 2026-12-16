@@ -158,13 +158,9 @@ impl Index {
         let todo = item.todo.filter(|_| item.kind == Kind::Todo).map(|t| {
             progress = t.progress();
             let state = t.derived_state();
-            let current = t.next_stage();
-            let waits_for = current
-                .filter(|stage| !stage.needs.is_empty())
-                .into_iter()
-                .flat_map(|stage| crate::graph::waiting_for(&t, &stage.id))
-                .map(|stage| stage.name.clone())
-                .collect();
+            let mut waits = Vec::new();
+            let current = crate::graph::next_stage(&t.stages, Some(&mut waits));
+            let waits_for = waits.into_iter().map(|stage| stage.name.clone()).collect();
             let current_stage = current.map(|stage| stage.name.clone());
             TodoSummary {
                 rank: t.rank,

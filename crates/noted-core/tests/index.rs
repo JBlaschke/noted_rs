@@ -252,6 +252,67 @@ fn refresh_tracks_wait_names_and_lost_label_carriers() {
     assert!(summary.waits_for.is_empty());
 }
 
+#[test]
+fn duplicate_stage_ids_keep_the_selected_rows_waits_after_hand_edits() {
+    use noted_core::{
+        DocPath, Item, Stage,
+        StageStatus::{Done, NotStarted},
+    };
+
+    let (dir, store, mut index) = fixture("store-v12");
+    let id = index.resolve("01M8RQKT").unwrap();
+    let file = dir.path().join(DocPath::item(&id).as_str());
+    let mut item = Item::parse(&fs::read(&file).unwrap()).unwrap();
+    for (rows, named_waits, selected_waits) in [
+        (
+            [
+                ("shared", "first", Done, Some("gate01")),
+                ("shared", "second", NotStarted, Some("done01")),
+                ("gate01", "gate", NotStarted, None),
+                ("done01", "done", Done, None),
+            ],
+            &["gate"][..],
+            &[][..],
+        ),
+        (
+            [
+                ("shared", "first", Done, None),
+                ("shared", "second", NotStarted, Some("gate01")),
+                ("gate01", "gate", NotStarted, Some("other1")),
+                ("other1", "other", NotStarted, Some("gate01")),
+            ],
+            &[],
+            &["gate"],
+        ),
+    ] {
+        let todo = item.todo.as_mut().unwrap();
+        todo.stages = rows
+            .into_iter()
+            .map(|(id, name, status, need)| {
+                let mut stage = Stage::new(name);
+                stage.id = id.into();
+                stage.status = status;
+                stage.needs = need.into_iter().map(String::from).collect();
+                stage
+            })
+            .collect();
+        assert_eq!(
+            noted_core::graph::waiting_for(todo, "shared")
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            named_waits
+        );
+        fs::write(&file, item.to_bytes()).unwrap();
+        for change in store.reconcile().unwrap() {
+            apply_and_compare(&mut index, &store, &change);
+        }
+        let summary = index.get(&id).unwrap().todo.as_ref().unwrap();
+        assert_eq!(summary.current_stage.as_deref(), Some("second"));
+        assert_eq!(summary.waits_for, selected_waits);
+    }
+}
+
 fn copy_tree(src: &Path, dst: &Path) {
     for entry in fs::read_dir(src).unwrap() {
         let e = entry.unwrap();
