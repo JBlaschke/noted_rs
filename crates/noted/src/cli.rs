@@ -28,6 +28,78 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
+impl Cli {
+    /// Parses command lines from the binary or the command-reference checks.
+    pub fn try_parse_from<I, T>(args: I) -> clap::error::Result<Self>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString>,
+    {
+        let args = args.into_iter().map(Into::into).collect::<Vec<_>>();
+        Self::from_args(&args)
+    }
+
+    /// Parses the first operand of `workflow stage` as a slug, even if it names an action.
+    pub fn from_args(args: &[std::ffi::OsString]) -> clap::error::Result<Self> {
+        use clap::{CommandFactory, FromArgMatches};
+        // An external subcommand consumes the slug and leaves its tail untouched, including
+        // help flags. Clap consumes global options (and their values) before the slug itself.
+        let stage = clap::Command::new("stage")
+            .disable_help_subcommand(true)
+            .allow_external_subcommands(true);
+        let probe = Global::augment_args(clap::Command::new("noted"))
+            .subcommand(clap::Command::new("workflow").subcommand(stage));
+        let matches = probe.try_get_matches_from(args).ok();
+        let operand = matches
+            .as_ref()
+            .and_then(|m| m.subcommand_matches("workflow"))
+            .and_then(|m| m.subcommand_matches("stage"))
+            .and_then(|m| m.subcommand());
+        let Some((slug, tail)) = operand else {
+            let cli = <Self as Parser>::try_parse_from(args)?;
+            if let Some(Command::Board(board)) = &cli.command {
+                // Clap checks conflicts at one command level. Check the board list/action
+                // split and globals from different levels after parsing the entire command.
+                let conflict = if board.json && board.command.is_some() {
+                    Some("--json cannot be used with a board action")
+                } else if cli.global.quiet && cli.global.verbose != 0 {
+                    Some("--quiet cannot be used with --verbose")
+                } else {
+                    None
+                };
+                if let Some(message) = conflict {
+                    return Err(
+                        Self::command().error(clap::error::ErrorKind::ArgumentConflict, message)
+                    );
+                }
+            }
+            return Ok(cli);
+        };
+        // Feed the derived grammar an unambiguous positional; the real spelling is
+        // retained below. Only the slug is replaced, never an option value or action.
+        let tail_len = tail
+            .get_many::<std::ffi::OsString>("")
+            .map_or(0, |values| values.len());
+        let mut normalized = args.to_vec();
+        normalized[args.len() - tail_len - 1] = "workflow-slug".into();
+        let matches = Self::command()
+            .mut_subcommand("workflow", |wf| {
+                wf.mut_subcommand("stage", |stage| {
+                    stage.subcommand_help_heading("Stage actions")
+                })
+            })
+            .try_get_matches_from(normalized)?;
+        let mut cli = Self::from_arg_matches(&matches)?;
+        if let Some(Command::Workflow(WorkflowArgs {
+            command: WorkflowCommand::Stage { slug: parsed, .. },
+        })) = &mut cli.command
+        {
+            *parsed = slug.to_owned();
+        }
+        Ok(cli)
+    }
+}
+
 /// The global flags.
 #[derive(Debug, Clone, Default, Args)]
 pub struct Global {
@@ -79,6 +151,10 @@ pub enum Command {
     Rm(RmArgs),
     /// List todos and change their stages
     Todo(TodoArgs),
+    /// Manage labels on items and in the store
+    Label(LabelArgs),
+    /// Show the board or arrange its cards
+    Board(BoardArgs),
     /// Add a link to an item
     Link(LinkArgs),
     /// Archive the links of an item into the store
@@ -229,8 +305,8 @@ pub struct AddArgs {
     /// of the store]
     #[arg(long, value_name = "SLUG")]
     pub workflow: Option<String>,
-    /// A tag; may be repeated
-    #[arg(long = "tag", value_name = "TAG")]
+    /// A label; may be repeated
+    #[arg(long = "label", visible_alias = "tag", value_name = "LABEL", value_parser = label_name)]
     pub tags: Vec<String>,
     /// The title
     #[arg(value_name = "TITLE")]
@@ -323,8 +399,8 @@ pub enum TodoCommand {
         /// Which todos to list
         #[arg(long, value_enum, default_value_t = ViewArg::Open)]
         view: ViewArg,
-        /// Only todos with this tag
-        #[arg(long, value_name = "TAG")]
+        /// Only todos with this label
+        #[arg(long = "label", visible_alias = "tag", value_name = "LABEL", value_parser = label_name)]
         tag: Option<String>,
         /// Print JSON
         #[arg(long)]
@@ -362,6 +438,20 @@ pub enum TodoCommand {
         /// The todo
         #[arg(value_name = "REF")]
         item: String,
+    },
+    /// Set the prerequisites of a stage
+    Needs {
+        #[arg(value_name = "REF")]
+        item: String,
+        stage: String,
+        needed: Vec<String>,
+    },
+    /// Edit the text of a stage
+    Note {
+        #[arg(value_name = "REF")]
+        item: String,
+        stage: String,
+        text: Option<String>,
     },
 }
 
@@ -425,6 +515,99 @@ impl From<StatusArg> for StageStatus {
     }
 }
 
+fn label_name(value: &str) -> Result<String, String> {
+    noted_core::item::is_tag(value)
+        .then(|| value.to_owned())
+        .ok_or_else(|| format!("invalid label {value:?}"))
+}
+
+/// `noted label`
+#[derive(Debug, Args)]
+pub struct LabelArgs {
+    #[command(subcommand)]
+    pub command: LabelCommand,
+}
+
+/// Operations on labels and their definitions.
+#[derive(Debug, Subcommand)]
+pub enum LabelCommand {
+    /// List defined and carried labels
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add labels to an item
+    Add(LabelChange),
+    /// Remove labels from an item
+    Remove(LabelChange),
+    /// Create or update a label definition
+    Define {
+        #[arg(value_parser = label_name)]
+        name: String,
+        #[arg(long, value_name = "HEX")]
+        color: Option<String>,
+        #[arg(long, value_name = "TEXT")]
+        description: Option<String>,
+    },
+    /// Rename a label throughout the store
+    Rename {
+        #[arg(value_parser = label_name)]
+        old: String,
+        #[arg(value_parser = label_name)]
+        new: String,
+    },
+    /// Delete a label throughout the store
+    Delete {
+        #[arg(value_parser = label_name)]
+        name: String,
+    },
+}
+
+/// Item and labels for an add or remove command.
+#[derive(Debug, Args)]
+pub struct LabelChange {
+    #[arg(value_name = "REF")]
+    pub item: String,
+    #[arg(required = true, value_name = "LABEL", value_parser = label_name)]
+    pub labels: Vec<String>,
+}
+
+/// `noted board`
+#[derive(Debug, Args)]
+pub struct BoardArgs {
+    #[arg(long)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub command: Option<BoardCommand>,
+}
+
+/// Operations on board columns and cards.
+#[derive(Debug, Subcommand)]
+pub enum BoardCommand {
+    /// Initialize the default board columns
+    Init,
+    /// List or set the board columns
+    Columns {
+        #[arg(value_name = "LABEL", value_parser = label_name)]
+        labels: Vec<String>,
+    },
+    /// Move a card to a column and position
+    Mv {
+        #[arg(value_name = "REF")]
+        item: String,
+        #[arg(required_unless_present = "unsorted", conflicts_with = "unsorted", value_parser = label_name)]
+        column: Option<String>,
+        #[arg(long)]
+        unsorted: bool,
+        #[arg(long, group = "place")]
+        top: bool,
+        #[arg(long, group = "place", value_name = "REF")]
+        before: Option<String>,
+        #[arg(long, group = "place", value_name = "REF")]
+        after: Option<String>,
+    },
+}
+
 /// `noted link`
 #[derive(Debug, Args)]
 pub struct LinkArgs {
@@ -485,6 +668,39 @@ pub enum WorkflowCommand {
         #[arg(value_name = "SLUG")]
         slug: String,
     },
+    /// List a workflow's stages and prerequisites
+    Stages {
+        slug: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change the stages of a workflow
+    Stage {
+        slug: String,
+        #[command(subcommand)]
+        command: WorkflowStageCommand,
+    },
+}
+
+/// Edits to a workflow stage, addressed by number, id or name prefix.
+#[derive(Debug, Subcommand)]
+pub enum WorkflowStageCommand {
+    /// Add a stage
+    Add {
+        name: String,
+        #[arg(long, value_name = "N")]
+        after: Option<String>,
+    },
+    /// Rename a stage
+    Rename { n: String, name: String },
+    /// Edit a stage description
+    Describe { n: String, text: Option<String> },
+    /// Set a stage's prerequisites
+    Needs { n: String, m: Vec<String> },
+    /// Move a stage to another row
+    Mv { n: String, to: usize },
+    /// Remove a stage
+    Rm { n: String },
 }
 
 /// `noted doctor`
@@ -594,11 +810,29 @@ mod tests {
             "noted todo tick",
             "noted todo cancel",
             "noted todo reopen",
+            "noted todo needs",
+            "noted todo note",
+            "noted label ls",
+            "noted label add",
+            "noted label remove",
+            "noted label define",
+            "noted label rename",
+            "noted label delete",
+            "noted board init",
+            "noted board columns",
+            "noted board mv",
             "noted link",
             "noted archive",
             "noted workflow ls",
             "noted workflow new",
             "noted workflow edit",
+            "noted workflow stages",
+            "noted workflow stage add",
+            "noted workflow stage rename",
+            "noted workflow stage describe",
+            "noted workflow stage needs",
+            "noted workflow stage mv",
+            "noted workflow stage rm",
             "noted doctor",
             "noted server hash-password",
             "noted server token create",
@@ -639,6 +873,22 @@ mod tests {
             "noted mv 01JABC --after 01JDEF",
             "noted rm 01JABC -r",
             "noted todo ls --view active --tag x",
+            "noted add --label a --tag b Title",
+            "noted todo ls --label x --json",
+            "noted label ls --json",
+            "noted label add REF a b",
+            "noted label define work --color #112233 --description Test",
+            "noted board --json",
+            "noted board columns a b",
+            "noted board mv REF work --top",
+            "noted board mv REF work --after OTHER",
+            "noted board mv REF --unsorted --before OTHER",
+            "noted todo needs REF STAGE a b",
+            "noted todo note REF STAGE text",
+            "noted workflow stages paper --json",
+            "noted workflow stage paper add Draft --after Review",
+            "noted workflow stage paper describe Review text",
+            "noted workflow stage paper needs Review 1 2",
             "noted todo set 01JABC 2 in_progress",
             "noted todo set 01JABC draft in-progress",
             "noted todo tick 01JABC",
@@ -666,6 +916,28 @@ mod tests {
     }
 
     #[test]
+    fn workflow_slugs_can_equal_stage_commands() {
+        let actions = WorkflowStageCommand::augment_subcommands(clap::Command::new("stage"));
+        for slug in actions
+            .get_subcommands()
+            .map(|action| action.get_name())
+            .chain(["help"])
+        {
+            let args = [
+                "noted", "--store", "example", "workflow", "stage", slug, "rename", "1", "Draft",
+                "-q",
+            ]
+            .map(std::ffi::OsString::from);
+            let cli = Cli::from_args(&args).unwrap();
+            assert!(cli.global.quiet);
+            assert_eq!(cli.global.store, Some(PathBuf::from("example")));
+            assert!(matches!(cli.command, Some(Command::Workflow(WorkflowArgs {
+                command: WorkflowCommand::Stage { slug: found, command: WorkflowStageCommand::Rename { n, name } }
+            })) if found == slug && n == "1" && name == "Draft"));
+        }
+    }
+
+    #[test]
     fn usage_errors_are_refused() {
         for line in [
             "noted mv 01JABC",
@@ -674,6 +946,13 @@ mod tests {
             "noted archive 01JABC --all --url https://example.org",
             "noted todo set 01JABC 1 finished",
             "noted todo ls --view someday",
+            "noted todo ls --label BAD",
+            "noted add --label BAD Title",
+            "noted label add REF",
+            "noted board mv REF",
+            "noted board mv REF work --unsorted",
+            "noted board mv REF work --top --before OTHER",
+            "noted board --json init",
             "noted add",
             "noted -q -v ls",
             "noted frobnicate",

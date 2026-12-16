@@ -1,7 +1,7 @@
 //! The todo status board.
 use crate::{
     AppState,
-    auth::SignedIn,
+    auth::{CsrfForm, SignedIn},
     pages::{
         layout::{self, PageError, WorkState},
         todos,
@@ -22,6 +22,10 @@ pub struct BoardQuery {
     tag: Option<String>,
     workflow: Option<String>,
     q: Option<String>,
+    pub moved: Option<String>,
+    pub hash: Option<String>,
+    pub from: Option<String>,
+    pub was: Option<String>,
 }
 
 /// Shows the status board.
@@ -117,4 +121,87 @@ pub struct CardAnswer {
     pub column: Option<String>,
     pub from: Option<String>,
     pub was: Option<String>,
+}
+
+/// Submitted fields for move card.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct CardForm {
+    pub hash: String,
+    pub config: String,
+    pub column: String,
+    pub slot: String,
+    pub anchor: String,
+    pub rank: String,
+    pub next: String,
+}
+
+/// Move card page.
+pub async fn move_card(
+    State(state): State<AppState>,
+    _user: SignedIn,
+    _path: axum::extract::Path<String>,
+    _headers: axum::http::HeaderMap,
+    _form: CsrfForm<CardForm>,
+) -> Result<Response, PageError> {
+    Ok(layout::not_implemented(
+        "Move card",
+        layout::Tab::Board,
+        state.dashboard(),
+    ))
+}
+
+/// Submitted fields for initialize board.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct InitForm {
+    pub hash: String,
+}
+
+/// Initialize board page.
+pub async fn init(
+    State(state): State<AppState>,
+    _user: SignedIn,
+    _form: CsrfForm<InitForm>,
+) -> Result<Response, PageError> {
+    Ok(layout::not_implemented(
+        "Initialize board",
+        layout::Tab::Board,
+        state.dashboard(),
+    ))
+}
+
+/// Submitted fields for board columns.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ColumnsForm {
+    pub hash: String,
+    pub action: String,
+    pub column: String,
+}
+
+/// Board columns page.
+pub async fn columns(
+    State(state): State<AppState>,
+    _user: SignedIn,
+    _form: CsrfForm<ColumnsForm>,
+) -> Result<Response, PageError> {
+    Ok(layout::not_implemented(
+        "Board columns",
+        layout::Tab::Board,
+        state.dashboard(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn board_placeholders_use_native_session_and_csrf() {
+        crate::app::dashboard_forms::assert_placeholders(&[
+            ("POST", "/items/id/card", "Move card"),
+            ("POST", "/board/init", "Initialize board"),
+            ("POST", "/board/columns", "Board columns"),
+        ])
+        .await;
+    }
 }

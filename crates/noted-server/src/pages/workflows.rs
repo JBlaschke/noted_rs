@@ -25,6 +25,9 @@ pub struct WorkflowForm {
     /// The stage names, in order.
     #[serde(default)]
     pub stage_name: Vec<String>,
+    /// Stable ids parallel to the stage names.
+    #[serde(default)]
+    pub stage_id: Vec<String>,
     /// The stage descriptions, parallel to `stage_name`.
     #[serde(default)]
     pub stage_description: Vec<String>,
@@ -48,6 +51,7 @@ impl WorkflowForm {
             hash: Some(h.to_string()),
             name: w.name.clone(),
             description: w.description.clone().unwrap_or_default(),
+            stage_id: vec![],
             stage_name: w.stages.iter().map(|s| s.name.clone()).collect(),
             stage_description: w
                 .stages
@@ -372,4 +376,41 @@ fn save_template(
         return Err(e.into());
     }
     Ok(Redirect::to(&format!("/workflows/{slug}")).into_response())
+}
+
+/// Submitted fields for workflow stages.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct WorkflowStagesForm {
+    pub hash: String,
+    pub action: String,
+    pub stage: String,
+    pub need: Vec<String>,
+}
+
+/// Workflow stages page.
+pub async fn edit_stages(
+    State(state): State<AppState>,
+    _user: SignedIn,
+    _path: axum::extract::Path<String>,
+    _form: CsrfForm<WorkflowStagesForm>,
+) -> Result<Response, PageError> {
+    Ok(layout::not_implemented(
+        "Workflow stages",
+        layout::Tab::Workflows,
+        state.dashboard(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn workflow_placeholders_use_native_session_and_csrf() {
+        crate::app::dashboard_forms::assert_placeholders(&[(
+            "POST",
+            "/workflows/simple/stages",
+            "Workflow stages",
+        )])
+        .await;
+    }
 }

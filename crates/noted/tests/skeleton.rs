@@ -8,7 +8,27 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 
 /// Commands that still are stubs, each with the fewest arguments that parse.
-const NOT_IMPLEMENTED: &[&[&str]] = &[];
+const NOT_IMPLEMENTED: &[&[&str]] = &[
+    &["todo", "needs", "a", "1"],
+    &["todo", "note", "a", "1"],
+    &["label", "ls"],
+    &["label", "add", "a", "x"],
+    &["label", "remove", "a", "x"],
+    &["label", "define", "x"],
+    &["label", "rename", "x", "y"],
+    &["label", "delete", "x"],
+    &["board"],
+    &["board", "init"],
+    &["board", "columns"],
+    &["board", "mv", "a", "--unsorted"],
+    &["workflow", "stages", "paper"],
+    &["workflow", "stage", "paper", "add", "A"],
+    &["workflow", "stage", "paper", "rename", "1", "A"],
+    &["workflow", "stage", "paper", "describe", "1"],
+    &["workflow", "stage", "paper", "needs", "1"],
+    &["workflow", "stage", "paper", "mv", "1", "2"],
+    &["workflow", "stage", "paper", "rm", "1"],
+];
 
 /// Commands that a work package has implemented; only their `--help` is checked here.
 const IMPLEMENTED: &[&[&str]] = &[
@@ -53,6 +73,8 @@ const IMPLEMENTED: &[&[&str]] = &[
 
 /// The command groups, which have a `--help` of their own.
 const GROUPS: &[&[&str]] = &[
+    &["label"],
+    &["workflow", "stage", "paper"],
     &["remote"],
     &["conflicts"],
     &["todo"],
@@ -108,6 +130,8 @@ fn help_lists_the_commands_of_the_design() {
         "rm",
         "todo",
         "link",
+        "label",
+        "board",
         "archive",
         "workflow",
         "doctor",
@@ -147,5 +171,89 @@ fn a_usage_error_exits_with_2() {
             .assert()
             .code(2)
             .stdout(predicate::str::is_empty());
+    }
+}
+
+#[test]
+fn label_and_tag_flags_keep_the_same_listing_and_json_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    noted(dir.path()).arg("init").assert().success();
+    noted(dir.path())
+        .args([
+            "add", "--todo", "--tag", "legacy", "--label", "current", "Example",
+        ])
+        .assert()
+        .success();
+    let listing = |flag: &str| {
+        noted(dir.path())
+            .args(["todo", "ls", flag, "legacy", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone()
+    };
+    let legacy = listing("--tag");
+    assert_eq!(legacy, listing("--label"));
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&legacy).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["title"], "Example");
+    assert_eq!(rows[0]["tags"], serde_json::json!(["current", "legacy"]));
+    assert!(rows[0].get("labels").is_none());
+}
+
+#[test]
+fn board_globals_do_not_conflict_with_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        "-q board init",
+        "board -q init",
+        "board init -q",
+        "--store example board mv ref --unsorted",
+        "board --store example mv ref --unsorted",
+        "board mv ref --unsorted --store example",
+    ] {
+        noted(dir.path())
+            .args(args.split_whitespace())
+            .assert()
+            .code(1)
+            .stderr("noted: error: not implemented\n");
+    }
+    for args in [
+        "board --json init",
+        "board init --json",
+        "board -q -v init",
+        "-v board init -q",
+        "board -q init -v",
+        "board mv ref col --unsorted",
+        "board mv ref --unsorted --before x --top",
+    ] {
+        noted(dir.path())
+            .args(args.split_whitespace())
+            .assert()
+            .code(2);
+    }
+}
+
+#[test]
+fn stage_help_distinguishes_slug_from_action_and_option_value() {
+    let dir = tempfile::tempdir().unwrap();
+    for slug in ["add", "help", "paper"] {
+        for flag in ["-h", "--help"] {
+            let command = ["workflow", "stage", "--store", "add", slug];
+            noted(dir.path())
+                .args(command)
+                .args(["-q", flag])
+                .assert()
+                .success()
+                .stdout(predicate::str::contains("Stage actions:"));
+            noted(dir.path())
+                .args(command)
+                .args(["-q", "add", flag])
+                .assert()
+                .success()
+                .stdout(predicate::str::contains("<NAME>"))
+                .stdout(predicate::str::contains("Stage actions:").not());
+        }
     }
 }

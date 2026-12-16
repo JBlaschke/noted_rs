@@ -14,7 +14,9 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::ServerConfig;
-use crate::pages::{blobs, board, item, login, search, sync, todos, tree, workflows};
+use crate::pages::{
+    blobs, board, item, labels, login, preview, search, stages, sync, todos, tree, workflows,
+};
 use crate::{ServeConfig, api, assets, events};
 
 /// The state every handler gets. Cheap to clone.
@@ -71,15 +73,39 @@ impl CachedIndex {
         let head = store.plan_head()?;
         while self.seq < head {
             let page = store.changes_since(self.seq, limits::MAX_CHANGE_PAGE)?;
-            for change in page.changes {
-                if self.needs_item(&change) {
-                    Arc::make_mut(&mut self.index).apply(store, &change)?;
-                }
-                self.seq = change.seq;
-            }
+            self.apply_page(store, page.changes)?;
         }
         Ok(())
     }
+
+    fn apply_page(&mut self, store: &Store, changes: Vec<Change>) -> Result<(), StoreError> {
+        for change in changes {
+            if self.needs_item(&change) {
+                Arc::make_mut(&mut self.index).apply(store, &change)?;
+            }
+            self.seq = change.seq;
+        }
+        Ok(())
+    }
+    // Applying an older journal page can scan files from a newer write.
+    fn snapshot_at_head(&self, store: &Store) -> Result<Option<(Arc<Index>, u64)>, StoreError> {
+        Ok((self.seq == store.plan_head()?).then(|| (self.index.clone(), self.seq)))
+    }
+}
+
+fn verified_snapshot(
+    mut attempt: impl FnMut() -> Result<Option<(Arc<Index>, u64)>, StoreError>,
+) -> Result<(Arc<Index>, u64), StoreError> {
+    for _ in 0..limits::MAX_PLAN_ATTEMPTS {
+        if let Some(pair) = attempt()? {
+            return Ok(pair);
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::WouldBlock,
+        "store changed while refreshing the index; retry",
+    )
+    .into())
 }
 
 impl AppState {
@@ -257,6 +283,21 @@ impl AppState {
         .expect("index worker exited unexpectedly")
     }
 
+    /// Returns a verified cache snapshot, or `WouldBlock` if the journal keeps advancing.
+    pub async fn index_at_head(&self) -> Result<(Arc<Index>, u64), StoreError> {
+        let store = self.store().clone();
+        let cache = self.inner.index.clone();
+        tokio::task::spawn_blocking(move || {
+            verified_snapshot(|| {
+                let mut cache = cache.lock().expect("index lock");
+                cache.refresh(&store)?;
+                cache.snapshot_at_head(&store)
+            })
+        })
+        .await
+        .expect("index worker exited unexpectedly")
+    }
+
     /// Runs `f` with the store and the current index on a blocking thread (D19).
     pub async fn blocking<T, F>(&self, f: F) -> T
     where
@@ -350,7 +391,7 @@ fn page_routes(has_remote: bool) -> Router<AppState> {
         .route("/login", get(login::login_form).post(login::login))
         .route("/logout", post(login::logout))
         .route("/board", get(board::board))
-        .route("/items/{id}/advance", post(todos::advance))
+        .route("/items/{id}/advance", post(stages::advance))
         .route("/tree", get(tree::tree))
         .route("/tree/{id}", get(tree::subtree))
         .route("/items", post(item::create))
@@ -364,9 +405,23 @@ fn page_routes(has_remote: bool) -> Router<AppState> {
             "/items/{id}/resources/{rid}/archive",
             post(item::archive_resource),
         )
-        .route("/items/{id}/stages", post(todos::edit_stages))
-        .route("/items/{id}/stages/{sid}", post(todos::set_stage))
-        .route("/items/{id}/state", post(todos::set_state))
+        .route("/items/{id}/stages", post(stages::edit_stages))
+        .route("/items/{id}/stages/{sid}", post(stages::set_stage))
+        .route("/items/{id}/state", post(stages::set_state))
+        .route("/board/init", post(board::init))
+        .route("/board/columns", post(board::columns))
+        .route("/items/{id}/card", post(board::move_card))
+        .route("/labels", get(labels::list).post(labels::define))
+        .route("/labels/{name}", get(labels::show).post(labels::edit))
+        .route("/label-colors.css", get(labels::colors))
+        .route("/items/{id}/labels", post(labels::set_labels))
+        .route("/items/{id}/stages/{sid}/text", get(stages::text_form))
+        .route(
+            "/items/{id}/resources/{rid}/note",
+            get(item::note_form).post(item::set_note),
+        )
+        .route("/preview", post(preview::preview))
+        .route("/workflows/{slug}/stages", post(workflows::edit_stages))
         .route("/todos", get(todos::list))
         .route("/search", get(search::search))
         .route("/workflows", get(workflows::list))
@@ -415,6 +470,38 @@ async fn refresh_dashboard_index(
     next.run(req).await
 }
 
+// page_session makes all dashboard responses no-store. Only a generated label
+// stylesheet (or the handler's conditional 304) may be cached for revalidation.
+async fn label_stylesheet_cache(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use axum::http::{HeaderValue, Method, StatusCode, header};
+    if req.uri().path() != "/label-colors.css" {
+        return next.run(req).await;
+    }
+    let read = matches!(*req.method(), Method::GET | Method::HEAD);
+    let mut response = next.run(req).await;
+    let css = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/css"));
+    let cache = if read
+        && (response.status() == StatusCode::NOT_MODIFIED
+            || (response.status() == StatusCode::OK && css))
+    {
+        "no-cache"
+    } else {
+        "no-store"
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    response
+}
+
 /// The complete application: [`routes`] with the state and the layers of §10.1 (Host check,
 /// response headers, body limits). Tests drive it with `tower::ServiceExt::oneshot`.
 pub fn router(state: AppState) -> Router {
@@ -422,19 +509,32 @@ pub fn router(state: AppState) -> Router {
 }
 
 fn router_with_api<B: 'static>(state: AppState, api: Router<AppState>) -> Router {
+    let pages = page_routes(state.has_remote());
+    layered_router::<B>(state, pages, api)
+}
+
+fn layered_router<B: 'static>(
+    state: AppState,
+    pages: Router<AppState>,
+    api: Router<AppState>,
+) -> Router {
     use axum::middleware::{from_fn, from_fn_with_state};
     state.start_feed();
-    page_routes(state.has_remote())
+    pages
         .route_layer(from_fn_with_state(state.clone(), refresh_dashboard_index))
-        .merge(api.route_layer(from_fn_with_state(
-            state.clone(),
-            crate::auth::authorize_api::<B>,
-        )))
+        .merge(
+            api.route_layer(from_fn_with_state(state.clone(), api::require_schema))
+                .route_layer(from_fn_with_state(
+                    state.clone(),
+                    crate::auth::authorize_api::<B>,
+                )),
+        )
         .layer(axum::extract::DefaultBodyLimit::max(
             limits::MAX_FORM_BYTES as usize,
         ))
         .layer(from_fn_with_state(state.clone(), crate::auth::page_session))
         .layer(from_fn_with_state(state.clone(), crate::guard::host_check))
+        .layer(from_fn(label_stylesheet_cache))
         .layer(from_fn(crate::guard::security_headers))
         .with_state(state)
 }
@@ -450,8 +550,163 @@ pub async fn healthz(State(state): State<AppState>) -> Response {
     axum::Json(serde_json::json!({"seq": seq})).into_response()
 }
 
+// The page-module tests and integration binaries drive the same signed-in browser.
+#[cfg(test)]
+use crate as server;
+#[cfg(test)]
+#[path = "../tests/dashboard_forms/mod.rs"]
+pub mod dashboard_forms;
+
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn api_identity_is_independent_of_the_page_session() {
+        use super::dashboard_forms::{Browser, text};
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+        let browser = Browser::with_tokens(vec![crate::config::TokenEntry {
+            name: "fixture-device".into(),
+            sha256: noted_core::Hash::of(b"fake-device-token").to_string(),
+        }])
+        .await;
+        for cookie in [None, Some(&browser.cookie)] {
+            for bearer in [false, true] {
+                let mut request = Request::get("/api/v1/info").header("host", "localhost");
+                if let Some(cookie) = cookie {
+                    request = request.header("cookie", cookie);
+                }
+                if bearer {
+                    request = request.header("authorization", "Bearer fake-device-token");
+                }
+                let response = browser
+                    .app
+                    .clone()
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), if bearer { 200 } else { 401 });
+                assert_eq!(response.headers()["content-type"], "application/json");
+                let body: serde_json::Value = serde_json::from_str(&text(response).await).unwrap();
+                if bearer {
+                    assert_eq!(body["schema"], 1);
+                } else {
+                    assert_eq!(body["error"]["code"], "unauthorized");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn index_watermark_tracks_the_scan_across_an_intervening_update() {
+        use super::*;
+        use noted_core::{Expect, ops};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "fixture").unwrap();
+        let state = AppState::new(&ServeConfig {
+            store: store.clone(),
+            bind: "127.0.0.1:0".into(),
+            config: Default::default(),
+            allow_hosts: vec![],
+            open_browser: false,
+        })
+        .unwrap();
+        let (empty, seq) = state.index_at_head().await.unwrap();
+        let (id, _) = ops::create_item(
+            &store,
+            &empty,
+            ops::NewItem {
+                title: "First".into(),
+                ..Default::default()
+            },
+            "test",
+        )
+        .unwrap();
+        let page = store.changes_since(seq, limits::MAX_CHANGE_PAGE).unwrap();
+        let (_, hash) = ops::load_item(&store, &id).unwrap();
+        let updated = ops::update_item(
+            &store,
+            &id,
+            ops::ItemPatch {
+                title: Some("Second".into()),
+                ..Default::default()
+            },
+            Expect::Hash(hash),
+            "test",
+        )
+        .unwrap();
+        {
+            // Deliver the page captured before the update, then scan the updated files.
+            let mut cache = state.inner.index.lock().unwrap();
+            cache.apply_page(&store, page.changes).unwrap();
+            assert_eq!(cache.index.get(&id).unwrap().title, "Second");
+            assert!(cache.seq < updated.seq);
+            assert!(cache.snapshot_at_head(&store).unwrap().is_none());
+        }
+        let (snapshot, seq) = state.index_at_head().await.unwrap();
+        assert_eq!(seq, store.plan_head().unwrap());
+        assert_eq!(Some(snapshot.get(&id).unwrap().hash), updated.hash);
+        assert!(Arc::ptr_eq(&snapshot, &state.index().await.unwrap()));
+        assert!(empty.get(&id).is_none());
+        ops::update_item(
+            &store,
+            &id,
+            ops::ItemPatch {
+                title: Some("Third".into()),
+                ..Default::default()
+            },
+            Expect::Hash(snapshot.get(&id).unwrap().hash),
+            "test",
+        )
+        .unwrap();
+        let (next, next_seq) = state.index_at_head().await.unwrap();
+        assert!(next_seq > seq);
+        assert_eq!(next.get(&id).unwrap().title, "Third");
+        assert_eq!(snapshot.get(&id).unwrap().title, "Second");
+    }
+
+    #[test]
+    fn index_snapshot_retry_stops_when_the_journal_keeps_advancing() {
+        use super::*;
+        use noted_core::ops;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "fixture").unwrap();
+        let mut cache = CachedIndex {
+            seq: store.plan_head().unwrap(),
+            index: Arc::new(Index::build(&store).unwrap()),
+        };
+        for writes in [limits::MAX_PLAN_ATTEMPTS - 1, limits::MAX_PLAN_ATTEMPTS] {
+            let mut tries = 0;
+            let result = verified_snapshot(|| {
+                cache.refresh(&store)?;
+                if tries < writes {
+                    ops::create_item(
+                        &store,
+                        &cache.index,
+                        ops::NewItem {
+                            title: format!("write {tries}"),
+                            ..Default::default()
+                        },
+                        "test",
+                    )
+                    .unwrap();
+                }
+                tries += 1;
+                cache.snapshot_at_head(&store)
+            });
+            assert_eq!(tries, limits::MAX_PLAN_ATTEMPTS);
+            if writes < tries {
+                let (snapshot, seq) = result.unwrap();
+                assert!(Arc::ptr_eq(&snapshot, &cache.index));
+                assert_eq!(seq, store.plan_head().unwrap());
+            } else {
+                assert!(
+                    matches!(result, Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock)
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn implemented_bearer_route_receives_verified_actor_and_body() {
         use super::*;
@@ -503,6 +758,67 @@ mod tests {
             "device:fixture"
         );
     }
+    #[tokio::test]
+    async fn only_successful_label_stylesheets_allow_revalidation() {
+        use super::*;
+        use axum::{
+            body::Body,
+            http::{HeaderMap, Request, StatusCode, header},
+        };
+        use tower::ServiceExt;
+        async fn stylesheet(_: crate::SignedIn, headers: HeaderMap) -> Response {
+            if headers
+                .get(header::IF_NONE_MATCH)
+                .is_some_and(|v| v == "\"test\"")
+            {
+                StatusCode::NOT_MODIFIED.into_response()
+            } else if headers.contains_key("x-test-html") {
+                axum::response::Html("error page").into_response()
+            } else {
+                ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], "").into_response()
+            }
+        }
+        let browser = dashboard_forms::Browser::new().await;
+        let pages = Router::new()
+            .route("/label-colors.css", get(stylesheet))
+            .route("/other", get(stylesheet));
+        let app = layered_router::<api::Bearer>(browser.state.clone(), pages, api_routes());
+        let path = "/label-colors.css";
+        let signed = |url: &str| {
+            Request::get(url)
+                .header("host", "localhost")
+                .header("cookie", &browser.cookie)
+        };
+        for (req, status, cache) in [
+            (signed(path), 200, "no-cache"),
+            (
+                signed(path).header(header::IF_NONE_MATCH, "\"test\""),
+                304,
+                "no-cache",
+            ),
+            (signed(path).header("x-test-html", "1"), 200, "no-store"),
+            (
+                Request::get(path).header("host", "localhost"),
+                303,
+                "no-store",
+            ),
+            (
+                Request::get(path).header("host", "bad.invalid"),
+                403,
+                "no-store",
+            ),
+            (signed("/other"), 200, "no-store"),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), status);
+            assert_eq!(res.headers()[header::CACHE_CONTROL], cache);
+        }
+    }
+
     #[test]
     fn route_table_has_no_conflicts() {
         // axum panics here when two routes overlap or a path is malformed.

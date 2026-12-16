@@ -363,12 +363,33 @@ noted todo set — Set the status of a stage
 noted todo tick — Mark a stage done
 noted todo cancel — Cancel a todo
 noted todo reopen — Reopen a cancelled todo
+noted todo needs — Set the prerequisites of a stage
+noted todo note — Edit the text of a stage
+noted label — Manage labels on items and in the store
+noted label ls — List defined and carried labels
+noted label add — Add labels to an item
+noted label remove — Remove labels from an item
+noted label define — Create or update a label definition
+noted label rename — Rename a label throughout the store
+noted label delete — Delete a label throughout the store
+noted board — Show the board or arrange its cards
+noted board init — Initialize the default board columns
+noted board columns — List or set the board columns
+noted board mv — Move a card to a column and position
 noted link — Add a link to an item
 noted archive — Archive the links of an item into the store
 noted workflow — List, create and edit workflows
 noted workflow ls — List the workflows of the store
 noted workflow new — Create a workflow and open it in the editor
 noted workflow edit — Open a workflow in the editor
+noted workflow stages — List a workflow's stages and prerequisites
+noted workflow stage — Change the stages of a workflow
+noted workflow stage add — Add a stage
+noted workflow stage rename — Rename a stage
+noted workflow stage describe — Edit a stage description
+noted workflow stage needs — Set a stage's prerequisites
+noted workflow stage mv — Move a stage to another row
+noted workflow stage rm — Remove a stage
 noted doctor — Validate the store, rebuild caches, report lost items
 noted server — Manage the users and tokens of a server
 noted server hash-password — Ask for a password and print its hash for `password_hash` in the configuration file

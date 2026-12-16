@@ -1,8 +1,11 @@
 //! Classification and the completed-card window of the board.
+use noted_server as server;
+pub mod dashboard_forms;
 use axum::{
     body::{Body, to_bytes},
     http::Request,
 };
+use dashboard_forms::Browser;
 use dom_query::Document;
 use noted_core::{DocPath, Expect, Index, ItemId, Store, TodoState, limits};
 use noted_server::{
@@ -125,4 +128,89 @@ async fn done_column_lists_twenty_newest_and_links_to_full_count() {
             .text()
             .contains("21")
     );
+}
+
+#[tokio::test]
+async fn board_columns_metadata_filters_and_options() {
+    let browser = Browser::new().await;
+    let page = browser.get("/board").await;
+    let columns = page.select(".board-column");
+    assert_eq!(columns.length(), 4);
+    for (column, (label, titles)) in columns.iter().zip([
+        ("Not started", vec!["chapter"]),
+        ("In progress", vec!["Lovelace", "Maintenance"]),
+        ("Blocked", vec!["Hopper"]),
+        ("Done", vec!["Johnson"]),
+    ]) {
+        assert!(column.select("summary").text().contains(label));
+        assert_eq!(
+            column
+                .select(".column-count")
+                .text()
+                .parse::<usize>()
+                .unwrap(),
+            titles.len()
+        );
+        let cards = column.select("article h2 a");
+        assert_eq!(cards.length(), titles.len());
+        for (card, title) in cards.iter().zip(titles) {
+            assert!(card.text().contains(title));
+        }
+    }
+    let lovelace = page.select("article[data-item='01M9SY6DNVZS8JAG15ZS5YMNRZ']");
+    assert_eq!(lovelace.select("progress").length(), 1);
+    assert!(!lovelace.select(".badge, .kind").exists());
+    for value in [
+        "Onboarding",
+        "Provision Slurm account",
+        "1/4",
+        "1 child · subtree 1/4",
+        "2026-12-20",
+        "hpc",
+    ] {
+        assert!(lovelace.text().contains(value), "{value}");
+    }
+    for (url, count) in [
+        ("tag=hpc", 2),
+        ("workflow=new-user-account", 3),
+        ("q=hopper", 1),
+        ("parent=01M6DPMPN23TA05G041K85P5Y0", 3),
+        ("tag=hpc&workflow=new-user-account", 1),
+    ] {
+        assert_eq!(
+            browser
+                .get(&format!("/board?{url}"))
+                .await
+                .select("article")
+                .length(),
+            count
+        );
+    }
+    for route in ["/board", "/todos"] {
+        let page = browser.get(route).await;
+        for (name, expected) in [
+            (
+                "tag",
+                vec!["", "hpc", "maintenance", "onboarding", "reading", "slurm"],
+            ),
+            ("workflow", vec!["", "new-user-account", "simple"]),
+        ] {
+            let values = page
+                .select(&format!("select[name={name}] option"))
+                .iter()
+                .map(|o| o.attr("value").unwrap().to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(values, expected);
+        }
+    }
+    let list = browser.get("/todos?q=lovelace").await;
+    assert_eq!(list.select("article").length(), 1);
+    assert_eq!(list.select("article progress").length(), 1);
+    assert!(list.select("article .badge").exists());
+    assert!(
+        list.select("article")
+            .text()
+            .contains("1 child · subtree 1/4")
+    );
+    assert!(!list.select("select[name=status]").exists());
 }

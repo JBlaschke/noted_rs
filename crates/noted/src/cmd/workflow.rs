@@ -10,9 +10,9 @@ use noted_core::{DocPath, Expect, Workflow, ops};
 
 /// `noted workflow …`.
 pub fn workflow(ctx: &Context, args: &cli::WorkflowArgs) -> anyhow::Result<()> {
-    let store = ctx.store()?;
-    let (slug, source, expect) = match &args.command {
+    let (store, slug, source, expect) = match &args.command {
         WorkflowCommand::Ls { json } => {
+            let store = ctx.store()?;
             let list = ops::list_workflows(&store)?;
             if *json {
                 return crate::json(&list);
@@ -22,12 +22,17 @@ pub fn workflow(ctx: &Context, args: &cli::WorkflowArgs) -> anyhow::Result<()> {
             }
             return Ok(());
         }
+        WorkflowCommand::Stages { .. } | WorkflowCommand::Stage { .. } => {
+            return Err(crate::not_implemented());
+        }
         WorkflowCommand::New { slug } => {
+            let store = ctx.store()?;
             anyhow::ensure!(
                 ops::load_workflow(&store, slug)?.is_none(),
                 "workflow {slug} already exists"
             );
             (
+                store,
                 slug,
                 Workflow {
                     name: slug.clone(),
@@ -38,10 +43,11 @@ pub fn workflow(ctx: &Context, args: &cli::WorkflowArgs) -> anyhow::Result<()> {
             )
         }
         WorkflowCommand::Edit { slug } => {
+            let store = ctx.store()?;
             let (bytes, hash) = store
                 .read(&DocPath::workflow(slug)?)?
                 .context("workflow not found")?;
-            (slug, bytes, Expect::Hash(hash))
+            (store, slug, bytes, Expect::Hash(hash))
         }
     };
     let actor = ctx.actor(&store)?;
