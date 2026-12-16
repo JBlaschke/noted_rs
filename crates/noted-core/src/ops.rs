@@ -359,6 +359,15 @@ fn prepare(
     Ok(writes)
 }
 
+// Match retained stages by the first old row with their id, as check_change does.
+fn first_stages_by_id(todo: &Todo) -> BTreeMap<&str, &Stage> {
+    let mut stages = BTreeMap::new();
+    for stage in &todo.stages {
+        stages.entry(stage.id.as_str()).or_insert(stage);
+    }
+    stages
+}
+
 fn clear_removed_stage_needs(old: &Todo, new: &mut Todo) {
     fn id(stage: &Stage) -> &str {
         &stage.id
@@ -374,13 +383,9 @@ fn clear_removed_stage_needs(old: &Todo, new: &mut Todo) {
         return;
     }
 
-    // Match carriers by id, taking the first old row just as check_change does.
-    let mut previous = BTreeMap::new();
-    for stage in &old.stages {
-        previous.entry(&stage.id).or_insert(stage);
-    }
+    let previous = first_stages_by_id(old);
     for stage in &mut new.stages {
-        if let Some(before) = previous.get(&stage.id) {
+        if let Some(before) = previous.get(stage.id.as_str()) {
             let inherited: BTreeSet<_> = before
                 .needs
                 .iter()
@@ -892,14 +897,10 @@ pub fn save_edited_item(
 fn editor_events(original: &Item, edited: &Item) -> Vec<EventKind> {
     let mut kinds = Vec::new();
     if let (Some(old), Some(new)) = (&original.todo, &edited.todo) {
-        let statuses: BTreeMap<_, _> = old
-            .stages
-            .iter()
-            .map(|s| (s.id.as_str(), s.status))
-            .collect();
+        let previous = first_stages_by_id(old);
         for s in &new.stages {
-            if let Some(&from) = statuses.get(s.id.as_str()) {
-                kinds.extend(stage_event(&s.id, from, s.status));
+            if let Some(before) = previous.get(s.id.as_str()) {
+                kinds.extend(stage_event(&s.id, before.status, s.status));
             }
         }
         kinds.extend(state_event(Some((old.state, old.derived_state())), edited));

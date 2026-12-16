@@ -180,6 +180,69 @@ fn deleting_a_duplicate_row_keeps_needs_for_the_id_still_present() {
 }
 
 #[test]
+fn editor_duplicate_repair_logs_only_changes_from_the_first_old_status() {
+    for (keep_log, status) in [
+        (true, StageStatus::NotStarted),
+        (false, StageStatus::NotStarted),
+        (true, StageStatus::Done),
+    ] {
+        let (_dir, store, index) = fixture();
+        let id = index.roots()[2];
+        let path = DocPath::item(&id);
+        let log_path = DocPath::events(&id);
+        let (mut original, _) = load_item(&store, &id).unwrap();
+        let stages = &mut original.todo.as_mut().unwrap().stages;
+        let mut duplicate = stages[0].clone();
+        assert_eq!(stages[0].status, StageStatus::NotStarted);
+        duplicate.status = StageStatus::Done;
+        let mut unfinished = noted_core::Stage::new("Still open");
+        unfinished.id = "second".into();
+        stages.extend([duplicate, unfinished]);
+        fs::write(store.dir().join(path.as_str()), original.to_bytes()).unwrap();
+        if !keep_log {
+            store.delete(&log_path, Expect::Any, ACTOR).unwrap();
+        }
+        store.reconcile().unwrap();
+        let history = store.read(&log_path).unwrap();
+        let mut expected = store.preview_snapshot().unwrap();
+        let (mut draft, hash) = load_item(&store, &id).unwrap();
+        let stages = &mut draft.todo.as_mut().unwrap().stages;
+        stages.remove(1);
+        stages[0].status = status;
+        let stage = stages[0].id.clone();
+        save_edited_item(&store, &id, &draft.to_bytes(), hash, ACTOR)
+            .unwrap()
+            .unwrap();
+
+        let (saved, saved_hash) = load_item(&store, &id).unwrap();
+        assert_eq!(saved.todo, draft.todo);
+        expected.docs.insert(path, saved_hash);
+        expected.head += 1;
+        let current = store.read(&log_path).unwrap();
+        if status == StageStatus::NotStarted {
+            assert_eq!(current, history);
+        } else {
+            let (bytes, hash) = current.unwrap();
+            let appended = bytes.strip_prefix(history.unwrap().0.as_slice()).unwrap();
+            let records = events::parse(appended);
+            assert_eq!(records.len(), 1);
+            assert_eq!(
+                records[0].kind,
+                EventKind::Stage {
+                    stage,
+                    from: StageStatus::NotStarted,
+                    to: status
+                }
+            );
+            assert_eq!(appended, records[0].to_line().as_bytes());
+            expected.docs.insert(log_path, hash);
+            expected.head += 1;
+        }
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+    }
+}
+
+#[test]
 fn shared_stage_lock_checks_final_status_by_id_and_reports_names() {
     use noted_core::Stage;
     let (_dir, s, index) = fixture();
