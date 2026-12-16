@@ -5182,10 +5182,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     `/label-colors.css` linked after `/static/app.css`; `editor-glue.js` only where
     `Layout::editor` is set; `label_pill` with `l-NAME` only for a defined label with a colour;
     `sidebar` markup; `editor_field` markup as §10.3 "Editor field" says, with and without a
-    preview; `state_words` and `state_badge` for each `WorkState`; the timeline's sentences, day headings and folding for a log with each
-    event type, a removed stage, and a stage event beside a state event; each entry with its
-    actor, a `<time datetime>` and, for a stage or resource that still exists, a link to its
-    entry;
+    preview; `state_words` and `state_badge` for each `WorkState`; the timeline's sentences,
+    day headings and folding for a log with each event type, a removed stage, and a stage
+    event beside a state event; each entry with its actor, a `<time datetime>` and, for a
+    stage or resource that still exists, a link to its entry;
   * WP-110b (`tests/render.rs`): the fences of N2 (`rust`, `sh`, `julia`, `toml` highlighted,
     `nosuchlang` plain); past the page budget the rest of a block is plain inside the same
     `pre.syn-code`, and one budget covers body, stage notes and resource notes; ammonia keeps
