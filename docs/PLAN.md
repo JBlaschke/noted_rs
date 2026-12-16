@@ -1177,10 +1177,13 @@ WP-101a) · After: WP-100 at `c98f404`
 * Do: the index items of §5.4 (v1.2): `TodoSummary::{rank, waits_for}`, `current_stage` from
   `next_stage`, and `Index::{board, column_of, labels, labelled}` by D28 and D31: every todo
   on the board, each column's open half by rank and its closed half (done or cancelled) by
-  `updated`, newest first (Q9). `Index::apply` keeps them current.
+  `updated`, newest first, then by id, whatever the ranks (Q9); no caller is promised the
+  first place. `Index::apply` keeps them current.
 * Accept: the case "Index" of §11 in full: on `store-v12` the board and the label counts of
-  §11, ranked open cards before unranked ones and ties by id, the closed half by `updated`,
-  a closed todo that is reopened back in the open half at its rank, `waits_for` and `current_stage` for
+  §11, ranked open cards before unranked ones and ties by id, the closed half by `updated`
+  then id (rows of the same second and one dated in the future), a closed todo that is
+  reopened back in the open half at its rank (a cancelled one only when its stages derive
+  open), `waits_for` and `current_stage` for
   each todo, and `Index::apply` equal to `Index::build` after every step of a series.
 
 **WP-106a — Merge for schema 2** · Tier **H** · second review · wave 4 · After: WP-102a
