@@ -186,6 +186,102 @@ mod tests {
     }
 
     #[test]
+    fn doctor_replans_an_over_limit_raise_after_unjournaled_repair() {
+        let (_dir, store) = copied_store();
+        let path = DocPath::config();
+        let file = store.dir().join(path.as_str());
+        let mut config = at_limits(&store);
+        config.schema = crate::config::MIN_SCHEMA;
+        let repaired = config.to_bytes();
+        config.board.columns.push("extra".into());
+        std::fs::write(&file, config.to_bytes()).unwrap();
+        let before = store.preview_snapshot().unwrap();
+        super::super::tests::interleave(move || std::fs::write(file, repaired).unwrap());
+        let change = raise_schema(&store, "doctor").unwrap().unwrap();
+        assert_eq!(change.path, path);
+        config.board.columns.pop();
+        config.schema = SCHEMA;
+        let mut expected = before.docs;
+        expected.insert(path, Hash::of(&config.to_bytes()));
+        assert_eq!(store.preview_snapshot().unwrap().docs, expected);
+        // The only journal entries are the observed hand repair and its promotion.
+        assert_eq!(change.seq, before.head + 2);
+        assert_eq!(store.plan_head().unwrap(), change.seq);
+    }
+
+    #[test]
+    fn invalid_marker_plan_checks_other_paths_before_the_head() {
+        let (_dir, store) = copied_store();
+        let path = DocPath::config();
+        let mut config = at_limits(&store);
+        config.labels.insert("extra".into(), Default::default());
+        let (_, hash) = marker(&store).unwrap();
+        let doc = write_doc(path, Some(hash), config.to_bytes()).unwrap();
+        let other = DocPath::workflow("new").unwrap();
+        let proposal = write_doc(
+            other.clone(),
+            None,
+            b"name='new'\n[[stages]]\nname='stage'\n".to_vec(),
+        )
+        .unwrap();
+        let head = store.plan_head().unwrap();
+        let log = DocPath::events(&ItemId::generate());
+        store
+            .write(&log, b"other", Expect::Absent, "other")
+            .unwrap();
+        let plan = || {
+            commit(
+                &store,
+                Some(head),
+                vec![doc.clone(), proposal.clone()],
+                None,
+                "test",
+            )
+        };
+        let before = store.preview_snapshot().unwrap();
+        assert_eq!(plan().unwrap(), None);
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+        std::fs::write(store.dir().join(other.as_str()), b"hand edit").unwrap();
+        let before = store.preview_snapshot().unwrap();
+        assert!(
+            matches!(plan(),Err(OpError::Store(StoreError::Stale {path,current})) if path==other && current==Some(Hash::of(b"hand edit")))
+        );
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+    }
+
+    #[test]
+    fn identical_over_limit_marker_returns_its_change_but_comment_rewrite_refuses() {
+        let (_dir, store) = copied_store();
+        let path = DocPath::config();
+        let mut config = at_limits(&store);
+        config.board.columns.push("extra".into());
+        let bytes = config.to_bytes();
+        let prior = store.write(&path, &bytes, Expect::Any, "other").unwrap();
+        let write = |b: Vec<u8>| {
+            commit(
+                &store,
+                None,
+                vec![write_doc(path.clone(), prior.hash, b).unwrap()],
+                None,
+                "test",
+            )
+        };
+        let before = store.preview_snapshot().unwrap();
+        assert_eq!(write(bytes.clone()).unwrap().unwrap(), [prior.clone()]);
+        let commented = [bytes.as_slice(), b"# comment\n"].concat();
+        assert!(
+            matches!(write(commented.clone()),Err(OpError::Invalid(p)) if p[0].key=="board.columns")
+        );
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+        std::fs::write(store.dir().join(path.as_str()), &commented).unwrap();
+        let before = store.preview_snapshot().unwrap();
+        assert!(
+            matches!(write(bytes),Err(OpError::Store(StoreError::Stale {path:p,current})) if p==path && current==Some(Hash::of(&commented)))
+        );
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+    }
+
+    #[test]
     fn item_workflow_and_doctor_promotions_refuse_over_limit_markers_atomically() {
         let (_dir, store) = copied_store();
         let path = DocPath::config();
