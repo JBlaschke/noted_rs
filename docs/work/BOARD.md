@@ -117,7 +117,7 @@ it is merged and the gates pass on `main`.
 
 | Wave | Packages: author (reviewer) |
 |---|---|
-| ahead | WP-103 A#medium (Sonnet#high, merged) · WP-108a Sonnet#high (S#high, merged) · WP-108b A#medium (initial review Sonnet#high; closure S#high) |
+| ahead | WP-103 A#medium (Sonnet#high, merged) · WP-108a Sonnet#high (S#high, merged) · WP-108b A#medium (initial review Sonnet#high; closure S#high, merged) |
 | 1 | WP-101a² A#high (S#high) |
 | 2 | WP-101b² A#high (S#high) · WP-101c² A#high (S#high) |
 | 3 | WP-102a² A#high (S#high) · WP-102b² A#high (S#high) · WP-108d A#high |
@@ -138,6 +138,9 @@ Notes for M9 dispatch prompts:
 * Every prompt names the M9 rules of `PLAN.md` §4 and the conventions in `AGENTS.md`, the
   gates with `--locked`, and the package's row of "Final dispatch notes" in
   [`../review/m9-contract.md`](../review/m9-contract.md) ("Final check"), copied in.
+  For a tracker package, include its G-1…G-5 notes from the WP-100b section of that review:
+  todo eligibility on the projected tree, the node cap, native links and refresh, TUI
+  selection by id, and the T5-under-T1 fixture copy and progress assertions.
 * A package that reports a wrong declaration is not sent back to work around it: the
   orchestrator changes the contract and the skeleton, then the package continues.
 * The reviewer of a ² package gets the branch read-only, the contract sections and the
@@ -254,6 +257,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | Date | Decision |
 |---|---|
+| 2026-12-16 | **Merged locally:** WP-100b (`2b5a830`; independent D38 review on `main` at `6d2581d`) and WP-108b (`ccf2426`). At motion head `3556f0b`, Sol closed both remaining findings: 168 public-API cases, including 164 comparisons with Neovim and regression failures on the old code. Orchestrator: branch fmt/clippy/test/rustdoc passed (664 passed, 4 ignored); merged workspace fmt/clippy/test/rustdoc and pinned Rust 1.88 build passed (682 passed, 0 failed, 4 ignored). Clean worktrees removed; branches kept. WP-101a has the approved D38 declarations for core and both renderers in addition to its review fixes; WP-101b owns caller wiring and the children fragment. The graph and editor interfaces are not yet wired into the app. |
 | 2026-12-16 | WP-101a second review of `2c75bb8` (Sol#high): fix before merge. The skeleton author has S-1/S-2 (keep the v1.1 `ls --json` shape and prevent a valid labels event from panicking the old item page), S-3/S-4 (pass the label title style to the TUI panel and a zoned reference time to the activity timeline), and S-5 (adapter owners and private merge modules). For S-6 the skeleton adapter will carry the optional scalar rank and compare it for equality; WP-102a must retain the concurrent-edit regression when it enables typed ranks, and WP-106a must retain the scalar semantics. **Dispatch note for WP-111a and WP-115 (S-7):** keep selection rebuilding clock-free during `update`; do timed syntax highlighting in `draw` even when frame width stays the same. |
 | 2026-12-16 | WP-100b added D38 on `wp/100b`: `378b57f` is with an independent Sol reviewer on `review/100b`. The design shows at most eight child todos and an overflow link; zero local stages can still show parent/child navigation. Its motion-only follow-up `09814de` pins three Neovim examples. Sol's WP-108b closure at `f488fb2` verified register line identities, CRLF edits and the earlier word/column fixes, but found two failures: a counted `w` at the final empty line and `aw` on trailing blanks with no next word. Both are back with the Astra author. |
 | 2026-12-16 | Further checks on the merged WP-100/103/108a code on `main`: the locked workspace built with verified `rustc 1.88.0`, all seven `e2e_scenarios` passed, and the opt-in Chromium dashboard test passed at all six widths in light and dark, including the stale-draft and multi-tab checks. These results cover the merged baseline; WP-100b, WP-101a and WP-108b are still on their branches. |
