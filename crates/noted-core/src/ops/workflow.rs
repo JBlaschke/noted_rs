@@ -84,12 +84,13 @@ pub fn edit_workflow(
             let i = resolve(&stage)?;
             let mut rows = BTreeSet::new();
             for key in &needs {
-                if !rows.insert(resolve(key)?) {
-                    return Err(invalid(
-                        &format!("stages[{i}].needs"),
-                        "repeated prerequisite",
-                    ));
-                }
+                rows.insert(resolve(key)?);
+            }
+            if rows.len() != needs.len() {
+                return Err(invalid(
+                    &format!("stages[{i}].needs"),
+                    "repeated prerequisite",
+                ));
             }
             let mut used = ids.into_keys().collect();
             let stable_ids: Vec<_> = stages

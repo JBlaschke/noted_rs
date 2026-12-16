@@ -527,6 +527,34 @@ fn workflow_keys_use_the_observed_version_and_missing_targets_are_stale() {
 }
 
 #[test]
+fn workflow_set_needs_reports_missing_keys_before_duplicates() {
+    use StageKey::{Id, Row};
+    let (_dir, s) = fixture("store-basic");
+    let (mut workflow, original) = template(&s);
+    workflow.stages.truncate(2);
+    ops::save_workflow(&s, TEMPLATE, &workflow, Expect::Hash(original), ACTOR).unwrap();
+    let path = DocPath::workflow(TEMPLATE).unwrap();
+    let (_, hash) = template(&s);
+    assert_eq!(s.config().unwrap().schema, 1);
+
+    for missing in [Row(999), Id("gone".into())] {
+        for needs in [
+            vec![Row(1), Row(1), missing.clone()],
+            vec![missing.clone(), Row(1), Row(1)],
+        ] {
+            let edit = WorkflowEdit::SetNeeds {
+                stage: Row(0),
+                needs,
+            };
+            let error = refused(&s, || {
+                ops::edit_workflow(&s, TEMPLATE, edit, Expect::Hash(hash), ACTOR)
+            });
+            stale(error, path.clone(), Some(hash));
+        }
+    }
+}
+
+#[test]
 fn workflow_rejects_invalid_template_edits_before_promotion() {
     use StageKey::Row;
     let (_dir, s) = fixture("store-basic");
