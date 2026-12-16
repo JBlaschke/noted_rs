@@ -3323,16 +3323,17 @@ reference.
   `missing` and the id when there is no such item), an autolink shows its address once, any
   other link as `text (address)`.
 
-**Mock-ups (v1.2).** The fixture store, with the onboarding todo of `store-v12` (§11). Styles
-are not shown: the focused panel's border, `noted` and `›` are in the accent colour, the other
-borders, counts and the hint row dim.
+**Mock-ups (v1.2).** A store like the fixtures; the names and numbers are illustrations, and the
+snapshot tests are taken of the fixtures themselves (§11). Styles are not shown: the focused
+panel's border, `noted` and `›` are in the accent colour, the other borders, counts and the hint
+row dim.
 
 Tree, 120×40, after `:` and `todo` (the command section is open):
 
 ```text
  ╭ Tree 3 ──────────────────────────────────────╮╭ Cluster operations ────────────────────────────────────────────────╮
  │ › ▸ • Cluster operations          ▰▰▱▱▱ 8/15 ││ Everything about running the cluster.                              │
- │   ▾ • Reading list                           ││                                                                    │
+ │   ▸ • Reading list                           ││                                                                    │
  │     ○ Read the "Slurm accounting"… ▱▱▱▱▱ 0/1 ││ - → Onboarding of new users                                        │
  │                                              ││ - the next → Maintenance window in January                         │
  │                                              ││                                                                    │
@@ -3377,7 +3378,7 @@ Tree, 80×24:
 ```text
  ╭ Tree 3 ──────────────────────────────────╮╭ Cluster operations ────────────╮
  │ › ▸ • Cluster operations      ▰▰▱▱▱ 8/15 ││ Everything about running the   │
- │   ▾ • Reading list                       ││ cluster.                       │
+ │   ▸ • Reading list                       ││ cluster.                       │
  │     ○ Read the "Slurm accoun…  ▱▱▱▱▱ 0/1 ││                                │
  │                                          ││ - → Onboarding of new users    │
  │                                          ││ - the next → Maintenance       │
@@ -3406,7 +3407,7 @@ Tree, 40×12 (only the focused panel):
 ```text
 ╭ Tree 3 ──────────────────────────────╮
 │ › ▸ • Cluster operations  ▰▰▱▱▱ 8/15 │
-│   ▾ • Reading list                   │
+│   ▸ • Reading list                   │
 │     ○ Read the "Slurm…     ▱▱▱▱▱ 0/1 │
 │                                      │
 │                                      │
@@ -4385,6 +4386,143 @@ as a form post without JavaScript.
   `cargo test --workspace` on Linux and macOS; an `msrv` job with `cargo build --workspace` on
   Rust 1.88.
 
+**Changed (v1.2):** the tests of M9. The rules above hold; this says what is added and what
+changes.
+
+* **Fixture `tests/fixtures/store-v12/`** (WP-101; its README section lists the numbers below,
+  `crates/noted-core/tests/fixtures.rs` checks its paths and counts). A schema 2 store, written
+  by hand in canonical form, with no blob and no `.noted/`:
+  * `noted.toml`: `schema = 2`, name `Cluster board`, default workflow `simple`, `[board]
+    columns = ["todo", "doing", "blocked", "done"]`, the four definitions of §4.5 and `hpc`
+    (`#1d76db`, "High-performance computing").
+  * `workflows/simple.toml` as `noted init` writes it (no ids) and `workflows/onboarding.toml`,
+    the v1.2 example of §4.4.
+  * Nine items (short names; titles in quotes):
+
+    | Item | Kind, place | Labels, rank | Stages (status; needs) |
+    |---|---|---|---|
+    | N1 "Operations" | note, root | | |
+    | T1 "Onboard new user: A. Lovelace" | todo, under N1 | `doing`, `hpc`; `U` | from `onboarding`: Okta done, Slurm in progress (Okta), Mail not started (Okta, Slurm); a resource with a note of two lines |
+    | T2 "Onboard new user: G. Hopper" | todo, under N1 | `hpc`, `todo`; none | from `onboarding`, all not started |
+    | T3 "Rebuild the login node" | todo, under N1 | `blocked`, `doing`; `k` | Drain done (`zzzzzz`, dangling); Reinstall in progress (Test); Test not started (Reinstall) |
+    | T4 "Order spare disks" | todo, root | `blocked`, `hardware` | Quote blocked; Order not started (Quote) |
+    | T5 "Renew the TLS certificate" | todo, root | none | Done not started |
+    | T6 "Retire the old scratch file system" | todo, root | `done` | two stages, both done |
+    | T7 "Order a replacement PSU" | todo, root, `state = "cancelled"` | `todo` | Done not started |
+    | N2 "Runbook: Slurm" | note, root | `hpc`, `reading` | none; its body has fenced `rust`, `sh`, `julia`, `toml` and `nosuchlang` blocks |
+
+  * Stage notes of the three multi-line kinds of §4.2 rule 7: T1 Okta, a multi-line basic
+    string with a fenced `sh` block; T2 Slurm, a multi-line literal string (it holds `\`); T3
+    Test, an escaped basic string (it holds a `+++` line). T1 Slurm has a one-line note.
+  * Event logs for T1 (`created`, `stage` events, one `labels` event) and T3 (one event of an
+    unknown type, which readers skip).
+  * The numbers tests may rely on: 14 docs (1 config, 2 workflows, 9 items, 2 event logs). The
+    board: Unsorted T5; `todo` T2; `doing` T1, T3 (T3 also carries `blocked` and is drawn in
+    the first of its columns, D21); `blocked` T4; `done` T6; 1 cancelled. Labels in use:
+    `blocked` 2, `doing` 2, `done` 1, `hardware` 1 (not defined), `hpc` 3, `reading` 1 (not
+    defined), `todo` 2. Waiting stages: T1 Mail; T2 Slurm and Mail; T3 Reinstall and Test (a
+    cycle); T4 Order. T3's layout sets aside one edge: "Cycle: Reinstall needs Test". `noted
+    doctor` reports four things, all of T3: the dangling id, the cycle, the started waiting
+    stage Reinstall and the two column labels; it reports nothing else.
+  * `store-basic` and `store-damaged` stay schema 1 and unchanged; their numbers hold.
+* **Formats** (`noted-core`): `Item::parse(to_bytes(x)) == x` and the canonical bytes of every
+  `store-v12` file; the proptest of §11 generates `needs`, notes of several lines (with `"`,
+  `\`, `'`, `+++` lines and control characters), `rank` and labels; `StoreConfig` and
+  `Workflow` round trips; each rule of §4.4 that makes `Workflow::parse` fail; `instantiate`
+  maps `needs` and copies descriptions; reading never fails on a dangling need, a self need or
+  a cycle, and `validate` reports them (D21).
+* **Schema** (§4.7): opening, reading, indexing and syncing a copy of `store-basic` change no
+  byte of it; the first op that writes schema 2 content raises `schema` in the same batch, and
+  a stale `noted.toml` makes it write nothing; a v1.2 binary opens schemas 1 and 2; a config
+  with `schema = 3` is refused with the message of §4.7.
+* **Graph** (`noted-core`, pure): `layout` on a chain, a diamond, a long edge (its bends), two
+  separate parts, a cycle (the broken edge) and the T3 case; every edge joins neighbouring
+  layers through its bends; every stage is placed once; the result depends only on the input.
+  `effective_needs`, `waiting_for`, `cycles` and `closes_cycle` on the same cases, and
+  `next_stage` skips waiting stages.
+* **Ops**: `Waiting` for each status but `not_started`; `SetNeeds` sorts, dedupes and refuses an
+  unknown id, itself, more than `MAX_STAGE_NEEDS` and a cycle; `Remove` takes the stage out of
+  every `needs`; `set_labels` and `move_card` append one `labels` event, other ops none;
+  `move_card` writes one file, changes no stage and no state, ranks between the neighbours,
+  refuses a note, a cancelled todo and a label that is not a column, and gives `Stale` for an
+  anchor outside the column; `CardSlot::Rank` restores a rank exactly (Undo); `define_label`
+  and `set_columns` refuse more than their limits; `rename_label` and `delete_label` change
+  every carrier and `noted.toml` in one batch and write nothing when one of them is stale;
+  `board_init` on `store-basic` places every open todo by its work state, and a second run
+  writes nothing; `edit_workflow` gives ids on the first `needs` and leaves todos unchanged.
+* **Index**: `board` and `column_of` on `store-v12` give the numbers above; `labels` and
+  `labelled`; ranked cards before unranked ones, ties by id.
+* **Merge** (§7.3): `needs` merge as sets; a stage note merges by lines like a body; two
+  devices that each define a label, or each add a column, merge without a conflict; the same
+  label given two colours is a conflict that keeps the remote one and parks the local file; a
+  merge that makes a cycle is kept and read as §4.3 says; workflow stages merge by id; the
+  merge laws of §11 hold for readable schema 2 versions, and the result parses.
+* **Sync**: the three checks of `check_info` (§7.1): a server whose `max_schema` is below the
+  store's schema is refused before anything is written, with the message of §4.7; an `Info`
+  without `max_schema` counts as 1; when an op raised the schema since the last check, the
+  check runs again before a push.
+* **Highlighting** (`noted-highlight`): the language list and its aliases are pinned; fence
+  info strings resolve as §5.7 says; one sample per language gives the kinds a snapshot pins;
+  tokens from a resumed `LineState` equal those of a run from the start; past the budget and
+  over `HIGHLIGHT_MAX_LINE_BYTES` the text is plain and complete; the scope table maps each row
+  of §5.7. A test reads the workspace `Cargo.toml` and checks the `opt-level = 3` overrides of
+  §3. No test measures time.
+* **Dashboard** (`noted-server`, with `oneshot`): every route of the v1.2 table of §10.2 with
+  each answer it lists (status, redirect target, JSON shape); a stale card move and a stale
+  Undo are 409 and write nothing; `/label-colors.css`, its ETag and 304; `Color::ink` reaches
+  4.5:1 for every colour (proptest); the contrast test of §5.7 for every `--tok-*`; ammonia
+  keeps `syn-code` and the `syn-*` classes and drops any other class; every new page has the
+  CSP header of §10.1, no `style` attribute outside SVG presentation attributes, no `<script>`
+  without `src` and no `src` or stylesheet `href` to another origin; `editor-glue.js` is linked
+  only on pages with an editor field; an asset request with `br`, `gzip`, both, none and `q=0`
+  gets the right bytes, `Content-Encoding`, `Vary` and ETag; the hash-pin test of §3; the
+  tracker of T1 and T3 (nodes, links, the cycle line); the timeline's sentences and folding
+  for a log with each event type; a body save with an unchanged body keeps CR LF, a lone CR
+  and NUL, and a changed body is stored with LF only.
+* **Browser** (opt-in, `#[ignore]` as before; Chrome and Node): besides the checks of WP-84,
+  at 320, 390, 768 and 1280 px in light and dark: no CSP violation is reported on any page,
+  with the editor on and off; text typed into the editor is stored as typed; a title-only save
+  of a body with CR LF and NUL keeps both; a stale save shows the 409 page with the typed text;
+  with JavaScript off the edit page is the plain form; with touch emulation at 390 px the page
+  opens with the plain textarea and vim off; no horizontal scroll at 320 px; a card dragged to
+  another column is there after a reload, and Undo puts it back; "Move to" works with
+  JavaScript off; `:w` saves and `:q` with changes refuses. Safari is not covered (Q13).
+* **TUI**: the editor core is tested without a terminal, table-driven: each row is a start text
+  with the cursor, keys, and the expected text, cursor, mode and register; there are rows for
+  every entry of the vim table of §9 (with counts, operators over motions and text objects,
+  `.`, Visual) and of the table without vim. `Buffer::new(t).text() == t` for arbitrary `t`
+  (proptest, with CR, LF, CR LF, NUL and no final break); undo and redo of groups and the
+  history bounds; a paste turns CR LF and CR into LF; `HighlightCache` after any edit equals a
+  fresh run (proptest). `keymap`: no key has two actions in one view; every action of a view is
+  in its command section; typed words filter as §9 says. Board, Workflows and Item tests drive
+  `update` and check the `OpRequest`s (`MoveCard` with the shown hash, Undo with `Rank`,
+  `EditStages(SetNeeds)`, `EditWorkflow`, `SetCancelled`) and the messages for `Waiting`,
+  `StageCycle` and a stale move. The Board, Workflows and Item views get snapshots on
+  `store-v12` at 120×40, 80×24 and 40×12, coloured, plain and ASCII; the present snapshots keep
+  their stores.
+* **CLI**: each command of §6 for labels, the board, stage needs and texts and workflow stages,
+  with its `--json` form, on a copy of `store-v12` or `store-basic`.
+* **What changes in the present tests.** Where M9 changes what a page or a frame shows, the
+  assertions about markup, class names and frames change; those about status codes, stored
+  bytes, hashes and events stay, except where §10.2 changes a route's answer.
+  * `noted-tui`: all 71 snapshots change, since every frame gains panels and the status line
+    (the nine `architecture__frame_*`, the four `architecture__composer_*`, which now open in the
+    command section, `editor__composer_50x20`, `editor__preview_100x30` and
+    `editor__preview_style`, and those of `tree`, `todos`, `item`, `sync`, `search_help` and
+    `app`). A package that changes a snapshot looks at it and says so in its report. The tests
+    `frame_sizes_and_styles`, `palette_replays_view_keys_and_the_editor_owns_input` and
+    `view_hints_are_bound_and_survive_messages` (`tests/architecture.rs`) keep what they check
+    with the command section in place of the palette and the hint row. `tests/editor.rs`
+    keeps every check; since the editor now opens in vim's Normal mode, its tests that type text
+    either press `i` first or set `[ui] vim = false`, and `escape_offers_save_discard_and_keep_
+    editing` runs without vim (with vim, `:q` refuses as §9 says).
+  * `noted-server`: `tests/board.rs` (columns by label, no card button, the moves),
+    `tests/tree_items.rs` (pills, the item page's sections and sidebar),
+    `tests/todos_workflows.rs` (the stage handlers in `pages::stages`, the workflow form with
+    `stage_id`), `tests/render.rs` (highlighted code), `tests/browser.mjs` and
+    `tests/shots.mjs`.
+  * `noted-core` and the rest: `BoardState` becomes `WorkState` (WP-101), with no other change.
+
 ---------------------------------------------------------------------------------------------------
 
 ## 12. Open questions for the owner
@@ -4393,11 +4531,16 @@ Each has a default so that work is not blocked. Changing one later costs most wh
 
 | # | Question | Default used | Cost of changing later |
 |---|---|---|---|
-| Q1 | Are stages checklist steps of a todo, or kanban columns an item moves through? | checklist steps (D6, D7). **Answered 2026-12-15:** still checklist steps; the board's columns are the todo states (D24), and stage columns are a later package (WP-90) | high: model, both UIs |
+| Q1 | Are stages checklist steps of a todo, or kanban columns an item moves through? | checklist steps (D6, D7). **Answered 2026-12-15:** still checklist steps; the board's columns are the todo states (D24), and stage columns are a later package (WP-90). **Changed (v1.2):** still checklist steps, now with dependencies (D29); the board's columns are labels (D28), not states, and WP-90 is withdrawn. Closed | high: model, both UIs |
 | Q2 | Must the phone work offline, or is online use of the server's dashboard enough? | online only; offline is WP-73 | medium: adds a service worker and a browser-side store |
 | Q3 | One shared store per server, or separate stores per user? | one store, several sign-ins (D17) | medium: routing and auth |
 | Q4 | Flat `items/<id>.md`, or directories that mirror the tree? | flat (D3), plus an export command | high: store, sync, links |
 | Q5 | Is losing comments inside front matter on rewrite acceptable? | yes (D4) | low |
-| Q6 | Should the TUI edit bodies itself, or is `$EDITOR` enough? | `$EDITOR`. **Answered 2026-12-15:** the TUI edits bodies itself and keeps `$EDITOR` (D25) | low: add a text-area widget |
+| Q6 | Should the TUI edit bodies itself, or is `$EDITOR` enough? | `$EDITOR`. **Answered 2026-12-15:** the TUI edits bodies itself and keeps `$EDITOR` (D25). **Changed (v1.2):** with its own editor and vim keys (D34), which also edits stage texts, resource notes and stage descriptions. Closed | low: add a text-area widget |
 | Q7 | Should the Ticket Tracker's `AGENTS.md` style guide be copied into this public repository? | not copied (it is in a private repository); `AGENTS.md` here was written for this project | none: replace the "Code style" section |
 | Q8 | Is a Julia package wanted at all? | optional, last (WP-72) | none |
+| Q9 | Should finished todos stay on the board? | yes: a todo stays in the column its labels give it, finished or not; only cancelled todos are left out and counted (D28). A column draws `BOARD_COLUMN_CARDS` cards, then "N more" | low: a filter on the board query |
+| Q10 | Is it acceptable that a store stops opening in v1.1 once a v1.2 feature is used in it? | yes: the first label definition, board column, stage dependency or note of several lines raises the store to schema 2, and v1.1 binaries then stop with a plain message; the server is updated first, then every device (§4.7) | medium: a third schema with a down-conversion |
+| Q11 | Are the 16 languages of §5.7 enough? | yes: both editors, the preview and the saved pages colour those 16 and leave other fences plain | low: a row in the list of §5.7 and a rebuild of the bundle, which grows |
+| Q12 | Is one step of undo enough for the board? | yes: the message after a move has Undo; there is no history of moves, and label changes elsewhere have no undo | low: a move history in the browser |
+| Q13 | Does the browser editor work in Safari on macOS and on an iPhone? **The owner checks this before the release** (D35, §10.3). | assumed yes; it was checked in Chrome and Firefox only | medium: the light-DOM mount of D35 with a nonce per response, a weaker CSP |
