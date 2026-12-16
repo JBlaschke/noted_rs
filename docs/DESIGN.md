@@ -2205,7 +2205,9 @@ raise are added there once, for every op that goes through it.
   * *The gap rule.* With neighbours `(l, il)` and `(r, ir)` (either may be missing), the op
     tries, in this order, `PosKey::between(l, r)`, `l` and `r`, and takes the first key `k`
     for which `(l, il) < (k, id) < (r, ir)` holds in the `(rank, id)` order; a missing
-    neighbour imposes nothing. If none fits, the op refuses with `NoRank { before, after }`,
+    neighbour imposes nothing. If none of those three fits, it tries the least key above `l`
+    (`l` followed by `0`, or `0` if there is no lower neighbour) against the same bounds.
+    If that does not fit either, the op refuses with `NoRank { before, after }`,
     each the id of that neighbour or `None` where there is none, and writes nothing. It
     happens with tied ranks `(U, id1)`, `(U, id2)` and an id outside `id1 .. id2`, with
     adjacent keys such as `A` and `A0` and ids that do not fit, and at the top of a column
@@ -5986,7 +5988,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     neighbour puts `a` in the batch once; an open card `Before` or `After` itself is `Invalid`
     and writes nothing; a module test of the private planning loop gives `Stale` after
     `MAX_PLAN_ATTEMPTS` plans when the head moves on every plan; the gap rule, including tied ranks `(U, id1)`, `(U, id2)` with an id outside them
-    (`NoRank` naming both) and adjacent keys; a column whose only ranked card is `(0, id1)`
+    (`NoRank` naming both) and adjacent keys; when neither endpoint fits by id, the gap
+    from `A` to `A00` uses `A0`, and the gap above `00` uses `0`; a column whose only ranked card is `(0, id1)`
     and a card `id2 > id1` moved to `Top` and to `Before(id1)`: `NoRank { before: None,
     after: Some(id1) }`, and neither card nor any event log is written; after `id1` is moved
     to `End` the same drop fits; `CardSlot::Rank` restores a rank exactly (Undo);

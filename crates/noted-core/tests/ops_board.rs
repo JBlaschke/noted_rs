@@ -369,6 +369,29 @@ fn tied_and_adjacent_keys_use_ids_or_refuse_without_rebalancing() {
 }
 
 #[test]
+fn finite_prefix_gaps_use_the_least_successor_after_both_endpoint_ids_fail() {
+    for (left, right, expected) in [(Some("A"), "A00", "A0"), (None, "00", "0")] {
+        let (_dir, s) = fixture("store-v12");
+        edit(&s, id(3), |i| {
+            i.todo.as_mut().unwrap().rank = left.and_then(key)
+        });
+        edit(&s, id(1), |i| i.todo.as_mut().unwrap().rank = key(right));
+        let seen = Seen::new(&s);
+        let card = id(2);
+        let log = bytes(&s, &DocPath::events(&card));
+        seen.drop(&s, card, Some("doing"), CardSlot::Before(id(1)))
+            .unwrap();
+        assert_eq!(rank(&s, card), key(expected));
+        writes(
+            &s,
+            seen.seq,
+            vec![DocPath::item(&card), DocPath::events(&card)],
+        );
+        assert_labels(&s, card, &log, &["doing"], &["todo"]);
+    }
+}
+
+#[test]
 fn unranked_anchors_mean_after_last_ranked() {
     let (_dir, s) = fixture("store-v12");
     let a = id(2);

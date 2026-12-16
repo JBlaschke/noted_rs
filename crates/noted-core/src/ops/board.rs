@@ -100,15 +100,20 @@ fn assign_rank(item: &mut Item, window: &PositionWindow) -> Result<(), OpError> 
             left.is_none_or(|(k, i)| (k, *i) < candidate)
                 && right.is_none_or(|(k, i)| candidate < (k, *i))
         })
+        .cloned()
+        // The midpoint avoids trailing zeroes; a finite interval can contain only
+        // such keys. Allow enough bytes for the immediate successor of the lower key.
+        .or_else(|| window.least_key(item.id, 1 + lo.map_or(0, |k| k.as_str().len())))
         .ok_or_else(|| OpError::NoRank {
             before: left.map(|s| s.1),
             after: right.map(|s| s.1),
         })?;
-    todo(item)?.rank = Some(rank.clone());
+    let key_len = rank.as_str().len();
+    todo(item)?.rank = Some(rank);
     item.normalize();
     let size = item.to_bytes().len();
     if size > MAX_DOC_BYTES as usize {
-        let budget = (MAX_DOC_BYTES as usize).saturating_sub(size - rank.as_str().len());
+        let budget = (MAX_DOC_BYTES as usize).saturating_sub(size - key_len);
         let shorter = window
             .least_key(item.id, budget)
             .ok_or_else(|| invalid("rank", "no fitting rank within the item size limit"))?;
