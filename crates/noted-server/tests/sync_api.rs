@@ -74,6 +74,29 @@ async fn schema_header_is_checked_after_auth_on_every_raised_api_route() {
     send(&app, bad_token(), "", 401).await;
     let info: Info = json(send(&app, auth("GET", "/api/v1/info"), "", 200).await).await;
     assert_eq!((info.schema, info.max_schema), (1, 2));
+    for values in [&["1"][..], &["two"], &["0", "0"]] {
+        let mut req = auth("GET", "/api/v1/info");
+        for value in values {
+            req = req.header("Noted-Schema", *value);
+        }
+        send(&app, req, "", 200).await;
+    }
+    send(&app, bad_token().header("Noted-Schema", "0"), "", 401).await;
+    let denied: ErrorBody = json(
+        send(
+            &app,
+            auth("GET", "/api/v1/info").header("Noted-Schema", "0"),
+            "",
+            400,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(denied.error.code, "schema_required");
+    assert_eq!(
+        denied.error.message,
+        "this store has schema 1; update noted to sync it"
+    );
     let mut workflow = noted_core::Workflow::simple();
     workflow.stages[0].id = Some("done".into());
     noted_core::ops::save_workflow(
@@ -100,6 +123,7 @@ async fn schema_header_is_checked_after_auth_on_every_raised_api_route() {
     ] {
         for values in [
             &[][..],
+            &["0"],
             &["1"],
             &["two"],
             &[""],

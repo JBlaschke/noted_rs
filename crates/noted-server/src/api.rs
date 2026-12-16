@@ -37,9 +37,7 @@ pub async fn require_schema(
     .unwrap_or(noted_core::config::MIN_SCHEMA);
     if supported < noted_core::config::SCHEMA {
         match state.blocking(|store, _| store.config()).await {
-            Ok(config)
-                if config.schema > noted_core::config::MIN_SCHEMA && config.schema > supported =>
-            {
+            Ok(config) if config.schema > supported => {
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(ErrorBody {
