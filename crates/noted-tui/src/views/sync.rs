@@ -56,6 +56,10 @@ impl SyncState {
         Some(&self.status.as_ref()?.parked.get(self.selected)?.id)
     }
 
+    pub(crate) fn can_act_on_selection(&self) -> bool {
+        self.selected_id().is_some() && self.conflict_job.is_none()
+    }
+
     fn conflict(&mut self, id: String, action: ConflictAction) -> Vec<Effect> {
         if self.conflict_job.is_some() {
             return vec![];
