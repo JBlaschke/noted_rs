@@ -159,12 +159,18 @@ fn plan_carriers(
     actor: &str,
 ) -> Result<Vec<BatchDoc>, OpError> {
     let path = DocPath::config();
+    let mut scanned = Vec::new();
+    store.visit_items(|path, doc| {
+        let (bytes, hash) = doc?;
+        scanned.push((path, bytes, hash));
+        Ok(())
+    })?;
+
     let mut carriers = Vec::new();
     let mut collision = to.is_some_and(|name| {
         config.labels.contains_key(name) || config.board.columns.iter().any(|c| c == name)
     });
-    store.visit_items(|path, doc| {
-        let (bytes, hash) = doc?;
+    for (path, bytes, hash) in scanned {
         if let Ok(item) = Item::parse(&bytes)
             && path.item_id() == Some(item.id)
         {
@@ -173,8 +179,7 @@ fn plan_carriers(
                 carriers.push((item, hash));
             }
         }
-        Ok(())
-    })?;
+    }
     if let Some(to) = to
         && collision
     {
@@ -202,6 +207,7 @@ fn plan_carriers(
     } else {
         dependency(path, hash)
     }];
+    let mut read = store.doc_reader(true);
     for (original, hash) in carriers {
         let mut item = original.clone();
         item.tags.retain(|t| t != from);
@@ -209,8 +215,8 @@ fn plan_carriers(
         item.updated = change_time();
         let before = original.todo.as_ref().map(|t| (t.state, t.derived_state()));
         let events = state_event(before, &item).into_iter().collect();
-        docs.extend(prepare(
-            store,
+        docs.extend(prepare_with_reader(
+            &mut read,
             &mut item,
             Some((&original, hash)),
             events,
