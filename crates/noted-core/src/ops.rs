@@ -286,13 +286,39 @@ fn write_doc(path: DocPath, expected: Option<Hash>, bytes: Vec<u8>) -> Result<Ba
 fn prepare(
     store: &Store,
     item: &mut Item,
-    expected: Option<Hash>,
-    kinds: Vec<EventKind>,
+    old: Option<(&Item, Hash)>,
+    mut kinds: Vec<EventKind>,
     actor: &str,
     window: Option<&PositionWindow>,
 ) -> Result<Vec<BatchDoc>, OpError> {
     item.normalize();
     validate_item(item)?;
+    let expected = old.map(|(_, hash)| hash);
+    let original = old.map(|(item, _)| item);
+    if let Some(todo) = &mut item.todo {
+        let previous = original.and_then(|i| i.todo.as_ref());
+        if let Some(previous) = previous {
+            clear_removed_stage_needs(previous, todo);
+        }
+        check_stages(previous, todo)?;
+    }
+    if let Some(original) = original
+        && original.tags != item.tags
+    {
+        let before: BTreeSet<_> = original
+            .tags
+            .iter()
+            .filter(|s| crate::item::is_tag(s))
+            .cloned()
+            .collect();
+        let after: BTreeSet<_> = item.tags.iter().cloned().collect();
+        if before != after {
+            kinds.push(EventKind::Labels {
+                added: after.difference(&before).cloned().collect(),
+                removed: before.difference(&after).cloned().collect(),
+            });
+        }
+    }
     let mut bytes = item.to_bytes();
     if bytes.len() as u64 > MAX_DOC_BYTES
         && let Some(window) = window
@@ -333,8 +359,76 @@ fn prepare(
     Ok(writes)
 }
 
-fn apply(store: &Store, docs: &[BatchDoc], actor: &str) -> Result<Vec<Change>, OpError> {
-    commit(store, None, docs, actor)?.ok_or_else(|| {
+// Match retained stages by the first old row with their id, as check_change does.
+fn first_stages_by_id(todo: &Todo) -> BTreeMap<&str, &Stage> {
+    let mut stages = BTreeMap::new();
+    for stage in &todo.stages {
+        stages.entry(stage.id.as_str()).or_insert(stage);
+    }
+    stages
+}
+
+fn clear_removed_stage_needs(old: &Todo, new: &mut Todo) {
+    fn id(stage: &Stage) -> &str {
+        &stage.id
+    }
+    if old.stages.iter().map(id).eq(new.stages.iter().map(id)) {
+        return;
+    }
+    let mut removed: BTreeSet<_> = old.stages.iter().map(id).collect();
+    for stage in &new.stages {
+        removed.remove(stage.id.as_str());
+    }
+    if removed.is_empty() {
+        return;
+    }
+
+    let previous = first_stages_by_id(old);
+    for stage in &mut new.stages {
+        if let Some(before) = previous.get(stage.id.as_str()) {
+            let inherited: BTreeSet<_> = before
+                .needs
+                .iter()
+                .filter(|id| removed.contains(id.as_str()))
+                .collect();
+            // Leave a newly added reference to a missing stage for the transition check.
+            stage.needs.retain(|id| !inherited.contains(id));
+        }
+    }
+}
+
+fn check_stages(old: Option<&Todo>, new: &Todo) -> Result<(), OpError> {
+    use crate::graph::Refusal;
+    let name = |id: String| {
+        new.stages
+            .iter()
+            .find(|s| s.id == id)
+            .map_or(id, |s| s.name.clone())
+    };
+    crate::graph::check_change(old, new).map_err(|error| match error {
+        Refusal::Waiting { stage, waits_for } => OpError::Waiting {
+            stage: name(stage),
+            waits_for: waits_for.into_iter().map(name).collect(),
+        },
+        Refusal::Cycle { stages } => OpError::StageCycle {
+            stages: stages.into_iter().map(name).collect(),
+        },
+        Refusal::UnknownNeed { stage, need } => invalid(
+            &format!("todo.stages[{stage}].needs"),
+            format!("invalid prerequisite {need}"),
+        ),
+        Refusal::TooManyNeeds { stage } => invalid(
+            &format!("todo.stages[{stage}].needs"),
+            format!(
+                "at most {} distinct prerequisites are allowed",
+                crate::limits::MAX_STAGE_NEEDS
+            ),
+        ),
+    })
+}
+
+fn apply(store: &Store, docs: Vec<BatchDoc>, actor: &str) -> Result<Vec<Change>, OpError> {
+    commit(store, None, docs, None, actor)?.ok_or_else(|| {
         StoreError::Io(std::io::Error::other(
             "unfenced batch unexpectedly invalidated",
         ))
@@ -345,23 +439,25 @@ fn apply(store: &Store, docs: &[BatchDoc], actor: &str) -> Result<Vec<Change>, O
 fn commit(
     store: &Store,
     head: Option<u64>,
-    docs: &[BatchDoc],
+    mut docs: Vec<BatchDoc>,
+    observed_config: Option<&[u8]>,
     actor: &str,
 ) -> Result<Option<Vec<Change>>, StoreError> {
+    schema::raise(store, &mut docs, observed_config)?;
     #[cfg(test)]
     tests::run_before_commit();
-    store.apply_batch(head, docs, actor)
+    store.apply_batch(head, &docs, actor)
 }
 
 fn save(
     store: &Store,
     item: &mut Item,
-    expected: Option<Hash>,
+    old: (&Item, Hash),
     kinds: Vec<EventKind>,
     actor: &str,
 ) -> Result<Change, OpError> {
-    let writes = prepare(store, item, expected, kinds, actor, None)?;
-    apply(store, &writes, actor)?
+    let writes = prepare(store, item, Some(old), kinds, actor, None)?;
+    apply(store, writes, actor)?
         .into_iter()
         .next()
         .ok_or(OpError::NotFound(item.id))
@@ -375,11 +471,12 @@ fn change(
     edit: impl FnOnce(&mut Item) -> Result<Option<EventKind>, OpError>,
 ) -> Result<Change, OpError> {
     let (mut item, hash) = checked_item(store, id, expect)?;
+    let original = item.clone();
     let before = item.todo.as_ref().map(|t| (t.state, t.derived_state()));
     item.updated = change_time();
     let mut kinds: Vec<_> = edit(&mut item)?.into_iter().collect();
     kinds.extend(state_event(before, &item));
-    save(store, &mut item, Some(hash), kinds, actor)
+    save(store, &mut item, (&original, hash), kinds, actor)
 }
 
 fn change_time() -> jiff::Timestamp {
@@ -639,13 +736,14 @@ fn tree_dependencies(
 fn tree_commit(
     store: &Store,
     actor: &str,
-    mut plan: impl FnMut(&Index) -> Result<Vec<BatchDoc>, OpError>,
+    mut plan: impl FnMut(&Index, &mut Option<Vec<u8>>) -> Result<Vec<BatchDoc>, OpError>,
 ) -> Result<Vec<Change>, OpError> {
     loop {
         let head = store.plan_head()?;
         let live = Index::build(store)?;
-        let docs = plan(&live)?;
-        if let Some(changes) = commit(store, Some(head), &docs, actor)? {
+        let mut config = None;
+        let docs = plan(&live, &mut config)?;
+        if let Some(changes) = commit(store, Some(head), docs, config.as_deref(), actor)? {
             return Ok(changes
                 .into_iter()
                 .filter(|c| c.path.kind() == crate::path::DocKind::Item)
@@ -662,7 +760,7 @@ pub fn create_item(
     actor: &str,
 ) -> Result<(ItemId, Change), OpError> {
     let id = ItemId::generate();
-    let mut changes = tree_commit(store, actor, |live| {
+    let mut changes = tree_commit(store, actor, |live, observed| {
         let (parent, window) = current_placement(store, live, index, id, new.place)?;
         let position = gap(id, window.left.as_ref(), window.right.as_ref())?;
         let mut docs = tree_dependencies(live, id, parent, true);
@@ -681,6 +779,7 @@ pub fn create_item(
                         }
                     })?;
                     docs.push(dependency(path, hash));
+                    *observed = Some(bytes);
                     config.todo.default_workflow
                 }
             };
@@ -767,7 +866,7 @@ pub fn save_edited_item(
     }
     if Hash::of(bytes) == expected {
         validate_item(&original)?;
-        apply(store, &[dependency(DocPath::item(id), expected)], actor)?;
+        apply(store, vec![dependency(DocPath::item(id), expected)], actor)?;
         return Ok(None);
     }
     let mut edited = Item::parse(bytes).map_err(|e| invalid("document", e))?;
@@ -777,13 +876,13 @@ pub fn save_edited_item(
     let events = editor_events(&original, &edited);
     edited.updated = jiff::Timestamp::now();
     if edited.parent != original.parent {
-        let mut changes = tree_commit(store, actor, |live| {
+        let mut changes = tree_commit(store, actor, |live, _| {
             check_parent(live, *id, edited.parent)?;
             let mut docs = tree_dependencies(live, *id, edited.parent, false);
             docs.extend(prepare(
                 store,
                 &mut edited,
-                Some(expected),
+                Some((&original, expected)),
                 events.clone(),
                 actor,
                 None,
@@ -792,20 +891,16 @@ pub fn save_edited_item(
         })?;
         return changes.pop().map(Some).ok_or(OpError::NotFound(*id));
     }
-    save(store, &mut edited, Some(expected), events, actor).map(Some)
+    save(store, &mut edited, (&original, expected), events, actor).map(Some)
 }
 
 fn editor_events(original: &Item, edited: &Item) -> Vec<EventKind> {
     let mut kinds = Vec::new();
     if let (Some(old), Some(new)) = (&original.todo, &edited.todo) {
-        let statuses: BTreeMap<_, _> = old
-            .stages
-            .iter()
-            .map(|s| (s.id.as_str(), s.status))
-            .collect();
+        let previous = first_stages_by_id(old);
         for s in &new.stages {
-            if let Some(&from) = statuses.get(s.id.as_str()) {
-                kinds.extend(stage_event(&s.id, from, s.status));
+            if let Some(before) = previous.get(s.id.as_str()) {
+                kinds.extend(stage_event(&s.id, before.status, s.status));
             }
         }
         kinds.extend(state_event(Some((old.state, old.derived_state())), edited));
@@ -841,7 +936,7 @@ pub fn move_item(
     actor: &str,
 ) -> Result<Change, OpError> {
     let (original, hash) = checked_item(store, id, expect)?;
-    let mut changes = tree_commit(store, actor, |live| {
+    let mut changes = tree_commit(store, actor, |live, _| {
         let mut item = original.clone();
         let (parent, window) = current_placement(store, live, index, *id, to)?;
         let position = gap(*id, window.left.as_ref(), window.right.as_ref())?;
@@ -861,7 +956,7 @@ pub fn move_item(
         docs.extend(prepare(
             store,
             &mut item,
-            Some(hash),
+            Some((&original, hash)),
             kinds,
             actor,
             Some(&window),
@@ -899,6 +994,7 @@ fn affected(
 }
 
 struct ReparentChild {
+    original: Item,
     item: Item,
     hash: Hash,
     budget: usize,
@@ -949,7 +1045,7 @@ pub fn delete_item(
     actor: &str,
 ) -> Result<Vec<Change>, OpError> {
     let expected = affected(index, *id, mode)?;
-    tree_commit(store, actor, |live| {
+    tree_commit(store, actor, |live, _| {
         for (key, hash) in &expected {
             let path = DocPath::item(key);
             let actual = match live.get(key) {
@@ -983,6 +1079,7 @@ pub fn delete_item(
             for (_, child) in siblings(live, Some(*id), *id) {
                 let hash = expected[&child];
                 let (mut item, _) = checked_item(store, &child, Expect::Hash(hash))?;
+                let original = item.clone();
                 check_parent(live, child, root.parent)?;
                 item.parent = root.parent;
                 item.updated = jiff::Timestamp::now();
@@ -999,6 +1096,7 @@ pub fn delete_item(
                 validate_item(&item)?;
                 let budget = key_budget(&item, item.to_bytes().len());
                 children.push(ReparentChild {
+                    original,
                     item,
                     hash,
                     budget,
@@ -1011,7 +1109,7 @@ pub fn delete_item(
                 writes.extend(prepare(
                     store,
                     &mut child.item,
-                    Some(child.hash),
+                    Some((&child.original, child.hash)),
                     child.kinds,
                     actor,
                     None,
@@ -1203,7 +1301,7 @@ pub fn save_workflow(
     let bytes = workflow.to_bytes();
     Workflow::parse(&bytes).map_err(|e| invalid("workflow", e))?;
     let doc = write_doc(path, current, bytes)?;
-    apply(store, &[doc], actor)?
+    apply(store, vec![doc], actor)?
         .into_iter()
         .next()
         .ok_or_else(|| StoreError::Io(std::io::Error::other("missing workflow change")).into())
@@ -1346,6 +1444,154 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path(), "operations").unwrap();
         (dir, store)
+    }
+
+    #[test]
+    fn raised_item_edit_allows_marker_rename_but_rechecks_schema_under_lock() {
+        let (_dir, store) = setup();
+        let id = add(&store, None);
+        let (mut item, hash) = load_item(&store, &id).unwrap();
+        item.todo.as_mut().unwrap().stages[0].note = Some("line\nnext".into());
+        save_edited_item(&store, &id, &item.to_bytes(), hash, "editor").unwrap();
+        let mut config = store.config().unwrap();
+        assert_eq!(config.schema, crate::config::SCHEMA);
+        let marker = DocPath::config();
+        let path = DocPath::item(&id);
+        let edit_title = |title: &str, hash| {
+            update_item(
+                &store,
+                &id,
+                ItemPatch {
+                    title: Some(title.into()),
+                    ..Default::default()
+                },
+                Expect::Hash(hash),
+                "editor",
+            )
+        };
+
+        let mut expected = store.preview_snapshot().unwrap();
+        let hash = expected.docs[&path];
+        config.name = "renamed".into();
+        let renamed = config.to_bytes();
+        expected.docs.insert(marker.clone(), Hash::of(&renamed));
+        let writer = store.clone();
+        interleave(move || {
+            writer
+                .write(&DocPath::config(), &renamed, Expect::Any, "other")
+                .unwrap();
+        });
+        let change = edit_title("new title", hash).unwrap();
+        let (saved, hash) = load_item(&store, &id).unwrap();
+        assert_eq!(saved.title, "new title");
+        assert_eq!(change.hash, Some(hash));
+        expected.docs.insert(path, hash);
+        expected.head += 2;
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+
+        // A hand edit bypasses schema monotonicity and does not move the journal head.
+        // Admission must still compare the item with the marker now on disk.
+        config.schema = crate::config::MIN_SCHEMA;
+        let lowered = config.to_bytes();
+        let file = store.dir().join(marker.as_str());
+        expected.docs.insert(marker, Hash::of(&lowered));
+        interleave(move || std::fs::write(file, lowered).unwrap());
+        assert!(
+            matches!(edit_title("refused",hash), Err(OpError::Store(StoreError::NeedsSchema{path})) if path==DocPath::item(&id))
+        );
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+    }
+
+    #[test]
+    fn stale_marker_refuses_first_item_raise_including_its_event() {
+        let (_dir, store) = setup();
+        let id = add(&store, None);
+        let (mut item, hash) = load_item(&store, &id).unwrap();
+        item.tags = vec!["work".into()];
+        item.todo.as_mut().unwrap().stages[0].note = Some("line\nnext".into());
+        let path = DocPath::config();
+        let (mut config, config_hash) = load_config(&store).unwrap();
+        config.name = "other".into();
+        let changed = config.to_bytes();
+        let writer = store.clone();
+        let mut before = store.preview_snapshot().unwrap();
+        before.docs.insert(path.clone(), Hash::of(&changed));
+        interleave(move || {
+            writer
+                .write(
+                    &DocPath::config(),
+                    &changed,
+                    Expect::Hash(config_hash),
+                    "other",
+                )
+                .unwrap();
+        });
+        let error = save_edited_item(&store, &id, &item.to_bytes(), hash, "editor").unwrap_err();
+        assert!(
+            matches!(error, OpError::Store(StoreError::Stale{ path: p, current }) if p == path && current == Some(before.docs[&path]))
+        );
+        before.head += 1;
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+    }
+
+    #[test]
+    fn doctor_replans_on_changed_marker_or_scanned_document() {
+        let (_dir, store) = setup();
+        let workflow = DocPath::workflow("simple").unwrap();
+        let mut raw = store.read(&workflow).unwrap().unwrap().0;
+        let original = raw.clone();
+        raw.extend_from_slice(b"needs=[]\n");
+        std::fs::write(store.dir().join(workflow.as_str()), &raw).unwrap();
+        let mut before = store.preview_snapshot().unwrap();
+        let file = store.dir().join(workflow.as_str());
+        before.docs.insert(workflow, Hash::of(&original));
+        interleave(move || std::fs::write(file, original).unwrap());
+        // The head did not move; only the collected document's hash invalidates the plan.
+        assert_eq!(raise_schema(&store, "doctor").unwrap(), None);
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+
+        let path = DocPath::config();
+        let raw = String::from_utf8(store.read(&path).unwrap().unwrap().0).unwrap();
+        let raw = format!("{raw}\n[labels.old]\n");
+        let file = store.dir().join(path.as_str());
+        std::fs::write(&file, &raw).unwrap();
+        let edit = raw.replace("labels.old", "labels.new");
+        let expected = edit.replace("schema = 1", "schema = 2");
+        interleave(move || std::fs::write(file, edit).unwrap());
+        assert_eq!(raise_schema(&store, "doctor").unwrap().unwrap().path, path);
+        before.docs.insert(path, Hash::of(expected.as_bytes()));
+        assert_eq!(store.preview_snapshot().unwrap().docs, before.docs);
+    }
+
+    #[test]
+    fn doctor_stops_after_max_plan_attempts_with_only_the_competing_writes() {
+        use crate::limits::MAX_PLAN_ATTEMPTS;
+        fn move_head(store: Store, log: DocPath, attempt: usize) {
+            interleave(move || {
+                store
+                    .write(&log, attempt.to_string().as_bytes(), Expect::Any, "other")
+                    .unwrap();
+                if attempt < MAX_PLAN_ATTEMPTS {
+                    move_head(store, log, attempt + 1);
+                }
+            });
+        }
+        let (_dir, store) = setup();
+        let path = DocPath::config();
+        let mut raw = store.read(&path).unwrap().unwrap().0;
+        raw.extend_from_slice(b"\n[board]\n");
+        std::fs::write(store.dir().join(path.as_str()), &raw).unwrap();
+        let log = DocPath::events(&ItemId::generate());
+        let mut before = store.preview_snapshot().unwrap();
+        move_head(store.clone(), log.clone(), 1);
+        assert!(
+            matches!(raise_schema(&store,"doctor"),Err(OpError::Store(StoreError::Stale{path:p,current})) if p==path && current==Some(Hash::of(&raw)))
+        );
+        before
+            .docs
+            .insert(log, Hash::of(MAX_PLAN_ATTEMPTS.to_string().as_bytes()));
+        before.head += MAX_PLAN_ATTEMPTS as u64;
+        assert_eq!(store.preview_snapshot().unwrap(), before);
     }
 
     fn add(store: &Store, parent: Option<ItemId>) -> ItemId {

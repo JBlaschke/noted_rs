@@ -55,6 +55,425 @@ fn log(s: &Store, id: &ItemId) -> Vec<u8> {
 }
 
 #[test]
+fn editor_removal_clears_only_inherited_needs_before_checking_the_final_todo() {
+    use noted_core::Stage;
+    for reparent in [false, true] {
+        let (_dir, store, index) = fixture();
+        let id = index.roots()[2];
+        let path = DocPath::item(&id);
+        let (mut original, _) = load_item(&store, &id).unwrap();
+        let stages = &mut original.todo.as_mut().unwrap().stages;
+        let removed = stages[0].id.clone();
+        let mut dependent = Stage::new("Dependent");
+        dependent.id = "second".into();
+        dependent.needs = vec![removed.clone(), "absent".into()];
+        let mut peer = Stage::new("Peer");
+        peer.id = "third0".into();
+        stages.extend([dependent, peer]);
+        fs::write(store.dir().join(path.as_str()), original.to_bytes()).unwrap();
+        raise_schema(&store, ACTOR).unwrap();
+        store.reconcile().unwrap();
+
+        let (mut draft, hash) = load_item(&store, &id).unwrap();
+        draft.todo.as_mut().unwrap().stages.remove(0);
+        if reparent {
+            draft.parent = Some(index.roots()[0]);
+        }
+        let save =
+            |item: &noted_core::Item| save_edited_item(&store, &id, &item.to_bytes(), hash, ACTOR);
+        let before = store.preview_snapshot().unwrap();
+        // Neither a surviving carrier nor a new one may introduce a formerly valid id
+        // in the same draft that removes its target. A completely unknown id is invalid too.
+        for (new_carrier, missing) in [
+            (false, removed.as_str()),
+            (true, removed.as_str()),
+            (false, "typo"),
+        ] {
+            let mut invalid = draft.clone();
+            let stages = &mut invalid.todo.as_mut().unwrap().stages;
+            if new_carrier {
+                stages.push(Stage::new("New"));
+            }
+            let carrier = stages.last_mut().unwrap();
+            carrier.needs.push(missing.into());
+            let key = format!("todo.stages[{}].needs", carrier.id);
+            assert!(
+                matches!(save(&invalid),Err(OpError::Invalid(problems)) if problems[0].key == key)
+            );
+            assert_eq!(store.preview_snapshot().unwrap(), before);
+        }
+
+        let history = log(&store, &id);
+        let mut expected_events = Vec::new();
+        if reparent {
+            // Removing the only effective prerequisite also releases the wait in this save.
+            draft.todo.as_mut().unwrap().stages[0].status = StageStatus::InProgress;
+            expected_events.push(EventKind::Stage {
+                stage: "second".into(),
+                from: StageStatus::NotStarted,
+                to: StageStatus::InProgress,
+            });
+            expected_events.push(EventKind::Moved {
+                parent: draft.parent,
+            });
+        }
+        let change = save(&draft).unwrap().unwrap();
+        let (saved, new_hash) = load_item(&store, &id).unwrap();
+        assert_eq!(change.path, path);
+        assert_eq!(change.hash, Some(new_hash));
+        draft.todo.as_mut().unwrap().stages[0].needs = vec!["absent".into()];
+        draft.updated = saved.updated;
+        assert_eq!(saved, draft);
+        let after_history = log(&store, &id);
+        let appended = after_history.strip_prefix(history.as_slice()).unwrap();
+        assert_eq!(
+            appended.iter().filter(|&&b| b == b'\n').count(),
+            expected_events.len()
+        );
+        assert_eq!(
+            events::parse(appended)
+                .into_iter()
+                .map(|e| e.kind)
+                .collect::<Vec<_>>(),
+            expected_events
+        );
+        let mut expected = before;
+        expected.head += 1;
+        expected.docs.insert(path, new_hash);
+        if reparent {
+            expected.head += 1;
+            expected
+                .docs
+                .insert(DocPath::events(&id), Hash::of(&after_history));
+        }
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+    }
+}
+
+#[test]
+fn deleting_a_duplicate_row_keeps_needs_for_the_id_still_present() {
+    let (_dir, store, index) = fixture();
+    let id = index.roots()[2];
+    let path = DocPath::item(&id);
+    let (mut original, _) = load_item(&store, &id).unwrap();
+    let stages = &mut original.todo.as_mut().unwrap().stages;
+    let mut duplicate = stages[0].clone();
+    duplicate.name = "Remaining prerequisite".into();
+    let mut carrier = noted_core::Stage::new("Dependent");
+    carrier.id = "second".into();
+    carrier.needs.push(duplicate.id.clone());
+    stages.extend([carrier, duplicate]);
+    fs::write(store.dir().join(path.as_str()), original.to_bytes()).unwrap();
+    raise_schema(&store, ACTOR).unwrap();
+    store.reconcile().unwrap();
+    let mut before = store.preview_snapshot().unwrap();
+    let (mut draft, hash) = load_item(&store, &id).unwrap();
+    draft.todo.as_mut().unwrap().stages.remove(0);
+    save_edited_item(&store, &id, &draft.to_bytes(), hash, ACTOR)
+        .unwrap()
+        .unwrap();
+    let (saved, saved_hash) = load_item(&store, &id).unwrap();
+    assert_eq!(saved.todo, draft.todo);
+    before.head += 1;
+    before.docs.insert(path, saved_hash);
+    assert_eq!(store.preview_snapshot().unwrap(), before);
+}
+
+#[test]
+fn editor_duplicate_repair_logs_only_changes_from_the_first_old_status() {
+    for (keep_log, status) in [
+        (true, StageStatus::NotStarted),
+        (false, StageStatus::NotStarted),
+        (true, StageStatus::Done),
+    ] {
+        let (_dir, store, index) = fixture();
+        let id = index.roots()[2];
+        let path = DocPath::item(&id);
+        let log_path = DocPath::events(&id);
+        let (mut original, _) = load_item(&store, &id).unwrap();
+        let stages = &mut original.todo.as_mut().unwrap().stages;
+        let mut duplicate = stages[0].clone();
+        assert_eq!(stages[0].status, StageStatus::NotStarted);
+        duplicate.status = StageStatus::Done;
+        let mut unfinished = noted_core::Stage::new("Still open");
+        unfinished.id = "second".into();
+        stages.extend([duplicate, unfinished]);
+        fs::write(store.dir().join(path.as_str()), original.to_bytes()).unwrap();
+        if !keep_log {
+            store.delete(&log_path, Expect::Any, ACTOR).unwrap();
+        }
+        store.reconcile().unwrap();
+        let history = store.read(&log_path).unwrap();
+        let mut expected = store.preview_snapshot().unwrap();
+        let (mut draft, hash) = load_item(&store, &id).unwrap();
+        let stages = &mut draft.todo.as_mut().unwrap().stages;
+        stages.remove(1);
+        stages[0].status = status;
+        let stage = stages[0].id.clone();
+        save_edited_item(&store, &id, &draft.to_bytes(), hash, ACTOR)
+            .unwrap()
+            .unwrap();
+
+        let (saved, saved_hash) = load_item(&store, &id).unwrap();
+        assert_eq!(saved.todo, draft.todo);
+        expected.docs.insert(path, saved_hash);
+        expected.head += 1;
+        let current = store.read(&log_path).unwrap();
+        if status == StageStatus::NotStarted {
+            assert_eq!(current, history);
+        } else {
+            let (bytes, hash) = current.unwrap();
+            let appended = bytes.strip_prefix(history.unwrap().0.as_slice()).unwrap();
+            let records = events::parse(appended);
+            assert_eq!(records.len(), 1);
+            assert_eq!(
+                records[0].kind,
+                EventKind::Stage {
+                    stage,
+                    from: StageStatus::NotStarted,
+                    to: status
+                }
+            );
+            assert_eq!(appended, records[0].to_line().as_bytes());
+            expected.docs.insert(log_path, hash);
+            expected.head += 1;
+        }
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+    }
+}
+
+#[test]
+fn shared_stage_lock_checks_final_status_by_id_and_reports_names() {
+    use noted_core::Stage;
+    let (_dir, s, index) = fixture();
+    let id = index.roots()[2];
+    let path = DocPath::item(&id);
+    let (mut base, _) = load_item(&s, &id).unwrap();
+    let stages = &mut base.todo.as_mut().unwrap().stages;
+    stages[0].name = "First".into();
+    let first = stages[0].id.clone();
+    let mut next = Stage::new("Next");
+    next.id = "second".into();
+    stages.push(next);
+    let hand = |item: &noted_core::Item| {
+        let bytes = item.to_bytes();
+        fs::write(s.dir().join(path.as_str()), &bytes).unwrap();
+        Hash::of(&bytes)
+    };
+    let check_waiting = |error| {
+        assert!(
+            matches!(error,OpError::Waiting {stage,waits_for} if stage=="Next" && waits_for==["First"])
+        )
+    };
+    let no_edge = hand(&base);
+    let mut waiting = base.clone();
+    waiting.todo.as_mut().unwrap().stages[1].needs = vec![first.clone()];
+    let mut start = waiting.clone();
+    start.todo.as_mut().unwrap().stages[1].status = StageStatus::InProgress;
+    start.todo.as_mut().unwrap().stages.reverse();
+    let edit = |item: &noted_core::Item, h| save_edited_item(&s, &id, &item.to_bytes(), h, ACTOR);
+    // Adds the edge and starts the dependent in one edit; reordering must not mask it.
+    check_waiting(rejected(&s, || edit(&start, no_edge)));
+    let hash = hand(&waiting);
+    check_waiting(rejected(&s, || {
+        set_stage(
+            &s,
+            &id,
+            "second",
+            StageStatus::InProgress,
+            Expect::Hash(hash),
+            ACTOR,
+        )
+    }));
+    check_waiting(rejected(&s, || edit(&start, hash)));
+    let mut cycle = waiting.clone();
+    cycle.todo.as_mut().unwrap().stages[0]
+        .needs
+        .push("second".into());
+    assert!(
+        matches!(rejected(&s,|| edit(&cycle,hash)),OpError::StageCycle{stages} if stages==["First","Next","First"])
+    );
+    cycle.todo.as_mut().unwrap().stages[0].needs = vec!["missing".into()];
+    assert!(
+        matches!(rejected(&s,|| edit(&cycle,hash)),OpError::Invalid(problems) if problems[0].key == format!("todo.stages[{first}].needs"))
+    );
+
+    start.todo.as_mut().unwrap().stages[1].status = StageStatus::Done;
+    let saved = edit(&start, hash).unwrap().unwrap();
+    set_stage(
+        &s,
+        &id,
+        &first,
+        StageStatus::NotStarted,
+        Expect::Hash(saved.hash.unwrap()),
+        ACTOR,
+    )
+    .unwrap();
+    let (reopened, _) = load_item(&s, &id).unwrap();
+    assert_eq!(
+        reopened.todo.as_ref().unwrap().stages[0],
+        start.todo.as_ref().unwrap().stages[0]
+    );
+    assert!(reopened.todo.as_ref().unwrap().is_waiting("second"));
+    update_item(
+        &s,
+        &id,
+        ItemPatch {
+            title: Some("edited".into()),
+            ..Default::default()
+        },
+        Expect::Any,
+        ACTOR,
+    )
+    .unwrap();
+    update_item(
+        &s,
+        &id,
+        ItemPatch {
+            tags: Some(vec!["one".into()]),
+            ..Default::default()
+        },
+        Expect::Any,
+        ACTOR,
+    )
+    .unwrap();
+    let (mut labels, hash) = load_item(&s, &id).unwrap();
+    labels.tags = vec!["two".into()];
+    edit(&labels, hash).unwrap();
+    assert_eq!(load_item(&s, &id).unwrap().0.todo, reopened.todo);
+}
+
+#[test]
+fn whole_file_need_limit_compares_distinct_ids_but_raw_diagnostics_count_entries() {
+    use noted_core::graph::{Diagnostic, diagnose};
+    use noted_core::limits::MAX_STAGE_NEEDS;
+    let (_dir, s, index) = fixture();
+    let id = index.roots()[2];
+    let path = DocPath::item(&id);
+    let (mut item, _) = load_item(&s, &id).unwrap();
+    let stages = &mut item.todo.as_mut().unwrap().stages;
+    let source = stages[0].id.clone();
+    let mut targets = Vec::new();
+    for i in 0..=MAX_STAGE_NEEDS {
+        let mut stage = noted_core::Stage::new("Prerequisite");
+        stage.id = format!("a{i:05}");
+        targets.push(stage.id.clone());
+        stages.push(stage);
+    }
+    let plain = String::from_utf8(item.to_bytes()).unwrap();
+    let draft = |needs: &[String]| {
+        plain.replacen(
+            "[[todo.stages]]",
+            &format!(
+                "[[todo.stages]]\nneeds = {}",
+                serde_json::to_string(needs).unwrap()
+            ),
+            1,
+        )
+    };
+    let raw = draft(&vec![targets[0].clone(); MAX_STAGE_NEEDS + 1]);
+    let hash = Hash::of(raw.as_bytes());
+    fs::write(s.dir().join(path.as_str()), &raw).unwrap();
+    let problems = diagnose(&load_item(&s, &id).unwrap().0.todo.unwrap());
+    assert!(problems.contains(&Diagnostic::TooManyNeeds {
+        stage: source.clone(),
+        count: MAX_STAGE_NEEDS + 1
+    }));
+    let snapshot_before = snapshot(&s);
+    assert_eq!(
+        save_edited_item(&s, &id, raw.as_bytes(), hash, ACTOR).unwrap(),
+        None
+    );
+    assert_eq!(snapshot(&s), snapshot_before);
+    assert!(
+        matches!(rejected(&s,|| save_edited_item(&s,&id,draft(&targets).as_bytes(),hash,ACTOR)),OpError::Invalid(p) if p[0].key==format!("todo.stages[{source}].needs"))
+    );
+    assert_eq!(s.read(&path).unwrap().unwrap().0, raw.as_bytes());
+
+    update_item(
+        &s,
+        &id,
+        ItemPatch {
+            title: Some("normalized".into()),
+            ..Default::default()
+        },
+        Expect::Hash(hash),
+        ACTOR,
+    )
+    .unwrap();
+    let (one, h) = load_item(&s, &id).unwrap();
+    assert_eq!(one.todo.unwrap().stages[0].needs, targets[..1]);
+    let mut bounded = targets[..MAX_STAGE_NEEDS].to_vec();
+    bounded.push(targets[0].clone());
+    save_edited_item(&s, &id, draft(&bounded).as_bytes(), h, ACTOR).unwrap();
+    assert_eq!(
+        load_item(&s, &id).unwrap().0.todo.unwrap().stages[0].needs,
+        targets[..MAX_STAGE_NEEDS]
+    );
+}
+
+#[test]
+fn labels_delta_and_exact_paths_for_edits_reorders_and_invalid_tag_repair() {
+    use noted_core::limits::MAX_CHANGE_PAGE;
+    let (_dir, s, index) = fixture();
+    let id = index.roots()[2];
+    let path = DocPath::item(&id);
+    let event_path = DocPath::events(&id);
+    for editor in [false, true] {
+        let (mut old, _) = load_item(&s, &id).unwrap();
+        old.tags = vec!["kept".into(), "BAD".into(), "old".into()];
+        fs::write(s.dir().join(path.as_str()), old.to_bytes()).unwrap();
+        for changed in [true, false] {
+            let (mut item, hash) = load_item(&s, &id).unwrap();
+            let head = s.plan_head().unwrap();
+            let prefix = log(&s, &id);
+            item.body.push('x');
+            item.tags = vec!["new".into(), "kept".into()];
+            if editor {
+                // to_bytes sorts tags: give the editor the actual reordered, repeated list.
+                let bytes = String::from_utf8(item.to_bytes()).unwrap().replace(
+                    "tags = [\"kept\", \"new\"]",
+                    "tags = [\"new\", \"kept\", \"new\"]",
+                );
+                save_edited_item(&s, &id, bytes.as_bytes(), hash, ACTOR).unwrap();
+            } else {
+                update_item(
+                    &s,
+                    &id,
+                    ItemPatch {
+                        tags: Some(item.tags),
+                        body: Some(item.body),
+                        ..Default::default()
+                    },
+                    Expect::Hash(hash),
+                    ACTOR,
+                )
+                .unwrap();
+            }
+            let paths: std::collections::BTreeSet<_> = s
+                .changes_since(head, MAX_CHANGE_PAGE)
+                .unwrap()
+                .changes
+                .into_iter()
+                .map(|c| c.path)
+                .collect();
+            let history = log(&s, &id);
+            let appended = history.strip_prefix(prefix.as_slice()).unwrap();
+            if changed {
+                assert_eq!(paths, [path.clone(), event_path.clone()].into());
+                assert_eq!(appended.iter().filter(|&&b| b == b'\n').count(), 1);
+                assert!(
+                    matches!(events::parse(appended).as_slice(),[e] if e.kind == EventKind::Labels{added:vec!["new".into()],removed:vec!["old".into()]})
+                );
+            } else {
+                assert_eq!(paths, [path.clone()].into());
+                assert!(appended.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn editor_preserves_whole_draft_and_appends_semantic_events() {
     let (_dir, s, i) = fixture();
     let id = i.roots()[2];
@@ -93,7 +512,7 @@ fn editor_preserves_whole_draft_and_appends_semantic_events() {
     let history = log(&s, &id);
     assert!(history.starts_with(b"opaque\xff\n"));
     let records = events::parse(&history);
-    assert_eq!(records.len(), 4);
+    assert_eq!(records.len(), 5);
     assert!(
         matches!(&records[0].kind,EventKind::Stage{stage,from:StageStatus::NotStarted,to:StageStatus::Done} if stage==&saved.todo.as_ref().unwrap().stages[1].id)
     );
@@ -107,6 +526,9 @@ fn editor_preserves_whole_draft_and_appends_semantic_events() {
     assert!(matches!(records[2].kind,EventKind::Moved{parent:p} if p==Some(parent)));
     assert!(
         matches!(&records[3].kind,EventKind::Archived{resource} if resource==&saved.resources[0].id)
+    );
+    assert!(
+        matches!(&records[4].kind, EventKind::Labels { added, removed } if added == &["a", "x"] && removed == &["reading", "slurm"])
     );
     assert!(
         records
@@ -425,8 +847,12 @@ fn normalizing_metadata_preserves_nested_extensions_and_text() {
     assert_eq!(normalized.todo, item.todo);
     assert_eq!(normalized.body, item.body);
     assert_eq!(normalized.tags, ["a", "z"]);
+    let history = events::parse(&log(&s, &id));
+    assert!(
+        matches!(&history.last().unwrap().kind, EventKind::Labels { added, removed } if added == &["a", "z"] && removed == &["reading", "slurm"])
+    );
     assert!(matches!(
-        events::parse(&log(&s, &id)).last().unwrap().kind,
+        history[history.len() - 2].kind,
         EventKind::State {
             from: TodoState::Done,
             to: TodoState::Open

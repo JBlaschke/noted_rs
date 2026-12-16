@@ -457,6 +457,7 @@ impl Store {
                 bytes.map(Hash::of),
                 &mut fsio::ExactNames::default(),
             )?;
+            self.check_schema(bytes.map(|b| (&checked, b)))?;
             checked.apply(self, journal, file, bytes, actor)
         })
     }
@@ -503,6 +504,7 @@ impl Store {
         self.validate_mutation(path, bytes.as_deref())?;
         self.transaction(|journal, file| {
             let checked = self.check_doc(path, expect, result, &mut fsio::ExactNames::default())?;
+            self.check_schema(bytes.as_deref().map(|b| (&checked, b)))?;
             let change = checked.apply_with(self, journal, file, actor, |dest| {
                 if let Some(hash) = result {
                     if let Some(parent) = dest.parent() {
@@ -556,6 +558,7 @@ impl Store {
                 "a differently spelled entry occupies this path",
             ));
         }
+        let mut prior_schema = None;
         if path.kind() == DocKind::Config
             && write_hash.is_some()
             && let Some(mut marker) = existing
@@ -564,13 +567,14 @@ impl Store {
             // Validate the same marker descriptor that satisfied the hash precondition.
             marker.rewind()?;
             match fsio::read_bytes(marker) {
-                Ok(bytes)
-                    if StoreConfig::parse(&bytes).is_ok_and(|old| old.id != self.inner.id) =>
-                {
-                    return Err(invalid(path, "store id cannot change"));
+                Ok(bytes) => {
+                    if StoreConfig::parse(&bytes).is_ok_and(|old| old.id != self.inner.id) {
+                        return Err(invalid(path, "store id cannot change"));
+                    }
+                    prior_schema = declared_schema(&bytes);
                 }
                 // A damaged current config can still be repaired with validated bytes.
-                Ok(_) | Err(StoreError::TooLarge { .. }) => (),
+                Err(StoreError::TooLarge { .. }) => (),
                 Err(error) => return Err(error),
             }
         }
@@ -579,6 +583,7 @@ impl Store {
             dest,
             current,
             proposed: write_hash,
+            prior_schema,
         })
     }
 
@@ -681,6 +686,7 @@ impl Store {
 }
 
 struct CheckedDoc<'a> {
+    prior_schema: Option<u32>,
     path: &'a DocPath,
     dest: Option<PathBuf>,
     current: Option<Hash>,
@@ -758,21 +764,22 @@ fn invalid(path: &DocPath, reason: impl std::fmt::Display) -> StoreError {
     }
 }
 
+// Even a marker whose other fields are damaged can declare a schema.
+fn declared_schema(bytes: &[u8]) -> Option<u32> {
+    #[derive(Deserialize)]
+    struct Header {
+        schema: u32,
+    }
+    let text = crate::workflow::utf8_text(bytes).ok()?;
+    Some(toml::from_str::<Header>(text).ok()?.schema)
+}
+
 pub(crate) fn parse_config(bytes: &[u8]) -> Result<StoreConfig, StoreError> {
     StoreConfig::parse(bytes).map_err(|err| {
-        // The model reports all config errors as FormatError. Identify version skew without
-        // depending on its diagnostic text or on the other schema's fields.
-        #[derive(Deserialize)]
-        struct Header {
-            schema: u32,
-        }
-        if let Ok(text) = crate::workflow::utf8_text(bytes)
-            && let Ok(header) = toml::from_str::<Header>(text)
-            && !(crate::config::MIN_SCHEMA..=crate::config::SCHEMA).contains(&header.schema)
+        if let Some(found) = declared_schema(bytes)
+            && !(crate::config::MIN_SCHEMA..=crate::config::SCHEMA).contains(&found)
         {
-            return StoreError::Schema {
-                found: header.schema,
-            };
+            return StoreError::Schema { found };
         }
         invalid(&DocPath::config(), err)
     })
@@ -812,12 +819,108 @@ fn validate(path: &DocPath, bytes: &[u8]) -> Result<Option<ItemId>, StoreError> 
 }
 
 /// Lowest schema that can hold the document.
-pub fn required_schema(_path: &DocPath, _bytes: &[u8]) -> u32 {
-    todo!()
+pub fn required_schema(path: &DocPath, bytes: &[u8]) -> u32 {
+    use crate::config::{MIN_SCHEMA, SCHEMA};
+    if bytes.len() as u64 > MAX_DOC_BYTES {
+        return MIN_SCHEMA;
+    }
+    let table = || {
+        crate::workflow::utf8_text(bytes)
+            .ok()?
+            .parse::<toml::Table>()
+            .ok()
+    };
+    let needs_two = match path.kind() {
+        DocKind::Config => StoreConfig::parse(bytes).is_ok_and(|config| {
+            config.needs_schema_2()
+                || table().is_some_and(|t| t.contains_key("board") || t.contains_key("labels"))
+        }),
+        DocKind::Workflow => Workflow::parse(bytes).is_ok_and(|workflow| {
+            workflow.needs_schema_2()
+                || table().is_some_and(|t| {
+                    t.get("stages")
+                        .and_then(toml::Value::as_array)
+                        .is_some_and(|stages| {
+                            stages.iter().any(|stage| stage.get("needs").is_some())
+                        })
+                })
+        }),
+        DocKind::Item => {
+            std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|s| crate::frontmatter::split(s).ok())
+                .is_some_and(|(front, _)| {
+                    ["needs", "\"\"\"", "'''", "\\"]
+                        .iter()
+                        .any(|s| front.contains(s))
+                })
+                && Item::parse(bytes).is_ok_and(|item| item.needs_schema_2())
+        }
+        DocKind::Events | DocKind::BlobMeta => false,
+    };
+    if needs_two { SCHEMA } else { MIN_SCHEMA }
 }
 impl Store {
+    // Called after all preconditions hold, before staging any mutations, under the writer lock.
+    fn check_schema<'a>(
+        &self,
+        writes: impl IntoIterator<Item = (&'a CheckedDoc<'a>, &'a [u8])>,
+    ) -> Result<(), StoreError> {
+        let mut proposed = None;
+        let mut needs_two = None;
+        for (doc, bytes) in writes {
+            if doc.path.kind() == DocKind::Config {
+                let to = parse_config(bytes)?.schema;
+                if let Some(from) = doc.prior_schema
+                    && from > to
+                {
+                    return Err(StoreError::SchemaDown { from, to });
+                }
+                proposed = Some(to);
+            }
+            if required_schema(doc.path, bytes) > crate::config::MIN_SCHEMA {
+                needs_two.get_or_insert(doc.path);
+            }
+        }
+        if let Some(path) = needs_two {
+            let schema = match proposed {
+                Some(to) => to,
+                None => self.config()?.schema,
+            };
+            if schema == crate::config::MIN_SCHEMA {
+                return Err(StoreError::NeedsSchema { path: path.clone() });
+            }
+        }
+        Ok(())
+    }
+
     /// Documents requiring a higher schema than the store declares.
     pub fn inconsistent_docs(&self) -> Result<Vec<(DocPath, Hash)>, StoreError> {
-        todo!()
+        self.observe(|| {
+            let marker = DocPath::config();
+            let (bytes, hash) = self
+                .read(&marker)?
+                .ok_or_else(|| StoreError::NotAStore(self.dir().into()))?;
+            let schema = parse_config(&bytes)?.schema;
+            let mut docs = BTreeMap::new();
+            if schema < crate::config::SCHEMA {
+                if required_schema(&marker, &bytes) > schema {
+                    docs.insert(marker, hash);
+                }
+                reconcile::visit_files(self.dir(), reconcile::Scope::AllDocs, |path, file| {
+                    if matches!(path.kind(), DocKind::Workflow | DocKind::Item) {
+                        match fsio::read_bytes(file) {
+                            Ok(bytes) if required_schema(&path, &bytes) > schema => {
+                                docs.insert(path, Hash::of(&bytes));
+                            }
+                            Ok(_) | Err(StoreError::TooLarge { .. }) => (),
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(docs.into_iter().collect())
+        })
     }
 }
