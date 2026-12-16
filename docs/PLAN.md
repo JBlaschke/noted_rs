@@ -834,7 +834,7 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
   WP-114, `editor.css` and `editor-glue.js` WP-118a. `js/core.js` and its `window.noted` are
   frozen. A script finds markup only by the `data-` hooks of §10.3 and names no class of the
   stylesheets. Components come from `base.css`; helpers from `pages/layout.rs`, among them
-  `version_fields`, `editor_field` and the body codec `escape_nuls`/`submitted_text`; the
+  `version_fields`, `editor_field` and the body codec `lf`/`escape_nuls`/`submitted_text`; the
   index from `AppState`; and each page renders all its Markdown within one
   `render::page_budget()`. A form that can be stale carries the hash it showed; a 409 or 422
   renders it again with the typed text and `data-unsaved`. A region that `item.js` or
@@ -928,7 +928,8 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
     `AppState::index_at_head` for real: the cache of `index()`, refreshed, with its seq.
   * The moves of §3, each unchanged: the four stage handlers with their form types,
     `StageAnswer` and `stage_controls` from `pages/todos.rs` to `pages/stages.rs`;
-    `version_fields` and the body codec (`escape_nuls`, `submitted_text`) to `pages/layout.rs`.
+    `version_fields` and the body codec (`escape_nuls`, `lf`) to `pages/layout.rs`, with
+    `submitted_text(text, escaped)` taken out of `submitted_body` (which stays and calls it).
     `pages::item::show` takes `Query<ShowQuery>` and passes `stage` and its page's `RenderCtx`
     to `stages::stage_controls`, whose new `open` and `ctx` are unused (adapter, WP-113a); the
     comparison page of a refused stage change passes its own `RenderCtx`.
@@ -1411,7 +1412,8 @@ WP-110b, WP-113a, WP-113b, WP-114
   * the editor: text stored as typed; the three switches and their remembered choice; a
     bundle that fails to load leaves an editable textarea; `:w`, `:wq`, `:x`, `:q` refused
     on a changed title and on a 409 page, `:q!`; `Esc` kept from the page; two description
-    fields that each save their own form;
+    fields of one workflow form that share its Save and its `:q` decision; the preview of a
+    stage note that holds a NUL;
   * the live preview: a request when the page opens and after typing, none with the preview
     off, a late answer dropped, scroll in proportion, the plain Preview button without
     JavaScript;

@@ -214,8 +214,8 @@ julia/Noted.jl/               optional (WP-72)
 from `pages/todos.rs` to `pages/stages.rs` unchanged, with their form types, `StageAnswer` and
 `stage_controls`, so that the item page and the board are built by different work packages;
 `version_fields`, which both modules use, moves to `pages/layout.rs`, and so does the body
-codec of `pages/item.rs` (`escape_nuls`, `submitted_text`, §5.6), which the stage, note and
-preview forms share. The item page draws its stages by calling `stages::stage_controls`, so the
+codec of `pages/item.rs` (`lf`, `escape_nuls`, and `submitted_text` taken out of
+`submitted_body`, §5.6), which the stage, note and preview forms share. The item page draws its stages by calling `stages::stage_controls`, so the
 stages section and the rest of the item page are separate files. WP-101b moves them and
 edits the route table. `pages/graph.rs`
 draws the stage tracker (SVG), `pages/activity.rs` the timeline, `pages/labels.rs` the label
@@ -2586,11 +2586,18 @@ pub struct EditorField<'a> {              // a Markdown text area that editor-gl
 }
 pub fn editor_field(field: &EditorField<'_>) -> maud::Html;          // the markup of §10.3
 pub fn sidebar(sections: maud::Html) -> maud::Html;                  // the wider item sidebar (§10.2)
+pub fn lf(text: &str) -> String;                          // CR LF and CR to LF; v1.1's, moved unchanged
 pub fn escape_nuls(text: &str) -> String;                 // the body codec of v1.1, moved here from
-pub fn submitted_text(text: &str, escaped: bool)          // pages/item.rs by WP-101b unchanged, so that
-    -> Result<String, String>;                            // the item, stage, note and preview forms share
-                                                          // it: CR LF and CR to LF, then `\0`/`\\` decoded
-                                                          // when `escaped`; Err is the message of a 422
+pub fn submitted_text(text: &str, escaped: bool)          // pages/item.rs by WP-101b, so that the item,
+    -> Result<String, String>;                            // stage, note and preview forms share it: CR LF
+                                                          // and CR to LF, then `\0`/`\\` decoded when
+                                                          // `escaped`; Err is the message of a 422.
+                                                          // `escape_nuls` and `lf` move unchanged;
+                                                          // `submitted_text` is v1.1's private
+                                                          // `submitted_body(&ItemForm) -> Result<String,
+                                                          // Issue>` with the form's two fields as
+                                                          // arguments, and `submitted_body` stays in
+                                                          // item.rs as a call of it (`Issue::invalid`)
 
 // pages/activity.rs
 pub fn timeline(item: &Item, events: &[Event], index: &Index,
@@ -5093,12 +5100,19 @@ as a form post without JavaScript.
     or off, `Ctrl-S` and `⌘-S` save the form.
   * **Several editors.** The bundle defines its `:` commands once, when it loads. Each command
     finds the editor it was typed in from the CodeMirror instance that vim passes to it, and
-    calls that mount's `onSave` or `onQuit`; `destroy()` forgets the mount. So two editor
-    fields on one page (stage descriptions of a workflow) each save and quit their own form,
-    also after one was turned off and on again. The spike's `defineEx` per mount is not used.
+    calls that mount's `onSave` or `onQuit`; `destroy()` forgets the mount. The spike's
+    `defineEx` per mount is not used. A mount's `onSave` and `onQuit` act on the form that
+    holds its textarea, so several editor fields of one form (the stage descriptions of a
+    workflow, one form with one `hash` and one Save button, §10.2) share one decision: `:w`
+    in any of them submits that form once with its Save button and every field's text, and
+    `:q` in any of them refuses while any field of the form is changed, the other editors'
+    texts included. This holds also after one of them was turned off and on again.
   * **Live preview.** With preview on, the glue posts to the textarea's `data-preview` URL
     250 ms after the last change and when the page opens: `csrf` from the form, the text as
-    `body`, and `escaped_body` when the form has it set. It aborts the request before it
+    `body`, and `escaped_body=true` when the form has `escaped_body` or `escaped_text` set
+    (the stage and resource note forms call the flag `escaped_text`; the preview's field is
+    `escaped_body` whatever the form calls it), so the preview decodes `\0` and `\\` as the
+    save of that form does. It aborts the request before it
     (`AbortController`) and puts the answer into `data-editor-preview`. A failed request keeps
     the last preview and adds "Preview not updated", muted. From 900 px the text and the
     preview are side by side, each half the width; below, "Write" and "Preview" choose which
@@ -5456,7 +5470,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     from the workflow unchanged; search hits with pills;
   * WP-118a (`tests/preview.rs`): `POST /preview` 200 with `no-store`; 401 without a session,
     403 without CSRF or from another site, 415 for another content type, 413 for an encoded
-    body over the limit, 422 for a bad `\0` escape; an unknown `item` renders as none; hostile
+    body over the limit, 422 for a bad `\0` escape; with `escaped_body=true` a NUL (sent as
+    `\0`), a literal `\0` (sent as `\\0`) and CR LF give the same text as the save of the
+    stage note form with `escaped_text=true` (one test posts both), and an invalid escape is
+    422 on both; an unknown `item` renders as none; hostile
     Markdown is escaped; code is highlighted; a page without JavaScript reaches the preview by
     its form button;
   * every new page (each page package for its pages): the CSP header of §10.1, no `style`
@@ -5475,8 +5492,11 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * the editor: text typed is stored as typed; the three switches and their remembered choice;
     a bundle that fails to load leaves an editable textarea; `:w` through the Save button,
     `:wq`, `:x`, `:q` refused when the title alone changed, refused on a 409 page, `:q!`
-    leaves; `Esc` does not reach the page; two description fields on a workflow each save their
-    own form, also after one was turned off and on;
+    leaves; `Esc` does not reach the page; two description fields of one workflow form: a change
+    in the first makes `:q` in the second refuse, `:w` in the second saves both texts with one
+    POST, also after one was turned off and on; on a stage note page whose note holds a NUL
+    (`escaped_text=true`), the preview shows the NUL's replacement character and not the two
+    characters `\0`;
   * the live preview: a request when the page opens, after typing, none with preview off, a
     late answer dropped, scroll in proportion, the plain Preview button without JavaScript;
   * token colours: for a keyword, a string, a comment, a number and a heading, the computed
