@@ -1886,6 +1886,9 @@ pub fn set_columns(store: &Store, columns: &[String], expect: Expect, actor: &st
 pub fn board_init(store: &Store, config: &Hash, actor: &str) -> Result<Vec<Change>, OpError>;
 pub fn edit_workflow(store: &Store, slug: &str, edit: WorkflowEdit, expect: Expect, actor: &str)
     -> Result<Change, OpError>;
+pub fn raise_schema(store: &Store, actor: &str) -> Result<Option<Change>, OpError>;
+                                                          // `doctor --fix` (§6): None when no doc needs
+                                                          // a higher schema; in ops/schema.rs
 
 // proto.rs
 pub struct Info { .., #[serde(default = "one")] pub max_schema: u32 }    // §4.7; `schema` stays the
@@ -1906,7 +1909,10 @@ under `ops/` (`ops/labels.rs`, `ops/board.rs`, `ops/stages.rs`, `ops/workflow.rs
   `apply_batch`. A stale `noted.toml` gives `Stale` and changes nothing. This covers every
   path of §4.7, `create_item` from a template, `update_item`, `save_edited_item` and
   `save_workflow` included. The returned `Change` is the one of the item or workflow file (the
-  Vec ops return every change).
+  Vec ops return every change). `raise_schema` is the same check over every doc of the store
+  (`visit_items` and the workflows): when one needs schema 2 and `noted.toml` states 1, it
+  writes `noted.toml` with `schema = 2` and nothing else, hash-checked against the bytes it
+  read (`Stale` when they changed); otherwise it writes nothing and returns `None`.
 * **The lock** (§4.3). Every op that writes a todo calls `graph::check_change(old, new)` on
   the todo it read and the one it will write, and maps a refusal to `Waiting`, `Invalid` (key
   `todo.stages[ID].needs`) or `StageCycle`; `create_item` passes `None` as old.
@@ -3213,8 +3219,8 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
 * `doctor` also lists, per todo, the diagnostics of `graph::diagnose` (§4.2: dangling,
   self and repeated needs, too many needs, cycle groups, started waiting stages), todos with
   more than one column label (§7.3) and every doc that needs schema 2 under a schema 1
-  `noted.toml` (§4.7). `--fix` raises such an inconsistent store to schema 2 (one hash-checked
-  write of `noted.toml`) and changes none of the other findings, because which edge or label
+  `noted.toml` (§4.7). `--fix` raises such an inconsistent store to schema 2
+  (`ops::raise_schema`: one hash-checked write of `noted.toml`) and changes none of the other findings, because which edge or label
   to drop is the user's choice; each is repaired by the ordinary op on that todo.
 * `init` writes the schema 2 `noted.toml` of §4.5, with the four columns and their labels.
 
@@ -5036,6 +5042,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * `Store::write`, `apply_batch` and `install_pull` give `NeedsSchema` for schema 2 content
     under a schema 1 `noted.toml` and `SchemaDown` for a `noted.toml` that lowers the schema,
     and write nothing; hand-made schema 2 content already on disk is read;
+  * `ops::raise_schema` on a copy of `store-basic` with a stage `needs` written by hand: one
+    write of `noted.toml` with `schema = 2`, no other byte changes; on a consistent store it
+    writes nothing; with `noted.toml` changed after its read it gives `Stale`;
   * `ops::schema::raise`: the first op that writes schema 2 content adds `schema = 2` to the
     same batch; with a stale `noted.toml` it writes nothing (no item, no event, no config);
     `update_item`, `save_edited_item`, `create_item` from a template and `save_workflow` each
