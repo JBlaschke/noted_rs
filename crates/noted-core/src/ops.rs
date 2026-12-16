@@ -1446,6 +1446,62 @@ mod tests {
     }
 
     #[test]
+    fn raised_item_edit_allows_marker_rename_but_rechecks_schema_under_lock() {
+        let (_dir, store) = setup();
+        let id = add(&store, None);
+        let (mut item, hash) = load_item(&store, &id).unwrap();
+        item.todo.as_mut().unwrap().stages[0].note = Some("line\nnext".into());
+        save_edited_item(&store, &id, &item.to_bytes(), hash, "editor").unwrap();
+        let mut config = store.config().unwrap();
+        assert_eq!(config.schema, crate::config::SCHEMA);
+        let marker = DocPath::config();
+        let path = DocPath::item(&id);
+        let edit_title = |title: &str, hash| {
+            update_item(
+                &store,
+                &id,
+                ItemPatch {
+                    title: Some(title.into()),
+                    ..Default::default()
+                },
+                Expect::Hash(hash),
+                "editor",
+            )
+        };
+
+        let mut expected = store.preview_snapshot().unwrap();
+        let hash = expected.docs[&path];
+        config.name = "renamed".into();
+        let renamed = config.to_bytes();
+        expected.docs.insert(marker.clone(), Hash::of(&renamed));
+        let writer = store.clone();
+        interleave(move || {
+            writer
+                .write(&DocPath::config(), &renamed, Expect::Any, "other")
+                .unwrap();
+        });
+        let change = edit_title("new title", hash).unwrap();
+        let (saved, hash) = load_item(&store, &id).unwrap();
+        assert_eq!(saved.title, "new title");
+        assert_eq!(change.hash, Some(hash));
+        expected.docs.insert(path, hash);
+        expected.head += 2;
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+
+        // A hand edit bypasses schema monotonicity and does not move the journal head.
+        // Admission must still compare the item with the marker now on disk.
+        config.schema = crate::config::MIN_SCHEMA;
+        let lowered = config.to_bytes();
+        let file = store.dir().join(marker.as_str());
+        expected.docs.insert(marker, Hash::of(&lowered));
+        interleave(move || std::fs::write(file, lowered).unwrap());
+        assert!(
+            matches!(edit_title("refused",hash), Err(OpError::Store(StoreError::NeedsSchema{path})) if path==DocPath::item(&id))
+        );
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+    }
+
+    #[test]
     fn stale_marker_refuses_first_item_raise_including_its_event() {
         let (_dir, store) = setup();
         let id = add(&store, None);

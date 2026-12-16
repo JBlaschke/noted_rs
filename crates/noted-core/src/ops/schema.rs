@@ -72,11 +72,13 @@ pub(super) fn raise(
                 (loaded.0.as_slice(), loaded.1)
             }
         };
-        let mut doc = dependency(path, hash);
         if let Some(bytes) = raised(bytes)? {
-            doc.action = BatchAction::Write(bytes);
+            docs.push(BatchDoc {
+                path,
+                expected: Some(hash),
+                action: BatchAction::Write(bytes),
+            });
         }
-        docs.push(doc);
     }
     Ok(())
 }
@@ -118,6 +120,39 @@ pub fn raise_schema(store: &Store, actor: &str) -> Result<Option<Change>, OpErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_two_keeps_an_explicit_marker_precondition() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "test").unwrap();
+        let path = DocPath::config();
+        let (mut config, hash) = load_config(&store).unwrap();
+        config.schema = SCHEMA;
+        store
+            .write(&path, &config.to_bytes(), Expect::Hash(hash), "setup")
+            .unwrap();
+        let (observed, hash) = marker(&store).unwrap();
+        let mut docs = vec![
+            dependency(path.clone(), hash),
+            write_doc(
+                DocPath::workflow("added").unwrap(),
+                None,
+                b"name='new'\n[[stages]]\nname='first'\nneeds=[]\n".to_vec(),
+            )
+            .unwrap(),
+        ];
+        raise(&store, &mut docs, Some(&observed)).unwrap();
+        assert!(matches!(docs[0].action, BatchAction::Check));
+        config.name = "renamed".into();
+        store
+            .write(&path, &config.to_bytes(), Expect::Hash(hash), "other")
+            .unwrap();
+        let before = store.preview_snapshot().unwrap();
+        assert!(
+            matches!(store.apply_batch(None,&docs,"test"),Err(StoreError::Stale{path: p,..}) if p==path)
+        );
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+    }
 
     #[test]
     fn raise_preserves_all_three_batch_shapes_versions_and_bytes() {
