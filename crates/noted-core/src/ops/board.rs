@@ -6,9 +6,8 @@ use crate::limits::{MAX_BOARD_COLUMNS, MAX_LABELS, MAX_PLAN_ATTEMPTS};
 
 fn checked_config(store: &Store, expect: Expect) -> Result<(StoreConfig, Vec<u8>, Hash), OpError> {
     let path = DocPath::config();
-    let doc = store.read(&path)?;
-    check(&path, doc.as_ref().map(|d| d.1), expect)?;
-    let (bytes, hash) = doc.ok_or_else(|| StoreError::NotAStore(store.dir().into()))?;
+    let (bytes, hash) = checked_doc(store, &path, expect)?
+        .ok_or_else(|| StoreError::NotAStore(store.dir().into()))?;
     Ok((crate::store::parse_config(&bytes)?, bytes, hash))
 }
 
@@ -49,7 +48,7 @@ fn initial_columns(cfg: &mut StoreConfig, hash: Hash) -> Result<BatchDoc, OpErro
 
 fn stale(store: &Store, path: DocPath) -> Result<OpError, StoreError> {
     Ok(StoreError::Stale {
-        current: store.read(&path)?.map(|d| d.1),
+        current: store.live_hash(&path)?,
         path,
     }
     .into())
