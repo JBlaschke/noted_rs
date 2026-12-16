@@ -1,0 +1,66 @@
+use crate::{Lang, LineState, Span, TokenKind, append, uniform};
+/// Markdown parse state, including an optional fenced language.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DocState {
+    max_line: usize,
+    markdown: LineState,
+    fence: Option<Fence>,
+}
+#[derive(Clone, PartialEq, Eq)]
+struct Fence {
+    marker: char,
+    width: usize,
+    code: Option<LineState>,
+}
+impl DocState {
+    /// Begin a Markdown document with a per-line byte limit.
+    pub fn new(max_line: usize) -> Self {
+        Self {
+            max_line,
+            markdown: LineState::new(Lang::markdown(), max_line),
+            fence: None,
+        }
+    }
+    /// Highlight Markdown or the contents of the currently open fence.
+    pub fn line(&mut self, line: &str) -> Vec<Span> {
+        if line.len() > self.max_line {
+            return uniform(line.len(), TokenKind::Plain);
+        }
+        let text = line.strip_suffix('\r').unwrap_or(line);
+        let content = text.trim_start_matches([' ', '>']);
+        let delimiter = content
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '`' | '~'))
+            .and_then(|marker| {
+                let rest = content.trim_start_matches(marker);
+                let width = content.len() - rest.len();
+                (width >= 3).then_some((marker, width, rest))
+            });
+        if let Some(fence) = &mut self.fence {
+            if delimiter.is_some_and(|(c, n, rest)| {
+                c == fence.marker && n >= fence.width && rest.trim().is_empty()
+            }) {
+                self.fence = None;
+            } else {
+                return fence.code.as_mut().map_or_else(
+                    || uniform(line.len(), TokenKind::Plain),
+                    |state| state.line(line),
+                );
+            }
+        } else if let Some((marker, width, info)) =
+            delimiter.filter(|(c, _, s)| *c != '`' || !s.contains('`'))
+        {
+            self.fence = Some(Fence {
+                marker,
+                width,
+                code: Lang::from_info(info).map(|l| LineState::new(l, self.max_line)),
+            });
+        } else {
+            return self.markdown.line(line);
+        }
+        let mut spans = uniform(text.len(), TokenKind::Mark);
+        append(&mut spans, text.len(), line.len(), TokenKind::Plain);
+        spans
+    }
+}
