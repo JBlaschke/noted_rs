@@ -470,6 +470,38 @@ async fn refresh_dashboard_index(
     next.run(req).await
 }
 
+// page_session makes all dashboard responses no-store. Only a generated label
+// stylesheet (or the handler's conditional 304) may be cached for revalidation.
+async fn label_stylesheet_cache(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use axum::http::{HeaderValue, Method, StatusCode, header};
+    if req.uri().path() != "/label-colors.css" {
+        return next.run(req).await;
+    }
+    let read = matches!(*req.method(), Method::GET | Method::HEAD);
+    let mut response = next.run(req).await;
+    let css = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/css"));
+    let cache = if read
+        && (response.status() == StatusCode::NOT_MODIFIED
+            || (response.status() == StatusCode::OK && css))
+    {
+        "no-cache"
+    } else {
+        "no-store"
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    response
+}
+
 /// The complete application: [`routes`] with the state and the layers of §10.1 (Host check,
 /// response headers, body limits). Tests drive it with `tower::ServiceExt::oneshot`.
 pub fn router(state: AppState) -> Router {
@@ -477,9 +509,18 @@ pub fn router(state: AppState) -> Router {
 }
 
 fn router_with_api<B: 'static>(state: AppState, api: Router<AppState>) -> Router {
+    let pages = page_routes(state.has_remote());
+    layered_router::<B>(state, pages, api)
+}
+
+fn layered_router<B: 'static>(
+    state: AppState,
+    pages: Router<AppState>,
+    api: Router<AppState>,
+) -> Router {
     use axum::middleware::{from_fn, from_fn_with_state};
     state.start_feed();
-    page_routes(state.has_remote())
+    pages
         .route_layer(from_fn_with_state(state.clone(), refresh_dashboard_index))
         .merge(
             api.route_layer(from_fn_with_state(state.clone(), api::require_schema))
@@ -493,6 +534,7 @@ fn router_with_api<B: 'static>(state: AppState, api: Router<AppState>) -> Router
         ))
         .layer(from_fn_with_state(state.clone(), crate::auth::page_session))
         .layer(from_fn_with_state(state.clone(), crate::guard::host_check))
+        .layer(from_fn(label_stylesheet_cache))
         .layer(from_fn(crate::guard::security_headers))
         .with_state(state)
 }
@@ -716,6 +758,67 @@ mod tests {
             "device:fixture"
         );
     }
+    #[tokio::test]
+    async fn only_successful_label_stylesheets_allow_revalidation() {
+        use super::*;
+        use axum::{
+            body::Body,
+            http::{HeaderMap, Request, StatusCode, header},
+        };
+        use tower::ServiceExt;
+        async fn stylesheet(_: crate::SignedIn, headers: HeaderMap) -> Response {
+            if headers
+                .get(header::IF_NONE_MATCH)
+                .is_some_and(|v| v == "\"test\"")
+            {
+                StatusCode::NOT_MODIFIED.into_response()
+            } else if headers.contains_key("x-test-html") {
+                axum::response::Html("error page").into_response()
+            } else {
+                ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], "").into_response()
+            }
+        }
+        let browser = dashboard_forms::Browser::new().await;
+        let pages = Router::new()
+            .route("/label-colors.css", get(stylesheet))
+            .route("/other", get(stylesheet));
+        let app = layered_router::<api::Bearer>(browser.state.clone(), pages, api_routes());
+        let path = "/label-colors.css";
+        let signed = |url: &str| {
+            Request::get(url)
+                .header("host", "localhost")
+                .header("cookie", &browser.cookie)
+        };
+        for (req, status, cache) in [
+            (signed(path), 200, "no-cache"),
+            (
+                signed(path).header(header::IF_NONE_MATCH, "\"test\""),
+                304,
+                "no-cache",
+            ),
+            (signed(path).header("x-test-html", "1"), 200, "no-store"),
+            (
+                Request::get(path).header("host", "localhost"),
+                303,
+                "no-store",
+            ),
+            (
+                Request::get(path).header("host", "bad.invalid"),
+                403,
+                "no-store",
+            ),
+            (signed("/other"), 200, "no-store"),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), status);
+            assert_eq!(res.headers()[header::CACHE_CONTROL], cache);
+        }
+    }
+
     #[test]
     fn route_table_has_no_conflicts() {
         // axum panics here when two routes overlap or a path is malformed.

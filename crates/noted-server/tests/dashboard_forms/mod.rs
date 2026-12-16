@@ -28,6 +28,7 @@ pub struct Browser {
     _dir: tempfile::TempDir,
     pub store: Store,
     pub app: Router,
+    pub state: AppState,
     pub cookie: String,
 }
 pub async fn text(response: Response) -> String {
@@ -58,16 +59,15 @@ impl Browser {
             }],
             ..Default::default()
         };
-        let app = router(
-            AppState::new(&ServeConfig {
-                store: store.clone(),
-                bind: "127.0.0.1:0".into(),
-                config,
-                allow_hosts: vec![],
-                open_browser: false,
-            })
-            .unwrap(),
-        );
+        let state = AppState::new(&ServeConfig {
+            store: store.clone(),
+            bind: "127.0.0.1:0".into(),
+            config,
+            allow_hosts: vec![],
+            open_browser: false,
+        })
+        .unwrap();
+        let app = router(state.clone());
         let response = app
             .clone()
             .oneshot(
@@ -94,6 +94,7 @@ impl Browser {
             _dir: dir,
             store,
             app,
+            state,
             cookie,
         }
     }
@@ -253,6 +254,7 @@ pub async fn assert_placeholders(routes: &[(&str, &str, &str)]) {
             form.fields.push(("csrf".into(), csrf.clone()));
             browser.post(&form, 501, false).await
         };
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         assert_eq!(response.status(), 501, "{path}");
         let page = Document::from(text(response).await);
         assert_eq!(page.select("main h1").text().as_ref(), heading);
