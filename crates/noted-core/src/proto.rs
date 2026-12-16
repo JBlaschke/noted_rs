@@ -13,7 +13,6 @@ pub const PROTOCOL: u32 = 1;
 /// Request header advertising the highest supported schema.
 pub const SCHEMA_HEADER: &str = "Noted-Schema";
 fn one() -> u32 {
-    // v1.1 adapter: WP-106b replaces this body.
     1
 }
 /// The path prefix of the API.

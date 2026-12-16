@@ -150,11 +150,10 @@ impl HttpRemote {
     }
 
     fn request(&self, method: &str, route: &str) -> ureq::http::request::Builder {
-        let mut req = Request::builder().method(method).uri(format!(
-            "{}{}{route}",
-            self.url,
-            proto::API_PREFIX
-        ));
+        let mut req = Request::builder()
+            .method(method)
+            .uri(format!("{}{}{route}", self.url, proto::API_PREFIX))
+            .header(proto::SCHEMA_HEADER, noted_core::config::SCHEMA);
         if let Some(value) = &self.authorization {
             req = req.header("Authorization", value);
         }
