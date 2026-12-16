@@ -13,17 +13,12 @@ each one, in which order, and where it stands. Only the orchestrator edits this 
 | **L** | `sllm/codex/gpt-6.2-sol#medium` | Tier-L WPs: small parsers, plumbing, documentation |
 | **R** | `sllm/codex/gpt-6.2-sol#high` | Reviews (WP-60) and the second look at H+ WPs: a different model from the one that wrote the code |
 
-**From M9 on** (the owner asked on 2026-12-16 for models of both vendors): the tiers keep their
-meaning, and each WP names its model. The author and the reviewer of a WP are never of the same
-vendor.
-
-| Tier | OpenAI | Anthropic | Leaning |
-|---|---|---|---|
-| **H+** | `sllm/codex/gpt-6.2-astra#xhigh` | `sllm/claude/claude-opus-5-5#xhigh` | formats, merge and sync: OpenAI writes, Anthropic reviews; the design: Anthropic writes, OpenAI reviews |
-| **H** | `sllm/codex/gpt-6.2-astra#high` | `sllm/claude/claude-opus-5-5#high` | architecture of a front end, the editors |
-| **M** | `sllm/codex/gpt-6.2-astra#medium` | `sllm/claude/claude-sonnet-5-5#high` | pages and views: the look to Anthropic, ops and commands to OpenAI |
-| **L** | `sllm/codex/gpt-6.2-sol#medium` | `sllm/claude/claude-haiku-5-5#high` | documentation, fixtures |
-| **R** | `sllm/codex/gpt-6.2-sol#high` | `sllm/claude/claude-opus-5-5#medium` | the other vendor than the author |
+**Current M9 assignments (2026-12-16):** the owner switched all remaining work to OpenAI
+through sLLM after Claude returned a rate limit. Use the models above for every new or
+resumed job, including reviews and any delegated work. Resume an interrupted Claude job in
+an OpenAI session on the existing branch, preserving committed and uncommitted work.
+For a second review use a different model in a separate session: Sol reviews Astra's work;
+Astra reviews Sol's. Earlier cross-vendor assignments in the decision log are historical.
 
 Escalation: a WP that comes back PARTIAL or BLOCKED for a reason other than a missing
 dependency or a contract question is sent again one tier higher, with the first report attached.
@@ -41,8 +36,8 @@ For each WP whose dependencies are merged:
    tier-R reviewer on the branch before merging.
 4. **Merge** with `git merge --no-ff wp/NN` into `main`, run the gates on `main`, update this
    board, remove the worktree (the branch stays).
-5. **Send back** instead of merging when a gate fails or an "Accept" item is not shown: same
-   session, with the exact failure.
+5. **Send back** instead of merging when a gate fails or an "Accept" item is not shown: give
+   the original session (or its OpenAI replacement) the exact failure.
 
 At most four WPs run at once (each worktree has its own `target/`). Nothing is pushed.
 
@@ -115,29 +110,28 @@ Notes for M8 dispatch prompts:
 
 ### M9 waves (v1.2)
 
-The waves are those of `PLAN.md` §3 (40 packages in 14 waves; WP-103 and WP-108a ran ahead and
-are merged). A wave starts when the one before it is merged and the gates pass on `main`. The
-author and the reviewer of a package are of different vendors; ² marks a second review before
-the merge (tier R of the other vendor unless a model is named). Models: A = `gpt-6.2-astra`,
-S = `gpt-6.2-sol`, O = `claude-opus-5-5`, N = `claude-sonnet-5-5`, K = `claude-haiku-5-5`.
+The waves are those of `PLAN.md` §3. WP-108b took the early-start option, so three packages
+ran ahead and 39 are assigned to the 14 numbered waves. A wave starts when the one before
+it is merged and the gates pass on `main`.
+² marks a second review before merge. A = `sllm/codex/gpt-6.2-astra`; S = `sllm/codex/gpt-6.2-sol`.
 
 | Wave | Packages: author (reviewer) |
 |---|---|
-| ahead | WP-103 A#medium (N#high) · WP-108a N#high (S#high) · WP-108b A#medium (N#high) |
-| 1 | WP-101a² A#high (O#medium) |
-| 2 | WP-101b² A#high (O#medium) · WP-101c² O#high (S#high) |
-| 3 | WP-102a² A#high (O#medium) · WP-102b² A#high (O#medium) · WP-108d O#high |
-| 4 | WP-102c² A#high (O#medium) · WP-104 O#high · WP-105 A#medium · WP-106a² A#xhigh (O#medium) |
-| 5 | WP-106b² A#xhigh (O#medium) · WP-107a² A#high (O#medium) · WP-107b² A#high (O#medium) · WP-107c² A#high (O#medium) |
-| 6 | WP-106c² A#xhigh (O#medium) · WP-110a O#high · WP-110c² N#high (S#high) · WP-111a O#high |
-| 7 | WP-109a A#medium · WP-110b² A#high (O#medium) · WP-111b O#high · WP-112² O#high (S#high) |
-| 8 | WP-108c A#high · WP-111c² A#high (O#medium) · WP-113a² O#high (S#high) · WP-114² O#high (S#high) |
-| 9 | WP-109b² A#high (O#medium) · WP-113b² O#high (S#high) · WP-115 N#high · WP-117a N#high |
-| 10 | WP-116a² O#high (S#high) · WP-117b N#high · WP-118a² O#high (S#high) |
-| 11 | WP-116b² A#high (O#medium) · WP-118b A#high |
-| 12 | WP-119 O#high (the data path, written mostly by A) · WP-120 A#high (the front ends, written mostly by O) |
-| 13 | WP-121: M, or H for a finding on the data path; the other vendor than the code's author; closure check by a run that fixed nothing |
-| 14 | WP-122 K#high |
+| ahead | WP-103 A#medium (Sonnet#high, merged) · WP-108a Sonnet#high (S#high, merged) · WP-108b A#medium (initial review Sonnet#high; closure S#high) |
+| 1 | WP-101a² A#high (S#high) |
+| 2 | WP-101b² A#high (S#high) · WP-101c² A#high (S#high) |
+| 3 | WP-102a² A#high (S#high) · WP-102b² A#high (S#high) · WP-108d A#high |
+| 4 | WP-102c² A#high (S#high) · WP-104 A#high · WP-105 A#medium · WP-106a² A#xhigh (S#high) |
+| 5 | WP-106b² A#xhigh (S#high) · WP-107a² A#high (S#high) · WP-107b² A#high (S#high) · WP-107c² A#high (S#high) |
+| 6 | WP-106c² A#xhigh (S#high) · WP-110a A#high · WP-110c² A#medium (S#high) · WP-111a A#high |
+| 7 | WP-109a A#medium · WP-110b² A#high (S#high) · WP-111b A#high · WP-112² A#high (S#high) |
+| 8 | WP-108c A#high · WP-111c² A#high (S#high) · WP-113a² A#high (S#high) · WP-114² A#high (S#high) |
+| 9 | WP-109b² A#high (S#high) · WP-113b² A#high (S#high) · WP-115 A#medium · WP-117a A#medium |
+| 10 | WP-116a² A#high (S#high) · WP-117b A#medium · WP-118a² A#high (S#high) |
+| 11 | WP-116b² A#high (S#high) · WP-118b A#high |
+| 12 | WP-119 S#high (data path) · WP-120 S#high (front ends), in independent review sessions |
+| 13 | WP-121: M, or H for a finding on the data path; independent second reviews as above and a closure check by a run that fixed nothing |
+| 14 | WP-122 S#medium |
 
 Notes for M9 dispatch prompts:
 
@@ -260,6 +254,8 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | Date | Decision |
 |---|---|
+| 2026-12-16 | Further checks on the merged WP-100/103/108a code on `main`: the locked workspace built with verified `rustc 1.88.0`, all seven `e2e_scenarios` passed, and the opt-in Chromium dashboard test passed at all six widths in light and dark, including the stale-draft and multi-tab checks. These results cover the merged baseline; WP-100b, WP-101a and WP-108b are still on their branches. |
+| 2026-12-16 | The owner requested OpenAI for all agents after two Claude runs returned 429. WP-100b resumed on Astra#high on `wp/100b` from `572dbfa`, including the in-progress `docs/DESIGN.md` edits. Sol#high took over the independent WP-101a review at `2c75bb8`. A separate Sol#high session is rechecking the WP-108b fixes at `f488fb2` (the author reports 662 tests passed, 4 ignored, and flags delete-specific `de` for the grammar). All three retain their original worktrees. |
 | 2026-12-14 | The owner asked for implementation without answering Q1–Q8 of `DESIGN.md` §12, so the defaults stated there are used. Q1 (stages are checklist steps) is the costly one to change later. |
 | 2026-12-14 | Q7: the Ticket Tracker's `AGENTS.md` is in a private repository and was not copied. `AGENTS.md` here was written for this project by the orchestrator, so WP-00 does not own it. |
 | 2026-12-15 | At the owner's request, use the OpenAI models above for resumed and future WPs and reviews. WP-00, WP-10 and WP-15 had already merged under the previous assignments. |
