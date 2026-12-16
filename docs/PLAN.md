@@ -1201,8 +1201,10 @@ WP-101a) · After: WP-100 at `c98f404`
   checks of `Info`; a push sends `noted.toml` first and a 412 on it ends the round; a pull
   installs `noted.toml` first and runs the preflight of a pulled doc; sync refuses an
   inconsistent local store (`Store::inconsistent_docs` before any transfer) until
-  `doctor --fix`, and a pulled doc that the server's own `noted.toml` does not allow with
-  `Inconsistent { server: true }`; a dry run projects a pulled `noted.toml`. The ops it needs
+  `doctor --fix`; the one retry of a refused pulled doc, with a second refusal attributed by
+  evidence (§7.2 "Retry": `Inconsistent { server: true }` only when the server's own
+  `noted.toml` does not allow the fetched bytes, else the local store checked again); a dry
+  run projects a pulled `noted.toml` and attributes as the real run does. The ops it needs
   for a raise are those of the shared write path (WP-102c), not those of WP-107a … c. It does
   not change `engine/checkpoint.rs`, `clone.rs` or `conflicts.rs` (WP-106c's); a change it
   needs there is a question for its report.

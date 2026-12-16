@@ -1013,10 +1013,13 @@ event log is moved by sync as raw bytes, so a record that one binary does not kn
   reconcile records a hand edit as it is.
 
   A pulled doc that is still refused with `NeedsSchema` after the client took the server's
-  `noted.toml` (§7.2 step 3 "Pull") needs schema 2 while the server's own `noted.toml` states
-  1: the server's store is inconsistent. Sync stops with `SyncError::Inconsistent { path,
-  server: true }`, whose message names the doc and says to run `noted doctor --fix` on the
-  server's store. A clone
+  `noted.toml` (§7.2 step 3 "Retry") is attributed by evidence, not by the refusal. When the
+  server's own `noted.toml` does not allow the fetched bytes, the server's store is
+  inconsistent: sync stops with `SyncError::Inconsistent { path, server: true }`, whose
+  message names the doc and says to run `noted doctor --fix` on the server's store. When it
+  allows them, the refusal came from the local side (a local `noted.toml` lowered or changed
+  during the sync): the client checks its own store again and stops with
+  `Inconsistent { path, server: false }` or `NeedsSchema`, adopting nothing. A clone
   checks the fetched `noted.toml` by the same rule before it writes it into the staging
   directory (`required_schema` of the marker above the schema it states is the same refusal),
   and then installs every other doc through `install_pull` as a pull does; a refused clone
@@ -2260,8 +2263,11 @@ pub enum SyncError {                      // not Clone
                                           // above the server's `max_schema` (§4.7, §7.2 step 1)
     Inconsistent { path: DocPath, server: bool },   // v1.2: PATH needs schema 2 under a noted.toml
                                           // that states 1; server false: the local store (checked
-                                          // before any transfer), true: a pulled or cloned doc;
-                                          // "run `noted doctor --fix`" (on the server's store) (§4.7)
+                                          // before any transfer, and again after a retry that the
+                                          // server's noted.toml allows), true: the server's own
+                                          // noted.toml does not allow a doc it served (pulled or
+                                          // cloned); "run `noted doctor --fix`" (on the server's
+                                          // store) (§4.7, §7.2 "Retry")
     Remote(RemoteError),                  // #[from]
     Store(StoreError),                    // #[from]
     State { path: PathBuf, reason: String },   // a file under .noted/ that sync owns cannot be understood
@@ -2347,7 +2353,9 @@ Rules:
   first; the per-doc `validate` of a push asks `required_schema` again, so a doc changed
   after that check is still refused. A pulled doc still refused with `NeedsSchema` after the
   server's `noted.toml` was taken stops the sync with `Inconsistent { path, server: true }`
-  (§7.2). Neither check looks at the `needs` diagnostics: a dangling need or a cycle is pushed
+  only when that `noted.toml` does not allow the fetched bytes; otherwise the local store is
+  checked again and the sync stops with `Inconsistent { path, server: false }` or
+  `NeedsSchema` (§7.2 "Retry"). Neither check looks at the `needs` diagnostics: a dangling need or a cycle is pushed
   and pulled like any valid item (§4.2). `restore_conflict` goes through `Store::write`, so restoring a parked
   `noted.toml` of a lower schema is refused with `SchemaDown`, and the parked copy stays; it
   checks the install rules on the parked bytes before it writes `restore.before` or
@@ -3809,9 +3817,21 @@ before the file system is touched.
    * *Retry.* On `NeedsSchema` (from the preflight or from the store), for example an item
      that needs schema 2 on an earlier page of the feed than the `noted.toml` that raised the
      server (`info` saw 1), the client takes `noted.toml` at once, the same way and with its
-     own checkpoint, and plans that change again. A second refusal means that the server's
-     store is inconsistent: the sync stops with `Inconsistent { path, server: true }` (§4.7)
-     and leaves the cursor before the change, so a sync after the server's repair takes it.
+     own checkpoint, and plans that change again, once. A refused `noted.toml` is not retried
+     as its own prerequisite; its refusal goes straight to the attribution. A second refusal
+     is attributed by evidence: the server's `noted.toml` as the retry saw it (fetched, or the
+     base copy when `R == B`) against the fetched bytes of the path. When that marker does
+     not allow them (the doc's `required_schema` above the schema the marker states, or the
+     marker's own `required_schema` above it), the server's store is inconsistent: the sync
+     stops with `Inconsistent { path, server: true }` (§4.7). When it allows them, the
+     refusal came from the local side (its `noted.toml` was lowered by hand or changed during
+     the sync, and the table above kept it): the client runs `Store::inconsistent_docs` again
+     and stops with `Inconsistent { path, server: false }` for the first doc it lists, or with
+     `Store(NeedsSchema { path })` for the refused path when it lists none. Either way the
+     refused path is not adopted, its base stays and the cursor stays before the change, so a
+     sync after the repair (on the server or here) takes it. A dry run makes the same retry
+     and the same attribution against its projected `noted.toml` and stops with the same
+     error.
      `SchemaDown` on any install (a lower remote `noted.toml`, also a merge result that the
      raw-byte shortcuts of §7.3 gave) stops the sync with the error; nothing is installed.
    * *Recovery.* A checkpoint of an install that a crash left is recovered as in v1.1: with a
@@ -5625,8 +5645,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     schema 2, and one with a hand-added label table in its `noted.toml`): the pull takes
     `noted.toml`, is refused again and stops with `Inconsistent { server: true }`, whose
     message names the server's store and `noted doctor --fix`; nothing is installed, and
-    base and cursor stay before the change; `clone_store` of either leaves no store at its
-    destination;
+    base and cursor stay before the change; a dry run of the same sync stops with the same
+    error and writes nothing; `clone_store` of either leaves no store at its destination;
   * push sends `noted.toml` first, before blob bytes; a `412` on it, no answer to it, and a
     `noted.toml` changed between the plan and the send each end the round with nothing else
     sent, no blob included (the config 412 then an item PUT case, and a refused `noted.toml`
@@ -5645,8 +5665,12 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     installed and the cursor ends after page 2; a merge whose result needs schema 2, refused
     by the store after its park (a hand edit lowers the local `noted.toml` at the `Park` point
     of the checkpoint tests): stage, receipt, checkpoint and park are gone and the local file
-    is unchanged; a second refusal gives `Inconsistent { server: true }` with base, cursor and
-    synced bytes unchanged, and a sync after the server's `doctor --fix` completes; a crash
+    is unchanged; the retry takes the server's `noted.toml` (equal to the base, so the
+    lowered local one stays) and is refused again, and since the server's marker allows the
+    item the sync stops with `Inconsistent { server: false }` naming an unchanged item with a
+    note of several lines elsewhere in the local store (without that item: `NeedsSchema` for
+    the merged path), with that path's base, the cursor and the synced bytes unchanged; the
+    server's `doctor` finds nothing, and a sync after the local `doctor --fix` completes; a crash
     before and after the adoption of a pulled `noted.toml` (with and without a receipt) and
     of a pushed one; a recovery whose install the rules refuse keeps the park and plans the
     change again from the cursor; a dry run of a raise projects `noted.toml`, reports the
