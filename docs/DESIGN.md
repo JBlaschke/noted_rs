@@ -4514,7 +4514,7 @@ changes.
     `view_hints_are_bound_and_survive_messages` (`tests/architecture.rs`) keep what they check
     with the command section in place of the palette and the hint row. `tests/editor.rs`
     keeps every script: `TuiOptions::default()` has vim off, so they run with the keys of the
-    table without vim; the scripts with vim are new tests beside them. Only its two snapshots
+    table without vim; the scripts with vim are new tests beside them. Only its three snapshots
     change.
   * `noted-server`: `tests/board.rs` (columns by label, no card button, the moves),
     `tests/tree_items.rs` (pills, the item page's sections and sidebar),
