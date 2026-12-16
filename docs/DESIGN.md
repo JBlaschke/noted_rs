@@ -1996,17 +1996,48 @@ under `ops/`; `ops.rs` re-exports them, so the paths above stay `noted_core::ops
 `save_edited_item` and the rest) stays in `ops.rs`; the lock, the labels event and the schema
 raise are added there once, for every op that goes through it.
 
+* **Planning.** An op that plans from more than the docs it was given (`move_card`, the bulk
+  ops, `raise_schema`) runs in four phases, and only the last holds the store lock for a
+  write:
+  1. *Observe.* It takes `plan_head()` (head H) and reads `noted.toml`, and checks what the
+     user was shown: `noted.toml` against `config` (and for `move_card` the card against
+     `expect`). A mismatch here is `Stale` at once: the user decided on something that
+     changed, and planning again would not make it what they saw.
+  2. *Collect.* It reads its evidence: a scan of every item with `visit_items`,
+     `Store::inconsistent_docs`, or an index. Each of these takes and releases the store
+     lock itself. A visitor only collects paths, bytes and hashes; it calls no op, no
+     `apply_batch` and nothing else that takes the lock, which is not re-entrant.
+  3. *Plan.* With no lock held, it computes every doc it will write, `noted.toml` among them
+     as one entry with all its edits, the raise included (below).
+  4. *Commit.* One `apply_batch(Some(H), …)`, each doc with the hash read in phase 1 or 2.
+     The store checks the hashes, then the head, under one lock.
+
+  `Ok(None)` (the head moved) and a `Stale` for a doc read in phase 2 mean that the store
+  moved while the op planned; the op starts again at phase 1, which catches a changed
+  `noted.toml` or card as `Stale` at once. After `MAX_PLAN_ATTEMPTS` plans in all it gives
+  `Stale` (for the card in `move_card`, else for `noted.toml`, with the current hash). A
+  refused plan writes nothing. The v1.1 tree ops keep their loop (`tree_commit`). A writer
+  that ignores the lock (a hand edit, another program) moves the head only once reconcile
+  journals it (`Store::open`, the watcher of the server and the TUI); before that the commit
+  still sees it in every doc the batch writes or checks, because the hash check reads the
+  file. The op's result holds for the store at the head it planned at and for those docs; a
+  hand edit elsewhere during the op is a later change, which the next op or `doctor` reads.
 * **Schema.** Every op builds its batch and then calls the private helper `ops::schema::raise`,
   which asks `store::required_schema` of every doc the batch writes. When one needs schema 2
-  and `noted.toml` states 1, the helper adds `noted.toml` with `schema = 2`, hash-checked
-  against the bytes the op read (or read now when the op did not read it), to the same
-  `apply_batch`. A stale `noted.toml` gives `Stale` and changes nothing. This covers every
+  and `noted.toml` states 1, the helper sets `schema = 2` in the `noted.toml` of the batch: a
+  batch names each path once (`apply_batch` refuses a repeated path), so when the op already
+  writes `noted.toml` (the label, column and board ops) the helper changes those bytes; when
+  the batch holds it as a `Check` (`move_card`) the helper makes that check a write with the
+  same hash; otherwise it adds `noted.toml` with only `schema` changed, hash-checked against
+  the bytes the op read (or read now when the op did not read it). A stale `noted.toml`
+  gives `Stale` and changes nothing. This covers every
   path of §4.7, `create_item` from a template, `update_item`, `save_edited_item` and
   `save_workflow` included. The returned `Change` is the one of the item or workflow file (the
   Vec ops return every change). `raise_schema` is the same check over every doc of the store
-  (`Store::inconsistent_docs`, `noted.toml` included): when one needs schema 2 and `noted.toml` states 1, it
-  writes `noted.toml` with `schema = 2` and nothing else, hash-checked against the bytes it
-  read (`Stale` when they changed); otherwise it writes nothing and returns `None`.
+  (`Store::inconsistent_docs`, `noted.toml` included), in the phases above with no `config`
+  (nothing was shown, so every mismatch is planned again): when one needs schema 2 and
+  `noted.toml` states 1, it writes `noted.toml` with `schema = 2` and nothing else,
+  hash-checked against the bytes it read; otherwise it writes nothing and returns `None`.
 * **The lock** (§4.3). Every op that writes a todo calls `graph::check_change(old, new)` on
   the todo it read and the one it will write, and maps a refusal to `Waiting`, `Invalid` (key
   `todo.stages[ID].needs`) or `StageCycle`; `create_item` passes `None` as old.
@@ -2065,10 +2096,11 @@ raise are added there once, for every op that goes through it.
     `Some(seq)` as the head, in this order: the card with `expect`; `noted.toml` as a `Check`
     with `config`; the anchor and each neighbour that the rank was computed from as a `Check`
     with its hash in that index; the event log when the labels changed. When the head moved
-    (`Ok(None)`) or the `Check` of the anchor or a neighbour fails, the op takes
-    `plan_head()`, builds the index at that head (`Index::build`, as `tree_commit` does) and
-    plans again, with the same `expect` and `config`; after `MAX_PLAN_ATTEMPTS` plans in all
-    it gives `Stale` for the card with its current hash. A refused plan writes nothing. So the
+    (`Ok(None)`) or the `Check` of the anchor or a neighbour fails, the op plans again in the
+    phases of "Planning": `plan_head()`, the card against `expect` and `noted.toml` against
+    `config` (`Stale` at once when either changed), the index built at that head
+    (`Index::build`, as `tree_commit` does) and a new plan; after `MAX_PLAN_ATTEMPTS` plans in
+    all it gives `Stale` for the card with its current hash. A refused plan writes nothing. So the
     rank always comes from the column as it is at the write, the op reads only the card,
     `noted.toml`, the anchor and the neighbours on the first plan, and it scans the store only
     when the store moved on under it.
@@ -2077,19 +2109,22 @@ raise are added there once, for every op that goes through it.
   (`Invalid`). `define_label` with `color: None` keeps or makes a definition without a colour.
 * **Bulk ops** (`rename_label`, `delete_label`, `board_init`). `config` is the hash of the
   `noted.toml` the caller showed (the label page's or the board's form carries it; the TUI
-  takes it from its snapshot). The op:
+  takes it from its snapshot). The op runs in the phases of "Planning":
   1. takes `plan_head()`, reads `noted.toml` and refuses with `Stale` for it, writing
      nothing, when its hash is not `config`: the user decided on a definition and a column
      list that changed;
-  2. finds its carriers by a fresh scan of every item (`visit_items`), not from an index;
-  3. checks collisions on that scan and refuses before writing anything (below);
-  4. writes `noted.toml`, every carrier and each carrier's event log in one `apply_batch` with
-     `Some(head)`, each item with the hash its scan read and `noted.toml` with `config`.
+  2. finds its carriers by a fresh scan of every item (`visit_items`), not from an index,
+     keeping each carrier's bytes and hash and reading its event log after the scan;
+  3. checks collisions on that scan and refuses before writing anything (below), and plans
+     the new `noted.toml`, every carrier and each carrier's event log;
+  4. writes them in one `apply_batch` with `Some(head)`, each item and log with the hash read
+     in step 2 and `noted.toml` with `config`.
 
-  A head mismatch (`Ok(None)`: some noted writer changed the store meanwhile) starts again at
-  step 1, as the tree ops of v1.1 do (`tree_commit`), so a carrier added meanwhile is found
-  and a changed `noted.toml` is caught by step 1; a hash mismatch in the batch gives `Stale`.
-  Either way a refused attempt writes nothing: items, `noted.toml` and logs keep their bytes. The guarantee
+  A head mismatch (`Ok(None)`: some noted writer changed the store meanwhile) or a `Stale`
+  for a carrier or its log starts again at step 1, at most `MAX_PLAN_ATTEMPTS` plans in all,
+  so a carrier added meanwhile is found and a changed `noted.toml` is caught by step 1 as
+  `Stale`. Every refused attempt writes nothing: items, `noted.toml` and logs keep their
+  bytes. The guarantee
   covers the carriers that exist when the op runs; an item that another device labels offline
   keeps the old name (§7.3). The number of items shown for confirmation ("Renames it in 12
   items") is information, not a precondition.
@@ -3387,9 +3422,13 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
 * `doctor` also lists, per todo, the diagnostics of `graph::diagnose` (§4.2: dangling,
   self and repeated needs, too many needs, cycle groups, started waiting stages), todos with
   more than one column label (§7.3) and every doc of `Store::inconsistent_docs`, `noted.toml`
-  itself included (§4.7). `--fix` raises such an inconsistent store to schema 2
-  (`ops::raise_schema`: one hash-checked write of `noted.toml`) and changes none of the other findings, because which edge or label
-  to drop is the user's choice; each is repaired by the ordinary op on that todo.
+  itself included (§4.7). It scans first and fixes after the scan, never inside a visitor.
+  `--fix` then raises such an inconsistent store to schema 2 (`ops::raise_schema`, once: one
+  hash-checked write of `noted.toml`, in the phases of §5.4 "Planning") and keeps the v1.1
+  repair of a derived `todo.state` (an `ops::update_item` with an empty patch and the hash it
+  read, for an item whose only problems are `todo.state`). It changes none of the new
+  findings, because which edge or label to drop is the user's choice; each is repaired by
+  the ordinary op on that todo.
 * `init` creates the store with `Store::init` (schema 1, the v1.1 bytes) and then calls
   `ops::board_init` with the hash of that `noted.toml`; on a store without todos it writes
   only `noted.toml`, with the four columns, their labels and `schema = 2` (§4.5, §4.7). A
@@ -5288,13 +5327,19 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     stage with `needs = []` names nothing, one with a need or a note of several lines names
     the item; a store synced at schema 2 whose `noted.toml` alone was lowered to 1 by hand
     names the unchanged item with a note of several lines; a schema 2 store gives nothing;
-  * `ops::raise_schema` on a copy of `store-basic` with a stage `needs` written by hand: one
-    write of `noted.toml` with `schema = 2`, no other byte changes; on a consistent store it
-    writes nothing; with `noted.toml` changed after its read it gives `Stale`;
+  * `ops::raise_schema` on a copy of `store-basic` with a stage `needs` written by hand (item
+    only) and on one with a label table written by hand into its schema 1 `noted.toml`
+    (marker only): one write of `noted.toml` with `schema = 2`, no other byte changes (the
+    hand-written table kept); on a consistent store it writes nothing; with `noted.toml`
+    changed between its read and its commit it plans again and raises the new bytes; with
+    the head moving on every plan it gives `Stale` after `MAX_PLAN_ATTEMPTS` plans and writes
+    nothing;
   * `ops::schema::raise`: the first op that writes schema 2 content adds `schema = 2` to the
     same batch; with a stale `noted.toml` it writes nothing (no item, no event, no config);
     `update_item`, `save_edited_item`, `create_item` from a template and `save_workflow` each
-    raise;
+    raise; `define_label` on a schema 1 store writes one `noted.toml` with the definition and
+    `schema = 2` (no repeated path); `move_card` of a card that already needs schema 2 on a
+    schema 1 store makes its `noted.toml` check the raise;
   * `Store::init` gives a schema 1 store whose `noted.toml` equals the bytes of
     `StoreConfig::new`, and a v1.2 op that writes no schema 2 content leaves it schema 1;
   * the lock in the shared write path: `set_stage` and `save_edited_item` that start a waiting
@@ -5383,8 +5428,11 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * WP-107b: `set_labels`, `define_label` (no colour, `--color none`), `rename_label` and
     `delete_label`: one `labels` event per item whose labels changed; a rename onto a column
     name or the same name is refused; rename and delete change every carrier present at run
-    time and `noted.toml` in one batch, refuse a stale config hash and write nothing when one
-    carrier changed meanwhile (fresh scan, retry); the offline outcomes of §7.3 (rename against
+    time and `noted.toml` in one batch; a stale config hash is `Stale` at once with nothing
+    written, also when `noted.toml` changes while the op plans; a carrier added or changed
+    between the scan and the commit is found by the next plan and changed too; with the head
+    moving on every plan, `Stale` after `MAX_PLAN_ATTEMPTS` plans and nothing written; the
+    visitor of the scan calls nothing that takes the store lock; the offline outcomes of §7.3 (rename against
     a new carrier, delete against a changed definition); `define_label` refuses more than its
     limits;
   * WP-107c: `move_card` writes the item and, when its labels changed, its event log, and
@@ -5598,7 +5646,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   with `--json` for the listings that advertise it (`label ls`, `board`, `workflow stages`,
   `todo ls`, `show`);
   `--tag` still works as an alias and v1.1 JSON keeps `tags`; `noted doctor` on `store-v12`
-  reports exactly the four findings of T3 and `--fix` only raises the schema; `board mv --top`
+  reports exactly the four findings of T3, and `--fix` changes none of them; `--fix` raises a
+  copy of `store-basic` that got a label table in `noted.toml` by hand (marker only) and one
+  that got a stage `needs` by hand (item only), each with one write of `noted.toml`, and still
+  repairs a stale derived `todo.state` as v1.1 does; `board mv --top`
   over a first card ranked `0` with a smaller id prints `no place above ID; move ID further
   down first` and exits with 1; `todo needs` names the witness of a cycle.
 * **What changes in the present tests.** Where M9 changes what a page or a frame shows, the

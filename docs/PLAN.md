@@ -1038,13 +1038,15 @@ wave 4 · After: WP-102a, WP-102b
   sync call; `Store::write`, `apply_batch` and
   `install_pull` refuse with `NeedsSchema` and `SchemaDown` (§5.3) before writing and keep
   refusing the first class as before; readable damage never refuses. `ops/schema.rs`:
-  `load_config`, `raise_schema` and the helper `raise`. In `ops.rs`, once for every op that
+  `load_config`, `raise_schema` (in the phases of §5.4 "Planning") and the helper `raise`,
+  which sets `schema = 2` in the batch's own `noted.toml` entry when there is one. In `ops.rs`, once for every op that
   goes through the shared write path (§5.4 "Rules of the v1.2 ops"): the call of `raise`, the
   stage lock through `graph::check_change`, and one `labels` event for each item whose labels
   changed, so that `set_stage`, `update_item` and `save_edited_item` keep them too.
 * Accept: the case "Schema" of §11 in full: the install refusals with nothing written; the
   raise in the same batch, and nothing written when `noted.toml` is stale; `raise_schema` on a
-  hand-edited copy of `store-basic`; the lock for the v1.1 ops; the labels event of
+  marker-only and an item-only hand edit of `store-basic`, planned again when the store moved
+  and `Stale` after `MAX_PLAN_ATTEMPTS`; the lock for the v1.1 ops; the labels event of
   `update_item` and `save_edited_item` with the exact paths written; a blob description of
   schema 1.
 
@@ -1122,11 +1124,14 @@ wave 5 · After: WP-102c
 **WP-107b — Ops: labels** · Tier **H** · second review · wave 5 · After: WP-102c
 * Owns: `noted-core/src/ops/labels.rs`, `noted-core/tests/ops_labels.rs` (new)
 * Do: §5.4 (v1.2): `set_labels`; `define_label`, whose colour may be left out or removed;
-  `rename_label` and `delete_label` by the rules of "Bulk ops": the carriers found by a fresh
-  scan inside the transaction, the config hash the caller showed, one retry, one `labels`
-  event per changed item, and nothing written on a mismatch. The offline outcomes of §7.3.
+  `rename_label` and `delete_label` by the rules of "Bulk ops" in the phases of §5.4
+  "Planning": the carriers found by a fresh scan whose visitor only collects, the commit in
+  one `apply_batch` after it, the config hash the caller showed (`Stale` at once), a new plan
+  when the store moved, at most `MAX_PLAN_ATTEMPTS`, one `labels` event per changed item, and
+  nothing written by a refused plan. The offline outcomes of §7.3.
 * Accept: the case WP-107b of §11 "Ops" in full: among others a rename while another writer
-  adds a carrier (fresh scan, retry, nothing written on a mismatch), a rename onto a column
+  adds a carrier (found by the next plan), a changed config hash (`Stale`, nothing written),
+  the head moving on every plan (`Stale` after `MAX_PLAN_ATTEMPTS`), a rename onto a column
   refused, and both offline outcomes.
 
 **WP-107c — Ops: the board** · Tier **H** · second review · wave 5 · After: WP-102c, WP-105
@@ -1183,11 +1188,15 @@ WP-107c)
   `crates/noted/tests/local.rs` the lines that `show` and `todo tick` change, and the lines of
   the README command reference that a changed help forces
 * Do: §6 "v1.2 commands", with the changed `add`, `todo ls`, `todo set`, `todo tick`, `show`,
-  `doctor` (with `--fix`, which only raises the schema) and `init`.
+  `doctor` (whose `--fix` raises an inconsistent store with `ops::raise_schema` once, after
+  the scan and outside any visitor, keeps the v1.1 repair of a derived `todo.state`, and
+  changes none of the new findings) and `init`.
 * Accept: the case "CLI" of §11 in full: each command on a copy of `store-v12` or
   `store-basic`, with `--json` for the listings that advertise it (`label ls`, `board`,
   `workflow stages`, `todo ls`, `show`); `--tag` and the `tags` key of v1.1; `noted doctor`
-  on `store-v12` reports exactly the four findings of T3 and `--fix` only raises the schema;
+  on `store-v12` reports exactly the four findings of T3 and `--fix` changes none of them;
+  `--fix` raises a marker-only and an item-only hand edit and still repairs a derived
+  `todo.state`;
   `board mv --top` over a first card ranked `0` prints the `NoRank` message that names the
   card to move further down; `todo needs` names the chain of a
   cycle; `board init` twice changes nothing the second time; `init` gives the schema 2
