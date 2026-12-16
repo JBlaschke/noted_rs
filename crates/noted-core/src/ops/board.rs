@@ -1,6 +1,8 @@
 use super::*;
 use crate::config::StoreConfig;
-use crate::limits::{MAX_BOARD_COLUMNS, MAX_PLAN_ATTEMPTS};
+use crate::index::{TodoFilter, TodoSort, TodoView, WorkState, work_state};
+use crate::label::{DEFAULT_COLUMNS, default_labels};
+use crate::limits::{MAX_BOARD_COLUMNS, MAX_LABELS, MAX_PLAN_ATTEMPTS};
 
 fn checked_config(store: &Store, expect: Expect) -> Result<(StoreConfig, Vec<u8>, Hash), OpError> {
     let path = DocPath::config();
@@ -8,6 +10,20 @@ fn checked_config(store: &Store, expect: Expect) -> Result<(StoreConfig, Vec<u8>
     check(&path, doc.as_ref().map(|d| d.1), expect)?;
     let (bytes, hash) = doc.ok_or_else(|| StoreError::NotAStore(store.dir().into()))?;
     Ok((crate::store::parse_config(&bytes)?, bytes, hash))
+}
+
+fn initial_columns(cfg: &mut StoreConfig, hash: Hash) -> Result<BatchDoc, OpError> {
+    if !cfg.board.columns.is_empty() {
+        return Ok(dependency(DocPath::config(), hash));
+    }
+    cfg.board.columns = DEFAULT_COLUMNS.map(String::from).to_vec();
+    for (name, definition) in default_labels() {
+        cfg.labels.entry(name).or_insert(definition);
+    }
+    if cfg.labels.len() > MAX_LABELS {
+        return Err(invalid("labels", "too many label definitions"));
+    }
+    write_doc(DocPath::config(), Some(hash), cfg.to_bytes())
 }
 
 fn stale(store: &Store, path: DocPath) -> Result<OpError, StoreError> {
@@ -234,6 +250,73 @@ pub fn set_columns(
 }
 /// Initializes the board and places eligible cards.
 pub fn board_init(store: &Store, config: &Hash, actor: &str) -> Result<Vec<Change>, OpError> {
-    let _ = (store, config, actor);
-    todo!()
+    retry_plan(store, DocPath::config(), |_| {
+        let head = store.plan_head()?;
+        let (mut cfg, marker, _) = checked_config(store, Expect::Hash(*config))?;
+        let mut docs = vec![initial_columns(&mut cfg, *config)?];
+        // Index::build visits every item under one scan lock. Use that fresh scan for
+        // tree order and work state, then load each carrier at exactly its scanned hash.
+        let scan = Index::build(store)?;
+        let columns = &cfg.board.columns;
+        let mut tails = BTreeMap::new();
+        for e in scan.entries() {
+            if let Some(rank) = e.todo.as_ref().and_then(|t| t.rank.as_ref())
+                && let Some(column) = columns.iter().find(|c| e.tags.contains(c))
+            {
+                let tail = tails
+                    .entry(column.as_str())
+                    .or_insert_with(|| (rank.clone(), e.id));
+                if (&tail.0, tail.1) < (rank, e.id) {
+                    *tail = (rank.clone(), e.id);
+                }
+            }
+        }
+        let order = scan.todos(&TodoFilter {
+            view: TodoView::Open,
+            sort: TodoSort::Tree,
+            ..TodoFilter::default()
+        });
+        for id in order {
+            let Some(e) = scan.get(&id) else { continue };
+            if columns.iter().any(|c| e.tags.contains(c)) {
+                continue;
+            }
+            let column = match work_state(e) {
+                Some(WorkState::NotStarted) => "todo",
+                Some(WorkState::InProgress) => "doing",
+                Some(WorkState::Blocked) => "blocked",
+                _ => continue,
+            };
+            if !columns.iter().any(|c| c == column) {
+                continue;
+            }
+            let (old, hash) = match checked_item(store, &id, Expect::Hash(e.hash)) {
+                Err(error) if error.is_stale() => return Ok(None),
+                result => result?,
+            };
+            let mut item = old.clone();
+            item.updated = change_time();
+            item.tags.push(column.into());
+            let window = PositionWindow {
+                left: tails.get(column).cloned(),
+                right: None,
+            };
+            assign_rank(&mut item, &window)?;
+            if let Some(rank) = &todo(&mut item)?.rank {
+                tails.insert(column, (rank.clone(), id));
+            }
+            docs.extend(prepare(
+                store,
+                &mut item,
+                Some((&old, hash)),
+                vec![],
+                actor,
+                None,
+            )?);
+        }
+        match commit(store, Some(head), docs, Some(&marker), actor) {
+            Err(StoreError::Stale { path, .. }) if path != DocPath::config() => Ok(None),
+            result => Ok(result?),
+        }
+    })
 }
