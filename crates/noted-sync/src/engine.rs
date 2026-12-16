@@ -1099,26 +1099,51 @@ impl Run<'_> {
         Ok(local)
     }
 
+    // Check the whole working store at each transfer boundary. A slow HTTP
+    // response can separate two boundaries even within a single push round.
+    fn checked_push_marker(
+        &self,
+        expected: Option<Hash>,
+        max_schema: u32,
+    ) -> Result<Doc, SyncError> {
+        let marker = DocPath::config();
+        let Some((bytes, observed)) = self.local(&marker)? else {
+            return if expected.is_some() {
+                Ok(None)
+            } else {
+                Err(doc_error(&marker, "cannot delete store marker"))
+            };
+        };
+        let schema = marker_schema(&bytes)?;
+        check_capacity(schema, max_schema)?;
+        if schema < config::SCHEMA {
+            self.check_working_consistency()?;
+            // The scan can take time; make sure its marker still agrees with the plan.
+            if hash(&self.local(&marker)?) != expected {
+                return Ok(None);
+            }
+        }
+        Ok((Some(observed) == expected).then_some((bytes, observed)))
+    }
+
     fn push(
         &mut self,
         local: &BTreeMap<DocPath, Hash>,
         max_schema: u32,
     ) -> Result<bool, SyncError> {
         let marker = DocPath::config();
-        let working = self.local(&marker)?;
-        if hash(&working) != local.get(&marker).copied() {
-            // Even blobs in the plan must wait. This wasn't a stale remote
-            // precondition, so it doesn't spend another round on its own.
+        let planned = local.get(&marker).copied();
+        let Some(working) = self.checked_push_marker(planned, max_schema)? else {
             return Ok(false);
-        }
-        let (bytes, _) = working
-            .as_ref()
-            .ok_or_else(|| doc_error(&marker, "cannot delete store marker"))?;
-        let schema = marker_schema(bytes)?;
-        check_capacity(schema, max_schema)?;
+        };
         let mut pending = differences(local, Some(&self.state));
-        if pending.remove(&marker) && !self.push_path(&marker, working)? {
-            return Ok(false);
+        if pending.remove(&marker) {
+            if !self.push_path(&marker, Some(working))? {
+                return Ok(false);
+            }
+            if self.checked_push_marker(planned, max_schema)?.is_none() {
+                return Ok(false);
+            }
         }
         let mut pending: Vec<_> = pending.into_iter().collect();
         pending.sort_by_key(|p| match p.kind() {
@@ -1139,7 +1164,9 @@ impl Run<'_> {
                 && let Some((bytes, h)) = self.local(p)?
                 && h == *expected
             {
-                if schema < config::SCHEMA && required_schema(p, &bytes) > schema {
+                if required_schema(p, &bytes) > config::MIN_SCHEMA
+                    && self.local_schema()? < config::SCHEMA
+                {
                     return Err(SyncError::Inconsistent {
                         path: p.clone(),
                         server: false,

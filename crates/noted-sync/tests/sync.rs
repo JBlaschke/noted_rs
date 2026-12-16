@@ -1208,6 +1208,212 @@ fn changed_item_is_checked_again_before_pushing_its_blob() {
 }
 
 #[test]
+fn push_admission_checks_workflows_changed_or_exposed_during_changes() {
+    for (workflow_equals_base, dry_run) in [(false, true), (false, false), (true, false)] {
+        let site = Site::fixture("store-basic");
+        let workflow = DocPath::workflow("simple").unwrap();
+        let bad = [bytes(&site.server, &workflow).as_slice(), b"needs = []\n"].concat();
+        if workflow_equals_base {
+            fs::write(site.server.dir().join(workflow.as_str()), &bad).unwrap();
+            site.server.reconcile().unwrap();
+            ops::raise_schema(&site.server, "setup").unwrap().unwrap();
+        }
+        let laptop = site.clone("laptop");
+        let p = archived_todo();
+        let mut item = Item::parse(&bytes(&laptop, &p)).unwrap();
+        let blob = item.resources[0].archive.unwrap();
+        fs::remove_file(
+            site.server
+                .dir()
+                .join(DocPath::blob_meta(&blob).as_str())
+                .with_extension(""),
+        )
+        .unwrap();
+        item.body.push_str("\nlaptop edit\n");
+        write(&laptop, &p, &item.to_bytes());
+        write(
+            &laptop,
+            &DocPath::workflow("another").unwrap(),
+            &Workflow::simple().to_bytes(),
+        );
+        let (changed, replacement) = if workflow_equals_base {
+            assert_eq!(read_base(&laptop, &workflow).unwrap().unwrap(), bad);
+            (DocPath::config(), MARKER)
+        } else {
+            (workflow.clone(), bad.as_slice())
+        };
+        let mut expected = laptop.preview_snapshot().unwrap();
+        expected.docs.insert(changed.clone(), Hash::of(replacement));
+        let server = site.server.preview_snapshot().unwrap();
+        let sync_dir = laptop.state_dir().join("sync");
+        let prior = tree(&sync_dir);
+        let mut preview = dry_run.then(|| tree(laptop.dir()));
+        if let Some(files) = &mut preview {
+            files.insert(changed.to_string(), replacement.to_vec());
+        }
+        let cursor = SyncState::load(&laptop).unwrap().unwrap().last_seq;
+        let probe = Probe::new(&site.remote, |call, _, after| {
+            if after && *call == Call::Changes(cursor) {
+                fs::write(laptop.dir().join(changed.as_str()), replacement).unwrap();
+            }
+            Ok(())
+        });
+        assert_inconsistent(
+            sync(
+                &laptop,
+                &probe,
+                &SyncOptions {
+                    dry_run,
+                    ..options()
+                },
+            )
+            .unwrap_err(),
+            &workflow,
+            false,
+        );
+        assert_eq!(
+            probe.calls.into_inner(),
+            [Call::Info, Call::Changes(cursor)]
+        );
+        assert_eq!(tree(&sync_dir), prior);
+        assert_eq!(laptop.preview_snapshot().unwrap(), expected);
+        assert_eq!(site.server.preview_snapshot().unwrap(), server);
+        assert!(!site.server.has_blob(&blob));
+        if let Some(expected) = preview {
+            assert_eq!(tree(laptop.dir()), expected);
+        }
+    }
+}
+
+#[test]
+fn unchanged_schema_one_marker_still_checks_workflows_after_its_ack() {
+    let site = Site::new();
+    let laptop = site.clone("laptop");
+    let marker = DocPath::config();
+    let sent = name("local rename");
+    write(&laptop, &marker, &sent);
+    write(
+        &laptop,
+        &DocPath::workflow("another").unwrap(),
+        &Workflow::simple().to_bytes(),
+    );
+    let workflow = DocPath::workflow("simple").unwrap();
+    let bad = [bytes(&laptop, &workflow).as_slice(), b"\nneeds = []\n"].concat();
+    let mut expected = site.server.preview_snapshot().unwrap();
+    expected.docs.insert(marker.clone(), Hash::of(&sent));
+    expected.head += 1;
+    let mut state = SyncState::load(&laptop).unwrap().unwrap();
+    state.docs.get_mut(&marker).unwrap().hash = Hash::of(&sent);
+    let probe = Probe::new(&site.remote, |call, _, after| {
+        if after && *call == Call::Put(marker.clone()) {
+            fs::write(laptop.dir().join(workflow.as_str()), &bad).unwrap();
+        }
+        Ok(())
+    });
+    assert_inconsistent(
+        sync(&laptop, &probe, &options()).unwrap_err(),
+        &workflow,
+        false,
+    );
+    assert_eq!(
+        probe.calls.into_inner(),
+        [
+            Call::Info,
+            Call::Changes(state.last_seq),
+            Call::Put(marker.clone())
+        ]
+    );
+    assert_eq!(SyncState::load(&laptop).unwrap(), Some(state));
+    assert_eq!(read_base(&laptop, &marker).unwrap(), Some(sent));
+    assert_eq!(site.server.preview_snapshot().unwrap(), expected);
+}
+
+#[test]
+fn marker_acknowledgement_rechecks_live_consistency_and_agreement() {
+    for lowered in [true, false] {
+        let site = Site::fixture("store-basic");
+        let laptop = site.clone("laptop");
+        let marker = DocPath::config();
+        let p = archived_todo();
+        let item = Item::parse(&bytes(&laptop, &p)).unwrap();
+        let blob = item.resources[0].archive.unwrap();
+        fs::remove_file(
+            site.server
+                .dir()
+                .join(DocPath::blob_meta(&blob).as_str())
+                .with_extension(""),
+        )
+        .unwrap();
+        raise_with_note(&laptop);
+        let sent = bytes(&laptop, &marker);
+        let replacement = if lowered {
+            MARKER.to_vec()
+        } else {
+            let mut config = laptop.config().unwrap();
+            config.name = "later local name".into();
+            config.to_bytes()
+        };
+        let mut expected_local = laptop.preview_snapshot().unwrap();
+        expected_local
+            .docs
+            .insert(marker.clone(), Hash::of(&replacement));
+        let mut expected_server = site.server.preview_snapshot().unwrap();
+        expected_server.docs.insert(marker.clone(), Hash::of(&sent));
+        expected_server.head += 1;
+        let base_dir = laptop.state_dir().join("sync/base");
+        let mut bases = tree(&base_dir);
+        bases.insert(marker.to_string(), sent.clone());
+        let mut state = SyncState::load(&laptop).unwrap().unwrap();
+        state.docs.get_mut(&marker).unwrap().hash = Hash::of(&sent);
+        let probe = Probe::new(&site.remote, |call, _, after| {
+            if after && *call == Call::Put(marker.clone()) {
+                fs::write(laptop.dir().join(marker.as_str()), &replacement).unwrap();
+            }
+            Ok(())
+        });
+        let run = sync(&laptop, &probe, &options());
+        let saved = SyncState::load(&laptop).unwrap().unwrap();
+        if lowered {
+            assert_inconsistent(run.unwrap_err(), &p, false);
+        } else {
+            let report = run.unwrap();
+            assert_eq!(
+                report.actions,
+                [SyncAction {
+                    path: marker.clone(),
+                    kind: ActionKind::Pushed
+                }]
+            );
+            assert!(report.pending.contains(&marker) && report.pending.contains(&p));
+            state.last_sync = saved.last_sync;
+        }
+        assert_eq!(
+            probe.calls.into_inner(),
+            [
+                Call::Info,
+                Call::Changes(state.last_seq),
+                Call::Put(marker.clone())
+            ]
+        );
+        assert_eq!(laptop.preview_snapshot().unwrap(), expected_local);
+        assert_eq!(site.server.preview_snapshot().unwrap(), expected_server);
+        assert_eq!(tree(&base_dir), bases);
+        assert_eq!(saved, state);
+        assert!(!laptop.state_dir().join("sync/inflight.json").exists());
+        assert!(!site.server.has_blob(&blob));
+        if !lowered {
+            let next = recorded(&site.remote);
+            let report = sync(&laptop, &next, &options()).unwrap();
+            assert!(report.pending.is_empty());
+            assert!(
+                matches!(&next.calls.borrow()[..], [Call::Info, Call::Changes(_), Call::Put(m), Call::HeadBlob, Call::PutBlob, Call::Put(i), ..] if m == &marker && i == &p)
+            );
+            assert_eq!(docs(&site.server), docs(&laptop));
+        }
+    }
+}
+
+#[test]
 fn needs_schema_on_page_one_takes_marker_before_staging_then_finishes_page_two() {
     for dry_run in [true, false] {
         let site = Site::fixture("store-basic");
