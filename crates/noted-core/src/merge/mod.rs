@@ -67,6 +67,38 @@ fn clean(bytes: &[u8]) -> Merged {
     }
 }
 
+/// Optional Markdown uses empty text for diffing, but a deletion is still absent in a conflict.
+fn merge_text(
+    key: &str,
+    base: Option<&str>,
+    local: Option<&str>,
+    remote: Option<&str>,
+    conflicts: &mut Vec<Conflict>,
+) -> Option<String> {
+    let (b, l, r) = (
+        base.unwrap_or_default(),
+        local.unwrap_or_default(),
+        remote.unwrap_or_default(),
+    );
+    if l == r || l == b {
+        return remote.map(str::to_owned);
+    }
+    if r == b {
+        return local.map(str::to_owned);
+    }
+    match diffy::merge(b, l, r) {
+        Ok(text) => Some(text),
+        Err(_) => {
+            conflicts.push(Conflict {
+                key: key.into(),
+                local: local.map(str::to_owned),
+                remote: remote.map(str::to_owned),
+            });
+            remote.map(str::to_owned)
+        }
+    }
+}
+
 fn unmergeable(local: &[u8], remote: &[u8]) -> Merged {
     Merged {
         bytes: remote.to_vec(),

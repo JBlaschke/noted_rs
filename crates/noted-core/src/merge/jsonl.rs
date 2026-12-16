@@ -17,14 +17,14 @@ fn identity(line: &[u8]) -> Option<(EventId, jiff::Timestamp)> {
     }
 
     // Only a future type may use the common envelope without passing the
-    // schema-1 reader. A malformed known event belongs in the opaque tail.
+    // event reader. A malformed known event belongs in the opaque tail.
     // Use Value as the reader does: on repeated keys the last value is visible.
     let value: serde_json::Value = serde_json::from_slice(line).ok()?;
     let record = value.as_object()?;
     let kind = record.get("type")?.as_str()?;
     if matches!(
         kind,
-        "created" | "stage" | "state" | "moved" | "archived" | "comment"
+        "created" | "stage" | "state" | "moved" | "archived" | "comment" | "labels"
     ) {
         return None;
     }

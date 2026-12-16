@@ -426,6 +426,26 @@ fn damaged_log_keeps_opaque_lines_future_types_and_extensions() {
 const CREATED: &str = r#"{"id":"00000000000000000000000001","at":"2026-01-01T00:00:00Z","actor":"test","type":"created"}"#;
 
 #[test]
+fn malformed_labels_with_the_same_envelope_keep_the_valid_event_and_opaque_bytes() {
+    let good = CREATED.replace("\"created\"", r#""labels", "added":["work"], "removed":[]"#);
+    for bad in [
+        good.replace("[\"work\"]", "[]"),
+        good.replace("work", "bad label"),
+    ] {
+        assert!(noted_core::events::parse(bad.as_bytes()).is_empty());
+        for (l, r) in [(&good, &bad), (&bad, &good)] {
+            assert_eq!(
+                merge3(DocKind::Events, None, l.as_bytes(), r.as_bytes()),
+                Merged {
+                    bytes: format!("{good}\n{bad}\n").into_bytes(),
+                    conflicts: vec![]
+                }
+            );
+        }
+    }
+}
+
+#[test]
 fn malformed_same_id_lines_never_displace_a_readable_event() {
     let reader = noted_core::events::parse;
     let original = reader(CREATED.as_bytes());

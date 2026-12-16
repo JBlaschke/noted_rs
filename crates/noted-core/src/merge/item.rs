@@ -6,7 +6,7 @@ use serde::Serialize;
 use toml::Table;
 
 use super::toml::{merge_keys, same_table};
-use super::{Conflict, Merged, choose, unmergeable};
+use super::{Conflict, Merged, choose, merge_text, needs, unmergeable};
 use crate::frontmatter;
 use crate::item::{Item, Resource};
 use crate::todo::{Stage, Todo, TodoState};
@@ -110,6 +110,16 @@ impl Fields<'_> {
     fn extra(&mut self, v: Versions<&Table>) -> Table {
         merge_keys(self.prefix, v.base, v.local, v.remote, self.conflicts)
     }
+
+    fn text(&mut self, key: &str, v: Versions<Option<&str>>) -> Option<String> {
+        merge_text(
+            &format!("{}{key}", self.prefix),
+            v.base.flatten(),
+            v.local,
+            v.remote,
+            self.conflicts,
+        )
+    }
 }
 
 impl<T: Copy> Versions<Option<T>> {
@@ -205,7 +215,11 @@ fn combine(v: Versions<&Item>, fields: &mut Fields<'_>) -> Item {
         position: fields.scalar("position", v.map(|i| &i.position)).clone(),
         created: fields.formatted("created", v.map(|i| i.created), |t| Some(format!("{t:.0}"))),
         updated: v.local.updated.max(v.remote.updated),
-        tags: merge_tags(v.map(|i| &i.tags)),
+        tags: needs::merge(
+            v.base.map_or(&[], |i| i.tags.as_slice()),
+            &v.local.tags,
+            &v.remote.tags,
+        ),
         resources: entries(
             "resources",
             v.map(|i| i.resources.as_slice()),
@@ -215,38 +229,9 @@ fn combine(v: Versions<&Item>, fields: &mut Fields<'_>) -> Item {
             fields.conflicts,
         ),
         extra: fields.extra(v.map(|i| &i.extra)),
-        body: merge_body(v.map(|i| i.body.as_str()), fields.conflicts),
-    }
-}
-
-fn merge_tags(v: Versions<&Vec<String>>) -> Vec<String> {
-    let v = v.map(|tags| tags.iter().collect::<BTreeSet<_>>());
-    let base = v.base.unwrap_or_default();
-    v.local
-        .union(&v.remote)
-        .filter(|tag| !base.contains(*tag) || (v.local.contains(*tag) && v.remote.contains(*tag)))
-        .map(|&s| s.clone())
-        .collect()
-}
-
-fn merge_body(v: Versions<&str>, conflicts: &mut Vec<Conflict>) -> String {
-    let base = v.base.unwrap_or("");
-    if v.local == v.remote || v.local == base {
-        return v.remote.into();
-    }
-    if v.remote == base {
-        return v.local.into();
-    }
-    match diffy::merge(base, v.local, v.remote) {
-        Ok(body) => body,
-        Err(_) => {
-            conflicts.push(Conflict {
-                key: "body".into(),
-                local: Some(v.local.into()),
-                remote: Some(v.remote.into()),
-            });
-            v.remote.into()
-        }
+        body: fields
+            .text("body", v.map(|i| Some(i.body.as_str())))
+            .unwrap_or_default(),
     }
 }
 
@@ -263,7 +248,6 @@ fn merge_todo(v: Versions<&Todo>, conflicts: &mut Vec<Conflict>) -> Todo {
         cancelled.local
     };
     Todo {
-        // v1.1 adapter: WP-106a replaces this body.
         rank: fields.optional("rank", v.map(|t| t.rank.as_ref())).cloned(),
         state: if cancel {
             TodoState::Cancelled
@@ -360,6 +344,8 @@ fn entries<T: Clone>(
         let id = id(entry);
         let base = maps.base.as_ref().and_then(|m| m.get(id)).copied();
         match (maps.local.get(id), maps.remote.get(id)) {
+            (Some(&l), Some(&r)) if base.is_some_and(|b| same(b, l)) => out.push(r.clone()),
+            (Some(&l), Some(&r)) if base.is_some_and(|b| same(b, r)) => out.push(l.clone()),
             (Some(&local), Some(&remote)) => {
                 let prefix = format!("{key}[{id}].");
                 out.push(merge(
@@ -385,6 +371,7 @@ fn same_stage(a: &Stage, b: &Stage) -> bool {
     a.id == b.id
         && a.name == b.name
         && a.status == b.status
+        && a.needs == b.needs
         && a.note == b.note
         && a.updated == b.updated
         && same_table(&a.extra, &b.extra)
@@ -415,12 +402,15 @@ fn same_todo(a: &Todo, b: &Todo) -> bool {
 
 fn merge_stage(v: Versions<&Stage>, f: &mut Fields<'_>) -> Stage {
     Stage {
-        // v1.1 adapter: WP-106a replaces this body.
-        needs: vec![],
+        needs: needs::merge(
+            v.base.map_or(&[], |s| s.needs.as_slice()),
+            &v.local.needs,
+            &v.remote.needs,
+        ),
         id: v.remote.id.clone(),
         name: f.scalar("name", v.map(|s| &s.name)).clone(),
         status: f.scalar("status", v.map(|s| s.status)),
-        note: f.optional("note", v.map(|s| s.note.as_ref())).cloned(),
+        note: f.text("note", v.map(|s| s.note.as_deref())),
         updated: f.formatted("updated", v.map(|s| s.updated).with_absence(), |t| {
             t.map(|t| format!("{t:.0}"))
         }),
@@ -433,7 +423,7 @@ fn merge_resource(v: Versions<&Resource>, f: &mut Fields<'_>) -> Resource {
         id: v.remote.id.clone(),
         url: f.scalar("url", v.map(|r| &r.url)).clone(),
         title: f.optional("title", v.map(|r| r.title.as_ref())).cloned(),
-        note: f.optional("note", v.map(|r| r.note.as_ref())).cloned(),
+        note: f.text("note", v.map(|r| r.note.as_deref())),
         archive: f.formatted("archive", v.map(|r| r.archive).with_absence(), |h| {
             h.map(|h| format!("sha256:{h}"))
         }),

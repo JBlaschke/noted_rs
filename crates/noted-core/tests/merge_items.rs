@@ -83,6 +83,22 @@ fn structural_merge_keeps_the_stored_todo_rank() {
 }
 
 #[test]
+fn stage_rename_and_note_edit_keep_the_existing_need() {
+    let base = edit(&[("owner = 'base'", "needs = ['stage2']\nowner = 'base'")]);
+    let local = base.replace("name = 'first'", "name = 'renamed'");
+    let remote = base.replace("owner = 'base'", "note = 'phone edit'\nowner = 'base'");
+    let expected = remote.replace("name = 'first'", "name = 'renamed'");
+    assert_item(
+        "F-2",
+        Some(base.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+        Item::parse(expected.as_bytes()).unwrap(),
+        &[],
+    );
+}
+
+#[test]
 fn named_item_field_cases() {
     const L: Edits = &[("title = 'base'", "title = 'local'")];
     const R: Edits = &[("title = 'base'", "title = 'remote'")];
