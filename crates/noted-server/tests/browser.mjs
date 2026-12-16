@@ -214,6 +214,7 @@ try {
   const list = await tab();
   const edit = await tab();
   await phone.go('/items/new?kind=todo');
+  assert.ok(await phone.js(`document.querySelector('button[value=configure]').checkVisibility()`));
   const nativeTitle = 'Native actions on a todo with a title long enough to wrap across several lines of the desktop list';
   await phone.js(`document.querySelector('[name=title]').value=${JSON.stringify(nativeTitle)}; document.querySelector('[data-draft] button').click()`);
   await phone.until(`document.querySelector('main h1')?.textContent === ${JSON.stringify(nativeTitle)}`);
@@ -283,6 +284,11 @@ try {
   const observed = await edit.js(hash);
   await edit.js(`const title=document.querySelector('[name=title]'); title.value='Browser draft'; title.dispatchEvent(new Event('input',{bubbles:true}))`);
   await phone.send('Emulation.setScriptExecutionDisabled', {value: false});
+  await phone.go('/items/new?kind=note');
+  await phone.until(`document.querySelector('button[value=configure]')?.hidden`);
+  await phone.js(`const f=document.querySelector('[data-draft]'); f.elements.title.value='Keep title'; f.elements.body.value='Keep body'; f.elements.kind.value='todo'; f.elements.kind.dispatchEvent(new Event('change',{bubbles:true}))`);
+  await phone.until(`document.querySelector('[name=workflow]') && document.querySelector('button[value=configure]')?.hidden`);
+  assert.ok(await phone.js(`document.querySelector('[name=title]').value==='Keep title' && document.querySelector('[name=body]').value==='Keep body'`));
   await phone.send('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: true});
   await phone.go(item);
   const timeOrigin = await phone.js('performance.timeOrigin');

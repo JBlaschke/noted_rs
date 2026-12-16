@@ -797,9 +797,10 @@ fn editor(
             (draft_fields(form, todo))
             div.editor-buttons {
                 button type="submit" { @if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) { "Apply to current version" } @else { "Save" } }
-                @if current.is_none() { button.secondary type="submit" name="intent" value="configure" formnovalidate { "Update kind options" } }
-                button.secondary type="submit" name="intent" value="preview" formnovalidate { "Preview" }
+                @if current.is_none() { button.secondary data-kind-options type="submit" name="intent" value="configure" formnovalidate { "Update kind options" } }
+                span.editor-secondary { button.secondary type="submit" name="intent" value="preview" formnovalidate { "Preview" }
                 a.btn.secondary href=(cancel) { "Cancel" }
+                }
             }
         }
         @if form.intent == "preview" { section.card.markdown { h2 { "Preview" }
