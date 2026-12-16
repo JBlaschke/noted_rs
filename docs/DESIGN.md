@@ -608,8 +608,11 @@ and reported by `validate`. The store checks the filename; the index checks pare
 problem. A `needs` entry that names no stage of the todo or the stage itself, a repeated
 entry, more than 32 entries, a cycle and a started stage that waits are *diagnostics* (§4.3,
 D21): `validate` does not report them, so no writer and no receiver refuses an item for them;
-`graph::diagnose` and `noted doctor` report them. What `validate` reports is what v1.1 reported,
-less the one-line note, and writers keep refusing it.
+`graph::diagnose` and `noted doctor` report them. A todo with two column labels is a
+diagnostic too, but it needs the board's columns from `noted.toml`, so the index
+(`Index::board`) and `noted doctor` find it with the config, not `graph::diagnose`, which sees
+one todo. What `validate` reports is what v1.1 reported, less the one-line note, and writers
+keep refusing it.
 
 Three classes of trouble, and who handles each (v1.2):
 
@@ -702,7 +705,10 @@ graph: an edge runs from each needed stage to the stage that needs it.
   that stage's needs are set again (the pickers of the front ends and `noted todo needs` offer
   only existing stages, so such a save drops it). `graph::diagnose` and `noted doctor` list
   dangling, self and repeated needs, more than `MAX_STAGE_NEEDS`, each cycle group and each
-  started waiting stage.
+  started waiting stage. A repeated entry survives what copies bytes or leaves a stage's
+  `needs` alone (a transfer, a merge shortcut, a side's entry taken whole, an op on another
+  field); it disappears where `needs` is normalized: an op that sets a stage's needs sorts
+  and dedupes them, and a merge that combines both sides' `needs` writes each entry once.
 * The graph layout (§5.2 `graph::layout`, D33) is deterministic and bounded:
   1. In each cycle group, the edges from a later stage in list order to an earlier one are set
      aside, which leaves no cycle. They are returned marked `broken`, are not drawn as lines,
@@ -1050,7 +1056,9 @@ event log is moved by sync as raw bytes, so a record that one binary does not kn
   * A v1.2 client sends `Noted-Schema: 2` (its `config::SCHEMA`) on every request to
     `/api/v1`, a clone included.
   * A v1.2 server whose `noted.toml` states 2 refuses a request that lacks the header or states
-    less (the check is per request, before the handler touches the store):
+    less (the check is per request, inside the bearer guard so a bad token is a 401 first,
+    before the handler touches the store; a malformed or repeated header counts as 1; a
+    value at least the store's schema passes, §7.1):
     `400 {"error":{"code":"schema_required","message":"this store has schema 2; update noted to sync it"}}`.
     A v1.1 client reports it as a plain error and discards its checkpoint for a refused write,
     as for any 400. A v1.1 write that passed the check while a raise commits can still land;
@@ -3489,9 +3497,14 @@ before the file system is touched.
 **Changed (v1.2, §4.7):** the schema. The routes and bodies above stay; three answers are new.
 
 * Every request may carry `Noted-Schema: N`, the highest schema the client reads; without it
-  the client counts as 1. When the server's `noted.toml` states 2, every route under
-  `/api/v1` answers a request with a lower or missing value, after authentication and before
-  the handler touches the store, with
+  the client counts as 1, and so does a value that is not one decimal `u32` (malformed, empty,
+  or the header given more than once): the check fails closed. A request passes when its value
+  is at least the schema that the server's `noted.toml` states (not an exact comparison with
+  2, so a later client with 3 passes). `api::require_schema` runs inside the bearer guard
+  (`auth::authorize_api`): a request without a valid token is a 401 first, whatever its
+  header. When the server's `noted.toml` states 2, every route under `/api/v1`, every method
+  and `GET /api/v1/events` included (the dashboard's same-origin `/events` is not under it),
+  answers a request with a lower or missing value, before the handler touches the store, with
   `400 {"error":{"code":"schema_required","message":"this store has schema 2; update noted to sync it"}}`.
   It is a 400 so that a v1.1 client reports it as a plain error and retires a refused write's
   checkpoint (v1.1 does that for 400, 401, 403, 404, 412, 413, 422 and 428).
@@ -3773,8 +3786,10 @@ these rules add to it.
   the local side added B needing A; neither input has an effective cycle, the merge has A↔B,
   and that is the result.
 * **The final check** (`Item::validate` must be empty, or the `*` fallback) is unchanged. It
-  no longer reports the `needs` diagnostics (§4.2), so a dangling id, a self need, a repeat,
-  more than `MAX_STAGE_NEEDS` and a cycle stay in the result for `noted doctor` and the user.
+  no longer reports the `needs` diagnostics (§4.2), so a dangling id, a self need, more than
+  `MAX_STAGE_NEEDS` and a cycle stay in the result for `noted doctor` and the user; a repeated
+  entry stays where the result takes a side's `needs` as it is, and is written once where
+  both sides' `needs` were combined as a set (§4.3).
 * **`noted.toml`.** `schema` takes the higher of the two values, never a conflict. The raw-byte
   shortcuts above come first and stay, so a side that equals the base can give a lower
   `noted.toml`; the install refuses it (§4.7), not the merge. Each `[labels.NAME]` is an
@@ -3981,7 +3996,8 @@ reference.
   normal weight: `a add · t todo · e edit · space tick · : commands · ? help`. Its entries come
   from the keymap for the current view and its focused panel, or from what has the keys (an
   open prompt, the editor), the most useful first. It is cut at the width between two entries;
-  `: commands · ? help` are always the last two (`? help` alone where both do not fit).
+  `: commands · ? help` are always the last two (`? help` alone where both do not fit); in
+  Search, where `:` and `?` are text, they are `Ctrl-P commands · F1 help`.
   * `:` or `Ctrl-P` opens it (`Action::Palette`). In Search `:` is text, so only `Ctrl-P` opens
     it; the editor has no command section, because there `:` is vim's command line and every
     other key is text or movement.
@@ -4445,8 +4461,9 @@ v1.1 (`ratatui-textarea`'s defaults):
   written; the text stays in the editor and the message says `body changed elsewhere; text kept
   here (ctrl-o writes a draft)` (`note` or `description` for the other targets). A rejected
   save (a bound, or `Invalid`) leaves the text in the editor with the reason.
-* The target is found again by identity, never by position: a body and a resource note by the
-  item's id, a stage note by the stage id, a stage description by `StageKey::Id`. A stage
+* The target is found again by identity, never by position: a body by the item's id, a
+  resource note by the item's id and the resource's id, a stage note by the item's id and the
+  stage id, a stage description by `StageKey::Id`. A stage
   description whose stage had no id when the editor opened (`StageKey::Row`) is never saved
   again by itself after a stale save: the text stays, with `the template changed; text kept
   here (ctrl-o writes a draft)`. The same message, with `the template is gone`, when
@@ -4467,9 +4484,10 @@ v1.1 (`ratatui-textarea`'s defaults):
   text; `F2` switches the one panel between the text and the preview, and the keys still edit
   the text. A resize across 100 columns shows the split when the choice is "shown", and below
   100 the text again. The same in both vim modes. The preview is rendered off `update`, cached
-  by the target, `Buffer::revision` and the width, and follows the text when typing pauses
-  (`Msg::RefreshEditorPreview`); a rendering for another target, revision or width is never
-  drawn.
+  by the target, `Buffer::revision`, the width, `Shared::seq` (the index its `noted:` links
+  resolve in) and the theme, and follows the text when typing pauses
+  (`Msg::RefreshEditorPreview`); a rendering for another target, revision, width, seq or theme
+  is never drawn, so a new index or theme renders it again with the text unchanged.
 
 **Keys (v1.2).** `keymap::BINDINGS` holds exactly this table; Help and the command section are
 built from it. No key has two actions in one view (a test checks it, §11). "Lists" are Tree,
@@ -4799,7 +4817,8 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
 **Changed (v1.2):** what the pages show. The v1.1 text above holds where this says nothing.
 
 * **Labels (D27).** A label is drawn as a pill: `layout::label_pill`, a link to
-  `/labels/NAME` with the class `label` and, when the label is defined, `l-NAME`. The name is
+  `/labels/NAME` with the class `label` and, when the label is defined with a colour, `l-NAME`
+  (a label without a colour is neutral, §5.6 `label_pill`). The name is
   always the text of the pill. `/label-colors.css` gives each `l-NAME` its colour as background
   and `Color::ink` as text colour, so the text has a contrast of at least 4.5:1 in both themes;
   `css/labels.css` gives every pill a 1 px edge in `--label-edge` (light `rgb(0 0 0 / 0.2)`,
@@ -5355,7 +5374,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * `ops::schema::raise`: the first op that writes schema 2 content adds `schema = 2` to the
     same batch; with a stale `noted.toml` it writes nothing (no item, no event, no config);
     `update_item`, `save_edited_item`, `create_item` from a template and `save_workflow` each
-    raise; `define_label` on a schema 1 store writes one `noted.toml` with the definition and
+    raise, and so does `set_resource_note` with the first note of several lines on a copy of
+    `store-basic` (not on `store-v12`, which is schema 2 already); `define_label` on a schema 1 store writes one `noted.toml` with the definition and
     `schema = 2` (no repeated path); `move_card` of a card that already needs schema 2 on a
     schema 1 store makes its `noted.toml` check the raise;
   * `Store::init` gives a schema 1 store whose `noted.toml` equals the bytes of
@@ -5365,8 +5385,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     on a todo that already has a started waiting stage (retained damage, §4.2) is not refused,
     and neither is a label-only edit of it by `update_item` or `save_edited_item`;
   * the labels event in the shared write path: `update_item` and `save_edited_item` that change
-    the labels append exactly one `labels` event with the right `added` and `removed`; one that
-    changes nothing else appends none; the written paths are exactly the item and its event log;
+    the labels append exactly one `labels` event with the right `added` and `removed`, and
+    write exactly the item and its event log; one whose label set does not change (the labels
+    reordered or written again, or only the body changed) appends none and writes the item
+    alone; `save_edited_item` of identical bytes writes nothing, as in v1.1;
   * an archived blob's description says `"schema":1`.
 * **Graph layout** (WP-104; `noted-core/tests/layout.rs`): `layout` on a chain, a diamond, a
   long edge (its bends), two separate parts, a cycle (the broken edge, no bends), two cycles
@@ -5384,7 +5406,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   table of §7.3 with its exact result bytes, conflict keys and parked bytes; `needs` as sets
   (A→B→A with a dangling need: the kept cycle); a stage note by lines; `[board] columns` by the
   list rule (additions on both sides, a removal on either, a one-sided reorder taken, both
-  reordering: the remote order and a conflict); `schema` the higher of two; a `noted.toml`
+  reordering to the same order: that order and no conflict, both reordering differently: the
+  remote order and a conflict); `schema` the higher of two; a `noted.toml`
   whose raw shortcut gives the lower schema in both directions (the merge returns it; the
   install refuses it, WP-106b); workflow stages by id and the `*` fallback for a result that
   `Workflow::parse` rejects; a stage ticked on one device while the card is moved (labels and
@@ -5393,7 +5416,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
 * **Sync** (WP-106b; `noted-sync/tests/{sync,schema}.rs` with a real server, and the server's
   API tests in `noted-server/tests/sync_api.rs`):
   * every request of a v1.2 client carries `Noted-Schema: 2`; a schema 2 server answers a
-    request without it, or with 1, `400 schema_required` with the message of §7.1, and a v1.1
+    request without it, with 1, with `two`, with an empty value or with the header twice
+    `400 schema_required` with the message of §7.1, on every route of `/api/v1` (`events`
+    included) and every method, and passes `3`; a request with a bad token and no header is
+    a 401, on a schema 1 and a schema 2 store; a v1.1
     client built from `8816edc` (the opt-in version matrix) reports it as a plain error;
     refused at `info` it writes and clears no checkpoint, and refused at a write after its
     `info` passed (the server was raised meanwhile) it clears that write's checkpoint only,
@@ -5513,7 +5539,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * WP-110b (`tests/render.rs`): the fences of N2 (`rust`, `sh`, `julia`, `toml` highlighted,
     `nosuchlang` plain); past the page budget the rest of a block is plain inside the same
     `pre.syn-code`, and one budget covers body, stage notes and resource notes; ammonia keeps
-    `syn-code` and the `syn-*` classes and drops any other class; the contrast test of §5.7 for
+    `syn-code` and the `syn-*` classes and drops any other class that v1.1's allowlist does not
+    keep (`a.broken` and the other v1.1 classes stay); the contrast test of §5.7 for
     every `--tok-*` in light and dark;
   * WP-110c (`tests/assets.rs`): an asset request with `br`, `gzip`, both, none and `q=0` gets
     the right bytes, `Content-Encoding`, `Vary` and ETag, and a 304; `/static/app.css` holds
@@ -5611,7 +5638,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     reversed cell and no background colour; fenced code in a rendered body coloured within the
     budget and plain after it;
   * WP-111b: the routing order of §9 "Keys (v1.2)": a confirmation's `n` cancels and replays
-    nothing; Search takes `:cTn34` as text and opens Commands on `Ctrl-P` and Help on `F1`;
+    nothing; Search takes `:cTn34` as text, opens Commands on `Ctrl-P` and Help on `F1`, and
+    its hint row ends `Ctrl-P commands · F1 help`;
     outside text input `:` opens Commands and `3`/`4` change the view; Help scrolls with
     `Down`, `Up`, `Home`, `End`, `PgUp`, `PgDn`; the command section lists `app::available`
     for the focused panel and selection, filters by words ignoring case, an empty filter
@@ -5636,12 +5664,15 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * WP-116: every script of `tests/editor.rs` passes, `composer_and_preview_frames` changed as
     below; at 100 columns the editor opens split with the preview, below 100 on the text, `F2`
     switches the preference or the pane, a resize keeps the rule; a stale save of an `Id`
-    target finds the stage again, of a `Row` target keeps the text and is not retried, of a
-    gone template keeps the text; a reply marks saved only the text it carried; each
+    target finds the stage again, also when two stages with empty descriptions exchanged rows
+    elsewhere (the text goes to the stage with that id, not to the row), of an `Id` whose
+    stage was deleted keeps the text (`the stage is gone`), of a `Row` target keeps the text
+    and is not retried, of a gone template keeps the text; a reply marks saved only the text it carried; each
     `TextTarget` saves through its op with the hash it was opened with (T1 Okta's note, a
     fenced `sh` block added, saved and then drawn coloured in Item); the preview is cached by
-    target, revision and width and never computed in `update`, follows the text after
-    `Msg::RefreshEditorPreview`, and a preview of an older revision is not shown; a styled
+    target, revision, width, seq and theme and never computed in `update`, follows the text
+    after `Msg::RefreshEditorPreview`, a preview of an older revision is not shown, and a
+    new index in which a `noted:` link of the unchanged text now resolves renders it again; a styled
     snapshot while typing in a fenced `rust` block shows its tokens coloured, with a spent
     step budget the lines not reached are plain and `animating()` is true until they are, and
     a nested fence is drawn as `DocState` reads it;
@@ -5755,7 +5786,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     has vim off, so they run with the keys of the table without vim; the scripts with vim are
     new tests beside them. One script changes: `composer_and_preview_frames` (lines 339–350)
     pressed `F2` to show the preview at 100 columns; it now checks that the preview is there
-    without `F2` and that `F2` hides it.
+    without `F2` and that `F2` hides it. Its narrow assertion (50×20, `Preview` shown and no
+    `noted:`) first selects the preview pane explicitly with `F2` at that width, since below
+    100 columns the editor shows the text.
   * The rest: no change.
 
 ---------------------------------------------------------------------------------------------------

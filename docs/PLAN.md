@@ -719,7 +719,7 @@ replace the three rules of M8 for every WP of this milestone:
   the wave in which it would first fail; each WP makes the changes that name it, so no suite is
   left failing for a later wave. Any other change to a test is a question for the report. A changed assertion is replaced by one that checks what the
   contract now says, and the report names the old and the new invariant. What v1.1 promised
-  stays: a stale save keeps the typed text, every write carries the hash its author saw, focus
+  stays: a stale save keeps the typed text, every write carries the version its author saw, focus
   and keys are routed as §9 says, and front ends change the store only through
   `noted_core::ops`. The look wanted is that of §9 and §10.3; the screenshots of M8 are not a
   target.
@@ -1133,7 +1133,8 @@ WP-101a) · After: WP-100 at `c98f404`
 * Owns: `graph::layout` and `Layout::position` in `noted-core/src/graph.rs`,
   `noted-core/tests/layout.rs` (new)
 * Do: the layout rule of §4.3 (D33) as a pure function over `cycle_groups`: `None` once the
-  nodes would pass `GRAPH_MAX_NODES`, decided before anything is allocated; `position` gives
+  nodes would pass `GRAPH_MAX_NODES`, decided before any node or bend is allocated (the
+  working memory of the count itself is linear in stages and needs); `position` gives
   `None` for an index that is not a stage.
 * Accept: the case "Graph layout" of §11 in full, with its proptest: among others two cycles
   sharing a stage, a long edge, T3, and the bound.
