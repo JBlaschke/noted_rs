@@ -1086,7 +1086,8 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
   that make `Workflow::parse` fail, `instantiate`. §4.5: `[labels.NAME]` with an optional
   colour, `[board]`, `[ui] vim`, `resolve_vim`. §4.6: `EventKind::Labels`. `label.rs` (D27).
   §4.7 and D37: `SCHEMA = 2` and `MIN_SCHEMA` at every use of `SCHEMA` (`store/mod.rs`,
-  `store/blobs.rs`, `noted-archive`, `noted-sync/src/engine.rs`), the three `needs_schema_2`,
+  `store/blobs.rs`, `noted-archive`, `noted-sync/src/engine.rs`), the three `needs_schema_2`
+  (on the model's contents; no field records whether a key was present),
   `StoreConfig::new` unchanged (it still writes the schema 1 bytes of v1.1, §4.7),
   `StoreError::Schema` with the message of §4.7 outside the range; the
   blob description stays schema 1; `check_info` accepts `MIN_SCHEMA ..= SCHEMA` (the rest is
@@ -1116,8 +1117,10 @@ wave 4 · After: WP-102a, WP-102b
 * Owns: `noted-core/src/store/{mod,batch}.rs` (the install rules), `noted-core/src/ops.rs` (the
   shared write path), `noted-core/src/ops/schema.rs`, `noted-core/tests/{store,operations}.rs`,
   `noted-core/tests/schema.rs` (new)
-* Do: §4.7 in the store: `store::required_schema`; `Store::inconsistent_docs`, the one
-  definition of an inconsistent store (§4.7 "Consistent"), which doctor, `raise_schema` and
+* Do: §4.7 in the store: `store::required_schema`, the byte classifier (it also sees an empty
+  v1.2 key or table in valid bytes, before empty values are dropped);
+  `Store::inconsistent_docs`, the one definition of an inconsistent store (§4.7
+  "Consistent"), which doctor, `raise_schema` and
   sync call; `Store::write`, `apply_batch` and
   `install_pull` refuse with `NeedsSchema` and `SchemaDown` (§5.3) before writing and keep
   refusing the first class as before; readable damage never refuses. `ops/schema.rs`:

@@ -975,7 +975,13 @@ event log is moved by sync as raw bytes, so a record that one binary does not kn
   columns, `[labels]`, `needs = []` or `id` on a workflow stage), because v1.1 refuses these
   files by the presence of the key; in an item a stage's `needs` counts only when it is not
   empty, because v1.1 keeps it as an unknown key. The writer never writes an empty `[board]`,
-  an empty `needs` or an empty `[labels]` (§4.2, §4.4, §4.5).
+  an empty `needs` or an empty `[labels]` (§4.2, §4.4, §4.5). The three `needs_schema_2` of
+  the models (§5.2) judge contents (a need, a note with a line break, a stage id, a defined
+  label, a column), since an empty key and an absent one parse to the same model;
+  `required_schema` is the byte classifier: on valid bytes of `noted.toml` or a workflow it
+  also looks at the keys and tables the parsed TOML holds before empty values are dropped.
+  Installs, doctor and sync use `required_schema`; no model records whether a key was
+  present.
 * **Consistent.** A store is *consistent* when no doc it stores needs a schema above the one
   its `noted.toml` states: every item, workflow and `noted.toml` itself, changed since the
   last sync or not (a label table that a hand edit put into a schema 1 `noted.toml` makes the
@@ -1434,7 +1440,8 @@ pub fn layout(stages: &[Stage]) -> Option<Layout>;        // pure; §4.3; None o
 // workflow.rs
 pub struct StageDef { pub id: Option<String>, pub name: String,
                       pub needs: Vec<String>, pub description: Option<String> }   // §4.4
-impl Workflow { pub fn needs_schema_2(&self) -> bool; }  // a stage with an id or needs (§4.7)
+impl Workflow { pub fn needs_schema_2(&self) -> bool; }  // a stage with an id or needs (§4.7); contents
+                                                          // only: `needs = []` is required_schema's
 // `Workflow::parse` checks the rules of §4.4; `instantiate` maps `needs` to the fresh ids and
 // copies `description` into `note`.
 
@@ -1467,7 +1474,8 @@ pub struct StoreConfig { .., pub board: BoardConfig,
 pub struct UiConfig { pub ascii: Option<bool>, pub vim: Option<bool> }
 impl StoreConfig {
     pub fn new(id: ItemId, name: &str) -> StoreConfig;    // unchanged: schema 1, no labels, no columns (§4.7)
-    pub fn needs_schema_2(&self) -> bool;                 // holds labels or columns (§4.7)
+    pub fn needs_schema_2(&self) -> bool;                 // holds labels or columns (§4.7); contents only:
+                                                          // an empty [board] or [labels] is required_schema's
 }
 pub fn resolve_vim(local: &LocalConfig, user: &UserConfig) -> bool;      // §4.5 order; default true
 // `StoreError::Schema { found }` is now raised for a schema outside MIN_SCHEMA ..= SCHEMA; its
@@ -1499,7 +1507,10 @@ pub enum StoreError {                     // not Clone
     Io(std::io::Error),                                // #[from]
 }
 pub fn required_schema(path: &DocPath, bytes: &[u8]) -> u32;   // v1.2: 2 when the doc parses and needs
-                                                               // schema 2 (§4.7), else 1; never fails
+                                                               // schema 2 (§4.7), else 1; never fails;
+                                                               // the byte classifier: for noted.toml and
+                                                               // a workflow also a v1.2 key or table
+                                                               // present in the parsed TOML, empty too
 
 pub struct Store { /* Arc */ }            // Send + Sync; cheap to clone
 impl Store {
@@ -5552,7 +5563,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     `needs` written sorted; `instantiate` maps `needs` to fresh ids and copies `description`
     into `note`;
   * `Item::needs_schema_2`, `Workflow::needs_schema_2` and `StoreConfig::needs_schema_2` for
-    each key of §4.7 and for none;
+    each kind of content of §4.7 and for none, on models built or parsed with that content
+    (an empty `[board]`, `[labels]` or workflow `needs = []` is the byte classifier's case,
+    WP-102c);
   * `EventKind::Labels` round trip with its order of keys, and an unknown event type still
     read and skipped;
   * `Color` parse and display; `Color::ink` reaches 4.5:1 for every colour (proptest); a
@@ -5573,6 +5586,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * `Store::write`, `apply_batch` and `install_pull` give `NeedsSchema` for schema 2 content
     under a schema 1 `noted.toml` and `SchemaDown` for a `noted.toml` that lowers the schema,
     and write nothing; hand-made schema 2 content already on disk is read;
+  * `required_schema` on bytes: 2 for an empty `[board]`, an empty `[labels]` and a workflow
+    stage with `needs = []`, 1 for an item stage with `needs = []`;
   * `Store::inconsistent_docs` on a schema 1 copy of `store-basic` with one hand edit each:
     a `[labels.x]` table, an empty `[board]` and an empty `[labels]` in `noted.toml` name
     `noted.toml`; a workflow stage with `needs = []` or an `id` names the workflow; an item
