@@ -50,7 +50,7 @@ fn hashes_cover_the_bundle_and_all_its_sources() {
     }
     assert!(expected.is_empty(), "missing hashes: {expected:?}");
     let asset = ASSETS.iter().find(|a| a.name == "editor.js").unwrap();
-    // Measured at 1,027,671 bytes. Allow 10% growth, rounded up to the next 10,000.
+    // Measured at 1,027,730 bytes. Allow 10% growth, rounded up to the next 10,000.
     assert!(asset.bytes.len() <= 1_140_000);
     for (ext, bytes) in [
         ("", asset.bytes),

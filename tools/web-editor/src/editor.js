@@ -4,7 +4,7 @@ import {EditorView, keymap, drawSelection, highlightActiveLine, dropCursor} from
 import {history, defaultKeymap, historyKeymap} from '@codemirror/commands';
 import {searchKeymap, highlightSelectionMatches} from '@codemirror/search';
 import {syntaxHighlighting, HighlightStyle} from '@codemirror/language';
-import {tags as t} from '@lezer/highlight';
+import {styleTags, tags as t} from '@lezer/highlight';
 import {markdown, markdownLanguage} from '@codemirror/lang-markdown';
 import {codeLanguages} from './langs.js';
 import {handlers, vimExtension} from './vim.js';
@@ -69,7 +69,11 @@ export function mount(textarea, {vim, onSave, onQuit}) {
       vimSlot.of(vim ? vimExtension() : []),
       history(), drawSelection(), dropCursor(), highlightActiveLine(), highlightSelectionMatches(),
       keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
-      markdown({base: markdownLanguage, codeLanguages}),
+      markdown({
+        base: markdownLanguage, codeLanguages,
+        // Unparsed fence text is plain; inline code retains its Markdown colour.
+        extensions: {props: [styleTags({'FencedCode/CodeText': t.content})]},
+      }),
       syntaxHighlighting(highlight), EditorView.lineWrapping, theme,
       EditorView.theme({'&': {minHeight: `min(70vh, ${textarea.rows * 1.5}em)`}}),
       EditorView.contentAttributes.of({
