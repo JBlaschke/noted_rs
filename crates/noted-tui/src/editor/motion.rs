@@ -218,13 +218,7 @@ fn literal_search(b: &Buffer, at: Pos, needle: &str, count: usize, reverse: bool
 }
 
 /// Move by a counted motion, returning an insertion position (possibly at line end).
-pub fn motion(
-    buffer: &Buffer,
-    at: Pos,
-    motion: Motion,
-    count: usize,
-    search: Option<&str>,
-) -> Pos {
+pub fn motion(buffer: &Buffer, at: Pos, motion: Motion, count: usize, search: Option<&str>) -> Pos {
     let at = buffer.clamp(at);
     let count = count.max(1);
     let last = buffer.line_count() - 1;
@@ -431,4 +425,211 @@ pub fn object(buffer: &Buffer, at: Pos, object: TextObject) -> Option<Range> {
         to,
         linewise: false,
     })
+}
+#[cfg(test)]
+mod tests {
+    use super::super::buffer::test_support::Rng;
+    use super::Motion::*;
+    use super::TextObject::*;
+    use super::*;
+
+    #[test]
+    fn motion_table() {
+        let b = Buffer::new("  α_5!! x\nx\n x\n");
+        for (m, p, count, end) in [
+            (Left, pos(0, 5), 2, pos(0, 2)),
+            (Left, pos(1, 0), 8, pos(1, 0)),
+            (Right, pos(0, 1), 2, pos(0, 4)),
+            (Right, pos(1, 0), 2, pos(1, 1)),
+            (Down, pos(0, 1), 2, pos(2, 1)),
+            (Up, pos(2, 2), 2, pos(0, 2)),
+            (WordNext, pos(0, 2), 2, pos(0, 9)),
+            (WordBack, pos(1, 0), 2, pos(0, 6)),
+            (WordEnd, pos(0, 2), 2, pos(0, 7)),
+            (LineStart, pos(1, 1), 2, pos(1, 0)),
+            (FirstNonBlank, pos(0, 0), 2, pos(0, 2)),
+            (LineEnd, pos(0, 1), 2, pos(1, 1)),
+            (FirstLine, pos(2, 1), 1, pos(0, 2)),
+            (LastLine, pos(0, 1), 1, pos(3, 0)),
+            (Line(3), pos(0, 1), 1, pos(2, 1)),
+            (SearchNext, pos(0, 9), 2, pos(2, 1)),
+            (SearchPrev, pos(1, 0), 2, pos(2, 1)),
+        ] {
+            assert_eq!(motion(&b, p, m, count, Some("x")), end, "{m:?}");
+        }
+    }
+
+    #[test]
+    fn columns_and_resting_places() {
+        let b = Buffer::new("界\t\0\r🙂e\u{301}\u{200b}z\ns\n0123456789abcdef\n");
+        for (byte, cell) in [
+            (0, 0),
+            (3, 2),
+            (4, 4),
+            (5, 6),
+            (6, 8),
+            (10, 10),
+            (11, 11),
+            (13, 11),
+            (16, 11),
+            (17, 12),
+        ] {
+            assert_eq!(display_col(&b, pos(0, byte)), cell);
+        }
+        for (cell, byte) in [(1, 0), (3, 3), (5, 4), (7, 5), (9, 6), (11, 16), (12, 17)] {
+            assert_eq!(at_display_col(&b, 0, cell), pos(0, byte));
+        }
+        let wanted = display_col(&b, pos(0, 6));
+        assert_eq!(motion(&b, pos(0, 6), Down, 1, None), pos(1, 1));
+        assert_eq!(at_display_col(&b, 2, wanted), pos(2, 8));
+        assert_eq!(normal_pos(&b, pos(0, 17)), pos(0, 16));
+        assert_eq!(normal_pos(&b, b.end()), b.end());
+    }
+
+    #[test]
+    fn counted_operator_table() {
+        let b = Buffer::new("é ab c\nd\ne\n");
+        for (m, p, n, text, linewise) in [
+            (WordNext, pos(0, 0), 2, "é ab ", false),
+            (WordEnd, pos(0, 0), 2, "é ab c", false),
+            (Left, pos(0, 3), 2, "é ", false),
+            (Right, pos(0, 0), 2, "é ", false),
+            (LineEnd, pos(0, 3), 2, "ab c\nd", false),
+            (SearchNext, pos(0, 0), 1, "é ab c\n", false),
+            (SearchPrev, pos(2, 0), 1, "d\n", false),
+            (Line(2), pos(0, 3), 1, "é ab c\nd\n", true),
+            (Up, pos(2, 0), 1, "d\ne\n", true),
+            (Down, pos(1, 0), 1, "d\ne\n", true),
+            (WordNext, pos(0, 0), 1000, "é ab c\nd\ne\n", false),
+        ] {
+            let r = range(&b, p, m, n, Some("d"));
+            assert_eq!(
+                (b.slice(r.from, r.to), r.linewise),
+                (text.to_owned(), linewise),
+                "{m:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn whole_line_deletions() {
+        for (text, first, count, removed, left) in [
+            ("a\r\nb\r\nc", 0usize, 1usize, "a\n", "b\r\nc"),
+            ("a\nb", 1, 1, "\nb", "a"),
+            ("a\n", 1, 1, "\n", "a"),
+            ("a", 0, 1, "a", ""),
+            ("", 0, 1, "", ""),
+            ("a\nb\nc\n", 1, 1000, "\nb\nc\n", "a"),
+            ("a\nb", 0, 1000, "a\nb", ""),
+        ] {
+            let mut b = Buffer::new(text);
+            let r = range(&b, pos(first, 0), Line(first + count), 1, None);
+            assert!(r.linewise);
+            assert_eq!(b.slice(r.from, r.to), removed);
+            b.replace(r.from, r.to, "");
+            assert_eq!(b.text(), left);
+        }
+    }
+
+    #[test]
+    fn literal_search_wraps_and_counts_overlaps() {
+        let b = Buffer::new("aaaA\naa.\n");
+        for (m, p, needle, n, end) in [
+            (SearchNext, pos(0, 0), "aa", usize::MAX, pos(0, 0)),
+            (SearchPrev, pos(0, 0), "aa", 1, pos(1, 0)),
+            (SearchPrev, pos(0, 1), "aa", 1, pos(0, 0)),
+            (SearchNext, pos(0, 1), "aa", 1, pos(1, 0)),
+            (SearchNext, pos(0, 3), ".", 1, pos(1, 2)),
+            (SearchPrev, pos(1, 1), "A", 1, pos(0, 3)),
+            (SearchNext, pos(0, 1), "", 2, pos(0, 1)),
+            (SearchPrev, pos(0, 3), "aba", 1, pos(0, 3)),
+        ] {
+            assert_eq!(motion(&b, p, m, n, Some(needle)), end);
+        }
+    }
+
+    #[test]
+    fn text_object_table() {
+        for (text, p, o, expected) in [
+            (" é_4!!  b", pos(0, 2), InnerWord, Some("é_4")),
+            ("é!!  b", pos(0, 3), AWord, Some("!!  ")),
+            ("a b", pos(0, 1), InnerWord, None),
+            ("a\n", pos(1, 0), AWord, None),
+            ("\"a\\\"b\"", pos(0, 2), InnerQuote('"'), Some("a\\\"b")),
+            ("''", pos(0, 1), InnerQuote('\''), Some("")),
+            ("`α`", pos(0, 0), InnerQuote('`'), Some("α")),
+            ("'x", pos(0, 1), InnerQuote('\''), None),
+            ("(a(é)\nb)", pos(0, 5), InnerParen, Some("é")),
+            ("(a(é)\nb)", pos(1, 0), InnerParen, Some("a(é)\nb")),
+            ("(a", pos(0, 1), InnerParen, None),
+            ("\na\nb\n\t", pos(2, 0), InnerParagraph, Some("a\nb\n")),
+            ("a\n \n", pos(1, 0), InnerParagraph, None),
+        ] {
+            let b = Buffer::new(text);
+            let result = object(&b, p, o);
+            assert_eq!(
+                result.map(|r| b.slice(r.from, r.to)).as_deref(),
+                expected,
+                "{text:?} {o:?}"
+            );
+            if let Some(r) = result {
+                assert_eq!(r.linewise, o == InnerParagraph);
+            }
+        }
+    }
+
+    #[test]
+    fn clamped_positions_and_ordered_ranges() {
+        let mut rng = Rng(108);
+        for _ in 0..400 {
+            let b = Buffer::new(&rng.text(24));
+            let p = match rng.below(3) {
+                0 => pos(usize::MAX, usize::MAX),
+                1 => pos(rng.below(b.line_count()), rng.below(16)),
+                _ => rng.pos(&b),
+            };
+            let count = [0, 1, 3, usize::MAX][rng.below(4)];
+            let check = |p| assert_eq!(b.clamp(p), p);
+            let check_range = |r: Range| {
+                check(r.from);
+                check(r.to);
+                assert!(r.from <= r.to);
+            };
+            check(normal_pos(&b, p));
+            check(at_display_col(&b, p.line, display_col(&b, p)));
+            check(at_display_col(&b, p.line, count));
+            for m in [
+                Left,
+                Right,
+                Up,
+                Down,
+                WordNext,
+                WordBack,
+                WordEnd,
+                LineStart,
+                FirstNonBlank,
+                LineEnd,
+                FirstLine,
+                LastLine,
+                Line(count),
+                SearchNext,
+                SearchPrev,
+            ] {
+                check(motion(&b, p, m, count, Some("🙂")));
+                check_range(range(&b, p, m, count, Some("🙂")));
+            }
+            for o in [
+                InnerWord,
+                AWord,
+                InnerQuote('\0'),
+                InnerQuote('"'),
+                InnerParen,
+                InnerParagraph,
+            ] {
+                if let Some(r) = object(&b, p, o) {
+                    check_range(r);
+                }
+            }
+        }
+    }
 }
