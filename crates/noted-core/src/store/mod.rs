@@ -30,6 +30,7 @@ use crate::workflow::Workflow;
 use journal::Journal;
 
 pub use batch::{BatchAction, BatchDoc};
+pub(crate) type DocRead = Result<Option<(Vec<u8>, Hash)>, StoreError>;
 pub use blobs::{BlobMeta, BlobWriter};
 
 /// The actor name of changes that `reconcile` finds: edits made outside `noted`.
@@ -399,9 +400,25 @@ impl Store {
 
     /// The bytes and hash of a doc; `None` when it does not exist.
     pub fn read(&self, path: &DocPath) -> Result<Option<(Vec<u8>, Hash)>, StoreError> {
-        fsio::open_exact(self.dir(), Path::new(path.as_str()))?
-            .map(read_hashed_doc)
-            .transpose()
+        self.doc_reader(false)(path)
+    }
+
+    /// Reads live docs; a bulk reader reuses directory lookup positions for one plan.
+    pub(crate) fn doc_reader(&self, bulk: bool) -> impl FnMut(&DocPath) -> DocRead + '_ {
+        let mut names = fsio::ExactNames::for_bulk(bulk);
+        move |path| {
+            names
+                .open(self.dir(), Path::new(path.as_str()))?
+                .map(read_hashed_doc)
+                .transpose()
+        }
+    }
+
+    /// Streams the current hash of one exact doc, including an oversized doc.
+    pub(crate) fn live_hash(&self, path: &DocPath) -> Result<Option<Hash>, StoreError> {
+        Ok(fsio::open_exact(self.dir(), Path::new(path.as_str()))?
+            .map(fsio::hash_file)
+            .transpose()?)
     }
 
     /// Visits item files once in filesystem order, with each bounded read result and its hash.
@@ -922,5 +939,71 @@ impl Store {
             }
             Ok(docs.into_iter().collect())
         })
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+
+    #[test]
+    fn plan_reader_observes_exact_live_logs_and_enforces_the_read_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "test").unwrap();
+        let path = DocPath::events(&ItemId::generate());
+        let file = store.dir().join(path.as_str());
+        let journal = store.state_dir().join("changes.jsonl");
+        let before = fs::read(&journal).unwrap();
+        let mut read = store.doc_reader(true);
+        assert_eq!(read(&path).unwrap(), None);
+        assert_eq!(store.live_hash(&path).unwrap(), None);
+        for bytes in [b"first\xff".as_slice(), b"other\0"] {
+            fsio::write_atomic(&file, bytes).unwrap();
+            assert_eq!(read(&path).unwrap(), Some((bytes.into(), Hash::of(bytes))));
+            assert_eq!(store.live_hash(&path).unwrap(), Some(Hash::of(bytes)));
+        }
+        fs::rename(&file, file.with_extension("JSONL")).unwrap();
+        assert_eq!(read(&path).unwrap(), None);
+        assert_eq!(store.live_hash(&path).unwrap(), None);
+        fs::remove_file(file.with_extension("JSONL")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&journal, &file).unwrap();
+            assert!(matches!(read(&path), Err(StoreError::Io(_))));
+            assert!(matches!(store.live_hash(&path), Err(StoreError::Io(_))));
+            fs::remove_file(&file).unwrap();
+        }
+        File::create(&file)
+            .unwrap()
+            .set_len(MAX_DOC_BYTES + 1)
+            .unwrap();
+        assert!(matches!(
+            read(&path),
+            Err(StoreError::TooLarge {
+                limit: MAX_DOC_BYTES
+            })
+        ));
+        assert_eq!(fs::read(&journal).unwrap(), before);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn one_plan_reads_many_existing_logs_with_one_items_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "test").unwrap();
+        let paths: Vec<_> = (0..128)
+            .map(|n| DocPath::events(&ItemId::from_parts(0, n)))
+            .collect();
+        for path in &paths {
+            fs::write(store.dir().join(path.as_str()), path.as_str()).unwrap();
+        }
+        let scans = fsio::lookup_scans::measure(|| {
+            let mut read = store.doc_reader(true);
+            for path in &paths {
+                let bytes = path.as_str().as_bytes();
+                assert_eq!(read(path).unwrap(), Some((bytes.into(), Hash::of(bytes))));
+            }
+        });
+        assert_eq!(scans.get(&store.dir().join("items")), Some(&1));
     }
 }
