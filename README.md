@@ -77,8 +77,8 @@ First seed the authoritative store. Choose one setup:
   noted serve --bind 127.0.0.1:7890
   ```
 
-  Leave it running. Check that `http://127.0.0.1:7890/todos` opens in a browser on the same machine
-  and lists **Book train**. That browser stands in for the phone.
+  Leave it running. Open `http://127.0.0.1:7890` on the same machine and check that **Book train**
+  is under **Not started** on the **Board**. That browser stands in for the phone.
 - **Real phone:** Follow [Run a server behind TLS](#run-a-server-behind-tls), which seeds the same
   example. Continue once the public HTTPS dashboard is reachable from your phone, you can sign
   in, and you have the laptop device token.
@@ -113,11 +113,12 @@ Press `1` for Tree. Select **Trip planning**, expand it with `l` if necessary, a
 **Book train** using the arrow keys. Press `r`, replace the title with **Book night train**,
 and press Enter to save. The laptop now has the new title but the stage is still open.
 
-On the **online phone** (or the local browser in the rehearsal), open **Todos** in the dashboard.
-Find **Book train** and press the **Done** button for its sole stage. This ordinary dashboard
-edit saves directly to the server. The phone still sees the old title; the laptop still has its
-own rename and no stage change. If the completed todo disappears from the open list, choose
-`all` under **View** and press **Filter** to find it again.
+On the **online phone** (or the local browser in the rehearsal), find **Book train** under
+**Not started** on the **Board**. Press the card's **Done** button with the check mark to complete
+its sole stage. This saves directly to the server and moves the card to **Done**; on a narrow
+screen, tap that column's heading to open it. **Todos** defaults to **Open**, which leaves out
+completed todos. Choose the **Done** or **All** view there to find it again. The phone still sees
+the old title; the laptop still has its own rename and no stage change.
 
 ### 3. Reconnect and sync once on the laptop
 
@@ -158,8 +159,19 @@ or `@words` matching exactly one title. Quote references with spaces.
 
 Notes and todos can both contain child notes or todos. The tree rolls up the stages of
 non-cancelled todos in each subtree. Done and skipped stages count toward completion; a todo
-with all stages done or skipped is complete. The TUI's Todos view (`2`) lists todos from across
-the tree. Press `?` for the current view's keys, or `F1` in Search, where `?` is part of the query.
+with all stages done or skipped is complete. The dashboard opens on **Board**, with cards in
+**Not started**, **In progress**, **Blocked** and **Done**. Press a card's stage button to mark
+that stage done; cards move as their stages change, without dragging. **Todos** lists todos across
+the tree, with **Open**, **Active**, **Blocked**, **Done**, **Cancelled** and **All** views. Narrow
+the list by **Tag**, **Workflow** or **Title** and use **Sort** to change its order. Open a title
+for its stage checklist, attributes, child and linked items. Use **Add child note** or **Add child
+todo** there to grow the tree. A due date is overdue if it is before today in the dashboard
+server's time zone, or in the laptop's time zone when you're using the TUI there.
+
+In the TUI, the header tells you where you are and the bottom row hints at the keys. Press `1`
+for Tree, `2` for Todos and `Enter` on a row to open the item. `Ctrl-P` opens a searchable palette
+of the current view's actions. Press `?` for the view's keys, or `F1` in Search, where `?` is part
+of the query.
 
 Create a reusable checklist with `noted workflow new trip`. In the editor that opens, replace
 the draft with this TOML and save:
@@ -188,11 +200,14 @@ Stage names are yours to choose; stage statuses are `not_started`, `in_progress`
 `done` and `skipped`. Todos copy their stages when created. Later workflow edits affect future
 todos only. Without a custom workflow, a new store uses `simple`, with one stage named **Done**.
 
-Use `noted edit REF` or the TUI's `e` to edit an item's Markdown body in `$VISUAL`, `$EDITOR` or
-`vi`. If the item changes while the editor is open, the save reports a private draft path. You can
-open that file to recover your edits; the same applies to `noted workflow edit`. Use a Markdown
-link like `[trip notes](noted:ITEM_ID)` to link to another item by its stable
-ID. To attach an external link and save a copy, for example:
+In the TUI, `e` edits the item's Markdown body. `Ctrl-S` saves, `F2` toggles the Markdown preview,
+and `Esc` asks before leaving with unsaved edits. If the body changes elsewhere, your text stays
+in the editor; `Ctrl-O` writes a private draft file and shows its path. Use `E` or `noted edit REF`
+to open the whole item file in `$VISUAL`, `$EDITOR` or `vi`. If a change elsewhere prevents the
+external editor's save, the error gives you the retained draft path, as with `noted workflow edit`.
+
+Use a Markdown link like `[trip notes](noted:ITEM_ID)` to link to another item by its stable ID.
+To attach an external link and save a copy, for example:
 
 ```sh
 noted link '@Trip planning' https://example.org/ --title 'Example resource'
@@ -202,10 +217,12 @@ noted archive '@Trip planning' --url https://example.org/
 Archiving fetches the URL from the machine running the command; it requires network access.
 The built-in archiver removes scripts from HTML; other media such as PDFs are saved as fetched.
 The original URL stays attached, and the saved copy can sync with the item. In the TUI's Item
-view, select **archived copy** under Resources and press `o`. Press `s` in the preview to save
-the complete file to a new path. On a small terminal, press `m` when prompted to read a long
-error or draft recovery path; `Esc` returns to the same archive row. A laptop configured for
-lazy blobs needs a connection on the first open and can reopen the cached copy offline.
+view, `Tab` and `Shift-Tab` move between **Stages**, **Body**, **Children**, **Links** and
+**Resources**. In **Resources**, select **archived copy** and press `o`. Press `s` in the preview
+to save the complete file to a new path. On a small terminal, press `m` when prompted to read a
+long error or draft recovery path. `Esc` closes the details, then closes the preview and returns
+to the same archive row. A laptop configured for lazy blobs needs a connection on the first
+open and can reopen the cached copy offline.
 
 ## Files in a store
 
@@ -306,7 +323,8 @@ the example in your proxy's configuration and reload the proxy. Keep the backend
 `127.0.0.1:7890`; the proxy should preserve the public `Host` and forward the whole site, including
 the sync and event endpoints. The phone and laptop connect to the HTTPS origin, never the backend
 port. Before cloning, open the public URL on the phone, sign in as `owner` and confirm that
-**Book train** appears in **Todos**. A running systemd unit by itself does not verify TLS or login.
+**Book train** appears under **Not started** on the **Board**. A running systemd unit by itself does
+not verify TLS or login.
 
 ## Command reference
 
