@@ -1,9 +1,12 @@
 //! The line buffer of the TUI editor (`docs/DESIGN.md` §5.6 and §9 "Editor").
 //!
-//! The text is split at LF. When there is at least one LF and every LF follows a CR, the line
-//! break is CR LF and the CRs are not part of the lines; otherwise the break is LF and a CR
-//! stays in its line as a character. Whether the text ends with a break is kept. A final break
-//! does not make an empty last line: `"a\n"` is the one line `a`.
+//! The buffer is the text split at its line break: LF, or CR LF when there is at least one LF
+//! and every LF follows a CR (then the CRs are not part of the lines; otherwise a CR stays in
+//! its line as a character). `line_count()` is the number of breaks plus one and `text()` is the
+//! lines joined by the break, so a text that ends with a break ends with an empty line, `""` is
+//! one empty line, and every break, the last one included, lies between two lines that an
+//! ordinary range can span. The break is decided at load and kept for the session; whether a
+//! text is unsaved is decided by comparing `text()` with the loaded bytes, not buffers.
 //!
 //! No call panics. A [`Pos`] that is out of range or inside a character is clamped by
 //! [`Buffer::clamp`]: a line past the last one becomes the end of the last line, a column past
@@ -39,12 +42,11 @@ impl Pos {
     }
 }
 
-/// The text of the editor as lines, with the line break and the final-break flag of the loaded text.
+/// The text of the editor as lines, with the line break of the loaded text.
 #[derive(Debug, Clone)]
 pub struct Buffer {
     lines: Vec<String>,
     crlf: bool,
-    final_break: bool,
     bytes: usize,
     revision: u64,
     // (revision, first changed line); lines strictly increase and revisions increase, so the
@@ -59,11 +61,9 @@ impl Default for Buffer {
 }
 
 impl PartialEq for Buffer {
-    /// Equal when the lines, the line break and the final-break flag are; the revision is not compared.
+    /// Equal when the lines and the line break are; the revision is not compared.
     fn eq(&self, other: &Buffer) -> bool {
-        self.crlf == other.crlf
-            && self.final_break == other.final_break
-            && self.lines == other.lines
+        self.crlf == other.crlf && self.lines == other.lines
     }
 }
 
@@ -82,16 +82,8 @@ impl Buffer {
                 }
             }
         }
-        let final_break = text.ends_with('\n');
-        let mut body = text;
-        if final_break {
-            body = &body[..body.len() - 1];
-            if crlf {
-                body = body.strip_suffix('\r').unwrap_or(body);
-            }
-        }
         let mut lines = Vec::new();
-        let mut pieces = body.split('\n').peekable();
+        let mut pieces = text.split('\n').peekable();
         while let Some(piece) = pieces.next() {
             let piece = match crlf && pieces.peek().is_some() {
                 true => piece.strip_suffix('\r').unwrap_or(piece),
@@ -102,7 +94,6 @@ impl Buffer {
         Buffer {
             lines,
             crlf,
-            final_break,
             bytes: text.len(),
             revision: 0,
             changes: Vec::new(),
@@ -119,13 +110,10 @@ impl Buffer {
             }
             out.push_str(line);
         }
-        if self.final_break {
-            out.push_str(eol);
-        }
         out
     }
 
-    /// The number of lines, at least 1.
+    /// The number of lines: the number of line breaks plus one, so at least 1.
     pub fn line_count(&self) -> usize {
         self.lines.len()
     }
@@ -359,45 +347,44 @@ mod tests {
 
     #[test]
     fn the_line_rule_table() {
-        // (text, lines, crlf, final break)
-        let table: &[(&str, &[&str], bool, bool)] = &[
-            ("", &[""], false, false),
-            ("a", &["a"], false, false),
-            ("a\n", &["a"], false, true),
-            ("a\nb", &["a", "b"], false, false),
-            ("a\nb\n", &["a", "b"], false, true),
-            ("a\n\n", &["a", ""], false, true),
-            ("\n", &[""], false, true),
-            ("\n\n", &["", ""], false, true),
-            ("\n\n\n", &["", "", ""], false, true),
-            ("\r\n", &[""], true, true),
-            ("\r\n\r\n", &["", ""], true, true),
-            ("a\r\nb", &["a", "b"], true, false),
-            ("a\r\nb\r\n", &["a", "b"], true, true),
-            ("a\r\n\r\n", &["a", ""], true, true),
-            ("a\r\n\tb\r\n\r\n", &["a", "\tb", ""], true, true),
+        // (text, lines, crlf); a text that ends with a break ends with an empty line
+        let table: &[(&str, &[&str], bool)] = &[
+            ("", &[""], false),
+            ("a", &["a"], false),
+            ("a\n", &["a", ""], false),
+            ("a\nb", &["a", "b"], false),
+            ("a\nb\n", &["a", "b", ""], false),
+            ("a\n\n", &["a", "", ""], false),
+            ("\n", &["", ""], false),
+            ("\n\n", &["", "", ""], false),
+            ("\n\n\n", &["", "", "", ""], false),
+            ("\r\n", &["", ""], true),
+            ("\r\n\r\n", &["", "", ""], true),
+            ("a\r\nb", &["a", "b"], true),
+            ("a\r\nb\r\n", &["a", "b", ""], true),
+            ("a\r\n\r\n", &["a", "", ""], true),
+            ("a\r\n\tb\r\n\r\n", &["a", "\tb", "", ""], true),
             // a CR in the last line, which no LF follows, is a character even in CR LF mode
-            ("a\r\nb\r", &["a", "b\r"], true, false),
-            ("a\r\r\nb", &["a\r", "b"], true, false),
+            ("a\r\nb\r", &["a", "b\r"], true),
+            ("a\r\r\nb", &["a\r", "b"], true),
             // one LF without a CR makes the break LF and the CRs characters
-            ("a\r\nb\nc", &["a\r", "b", "c"], false, false),
-            ("a\nb\r\n", &["a", "b\r"], false, true),
-            ("\n\r\n", &["", "\r"], false, true),
-            ("\r\n\n", &["\r", ""], false, true),
+            ("a\r\nb\nc", &["a\r", "b", "c"], false),
+            ("a\nb\r\n", &["a", "b\r", ""], false),
+            ("\n\r\n", &["", "\r", ""], false),
+            ("\r\n\n", &["\r", "", ""], false),
             // no LF at all: LF mode, every CR stays
-            ("\r", &["\r"], false, false),
-            ("a\rb", &["a\rb"], false, false),
-            ("\r\r", &["\r\r"], false, false),
-            ("a\0b\nc\0", &["a\0b", "c\0"], false, false),
-            ("\0", &["\0"], false, false),
-            ("\0\r\n\0\r\n", &["\0", "\0"], true, true),
-            ("é\n🙂", &["é", "🙂"], false, false),
+            ("\r", &["\r"], false),
+            ("a\rb", &["a\rb"], false),
+            ("\r\r", &["\r\r"], false),
+            ("a\0b\nc\0", &["a\0b", "c\0"], false),
+            ("\0", &["\0"], false),
+            ("\0\r\n\0\r\n", &["\0", "\0", ""], true),
+            ("é\n🙂", &["é", "🙂"], false),
         ];
-        for &(text, want, crlf, final_break) in table {
+        for &(text, want, crlf) in table {
             let b = Buffer::new(text);
             assert_eq!(lines(&b), owned(want), "lines of {text:?}");
             assert_eq!(b.crlf, crlf, "crlf of {text:?}");
-            assert_eq!(b.final_break, final_break, "final break of {text:?}");
             assert_eq!(b.text(), text, "round trip of {text:?}");
             assert_eq!(b.len(), text.len(), "len of {text:?}");
             assert_eq!(b.is_empty(), text.is_empty());
@@ -457,12 +444,13 @@ mod tests {
     }
 
     #[test]
-    fn a_final_break_is_not_an_empty_line() {
-        assert_eq!(Buffer::new("a\n").line_count(), 1);
-        assert_eq!(Buffer::new("a\n\n").line_count(), 2);
+    fn a_final_break_ends_with_an_empty_line() {
+        assert_eq!(Buffer::new("a\n").line_count(), 2);
+        assert_eq!(Buffer::new("a\n\n").line_count(), 3);
         assert_eq!(Buffer::new("").line_count(), 1);
-        assert_eq!(Buffer::new("\n").line_count(), 1);
-        assert_eq!(Buffer::new("a\nb\n").end(), pos(1, 1));
+        assert_eq!(Buffer::new("\n").line_count(), 2);
+        assert_eq!(Buffer::new("a\nb\n").end(), pos(2, 0));
+        assert_eq!(Buffer::new("a\nb").end(), pos(1, 1));
         assert_ne!(Buffer::new("a\n"), Buffer::new("a"));
         assert_ne!(Buffer::new("a\r\nb"), Buffer::new("a\nb"));
     }
@@ -488,10 +476,10 @@ mod tests {
         assert_eq!(b.text(), "oXYZe\ntwo\nthree\n");
         assert_eq!(b.replace(pos(0, 2), pos(2, 2), "-"), pos(0, 3));
         assert_eq!(b.text(), "oX-ree\n");
-        assert_eq!(b.line_count(), 1);
+        assert_eq!(b.line_count(), 2);
         assert_eq!(b.replace(pos(0, 3), pos(0, 3), "a\nb\n\nc"), pos(3, 1));
         assert_eq!(b.text(), "oX-a\nb\n\ncree\n");
-        assert_eq!(lines(&b), owned(&["oX-a", "b", "", "cree"]));
+        assert_eq!(lines(&b), owned(&["oX-a", "b", "", "cree", ""]));
         assert_eq!(b.len(), b.text().len());
     }
 
@@ -510,17 +498,35 @@ mod tests {
     }
 
     #[test]
-    fn the_final_break_flag_is_kept_by_edits() {
+    fn the_final_break_can_be_reached_deleted_and_inserted() {
+        // delete the final break
         let mut b = Buffer::new("a\n");
-        b.replace(pos(0, 0), pos(0, 1), "");
-        assert_eq!(b.text(), "\n");
-        let mut b = Buffer::new("a");
-        b.replace(pos(0, 1), pos(0, 1), "\n");
-        assert_eq!(b.text(), "a\n");
-        b.replace(pos(0, 0), b.end(), "");
-        assert_eq!(b.text(), "");
+        b.replace(pos(0, 1), pos(1, 0), "");
+        assert_eq!(b.text(), "a");
+        assert_eq!(b.line_count(), 1);
+        // delete everything from a terminated text
+        for text in ["a\n", "a\nb\n", "\n", "a\r\nb\r\n", "\n\n\n"] {
+            let mut b = Buffer::new(text);
+            b.replace(pos(0, 0), b.end(), "");
+            assert_eq!(b.text(), "", "{text:?}");
+            assert_eq!(b.line_count(), 1);
+            assert!(b.is_empty());
+        }
+        // insert at the end of a loaded "a\n": the same as typing a, Enter, z
+        let mut loaded = Buffer::new("a\n");
+        let end = loaded.end();
+        assert_eq!(end, pos(1, 0));
+        loaded.replace(end, end, "z");
+        let mut typed = Buffer::new("a");
+        typed.replace(pos(0, 1), pos(0, 1), "\n");
+        let end = typed.end();
+        typed.replace(end, end, "z");
+        assert_eq!(loaded.text(), "a\nz");
+        assert_eq!(typed.text(), "a\nz");
+        assert_eq!(loaded, typed);
+        // the break is the loaded one, also for a final break typed in
         let mut b = Buffer::new("a\r\n");
-        b.replace(pos(0, 1), pos(0, 1), "\nb");
+        b.replace(pos(1, 0), pos(1, 0), "b\n");
         assert_eq!(b.text(), "a\r\nb\r\n");
     }
 
