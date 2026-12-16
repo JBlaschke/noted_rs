@@ -64,9 +64,16 @@ pub(super) fn raise(
             doc.action = BatchAction::Write(bytes);
         }
     } else {
-        let (bytes, hash) = marker(store)?;
+        let loaded;
+        let (bytes, hash) = match observed {
+            Some(bytes) => (bytes, Hash::of(bytes)),
+            None => {
+                loaded = marker(store)?;
+                (loaded.0.as_slice(), loaded.1)
+            }
+        };
         let mut doc = dependency(path, hash);
-        if let Some(bytes) = raised(&bytes)? {
+        if let Some(bytes) = raised(bytes)? {
             doc.action = BatchAction::Write(bytes);
         }
         docs.push(doc);
@@ -135,6 +142,7 @@ mod tests {
             ),
         ] {
             let mut docs = vec![workflow.clone()];
+            let observed = matches!(action, Some(BatchAction::Check)).then_some(raw.as_slice());
             if let Some(action) = action {
                 docs.push(BatchDoc {
                     path: path.clone(),
@@ -142,7 +150,7 @@ mod tests {
                     action,
                 });
             }
-            raise(&store, &mut docs, Some(&raw)).unwrap();
+            raise(&store, &mut docs, observed).unwrap();
             assert_eq!(docs.len(), 2);
             assert_eq!(docs[0].path, workflow.path);
             assert_eq!(docs[0].expected, None);
@@ -155,5 +163,20 @@ mod tests {
                 matches!(&docs[1].action, BatchAction::Write(b) if *b == expected.replace("schema = 1", "schema = 2").as_bytes())
             );
         }
+
+        // A plan that observed the marker need not already have added its Check. Its
+        // first raise must still compare the original version, even after an intervening edit.
+        let mut config = store.config().unwrap();
+        config.name = "another writer".into();
+        store
+            .write(&path, &config.to_bytes(), Expect::Hash(hash), "other")
+            .unwrap();
+        let before = store.preview_snapshot().unwrap();
+        let mut docs = vec![workflow];
+        raise(&store, &mut docs, Some(&raw)).unwrap();
+        assert!(
+            matches!(store.apply_batch(None, &docs, "test"), Err(StoreError::Stale {path: p, ..}) if p == path)
+        );
+        assert_eq!(store.preview_snapshot().unwrap(), before);
     }
 }
