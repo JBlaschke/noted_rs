@@ -294,6 +294,16 @@ enum Submission {
     Stages(StagesForm),
     State(StateForm),
 }
+enum ChangeOutcome {
+    Applied,
+    AlreadyDone,
+}
+
+enum Rejection {
+    Stale,
+    Invalid(String),
+    AlreadyDone,
+}
 impl Submission {
     fn hash(&self) -> Option<&str> {
         match self {
@@ -352,31 +362,41 @@ impl Submission {
             Self::State(f) => (format!("/items/{id}/state"), vec![("action", &f.action)]),
         }
     }
-    fn apply(&self, store: &Store, item: &Item, hash: Hash, actor: &str) -> Result<(), OpError> {
+    fn apply(
+        &self,
+        store: &Store,
+        item: &Item,
+        hash: Hash,
+        actor: &str,
+    ) -> Result<ChangeOutcome, OpError> {
         let id = &item.id;
         let expect = Expect::Hash(hash);
         match self {
             Self::Advance(_) => {
                 let todo = item.todo.as_ref().ok_or(OpError::NotATodo(*id))?;
-                let stage = todo
+                let Some(stage) = todo
                     .stages
                     .iter()
                     .find(|s| !matches!(s.status, StageStatus::Done | StageStatus::Skipped))
-                    .ok_or_else(|| invalid("stage", "no open stage"))?;
+                else {
+                    return Ok(ChangeOutcome::AlreadyDone);
+                };
                 ops::set_stage(store, id, &stage.id, StageStatus::Done, expect, actor)?;
             }
             Self::Status(s, f) => {
                 let value = StageStatus::ALL
                     .into_iter()
                     .find(|v| v.as_str() == f.status)
-                    .ok_or_else(|| invalid("status", "unknown status"))?;
+                    .ok_or_else(|| {
+                        invalid("status", "the submitted stage has an unknown status")
+                    })?;
                 ops::set_stage(store, id, s, value, expect, actor)?;
             }
             Self::State(f) => {
                 let cancelled = match f.action.as_str() {
                     "cancel" => true,
                     "reopen" => false,
-                    _ => return Err(invalid("action", "unknown state action")),
+                    _ => return Err(invalid("action", "choose cancel or reopen for this todo")),
                 };
                 ops::set_cancelled(store, id, cancelled, expect, actor)?;
             }
@@ -414,12 +434,17 @@ impl Submission {
                                 },
                             }
                         }
-                        _ => return Err(invalid("action", "unknown stage action")),
+                        _ => {
+                            return Err(invalid(
+                                "action",
+                                "the submitted stage action is not recognized",
+                            ));
+                        }
                     };
                 ops::edit_stages(store, id, edit, expect, actor)?;
             }
         }
-        Ok(())
+        Ok(ChangeOutcome::Applied)
     }
 }
 fn invalid(key: &str, message: &str) -> OpError {
@@ -458,7 +483,18 @@ fn submit_change(
     json: bool,
 ) -> Result<Response, PageError> {
     let snapshot = current(store, &id)?;
-    let error = |status, message: String, current: Option<&(Item, Hash)>| {
+    let error = |reason: Rejection, current: Option<&(Item, Hash)>| {
+        let (status, message) = match &reason {
+            Rejection::Stale => (
+                StatusCode::CONFLICT,
+                "This todo changed since the page was loaded",
+            ),
+            Rejection::Invalid(message) => (StatusCode::UNPROCESSABLE_ENTITY, message.as_str()),
+            Rejection::AlreadyDone => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "all stages of this todo are already done",
+            ),
+        };
         let (url, fields) = form.fields(id);
         let frame = Layout {
             title: current.map_or("Todo", |(item, _)| &item.title),
@@ -468,8 +504,7 @@ fn submit_change(
         };
         let content = html! {
             section.card.todo-comparison {
-                @let stale = status == StatusCode::CONFLICT;
-                p.errors role="alert" { @if stale { "This todo changed since the page was loaded" } @else { (message) } }
+                p.errors role="alert" { (message) }
                 h2 { "Submitted change" }
                 p { (form.description(current.map(|(item,_)|item))) }
                 form data-draft method="post" action=(url) {
@@ -477,10 +512,10 @@ fn submit_change(
                     @for (key, value) in fields {
                         input type="hidden" name=(key) value=(value);
                     }
-                    @if message != ALL_DONE { button disabled[current.is_none()] { "Apply to current version" } }
+                    @if !matches!(reason, Rejection::AlreadyDone) { button disabled[current.is_none()] { "Apply to current version" } }
                     a.btn.secondary href={"/items/" (id)} { "Back to todo" }
                 }
-                @if stale { h2 { "Current version" }
+                @if matches!(reason, Rejection::Stale) { h2 { "Current version" }
                 @if let Some((item, hash)) = current { h3 { (&item.title) }
                     @if let Some(todo) = &item.todo && todo.state == TodoState::Cancelled { (layout::state_badge(layout::BoardState::Cancelled)) }
                     (stage_controls(user, item, *hash))
@@ -492,55 +527,42 @@ fn submit_change(
     };
     let Some(hash) = form.hash().and_then(|h| h.parse().ok()) else {
         return Ok(error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "the submitted item version is invalid".into(),
+            Rejection::Invalid("the submitted item version is invalid".into()),
             snapshot.as_ref(),
         ));
     };
     let Some((item, _)) = snapshot.as_ref().filter(|(_, h)| *h == hash) else {
-        return Ok(error(
-            StatusCode::CONFLICT,
-            "item changed".into(),
-            snapshot.as_ref(),
-        ));
+        return Ok(error(Rejection::Stale, snapshot.as_ref()));
     };
-    const ALL_DONE: &str = "all stages of this todo are already done";
-    if matches!(form, Submission::Advance(_))
-        && item.todo.as_ref().is_some_and(|t| {
-            t.stages
-                .iter()
-                .all(|s| matches!(s.status, StageStatus::Done | StageStatus::Skipped))
-        })
-    {
-        return Ok(error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            ALL_DONE.into(),
-            snapshot.as_ref(),
-        ));
-    }
-    if let Err(e) = form.apply(store, item, hash, &user.actor) {
-        if e.is_stale() {
-            return Ok(error(
-                StatusCode::CONFLICT,
-                e.to_string(),
-                current(store, &id)?.as_ref(),
-            ));
+    match form.apply(store, item, hash, &user.actor) {
+        Ok(ChangeOutcome::Applied) => (),
+        Ok(ChangeOutcome::AlreadyDone) => {
+            return Ok(error(Rejection::AlreadyDone, snapshot.as_ref()));
         }
-        if matches!(
-            e,
-            OpError::Invalid(_)
-                | OpError::Store(noted_core::StoreError::TooLarge { .. })
-                | OpError::LastStage
-                | OpError::UnknownStage { .. }
-                | OpError::NotATodo(_)
-        ) {
-            return Ok(error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                e.to_string(),
-                snapshot.as_ref(),
-            ));
+        Err(e) if e.is_stale() => {
+            return Ok(error(Rejection::Stale, current(store, &id)?.as_ref()));
         }
-        return Err(e.into());
+        Err(e) => {
+            let message = match e {
+                OpError::NotATodo(_) => "this item is not a todo".into(),
+                OpError::UnknownStage { stage, .. } => {
+                    format!("this todo has no stage named {stage:?}")
+                }
+                OpError::Invalid(problems) => problems
+                    .iter()
+                    .map(|p| match p.key.as_str() {
+                        "action" | "status" => p.message.clone(),
+                        _ => format!("{} {}", p.key, p.message),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; "),
+                OpError::LastStage | OpError::Store(noted_core::StoreError::TooLarge { .. }) => {
+                    e.to_string()
+                }
+                _ => return Err(e.into()),
+            };
+            return Ok(error(Rejection::Invalid(message), snapshot.as_ref()));
+        }
     }
     if json && let Submission::Status(sid, _) = form {
         let latest = current(store, &id)?;
@@ -557,11 +579,7 @@ fn submit_change(
             })
             .into_response());
         }
-        return Ok(error(
-            StatusCode::CONFLICT,
-            "stage no longer exists".into(),
-            latest.as_ref(),
-        ));
+        return Ok(error(Rejection::Stale, latest.as_ref()));
     }
     if let Submission::Advance(f) = form {
         return Ok(Redirect::to(f.next.as_deref().unwrap_or("/board")).into_response());

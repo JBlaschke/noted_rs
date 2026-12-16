@@ -346,6 +346,13 @@ async fn stage_edits_state_and_errors() {
             if !value.is_empty() {
                 form.set("text", 0, value)
             }
+            let mut malformed = form.clone();
+            malformed.set("hash", 0, "bad version");
+            let invalid = Document::from(text(b.post(&malformed, 422, json).await).await);
+            let draft = invalid.select("form[data-draft]");
+            assert!(draft.select("input[type=hidden][name=action]").exists());
+            assert!(!draft.select("input:not([type=hidden])").exists());
+            assert!(!invalid.select("main").text().contains("Current version"));
             b.post(&form, 303, json).await;
             let conflict = Document::from(text(b.post(&form, 409, json).await).await);
             let retry = conflict.select("form[data-draft]");
@@ -391,6 +398,12 @@ async fn stage_edits_state_and_errors() {
     status.set("status", 0, "bad-status");
     let invalid = text(b.post(&status, 422, false).await).await;
     assert!(invalid.contains("unknown status") && invalid.contains("bad-status"));
+    let invalid = Document::from(invalid);
+    assert!(
+        invalid
+            .select("input[type=hidden][name=status][value=bad-status]")
+            .exists()
+    );
     status.set("status", 0, "done");
     status.action = format!("{}/absent", status.action.rsplit_once('/').unwrap().0);
     assert!(
