@@ -1142,10 +1142,12 @@ WP-101a) · After: WP-100 at `c98f404`
 **WP-105 — Index: board, labels and waiting** · Tier **M** · wave 4 · After: WP-102a, WP-102b
 * Owns: `noted-core/src/index/{mod,board,todos}.rs`, `noted-core/tests/index.rs`
 * Do: the index items of §5.4 (v1.2): `TodoSummary::{rank, waits_for}`, `current_stage` from
-  `next_stage`, and `Index::{board, column_of, labels, labelled}` by D28 and D31. `Index::apply`
-  keeps them current.
+  `next_stage`, and `Index::{board, column_of, labels, labelled}` by D28 and D31: every todo
+  on the board, each column's open half by rank and its closed half (done or cancelled) by
+  `updated`, newest first (Q9). `Index::apply` keeps them current.
 * Accept: the case "Index" of §11 in full: on `store-v12` the board and the label counts of
-  §11, ranked cards before unranked ones and ties by id, `waits_for` and `current_stage` for
+  §11, ranked open cards before unranked ones and ties by id, the closed half by `updated`,
+  a closed todo that is reopened back in the open half at its rank, `waits_for` and `current_stage` for
   each todo, and `Index::apply` equal to `Index::build` after every step of a series.
 
 **WP-106a — Merge for schema 2** · Tier **H** · second review · wave 4 · After: WP-102a
@@ -1212,13 +1214,14 @@ wave 5 · After: WP-102c
   from the given index and seq, with the head and the neighbours checked in the batch and a
   new plan from the store when the head moved, at most `MAX_PLAN_ATTEMPTS`; ranks by the gap
   rule, with `OpError::NoRank` where no rank fits, and `Stale` for a changed card, a changed
-  `noted.toml` or an anchor that left the column; `set_columns`; `board_init` by the rules of
-  "Bulk ops".
+  `noted.toml` or an anchor that left the column's open half; a closed card changes its column
+  only (rank kept, slot not used, Q9); neighbours and anchors are open cards; `set_columns`;
+  `board_init` by the rules of "Bulk ops".
 * Accept: the case WP-107c of §11 "Ops" in full: among others the exact paths written, tied
   ranks with `NoRank`, a drop at the top over a first card ranked `0` (`NoRank` with no
   `before`, nothing written), an anchor that left the column (stale) and one whose text changed (not
-  stale), a move from an index behind the head, and `CardSlot::Rank` restoring a rank
-  exactly.
+  stale), a move from an index behind the head, `CardSlot::Rank` restoring a rank
+  exactly, and a closed card moved with its rank unchanged and no anchor checked.
 
 **WP-108a — TUI editor core: buffer and history** · Tier **H** · started ahead of the skeleton
 (merged before WP-101a) · After: WP-100 at `c98f404`
@@ -1275,8 +1278,9 @@ WP-107c)
   on `store-v12` reports exactly the four findings of T3 and `--fix` changes none of them;
   `--fix` raises a marker-only and an item-only hand edit and still repairs a derived
   `todo.state`;
-  `board mv --top` over a first card ranked `0` prints the `NoRank` message that names the
-  card to move further down; `todo needs` names the chain of a
+  `board` with the closed cards of each column under `Closed (N)` and `--json` with `open` and
+  `closed`; `board mv --top` over a first card ranked `0` prints the `NoRank` message that
+  names the card to move further down; `todo needs` names the chain of a
   cycle; `board init` twice changes nothing the second time; `init` gives the schema 2
   `noted.toml` of §4.5 through `ops::board_init` on a store that `Store::init` made schema 1,
   and a store that `Store::init` makes stays schema 1; `readme_commands.rs` passes and the lines moved to `IMPLEMENTED`.
@@ -1370,13 +1374,16 @@ WP-111a
 origin; move and Undo against other writers) · wave 7 · After: WP-110a, WP-110c
 * Owns: `noted-server/src/pages/{board,todos}.rs`, `noted-server/assets/css/board.css`,
   `noted-server/assets/js/board.js`, `noted-server/tests/{board,todos}.rs`
-* Do: §10.2 (v1.2) "Board" with Move to, Undo, the columns form and the set-up button; the
-  routes `POST /items/{id}/card`, `/board/init` and `/board/columns`; the `/todos` part of
-  "Todos, tree, search"; §10.3 "Drag and drop" in `js/board.js`, with `data-move-message`.
+* Do: §10.2 (v1.2) "Board" with the closed half of each column (Q9), Move to, Undo, the
+  columns form and the set-up button; the routes `POST /items/{id}/card`, `/board/init` and
+  `/board/columns`; the `/todos` part of "Todos, tree, search"; §10.3 "Drag and drop" in
+  `js/board.js`, with `data-move-message` and `data-closed`.
 * Accept: the case WP-112 of §11 "Dashboard" in full: among others Undo with the redirect's
   hash, GET then a change of the card, the columns or the anchor's column then the POST of
   the old form (409, nothing written), a move then another device's move then Undo (409,
-  nothing written, the message without Undo), a `NoRank` drop, a move into an empty column, to its top and to its end; the
+  nothing written, the message without Undo), a `NoRank` drop, a move into an empty column,
+  to its top and to its end, the closed half folded with its badges and a closed card moved
+  with its rank unchanged; the
   checks of §11 for a new page; `js/board.js` passes `node --check` and names no class of the
   stylesheets. The drag and drop is looked at in Chromium; its browser test is WP-118b's.
 
@@ -1470,7 +1477,8 @@ WP-111c
 * Owns: `noted-tui/src/views/{board,todos}.rs`, `noted-tui/tests/todos.rs`,
   `noted-tui/tests/board.rs` (new), and the snapshots `board__*`, `todos__*` and
   `tree__view_todos_*`
-* Do: §9 "Board (v1.2)", and the Todos panel with its keys (`#`, `c`); the views' `offers`.
+* Do: §9 "Board (v1.2)" with its closed halves behind `z` (Q9), and the Todos panel with its
+  keys (`#`, `c`); the views' `offers`.
 * Accept: the case WP-117a of §11 "TUI" in full, with snapshots at 120×40, 80×24 and 40×12,
   coloured, plain and ASCII; every v1.1 script of Todos passes; the data-path check (M9) for
   `MoveCard` (observed index, `seq`, card hash and `config`), its Undo, `BoardInit`,

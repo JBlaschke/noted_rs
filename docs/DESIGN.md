@@ -133,10 +133,10 @@ is why this is a new tool and not an integration.
 | D25 | **The TUI edits bodies itself** in a multi-line editor built on `ratatui-textarea` (§9). It saves only the body, through `ops::update_item` with the hash it loaded. `$VISUAL`/`$EDITOR` stays available for the whole file. This answers Q6. **Changed (v1.2):** the editor is our own widget (D34), with highlighting and a vim mode; `ratatui-textarea` is removed. The editor also edits stage texts, resource notes and workflow stage descriptions. The save rules (hash-checked, body only, bytes kept, stale retry, drafts) stay. |
 | D26 | **Touch sizes follow the pointer.** Controls are at least 44 × 44 CSS px where the primary pointer is coarse (`@media (pointer: coarse)`), and at least 24 × 24 CSS px elsewhere, so that the desktop layout can be dense (§10.3). |
 | D27 | **Labels replace tags (v1.2).** An item's labels are its existing `tags` list: the key on disk, the name pattern `^[a-z0-9][a-z0-9_-]{0,31}$` and the set merge stay, so every tag is a label as it stands and no item is rewritten. A label may be defined in `noted.toml` under `[labels.NAME]` with a `color` (`#rrggbb`) and a `description`, both optional (§4.5). A label that an item carries and the config does not define, or defines without a colour, is valid and drawn neutral. A pill always shows the name, so nothing is told by colour alone. Its text is black or white, whichever contrasts more with the label colour (at least 4.5:1 for every colour). A border from the colour tokens keeps a pale or a dark label visible in both themes. The colours reach the page through a generated stylesheet `/label-colors.css`, so the CSP still forbids inline styles. Renaming or deleting a label changes every item that carries it when the op runs (§5.4); an item that another device labels while offline keeps the old name (§7.3). The word shown to users is "label". Rust names that say `tag` today stay; new ones say `label`. Rejected: a new key `labels` on disk (a v1.1 binary would see items without tags, and every item would change on its next save); capitals or spaces in names (they would break the tag pattern that v1.1 checks); a fixed palette of named colours (the owner asked for GitHub-style labels). |
-| D28 | **The board is label columns (v1.2).** `[board] columns` in `noted.toml` lists the column labels in order. The board shows every todo that is not cancelled. A todo is in the column of the first column label it carries, in column order; a todo with none is in a leading *Unsorted* column. A move is `ops::move_card`: one hash-checked write that removes every column label of the todo, adds the target's label and sets the card's rank (D31). Ticking a stage never moves a card, and moving a card never changes a stage or the todo's state. A finished todo keeps its place and is drawn as done. A cancelled todo leaves the board until it is reopened, and the board says how many are hidden. Cards move by drag and drop (`app.js`), by a "Move to" control that works without JavaScript and on a phone, and by keys in the TUI. The message after a move offers Undo. The card's "Done" button is gone. `noted init` creates a schema 1 store and then gives it the columns `todo`, `doing`, `blocked` and `done` with their label definitions through `ops::board_init`, which raises it to schema 2 like any first use (§4.7). An existing store gets columns, and its todos a place, only from `noted board init` or the board page's matching button (§6, §10.2). Rejected: GitLab's closed list at the end (ticking the last stage would move a card); a column key apart from labels (settled by the owner); several boards, limits per column, assignees, milestones (not in M9). |
+| D28 | **The board is label columns (v1.2).** `[board] columns` in `noted.toml` lists the column labels in order. The board shows every todo. A todo is in the column of the first column label it carries, in column order; a todo with none is in a leading *Unsorted* column. A column has two halves (Q9): its open todos on top, in rank order (D31); then a rule "Closed (N)" that folds, folded when the board is shown; below it the column's closed todos, done or cancelled as on GitHub, the most recently closed first (by the item's `updated`, §5.4). A move is `ops::move_card`: one hash-checked write that removes every column label of the todo, adds the target's label and sets the card's rank (D31). Ticking a stage never changes a card's column or rank, and moving a card never changes a stage or the todo's state: ticking the last stage closes the todo, which then shows in the closed half of its column with its Done badge; a cancelled todo shows there with its Cancelled badge; a reopened todo returns to the open half at its rank. Closing and reopening write nothing about a card's place. Moving a closed card changes its column only: it keeps its rank, stays closed and shows in the closed half of the target. A card is never placed next to a closed card: anchors and the Up and Down of a column are open cards only. Cards move by drag and drop (`app.js`), by a "Move to" control that works without JavaScript and on a phone, and by keys in the TUI. The message after a move offers Undo. The card's "Done" button is gone. `noted init` creates a schema 1 store and then gives it the columns `todo`, `doing`, `blocked` and `done` with their label definitions through `ops::board_init`, which raises it to schema 2 like any first use (§4.7). An existing store gets columns, and its todos a place, only from `noted board init` or the board page's matching button (§6, §10.2). Rejected: GitLab's closed list at the end (ticking the last stage would move a card to another column); leaving cancelled todos off the board and counting them (replaced by the owner's answer to Q9); a column key apart from labels (settled by the owner); several boards, limits per column, assignees, milestones (not in M9). |
 | D29 | **Stages form a graph (v1.2).** A stage may list, in `needs`, the ids of stages of the same todo that it needs. It is *waiting* while one of them is neither done nor skipped. Waiting is derived and never stored. While a stage waits, `ops` set it only to `not_started`, and the refusal names the stages it waits for. A prerequisite may be reopened under a finished dependent: nothing cascades, and the dependent is shown as done and waiting. `ops` refuse a dependency that would close a cycle. The list order stays the display order and need not follow the graph. Rejected: dependencies by stage name (names are free and change); cascading a reopen (it would silently change other stages); dependencies between todos (the item tree and links cover them). |
 | D30 | **A stage's text is its `note` (v1.2).** The existing key `note` holds the stage's Markdown and may now have several lines. A v1.1 note is one line of valid Markdown, so nothing is migrated. Where v1.1 showed the note on one line, front ends show its first line. Creating a todo copies each template stage's `description` into the stage's `note`. Rejected: a second key `text` beside `note` (two fields for one purpose); the text as a child item (settled by the owner). |
-| D31 | **Card order is an optional rank (v1.2).** `[todo] rank` is a `PosKey` (D5). A column lists ranked cards by rank (ties by id), then unranked cards by id. A move or a drag within a column sets the card's rank between its new neighbours and changes only that item and its event log, never a neighbour. Where the neighbours leave no rank between them (equal or adjacent ranks, or a first card with the smallest key `0` above a drop at the top), the move is refused with a message that names the neighbours that exist and says which card to move further down first (§5.4). `noted board init` ranks the cards it places in tree order. Rejected: a fixed sort (a drag within a column would not hold); a list of ids per column in `noted.toml` (every move would also change the config and conflict on sync). |
+| D31 | **Card order is an optional rank (v1.2).** `[todo] rank` is a `PosKey` (D5). A column lists its open cards ranked by rank (ties by id), then unranked by id; its closed half is ordered by when the card closed (D28), and the rank of a closed card is kept and not shown. A move or a drag within a column sets the card's rank between its new neighbours and changes only that item and its event log, never a neighbour. Where the neighbours leave no rank between them (equal or adjacent ranks, or a first card with the smallest key `0` above a drop at the top), the move is refused with a message that names the neighbours that exist and says which card to move further down first (§5.4). `noted board init` ranks the cards it places in tree order. Rejected: a fixed sort (a drag within a column would not hold); a list of ids per column in `noted.toml` (every move would also change the config and conflict on sync). |
 | D32 | **Highlighting is one small crate, `noted-highlight` (v1.2)**, used by the server and the TUI, so that `noted-core` stays free of it. It wraps `syntect` (`default-fancy`: pure Rust regexes, no `onig`) with the syntax set of `two-face`, the engine of syntax-render. It maps scopes to a fixed set of token kinds and returns the tokens of one line from a resumable line state. It resolves a fence's language from the info string and stops at a budget, after which code is drawn plain. Each front end colours the kinds itself. The dashboard writes a class `syn-KIND` per token; the hand-written stylesheet `css/syntax.css` defines the colour tokens `--tok-*`, light and dark, and gives each class one of them; the browser editor's highlight style uses the same tokens (D35), so there is one palette (§5.7, §10.3). The TUI has its own palette of the sixteen named colours. The dev profile builds the highlighting crates with `opt-level = 3` (§3). Rejected: syntect's themes and scope class names (two palettes, a class list that depends on the grammars, and RGB colours in a terminal need a known background); highlighting inside `noted-core`; `tree-sitter` (C, one grammar crate per language). |
 | D33 | **The stage graph has one layout (v1.2)**: a pure function in `noted-core` (`graph::layout`) from stages and dependencies to layers, rows and edges. A long edge passes through placeholder points, so every edge joins neighbouring layers. The dashboard draws it as server-rendered SVG whose nodes are links to the stage entries, with no script and no inline style; the TUI draws it with box characters and falls back to a list where it does not fit. Rejected: a layout in each front end (two answers to one question); a graph library in the browser (a script and a build step for a static picture). |
 | D34 | **The TUI editor is our own widget (v1.2).** A pure core in `noted-tui/src/editor/` (a line buffer that keeps the loaded bytes, a modal layer, a grouped history) and a widget that draws it with highlighting from cached line states. Vim keys are on by default; `[ui] vim = false` turns them off, and the editor then works as in v1.1. The least vim set of §9 is complete, with counts and operators over motions and text objects. Rejected: `edtui` (no counts, no general operator and motion grammar, cannot take our colours, keeps up to 100 copies of the buffer for undo); `ratatui-textarea` (cannot colour tokens). |
@@ -1192,8 +1192,8 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 //   editor draw), HIGHLIGHT_PAGE_TIME (250 ms per rendered page or preview),
 //   HIGHLIGHT_MAX_LINE_BYTES (4 KiB), HIGHLIGHT_STEP_TIME (8 ms of editor highlighting per
 //   draw), EDITOR_HISTORY_STEPS (1000 undo steps), EDITOR_HISTORY_BYTES (4 MiB of text
-//   held for undo; the oldest steps go first), BOARD_COLUMN_CARDS (50 cards drawn per column
-//   on the dashboard's board), GRAPH_MAX_NODES (200 stages and bend points in a drawn
+//   held for undo; the oldest steps go first), BOARD_COLUMN_CARDS (50 cards drawn per half of a
+//   column, open and closed each, on the dashboard's board), GRAPH_MAX_NODES (200 stages and bend points in a drawn
 //   dependency graph, §4.3), MAX_PLAN_ATTEMPTS (5 plans of one op whose journal head moved
 //   while it planned: `move_card`, the bulk ops and `raise_schema`, §5.4)
 ```
@@ -1930,20 +1930,23 @@ pub fn work_state(entry: &Entry) -> Option<WorkState>;                   // was 
 // index/board.rs (D28, D31)
 pub struct Board {
     pub columns: Vec<Column>,             // Unsorted first, then [board] columns in order
-    pub cancelled: usize,                 // cancelled todos, which the board leaves out
 }
 pub struct Column {
     pub label: Option<String>,            // None = Unsorted
-    pub cards: Vec<ItemId>,               // ranked by (rank, id), then unranked by id
-}
+    pub open: Vec<ItemId>,                // open todos: ranked by (rank, id), then unranked by id
+    pub closed: Vec<ItemId>,              // done or cancelled (derived state, §4.3): by
+}                                         // `Entry::updated`, newest first, then by id
 pub struct LabelUse { pub name: String, pub items: usize, pub todos: usize }
 impl Index {
-    pub fn board(&self, columns: &[String]) -> Board;     // every todo that is not cancelled
+    pub fn board(&self, columns: &[String]) -> Board;     // every todo, open or closed (Q9)
     pub fn column_of(&self, id: &ItemId, columns: &[String]) -> Option<Option<String>>;
-                                                          // None = not on the board; Some(None) = Unsorted
+                                                          // None = not a todo; Some(None) = Unsorted
     pub fn labels(&self) -> Vec<LabelUse>;                // every label an item carries, by name
     pub fn labelled(&self, label: &str) -> Vec<ItemId>;   // items carrying it, in tree order
 }
+// No close time is stored and none is added: `updated` is the time of the item's last write,
+// which for a card not written since it closed is when it closed; a later write of a closed
+// card (a move, a label, a note) counts as newer and puts it first in its closed half.
 
 // ops.rs
 pub enum StagesEdit {
@@ -2073,10 +2076,16 @@ raise are added there once, for every op that goes through it.
   one `labels` event with what it added and removed, in the same batch as the item; one that
   does not, appends none. `set_labels` applies `remove`, then `add`, and checks each name with
   `is_tag`. A label that is not defined is allowed (D27).
-* **`move_card`** refuses a note or a cancelled todo (`NotATodo`, `Invalid`) and a column that
-  is not in `[board] columns` (`NotAColumn`). It removes every column label from the todo, adds
-  `column` (none for Unsorted) and sets `rank` from `slot`. It writes the todo and, when the
-  labels changed, its event log, and nothing else: no neighbour, no stage, no state (D28).
+* **`move_card`** refuses a note (`NotATodo`) and a column that is not in `[board] columns`
+  (`NotAColumn`). It removes every column label from the todo, adds `column` (none for
+  Unsorted) and sets `rank` from `slot`. It writes the todo and, when the labels changed, its
+  event log, and nothing else: no neighbour, no stage, no state (D28).
+  * *A closed card* (done or cancelled, by the derived state of the version at `expect`)
+    changes its column only (Q9): the op removes the column labels and adds `column` as
+    above, keeps `rank` as it is and does not use `slot`, so it checks no anchor, reads no
+    neighbour and cannot give `NoRank`. The card shows first in the closed half of the
+    target, since the move sets `updated`. When it is reopened it returns to the open half at
+    the rank it kept.
   * *Intent.* A move states what the user decided on what they were shown: this card
     (`expect`, the hash of the version shown), into this column of the columns shown
     (`config`, the hash of that `noted.toml`), at the top, at the end, before or after that
@@ -2087,12 +2096,12 @@ raise are added there once, for every op that goes through it.
     `noted.toml` in their place.
   * *Stale.* The move writes nothing and gives `Stale` when the card is not at `expect`, when
     `noted.toml` is not at `config` (read and compared first, before any planning), or when
-    the anchor is not a card of the target column in the index the move is planned from (it
-    was moved to another column, cancelled or deleted; `Stale` for the anchor's file with its
+    the anchor is not an open card of the target column in the index the move is planned from
+    (it was moved to another column, closed or deleted; `Stale` for the anchor's file with its
     current hash). A change to the anchor's text, or another card that arrived in the column
     meanwhile, does not make it stale: "before A" means before A where A now is.
-  * *Neighbours.* The column's cards in the index the move is planned from, ordered by
-    `(rank, id)` with the moved card left out. `Top` is before the first ranked card, `End`
+  * *Neighbours.* The column's open cards in the index the move is planned from, ordered by
+    `(rank, id)` with the moved card left out; closed cards are never neighbours. `Top` is before the first ranked card, `End`
     after the last ranked card, `Before(a)`/`After(a)` next to `a`. A slot among unranked
     cards (below the last ranked card, or `Before` an unranked card) means after the last
     ranked card: the nearest place that changes only this item (D31). `Rank(r)` sets exactly
@@ -2163,8 +2172,9 @@ raise are added there once, for every op that goes through it.
   * `board_init`: when `[board] columns` is empty it sets `DEFAULT_COLUMNS` and defines those
     of them that are not defined (`default_labels`). Then every todo of the scan that is not
     cancelled and carries no column label gets the label of its `WorkState` (`todo`, `doing`,
-    `blocked`, `done`) when that label is a column, and a rank after the column's last rank,
-    in tree order (one `labels` event each). Run twice, the second run writes nothing.
+    `blocked`, `done`) when that label is a column, and a rank after the last rank of any card
+    in that column, open or closed, in tree order (one `labels` event each). A cancelled todo has no such state: it stays in
+    Unsorted, in its closed half. Run twice, the second run writes nothing.
 * `edit_workflow` loads the workflow, resolves each `StageKey` in it (an `Id` that is not
   there, or a `Row` out of range, gives `Stale` for the workflow), changes, checks (§4.4) and
   saves it under `expect`; existing todos do not change (D8). `SetNeeds` first gives every
@@ -3032,7 +3042,7 @@ pub fn offers(state: &State, action: Action) -> bool;        // true when `handl
 // keymap.rs: Action gains
 //   ViewBoard, ViewWorkflows, AddChildTodo, CancelReopen, EditNeeds, PrevColumn, NextColumn,
 //   CardLeft, CardRight, ColumnLeft, ColumnRight, AddColumn, RemoveColumn, LabelColor,
-//   BoardInit, UndoMove
+//   BoardInit, UndoMove, ToggleClosed
 // `Palette` keeps its name and gets the keys `: Ctrl-P` (the command section, §9).
 
 // theme.rs
@@ -3405,9 +3415,11 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   label done exists`) and a target equal to the source; there is no merge of two labels. The
   change covers the items that carry the label when the command runs (§5.4 "Bulk ops").
 * `board` prints the columns of `Index::board` in order: a heading `Unsorted (N)`, then
-  `LABEL (N)` per column, each followed by its cards as in `todo ls` (short id, title,
-  progress), and last `N cancelled todos are not shown` when N > 0. `--json` prints `{columns:
-  [{label, cards: [id…]}], cancelled}` (`label` null for Unsorted).
+  `LABEL (N)` per column (N its open cards), each followed by its open cards as in `todo ls`
+  (short id, title, progress) and, when it has closed cards, `  Closed (M)` and those cards in
+  their order with their state (`done` or `cancelled`) after the title. The CLI folds
+  nothing. `--json` prints `{columns: [{label, open: [id…], closed: [id…]}]}` (`label` null
+  for Unsorted).
 * `board init` calls `ops::board_init` with the hash of the `noted.toml` it reads first and
   prints the number of todos sorted in. On a store that has columns it only sorts todos
   without a column label; run twice, it changes nothing.
@@ -3416,7 +3428,8 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   clear the columns; `noted.toml` is the place for that.
 * `board mv` calls `ops::move_card`: `COLUMN` is a column label, `--unsorted` the Unsorted
   column; the card goes to the end of the ranked cards unless `--top`, `--before` or `--after`
-  (a card of that column) says otherwise. It takes `plan_head()`, builds the index, reads the
+  (an open card of that column) says otherwise. A closed card changes its column only and
+  keeps its rank (§5.4); the place flags are not used for it. It takes `plan_head()`, builds the index, reads the
   card and `noted.toml` (`ops::load_config`) once, and passes the index with that seq and the
   two hashes (§5.4). It changes no stage (D28) and no other card; when no rank fits it prints
   the message of `NoRank` (`noted: error: no place above 01J…; move 01J… further down
@@ -4207,7 +4220,7 @@ Board, 80×24, after `L` moved a card from todo to doing:
  │ ○ Renew the TLS c… 0/1 ││ › ◐ Onboard new u… 1/3 ││ ⊘ Order spare dis… 0/2 │
  │ ○ Read the "Slurm… 0/1 ││     hpc onboarding     ││   hardware             │
  │   reading              ││   ◐ Maintenance w… 2/5 ││                        │
- │                        ││                        ││                        │
+ │ ▸ Closed (1)           ││                        ││                        │
  │                        ││                        ││                        │
  │                        ││                        ││                        │
  │                        ││                        ││                        │
@@ -4224,7 +4237,7 @@ Board, 80×24, after `L` moved a card from todo to doing:
  │                        ││                        ││                        │
  │                        ││                        ││                        │
  ╰────────────────────────╯╰────────────────────────╯╰────────────────────────╯
- 2 cancelled todos are not shown                                       done 4 ›
+                                                                       done 0 ›
  h/l column · H/L move · J/K order · m move to · : commands · ? help
  noted  Cluster notes  Board · doing    ✓ moved to doing · U undo   ↑ 3 pending
 ```
@@ -4296,27 +4309,40 @@ Editor, 100×16, vim on, the preview beside the text:
 **Board (v1.2, D28, D31).** `3` shows the board.
 
 * Its panels are the columns of `Index::board` with the `[board] columns` of `Shared::config`:
-  Unsorted first, drawn only when it holds a card, then the columns in order, each named with
-  its label in the label's colour and its number of cards. The columns share the width, each at
-  least 26 columns wide. Columns that do not fit are named with their counts in a dim line under
-  the panels (`‹ todo 2`, `done 4 ›`), and the focused one is always drawn. The same line says
-  `N cancelled todos are not shown` when N > 0. Below 60 columns only the focused column.
+  Unsorted first, drawn only when it holds a card, open or closed, then the columns in order,
+  each named with its label in the label's colour and its number of open cards. The columns
+  share the width, each at least 26 columns wide. Columns that do not fit are named with their
+  open counts in a dim line under the panels (`‹ todo 2`, `done 0 ›`), and the focused one is
+  always drawn. Below 60 columns only the focused column.
 * A card is a row with the todo's state glyph (`Theme::todo`), its title and `done/total`, and
-  under it, dim, its labels other than the column's and its due date. A finished todo keeps its
-  place and is drawn with `●` and a dim title.
+  under it, dim, its labels other than the column's and its due date.
+* **Closed cards (Q9).** Under a column's open cards, when it has closed ones, a dim rule row
+  `▸ Closed (N)` (`> Closed (N)` with `ui.ascii`). The closed half is folded when the view
+  opens; `z` unfolds the closed half of every column (`▾ Closed (N)`, `v` with `ui.ascii`) and
+  folds it again, and the choice holds for the rest of the run of `noted tui`. Unfolded, the
+  closed cards follow the rule in the order of `Column::closed`, each with its glyph (`●` done,
+  `⊖` cancelled; `[x]`, `[-]`) and a dim title, so the glyph and the rule, not a colour, say
+  that a card is closed and how. `offers(ToggleClosed)` is true when a column has a closed
+  card; Help lists `z` from the key table. `j`/`k`, `g`/`G` go through the open cards and, unfolded, on through
+  the closed ones; the rule row is not selectable. Folding with a closed card selected selects
+  the column's last open card, or none.
 * With no columns the view says `No board columns yet · I sets up todo, doing, blocked and
   done`.
 * `h`/`l` and `Left`/`Right` focus the previous or next column; `j`/`k`, `g`/`G` move within
   it; `Enter` opens the card in Item. `H`/`L` move the card to the top of the previous or next
   column, `J`/`K` one place down or up in its column, and `m` to the top of a column chosen
-  from a list (Unsorted included). Each move is one `OpRequest::MoveCard` with the hash of the
+  from a list (Unsorted included). On a closed card `H`, `L` and `m` change its column only
+  (§5.4: it keeps its rank and shows first in the target's closed half) and `J`/`K` do nothing
+  (`offers` is false, so the command section does not list them); neighbours are open cards. Each move is one `OpRequest::MoveCard` with the hash of the
   version drawn, `Shared::config_hash`, and `Shared::index` with `Shared::seq` (`CardSlot::Top`,
   or `After`/`Before` the neighbour drawn); the worker passes them to `ops::move_card` as they
   are. The message after a move is `moved to COLUMN · U undo`; `U` puts the card back into its
   column at its old rank (`CardSlot::Rank`), with the hash the move returned, until another op
   runs. A stale move or undo writes nothing and says so.
 * `Space` ticks the card's next open stage, `c` cancels or reopens it, `#` edits its labels,
-  `e`, `E` and `y` work as in Todos. Ticking never moves a card.
+  `e`, `E` and `y` work as in Todos. Ticking never changes a card's column or rank: ticking
+  the last stage or cancelling puts it in the closed half, reopening back in the open half at
+  its rank, with the selection on it when that half is shown.
 * Column keys: `<` and `>` move the focused column one place, `N` asks for a label name and adds
   that label as a column after the focused one, `D` takes the focused column off the board
   (asks first; its label stays on the todos, which then show in another column label they carry
@@ -4326,7 +4352,7 @@ Editor, 100×16, vim on, the preview beside the text:
   `Unsorted is not a column`.
 * `I` (asks first) sends `OpRequest::BoardInit` with `Shared::config_hash` as drawn, which runs
   `ops::board_init` (§6 `noted board init`): on a board without columns it sets up todo, doing,
-  blocked and done; then it places each Unsorted card by its work state.
+  blocked and done; then it places each Unsorted card that is not cancelled by its work state.
 
 **Workflows (v1.2).** `4` shows the workflow templates.
 
@@ -4551,6 +4577,7 @@ the global ones; `Enter` carries one out by the same `handle` as its key.
 | `Tab`, `S-Tab` | Todos | next, previous tab |
 | | Item, Workflows | next, previous panel |
 | `z` | Todos | change the sort order |
+| | Board | show or hide the closed cards of every column (v1.2) |
 | `#` | Todos | filter by label |
 | | Item, Board | edit the labels |
 | `x` | Item | archive the selected link |
@@ -4791,7 +4818,7 @@ fields do not fit); the table gives the other answers. "Redirect" is 303 to a se
 |---|---|---|
 | `GET /` | | redirect to `/board`, as in v1.1 |
 | `GET /board` | query `tag`, `workflow`, `q`, `parent`; after a move `moved`, `hash`, `from`, `was` | 200: the board (below) |
-| `POST /items/{id}/card` | `hash` (of the card shown), `config` (of the `noted.toml` whose columns were shown), `column` (a column label; empty = Unsorted), `slot` (`top`, `end`, `before`, `after`, `rank`), `anchor` (a card id, for `before` and `after`), `rank` (a `PosKey`, empty = none, for `rank`), `next` (a local path, default `/board`) | `ops::move_card` with these values and the index and seq of `AppState::index_at_head` (§5.4: the card or `noted.toml` changed, or the anchor left the column, is 409). Redirect to `next` with `moved`, `hash` (the hash the move returned), `from` and `was` added; with `Accept: application/json` 200 and `board::CardAnswer` `{hash, column, from, was}` (`column` and `from` null for Unsorted, `was` the old rank or null). 404 unknown item; 409 stale; 422 a note, a cancelled todo, not a column (`NotAColumn`), a bad slot, anchor or rank. 409 and 422 show the board as it is now with the reason (JSON callers get the same page and status) |
+| `POST /items/{id}/card` | `hash` (of the card shown), `config` (of the `noted.toml` whose columns were shown), `column` (a column label; empty = Unsorted), `slot` (`top`, `end`, `before`, `after`, `rank`), `anchor` (a card id, for `before` and `after`), `rank` (a `PosKey`, empty = none, for `rank`), `next` (a local path, default `/board`) | `ops::move_card` with these values and the index and seq of `AppState::index_at_head` (§5.4: the card or `noted.toml` changed, or the anchor left the column's open half, is 409; a closed card changes its column only and its `slot` is not used). Redirect to `next` with `moved`, `hash` (the hash the move returned), `from` and `was` added; with `Accept: application/json` 200 and `board::CardAnswer` `{hash, column, from, was}` (`column` and `from` null for Unsorted, `was` the old rank or null). 404 unknown item; 409 stale; 422 a note, not a column (`NotAColumn`), a bad slot, anchor or rank. 409 and 422 show the board as it is now with the reason (JSON callers get the same page and status) |
 | `POST /board/init` | `hash` (of the `noted.toml` shown) | `ops::board_init` with that hash, redirect to `/board`. 409 when `noted.toml` is not at `hash`, or the store kept changing while the op planned (§5.4 "Bulk ops"); nothing is written |
 | `POST /board/columns` | `hash` (of `noted.toml`), `action` (`add`, `left`, `right`, `remove`), `column` | `ops::set_columns`: `add` appends the label, `left`/`right` move it one place, `remove` takes it off the board (the label stays on the items). Redirect to `/board`. 409 stale `noted.toml`; 422 a bad name, a repeated column, more than `MAX_BOARD_COLUMNS`, an unknown column |
 | `GET /labels` | | 200: the label list and the New label form |
@@ -4836,27 +4863,35 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
   items stay"), then links to the board and the todos filtered by it, then the items that carry
   it as item references in tree order.
 * **Board (D28, D31)** (`/board`). The columns of `Index::board` with the `[board] columns` of
-  the config: Unsorted first, drawn only when it holds cards, then the columns in order, each
-  headed by its label pill and its number of cards. A column draws its first
-  `BOARD_COLUMN_CARDS` cards and then "N more", a link to the label's page; in Unsorted, which
-  has no label, "N more" is plain text. A column's pill links to its label's page, which exists
+  the config: Unsorted first, drawn only when it holds a card, open or closed, then the columns
+  in order, each headed by its label pill and its number of open cards. Each half of a column
+  (below) draws its first `BOARD_COLUMN_CARDS` cards and then "N more", a link to the label's
+  page; in Unsorted, which has no label, "N more" is plain text. A column's pill links to its label's page, which exists
   for every column, also one whose label is neither defined nor carried.
-  * Above the columns: the filters of v1.1 (Label, Workflow, text, `parent`), "N cancelled
-    todos are not shown" with a link to `/todos?view=cancelled` when N > 0, and "Columns", a
+  * Above the columns: the filters of v1.1 (Label, Workflow, text, `parent`) and "Columns", a
     `<details>` with one line per column ("←", "→", "Remove") and "Add column": a label name
     with a `<datalist>` of the labels in use and defined.
   * With no columns the page says "This board has no columns yet" and offers "Set up the
     board" (`POST /board/init` with the hash of the `noted.toml` shown), which says what it
     does: "Adds the columns todo, doing, blocked
-    and done and puts each todo in the column of its state." With columns and an Unsorted
-    column the same button reads "Place unsorted todos by their state".
+    and done and puts each todo in the column of its state." With columns and a todo in
+    Unsorted that is not cancelled the same button reads "Place unsorted todos by their
+    state".
   * A card: the title, the parent's linked title, the work state badge (`state_badge`) unless
     Not started, the name of `Todo::next_stage` or "waiting for A, B" when every open stage
     waits, the progress of its own stages, the number of children with their roll-up, the due
-    date ("overdue" when past) and its labels other than the column's. A finished todo stays in
-    its column with its Done badge and a muted title (D28). A card has no stage button.
+    date ("overdue" when past) and its labels other than the column's. A card has no stage
+    button.
+  * **Closed cards (Q9).** A column's card list (`data-column`) holds its open cards. After it,
+    when the column has closed cards, comes the closed half: a `<details data-closed>`, closed
+    when the page is drawn, whose `<summary>` is a rule with "Closed (N)", and in it the
+    closed cards in the order of `Column::closed`. A closed card is drawn as an open one with
+    its badge, "Done" or "Cancelled" (`state_badge`, text, never a colour alone), and a muted
+    title. It works without JavaScript; `board.js` keeps open what the user opened (§10.3).
   * **Move to.** Every card has "Move to", a `<details>` with one submit button per other
-    column (Unsorted included) and "Up" and "Down" in its own column. They post the card form:
+    column (Unsorted included) and, on an open card, "Up" and "Down" in its own column (a
+    closed card has neither, and no card is placed next to a closed one). They post the card
+    form:
     `slot=top` to another column, `before` or `after` the neighbour for Up and Down, with the
     card's `hash`, the `config` hash of the `noted.toml` the page was drawn from and the page
     as `next`. This is the way without JavaScript and on a phone.
@@ -4878,8 +4913,7 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
     no longer order the columns.
   * From 900 px the columns are side by side, each 272 px wide, in a region that scrolls
     sideways when they do not fit; the page itself does not. Below 900 px they are stacked, each
-    a `<details>` with its pill and count in the summary, open unless every card in it is
-    finished.
+    a `<details>` with its pill and count in the summary, open unless it has no open card.
 * **Item page (v1.2, D29, D30, D33).** The header is as in v1.1 with the labels as pills after
   the state badge. The main column, top to bottom:
   1. *body*, rendered (fenced code highlighted, §5.7), with "Edit";
@@ -5118,9 +5152,10 @@ as a form post without JavaScript.
   | Attribute | On | Used by |
   |---|---|---|
   | `data-board` | the region of the board's columns (also `data-live`) | `board.js`: drag and drop |
-  | `data-column` | a column's card list; the value is its label, empty for Unsorted | `board.js` |
+  | `data-column` | a column's list of open cards; the value is its label, empty for Unsorted | `board.js` |
   | `data-card`, `data-hash` | a card; the item id and the hash of the version shown | `board.js` |
   | `data-card-form` | a card's "Move to" form; `board.js` takes `csrf`, `config` (the hash of the `noted.toml` shown) and `next` from it | `board.js` |
+  | `data-closed` | a column's closed half, the `<details>` after its `data-column`; the value is the column's label, empty for Unsorted | `board.js`: keeps it open across a live refresh and, in the tab, across loads |
   | `data-move-message` | the region of the move message and its Undo; it keeps the move's hash across a live refresh | `board.js` |
   | `data-editor` | a `<textarea>` that the editor may enhance | `editor-glue.js` |
   | `data-preview` | the same textarea: the URL of `POST /preview` for it | `editor-glue.js` |
@@ -5147,6 +5182,14 @@ as a form post without JavaScript.
   starts on a link or button inside the card. A drop between two cards whose ranks leave no
   place (§5.4 `NoRank`) is a 422 and gets "The card was not moved" with the message that names
   the neighbours that exist and the card to move further down first. After a reload the card stands where it was dropped, also within a column.
+  The closed half is no drop target: an open card dropped into it is dropped after the
+  column's last open card (`slot=after` that card, `slot=top` when there is none). A closed
+  card is draggable too; dropped into another column it posts `slot=top`, which the op does
+  not use (§5.4), and on 200 the board region is fetched again, so it shows first in that
+  column's closed half; dropped in its own column it posts nothing. `board.js` remembers the
+  labels of the columns whose `data-closed` is open in `sessionStorage` (`noted.board.closed`)
+  and opens them again after a live refresh or a load in the same tab; without JavaScript or
+  without `sessionStorage` every load starts folded.
 * **Editor field.** `layout::editor_field` writes a wrapper `editor-field` with the `<label>`,
   the `<textarea>` (the field's `name`, at least `rows` rows, monospace, `data-editor`, and
   `data-preview="/preview"` or `"/preview?item=ID"` when it has a preview) and, with a preview,
@@ -5305,8 +5348,9 @@ changes.
   * Event logs for T1 (`created`, `stage` events, one `labels` event) and T3 (one event of an
     unknown type, which readers skip).
   * The numbers tests may rely on: 14 docs (1 config, 2 workflows, 9 items, 2 event logs). The
-    board: Unsorted T5; `todo` T2; `doing` T1, T3 (T3 also carries `blocked` and is drawn in
-    the first of its columns, D21); `blocked` T4; `done` T6; 1 cancelled. Labels in use:
+    board: Unsorted T5; `todo` T2, and T7 closed (cancelled); `doing` T1, T3 (T3 also carries
+    `blocked` and is drawn in the first of its columns, D21); `blocked` T4; `done` no open
+    card, and T6 closed (done). Labels in use:
     `blocked` 2, `doing` 2, `done` 1, `hardware` 1 (not defined), `hpc` 3, `reading` 1 (not
     defined), `todo` 2. Waiting stages: T1 Mail; T2 Slurm and Mail; T3 Reinstall and Test (a
     cycle); T4 Order. T3's layout sets aside one edge: "Cycle: Reinstall needs Test". `noted
@@ -5403,8 +5447,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   through one bend per layer, the broken edges are exactly the later-to-earlier edges inside
   cycle groups, and two runs give equal results.
 * **Index** (WP-105; `noted-core/tests/index.rs`): `board` and `column_of` on `store-v12` give
-  the numbers above; `labels` and `labelled` the label counts; ranked cards before unranked
-  ones, ties by id; `waits_for` and `current_stage` for each todo; after every step of a series
+  the numbers above; `labels` and `labelled` the label counts; ranked open cards before
+  unranked ones, ties by id; the closed half by `updated`, newest first, ties by id, whatever
+  the ranks; a todo whose last stage is ticked moves to its column's closed half and, set
+  back, returns to the open half at its rank; a cancelled and a reopened todo likewise; `waits_for` and `current_stage` for each todo; after every step of a series
   of v1.1 ops and direct writes, `Index::apply` equals `Index::build` in these fields.
 * **Merge** (WP-106a; `noted-core/tests/merge_{docs,items,laws}.rs`): every row of the case
   table of §7.3 with its exact result bytes, conflict keys and parked bytes; `needs` as sets
@@ -5489,9 +5535,14 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     limits;
   * WP-107c: `move_card` writes the item and, when its labels changed, its event log, and
     nothing else (exact paths; a reorder in one column writes no event); no stage and no state
-    change; it refuses a note, a cancelled todo and a label that is not a column; `Stale`,
+    change; it refuses a note and a label that is not a column; a closed card (T7 cancelled,
+    T6 done) moved to another column with any slot changes its column labels only, keeps its
+    rank byte for byte, and is neither stale for a gone anchor nor refused with `NoRank`; a
+    closed card is never a neighbour (a move to the top of a column whose only other card is
+    closed and ranked `0` fits) and never an anchor (an anchor closed since the index was
+    taken is stale); `Stale`,
     writing nothing, for a changed card, a changed `noted.toml` (config hash) and an anchor
-    that left the column (moved to another, cancelled, deleted); not stale for an anchor whose
+    that left the column's open half (moved to another, closed, deleted); not stale for an anchor whose
     text changed or a card that arrived in the column after the index was taken, where the
     card lands next to the anchor as it now is; a move given an index whose seq is behind the
     head (a neighbour moved through `ops` meanwhile) plans again and its rank fits the column
@@ -5555,7 +5606,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     the nine files in order and `/static/app.js` the three; `shots.mjs` runs on a copy of
     `store-v12` (opt-in);
   * WP-112 (`tests/{board,todos}.rs`): the board's columns and "N more" (also in Unsorted,
-    plain text); a card's content and no stage button; each "Move to" without JavaScript
+    plain text), for each half on its own; the closed half (Q9): a `<details data-closed>`
+    without `open`, "Closed (N)", T7 with "Cancelled" and T6 with "Done", the closed cards in
+    `updated` order, no "cancelled todos are not shown"; a closed card's "Move to" has no Up
+    and Down, and its post moves it to the other column's closed half with its rank unchanged; a card's content and no stage button; each "Move to" without JavaScript
     redirects with `moved`, `hash`, `from`, `was`, writes the item (and its log when the labels
     changed) and no stage; GET `/board`, then a change through `ops` (the card, the columns, or
     the anchor to another column), then the POST of the form read from that GET is 409 and
@@ -5630,7 +5684,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * token colours: for a keyword, a string, a comment, a number and a heading, the computed
     colour in the editor equals the one in the rendered preview, in light and dark;
   * the board: a card dragged to another column, and within its column, is there after a
-    reload; Undo puts it back; "Move to" without JavaScript;
+    reload; Undo puts it back; "Move to" without JavaScript; a closed half opened stays open
+    after a live refresh and a reload, and a dragged closed card shows in the target's closed
+    half;
   * the item page: options of one stage left open with a typed change, another stage ticked
     elsewhere (another tab, nothing acknowledged in this one): the tracker and that stage's
     summary follow live, the open form keeps its text and, submitted, gets the 409 of its
@@ -5688,7 +5744,11 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     a nested fence is drawn as `DocState` reads it;
     vim scripts beside the old ones; `:` and `Ctrl-P` in the editor open no command section (§9);
     snapshots at 100×30 and 50×20;
-  * WP-117a: Board `H`, `L`, `J`, `K`, `m` send `MoveCard` with the card's hash shown,
+  * WP-117a: Board on `store-v12`: `▸ Closed (1)` under `todo` and `done`, folded; `z`
+    unfolds every column and shows T7 with `⊖` and T6 with `●` (`[-]`, `[x]` with ASCII), and
+    folds again; folding with a closed card selected selects the last open card; `J`/`K` on a
+    closed card send nothing and are not offered; `H` on it sends `MoveCard`; Board `H`, `L`,
+    `J`, `K`, `m` send `MoveCard` with the card's hash shown,
     `Shared::config_hash`, `Shared::index` and `Shared::seq`; `I` sends `BoardInit` with
     `Shared::config_hash`; `U` sends `Rank` with the hash the move returned; a stale move and a `NoRank` say so; the column
     keys; Todos `#` and `c`; snapshots of Board on `store-v12` and without columns; the
@@ -5704,7 +5764,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
 * **CLI** (WP-109; `crates/noted/tests/v12_commands.rs`): each command of §6 for labels, the
   board, stage needs and texts and workflow stages, on a copy of `store-v12` or `store-basic`,
   with `--json` for the listings that advertise it (`label ls`, `board`, `workflow stages`,
-  `todo ls`, `show`);
+  `todo ls`, `show`); `board` prints `Closed (1)` with T7 `cancelled` under `todo` and with
+  T6 `done` under `done`, and `--json` gives `open` and `closed` per column;
   `--tag` still works as an alias and v1.1 JSON keeps `tags`; `noted doctor` on `store-v12`
   reports exactly the four findings of T3, and `--fix` changes none of them; `--fix` raises a
   copy of `store-basic` that got a label table in `noted.toml` by hand (marker only) and one
