@@ -15,8 +15,7 @@ fn valid_name(name: &str) -> Result<(), OpError> {
 
 fn checked_config(store: &Store, expect: Expect) -> Result<(StoreConfig, Vec<u8>, Hash), OpError> {
     let path = DocPath::config();
-    let doc = store.read(&path)?;
-    check(&path, doc.as_ref().map(|d| d.1), expect)?;
+    let doc = checked_doc(store, &path, expect)?;
     let (bytes, hash) = doc.ok_or_else(|| StoreError::NotAStore(store.dir().into()))?;
     Ok((crate::store::parse_config(&bytes)?, bytes, hash))
 }

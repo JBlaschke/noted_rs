@@ -518,6 +518,59 @@ fn stale_marker_takes_precedence_over_an_unscannable_item() {
 }
 
 #[test]
+fn oversized_marker_checks_the_shown_version_before_reporting_its_size() {
+    let (_dir, store) = fixture("store-v12");
+    let path = DocPath::config();
+    let mut raw = bytes(&store, &path);
+    let shown = Hash::of(&raw);
+    raw.resize(MAX_DOC_BYTES as usize + 1, b' ');
+    let current = Hash::of(&raw);
+    let mut expected = store.preview_snapshot().unwrap();
+    fs::write(store.dir().join(path.as_str()), raw).unwrap();
+    expected.docs.insert(path.clone(), current);
+
+    for version in [shown, current] {
+        let errors = [
+            ops::rename_label(&store, "hpc", "work", &version, ACTOR).unwrap_err(),
+            ops::delete_label(&store, "hpc", &version, ACTOR).unwrap_err(),
+            ops::define_label(
+                &store,
+                "hpc",
+                LabelDef::default(),
+                Expect::Hash(version),
+                ACTOR,
+            )
+            .unwrap_err(),
+        ];
+        for error in errors {
+            if version == shown {
+                assert!(
+                    matches!(error, OpError::Store(StoreError::Stale { path: p, current: Some(h) }) if p == path && h == current)
+                );
+            } else {
+                assert!(matches!(
+                    error,
+                    OpError::Store(StoreError::TooLarge {
+                        limit: MAX_DOC_BYTES
+                    })
+                ));
+            }
+        }
+    }
+    assert!(matches!(
+        ops::define_label(&store, "hpc", LabelDef::default(), Expect::Any, ACTOR),
+        Err(OpError::Store(StoreError::TooLarge {
+            limit: MAX_DOC_BYTES
+        }))
+    ));
+    assert_eq!(store.plan_head().unwrap(), expected.head);
+    assert_eq!(
+        store.list().unwrap(),
+        expected.docs.into_iter().collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn offline_rename_keeps_the_new_carriers_old_label() {
     let (_a, a) = fixture("store-v12");
     let (_b, b) = fixture("store-v12");
