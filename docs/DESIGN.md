@@ -2264,7 +2264,12 @@ Rules:
   server's `noted.toml` was taken stops the sync with `Inconsistent { path, server: true }`
   (§7.2). Neither check looks at the `needs` diagnostics: a dangling need or a cycle is pushed
   and pulled like any valid item (§4.2). `restore_conflict` goes through `Store::write`, so restoring a parked
-  `noted.toml` of a lower schema is refused with `SchemaDown`, and the parked copy stays.
+  `noted.toml` of a lower schema is refused with `SchemaDown`, and the parked copy stays; it
+  checks the install rules on the parked bytes before it writes `restore.before` or
+  `restore.json`, so a refused restore leaves neither behind, and when the store refuses
+  later (a race) it removes the `restore.json` it wrote, as it does on `Stale`. "Writes
+  nothing" for sync means no synced doc, base or cursor; the private recovery files under
+  `.noted/` (parks, `conflicts/unacknowledged/`, `restore.*`) follow the rules of §7.2.
   `clone_store` checks the fetched `noted.toml` before it writes it into the staging
   directory (its `required_schema` above the schema it states is `Inconsistent { path,
   server: true }`), installs every other doc through the pull and its install rules, and, as
@@ -3559,26 +3564,57 @@ before the file system is touched.
    Report its error; for a valid 412 remember the stale path for the next round. Earlier
    unanswered requests remain outstanding. A transport failure, malformed success or 5xx
    does not establish refusal. Order: blob bytes that the server lacks, then
-   `BlobMeta`, `Config`, `Workflow`, `Item`, `Events`. Check blobs referenced by changed items
+   `BlobMeta`, `Config`, `Workflow`, `Item`, `Events` (v1.2: `Config` first, below). Check blobs referenced by changed items
    even when their descriptions are already agreed. A confirmed invalid or oversized stored
    blob (`422 invalid` or `413 too_large`) can be repaired with the ordinary verified PUT from
    a verified local copy. Confirm the diagnostic without downloading the damaged blob.
 
    **Changed (v1.2, §4.7): `noted.toml` first, both ways.**
-   * *Push.* When `noted.toml` is among the docs to push and its push does not succeed (412,
-     another refusal, a transport error), the round pushes nothing after it: no workflow, item
-     or log. With 412 it goes to step 4, so the next round pulls and merges `noted.toml` before
-     any doc that depends on it is sent; otherwise the sync stops with the error. So the
-     server never receives a doc that needs schema 2 before the `noted.toml` that allows it.
+   * *Push.* When `noted.toml` is among the docs to push, it is sent first, before blob bytes
+     and blob descriptions too. When it is not acknowledged (412, another refusal, a
+     transport error, no answer) or not sent (the local file changed between the plan and the
+     send, where v1.1's `push_path` returns without sending), the round pushes nothing after
+     it: no blob, workflow, item or log. The stop is made by the round's loop, not inside the
+     push of one path. With 412 it goes to step 4, so the next round pulls and merges
+     `noted.toml` before any doc that depends on it is sent; a request without an answer is
+     an unacknowledged write (above), not a 412, and the sync stops with the error; so does
+     any other refusal. So the server never receives a doc that needs schema 2 before the
+     `noted.toml` that allows it. A crash after the server acknowledged `noted.toml` and
+     before the client adopted it is recovered as any acknowledged push (the feed confirms
+     it); the dependent docs follow in the next sync. A server left at schema 2 with no doc
+     that needs it is consistent and stays so: the schema never goes down.
    * *Pull.* When `info.schema` is above the local schema, step 2 begins by taking
      `noted.toml` (GET, the rows of the table above, install) before it reads the feed, so a
-     raise and the docs that need it may lie on different pages or arrive after a restart. A
-     change that the local store refuses with `NeedsSchema` (the server's schema rose after
-     `info`) makes the client take `noted.toml` the same way at once and try that change
-     again; a second refusal means that the server's store is inconsistent: the sync stops
-     with `Inconsistent { path, server: true }` (§4.7) and leaves the cursor before it.
+     raise and the docs that need it may lie on different pages or arrive after a restart.
+   * *Preflight.* Before it writes the pull stage, a checkpoint or a park for a change, the
+     client checks the planned result against the install rules with the `noted.toml` it
+     would be installed under: the local one, or in a dry run the one projected so far (a dry
+     run projects `noted.toml` as it projects any doc). A result that needs schema 2 under a
+     `noted.toml` that states 1 is refused as `NeedsSchema`, a `noted.toml` below the local
+     schema as `SchemaDown`, before anything is written for that change: no stage, no
+     checkpoint, no park, and neither that path's base nor the cursor moves. The store still
+     enforces both rules under its writer lock.
+   * *A refused install.* `install_pull` checks `expect` before the install rules, so a
+     refusal for them means the local file is still the draft the plan read. When it refuses
+     after the checkpoint was written (the local `noted.toml` changed between the preflight
+     and the install), the client retires that step as it does on `Stale`: it removes the
+     stage, the receipt, the checkpoint and the park of this attempt, and moves neither the
+     base nor the cursor.
+   * *Retry.* On `NeedsSchema` (from the preflight or from the store), for example an item
+     that needs schema 2 on an earlier page of the feed than the `noted.toml` that raised the
+     server (`info` saw 1), the client takes `noted.toml` at once, the same way and with its
+     own checkpoint, and plans that change again. A second refusal means that the server's
+     store is inconsistent: the sync stops with `Inconsistent { path, server: true }` (§4.7)
+     and leaves the cursor before the change, so a sync after the server's repair takes it.
      `SchemaDown` on any install (a lower remote `noted.toml`, also a merge result that the
      raw-byte shortcuts of §7.3 gave) stops the sync with the error; nothing is installed.
+   * *Recovery.* A checkpoint of an install that a crash left is recovered as in v1.1: with a
+     confirmed receipt the install happened and is adopted; a recovered `noted.toml` is
+     adopted before any change of the feed is planned. Without a receipt, when the recovery's
+     install (`resume_park`) is refused by the install rules, the step counts as not applied:
+     the checkpoint is cleared, the park is kept (the draft may have been replaced since, so
+     the park can be its only copy), nothing is adopted, and the change is planned again from
+     the saved cursor by this sync's pull, preflight and `noted.toml` first included.
 4. If any push returned 412 and fewer than 5 rounds ran, go to step 2. Otherwise finish and
    report. At completion `pending` includes the current local/base differences (projected in
    a dry run), still-applicable unacknowledged writes and any unresolved last-round stale pushes.
@@ -5263,8 +5299,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   API tests in `noted-server/tests/sync_api.rs`):
   * every request of a v1.2 client carries `Noted-Schema: 2`; a schema 2 server answers a
     request without it, or with 1, `400 schema_required` with the message of §7.1, and a v1.1
-    client built from `8816edc` (the opt-in version matrix) reports it as a plain error and
-    clears nothing;
+    client built from `8816edc` (the opt-in version matrix) reports it as a plain error;
+    refused at `info` it writes and clears no checkpoint, and refused at a write after its
+    `info` passed (the server was raised meanwhile) it clears that write's checkpoint only,
+    while an older unanswered attempt stays in `sync/unacknowledged.json`;
   * `check_info`: a server whose `max_schema` is below the local schema is refused before
     anything is written; an `Info` without `max_schema` counts as 1; it reads no doc;
   * a local inconsistent store, each case of "Schema" above (also the one where only the
@@ -5276,13 +5314,28 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     message names the server's store and `noted doctor --fix`; nothing is installed, and
     base and cursor stay before the change; `clone_store` of either leaves no store at its
     destination;
-  * push sends `noted.toml` first; a `412` on it ends the round with nothing else sent (the
-    config 412 then an item PUT case); pull installs `noted.toml` before any doc; a PUT of a
+  * push sends `noted.toml` first, before blob bytes; a `412` on it, no answer to it, and a
+    `noted.toml` changed between the plan and the send each end the round with nothing else
+    sent, no blob included (the config 412 then an item PUT case, and a refused `noted.toml`
+    with a blob to upload); pull installs `noted.toml` before any doc; a PUT of a
     schema 2 doc under a schema 1 server config is `422 needs_schema`, one that lowers the
     schema `422 schema_down`, both written nowhere;
   * `clone_store` of a schema 2 server; an interrupted raise (the process stops between the
     config and the item) finishes on the next run; `restore_conflict` of a parked `noted.toml`
-    of schema 1 into a schema 2 store is `SchemaDown`, writes nothing and keeps the parked copy;
+    of schema 1 into a schema 2 store is `SchemaDown`, writes nothing, leaves no
+    `restore.json` or `restore.before`, and keeps the parked copy;
+  * the checkpoints of a raise: a feed with an item that needs schema 2 on its first page and
+    the `noted.toml` that raised the server on its second (`info` saw 1): the item's
+    preflight refuses before any stage, checkpoint or park, `noted.toml` is taken, the item is
+    installed and the cursor ends after page 2; a merge whose result needs schema 2, refused
+    by the store after its park (a hand edit lowers the local `noted.toml` at the `Park` point
+    of the checkpoint tests): stage, receipt, checkpoint and park are gone and the local file
+    is unchanged; a second refusal gives `Inconsistent { server: true }` with base, cursor and
+    synced bytes unchanged, and a sync after the server's `doctor --fix` completes; a crash
+    before and after the adoption of a pulled `noted.toml` (with and without a receipt) and
+    of a pushed one; a recovery whose install the rules refuse keeps the park and plans the
+    change again from the cursor; a dry run of a raise projects `noted.toml`, reports the
+    item as pulled and writes nothing;
   * an idle sync of a copy of `store-basic` leaves every synced doc byte for byte as it was
     ("unchanged" compares synced docs, not `.noted/`);
   * the opt-in version matrix (`#[ignore]`, needs the v1.1 binary built from `8816edc`): v1.1
