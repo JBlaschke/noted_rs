@@ -277,6 +277,18 @@ fills it in. **Changed (v1.2):** the skeleton adds every file marked v1.2 above 
 stub, with the items of §5 marked v1.2: WP-101a the crates, modules and signatures, WP-101b the
 routes, commands and TUI plumbing, WP-101c the scripts, stylesheets, the bundle and its tools
 (real files) and the fixture.
+**Compatibility adapters (v1.2).** A `todo!()` body is safe only where no v1.1 path reaches it.
+Where a rename or a changed signature of §5 puts a new item on a v1.1 path, the skeleton gives
+it a working body that does what v1.1 did, so every v1.1 test passes; the package that
+implements the item replaces that body. These are: `noted_highlight::Budget` (written in full,
+it is small), `render::page_budget` and `Shared::{budget, step_budget}` (as §5.6 states them);
+`layout::labels` (the v1.1 markup of `tags`, `defs` unused); `work_state`, `Theme::todo` and
+`Prompt::commands` (the v1.1 bodies under the new names); `widgets::markdown::render` and
+`render_markdown` (the budget passed and unused); `stages::stage_controls` (`open` unused);
+`Effect::LoadWorkflow` (through the v1.1 `ops::load_workflow`, real from the start); a new
+field of a v1.1 struct gets its default wherever v1.1 code builds or reads that struct
+(`StoreConfig`, `Info::max_schema`, `TodoSummary`, `Layout::editor` false), and `config::SCHEMA`
+stays 1 until the formats package raises it.
 
 ### Dependencies
 
