@@ -348,6 +348,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
                     &state.shared.index,
                     &theme,
                     rows.width,
+                    &mut state.shared.budget(),
                 ),
             });
             let height = usize::from(rows.height);
@@ -383,4 +384,10 @@ pub fn unsaved_text(state: &EditorState) -> Option<String> {
     let input = state.input.as_ref()?;
     // Even an undo to the original can be newer than a write still in flight.
     (state.dirty() || state.save.is_some()).then(|| input.lines().join(state.eol()))
+}
+
+/// Whether this view binds the action.
+pub fn offers(_state: &State, action: crate::keymap::Action) -> bool {
+    // v1.1 adapter: WP-116a replaces this body.
+    crate::keymap::BINDINGS.iter().any(|binding| binding.action == action && matches!(binding.scope, crate::keymap::Scope::Views(views) if views.contains(&ViewId::Editor)))
 }

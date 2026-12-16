@@ -1,0 +1,18 @@
+// Stub of WP-101a: WP-115 implements this file and removes this attribute.
+#![allow(unused_variables, dead_code)]
+
+use crate::theme::Theme;
+use noted_core::{Todo, graph::Layout};
+use ratatui::text::{Line, Span};
+pub fn draw_graph(
+    todo: &Todo,
+    layout: &Layout,
+    selected: Option<usize>,
+    theme: &Theme,
+    width: u16,
+) -> Option<Vec<Line<'static>>> {
+    todo!()
+}
+pub fn needs_suffix(todo: &Todo, stage: usize, theme: &Theme) -> Option<Span<'static>> {
+    todo!()
+}

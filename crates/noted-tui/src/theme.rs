@@ -228,6 +228,7 @@ impl Theme {
 
     /// The state glyph and colour used wherever a board todo appears.
     pub fn todo(&self, state: WorkState) -> Span<'static> {
+        // v1.1 adapter: WP-111a replaces this body.
         let status = match state {
             WorkState::Done => StageStatus::Done,
             WorkState::Cancelled => StageStatus::Skipped,
@@ -322,5 +323,20 @@ impl Theme {
             StageStatus::Done => self.color(Color::Green),
             StageStatus::InProgress => self.color(Color::Blue),
         }
+    }
+}
+
+impl Theme {
+    pub fn border(&self, _focused: bool) -> Style {
+        todo!()
+    }
+    pub fn border_set(&self) -> ratatui::symbols::border::Set<'_> {
+        todo!()
+    }
+    pub fn syntax(&self, _kind: noted_highlight::TokenKind) -> Style {
+        todo!()
+    }
+    pub fn label(&self, _def: Option<&noted_core::label::LabelDef>) -> Style {
+        todo!()
     }
 }

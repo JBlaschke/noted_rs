@@ -628,10 +628,15 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
     }
     if !item.body.is_empty() {
         push("Body", None, Line::from("Body"));
-        for (n, line) in
-            crate::widgets::markdown::render(&item.body, index, theme, width.saturating_sub(2))
-                .into_iter()
-                .enumerate()
+        for (n, line) in crate::widgets::markdown::render(
+            &item.body,
+            index,
+            theme,
+            width.saturating_sub(2),
+            &mut state.shared.budget(),
+        )
+        .into_iter()
+        .enumerate()
         {
             push("Body", Some(Target::Body(n)), line);
         }
@@ -779,4 +784,10 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// Whether this view binds the action.
+pub fn offers(_state: &State, action: crate::keymap::Action) -> bool {
+    // v1.1 adapter: WP-115 replaces this body.
+    crate::keymap::BINDINGS.iter().any(|binding| binding.action == action && matches!(binding.scope, crate::keymap::Scope::Views(views) if views.contains(&ViewId::Item)))
 }

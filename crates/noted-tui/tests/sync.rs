@@ -211,7 +211,7 @@ fn sync_hints_follow_the_selected_row() {
 
 fn palette_entries(state: &State) -> Vec<String> {
     use noted_tui::widgets::prompt::{Prompt, PromptKind};
-    let PromptKind::Choice { options, .. } = Prompt::palette(state).kind else {
+    let PromptKind::Choice { options, .. } = Prompt::commands(state).kind else {
         panic!("expected the command palette");
     };
     options

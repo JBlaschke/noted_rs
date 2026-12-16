@@ -758,7 +758,7 @@ fn invalid(path: &DocPath, reason: impl std::fmt::Display) -> StoreError {
     }
 }
 
-fn parse_config(bytes: &[u8]) -> Result<StoreConfig, StoreError> {
+pub(crate) fn parse_config(bytes: &[u8]) -> Result<StoreConfig, StoreError> {
     StoreConfig::parse(bytes).map_err(|err| {
         // The model reports all config errors as FormatError. Identify version skew without
         // depending on its diagnostic text or on the other schema's fields.

@@ -56,7 +56,14 @@ impl StyleSheet for Theme {
 }
 
 /// Render a body against the currently displayed index at the available display width.
-pub fn render(body: &str, index: &Index, theme: &Theme, width: u16) -> Vec<Line<'static>> {
+pub fn render(
+    body: &str,
+    index: &Index,
+    theme: &Theme,
+    width: u16,
+    _budget: &mut noted_highlight::Budget,
+) -> Vec<Line<'static>> {
+    // v1.1 adapter: WP-111a replaces this body.
     let mut parsed = Parser::new_ext(
         body,
         ParseOptions::ENABLE_STRIKETHROUGH

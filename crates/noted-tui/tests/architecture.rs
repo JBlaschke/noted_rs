@@ -175,7 +175,7 @@ fn composers_and_paste() {
                 1,
             ),
         ),
-        ("palette", Prompt::palette(&state)),
+        ("palette", Prompt::commands(&state)),
     ] {
         state.prompt = Some(prompt);
         insta::assert_snapshot!(format!("composer_{name}"), render_to_string(&state, 40, 12));
@@ -283,10 +283,16 @@ fn markdown_resolves_links_and_keeps_word_and_grapheme_boundaries() {
         "[old](noted:{id}) and <noted:00000000000000000000000000> and <https://example.org> and [site](https://example.net)"
     );
     let lines = |s: &str, width| {
-        render(s, &state.shared.index, &state.shared.theme, width)
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
+        render(
+            s,
+            &state.shared.index,
+            &state.shared.theme,
+            width,
+            &mut state.shared.budget(),
+        )
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
     };
     let line = lines(&body, 240).join(" ");
     assert!(line.contains(&format!("→ {}", state.shared.index.get(&id).unwrap().title)));

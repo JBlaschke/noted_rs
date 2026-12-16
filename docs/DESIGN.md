@@ -3108,7 +3108,7 @@ pub fn offers(state: &State, action: Action) -> bool;        // true when `handl
 impl Theme {
     pub fn todo(&self, state: WorkState) -> Span<'static>;  // was BoardState
     pub fn border(&self, focused: bool) -> Style;            // accent when focused, else dim
-    pub fn border_set(&self) -> ratatui::symbols::border::Set;   // rounded; `+ - |` with ascii
+    pub fn border_set(&self) -> ratatui::symbols::border::Set<'_>;   // rounded; `+ - |` with ascii
     pub fn syntax(&self, kind: TokenKind) -> Style;          // the palette of §9
     pub fn label(&self, def: Option<&LabelDef>) -> Style;    // the nearest named colour, §9
 }
