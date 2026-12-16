@@ -929,8 +929,9 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
   * The moves of §3, each unchanged: the four stage handlers with their form types,
     `StageAnswer` and `stage_controls` from `pages/todos.rs` to `pages/stages.rs`;
     `version_fields` and the body codec (`escape_nuls`, `submitted_text`) to `pages/layout.rs`.
-    `pages::item::show` takes `Query<ShowQuery>` and passes `stage` to
-    `stages::stage_controls`, whose new `open` is unused (adapter, WP-113a).
+    `pages::item::show` takes `Query<ShowQuery>` and passes `stage` and its page's `RenderCtx`
+    to `stages::stage_controls`, whose new `open` and `ctx` are unused (adapter, WP-113a); the
+    comparison page of a refused stage change passes its own `RenderCtx`.
   * The split of `tests/todos_workflows.rs` that §11 describes, each test unchanged.
   * The CLI: clap for every command and flag of §6 "v1.2 commands" (`--label`, with `--tag` as
     its alias). Each new command prints `noted: error: not implemented` and exits with 1. Its
@@ -1198,9 +1199,11 @@ WP-107c)
     `sidebar` by §10.3 "Sidebar", and `editor_field` with the markup of §10.3 "Editor field"
     (its look is WP-118a's). The module comment lists the `data-` hooks of v1.2;
   * `labels.css`: the pill, `--label-edge`, the neutral pill;
-  * `activity::timeline` (§10.2 "Activity timeline").
+  * `activity::timeline` (§10.2 "Activity timeline"), the pills of a `labels` event drawn with
+    the definitions it is given.
 * Accept: the case WP-110a of §11 "Dashboard" in full: among others the timeline's actor,
-  `<time datetime>` and entry link, a removed stage, and a stage event beside a state event;
+  `<time datetime>` and entry link, a removed stage, a stage event beside a state event, and
+  one `labels` event under two label definitions;
   the v1.1 server tests pass under the first M9 rule.
 
 **WP-110b — Highlighted Markdown on the server** · Tier **H** · second review · wave 7 ·
@@ -1290,7 +1293,8 @@ WP-111b
   `crates/noted/tests/e2e_scenarios.rs` only the lines that read the stage form of the item
   page
 * Do: §10.2 (v1.2) the "Stages" section of "Item page" drawn whole by `stage_controls`, with
-  the tracker of `pages::graph::tracker` and the list when `layout` gives `None`; the stage
+  the tracker of `pages::graph::tracker` and the list when `layout` gives `None`, its texts
+  rendered with the `RenderCtx` it is given (no index or budget of its own); the stage
   routes with the lock's answers; "Stage text and resource note pages" for the stage text,
   with `Layout::editor` and `editor_field`;
   §10.3 "Live stage entries" in `js/item.js`, with the hooks `data-stage-row`,
@@ -1298,8 +1302,9 @@ WP-111b
 * Accept: the case WP-113a of §11 "Dashboard" in full: among others the tracker of T1 and T3
   with its nodes as links, a waiting stage refused with "waits for", a reset to `not_started`
   allowed, a cycle refused with its chain; a stage note with a fenced `sh` block saved by the
-  plain form, shown again unchanged and drawn highlighted; a stale text that keeps the typed
-  one; a text over the limit refused; the checks of §11 for a new page; `js/item.js` passes
+  plain form, shown again unchanged and drawn highlighted; a body that spends the page's
+  budget before a stage's fence, and a `noted:` link in a stage note; a stale text that keeps
+  the typed one; a text over the limit refused; the checks of §11 for a new page; `js/item.js` passes
   `node --check` and names no class of the stylesheets. The live update is looked at in Chrome
   with one stage's options open; its browser test is WP-118b's.
 
@@ -1308,7 +1313,9 @@ WP-111b
 * Owns: `noted-server/src/pages/{item,tree}.rs`, `noted-server/assets/css/{item,tree}.css`,
   `noted-server/tests/tree_items.rs`
 * Do: §10.2 (v1.2) "Item page" except its Stages section (which it places by calling
-  `stages::stage_controls`), with the sidebar and the activity timeline; the resource cards
+  `stages::stage_controls` with the page's one `RenderCtx`, after the body and before the
+  resource notes), with the sidebar and the activity timeline (given the page's label
+  definitions); the resource cards
   and "Stage text and resource note pages" for the resource note; the `/tree` part of "Todos,
   tree, search"; `Layout::editor` and `editor_field` on the item's edit and new forms and on
   the resource note page.

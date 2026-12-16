@@ -286,7 +286,8 @@ implements the item replaces that body. These are: `noted_highlight::Budget` (wr
 it is small), `render::page_budget` and `Shared::{budget, step_budget}` (as §5.6 states them);
 `layout::labels` (the v1.1 markup of `tags`, `defs` unused); `work_state`, `Theme::todo` and
 `Prompt::commands` (the v1.1 bodies under the new names); `widgets::markdown::render` and
-`render_markdown` (the budget passed and unused); `stages::stage_controls` (`open` unused);
+`render_markdown` (the budget passed and unused); `stages::stage_controls` (`open` and `ctx`
+unused);
 `Effect::LoadWorkflow` (through the v1.1 `ops::load_workflow`, real from the start);
 `api::require_schema` (wired by WP-101b, it passes every request on); in the TUI, whose
 `update` calls `handle` of every view on every message and whose tests visit every view of
@@ -2562,20 +2563,27 @@ pub fn submitted_text(text: &str, escaped: bool)          // pages/item.rs by WP
                                                           // when `escaped`; Err is the message of a 422
 
 // pages/activity.rs
-pub fn timeline(item: &Item, events: &[Event], index: &Index, today: jiff::civil::Date)
+pub fn timeline(item: &Item, events: &[Event], index: &Index,
+    labels: &BTreeMap<String, LabelDef>, today: jiff::civil::Date)
     -> maud::Html;                                       // §10.2; `item` is the loaded item whose log this
                                                          // is: its kind, and its stages and resources by id,
-                                                         // so an event of a removed stage says "a removed stage"
+                                                         // so an event of a removed stage says "a removed stage";
+                                                         // `labels`: the page's StoreConfig::labels, for the
+                                                         // pills of a `labels` event (`label_pill`)
 
 // pages/graph.rs (D33)
 pub fn tracker(item: &ItemId, todo: &Todo, layout: &noted_core::graph::Layout) -> maud::Html;   // inline <svg>
 
 // pages/stages.rs
-pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash, open: Option<&str>)
-    -> maud::Html;                                        // moved from pages/todos.rs; v1.2: the item
+pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash, open: Option<&str>,
+    ctx: &RenderCtx<'_>) -> maud::Html;                   // moved from pages/todos.rs; v1.2: the item
                                                           // page's whole "Stages" section, tracker and
                                                           // entries (§10.2), so pages/item.rs only places
-                                                          // it; `open`: the stage id of `?stage=`
+                                                          // it; `open`: the stage id of `?stage=`; `ctx`:
+                                                          // the page's one RenderCtx (its index for
+                                                          // `noted:` links, the item's resources, the
+                                                          // page's budget after the body spent from it);
+                                                          // it never builds an index or a budget of its own
 
 // pages/labels.rs
 pub fn label_css(config: &StoreConfig) -> String;        // the body of GET /label-colors.css
@@ -4756,6 +4764,12 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
      preview image. "Add link" follows the last card;
   6. *activity*: the timeline (below), open.
 
+  The page makes one `RenderCtx` (the index of `AppState`, the item's resources, one
+  `page_budget()`) and renders with it, in this order, the body, the stages section (it passes
+  the same `RenderCtx` to `stage_controls`) and the resource notes; a stage text's `noted:`
+  link is known or broken by that index. The comparison page of a refused stage change (v1.1,
+  moved to `pages/stages.rs`) does the same for the current version it shows.
+
   The sidebar (from 900 px, §10.3) holds the attributes and nothing else: the state badge with
   "Cancel" or "Reopen"; "Labels": the pills, each with a remove button (`POST
   /items/{id}/labels`, `remove`), and "Add label", an input with a `<datalist>` of the labels in
@@ -4786,7 +4800,7 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
   | `moved` | moved it under PARENT (an item reference), or to the top level |
   | `archived` | archived RESOURCE (a link to its card) |
   | `comment` | commented, with the text below as plain text |
-  | `labels` | added A and B, removed C (pills) |
+  | `labels` | added A and B, removed C (pills by `layout::label_pill` with the definitions `timeline` is given, so a label's colour is the page's) |
 
   Events of the same actor and the same `type`, next to each other in the log and on the same
   day, are folded into the first of them: its sentence ends "and N more", and a `<details>`
@@ -5307,7 +5321,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     preview; `state_words` and `state_badge` for each `WorkState`; the timeline's sentences,
     day headings and folding for a log with each event type, a removed stage, and a stage
     event beside a state event; each entry with its actor, a `<time datetime>` and, for a
-    stage or resource that still exists, a link to its entry;
+    stage or resource that still exists, a link to its entry; the same log with a `labels`
+    event drawn under two label definitions (one with a colour for the label: the pill has
+    `l-NAME`; one without: the neutral pill);
   * WP-110b (`tests/render.rs`): the fences of N2 (`rust`, `sh`, `julia`, `toml` highlighted,
     `nosuchlang` plain); past the page budget the rest of a block is plain inside the same
     `pre.syn-code`, and one budget covers body, stage notes and resource notes; ammonia keeps
@@ -5340,7 +5356,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     current text, 413/422 for a long text, empty removes, a note with NUL through
     `escaped_text`, the editor field with `editor-glue.js` linked); a note with a fenced `sh`
     block saved by the plain form, shown again unchanged in the form and rendered with `syn-*`
-    spans in the entry; the moved stage tests;
+    spans in the entry; on the item page, a body that spends the page's whole budget before
+    that stage leaves the stage's block plain and complete (the budget is the page's, not a
+    second one), and a stage note's `noted:` link to an existing item is a link and one to a
+    missing item has `broken`; the moved stage tests;
   * WP-113b (`tests/tree_items.rs`): the item page's sections in order and the sidebar with the
     attributes only; resource cards (rendered note, host, archive state, a local
     `/blobs/{sha256}` link on a copy of `store-basic`, which has the blob; nothing from another
