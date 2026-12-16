@@ -304,3 +304,76 @@ says otherwise. Where the review leaves a choice open, the orchestrator chose:
   (for example `ops/`). At most four packages run at once, as before.
 * **Owner.** Nothing in the review needs the owner beyond Q9–Q13. The upgrade rule of M9C-1
   goes to the owner with Q10.
+
+## 7. After the closure check (2026-12-16)
+
+The closure check of revision `2f9578f` is the section "Closure check" of
+[`../review/m9-contract.md`](../review/m9-contract.md): of `M9C-1` … `M9C-23`, 11 closed and
+12 partly closed; new findings `M9C-24` … `M9C-37` (5 blockers, 7 major, 2 minor). The wave
+arithmetic holds (39 packages, 14 waves, 47 pairs, no shared path). Every remainder in the
+closure table and every new finding is fixed as the review proposes unless this section says
+otherwise. The orchestrator's choices:
+
+* **A new store stays schema 1 (changes §4.7, answers most of M9C-27).** `StoreConfig::new`
+  and `Store::init` keep writing the v1.1 bytes: schema 1, no labels, no columns. The command
+  `noted init` then sets the four default columns through `ops::set_columns`, which raises
+  the schema like any other first use. One rule remains: a store is schema 2 exactly when
+  schema 2 content was written into it. About thirty test files call `Store::init` and stay
+  as they are; a v1.2 server over such a store requires no header, so the present headerless
+  tests keep their meaning. Tests of the new refusals raise a store explicitly.
+* **M9C-27, the rest.** The author goes through the present tests once more by search (the
+  schema constant, the config key whitelists and live examples, key bindings per view, the
+  fixture count, `info`), and §11 lists every present test that changes, with the package
+  that changes it in its Owns and the wave that first needs it. The forbidden transition is
+  tested with `set_stage` and `save_edited_item`; `update_item` with retained damage and
+  label-only edits.
+* **M9C-24, what a move carries.** A move states an intent: this card, into this column, at
+  the top, at the end, or before or after that card. It carries what the user saw: the
+  card's hash, the hash of `noted.toml` (the columns) and the anchor's id. It is stale when
+  the card or `noted.toml` changed or the anchor is no longer in that column; a change to
+  the anchor's text, or another card that arrived in the column, does not make it stale, and
+  "before A" means before A where A now is. The rank is computed from the store as it is at
+  the write, not from what the page showed: the op works from an index at the store's head
+  and the batch checks that head and the neighbours it used; when the head moved, the caller
+  takes the current index and plans again (a bounded number of times, not a result the user
+  sees). No scan of the whole store per move. The form, the drop request, `/board/init`
+  (the hash of `noted.toml`) and the TUI's `MoveCard` and `BoardInit` requests carry these
+  values themselves; a handler or the worker never reads "the current hash" in their place.
+  This replaces the sentence of §6 "stale when the anchor or the columns changed".
+* **M9C-25, an inconsistent store.** One meaning: no doc needs a schema above the one in
+  `noted.toml`, over all stored docs, not only changed ones. A client whose `noted.toml`
+  states 1 checks all its docs before any transfer (from the index or the store's own
+  records; say which, and the cost on 10,000 items). The other side is covered by the
+  install rules: a pulled or cloned doc that needs schema 2 under a marker that states 1 is
+  refused, with a message that names the server's store and `noted doctor --fix`; clone
+  installs its marker and docs through the same rules; `check_info` checks only what `Info`
+  states. A server does not scan per request. A key or table of v1.2 that is present and
+  empty counts as schema 2 content, as v1.1's parsers count it; the writer never writes one.
+* **M9C-26.** The page's `RenderCtx` (index, resources, the one budget) is passed to the
+  stage section, and the timeline gets the label definitions.
+* **M9C-28.** As proposed: the upgrade rule stays, no fence; §4.7 says that a retained v1.1
+  server can replace `noted.toml` or a workflow with valid v1.1 bytes, and WP-119 covers it.
+* **M9C-29.** `NoRank` names the neighbours that exist (either may be absent), and the
+  message says which card to move later; a move still changes one item only.
+* **M9C-30.** As proposed. A refused install retires its tentative step without losing a
+  parked draft and without advancing base or cursor; dry-run projects the marker too.
+* **M9C-34.** The phases are named as proposed. A mismatch with what the user was shown
+  (the `noted.toml` hash) is `Stale` at once; a head that moved during planning is planned
+  again up to a limit in `noted_core::limits`, then `Stale`. `doctor --fix` scans first and
+  commits once, outside the visitor, and keeps its v1.1 repair of a derived `todo.state`.
+* **M9C-35, tiers and second reviews.** As the reviewer recommends: WP-112, WP-114 and
+  WP-111c get a second review; WP-108b is M; WP-110c is M and keeps its review of the served
+  bytes; WP-115, WP-117a and WP-117b stay M, each with a named check of observed versions,
+  destructive commands and retries.
+* **Further splits.** WP-106b (transport and admission | interrupted pull, restore, clone),
+  WP-109 (labels and board, M | stages, workflows and doctor, H with second review) and
+  WP-116 (widget and preview | targets, saves, retries and the dependency removal, last).
+* **M9C-37.** No Node in a Cargo build or in the default gates; the opt-in browser test and
+  the shot tool run Node, and only `refresh.sh` runs npm. WP-110a looks at its pages with
+  `shots.mjs` as it is on its base.
+* **Firefox.** The automated browser test is Chromium only. Firefox and Safari are not run
+  by any package; reports say so, and both are with the owner's check (Q13).
+* **Where this ends.** The next check covers `M9C-24` … `M9C-37` and the remainders only.
+  The contract is merged when no blocker and no major finding on the data path is left;
+  what remains goes into the prompt of the package it concerns, whose tier H author may
+  correct the contract (`AGENTS.md` rule 3).
