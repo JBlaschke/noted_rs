@@ -278,7 +278,7 @@ no work package adds or removes a dependency, a module declaration, a route, a p
 §5 or a `data-` hook of §10.3, and none changes a public signature, `Cargo.toml` or
 `Cargo.lock`. Filling in a body, a private helper, a test or the code of a function that a
 `lib.rs`, `mod.rs` or `ops.rs` holds is ordinary work of the package that owns the file. The
-one exception is the package that replaces the TUI editor view: it removes `ratatui-textarea`
+one exception is the second package of the TUI editor view (WP-116b): it removes `ratatui-textarea`
 from `noted-tui`, from `[workspace.dependencies]` and from `Cargo.lock`. A package that finds a
 declaration wrong stops and reports it; the orchestrator changes the contract and the
 skeleton. Two packages were started ahead of the skeleton from the contract as it stood at
@@ -351,8 +351,8 @@ package to `Cargo.lock` besides itself.
   is the only change to `Cargo.lock` in M8.
   **Changed (v1.2):** WP-103, ahead of the skeleton, adds `syntect` and `two-face` and the
   crate `noted-highlight`; WP-101a makes it a dependency of `noted-server` and `noted-tui`
-  (unless WP-103 did) and adds no package. `ratatui-textarea` stays until the TUI editor view is replaced; the work package that replaces
-  it (PLAN.md, M9) removes it from `noted-tui`, from `[workspace.dependencies]` and from
+  (unless WP-103 did) and adds no package. `ratatui-textarea` stays until the TUI editor view is replaced; the second package of that
+  view (WP-116b, PLAN.md M9), after the first no longer uses it, removes it from `noted-tui`, from `[workspace.dependencies]` and from
   `Cargo.lock`, the one lockfile change after WP-101a.
 * **Changed (v1.2):** the dev profile (and so `cargo test`) builds the highlighting crates
   optimized, because unoptimized highlighting is unusable (2,000 lines: 9.6 s instead of
@@ -5593,14 +5593,18 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   `Workflow::parse` rejects; a stage ticked on one device while the card is moved (labels and
   `rank`) on the other merges without a conflict and keeps both; the merge laws of §11 for
   readable schema 2 versions.
-* **Sync** (WP-106b; `noted-sync/tests/{sync,schema}.rs` with a real server, and the server's
-  API tests in `noted-server/tests/sync_api.rs`):
+* **Sync** (with a real server; WP-106b in `noted-sync/tests/sync.rs` and the server's API
+  tests in `noted-server/tests/sync_api.rs`: the header, `check_info`, the two inconsistent
+  stores as far as a pull goes, the order of push and pull and the PUT's refusals, the first
+  case of the checkpoints of a raise (a refused preflight), the dry run of a raise and the
+  idle sync; WP-106c in `noted-sync/tests/schema.rs`: the clone, the interrupted raise, the
+  other checkpoint cases, the recovery, `restore_conflict` and the version matrix):
   * every request of a v1.2 client carries `Noted-Schema: 2`; a schema 2 server answers a
     request without it, with 1, with `two`, with an empty value or with the header twice
     `400 schema_required` with the message of §7.1, on every route of `/api/v1` (`events`
     included) and every method, and passes `3`; a request with a bad token and no header is
     a 401, on a schema 1 and a schema 2 store; a v1.1
-    client built from `8816edc` (the opt-in version matrix) reports it as a plain error;
+    client built from `8816edc` (the opt-in version matrix, WP-106c) reports it as a plain error;
     refused at `info` it writes and clears no checkpoint, and refused at a write after its
     `info` passed (the server was raised meanwhile) it clears that write's checkpoint only,
     while an older unanswered attempt stays in `sync/unacknowledged.json`;
@@ -5875,18 +5879,13 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     coloured; `n` saves `SetNeeds` with the hash shown; the messages for `Waiting` and
     `StageCycle`, the `Waiting` one from a real status write on a waiting stage of T1 through
     the worker, after which the store holds the same paths and bytes as before; `s` may reset to `not_started`; `e` sends `Msg::OpenText` for the focused
-    stage or resource with the hash shown (the editor that opens is WP-116's); `T`, `c` and `#`;
+    stage or resource with the hash shown (the editor that opens is WP-116b's); `T`, `c` and `#`;
     `Tab`; the command section of Item, for each panel, lists what `offers` accepts and each
     entry replays through `handle` (a table over every entry);
-  * WP-116: every script of `tests/editor.rs` passes, `composer_and_preview_frames` changed as
-    below; at 100 columns the editor opens split with the preview, below 100 on the text, `F2`
-    switches the preference or the pane, a resize keeps the rule; a stale save of an `Id`
-    target finds the stage again, also when two stages with empty descriptions exchanged rows
-    elsewhere (the text goes to the stage with that id, not to the row), of an `Id` whose
-    stage was deleted keeps the text (`the stage is gone`), of a `Row` target keeps the text
-    and is not retried, of a gone template keeps the text; a reply marks saved only the text it carried; each
-    `TextTarget` saves through its op with the hash it was opened with (T1 Okta's note, a
-    fenced `sh` block added, saved and then drawn coloured in Item); the preview is cached by
+  * WP-116a (the body, as in v1.1): every script of `tests/editor.rs` passes,
+    `composer_and_preview_frames` changed as below; after it no `noted-tui` source names
+    `ratatui_textarea`; at 100 columns the editor opens split with the preview, below 100 on the text, `F2`
+    switches the preference or the pane, a resize keeps the rule; the preview is cached by
     target, revision, width, seq and theme and never computed in `update`, follows the text
     after `Msg::RefreshEditorPreview`, a preview of an older revision is not shown, and a
     new index in which a `noted:` link of the unchanged text now resolves renders it again; a styled
@@ -5895,6 +5894,16 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     a nested fence is drawn as `DocState` reads it;
     vim scripts beside the old ones; `:` and `Ctrl-P` in the editor open no command section (§9);
     snapshots at 100×30 and 50×20;
+  * WP-116b: a stale save of an `Id`
+    target finds the stage again, also when two stages with empty descriptions exchanged rows
+    elsewhere (the text goes to the stage with that id, not to the row), of an `Id` whose
+    stage was deleted keeps the text (`the stage is gone`), of a `Row` target keeps the text
+    and is not retried, of a gone template keeps the text; a reply marks saved only the text it carried; each
+    `TextTarget` saves through its op with the hash it was opened with (T1 Okta's note, a
+    fenced `sh` block added, saved and then drawn coloured in Item); a text is unsaved while
+    `text()` differs from the bytes loaded or last saved; each text loaded (another target,
+    or the text read again after a stale save) gets a new `HighlightCache`; then the
+    dependency removal of §3;
   * WP-117a: Board on `store-v12`: `▸ Closed (1)` under `todo` and `done`, folded; `z`
     unfolds every column and shows T7 with `⊖` and T6 with `●` (`[-]`, `[x]` with ASCII), and
     folds again; folding with a closed card selected selects the last open card; `J`/`K` on a
@@ -5912,12 +5921,16 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     and is not retried; `e` sends `Msg::OpenText` with `StageDescription`; the command section
     of Workflows as for
     Board; snapshots of Workflows.
-* **CLI** (WP-109; `crates/noted/tests/v12_commands.rs`): each command of §6 for labels, the
+* **CLI** (WP-109a in `crates/noted/tests/v12_labels.rs`: labels, the board and `init`;
+  WP-109b in `crates/noted/tests/v12_commands.rs`: stage needs and texts, workflow stages,
+  `show`, `todo`, `doctor` and the schema notice): each command of §6 for labels, the
   board, stage needs and texts and workflow stages, on a copy of `store-v12` or `store-basic`,
   with `--json` for the listings that advertise it (`label ls`, `board`, `workflow stages`,
   `todo ls`, `show`); `board` prints `Closed (1)` with T7 `cancelled` under `todo` and with
   T6 `done` under `done`, and `--json` gives `open` and `closed` per column;
-  `--tag` still works as an alias and v1.1 JSON keeps `tags`; `noted doctor` on `store-v12`
+  `--tag` still works as an alias and v1.1 JSON keeps `tags`; `init` gives the schema 2
+  `noted.toml` of §4.5 through `ops::board_init`, `board init` twice changes nothing the
+  second time; `noted doctor` on `store-v12`
   reports exactly the four findings of T3, and `--fix` changes none of them; `--fix` raises a
   copy of `store-basic` that got a label table in `noted.toml` by hand (marker only) and one
   that got a stage `needs` by hand (item only), each with one write of `noted.toml`, and still
@@ -6013,7 +6026,7 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     the single-stage form it submits (`<button name="status" value="done"`, an action under
     `/stages/`), WP-113a changes that line in wave 8.
   * WP-113a, wave 8: `tests/stages.rs`, the stage entries' markup. WP-113b, wave 9:
-    `tests/tree_items.rs`, the item page's sections and sidebar. WP-114, wave 9:
+    `tests/tree_items.rs`, the item page's sections and sidebar. WP-114, wave 8:
     `tests/workflows.rs` (the form with `stage_id`) and `tests/search.rs` (pills in hits).
   * WP-116a, wave 10: `noted-tui/tests/editor.rs` keeps every script: `TuiOptions::default()`
     has vim off, so they run with the keys of the table without vim; the scripts with vim are

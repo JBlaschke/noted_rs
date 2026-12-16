@@ -71,27 +71,30 @@ M8  WP-61 → WP-80 → WP-81 | WP-82 | WP-83 → WP-84
     WP-61 → WP-85 → WP-86 | WP-87
     WP-84 + WP-86 + WP-87 → WP-88 → WP-89
     WP-61 → WP-91   (the fix for the first hosted CI run; independent of the rework)
-M9  WP-89 → WP-100 → WP-101a → WP-101b | WP-101c
-    WP-101a … WP-101c (the skeleton) → WP-102a | WP-102b | WP-103 | WP-108a
+M9  WP-103 | WP-108a, started ahead of the skeleton from WP-100 at `c98f404`, merged before WP-101a
+    WP-89 → WP-100 → WP-101a → WP-101b | WP-101c
+    WP-101a … WP-101c (the skeleton) → WP-102a | WP-102b | WP-108b | WP-108d
     WP-102a + WP-102b → WP-102c | WP-105
     WP-102b → WP-104
     WP-102a → WP-106a
-    WP-102c + WP-106a → WP-106b
+    WP-102c + WP-106a → WP-106b → WP-106c
     WP-102c → WP-107a | WP-107b
     WP-102c + WP-105 → WP-107c
     WP-108a → WP-108b → WP-108c
     WP-103 + WP-108a → WP-108d          (WP-108a … WP-108d beside the core)
-    the core (WP-102a … WP-107c) → WP-109 | WP-110a | WP-110c | WP-111a
+    the core (WP-102a … WP-107c but WP-106c) → WP-109a | WP-110a | WP-110c | WP-111a
+    WP-109a → WP-109b
     WP-103 + the core → WP-110b
     WP-111a → WP-111b → WP-111c
     WP-110a + WP-110c → WP-112 | WP-113b | WP-114
     WP-104 + WP-110a + WP-110b + WP-110c → WP-113a
     WP-104 + WP-111c → WP-115
-    WP-108c + WP-108d + WP-111c → WP-116
+    WP-108c + WP-108d + WP-111c → WP-116a → WP-116b
     WP-111c → WP-117a | WP-117b
     WP-110b + WP-113a + WP-113b + WP-114 → WP-118a
     WP-112 + WP-118a → WP-118b
-    WP-109 + WP-115 + WP-116 + WP-117a + WP-117b + WP-118b → WP-119 | WP-120 → WP-121 → WP-122
+    WP-106c + WP-109b + WP-115 + WP-116b + WP-117a + WP-117b + WP-118b → WP-119 | WP-120
+    WP-119 + WP-120 → WP-121 → WP-122
 ```
 
 * M2 (TUI) and M3 (web) are independent of each other and can run at the same time.
@@ -103,32 +106,39 @@ M9  WP-89 → WP-100 → WP-101a → WP-101b | WP-101c
 * M9 runs in these waves. A wave starts when the one before it is merged; at most four WPs run
   at once; the WPs of one wave own disjoint files; and two H WPs of one wave that change
   `DESIGN.md` change different sections:
+  0. before the waves, ahead of the skeleton: WP-103 and WP-108a (merged before WP-101a; a
+     WP-108b that starts ahead joins them, otherwise it is in wave 3);
   1. WP-101a alone (the manifests, the lockfile, the crates, the modules and every declaration);
   2. WP-101b | WP-101c;
-  3. WP-102a | WP-102b | WP-103 | WP-108a;
+  3. WP-102a | WP-102b | WP-108b | WP-108d;
   4. WP-102c | WP-104 | WP-105 | WP-106a;
-  5. WP-106b | WP-107a | WP-107b | WP-107c; after this wave the core is merged;
-  6. WP-109 | WP-110a | WP-110c | WP-111a;
-  7. WP-108b | WP-110b | WP-111b | WP-112;
-  8. WP-108c | WP-108d | WP-111c | WP-113a;
-  9. WP-113b | WP-114 | WP-115 | WP-117a;
-  10. WP-116 | WP-117b | WP-118a;
-  11. WP-118b;
+  5. WP-106b | WP-107a | WP-107b | WP-107c; after this wave the core is merged (the core is
+     WP-102a … WP-107c but WP-106c, which no front end needs);
+  6. WP-106c | WP-110a | WP-110c | WP-111a;
+  7. WP-109a | WP-110b | WP-111b | WP-112;
+  8. WP-108c | WP-111c | WP-113a | WP-114;
+  9. WP-109b | WP-113b | WP-115 | WP-117a;
+  10. WP-116a | WP-117b | WP-118a;
+  11. WP-116b | WP-118b;
   12. WP-119 | WP-120, the two independent reviews;
   13. WP-121, split by files into WP-121a, … of at most four at once, then its closure check;
   14. WP-122.
 
   Where two WPs of M9 change one file, they are in different waves in this order: `graph.rs`
-  (102b, 104), `store/mod.rs` (102a, 102c), `noted-sync/src/engine.rs` (102a, 106b),
+  (102b, 104), `store/mod.rs` (102a, 102c), `noted-sync/src/engine.rs` (102a, 106b, 106c),
   `noted-server/src/api.rs` (101b, 106b), `tests/fixtures/store-v12/` (101c, 102a), the
-  fixtures README (101c, 122), the TUI's `app.rs` (101b, 111a, 111b, 111c, 116),
+  fixtures README (101c, 122), the TUI's `app.rs` (101b, 111a, 111b, 111c, 116a, 116b),
   `tests/architecture.rs` and the snapshots (111a, 111b, 111c, then the views),
-  `pages/layout.rs` (101b, 110a, 118a), the server's page modules and tests (101b, 110a,
-  110b, then the page WPs), `assets/css/item.css` (101c, 113b), `cmd/{todo,workflow,items}.rs`
-  and the README (101b, 109, 122). The disjointness was checked mechanically: each WP's
-  "Owns" line, with its allowances for forced lines, expanded to paths (braces expanded,
-  snapshot prefixes matched against `git ls-files`, new files added by name), and the paths of
-  every pair of WPs in one wave intersected: 47 pairs, none shares a path. The orchestrator
+  `editor/mod.rs` (101a, 108c; 108b's one line when it starts ahead), `views/editor.rs` and
+  `tests/editor.rs` (111a … 111c, 116a, 116b), `pages/layout.rs` (101b, 110a, 118a), the
+  server's page modules and tests (101b, 110a, 110b, then the page WPs),
+  `assets/css/item.css` (101c, 113b), `crates/noted/src/main.rs` (101b, 109b), `skeleton.rs`
+  (101b, 109a, 109b), `cmd/{board,label}.rs` (101b, 109a), `cmd/{todo,workflow,items}.rs`
+  (101b, 109b) and the README (101b, 109a, 109b, 122). The disjointness was checked
+  mechanically: each WP's "Owns" line, with its allowances for forced lines, expanded to paths
+  (braces expanded, snapshot prefixes matched against `git ls-files`, new files added by name),
+  and the paths of every pair of WPs in one wave intersected: 40 WPs in 14 waves (WP-103 and
+  WP-108a ahead of them), 48 pairs, none shares a path. The orchestrator
   runs the same check again when it changes a wave and on the split of WP-121.
 
 | Milestone | Demonstration |
@@ -480,7 +490,7 @@ M9  WP-89 → WP-100 → WP-101a → WP-101b | WP-101c
 
 | WP | Tier | What | After |
 |---|---|---|---|
-| WP-70 | M | Syntax highlighting of code blocks in the web UI (`syntect` + `two-face`, as in the reference projects). **Done in M9** (D32): WP-103 and WP-110b, and the TUI too (WP-108d, WP-111a, WP-116) | WP-31 |
+| WP-70 | M | Syntax highlighting of code blocks in the web UI (`syntect` + `two-face`, as in the reference projects). **Done in M9** (D32): WP-103 and WP-110b, and the TUI too (WP-108d, WP-111a, WP-116a) | WP-31 |
 | WP-71 | L | `noted export DIR`: a read-only directory tree that mirrors the item tree, and a single-file HTML export | WP-13 |
 | WP-72 | M | `julia/Noted.jl`: read a store (TOML and JSON from the standard library and JSON.jl), query todos and events, talk to the sync API; a conformance test compares its summary of the fixture store with `noted tree --json` | WP-17 |
 | WP-73 | H | Offline use in the phone browser: a service worker that caches pages and queues stage changes, replayed with hash preconditions | WP-41 |
@@ -746,7 +756,7 @@ replace the three rules of M8 for every WP of this milestone:
   or removes a dependency, a module declaration, a route, a public item of §5 or a `data-`
   hook of §10.3, and none changes a public signature, a `Cargo.toml` or `Cargo.lock`. Filling
   in a body, a private helper or a test, also in a `lib.rs`, `mod.rs` or `ops.rs` that the WP
-  owns, is ordinary work. The one exception is WP-116, which removes `ratatui-textarea`. A WP
+  owns, is ordinary work. The one exception is WP-116b, which removes `ratatui-textarea`. A WP
   that finds a declaration wrong stops and reports it; the orchestrator changes the contract
   and the skeleton. Rule 3 of §2 still lets an H WP settle a question of behaviour in
   `DESIGN.md`; it does not let it change a declaration.
@@ -798,7 +808,7 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
   declaration, a route, a public item of `DESIGN.md` §5 or a `data-` hook of §10.3, and do not
   change a public signature, a `Cargo.toml` or `Cargo.lock`. Filling in bodies, private
   helpers and tests is your work, also in a `lib.rs`, `mod.rs` or `ops.rs` that you own. The
-  one exception is WP-116: it removes `ratatui-textarea` from `noted-tui`,
+  one exception is WP-116b: it removes `ratatui-textarea` from `noted-tui`,
   `[workspace.dependencies]` and `Cargo.lock`. A body gets its inputs through its signature:
   a missing input is a wrong declaration, not a reason for a global, a thread-local or a
   second read of what the caller showed. If a declaration is wrong, stop and report it. For
@@ -856,7 +866,7 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
   "The lock"). The lock and the one `labels` event per existing item whose label set changed
   (none for a reorder that keeps the set, none on a create) live in the shared write path of
   `ops.rs`, so whole-file edits get them too. Owners: the event format WP-102a, the shared
-  write path WP-102c, the server's PUT and `restore_conflict` WP-106b. The old binary of the
+  write path WP-102c, the server's PUT WP-106b and `restore_conflict` WP-106c. The old binary of the
   compatibility tests is v1.1 built from `8816edc`. The upgrade rule is that every v1.1
   process on a store is stopped before a v1.2 feature is first used in it (Q10), written as
   the README's procedure "Upgrading from v1.1" (WP-122); nothing fences it, and a v1.1 process left running can overwrite schema 2 files with valid v1.1
@@ -1179,25 +1189,40 @@ WP-101a) · After: WP-100 at `c98f404`
   on one device while the card is moved on the other merges without a conflict and keeps
   both; the merge laws for readable schema 2 versions.
 
-**WP-106b — Sync for schema 2** · Tier **H** · second review · wave 5 · After: WP-102c,
-WP-106a
-* Owns: `noted-core/src/proto.rs`; `noted-sync/src/{engine,clone,remote,conflicts,state}.rs`
-  and `noted-sync/src/engine/`; `noted-server/src/api.rs`; `noted-sync/tests/sync.rs`,
-  `noted-sync/tests/schema.rs` (new); `noted-server/tests/sync_api.rs`
-* Do: §4.7, §7.1 and §7.2 (v1.2). The client sends `SCHEMA_HEADER` with every request;
-  `api::require_schema` (the adapter's replacement) answers `400 schema_required`; the info
-  route gives `max_schema`. The server's PUT refuses with `422 needs_schema` and
-  `422 schema_down` and writes nothing. `check_info` with its three checks of `Info`, the two
-  checks of `clone_store`; a push sends `noted.toml` first and a 412 on it ends the round; a
-  pull installs `noted.toml` first; sync refuses an inconsistent local store
-  (`Store::inconsistent_docs` before any transfer) until `doctor --fix`, and a pulled or cloned
-  doc that the server's own `noted.toml` does not allow with `Inconsistent { server: true }`; `restore_conflict` gives
-  `SchemaDown` for a parked `noted.toml` of a lower schema and keeps the copy. The ops it
-  needs for a raise are those of the shared write path (WP-102c), not those of WP-107a … c.
-* Accept: the case "Sync" of §11 in full, among them the interrupted raise, the config 412
-  followed by an item PUT, and an idle sync of `store-basic` that leaves every synced doc as
-  it was. The opt-in version matrix with v1.1 built from `8816edc` is run once and its result
-  is in the report.
+**WP-106b — Sync for schema 2: transport and admission** · Tier **H** · second review · wave 5
+· After: WP-102c, WP-106a
+* Owns: `noted-core/src/proto.rs`; `noted-sync/src/{engine,remote,state}.rs` and
+  `noted-sync/src/engine/waiting.rs`; `noted-server/src/api.rs`; `noted-sync/tests/sync.rs`;
+  `noted-server/tests/sync_api.rs`
+* Do: §4.7, §7.1 and §7.2 (v1.2) up to the install. The client sends `SCHEMA_HEADER` with
+  every request; `api::require_schema` (the adapter's replacement) answers
+  `400 schema_required`; the info route gives `max_schema`. The server's PUT refuses with
+  `422 needs_schema` and `422 schema_down` and writes nothing. `check_info` with its three
+  checks of `Info`; a push sends `noted.toml` first and a 412 on it ends the round; a pull
+  installs `noted.toml` first and runs the preflight of a pulled doc; sync refuses an
+  inconsistent local store (`Store::inconsistent_docs` before any transfer) until
+  `doctor --fix`, and a pulled doc that the server's own `noted.toml` does not allow with
+  `Inconsistent { server: true }`; a dry run projects a pulled `noted.toml`. The ops it needs
+  for a raise are those of the shared write path (WP-102c), not those of WP-107a … c. It does
+  not change `engine/checkpoint.rs`, `clone.rs` or `conflicts.rs` (WP-106c's); a change it
+  needs there is a question for its report.
+* Accept: the part of WP-106b in the case "Sync" of §11 in full, among them the config 412
+  followed by an item PUT, a request without the header on a raised store, and an idle sync of
+  `store-basic` that leaves every synced doc as it was.
+
+**WP-106c — Sync for schema 2: interrupted pull, restore and clone** · Tier **H** · second
+review · wave 6 · After: WP-106b
+* Owns: `noted-sync/src/{clone,conflicts}.rs`, `noted-sync/src/engine/checkpoint.rs`, in
+  `noted-sync/src/engine.rs` the lines of the recovery (after WP-106b),
+  `noted-sync/tests/schema.rs` (new)
+* Do: §4.7 and §7.2 (v1.2) from the install on: the checkpoints, receipts and parks of a
+  raise (a merge refused after its park, a crash before and after the adoption of a pulled or
+  pushed `noted.toml`, a recovery whose install the rules refuse), an interrupted raise that
+  finishes on the next run, the two checks of `clone_store` with its staged publish, and
+  `restore_conflict`, which gives `SchemaDown` for a parked `noted.toml` of a lower schema,
+  keeps the copy and leaves no `restore.json` or `restore.before`.
+* Accept: the part of WP-106c in the case "Sync" of §11 in full. The opt-in version matrix
+  with v1.1 built from `8816edc` is run once and its result is in the report.
 
 **WP-107a — Ops: stages, needs, texts and workflow stages** · Tier **H** · second review ·
 wave 5 · After: WP-102c
@@ -1276,8 +1301,8 @@ wave 5 · After: WP-102c
 * Accept: the case WP-108c of §11 "Editor core" in full: a table with a row for every entry of
   both key tables.
 
-**WP-108d — TUI editor core: highlighting cache** · Tier **H** · wave 8 · After: WP-103,
-WP-108a
+**WP-108d — TUI editor core: highlighting cache** · Tier **H** · wave 3 · After: the skeleton;
+WP-103 and WP-108a, both merged ahead of it
 * Owns: `noted-tui/src/editor/highlight.rs`
 * Do: `HighlightCache` of §5.6 over `DocState`: it works up to the line asked for, keeps the
   unchanged start and end after an edit (one cache per buffer: `first_changed` holds only along
@@ -1288,33 +1313,47 @@ WP-108a
 * Accept: the case WP-108d of §11 "Editor core" in full, the line after a 150 KiB line
   reached and `behind()` false included; no test measures time.
 
-**WP-109 — Command line for v1.2** · Tier **M** · wave 6 · After: the core (WP-102a …
-WP-107c)
-* Owns: `crates/noted/src/cmd/{label,board,todo,workflow,doctor,init,items}.rs`,
+**WP-109a — Command line for v1.2: labels and the board** · Tier **M** · wave 7 · After: the
+core (WP-102a … WP-107c but WP-106c)
+* Owns: `crates/noted/src/cmd/{label,board,init}.rs`, `crates/noted/tests/v12_labels.rs`
+  (new), its lines in `skeleton.rs`, and the lines of the README command reference that its
+  changed help forces
+* Do: §6 "v1.2 commands" for `label`, `board`, `board init`, `board columns` and `board mv`,
+  and the changed `init` (through `ops::board_init` after `Store::init`). `--label` with
+  `--tag` as its alias is the skeleton's clap and needs no handler change.
+* Accept: the part of WP-109a in the case "CLI" of §11 in full: each command on a copy of
+  `store-v12` or `store-basic`, with `--json` for `label ls` and `board`; `--tag` and the
+  `tags` key of v1.1; `board` with the closed cards of each column under `Closed (N)` and
+  `--json` with `open` and `closed`; `board mv --top` over a first card ranked `0` prints the
+  `NoRank` message that names the card to move further down; `board init` twice changes
+  nothing the second time; `init` gives the schema 2 `noted.toml` of §4.5 through
+  `ops::board_init` on a store that `Store::init` made schema 1, and a store that
+  `Store::init` makes stays schema 1; `readme_commands.rs` passes and its lines moved to
+  `IMPLEMENTED`.
+
+**WP-109b — Command line for v1.2: stages, workflows and doctor** · Tier **H** · second
+review · wave 9 · After: WP-109a
+* Owns: `crates/noted/src/cmd/{todo,workflow,doctor,items}.rs`,
   `crates/noted/tests/v12_commands.rs` (new), its lines in `skeleton.rs`, in
-  `crates/noted/tests/local.rs` the lines that `show` and `todo tick` change, in
   `crates/noted/src/main.rs` the schema notice, and the lines of the README command reference
-  that a changed help forces
-* Do: §6 "v1.2 commands", with the changed `add`, `todo ls`, `todo set`, `todo tick`, `show`,
-  `doctor` (whose `--fix` raises an inconsistent store with `ops::raise_schema` once, after
-  the scan and outside any visitor, keeps the v1.1 repair of a derived `todo.state`, and
-  changes none of the new findings, and whose text form names the schema in its first line)
-  and `init`; the schema notice of §6 (Q10) in `main.rs`, by comparing the schema before and
-  after the command, with no change to an op.
-* Accept: the case "CLI" of §11 in full: each command on a copy of `store-v12` or
-  `store-basic`, with `--json` for the listings that advertise it (`label ls`, `board`,
-  `workflow stages`, `todo ls`, `show`); `--tag` and the `tags` key of v1.1; `noted doctor`
-  on `store-v12` reports exactly the four findings of T3 and `--fix` changes none of them;
-  `--fix` raises a marker-only and an item-only hand edit and still repairs a derived
-  `todo.state`; `doctor`'s first line names the schema and `--json` is unchanged; the schema
-  notice once after a raising command (`init`, `label define`, `doctor --fix`) and never
-  after a command that leaves the schema as it was;
-  `board` with the closed cards of each column under `Closed (N)` and `--json` with `open` and
-  `closed`; `board mv --top` over a first card ranked `0` prints the `NoRank` message that
-  names the card to move further down; `todo needs` names the chain of a
-  cycle; `board init` twice changes nothing the second time; `init` gives the schema 2
-  `noted.toml` of §4.5 through `ops::board_init` on a store that `Store::init` made schema 1,
-  and a store that `Store::init` makes stays schema 1; `readme_commands.rs` passes and the lines moved to `IMPLEMENTED`.
+  that its changed help forces
+* Do: §6 "v1.2 commands" for `todo needs`, `todo note`, `workflow stages` and
+  `workflow stage`, with the changed `todo ls`, `todo set`, `todo tick`, `show` and `doctor`
+  (whose `--fix` raises an inconsistent store with `ops::raise_schema` once, after the scan
+  and outside any visitor, keeps the v1.1 repair of a derived `todo.state`, and changes none
+  of the new findings, and whose text form names the schema in its first line); the schema
+  notice of §6 (Q10) in `main.rs`, by comparing the schema before and after the command, with
+  no change to an op.
+* Accept: the part of WP-109b in the case "CLI" of §11 in full: each command on a copy of
+  `store-v12` or `store-basic`, with `--json` for `workflow stages`, `todo ls` and `show`;
+  `noted doctor` on `store-v12` reports exactly the four findings of T3 and `--fix` changes
+  none of them; `--fix` raises a marker-only and an item-only hand edit and still repairs a
+  derived `todo.state`; `doctor`'s first line names the schema and `--json` is unchanged; the
+  schema notice once after a raising command (`init`, `label define`, `doctor --fix`) and
+  never after a command that leaves the schema as it was; `todo tick` of a waiting stage and
+  without `STAGE`; `todo needs` names the chain of a cycle; `readme_commands.rs` passes and
+  its lines moved to `IMPLEMENTED`; `crates/noted/tests/local.rs` passes unchanged (§11
+  "What changes in the present tests").
 
 **WP-110a — Dashboard frame, helpers and activity** · Tier **H** · wave 6 · After: the core
 * Owns: `noted-server/src/pages/{layout,activity}.rs`, `noted-server/assets/css/{base,labels}.css`,
@@ -1461,7 +1500,7 @@ origin; move and Undo against other writers) · wave 7 · After: WP-110a, WP-110
   Delete open.
 
 **WP-114 — Label, workflow and search pages** · Tier **H** · second review (bulk label
-confirmations, workflow stage targets, the generated `/label-colors.css`) · wave 9 · After:
+confirmations, workflow stage targets, the generated `/label-colors.css`) · wave 8 · After:
 WP-110a, WP-110c
 * Owns: `noted-server/src/pages/{labels,workflows,search}.rs`,
   `noted-server/assets/css/pages.css`, `noted-server/tests/{workflows,search}.rs`,
@@ -1486,26 +1525,38 @@ WP-111c
   the view passes; the data-path check (M9) for `edit_stages(SetNeeds)`, the stage and
   resource text requests and the stage status changes.
 
-**WP-116 — TUI editor view** · Tier **H** · second review · wave 10 · After: WP-108c, WP-108d,
-WP-111c
+**WP-116a — TUI editor view: widget and preview** · Tier **H** · second review · wave 10 ·
+After: WP-108c, WP-108d, WP-111c
 * Owns: `noted-tui/src/views/editor.rs`, `noted-tui/src/widgets/editor.rs`,
-  `noted-tui/tests/editor.rs` and the snapshots `editor__*`; in `noted-tui/src/app.rs` only the
-  lines of the editor (`State::animating`, `Msg::OpenText`, `Msg::RefreshEditorPreview`). It
-  removes `ratatui-textarea` from `noted-tui/Cargo.toml`, `[workspace.dependencies]`,
-  `Cargo.lock` and the dependency table of `DESIGN.md` §3.
-* Do: §9 "Editor" in full on the core of WP-108a … WP-108d: drawing by display width, the
-  status line, vim from `Shared::vim`, highlighting from `HighlightCache` within
-  `step_budget`, the preview of §9 "Preview" (split from 100 columns, `F2`, cached off
-  `update`), every `TextTarget` with its saving rules, and the rules of v1.1 that stay. Unsaved
-  means `text()` differs from the bytes loaded or last saved; a new `HighlightCache` whenever
-  the editor loads another text.
-* Accept: the case WP-116 of §11 "TUI" in full: among others the preview open by default at
-  100 columns and following the text after a pause, never an older revision; tokens coloured
-  while typing, plain past the step budget, a nested fence as `DocState` reads it; T1 Okta's
-  note with an added `sh` block saved and drawn coloured in Item; `cargo tree -i
-  ratatui-textarea` finds nothing, the lockfile loses exactly that package, and `cargo +1.88
-  build --workspace --locked` passes. The report says how a body of 2,000 lines felt to edit
-  and save in a real terminal in the dev profile.
+  `noted-tui/tests/editor.rs` and the snapshots `editor__*`; in `noted-tui/src/app.rs` only
+  `State::animating` and `Msg::RefreshEditorPreview`
+* Do: §9 "Editor" on the core of WP-108a … WP-108d for the body, the one target of v1.1: the
+  view drives `Editor` in place of the `TextArea`; drawing by display width, the status line,
+  vim from `Shared::vim`, highlighting from `HighlightCache` within `step_budget`, the preview
+  of §9 "Preview" (split from 100 columns, `F2`, cached off `update`), and the rules of v1.1
+  that stay. Afterwards no source of `noted-tui` uses `ratatui-textarea`; the manifests keep
+  it for WP-116b.
+* Accept: the part of WP-116a in the case "TUI" of §11 in full: among others the preview open
+  by default at 100 columns and following the text after a pause, never an older revision;
+  tokens coloured while typing, plain past the step budget, a nested fence as `DocState`
+  reads it. The report says how a body of 2,000 lines felt to edit and save in a real
+  terminal in the dev profile.
+
+**WP-116b — TUI editor view: targets, saves, retries and the dependency removal** · Tier **H** ·
+second review · wave 11 · After: WP-116a; the last WP that changes `noted-tui`'s manifest
+* Owns: `noted-tui/src/views/editor.rs`, `noted-tui/tests/editor.rs` (after WP-116a); in
+  `noted-tui/src/app.rs` only `Msg::OpenText`. It removes `ratatui-textarea` from
+  `noted-tui/Cargo.toml`, `[workspace.dependencies]`, `Cargo.lock` and the dependency table of
+  `DESIGN.md` §3.
+* Do: every `TextTarget` of §9 "Editor" with its saving rules: the op and the hash it was
+  opened with, a stale save found again by `Id` or kept for a `Row`, a gone stage or template
+  that keeps the text, a reply that marks saved only the text it carried; unsaved means
+  `text()` differs from the bytes loaded or last saved; a new `HighlightCache` whenever the
+  editor loads another text. Last, the dependency removal.
+* Accept: the part of WP-116b in the case "TUI" of §11 in full: among others T1 Okta's note
+  with an added `sh` block saved and drawn coloured in Item; `cargo tree -i ratatui-textarea`
+  finds nothing, the lockfile loses exactly that package, and `cargo +1.88 build --workspace
+  --locked` passes.
 
 **WP-117a — TUI Board and Todos views** · Tier **M** · wave 9 · After: WP-111c
 * Owns: `noted-tui/src/views/{board,todos}.rs`, `noted-tui/tests/todos.rs`,
@@ -1569,8 +1620,8 @@ WP-110b, WP-113a, WP-113b, WP-114
   The report says that Safari and Firefox were not run (Q13).
 
 **WP-119 — Review of the v1.2 data path** · Tier **H** · second model · wave 12 · After:
-WP-109, WP-115, WP-116, WP-117a, WP-117b, WP-118b (every front end, because forms and keys
-reach the ops too)
+WP-106c, WP-109b, WP-115, WP-116b, WP-117a, WP-117b, WP-118b (all of sync and every front
+end, because forms and keys reach the ops too)
 * Owns: `docs/review/m9-data.md` (findings only; no code changes)
 * Do: one independent run in the form of WP-60 (a), over formats, merge, ops, sync and the
   CLI, against D27–D31, D37, §4, §7.2 and §7.3:
@@ -1655,7 +1706,7 @@ WP-119, WP-120
 | The rework (M8) breaks behaviour that v1 and its fix wave established | The first M8 rule (tests keep their behavioural assertions); the data path is untouched (no WP of M8 owns a file of `noted-core` or `noted-sync`); WP-84 repeats the browser checks of v1 and WP-88 the stale-save and laptop-and-phone paths. |
 | Several WPs restyle at once and the result is uneven | WP-80 and WP-85 fix the vocabulary first (the third M8 rule); each page WP owns its own stylesheet file, so branches do not collide; WP-88 looks at the whole. |
 | The reading of "stages" or of phone offline use is wrong | Q1 and Q2 in `DESIGN.md` §12; answer Q1 before WP-11 starts, because it changes the item format. |
-| Schema 2 locks a v1.1 binary out of a store (Q10) | Nothing raises the schema on open (§4.7), and a new store starts at schema 1 (`Store::init`); only an op that writes schema 2 content does, in the same batch (`noted init` among them, through `ops::board_init`), and `doctor --fix` for content written by hand. A v1.2 client refuses a server whose `max_schema` is too low before it transfers anything, a schema 2 server refuses a client that does not state schema 2, and no install lowers the schema or puts schema 2 content under a schema 1 `noted.toml` (WP-102c, WP-106b). WP-106b and WP-119 check both directions with a v1.1 binary built from `8816edc`, the merge that ended M8, because the repository has no tags. The README gives the upgrade rule as the procedure "Upgrading from v1.1" (WP-122); `noted doctor` names the schema in its first line and the CLI command that raises a store says so once (WP-109, DESIGN.md §6). |
+| Schema 2 locks a v1.1 binary out of a store (Q10) | Nothing raises the schema on open (§4.7), and a new store starts at schema 1 (`Store::init`); only an op that writes schema 2 content does, in the same batch (`noted init` among them, through `ops::board_init`), and `doctor --fix` for content written by hand. A v1.2 client refuses a server whose `max_schema` is too low before it transfers anything, a schema 2 server refuses a client that does not state schema 2, and no install lowers the schema or puts schema 2 content under a schema 1 `noted.toml` (WP-102c, WP-106b). WP-106c and WP-119 check both directions with a v1.1 binary built from `8816edc`, the merge that ended M8, because the repository has no tags. The README gives the upgrade rule as the procedure "Upgrading from v1.1" (WP-122); `noted doctor` names the schema in its first line and the CLI command that raises a store says so once (WP-109b, DESIGN.md §6). |
 | A v1.1 process left running writes into a schema 2 store | Nothing can stop it (v1.1 cannot be changed), so the upgrade rule says to stop every v1.1 process first (Q10, README). A started waiting stage or a dangling need is a diagnostic that `noted doctor` lists and an ordinary op repairs (§4.2); a label change without an event is not detected. A retained v1.1 server accepts a PUT of valid v1.1 bytes over a schema 2 `noted.toml` or a workflow with ids, which loses the label tables, the columns or the stage ids; v1.2 clients then stop with `SchemaDown`, and the data is restored from a device that has not synced since (§4.7). WP-119 checks this against §4.7. |
 | The vendored editor bundle changes unseen | `bundle.sha256`, exact versions, `bundled.txt` and the size bound are checked by a Rust test in every `cargo test` (WP-101c); `refresh.sh --check` runs in `web-editor.yml` whenever the bundle or its sources change. |
 | The snapshot churn of M9 hides a regression | WP-111a owns every TUI snapshot and lists all 71 in its report; WP-111b and the view WPs after it own disjoint snapshot prefixes; every v1.1 `Msg` script keeps passing, and a changed assertion names its old and new invariant (the first M9 rule). |
