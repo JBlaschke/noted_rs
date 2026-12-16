@@ -399,13 +399,34 @@ async fn authenticated_editor_round_trip_and_stage_tick() {
     let mut stale = edit.clone();
     let body = ops::load_item(&b.store, &id).unwrap().0.body;
     edit.set("title", "current title");
+    edit.set("tags", "onboarding");
     b.submit(&edit, 303).await;
     assert_eq!(ops::load_item(&b.store, &id).unwrap().0.body, body);
     stale.set("body", "submitted body");
     let conflict = document(b.submit(&stale, 409).await).await;
     assert!(conflict.select("section").text().contains("current title"));
-    assert!(conflict.select("p").text().contains(&stale.values["hash"]));
+    let values = conflict.select("section.card dl.values");
+    assert!(
+        values
+            .select("dt + dd")
+            .iter()
+            .zip(values.select("dt").iter())
+            .any(|(value, label)| label.text().as_ref() == "Tags"
+                && value.text().as_ref() == "onboarding")
+    );
+    assert!(
+        !conflict
+            .select("main")
+            .text()
+            .contains(&stale.values["hash"])
+    );
     let retry = Form::read(&conflict, ".item-editor button");
+    assert!(
+        !conflict
+            .select("main")
+            .text()
+            .contains(&retry.values["hash"])
+    );
     assert_eq!(retry.values["body"], "submitted body");
     assert_ne!(retry.values["hash"], stale.values["hash"]);
     b.submit(&retry, 303).await;
@@ -433,6 +454,15 @@ async fn native_metadata_form_keeps_body_bytes_and_accepts_literal_replacement()
     b.submit(&form, 303).await;
     assert_eq!(ops::load_item(&b.store, &id).unwrap().0.body, body);
     let stale = document(b.submit(&form, 409).await).await;
+    let current = stale.select("section.card:has(dl.values)");
+    assert!(current.exists());
+    assert!(
+        !current
+            .select("dt")
+            .iter()
+            .any(|label| label.text().as_ref() == "Tags")
+    );
+    assert!(!current.select(":empty").exists());
     assert_eq!(
         stale.select("section pre").text().as_ref(),
         "\nleft\\0right\nnext\nlast\\\\0�"
@@ -440,7 +470,7 @@ async fn native_metadata_form_keeps_body_bytes_and_accepts_literal_replacement()
     let retry = Form::read(&stale, ".item-editor button");
     assert_eq!(retry.values["body"], form.values["body"]);
     assert_eq!(retry.values["escaped_body"], "true");
-    assert!(stale.select("p").text().contains(&form.values["hash"]));
+    assert!(!stale.select("main").text().contains(&form.values["hash"]));
     assert_ne!(retry.values["hash"], form.values["hash"]);
     let mut form = Form::read(&b.get(&editor).await, ".item-editor button");
     let edited = form.values["body"].replacen(r"\0", "�", 1);
@@ -471,6 +501,12 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     for f in [&subtree, &reparent] {
         let conflict = document(b.submit(f, 409).await).await;
         assert!(conflict.select(".children").text().contains("Edited child"));
+        assert!(
+            conflict
+                .select("button.danger")
+                .text()
+                .contains("Apply to current version")
+        );
     }
     let fresh = b.get(&root).await;
     let old = Form::read(&fresh, "button[value=subtree]");
@@ -482,7 +518,11 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     assert!(!original.select(&format!("select[name=parent] option[value='{parent}'], select[name=parent] option[value='{kid}']")).exists());
     assert!(original.select("select[name=parent]").text().contains("— "));
     cycle.set("parent", parent);
-    b.submit(&cycle, 422).await;
+    let rejected = document(b.submit(&cycle, 422).await).await;
+    assert_eq!(
+        Form::read(&rejected, "button[value=to]").values["parent"],
+        parent
+    );
     cycle.set("parent", kid);
     b.submit(&cycle, 422).await;
     let down = Form::read(&b.get(&child).await, ".item-actions button[value=down]");
@@ -527,8 +567,20 @@ async fn deleted_move_shows_destination_without_writing() {
             .text()
             .contains("no longer exists")
     );
-    assert!(conflict.select("p").text().contains(&draft.values["hash"]));
+    assert!(
+        !conflict
+            .select("main")
+            .text()
+            .contains(&draft.values["hash"])
+    );
     let destination = conflict.select("select[name=parent] option[selected]");
+    assert_eq!(
+        conflict
+            .select("main input[type=hidden][name=hash]")
+            .attr("value")
+            .as_deref(),
+        Some(draft.values["hash"].as_str())
+    );
     assert_eq!(destination.attr("value").unwrap().as_ref(), parent);
     assert!(destination.text().contains("Destination"));
     assert!(!conflict.select("main form").exists());
@@ -940,6 +992,7 @@ async fn preview_retains_version_and_draft_without_writes() {
     );
     save.set("due", "2026-13-45");
     let invalid = document(b.submit(&save, 422).await).await;
+    assert!(!invalid.select("main").text().contains("Current version"));
     assert_eq!(
         invalid.select("[role=alert]").text().as_ref(),
         "due date: 2026-13-45 is not a date (use YYYY-MM-DD)"

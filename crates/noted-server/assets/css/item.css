@@ -23,6 +23,8 @@
 .attributes .values { display: block; }
 .attributes dt { margin-top: .8rem; }
 .item-editor { gap: .9rem; }
+.editor-secondary { display: inline-flex; gap: .6rem; }
+.editor-buttons [hidden] { display: none; }
 .item-editor textarea { font-family: ui-monospace, monospace; font-weight: normal; }
 @media (min-width: 900px) {
   .item-columns { grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows: min-content 1fr; }

@@ -31,7 +31,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 
 
 
- u sync | enter show | R restore | esc back | ? help
+ u sync | esc back | ? help
 
 0:0..1 Reset/Reset NONE ""
 0:1..6 Cyan/Reset BOLD "noted"
@@ -88,12 +88,8 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 28:0..100 Reset/Reset NONE ""
 29:0..2 Reset/Reset NONE " u"
 29:2..10 Reset/Reset DIM " sync |"
-29:10..15 Reset/Reset NONE "enter"
-29:15..23 Reset/Reset DIM " show |"
-29:23..24 Reset/Reset NONE "R"
-29:24..35 Reset/Reset DIM " restore |"
-29:35..38 Reset/Reset NONE "esc"
-29:38..46 Reset/Reset DIM " back |"
-29:46..47 Reset/Reset NONE "?"
-29:47..52 Reset/Reset DIM " help"
-29:52..100 Reset/Reset NONE ""
+29:10..13 Reset/Reset NONE "esc"
+29:13..21 Reset/Reset DIM " back |"
+29:21..22 Reset/Reset NONE "?"
+29:22..27 Reset/Reset DIM " help"
+29:27..100 Reset/Reset NONE ""

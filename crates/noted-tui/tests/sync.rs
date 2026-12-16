@@ -163,6 +163,114 @@ fn local_status_and_conflict_actions() {
 }
 
 #[test]
+fn sync_hints_follow_the_selected_row() {
+    let mut state = State::default();
+    let mut fake = Fake::default();
+    fake.status.remote = None;
+    fake.send(&mut state, Msg::Go(ViewId::Sync));
+    let hints = |state: &State| {
+        render_to_string(state, 100, 30)
+            .lines()
+            .last()
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    let check_help = |state: &State, can_open: bool| {
+        let options = palette_entries(state);
+        for action in ["open", "restore the parked version"] {
+            assert_eq!(options.iter().any(|entry| entry == action), can_open);
+        }
+        let mut state = state.clone();
+        update(&mut state, ch('?'));
+        let help = render_to_string(&state, 100, 64);
+        assert!(help.contains("Help: Sync"));
+        assert_eq!(help.contains("Enter: open"), can_open);
+        assert_eq!(help.contains("R: restore the parked version"), can_open);
+    };
+    assert_eq!(hints(&state), "esc back · ? help");
+    check_help(&state, false);
+    fake.status.remote = Some("https://notes.example".into());
+    state.shared.sync = SyncIndicator::Unknown;
+    fake.status.parked = vec![parked("draft")];
+    fake.send(&mut state, Msg::Go(ViewId::Sync));
+    assert_eq!(
+        hints(&state),
+        "u sync · enter show · R restore · esc back · ? help"
+    );
+    check_help(&state, true);
+    fake.result = Ok(SyncReport {
+        recovery: ["recovered".into()].into(),
+        ..Default::default()
+    });
+    fake.send(&mut state, ch('u'));
+    fake.send(&mut state, key(KeyCode::Down));
+    assert_eq!(hints(&state), "u sync · esc back · ? help");
+    check_help(&state, false);
+}
+
+fn palette_entries(state: &State) -> Vec<String> {
+    use noted_tui::widgets::prompt::{Prompt, PromptKind};
+    let PromptKind::Choice { options, .. } = Prompt::palette(state).kind else {
+        panic!("expected the command palette");
+    };
+    options
+}
+
+#[test]
+fn other_view_palettes_keep_their_executable_entries() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let root = state.shared.index.roots()[0];
+    for msg in [
+        Msg::Go(ViewId::Tree),
+        Msg::Go(ViewId::Todos),
+        Msg::OpenItem(root),
+        Msg::Go(ViewId::Search),
+    ] {
+        drive(&mut state, &store, [msg]);
+        let expected: Vec<_> = noted_tui::keymap::bindings_for(state.view)
+            .into_iter()
+            .filter(|binding| {
+                state.view != ViewId::Search
+                    || binding
+                        .keys
+                        .split_whitespace()
+                        .any(|key| key.len() > 1 && key != "Space")
+            })
+            .map(|binding| binding.help)
+            .collect();
+        assert_eq!(palette_entries(&state), expected, "{:?}", state.view);
+    }
+}
+
+#[test]
+fn other_view_hint_rows_are_unchanged() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let root = state.shared.index.roots()[0];
+    for (msg, expected) in [
+        (
+            Msg::Go(ViewId::Tree),
+            " a add · t todo · e edit · space tick · / search · ? help",
+        ),
+        (
+            Msg::Go(ViewId::Todos),
+            " e edit · space tick · tab next tab · z sort · # filter · ? help",
+        ),
+        (
+            Msg::OpenItem(root),
+            " e edit · tab region · o open · esc back · ? help",
+        ),
+        (Msg::Go(ViewId::Search), " enter open · esc back · F1 help"),
+    ] {
+        drive(&mut state, &store, [msg]);
+        assert_eq!(
+            render_to_string(&state, 100, 30).lines().last(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
 fn last_recovery_paths_remain_readable_after_an_idle_sync() {
     let paths: Vec<_> = (1..=4)
         .map(|i| {

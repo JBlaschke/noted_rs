@@ -74,7 +74,13 @@ impl WorkflowForm {
         }
     }
 }
-fn editor(user: &SignedIn, slug: &str, form: &WorkflowForm, version: Option<Hash>) -> Html {
+fn editor(
+    user: &SignedIn,
+    slug: &str,
+    form: &WorkflowForm,
+    version: Option<Hash>,
+    stale: bool,
+) -> Html {
     html! {
         form.card.workflow-editor data-draft method="post" action=(format!("/workflows/{slug}")) {
             (layout::csrf_field(user)) input type="hidden" name="hash" value=[version];
@@ -96,7 +102,7 @@ fn editor(user: &SignedIn, slug: &str, form: &WorkflowForm, version: Option<Hash
                 }
             }
             div.page-actions {
-                button.btn { "Save workflow" }
+                button.btn { @if stale { "Apply to current version" } @else { "Save workflow" } }
                 a.btn.secondary href="/workflows" { "Cancel" }
             }
         }
@@ -164,7 +170,7 @@ pub async fn list(
                 };
                 return Ok(layout::page(
                     &frame(&user, &state, "New workflow"),
-                    editor(&user, &slug, &form, None),
+                    editor(&user, &slug, &form, None, false),
                 )
                 .into_response());
             }
@@ -254,6 +260,7 @@ pub async fn show(
             &slug,
             &WorkflowForm::from_current(current.as_ref()),
             current.as_ref().map(|(_, hash)| *hash),
+            false,
         ),
     )
     .into_response())
@@ -288,14 +295,16 @@ fn save_template(
             store: dashboard,
         };
         let content = html! {
-            p.errors role="alert" { (message) } h2 { "Submitted workflow" }
-            p.page-muted { "Submitted version: " (form.hash.as_deref().unwrap_or("new workflow")) }
-            (editor(user, slug, form, current.map(|(_,h)|*h)))
-            section.card.workflow-comparison {
-                h2 { "Current workflow" }
-                @if let Some((workflow, _)) = current { pre { (String::from_utf8_lossy(&workflow.to_bytes())) } }
+            @let stale = status == StatusCode::CONFLICT;
+            p.errors role="alert" { @if stale { "This workflow changed since the page was loaded" } @else { (message) } }
+            @if stale { section.card.workflow-comparison {
+                h2 { "Current version" }
+                @if let Some((workflow, _)) = current { h3 { (&workflow.name) } p { (workflow.description.as_deref().unwrap_or_default()) }
+                    ol { @for stage in &workflow.stages { li { (&stage.name) " " (stage.description.as_deref().unwrap_or_default()) } } }
+                }
                 @else { p { "workflow does not exist" } }
-            }
+            } h2 { "Submitted workflow" } }
+            (editor(user, slug, form, current.map(|(_,h)|*h), stale))
         };
         (status, layout::page(&frame, content)).into_response()
     };

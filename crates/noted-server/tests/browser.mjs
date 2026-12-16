@@ -155,11 +155,34 @@ try {
           if (path === '/tree') {
             const row = await phone.js(`(() => {
               const title = document.querySelector('nav[aria-label="Item tree"] a[href="${item}"]');
-              const t = title.getBoundingClientRect(), m = title.nextElementSibling.getBoundingClientRect();
+              const t = (innerWidth < 768 ? title.firstElementChild : title).getBoundingClientRect(), m = title.nextElementSibling.getBoundingClientRect();
               return {sameLine: Math.abs(t.y+t.height/2-m.y-m.height/2) < 1,
                 below: m.top >= t.bottom && Math.abs(t.x-m.x) < 1};
             })()`);
             assert.ok(width >= 768 ? row.sameLine : row.below, `tree row at ${width}px: ${JSON.stringify(row)}`);
+            if (touch && width < 768) {
+              const tall = await phone.js(`(() => {
+                document.querySelectorAll('[data-tree-node]').forEach(el => el.open = true);
+                return [...document.querySelectorAll('.tree-row')].filter(row => {
+                  const box = row.closest('summary') || row;
+                  const css = getComputedStyle(box);
+                  const limit = 2 * parseFloat(css.lineHeight) + parseFloat(css.paddingTop) + parseFloat(css.paddingBottom) + parseFloat(css.borderBottomWidth);
+                  return box.getBoundingClientRect().height > limit + 1;
+                }).map(row => row.textContent);
+              })()`);
+              assert.deepEqual(tall, [], `tree row height at ${width}px: ${tall}`);
+              const offCentre = await phone.js(`(() => {
+                const centre = rect => rect.top + rect.height / 2;
+                return [...document.querySelectorAll('.tree-row')].filter(row => {
+                  if ([...row.querySelector('.tree-meta').children].some(el => el.checkVisibility())) return false;
+                  const text = document.createRange();
+                  text.selectNodeContents(row.querySelector('.tree-title span'));
+                  const box = (row.closest('summary') || row).getBoundingClientRect();
+                  return Math.abs(centre(text.getBoundingClientRect()) - centre(box)) > 2;
+                }).map(row => row.textContent);
+              })()`);
+              assert.deepEqual(offCentre, [], `tree title alignment at ${width}px: ${offCentre}`);
+            }
           }
           if (path === item && width <= 390) {
             assert.ok(await phone.js(`(() => {
@@ -214,6 +237,7 @@ try {
   const list = await tab();
   const edit = await tab();
   await phone.go('/items/new?kind=todo');
+  assert.ok(await phone.js(`document.querySelector('button[value=configure]').checkVisibility()`));
   const nativeTitle = 'Native actions on a todo with a title long enough to wrap across several lines of the desktop list';
   await phone.js(`document.querySelector('[name=title]').value=${JSON.stringify(nativeTitle)}; document.querySelector('[data-draft] button').click()`);
   await phone.until(`document.querySelector('main h1')?.textContent === ${JSON.stringify(nativeTitle)}`);
@@ -283,6 +307,20 @@ try {
   const observed = await edit.js(hash);
   await edit.js(`const title=document.querySelector('[name=title]'); title.value='Browser draft'; title.dispatchEvent(new Event('input',{bubbles:true}))`);
   await phone.send('Emulation.setScriptExecutionDisabled', {value: false});
+  await phone.go('/items/new?kind=note');
+  await phone.until(`document.querySelector('button[value=configure]')?.hidden`);
+  await phone.js(`const f=document.querySelector('[data-draft]'); f.elements.title.value='Keep title'; f.elements.body.value='Keep body'; f.elements.kind.value='todo'; f.elements.kind.dispatchEvent(new Event('change',{bubbles:true}))`);
+  await phone.until(`document.querySelector('[name=workflow]') && document.querySelector('button[value=configure]')?.hidden`);
+  assert.ok(await phone.js(`document.querySelector('[name=title]').value==='Keep title' && document.querySelector('[name=body]').value==='Keep body'`));
+  for (const width of [320, 390]) {
+    await phone.send('Emulation.setDeviceMetricsOverride', {width, height: 844, deviceScaleFactor: 1, mobile: true});
+    await phone.send('Emulation.setTouchEmulationEnabled', {enabled: true});
+    assert.ok(await phone.js(`(() => {
+      const preview = document.querySelector('button[value=preview]');
+      return preview.getBoundingClientRect().top === preview.nextElementSibling.getBoundingClientRect().top &&
+        document.documentElement.scrollWidth === innerWidth;
+    })()`), `new form buttons at ${width}px`);
+  }
   await phone.send('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: true});
   await phone.go(item);
   const timeOrigin = await phone.js('performance.timeOrigin');

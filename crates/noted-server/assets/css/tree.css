@@ -13,6 +13,21 @@
 .tree-browser summary::-webkit-details-marker { display: none; }
 .tree-browser summary::before { content: "▸"; position: absolute; left: 0; line-height: var(--target); }
 .tree-browser details[open] > summary::before { content: "▾"; }
+@media (max-width: 767.98px) {
+  .tree-browser { padding-inline: .45rem; }
+  .tree-browser ul ul { padding-inline-start: .45rem; }
+  .tree-row { grid-template-rows: 1.5em auto; }
+  .tree-title { grid-area: 1 / 2 / 3; align-self: stretch; align-content: start; }
+  .tree-title span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  /* The link covers both lines. The noninteractive metadata lets taps through. */
+  .tree-meta { grid-row: 2; align-self: start; flex-wrap: nowrap; gap: .25rem; white-space: nowrap; pointer-events: none; }
+  .tree-meta progress { width: 1.25rem; }
+  .tree-meta .tags { display: none; }
+  .tree-row:not(:has(.tree-meta > :not(.tags))) { grid-template-rows: auto; align-items: center; }
+  .tree-row:not(:has(.tree-meta > :not(.tags))) .tree-title { grid-row: 1; align-content: center; }
+  .tree-browser summary:not(:has(.tree-meta > :not(.tags)))::before { line-height: var(--target); }
+  .tree-browser summary::before { line-height: 1.5; }
+}
 @media (min-width: 768px) {
   .tree-row { display: flex; align-items: center; }
   .tree-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

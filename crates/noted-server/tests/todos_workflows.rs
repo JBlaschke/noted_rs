@@ -346,6 +346,13 @@ async fn stage_edits_state_and_errors() {
             if !value.is_empty() {
                 form.set("text", 0, value)
             }
+            let mut malformed = form.clone();
+            malformed.set("hash", 0, "bad version");
+            let invalid = Document::from(text(b.post(&malformed, 422, json).await).await);
+            let draft = invalid.select("form[data-draft]");
+            assert!(draft.select("input[type=hidden][name=action]").exists());
+            assert!(!draft.select("input:not([type=hidden])").exists());
+            assert!(!invalid.select("main").text().contains("Current version"));
             b.post(&form, 303, json).await;
             let conflict = Document::from(text(b.post(&form, 409, json).await).await);
             let retry = conflict.select("form[data-draft]");
@@ -391,6 +398,12 @@ async fn stage_edits_state_and_errors() {
     status.set("status", 0, "bad-status");
     let invalid = text(b.post(&status, 422, false).await).await;
     assert!(invalid.contains("unknown status") && invalid.contains("bad-status"));
+    let invalid = Document::from(invalid);
+    assert!(
+        invalid
+            .select("input[type=hidden][name=status][value=bad-status]")
+            .exists()
+    );
     status.set("status", 0, "done");
     status.action = format!("{}/absent", status.action.rsplit_once('/').unwrap().0);
     assert!(
@@ -541,6 +554,15 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
     assert_eq!(ops::load_item(&b.store, &id).unwrap(), old);
     let stale = text(b.post(&initial, 409, false).await).await;
     assert!(stale.contains("Review") && stale.contains("Submitted workflow"));
+    let comparison = Document::from(stale);
+    assert!(
+        comparison
+            .select("main button")
+            .text()
+            .contains("Apply to current version")
+    );
+    let observed = comparison.select("input[name=hash]").attr("value").unwrap();
+    assert!(!comparison.select("main").text().contains(observed.as_ref()));
     let mut invalid = Form::read(page.select("main"), "button");
     invalid.set("name", 0, "");
     assert!(
@@ -711,7 +733,13 @@ async fn advance_versions_events_and_local_return() {
                 0,
                 &ops::load_item(&b.store, &id).unwrap().1.to_string(),
             );
-            b.post(&fresh, 422, false).await;
+            let page = Document::from(text(b.post(&fresh, 422, false).await).await);
+            assert_eq!(
+                page.select("[role=alert]").text().as_ref(),
+                "all stages of this todo are already done"
+            );
+            assert!(page.select("input[name=next][type=hidden]").exists());
+            assert!(!page.select("main button").exists());
         }
     }
 }

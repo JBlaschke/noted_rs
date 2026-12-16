@@ -21,7 +21,7 @@ noted  Empty  Sync
 
 
 
-enter show · R restore · esc back · ? help
+esc back · ? help
 
 0:0..5 Cyan/Reset BOLD "noted"
 0:5..12 Reset/Reset DIM "  Empty"
@@ -44,12 +44,8 @@ enter show · R restore · esc back · ? help
 16:0..50 Reset/Reset NONE ""
 17:0..50 Reset/Reset NONE ""
 18:0..50 Reset/Reset NONE ""
-19:0..5 Reset/Reset NONE "enter"
-19:5..13 Reset/Reset DIM " show ·"
-19:13..14 Reset/Reset NONE "R"
-19:14..25 Reset/Reset DIM " restore ·"
-19:25..28 Reset/Reset NONE "esc"
-19:28..36 Reset/Reset DIM " back ·"
-19:36..37 Reset/Reset NONE "?"
-19:37..42 Reset/Reset DIM " help"
-19:42..50 Reset/Reset NONE ""
+19:0..3 Reset/Reset NONE "esc"
+19:3..11 Reset/Reset DIM " back ·"
+19:11..12 Reset/Reset NONE "?"
+19:12..17 Reset/Reset DIM " help"
+19:17..50 Reset/Reset NONE ""

@@ -21,7 +21,7 @@ fn branches(index: &Index, roots: &[ItemId]) -> Html {
         let Some(entry) = index.get(id) else { continue };
         let label = html! { span.tree-row {
             (layout::kind_glyph(entry.kind))
-            a.tree-title href={"/items/" (entry.id)} { (&entry.title) }
+            a.tree-title href={"/items/" (entry.id)} { span { (&entry.title) } }
             span.tree-meta {
                 @if let Some(state) = layout::board_state(entry) { (layout::state_badge(state)) }
                 (layout::progress(index.rollup(id)))

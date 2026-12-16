@@ -2593,7 +2593,7 @@ allow_private = false
   and `data-advance-form` (posted with `fetch`; the live regions of the page are then fetched
   again, so a card changes its column without a page load) and `data-autosubmit` (a filter
   `<select>` that submits its form on change; the form keeps its button for use without
-  JavaScript). On an item, `data-item-heading`, `data-item-values`, `data-activity-count`,
+  JavaScript). `data-kind-options` marks the fallback submit button for changing the new item's kind; JavaScript hides it and submits its intent on kind change. On an item, `data-item-heading`, `data-item-values`, `data-activity-count`,
   `data-activity-list`, `data-item-body`, `data-child-items`, `data-linked-items`,
   `data-resource-list` and `data-state-form` refresh alongside the stages. Kept
   forms retain their original versions. Hidden tabs close their event stream; on return they

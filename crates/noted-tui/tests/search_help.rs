@@ -183,6 +183,20 @@ fn generated_help_snapshots_cover_every_binding() {
             drive(&mut state, &store, [Msg::Go(origin)]);
         }
         state.shared.sync = noted_tui::app::SyncIndicator::Synced;
+        if origin == ViewId::Sync {
+            let mut status = noted_sync::status(&store).unwrap();
+            status.remote = Some("https://notes.example".into());
+            status.parked.push(noted_sync::Parked {
+                id: "draft".into(),
+                path: noted_core::DocPath::config(),
+                at: jiff::Timestamp::UNIX_EPOCH,
+                base: None,
+                local: noted_core::Hash::of(b"local"),
+                remote: noted_core::Hash::of(b"remote"),
+                conflicts: vec![],
+            });
+            drive(&mut state, &store, [Msg::SyncStatus(Box::new(Ok(status)))]);
+        }
         if origin == ViewId::Search {
             keys(&mut state, &store, [KeyCode::F(1)]);
         } else {

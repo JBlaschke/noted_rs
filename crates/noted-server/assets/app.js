@@ -28,6 +28,11 @@
     if (target.form) drafts.set(target.form, ++revision);
   }
   main.addEventListener('input', edited);
+  const configure = main.querySelector('[data-kind-options]');
+  if (configure) {
+    configure.form.elements.kind.addEventListener('change', () => configure.form.requestSubmit(configure));
+    configure.hidden = true;
+  }
   main.addEventListener('change', event => {
     edited(event);
     if (event.target.matches('[data-autosubmit]')) event.target.form?.requestSubmit();
