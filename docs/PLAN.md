@@ -1035,7 +1035,9 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
   * The vendored editor (§3, D35): `tools/web-editor/` from `spikes/web-editor/` of branch
     `spike/m9-web` (`c087125`), without its experiments, changed only as §3 and §10.3 say:
     `NotedEditor.mount(textarea, {vim, onSave, onQuit})`, colours as `var(--…)`, the `:`
-    commands defined once, `markdown` and `md` in `langs.js`; `notices.mjs` from esbuild's
+    commands defined once, `langs.js` with the 18 rows of §5.7 in order (`markdown`, `md`,
+    Java from `@codemirror/lang-java`, Lua from the `lua` legacy mode, `cuda`, `cu`, `cuh` as
+    aliases of `cpp`; Q11), one line per row as §3 says; `notices.mjs` from esbuild's
     metafile, `bundled.txt`, and `licenses/two-face/` from the `.crate` of the locked version.
     Then `editor.js` with `.gz` and `.br`, `bundle.sha256`, `THIRD_PARTY_NOTICES`, the
     hash-pin test, `web-editor.yml`, and `Asset::{gzip, br}` with the six `ASSETS`, served
@@ -1046,9 +1048,12 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
   * every v1.1 test of the assets passes with the new `ASSETS`, each served plain (no
     `Content-Encoding`) until WP-110c;
   * `tools/web-editor/refresh.sh --check` passes with the Node version of `engines`; the
-    hash-pin test passes; `editor.js` is at most 1,100,000 bytes; `bundled.txt` names 36
-    packages and neither `esbuild` nor an `@esbuild/*` package; `GET /static/editor.js`
-    answers 200;
+    hash-pin test passes, with the `langs.js` check against all 18 rows of
+    `noted_highlight::LANGUAGES` and the size ceiling of §3 (measured size plus 10 %); the
+    report gives the measured size of `editor.js`, `.gz` and `.br`, the number of packages in
+    `bundled.txt` and their licences, beside the spike's 971,123 bytes and 36 packages, which
+    are a reference only; `bundled.txt` names neither `esbuild` nor an `@esbuild/*` package;
+    `GET /static/editor.js` answers 200;
   * each script file passes `node --check` and names no class of the stylesheets; the v1.1
     opt-in browser test passes unchanged in Chromium, its tick in another tab while a detail
     page holds a stage draft included (the call of `reconcile.item` with `saved` false);
@@ -1537,7 +1542,7 @@ WP-110b, WP-113a, WP-113b, WP-114
     ticked elsewhere (the tracker and summary follow, the open form keeps its text and gets
     its 409), and a tracker node that opens its entry without JavaScript;
   * a resource card with its rendered note and a working local archive link.
-  The report says that Safari was not run (Q13).
+  The report says that Safari and Firefox were not run (Q13).
 
 **WP-119 — Review of the v1.2 data path** · Tier **H** · second model · wave 12 · After:
 WP-109, WP-115, WP-116, WP-117a, WP-117b, WP-118b (every front end, because forms and keys
@@ -1601,7 +1606,7 @@ WP-119, WP-120
   * a body edited in the browser is stored with LF line breaks, and a save that does not
     touch the body keeps it as it is;
   * how to refresh the vendored bundle (`tools/web-editor/refresh.sh`, Node);
-  * the state of the Safari check (Q13).
+  * the state of the owner's Safari and Firefox check (Q13).
   Check the fixtures README against the fixtures as they are.
 * Accept: the README tests pass; every command that the README names is in the clap help,
   and every key it names is in the key tables of §9 and is reached by a test of WP-108c,
@@ -1629,4 +1634,4 @@ WP-119, WP-120
 | Highlighting is too slow in the dev profile | The `opt-level = 3` overrides of §3 (WP-101a, with a test that finds them); every caller passes a `Budget` and `max_line`, and past them text is plain and complete (WP-103, WP-108d, WP-110b). |
 | The skeleton breaks v1.1 behaviour, or a later WP needs a declaration it lacks | Compatibility adapters keep every v1.1 path working, and every v1.1 test passes after each WP of the skeleton (§3); declarations are frozen after it, and a WP that finds one wrong stops and reports instead of editing it (the M9 rules). |
 | Parallel waves collide in shared files | The skeleton (WP-101a … WP-101c) makes every change to the manifests, the lockfile, the module declarations, the routes and the hooks, and moves the stage handlers out of `pages/todos.rs`; the WPs of a wave own disjoint files, checked mechanically (§3). |
-| The editor misbehaves in Safari or on an iPhone, where no agent can test (Q13) | Touch screens get the plain textarea by default (§10.3); the owner checks Safari and an iPhone before the release, and the README states the result (WP-122). |
+| The editor misbehaves in Safari, on an iPhone or in Firefox, where no agent tests (Q13) | Touch screens get the plain textarea by default (§10.3); the owner checks Safari (macOS and iPhone) and Firefox before the release, and the README states the result (WP-122). |
