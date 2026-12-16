@@ -161,6 +161,10 @@ fn merge_stage(v: Versions<&StageDef>, fields: &mut Fields<'_>) -> StageDef {
             &v.local.needs,
             &v.remote.needs,
         ),
-        description: fields.text("description", v.map(|s| s.description.as_deref())),
+        description: fields.text(
+            "description",
+            v.map(|s| s.description.as_deref()),
+            super::note_lines,
+        ),
     }
 }

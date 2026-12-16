@@ -988,3 +988,147 @@ fn merged_columns_can_exceed_the_ops_count_bound() {
         vec![],
     );
 }
+
+#[derive(Clone, Copy)]
+enum TextField {
+    Stage,
+    Resource,
+    Description,
+    Body,
+}
+
+const NOTE_FIELDS: [TextField; 3] = [
+    TextField::Stage,
+    TextField::Resource,
+    TextField::Description,
+];
+
+impl TextField {
+    fn doc(self, text: Option<&str>) -> Vec<u8> {
+        let text = text.map(str::to_owned);
+        if let Self::Description = self {
+            let mut flow = Workflow::simple();
+            flow.stages[0].id = Some("first".into());
+            flow.stages[0].description = text;
+            return flow.to_bytes();
+        }
+        let mut item = Item::parse(include_bytes!(
+            "../../../tests/fixtures/store-v12/items/01M8RQKSEG0000000000000002.md"
+        ))
+        .unwrap();
+        match self {
+            Self::Stage => item.todo.as_mut().unwrap().stages[0].note = text,
+            Self::Resource => item.resources[0].note = text,
+            Self::Body => item.body = text.unwrap_or_default(),
+            Self::Description => unreachable!(),
+        }
+        item.to_bytes()
+    }
+
+    fn kind(self) -> DocKind {
+        if let Self::Description = self {
+            DocKind::Workflow
+        } else {
+            DocKind::Item
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Stage => "todo.stages[s20001].note",
+            Self::Resource => "resources[ref001].note",
+            Self::Description => "stages[first].description",
+            Self::Body => "body",
+        }
+    }
+
+    // None for the expected text denotes a conflict, not a clean removal.
+    fn check(
+        self,
+        base: Option<&str>,
+        left: Option<&str>,
+        right: Option<&str>,
+        clean: Option<&str>,
+    ) {
+        let base = self.doc(base);
+        for (l, r) in [(left, right), (right, left)] {
+            let local = [b"\xef\xbb\xbf".as_slice(), &self.doc(l)].concat();
+            let result = merge3(self.kind(), Some(&base), &local, &self.doc(r));
+            let expected = clean.or(r);
+            assert_eq!(
+                result.conflicts,
+                if clean.is_some() {
+                    vec![]
+                } else {
+                    vec![conflict(self.key(), l, r)]
+                },
+                "{}",
+                self.key()
+            );
+            assert_eq!(result.bytes, self.doc(expected), "{}", self.key());
+        }
+    }
+}
+
+#[test]
+fn adjacent_note_line_edits_combine_in_either_order_but_the_body_keeps_diffy() {
+    let (b, l, r) = (Some("a\nb\nc"), Some("A\nb\nc"), Some("a\nB\nc"));
+    for field in NOTE_FIELDS {
+        field.check(b, l, r, Some("A\nB\nc"));
+    }
+    TextField::Body.check(b, l, r, None);
+}
+
+#[test]
+fn interleaved_note_edits_retain_line_endings_indentation_and_spaces() {
+    for field in NOTE_FIELDS {
+        field.check(
+            Some("\tα  \r\n b\n\nc\r\nd  "),
+            Some("\tΑ  \r\n b\n\n C\r\nd  "),
+            Some("\tα  \r\n B \n\nc\r\n\tD  "),
+            Some("\tΑ  \r\n B \n\n C\r\n\tD  "),
+        );
+        field.check(
+            Some("a\nb\nc"),
+            Some("A\nb\nc"),
+            Some("overlap\nb\nC"),
+            None,
+        );
+        field.check(None, Some("new\nlocal"), Some("new\nremote"), None);
+        field.check(Some("a\nb"), None, Some("A\nb"), None);
+        let base = field.doc(None);
+        let local = [
+            b"\xef\xbb\xbf".as_slice(),
+            &field.doc(Some("  one\r\nlast\n")),
+        ]
+        .concat();
+        assert_eq!(
+            merge3(field.kind(), Some(&base), &local, &base),
+            Merged {
+                bytes: local,
+                conflicts: vec![]
+            }
+        );
+    }
+}
+
+#[test]
+fn wholesale_replacements_of_notes_keep_the_whole_remote_text() {
+    let bulk = |prefix| {
+        (0..10_000)
+            .map(|n| format!("{prefix} {n:06}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let (b, l, r) = (bulk('b'), bulk('l'), bulk('r'));
+    for field in NOTE_FIELDS {
+        field.check(Some(&b), Some(&l), Some(&r), None);
+        let with_context = |s: &str| format!("repeat\nrepeat\n{s}\nrepeat\nend");
+        field.check(
+            Some(&with_context(&b)),
+            Some(&with_context(&l)),
+            Some(&with_context(&r)),
+            None,
+        );
+    }
+}

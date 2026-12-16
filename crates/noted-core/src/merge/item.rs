@@ -133,7 +133,7 @@ fn combine(v: Versions<&Item>, fields: &mut Fields<'_>) -> Item {
         ),
         extra: fields.extra(v.map(|i| &i.extra)),
         body: fields
-            .text("body", v.map(|i| Some(i.body.as_str())))
+            .text("body", v.map(|i| Some(i.body.as_str())), super::diff_lines)
             .unwrap_or_default(),
     }
 }
@@ -226,7 +226,7 @@ fn merge_stage(v: Versions<&Stage>, f: &mut Fields<'_>) -> Stage {
         id: v.remote.id.clone(),
         name: f.scalar("name", v.map(|s| &s.name)).clone(),
         status: f.scalar("status", v.map(|s| s.status)),
-        note: f.text("note", v.map(|s| s.note.as_deref())),
+        note: f.text("note", v.map(|s| s.note.as_deref()), super::note_lines),
         updated: f.formatted("updated", v.map(|s| s.updated).with_absence(), |t| {
             t.map(|t| format!("{t:.0}"))
         }),
@@ -239,7 +239,7 @@ fn merge_resource(v: Versions<&Resource>, f: &mut Fields<'_>) -> Resource {
         id: v.remote.id.clone(),
         url: f.scalar("url", v.map(|r| &r.url)).clone(),
         title: f.optional("title", v.map(|r| r.title.as_ref())).cloned(),
-        note: f.text("note", v.map(|r| r.note.as_deref())),
+        note: f.text("note", v.map(|r| r.note.as_deref()), super::note_lines),
         archive: f.formatted("archive", v.map(|r| r.archive).with_absence(), |h| {
             h.map(|h| format!("sha256:{h}"))
         }),

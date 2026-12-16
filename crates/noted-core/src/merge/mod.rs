@@ -7,7 +7,8 @@ mod needs;
 mod stage_order;
 pub mod toml;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +73,7 @@ fn merge_text(
     base: Option<&str>,
     local: Option<&str>,
     remote: Option<&str>,
+    merge_lines: fn(&str, &str, &str) -> Option<String>,
     conflicts: &mut Vec<Conflict>,
 ) -> Option<String> {
     let (b, l, r) = (
@@ -85,9 +87,9 @@ fn merge_text(
     if r == b {
         return local.map(str::to_owned);
     }
-    match diffy::merge(b, l, r) {
-        Ok(text) => Some(text),
-        Err(_) => {
+    match merge_lines(b, l, r) {
+        Some(text) => Some(text),
+        None => {
             conflicts.push(Conflict {
                 key: key.into(),
                 local: local.map(str::to_owned),
@@ -96,6 +98,96 @@ fn merge_text(
             remote.map(str::to_owned)
         }
     }
+}
+
+fn diff_lines(base: &str, local: &str, remote: &str) -> Option<String> {
+    diffy::merge(base, local, remote).ok()
+}
+
+#[derive(PartialEq, Eq)]
+struct LineEdit<'a> {
+    base: Range<usize>,
+    replacement: &'a str,
+}
+
+fn lines_with_offsets(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.split_inclusive('\n').scan(0, |offset, line| {
+        let start = *offset;
+        *offset += line.len();
+        Some((start, line))
+    })
+}
+
+// Use every line that occurs on both sides as an anchor, or decline this alignment.
+// If both sequences of shared lines match (including multiplicity), their pairing
+// is the unique longest common subsequence. Only the gaps between them changed.
+fn anchored_edits<'a>(
+    base: &str,
+    base_lines: &HashSet<&str>,
+    side: &'a str,
+) -> Option<Vec<LineEdit<'a>>> {
+    let side_lines: HashSet<_> = side.split_inclusive('\n').collect();
+    let mut anchors = lines_with_offsets(side).filter(|(_, line)| base_lines.contains(line));
+    let mut edits = Vec::new();
+    let (mut b, mut s) = (0, 0);
+    for (offset, line) in lines_with_offsets(base).filter(|(_, line)| side_lines.contains(line)) {
+        let (side_offset, matched) = anchors.next()?;
+        if matched != line {
+            return None;
+        }
+        if b != offset || s != side_offset {
+            edits.push(LineEdit {
+                base: b..offset,
+                replacement: &side[s..side_offset],
+            });
+        }
+        b = offset + line.len();
+        s = side_offset + line.len();
+    }
+    if anchors.next().is_some() {
+        return None;
+    }
+    if b != base.len() || s != side.len() {
+        edits.push(LineEdit {
+            base: b..base.len(),
+            replacement: &side[s..],
+        });
+    }
+    Some(edits)
+}
+
+fn note_lines(base: &str, local: &str, remote: &str) -> Option<String> {
+    let base_lines: HashSet<_> = base.split_inclusive('\n').collect();
+    let (Some(mut edits), Some(remote_edits)) = (
+        anchored_edits(base, &base_lines, local),
+        anchored_edits(base, &base_lines, remote),
+    ) else {
+        return diff_lines(base, local, remote);
+    };
+    edits.extend(remote_edits);
+    edits.sort_by_key(|e| (e.base.start, e.base.end));
+    edits.dedup();
+    for pair in edits.windows(2) {
+        let (first, next) = (&pair[0].base, &pair[1].base);
+        if first == next || first.end > next.start {
+            // Incompatible replacements of the same base text (in particular two
+            // wholesale rewrites). Report the original remote note, never a partial merge.
+            return None;
+        }
+        if first.end == next.start && (first.is_empty() || next.is_empty()) {
+            // At a replacement boundary the placement of an insertion can be ambiguous.
+            return diff_lines(base, local, remote);
+        }
+    }
+    let mut text = String::new();
+    let mut offset = 0;
+    for edit in edits {
+        text.push_str(&base[offset..edit.base.start]);
+        text.push_str(edit.replacement);
+        offset = edit.base.end;
+    }
+    text.push_str(&base[offset..]);
+    Some(text)
 }
 
 fn unmergeable(local: &[u8], remote: &[u8]) -> Merged {
@@ -199,12 +291,18 @@ impl Fields<'_> {
         toml::merge_keys(self.prefix, v.base, v.local, v.remote, self.conflicts)
     }
 
-    fn text(&mut self, key: &str, v: Versions<Option<&str>>) -> Option<String> {
+    fn text(
+        &mut self,
+        key: &str,
+        v: Versions<Option<&str>>,
+        merge_lines: fn(&str, &str, &str) -> Option<String>,
+    ) -> Option<String> {
         merge_text(
             &format!("{}{key}", self.prefix),
             v.base.flatten(),
             v.local,
             v.remote,
+            merge_lines,
             self.conflicts,
         )
     }
