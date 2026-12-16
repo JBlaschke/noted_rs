@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 fs4.workspace = true
 noted-core.workspace = true
+noted-highlight.workspace = true
 noted-sync.workspace = true
 noted-archive.workspace = true
 axum.workspace = true

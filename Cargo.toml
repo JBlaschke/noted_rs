@@ -11,6 +11,7 @@ publish = false
 
 # Every shared crate is pinned here (docs/DESIGN.md §3). A new line needs a line in that table.
 [workspace.dependencies]
+noted-highlight = { path = "crates/noted-highlight" }
 noted-core = { path = "crates/noted-core" }
 noted-sync = { path = "crates/noted-sync" }
 noted-archive = { path = "crates/noted-archive" }
