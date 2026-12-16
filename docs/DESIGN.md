@@ -3106,19 +3106,32 @@ pub fn draw(editor: &Editor, cache: &RefCell<HighlightCache>, theme: &Theme, bud
 
 // editor/: the pure core (D34): no terminal, no store, no clock
 // editor/buffer.rs
-pub struct Pos { pub line: usize, pub col: usize }           // Copy, Ord; col is a byte offset at a char boundary
-pub struct Buffer { /* lines, the line break, the final-break flag */ }   // Clone, PartialEq
+pub struct Pos { pub line: usize, pub col: usize }           // Copy, Ord, Hash, Default, Debug; col is a byte offset at a char boundary
+impl Pos {
+    pub fn advance(self, text: &str) -> Pos;                 // where `text` ("\n" form) inserted at self ends
+}
+pub struct Buffer { /* the lines, the line break, the revision */ }   // Clone, Debug, Default; PartialEq and Eq ignore the revision
 impl Buffer {
-    pub fn new(text: &str) -> Buffer;                        // the line rule of §9 "Editor"
-    pub fn text(&self) -> String;                            // Buffer::new(t).text() == t for every t
-    pub fn line_count(&self) -> usize;                       // at least 1
+    pub fn new(text: &str) -> Buffer;                        // the text split at its line break (§9 "Bytes kept"); no final-break flag
+    pub fn text(&self) -> String;                            // the lines joined with the break; Buffer::new(t).text() == t for every t
+    pub fn line_count(&self) -> usize;                       // the number of breaks plus one: "a\n" has 2, "" has 1
     pub fn line(&self, n: usize) -> &str;
     pub fn len(&self) -> usize;                              // bytes of text()
-    pub fn slice(&self, from: Pos, to: Pos) -> String;       // lines joined with "\n"
-    pub fn replace(&mut self, from: Pos, to: Pos, text: &str) -> Pos;   // `text` uses "\n"; returns its end
-    pub fn revision(&self) -> u64;                           // +1 per change
-    pub fn first_changed(&self, since: u64) -> Option<usize>;   // the first line changed after that revision
+    pub fn is_empty(&self) -> bool;                          // text() is ""
+    pub fn end(&self) -> Pos;                                // the end of the last line
+    pub fn clamp(&self, pos: Pos) -> Pos;                    // a missing line → end(); a column past its line's end → that end;
+                                                             // a column inside a character → that character's start
+    pub fn slice(&self, from: Pos, to: Pos) -> String;       // endpoints clamped and ordered; lines joined with "\n"
+    pub fn replace(&mut self, from: Pos, to: Pos, text: &str) -> Pos;   // endpoints clamped and ordered; `text` uses
+                                                             // "\n"; returns its end
+    pub fn revision(&self) -> u64;                           // rises only when the bytes change: an empty replacement,
+                                                             // or one by identical text, is no change
+    pub fn first_changed(&self, since: u64) -> Option<usize>;   // every line below the answer has the index and text it
+                                                             // had at `since`; None = no line differs; it may be
+                                                             // conservative and may equal line_count(); it holds along
+                                                             // the edits of one buffer
 }
+pub fn normalize_paste(text: &str) -> std::borrow::Cow<'_, str>;   // CR LF and lone CR become LF
 // editor/motion.rs
 pub enum Motion { Left, Right, Up, Down, WordNext, WordBack, WordEnd, LineStart, FirstNonBlank, LineEnd,
                   FirstLine, LastLine, Line(usize), SearchNext, SearchPrev }   // Copy
@@ -3127,15 +3140,36 @@ pub struct Range { pub from: Pos, pub to: Pos, pub linewise: bool }   // `to` ex
 pub fn motion(buffer: &Buffer, at: Pos, motion: Motion, count: usize, search: Option<&str>) -> Pos;
 pub fn range(buffer: &Buffer, at: Pos, motion: Motion, count: usize, search: Option<&str>) -> Range;   // vim's exclusive and inclusive rules
 pub fn object(buffer: &Buffer, at: Pos, object: TextObject) -> Option<Range>;
+// Motions step through lines by `Buffer::line` and through a line by char boundaries; display
+// width (the column that `j` and `k` keep, a tab, a wide character) is the motions' and the
+// widget's, never the buffer's. A count makes one range: `1000dd` is one `Range` and one
+// `History::edit`.
 // editor/history.rs
-pub struct History { /* groups of replacements, bounded by limits::EDITOR_HISTORY_* */ }   // Default
+pub struct History { /* groups of replacements, bounded by limits::EDITOR_HISTORY_* */ }   // Default (those bounds), Clone, Debug
 impl History {
-    pub fn begin(&mut self, cursor: Pos);                    // a group: one vim command or one insert session
-    pub fn record(&mut self, from: Pos, removed: &str, inserted: &str);
-    pub fn end(&mut self);
-    pub fn undo(&mut self, buffer: &mut Buffer) -> Option<Pos>;
-    pub fn redo(&mut self, buffer: &mut Buffer) -> Option<Pos>;
+    pub fn with_limits(steps: usize, bytes: usize) -> History;   // other bounds (tests)
+    pub fn begin(&mut self, cursor: Pos);                    // a group: one vim command or one insert session; ends an
+                                                             // open group first
+    pub fn edit(&mut self, buffer: &mut Buffer, from: Pos, to: Pos, text: &str) -> Pos;
+                                                             // the one call by which the editor changes text with
+                                                             // history: clamps and orders the range, takes the removed
+                                                             // text, replaces and records; outside a group it is a group
+                                                             // of its own; returns the end of `text`; a change of no
+                                                             // bytes records nothing and keeps redo
+    pub fn record(&mut self, from: Pos, removed: &str, inserted: &str);   // a change already made: `from` is the
+                                                             // ordered, clamped start; both texts in "\n" form
+    pub fn end(&mut self);                                   // a group without changes is dropped
+    pub fn undo(&mut self, buffer: &mut Buffer) -> Option<Pos>;   // closes an open group first; the cursor given to
+                                                             // `begin`, clamped
+    pub fn redo(&mut self, buffer: &mut Buffer) -> Option<Pos>;   // closes an open group first; the end of the group's
+                                                             // last change, clamped
+    pub fn is_open(&self) -> bool;
+    pub fn can_undo(&self) -> bool;
+    pub fn can_redo(&self) -> bool;
 }
+// The bounds count the undo groups, the redo groups and the open group, in bytes of removed and
+// inserted text in "\n" form. A group that alone exceeds the byte bound is not kept, and then no
+// older group is kept either: they could not be undone across a change that was not recorded.
 // editor/vim.rs: the modal grammar; editor/mod.rs:
 pub enum Mode { Normal, Insert, Visual, VisualLine }        // Copy; always Insert when vim is off
 pub enum Command { Save, Quit, SaveQuit, ForceQuit, Draft, Preview, Leave }   // Copy; what the view carries out
@@ -3155,6 +3189,9 @@ impl Editor {
 }
 // editor/highlight.rs
 pub struct HighlightCache { /* per line: its text's hash, the DocState at its start, its spans */ }
+// One cache serves one buffer: `first_changed` holds only along the edits of one buffer, so the
+// view makes a new cache whenever the editor loads another text (another target, or the text
+// read again after a stale save).
 impl HighlightCache {
     pub fn new(max_line: usize) -> HighlightCache;           // limits::HIGHLIGHT_MAX_LINE_BYTES
     pub fn spans(&mut self, buffer: &Buffer, line: usize, budget: &mut Budget) -> Option<&[Span]>;   // None: not reached yet, draw plain
@@ -4474,20 +4511,34 @@ keys are text.
   highlights at most one line past `HIGHLIGHT_STEP_TIME`, and one long line (a 4 KiB
   paragraph line of Markdown takes tens of milliseconds in the dev profile) can make that
   draw late. No timeout is added; WP-119 measures it in a release build.
-* **Bytes kept (D4).** The text is split into lines at LF. When there is at least one LF and
-  every LF follows a CR, the line break is CR LF and the CRs are not part of the lines; else the
-  break is LF and a CR stays in its line as a character. Whether the text ends with a break is
-  kept. `Buffer::new(t).text() == t` for every `t`, so a save of untouched lines changes none of
-  their bytes, NUL and lone CR included. A new line (`Enter`, `o`, a paste) gets the loaded
-  break. A paste turns CR LF and lone CR into LF before it is inserted.
+* **Bytes kept (D4).** The buffer is the text split at its line break. When there is at least
+  one LF and every LF follows a CR, the break is CR LF and the CRs are not part of the lines;
+  else the break is LF and a CR stays in its line as a character. There is no final-break flag:
+  `"a\n"` is two lines, `a` and an empty one, `""` is one empty line, the number of lines is the
+  number of breaks plus one, and `text()` joins the lines with the break, so
+  `Buffer::new(t).text() == t` for every `t` and a save of untouched lines changes none of their
+  bytes, NUL and lone CR included. The break is decided when the text is loaded and kept for the
+  session; a new line (`Enter`, `o`, a paste) gets it. Every break, the last included, is
+  reached by ordinary ranges and can be deleted, inserted and undone like any other, and the
+  empty last line after a final break is a line in every mode, as in v1.1's editor and in
+  CodeMirror. Whether a text is unsaved is decided by comparing `text()` with the bytes loaded
+  (after a save, the bytes saved). A paste turns CR LF and lone CR into LF before it is
+  inserted (`normalize_paste`).
 * **History.** `u`/`Ctrl-R` (vim) and `Ctrl-U`/`Ctrl-R` (without vim) undo and redo one group.
-  With vim a group is one Normal-mode command, or one stay in Insert mode. Without vim a group
-  is a run of typed characters, or of deletions by one key, with nothing else between; any
-  other edit (`Enter`, a cut, a put, a paste, replacing a selection) is a group of its own, and
-  a movement ends a run. Replacing a selection by a typed character is two groups, the removal
-  and the typing, as in v1.1. It keeps at most
-  `EDITOR_HISTORY_STEPS` groups and `EDITOR_HISTORY_BYTES` of removed and inserted text, and
-  drops the oldest groups first. One unnamed register holds what was deleted or yanked; the
+  Undo puts the cursor where it was when the group began, redo at the end of the group's last
+  change, both clamped to the text. With vim a group is one Normal-mode command, or one stay in
+  Insert mode. Without vim a group is a run of typed characters, or of deletions by one key,
+  with nothing else between; any other edit (`Enter`, a cut, a put, a paste, replacing a
+  selection) is a group of its own, and a movement ends a run (the editor ends the group; the
+  history knows no keys). Replacing a selection by a typed character is two groups, the
+  removal and the typing, as in v1.1. Beginning a group ends an open one, undo and redo close
+  an open group first, and a group without changes is dropped. A change of no bytes (an empty
+  replacement, or one by identical text) is no change: it records nothing and keeps redo. It
+  keeps at most `EDITOR_HISTORY_STEPS` groups and `EDITOR_HISTORY_BYTES` of removed and
+  inserted text in LF form, counting undo, redo and the open group, and drops the oldest
+  groups first; a group that alone exceeds the byte bound is not kept, and then no older group
+  is either. `.` repeats from a recipe that the editor keeps (the command, its count and its
+  inserted text), not from the history, where the group may have been dropped. One unnamed register holds what was deleted or yanked; the
   editor does not touch the system clipboard.
 
 **Vim keys** (the default; `[ui] vim = false` turns them off). The editor opens in Normal mode.
@@ -4498,16 +4549,16 @@ This is the least set of D34, and all of it works with counts:
 | Normal | `h` `j` `k` `l`, arrows | left, down, up, right; `h` and `l` stay in the line |
 | | `w` `b` `e` | next word start, previous word start, word end; a word is a run of letters, digits and `_`, or a run of other non-blank characters |
 | | `0` `^` `$`, `Home` `End` | line start, first non-blank character, line end |
-| | `gg` `G`, N`G` | first line, last line, line N |
+| | `gg` `G`, N`G` | first line, last line (the empty line after a final break included), line N |
 | | `PgUp` `PgDn` | a page up or down |
 | | `1`–`9`, then digits | a count for the motion or command that follows |
-| | `i` `a` `I` `A` `o` `O` | Insert before the cursor, after it, at the first non-blank, at the line end, on a new line below, above |
+| | `i` `a` `I` `A` `o` `O` | Insert before the cursor, after it, at the first non-blank, at the line end, on a new line below, above; `o` on the last line adds a break at its end and a line after it, also when the last line is empty |
 | | `x` | delete the character under the cursor |
-| | `dd` `cc` `yy` | delete, change, yank whole lines |
+| | `dd` `cc` `yy` | delete, change, yank whole lines; N`dd` is one range and one change; `dd` on the last line removes it with the break before it, and on the only line empties it |
 | | `D` `C` | as `d$`, `c$` |
 | | `d` `c` `y` + motion | delete, change or yank over the motion (`dw`, `d$`, `c2w`, `dG`, `d/word`); `cw` acts as `ce`, as in vim |
 | | `d` `c` `y` + object | `iw` the word, `aw` the word with its following blanks; `i"`, `i'`, `` i` `` inside quotes on the line; `i(`, `i)`, `ib` inside parentheses, across lines; `ip` the paragraph |
-| | `p` `P` | put the register after or before the cursor; whole lines go below or above |
+| | `p` `P` | put the register after or before the cursor; whole lines go below or above, as one insertion: below a line, a break at its end and then the lines; above, the lines each followed by a break at its start |
 | | `u` `Ctrl-R` | undo, redo |
 | | `.` | repeat the last change with its inserted text; a new count replaces its count |
 | | `v` `V` | Visual, Visual line |
@@ -5651,14 +5702,27 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   implement `Debug`; the scope table maps each row of §5.7. `tests/profile.rs` (WP-103) checks the `opt-level = 3` overrides of §3. No test
   measures time.
 * **Editor core** (`noted-tui/src/editor/`, module tests; no terminal, store or clock):
-  * WP-108a: `Buffer::new(t).text() == t` (proptest, CR, LF, CR LF, NUL, no final break);
-    history groups of §9 (typed run, deletion run, a movement ends a run, a selection replace
-    is two groups); undo and redo; the bounds `EDITOR_HISTORY_STEPS` and `EDITOR_HISTORY_BYTES`;
-    a paste turns CR LF and CR into LF;
+  * WP-108a: `Buffer::new(t).text() == t` (proptest, CR, LF, CR LF, NUL, with and without a
+    final break); `"a\n"` has two lines and `""` one, and the last break is deleted, inserted
+    and undone through ordinary ranges; `clamp` (a missing line, a column past the end, a
+    column inside a character), `end`, `is_empty`, `Pos::advance` and `normalize_paste`;
+    `slice` and `replace` with unordered and out-of-range endpoints; equality ignores the
+    revision; an empty or identical replacement keeps the revision, records nothing and keeps
+    redo; `first_changed` (every line below the answer as it was at `since`, `None` when no
+    line differs); through a driver, the history groups of §9 (typed run, deletion run, a
+    selection replace is two groups), `begin` ending an open group, undo and redo closing one,
+    a group without changes dropped, undo's cursor the one given to `begin` and redo's the end
+    of the group's last change; the bounds `EDITOR_HISTORY_STEPS` and `EDITOR_HISTORY_BYTES`
+    counting undo, redo and the open group, and a group over the byte bound dropping every
+    older one;
   * WP-108b: every motion, range and text object of the vim table, with counts, on text with
-    wide characters, tabs and control characters (cursor to cell by display width);
+    wide characters, tabs and control characters (cursor to cell by display width), and on a
+    text whose last line is the empty line after a final break; a count of 1000 gives one
+    range;
   * WP-108c: a table-driven test with a row for every entry of both key tables of §9 (start
-    text and cursor, keys, expected text, cursor, mode and register): operators over motions,
+    text and cursor, keys, expected text, cursor, mode and register), with rows for `G`, `dd`,
+    `o` and `p` on the empty last line, `1000dd` undone by one `u`, a movement that ends a run
+    without vim (real keys), and `.` after its group was dropped from the history: operators over motions,
     `.`, Visual, search, the `:` commands, digits as counts and as text; `Editor::key` with a
     page of 10 and of 30 rows moves by that page;
   * WP-108d: `HighlightCache` after any edit equals a fresh run (proptest); an edit near the

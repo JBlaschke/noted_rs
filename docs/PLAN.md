@@ -1240,10 +1240,14 @@ wave 5 · After: WP-102c
 * Owns: `noted-tui/src/editor/{buffer,history}.rs`; `noted-tui/src/editor/mod.rs` with only
   `pub mod buffer; pub mod history;`; the line `pub mod editor;` in `noted-tui/src/lib.rs`;
   `EDITOR_HISTORY_STEPS` and `EDITOR_HISTORY_BYTES` in `noted-core/src/limits.rs`
-* Do: `Buffer` with the line rule of §9 "Editor" (the bytes kept: CR, LF, CR LF, NUL, no final
-  break), `revision` and `first_changed`; `History` with the groups of §9 "History" within
-  `EDITOR_HISTORY_STEPS` and `EDITOR_HISTORY_BYTES`; the paste rule. No terminal, store or
-  clock.
+* Do: `Buffer` with the line rule of §9 "Bytes kept" (the text split at its break, no
+  final-break flag: CR, LF, CR LF, NUL), the public items of §5.6 `editor/buffer.rs`
+  (`Pos::advance`, `end`, `clamp`, `is_empty`, `normalize_paste`, clamped and ordered `slice`
+  and `replace`, equality without the revision), a `revision` that rises only on a change of
+  bytes, and `first_changed` by its rule; `History` of §5.6 with `edit`, `is_open`,
+  `can_undo`, `can_redo` and the groups and bounds of §9 "History" within
+  `EDITOR_HISTORY_STEPS` and `EDITOR_HISTORY_BYTES`. The grouping is tested through a driver;
+  "a movement ends a run" is WP-108c's. No terminal, store or clock.
 * Accept: the case WP-108a of §11 "Editor core" in full.
 
 **WP-108b — TUI editor core: motions and text objects** · Tier **M** · wave 3 · After: WP-108a
@@ -1253,14 +1257,18 @@ wave 5 · After: WP-102c
   merged before WP-101a starts (which keeps it, as it keeps WP-108a's files); a WP-108b that
   is not merged by then waits for wave 3 and owns only `motion.rs`.
 * Do: `motion`, `range` and `object` of §5.6 for every motion, range and text object of the
-  vim table of §9, with counts, by display width.
+  vim table of §9, with counts (a count makes one range), by display width, stepping by
+  `Buffer::line` and char boundaries; the empty last line after a final break is a line like
+  any other.
 * Accept: the case WP-108b of §11 "Editor core" in full.
 
 **WP-108c — TUI editor core: the modal grammar** · Tier **H** · wave 8 · After: WP-108b
 * Owns: `noted-tui/src/editor/{mod,vim}.rs`
 * Do: `Editor` of §5.6: both key tables of §9 ("Vim keys" and "Without vim"), operators over
-  motions and text objects, `.`, Visual, search, the `:` commands, the register, digits as
-  counts and as text, and the page keys by the `page` that `Editor::key` is given.
+  motions and text objects, `.` from a recipe the editor keeps, Visual, search, the `:`
+  commands, the register, digits as counts and as text, and the page keys by the `page` that
+  `Editor::key` is given. Every change goes through `History::edit` (`1000dd` is one range and
+  one `edit`; a linewise put one insertion); without vim the editor ends a run on a movement.
 * Accept: the case WP-108c of §11 "Editor core" in full: a table with a row for every entry of
   both key tables.
 
@@ -1268,7 +1276,8 @@ wave 5 · After: WP-102c
 WP-108a
 * Owns: `noted-tui/src/editor/highlight.rs`
 * Do: `HighlightCache` of §5.6 over `DocState`: it works up to the line asked for, keeps the
-  unchanged start and end after an edit, stops where the state meets the stored one, spends
+  unchanged start and end after an edit (one cache per buffer: `first_changed` holds only along
+  one buffer's edits), stops where the state meets the stored one, spends
   the budget per line (a line over `max_line` as a completed plain line at a bounded cost; a
   fence line among them still changes the fence state) and checks the deadline between
   lines, so the step bounds the lines begun and a draw highlights at most one line past it.
@@ -1483,7 +1492,9 @@ WP-111c
 * Do: §9 "Editor" in full on the core of WP-108a … WP-108d: drawing by display width, the
   status line, vim from `Shared::vim`, highlighting from `HighlightCache` within
   `step_budget`, the preview of §9 "Preview" (split from 100 columns, `F2`, cached off
-  `update`), every `TextTarget` with its saving rules, and the rules of v1.1 that stay.
+  `update`), every `TextTarget` with its saving rules, and the rules of v1.1 that stay. Unsaved
+  means `text()` differs from the bytes loaded or last saved; a new `HighlightCache` whenever
+  the editor loads another text.
 * Accept: the case WP-116 of §11 "TUI" in full: among others the preview open by default at
   100 columns and following the text after a pause, never an older revision; tokens coloured
   while typing, plain past the step budget, a nested fence as `DocState` reads it; T1 Okta's
