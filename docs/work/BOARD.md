@@ -41,6 +41,12 @@ For each WP whose dependencies are merged:
 
 At most four WPs run at once (each worktree has its own `target/`). Nothing is pushed.
 
+Count the final summary of each Cargo test target once. Some crash and concurrency tests
+start their own test executable; its filtered summary is printed inside the parent test.
+Earlier M9 reports counted those invocations too. The distinct totals for the skeleton
+(`c87b453`), wave 3 (`7c54f1b`) and tracker layout (`c20f9e4`) are **710, 749 and 757
+passed**, respectively, each with **0 failed and 4 ignored**.
+
 For the minimum-version build on this Mac, set `tc=$(rustup run 1.88.0 rustc --print sysroot)`
 and run `PATH="$tc/bin:$PATH" RUSTC="$tc/bin/rustc" "$tc/bin/cargo" build --workspace --locked`.
 Check the `rustc` version recorded in the target directory's `.rustc_info.json`. Selecting
