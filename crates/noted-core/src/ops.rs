@@ -295,8 +295,12 @@ fn prepare(
     validate_item(item)?;
     let expected = old.map(|(_, hash)| hash);
     let original = old.map(|(item, _)| item);
-    if let Some(todo) = &item.todo {
-        check_stages(original.and_then(|i| i.todo.as_ref()), todo)?;
+    if let Some(todo) = &mut item.todo {
+        let previous = original.and_then(|i| i.todo.as_ref());
+        if let Some(previous) = previous {
+            clear_removed_stage_needs(previous, todo);
+        }
+        check_stages(previous, todo)?;
     }
     if let Some(original) = original
         && original.tags != item.tags
@@ -353,6 +357,39 @@ fn prepare(
         writes.push(write_doc(path, expect, bytes)?);
     }
     Ok(writes)
+}
+
+fn clear_removed_stage_needs(old: &Todo, new: &mut Todo) {
+    fn id(stage: &Stage) -> &str {
+        &stage.id
+    }
+    if old.stages.iter().map(id).eq(new.stages.iter().map(id)) {
+        return;
+    }
+    let mut removed: BTreeSet<_> = old.stages.iter().map(id).collect();
+    for stage in &new.stages {
+        removed.remove(stage.id.as_str());
+    }
+    if removed.is_empty() {
+        return;
+    }
+
+    // Match carriers by id, taking the first old row just as check_change does.
+    let mut previous = BTreeMap::new();
+    for stage in &old.stages {
+        previous.entry(&stage.id).or_insert(stage);
+    }
+    for stage in &mut new.stages {
+        if let Some(before) = previous.get(&stage.id) {
+            let inherited: BTreeSet<_> = before
+                .needs
+                .iter()
+                .filter(|id| removed.contains(id.as_str()))
+                .collect();
+            // Leave a newly added reference to a missing stage for the transition check.
+            stage.needs.retain(|id| !inherited.contains(id));
+        }
+    }
 }
 
 fn check_stages(old: Option<&Todo>, new: &Todo) -> Result<(), OpError> {

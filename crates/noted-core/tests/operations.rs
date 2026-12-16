@@ -55,6 +55,131 @@ fn log(s: &Store, id: &ItemId) -> Vec<u8> {
 }
 
 #[test]
+fn editor_removal_clears_only_inherited_needs_before_checking_the_final_todo() {
+    use noted_core::Stage;
+    for reparent in [false, true] {
+        let (_dir, store, index) = fixture();
+        let id = index.roots()[2];
+        let path = DocPath::item(&id);
+        let (mut original, _) = load_item(&store, &id).unwrap();
+        let stages = &mut original.todo.as_mut().unwrap().stages;
+        let removed = stages[0].id.clone();
+        let mut dependent = Stage::new("Dependent");
+        dependent.id = "second".into();
+        dependent.needs = vec![removed.clone(), "absent".into()];
+        let mut peer = Stage::new("Peer");
+        peer.id = "third0".into();
+        stages.extend([dependent, peer]);
+        fs::write(store.dir().join(path.as_str()), original.to_bytes()).unwrap();
+        raise_schema(&store, ACTOR).unwrap();
+        store.reconcile().unwrap();
+
+        let (mut draft, hash) = load_item(&store, &id).unwrap();
+        draft.todo.as_mut().unwrap().stages.remove(0);
+        if reparent {
+            draft.parent = Some(index.roots()[0]);
+        }
+        let save =
+            |item: &noted_core::Item| save_edited_item(&store, &id, &item.to_bytes(), hash, ACTOR);
+        let before = store.preview_snapshot().unwrap();
+        // Neither a surviving carrier nor a new one may introduce a formerly valid id
+        // in the same draft that removes its target. A completely unknown id is invalid too.
+        for (new_carrier, missing) in [
+            (false, removed.as_str()),
+            (true, removed.as_str()),
+            (false, "typo"),
+        ] {
+            let mut invalid = draft.clone();
+            let stages = &mut invalid.todo.as_mut().unwrap().stages;
+            if new_carrier {
+                stages.push(Stage::new("New"));
+            }
+            let carrier = stages.last_mut().unwrap();
+            carrier.needs.push(missing.into());
+            let key = format!("todo.stages[{}].needs", carrier.id);
+            assert!(
+                matches!(save(&invalid),Err(OpError::Invalid(problems)) if problems[0].key == key)
+            );
+            assert_eq!(store.preview_snapshot().unwrap(), before);
+        }
+
+        let history = log(&store, &id);
+        let mut expected_events = Vec::new();
+        if reparent {
+            // Removing the only effective prerequisite also releases the wait in this save.
+            draft.todo.as_mut().unwrap().stages[0].status = StageStatus::InProgress;
+            expected_events.push(EventKind::Stage {
+                stage: "second".into(),
+                from: StageStatus::NotStarted,
+                to: StageStatus::InProgress,
+            });
+            expected_events.push(EventKind::Moved {
+                parent: draft.parent,
+            });
+        }
+        let change = save(&draft).unwrap().unwrap();
+        let (saved, new_hash) = load_item(&store, &id).unwrap();
+        assert_eq!(change.path, path);
+        assert_eq!(change.hash, Some(new_hash));
+        draft.todo.as_mut().unwrap().stages[0].needs = vec!["absent".into()];
+        draft.updated = saved.updated;
+        assert_eq!(saved, draft);
+        let after_history = log(&store, &id);
+        let appended = after_history.strip_prefix(history.as_slice()).unwrap();
+        assert_eq!(
+            appended.iter().filter(|&&b| b == b'\n').count(),
+            expected_events.len()
+        );
+        assert_eq!(
+            events::parse(appended)
+                .into_iter()
+                .map(|e| e.kind)
+                .collect::<Vec<_>>(),
+            expected_events
+        );
+        let mut expected = before;
+        expected.head += 1;
+        expected.docs.insert(path, new_hash);
+        if reparent {
+            expected.head += 1;
+            expected
+                .docs
+                .insert(DocPath::events(&id), Hash::of(&after_history));
+        }
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+    }
+}
+
+#[test]
+fn deleting_a_duplicate_row_keeps_needs_for_the_id_still_present() {
+    let (_dir, store, index) = fixture();
+    let id = index.roots()[2];
+    let path = DocPath::item(&id);
+    let (mut original, _) = load_item(&store, &id).unwrap();
+    let stages = &mut original.todo.as_mut().unwrap().stages;
+    let mut duplicate = stages[0].clone();
+    duplicate.name = "Remaining prerequisite".into();
+    let mut carrier = noted_core::Stage::new("Dependent");
+    carrier.id = "second".into();
+    carrier.needs.push(duplicate.id.clone());
+    stages.extend([carrier, duplicate]);
+    fs::write(store.dir().join(path.as_str()), original.to_bytes()).unwrap();
+    raise_schema(&store, ACTOR).unwrap();
+    store.reconcile().unwrap();
+    let mut before = store.preview_snapshot().unwrap();
+    let (mut draft, hash) = load_item(&store, &id).unwrap();
+    draft.todo.as_mut().unwrap().stages.remove(0);
+    save_edited_item(&store, &id, &draft.to_bytes(), hash, ACTOR)
+        .unwrap()
+        .unwrap();
+    let (saved, saved_hash) = load_item(&store, &id).unwrap();
+    assert_eq!(saved.todo, draft.todo);
+    before.head += 1;
+    before.docs.insert(path, saved_hash);
+    assert_eq!(store.preview_snapshot().unwrap(), before);
+}
+
+#[test]
 fn shared_stage_lock_checks_final_status_by_id_and_reports_names() {
     use noted_core::Stage;
     let (_dir, s, index) = fixture();
