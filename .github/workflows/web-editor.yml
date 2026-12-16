@@ -1,0 +1,23 @@
+name: Check vendored editor
+on:
+  pull_request:
+    paths:
+      - tools/web-editor/**
+      - crates/noted-server/assets/editor.js*
+      - THIRD_PARTY_NOTICES
+  push:
+    paths:
+      - tools/web-editor/**
+      - crates/noted-server/assets/editor.js*
+      - THIRD_PARTY_NOTICES
+permissions:
+  contents: read
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: tools/web-editor/package.json
+      - run: tools/web-editor/refresh.sh --check

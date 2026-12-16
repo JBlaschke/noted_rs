@@ -29,8 +29,5 @@
 @media (min-width: 900px) {
   .item-columns { grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows: min-content 1fr; }
   .item-main { grid-column: 1; grid-row: 1 / 3; }
-  .item-stages, .attributes { grid-column: 2; }
+  .attributes { grid-column: 2; }
 }
-
-.todo-comparison { max-width: 46rem; }
-[data-comparison] { margin: 0 0 1rem; }

@@ -1,0 +1,33 @@
+schema = 2
+id = "01M8RQKQG00000000000000000"
+name = "Cluster board"
+
+[todo]
+default_workflow = "simple"
+
+[archive]
+max_bytes = 52428800
+command = []
+
+[board]
+columns = ["todo", "doing", "blocked", "done"]
+
+[labels.blocked]
+color = "#d73a4a"
+description = "Waits for something outside"
+
+[labels.doing]
+color = "#fbca04"
+description = "In progress"
+
+[labels.done]
+color = "#0e8a16"
+description = "Finished"
+
+[labels.hpc]
+color = "#1d76db"
+description = "High-performance computing"
+
+[labels.todo]
+color = "#c5def5"
+description = "Not started"

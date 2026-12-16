@@ -1,0 +1,7 @@
+/* Stub of WP-101c: WP-113a fills in this file. */
+@media (min-width: 900px) {
+  .item-stages { grid-column: 2; }
+}
+
+.todo-comparison { max-width: 46rem; }
+[data-comparison] { margin: 0 0 1rem; }
