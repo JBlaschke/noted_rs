@@ -120,7 +120,7 @@ it is merged and the gates pass on `main`.
 | ahead | WP-103 A#medium (Sonnet#high, merged) · WP-108a Sonnet#high (S#high, merged) · WP-108b A#medium (initial review Sonnet#high; closure S#high, merged) |
 | 1 | WP-101a² A#high (S#high, merged) |
 | 2 | WP-101b² A#high (S#high, merged) · WP-101c² A#high (S#high, merged) |
-| 3 | WP-102a² A#high (S#high, in review) · WP-102b² A#high (S#high, fix in review) · WP-108d A#high (merged) |
+| 3 | WP-102a² A#high (S#high, review fix) · WP-102b² A#high (S#high, merged) · WP-108d A#high (merged) |
 | 4 | WP-102c² A#high (S#high) · WP-104 A#high · WP-105 A#medium · WP-106a² A#xhigh (S#high) |
 | 5 | WP-106b² A#xhigh (S#high) · WP-107a² A#high (S#high) · WP-107b² A#high (S#high) · WP-107c² A#high (S#high) |
 | 6 | WP-106c² A#xhigh (S#high) · WP-110a A#high · WP-110c² A#medium (S#high) · WP-111a A#high |
@@ -157,6 +157,12 @@ Notes for M9 dispatch prompts:
   must fail even though both lists have 33 entries. Compare distinct IDs on each side of the
   transition, and assert the exact paths written. A raw stored list can still have both the
   repeat and the over-limit diagnostics.
+* **WP-106a:** the formats review reproduced two losses in the pending merge code. F-2: a
+  laptop renames a stage with an existing need; the phone edits its note; the merge must
+  keep the need and both edits. F-3: in a structural log merge, an invalid `labels` record
+  is a malformed **known** type. With the same id and timestamp it must not displace the
+  valid record; keep the invalid bytes in the opaque tail. Exercise both an empty delta and
+  an invalid name. Preserve ordinary future event types and the raw shortcuts.
 * Disk: about 30 GB free. A worktree's `target/` is removed when its package is merged; no
   `--release` build outside WP-119.
 
@@ -268,6 +274,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | Date | Decision |
 |---|---|
+| 2026-12-16 | **WP-102b merged at `a3b13b9`.** Sol closed G-1 at `bd495e3`: 33 copies replaced by 33 distinct needs is refused; repeat-only growth, unchanged damage and independently repaired edges pass. The reviewed branch preserved all 714 listed skeleton tests, adding 12; it passed 727 tests, the merge with 108d passed **733** (4 ignored each), fmt, locked Clippy and rustdoc. The merged code also built offline with Rust 1.88. The clean worktree was removed, with branch and logs retained. Sol returned WP-102a for one event-reader fix (F-1, invalid label names); two failures in the schema-2 merge still belong to WP-106a (F-2/F-3 above). The v1.1 binary built from `8816edc`, in `target/m9-wave3/compat/8816edc/`, matched the formats candidate on 38 CLI reads and kept typed rank through alternating title edits. |
 | 2026-12-16 | **WP-108d merged at `608a936`.** Branch and merge both passed fmt, locked Clippy, rustdoc and 721 tests (4 ignored). All 714 listed skeleton tests survived; six cache tests were added. On 480 edit bursts with LF and CRLF, 2,400 viewport requests (1,013 budget deferrals) agreed with a fresh parser, and 424 bounded draws reached the last requested line. The 900 KiB case reached highlighted Rust after a 150 KiB line on the second draw. The clean worktree was removed; `wp/108d` and the independent probe in `target/m9-wave3/` remain. WP-102a `111f663` and the WP-102b fix `bd495e3` are with independent Sol reviewers. |
 | 2026-12-16 | Sol returned WP-102b `1837af3` for one transition bug: 32 distinct prerequisites plus a repeat were refused, while replacing 33 copies of one with 33 distinct prerequisites was allowed. The fix compares distinct submitted IDs, including retained unresolved ones, on both sides; diagnostics still count raw entries. The same review verified iterative SCCs on a 50,000-stage cycle, ordered waits on 4,096 four-stage graphs and list-order shortest cycle witnesses. |
 | 2026-12-16 | **Wave 3 started from `c87b453` after the combined gates passed.** Three Astra#high worktrees run in parallel: `wp/102a` for formats and schema 2, `wp/102b` for pure stage dependency semantics, `wp/108d` for incremental TUI highlighting. Independent Sol reviews follow 102a and 102b. The hand-authored v1.2 fixture is Git tree `5a578601d5a2`; 102a reports any canonicalization by path. |
