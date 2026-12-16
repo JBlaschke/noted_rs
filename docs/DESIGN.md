@@ -665,16 +665,19 @@ needs = ["okta", "slurm"]
 ```
 
 * The keys of a template stage, in written order: `id`, `name`, `needs`, `description`.
+  `needs` is written sorted bytewise and without repeats, as in an item.
 * `id` is a slug (§4.1) of at most 32 characters, unique in the file. It is optional; a stage
   that another stage needs must have one. `needs` lists ids of the same file. The op that
   first sets `needs` in a workflow gives every stage without an id a fresh `id::short_id`;
   after that, a stage added to that workflow gets one too. Other edits leave a workflow
-  without ids as it is, so it stays readable by v1.1.
+  without ids as it is, so it stays readable by v1.1. The workflow editors address a stage
+  by its id where it has one (§5.4 `StageDescription`).
 * Unlike an item, a workflow is checked strictly: an unknown or repeated id in `needs`, a stage
   that needs itself, a cycle, a repeated `id` or more than 32 needs make `Workflow::parse` fail
-  with `FormatError::Field` (key `stages[N].needs` or `stages[N].id`, N from 0). A merge never
-  makes such a file: a merged workflow that `Workflow::parse` rejects takes the remote bytes
-  and parks the local ones (§7.3).
+  with `FormatError::Field` (key `stages[N].needs` or `stages[N].id`, N from 0). Such a file is
+  in the first class of §4.2 (refused on every write and transfer). A merge never makes one: a
+  merged workflow that `Workflow::parse` rejects, a cycle included, takes the remote bytes and
+  parks the local ones (§7.3).
 * `Workflow::instantiate` gives every stage a fresh `id::short_id`, maps `needs` from template
   ids to the new ids, copies `description` into the stage's `note` (D30) and sets every status
   to `not_started`. The template ids are not stored in the todo.
@@ -736,18 +739,26 @@ description = "Not started"
 ```
 
 * `StoreConfig::to_bytes` writes `schema`, `id`, `name`, `[todo]`, `[archive]`, then `[board]`
-  when it has columns, then one `[labels.NAME]` table per defined label in alphabetical order
-  of NAME, each with `color`, then `description` when present.
-* `[board] columns`: label names (`is_tag`), no repeats. A column label need not be defined.
-* `[labels.NAME]`: NAME is a label name (`is_tag`). `color` is required, `#` and six hex
-  digits; it is read in either case and written in lower case. `description` is optional, one
-  line, at most `MAX_LABEL_DESCRIPTION_CHARS` (200) characters.
+  when it has columns, then one `[labels.NAME]` table per defined label in bytewise order
+  of NAME, each with `color` when present, then `description` when present. A definition
+  with neither is written as an empty table.
+* `[board] columns`: label names (`is_tag`), no repeats. A column label need not be defined
+  or carried (a *column-only* label).
+* `[labels.NAME]`: NAME is a label name (`is_tag`). `color` is optional, `#` and six hex
+  digits; it is read in either case and written in lower case; a label without one is drawn
+  neutral. `description` is optional, one line, at most `MAX_LABEL_DESCRIPTION_CHARS` (200)
+  characters.
 * A config that breaks one of these rules fails `StoreConfig::parse` with `FormatError::Field`
   (key `board.columns`, `labels.NAME.color`, …), like an unknown key: the file is small and
   hand-written, and a merge never makes such a file (§7.3). The counts `MAX_LABELS` (64) and
   `MAX_BOARD_COLUMNS` (16) are checked by `ops` when they write, not when a file is read.
-* A schema 1 `noted.toml` may hold these tables too (a v1.2 binary reads them whatever the
-  schema says); the op that writes the first of them sets `schema = 2` (D37, §4.7).
+* `schema` must lie in `MIN_SCHEMA ..= SCHEMA` (1 ..= 2). `StoreConfig::parse` refuses any
+  other value, and `Store::open` reports it as `StoreError::Schema` (as v1.1 did for anything
+  but 1).
+* A schema 1 `noted.toml` that holds these tables (a hand edit) is read as it is; the store is
+  then *inconsistent* (§4.7): doctor reports it, `noted doctor --fix` raises it to schema 2,
+  and sync refuses it until then. An op that writes the first of the tables sets `schema = 2`
+  in the same write (D37).
 
 ```toml
 # .noted/local.toml — this device only
@@ -767,7 +778,8 @@ vim   = true            # v1.2: vim keys in the TUI editor (D34); default true
 User-wide defaults live in `<config dir>/noted/config.toml` (`default_store`, `[ui]`).
 Precedence: flag > environment (`NOTED_STORE`, `NOTED_CONFIG`) > `.noted/local.toml` > user
 config > built-in default. **Changed (v1.2):** `[ui] vim` follows the same order (there is no
-flag); the browser keeps its own choices (D35). Store discovery: `--store`, `NOTED_STORE`, the
+flag); the browser keeps its own choices (D35). A v1.1 binary refuses `[ui] vim` as an unknown
+key in either file, whatever the store's schema; the upgrade note of §4.7 says so. Store discovery: `--store`, `NOTED_STORE`, the
 nearest ancestor of the working directory that holds a `noted.toml`, then `default_store`.
 
 ### 4.6 JSON files
@@ -802,41 +814,111 @@ Event types (`events::EventKind`); the keys of a type follow `id`, `at`, `actor`
 | `moved` | `parent` (item id, or `null` for the root) | the item gets another parent; reordering among siblings writes no event |
 | `archived` | `resource` (resource id) | a resource gets an archived copy |
 | `comment` | `text` | a remark is added to the log |
-| `labels` | `added`, `removed` (arrays of label names, sorted) | **v1.2:** `ops::set_labels` or `ops::move_card` changes the item's labels; renaming or deleting a label in every item (§6) writes none |
+| `labels` | `added`, `removed` (arrays of label names, sorted bytewise; at least one of them not empty) | **v1.2:** an op changes the labels of an existing item |
+
+**Changed (v1.2):** the `labels` event. Every op that changes the label set of an existing
+item appends exactly one `labels` event to that item's log in the same batch, whichever op it
+is: `set_labels`, `move_card` between columns, `update_item` or `save_edited_item` with other
+tags, and `rename_label`/`delete_label`, which append one to each carrier they change. An op
+that leaves the set as it was (a reorder within a column, an edit of other fields, a label
+added that the item already carries) appends none, and creating an item appends only
+`created`. In the `events` model it is `EventKind::Labels { added, removed }` (§5.2).
 
 Readers skip unknown types and lines that do not parse. An item needs no event log: a missing
-file is an empty log. A v1.1 binary skips `labels` events, so they need no new schema.
+file is an empty log. A v1.1 binary skips `labels` events, so they need no new schema; an
+event log is moved by sync as raw bytes, so a record that one binary does not know survives.
 
 ### 4.7 Compatibility (v1.2)
 
 * **Versions.** `config::SCHEMA` becomes 2; a v1.2 binary reads stores of schema 1 and 2
-  (`config::MIN_SCHEMA = 1`). The sync protocol stays 1 (`proto::PROTOCOL`) and `/api/v1` does
-  not change. `proto::Info` gains `max_schema`, the highest schema the server's binary reads
-  (`#[serde(default)]`, read as 1 when absent). `config::SCHEMA` is the schema of
-  `noted.toml` alone: a blob description keeps `"schema":1` (§4.6) and the files under
-  `.noted/` keep theirs, so the archiver writes 1 and `BlobMeta::parse` accepts 1 where v1.1
-  used `config::SCHEMA` for both; no byte changes.
-* **Nothing is rewritten on open.** Opening, reconcile, indexing, reading, `doctor` without a
-  fix, rendering a page and syncing never change a file to raise the schema or to add the new
-  keys. A file changes only when an op changes it, and then it is written in the schema 2
+  (`config::MIN_SCHEMA = 1`). The sync protocol stays 1 (`proto::PROTOCOL`), and `/api/v1`
+  keeps its routes and bodies. `proto::Info` keeps `schema`, the **actual** schema of the
+  server's `noted.toml`, and gains `max_schema`, the highest schema the server's binary reads
+  (`#[serde(default = "one")]`: a v1.1 server, which does not send it, counts as 1).
+  `config::SCHEMA` is the schema of `noted.toml` alone: a blob description keeps
+  `"schema":1` (§4.6) and the files under `.noted/` keep theirs, so the archiver writes 1 and
+  `BlobMeta::parse` accepts 1 where v1.1 used `config::SCHEMA` for both; no byte changes.
+* **Schema 2 content.** A doc *needs schema 2* (`store::required_schema`, §5.3) when it is
+  `noted.toml` with a label definition or board columns, an item with a stage whose `needs`
+  is not empty or a stage or resource note with a line break, or a workflow with a stage `id`
+  or `needs`. Labels on items, `rank` and `labels` events do not: a v1.1 binary reads them as
+  tags, an unknown key it keeps and an unknown event it skips. A store is *consistent* when
+  no doc needs a schema above the one its `noted.toml` states.
+* **Nothing is rewritten on open.** Opening, reconcile, indexing, reading, `doctor` without
+  `--fix`, rendering a page and syncing never change a file to raise the schema or to add the
+  new keys. A file changes only when an op changes it, and then it is written in the schema 2
   canonical form, which for a file without the new keys is the schema 1 form byte for byte.
-* **When a store becomes schema 2.** The ops that write one of the things that a v1.1 binary
-  would misread raise `noted.toml` to `schema = 2` in the same batch (`Store::apply_batch`,
-  hash-checked): defining a label or setting board columns (`noted.toml`), giving a stage
-  `needs`, writing a note of several lines, and saving a workflow with stage ids or `needs`.
-  Labels on items, `rank` and `labels` events do not raise it: a v1.1 binary reads them as
-  tags, an unknown key and an unknown event. `noted init` writes schema 2.
+* **When a store becomes schema 2.** Every op that writes a doc that needs schema 2 into a
+  schema 1 store writes `noted.toml` with `schema = 2` in the same batch (`Store::apply_batch`,
+  hash-checked): defining a label, setting board columns, `board init`, giving a stage
+  `needs`, writing a note of several lines, saving a workflow with stage ids or `needs`, and
+  also the paths that reach such content indirectly: creating a todo from a workflow with
+  `needs` or with a described stage of several lines, `update_item`, and the whole-file saves
+  `save_edited_item` and `save_workflow`. They all use one helper (`ops` private, §5.4) that
+  asks `store::required_schema` of every doc the batch writes. `noted init` writes schema 2.
+  `noted doctor --fix` raises an inconsistent store (a hand edit put the content there); it
+  is the only way the schema rises without new content being written.
+* **Install rules.** Wherever a doc is installed into a store, by an op, `Store::write`
+  (server PUT, restore of a parked conflict), `Store::apply_batch` or `Store::install_pull`
+  (pull, fast-forward included), the store checks under its writer lock, against the
+  `noted.toml` that the same batch writes or else the one on disk:
+  * a `noted.toml` whose schema is below the current one is refused (`StoreError::SchemaDown`);
+  * a doc that needs schema 2 while that `noted.toml` states 1 is refused
+    (`StoreError::NeedsSchema`).
+
+  `merge3` keeps its raw-byte shortcuts (§7.3), so a merge may produce a lower `noted.toml`;
+  the install refuses it. A file that is already on disk is never refused for these rules:
+  reconcile records a hand edit as it is.
 * **A v1.2 binary with a schema 1 store** reads it as it is, shows no columns on the board
   (one Unsorted column, with the button of §10.2) and leaves it schema 1 until such an op.
-* **A v1.1 binary with a schema 2 store** stops at open with its own message (`StoreError::
-  Schema`, "the store has schema 2; this version of noted supports schema 1"). It cannot
-  reach the new keys, so it cannot bypass a stage lock or drop a label table.
-* **Sync.** A v1.2 client refuses, before any transfer, a remote whose `protocol` is not 1, a
-  remote store whose `schema` is above its own `SCHEMA`, and a local store whose schema is
-  above the remote's `max_schema` (`SyncError::Unsupported` names which; the message tells the
-  user to update the server). A v1.1 client of a v1.2 server syncs while the store is schema 1
-  and stops with its existing message once it is 2. A v1.2 server never writes schema 2 on its
-  own: only an op does, from a page or from a pushed `noted.toml`.
+  With an inconsistent store it reads and shows everything; `noted doctor` reports "PATH needs
+  schema 2 and noted.toml says 1", and sync stops before any transfer until `doctor --fix`.
+* **A v1.1 binary that opens a schema 2 store** stops at open with its own message
+  (`StoreError::Schema`, "the store has schema 2; this version of noted supports schema 1").
+* **A v1.1 process that was already open** (a TUI, a server, a long command) when the store
+  became schema 2 checked the schema only when it opened the store; nothing in v1.1 checks it
+  again before a write, and v1.1 cannot be changed. What it can and cannot do, from the v1.1
+  code (`8816edc`):
+  * Every read of `noted.toml` re-parses the file and fails with the schema message: the TUI's
+    refresh, creating a todo from the default workflow, archiving, and the server's `info`
+    (so its own sync clients stop with an error).
+  * Its strict checks refuse to write `noted.toml`, a workflow with stage ids, or an item with
+    a note of several lines, and its workflow parser refuses a workflow with ids: it cannot
+    drop a label table, the columns or a stage id.
+  * It can still change other items through its own ops. It keeps `rank`, `needs` and any
+    other unknown key and writes them back. It can start a stage that waits (it knows no lock),
+    change tags (so labels, without a `labels` event), and delete a stage that others need
+    (leaving a dangling need). Each result is a diagnostic of §4.2: readable, shown, listed by
+    doctor and repairable; nothing is lost.
+
+  Hence the **upgrade rule** (D37, Q10): stop every v1.1 process on a store, the server and
+  every TUI included, before a v1.2 feature is first used in it. The README carries the rule
+  together with the note that v1.1 refuses `[ui] vim` in `.noted/local.toml` and the user
+  config (§4.5). No fence against a running v1.1 process is built.
+* **Sync.** The client and the server both enforce the schema:
+  * A v1.2 client sends `Noted-Schema: 2` (its `config::SCHEMA`) on every request to
+    `/api/v1`, a clone included.
+  * A v1.2 server whose `noted.toml` states 2 refuses a request that lacks the header or states
+    less (the check is per request, before the handler touches the store):
+    `400 {"error":{"code":"schema_required","message":"this store has schema 2; update noted to sync it"}}`.
+    A v1.1 client reports it as a plain error and discards its checkpoint for a refused write,
+    as for any 400. A v1.1 write that passed the check while a raise commits can still land;
+    it has the effects of a v1.1 process above.
+  * The client refuses, before any transfer, a remote whose `protocol` is not 1 or whose
+    `schema` lies outside `MIN_SCHEMA ..= SCHEMA`, and a local store whose schema is above the
+    remote's `max_schema` (`SyncError::Unsupported`; the message says to update the server).
+    It also refuses, before any transfer, when a doc it would push (local hash differs from the
+    base) needs schema 2 while the local `noted.toml` states 1 (`SyncError::Inconsistent`,
+    whose message says to run `noted doctor --fix`).
+  * A push sends `noted.toml` before every workflow, item and log, and a stale `noted.toml`
+    push ends the round; a pull installs `noted.toml` before anything that needs it (§7.2).
+  * A v1.2 server never raises the schema on its own: only an op does, from a page, or a
+    pushed `noted.toml`.
+
+  The version matrix (§11): a v1.1 client and a v1.2 server sync while the server's store is
+  schema 1, and are refused once it is 2; a v1.2 client and a v1.1 server sync while the local
+  store is schema 1, and the client refuses once it is 2, even when the server's store is
+  still 1; a v1.2 client and server keep an untouched schema 1 store at schema 1.
 * **Fixtures.** The fixtures of v1.1 stay schema 1 and are read unchanged; `tests/fixtures/
   store-v12` is a schema 2 store with labels, columns, ranks, `needs`, a cycle as a hand edit
   leaves it, a dangling need and notes of several lines (§11).
@@ -946,7 +1028,8 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 //   HIGHLIGHT_MAX_LINE_BYTES (4 KiB), HIGHLIGHT_STEP_TIME (8 ms of editor highlighting per
 //   draw), EDITOR_HISTORY_STEPS (1000 undo steps), EDITOR_HISTORY_BYTES (4 MiB of text
 //   held for undo; the oldest steps go first), BOARD_COLUMN_CARDS (50 cards drawn per column
-//   on the dashboard's board)
+//   on the dashboard's board), GRAPH_MAX_NODES (200 stages and bend points in a drawn
+//   dependency graph, §4.3)
 ```
 
 ### 5.2 `noted-core`: model
@@ -1104,24 +1187,46 @@ added to a struct is shown with the struct's other fields left out (`..`).
 
 ```rust
 // todo.rs
-pub struct Stage { .., pub needs: Vec<String>, .. }       // after `status`; stage ids, sorted (§4.3)
+pub struct Stage { .., pub needs: Vec<String>, .. }       // after `status`; as read (order and repeats
+                                                          // kept for diagnose), written sorted (§4.2)
 pub struct Todo  { .., pub rank: Option<PosKey>, .. }     // after `due` (D31)
 impl Todo {
     pub fn next_stage(&self) -> Option<&Stage>;           // changed: skips waiting stages (§4.3)
     pub fn is_waiting(&self, stage: &str) -> bool;        // = !graph::waiting_for(..).is_empty()
 }
+impl Item { pub fn needs_schema_2(&self) -> bool; }      // a stage with needs, a note with a line break (§4.7)
 // `Stage::note` keeps its type; it is Markdown and may have several lines (D30).
 // `Item::normalize` also sorts and dedupes every `needs`, removes the final line breaks of
 // every stage and resource note and drops a note that is empty or only white space.
-// `Item::validate` also reports the `needs` problems of §4.2; it no longer reports a note of
-// several lines.
+// `Item::validate` reports what it reported in v1.1 except a note of several lines; it does
+// not report the `needs` diagnostics of §4.2 (they are `graph::diagnose`'s).
 
-// graph.rs (D29, D33): pure, no store
+// graph.rs (D29, D33): pure, no store. A stage id that several stages carry (a hand edit that
+// `validate` reports) names the first of them in list order.
 pub fn effective_needs<'a>(todo: &'a Todo, stage: &str) -> Vec<&'a str>;   // §4.3, in list order
 pub fn waiting_for<'a>(todo: &'a Todo, stage: &str) -> Vec<&'a Stage>;     // unfinished effective needs and,
-                                                                           // for a stage in a cycle, the cycle; list order
-pub fn cycles(todo: &Todo) -> Vec<Vec<String>>;           // each cycle's stage ids in list order; cycles by first member
-pub fn closes_cycle(todo: &Todo, stage: &str, needs: &[String]) -> Option<Vec<String>>;  // the cycle it would make
+                                                                           // for a stage in a cycle group, the
+                                                                           // rest of the group; list order
+pub fn cycle_groups(todo: &Todo) -> Vec<Vec<usize>>;      // §4.3: each group's stage indexes in list order;
+                                                          // groups by first member; linear in stages + needs
+pub enum Diagnostic {                                     // §4.2 class 2; stage ids as in the file
+    DanglingNeed { stage: String, need: String }, SelfNeed { stage: String },
+    RepeatedNeed { stage: String, need: String }, TooManyNeeds { stage: String, count: usize },
+    Cycle { stages: Vec<String> },                        // one per cycle group, ids in list order
+    StartedWhileWaiting { stage: String },                // a status other than not_started while waiting
+}
+pub fn diagnose(todo: &Todo) -> Vec<Diagnostic>;          // in list order of the stage, groups last
+pub enum Refusal {                                        // why `check_change` refuses (§4.3 "The lock")
+    Waiting { stage: String, waits_for: Vec<String> },    // ids of the unfinished needs, list order
+    UnknownNeed { stage: String, need: String },          // names no stage, or the stage itself
+    TooManyNeeds { stage: String },
+    Cycle { stages: Vec<String> },                        // the witness below
+}
+pub fn check_change(old: Option<&Todo>, new: &Todo) -> Result<(), Refusal>;   // old None = a new todo;
+                                                          // compares by stage id; first refusal in list order
+// The cycle witness: for the first new need, in list order of the needing stage S and then
+// of the needed stage T, that closes a cycle, the ids of S and of the shortest chain of needs
+// from T back to S, found breadth first with needs taken in list order.
 pub struct Layout { pub layers: Vec<Vec<Node>>, pub edges: Vec<Edge> }    // layer 0 first; rows top to bottom
 pub enum Node { Stage(usize), Bend(usize) }               // Copy; index into todo.stages, or into `edges`
 pub struct Edge {
@@ -1129,14 +1234,22 @@ pub struct Edge {
     pub bends: Vec<(usize, usize)>,                       // (layer, row) of each Bend, in layer order
     pub broken: bool,                                     // set aside to break a cycle; no bends
 }
-impl Layout { pub fn position(&self, stage: usize) -> (usize, usize); }   // (layer, row)
-pub fn layout(stages: &[Stage]) -> Layout;                // pure; the rule of §4.3
+impl Layout { pub fn position(&self, stage: usize) -> Option<(usize, usize)>; }   // (layer, row); None
+                                                          // for an index that is not a stage
+pub fn layout(stages: &[Stage]) -> Option<Layout>;        // pure; §4.3; None over GRAPH_MAX_NODES, decided
+                                                          // before the nodes are allocated
 
 // workflow.rs
 pub struct StageDef { pub id: Option<String>, pub name: String,
                       pub needs: Vec<String>, pub description: Option<String> }   // §4.4
+impl Workflow { pub fn needs_schema_2(&self) -> bool; }  // a stage with an id or needs (§4.7)
 // `Workflow::parse` checks the rules of §4.4; `instantiate` maps `needs` to the fresh ids and
 // copies `description` into `note`.
+
+// events.rs (§4.6)
+pub enum EventKind { .., Labels { added: Vec<String>, removed: Vec<String> } }   // after Comment;
+                                                          // serde "labels"; both sorted; `parse` skips a
+                                                          // record with both empty
 
 // label.rs (D27)
 pub struct Color(/* [u8; 3] */);          // Copy, Eq, Hash; Display "#rrggbb" lower case; FromStr "#" + 6 hex, any case
@@ -1148,7 +1261,7 @@ impl Color {
     pub fn contrast(&self, other: Color) -> f64;          // WCAG ratio, 1.0 ..= 21.0
     pub fn ink(&self) -> Ink;             // the higher contrast against this colour; a tie gives Black
 }
-pub struct LabelDef { pub color: Color, pub description: Option<String> }
+pub struct LabelDef { pub color: Option<Color>, pub description: Option<String> }   // None: drawn neutral
 pub struct BoardConfig { pub columns: Vec<String> }       // Default: no columns
 pub const DEFAULT_COLUMNS: [&str; 4] = ["todo", "doing", "blocked", "done"];
 pub fn default_labels() -> Vec<(String, LabelDef)>;       // the four definitions of §4.5, by name
@@ -1167,6 +1280,7 @@ impl StoreConfig {
 pub fn resolve_vim(local: &LocalConfig, user: &UserConfig) -> bool;      // §4.5 order; default true
 // `StoreError::Schema { found }` is now raised for a schema outside MIN_SCHEMA ..= SCHEMA; its
 // message names both ends: "the store has schema 3; this version of noted supports schemas 1 and 2".
+// `parse_config` in store/mod.rs makes that a range check (v1.1 compared with SCHEMA).
 ```
 
 ### 5.3 `noted-core`: store
@@ -1187,8 +1301,13 @@ pub enum StoreError {                     // not Clone
     BlobMismatch { expected: Hash, found: Hash },      // a blob does not have the hash it was announced with
     NotAStore(PathBuf),
     Schema { found: u32 },                             // noted.toml has a schema this binary does not know
+    // v1.2 (§4.7 "Install rules"); both are refused before anything changes:
+    NeedsSchema { path: DocPath },                     // PATH needs schema 2 and noted.toml states 1
+    SchemaDown { from: u32, to: u32 },                 // a noted.toml that would lower the schema
     Io(std::io::Error),                                // #[from]
 }
+pub fn required_schema(path: &DocPath, bytes: &[u8]) -> u32;   // v1.2: 2 when the doc parses and needs
+                                                               // schema 2 (§4.7), else 1; never fails
 
 pub struct Store { /* Arc */ }            // Send + Sync; cheap to clone
 impl Store {
@@ -1262,6 +1381,13 @@ Rules:
   atomically, appends the journal line and releases the lock. A write whose bytes equal the
   current file is accepted and journals nothing; it returns the newest change of that path.
 * `delete` with `Expect::Absent` is refused as `Stale` when the doc exists.
+* **Changed (v1.2):** what "validates" means is the first class of §4.2: parse, size, id and
+  path, `Item::validate`, the strict workflow and config parsers; the `needs` diagnostics are
+  not part of it (they no longer come from `validate`). Then `write`, `apply_batch` and
+  `install_pull` apply the two install rules of §4.7 under the writer lock, against the
+  `noted.toml` that the batch writes or else the one on disk, and refuse with `NeedsSchema` or
+  `SchemaDown` before changing any doc. Reconcile records whatever is on disk, as before.
+  `parse_config` accepts every schema in `MIN_SCHEMA ..= SCHEMA`.
 * `changes_since(n, limit)` returns, per path, only the newest change with `seq > n`, ordered by
   `seq`, at most `limit` and at most `limits::MAX_CHANGE_PAGE`.
 * `reconcile` compares every doc on disk with the newest journal entry for its path and journals
