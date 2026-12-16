@@ -1267,7 +1267,8 @@ WP-111b
   `noted-server/assets/js/item.js`, `noted-server/tests/stages.rs`
 * Do: §10.2 (v1.2) the "Stages" section of "Item page" drawn whole by `stage_controls`, with
   the tracker of `pages::graph::tracker` and the list when `layout` gives `None`; the stage
-  routes with the lock's answers; "Stage text and resource note pages" for the stage text;
+  routes with the lock's answers; "Stage text and resource note pages" for the stage text,
+  with `Layout::editor` and `editor_field`;
   §10.3 "Live stage entries" in `js/item.js`, with the hooks `data-stage-row`,
   `data-stage-summary`, `data-stage-form`, `data-stage-controls` and `data-tracker`.
 * Accept: the case WP-113a of §11 "Dashboard" in full: among others the tracker of T1 and T3

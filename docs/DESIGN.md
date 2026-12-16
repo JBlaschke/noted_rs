@@ -4672,8 +4672,9 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
   beside it, as the body form does; a 422 shows the reason. An empty text removes the note.
   A note that holds NUL is shown and sent as the body is (§4.2 rule 2, DATA-2): `\0` and `\\`
   in the field, `escaped_text=true` in the form, decoded by the body's codec
-  (`layout::submitted_text`, §5.6), so a NUL never turns into U+FFFD on a save or a preview. A browser save of
-  a changed note stores LF line breaks, as for the body.
+  (`layout::submitted_text`, §5.6), so a NUL never turns into U+FFFD on a save or a preview. A
+  browser save of a changed note stores LF line breaks, as for the body. Both pages set
+  `Layout::editor`.
 * **Activity timeline** (`pages::activity::timeline`). The item's events, newest first, under
   day headings ("Today", "Yesterday", "Monday 14 December 2026", in the server's time zone). An
   event is a row on a vertical line: an icon (a glyph, `aria-hidden`), the actor in bold, one
@@ -5212,7 +5213,7 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     `advance` 422 when every open stage waits; a reset to `not_started` allowed; needs saved and
     a cycle 422 with the witness; the stage text page (200, 404, save, 409 with typed and
     current text, 413/422 for a long text, empty removes, a note with NUL through
-    `escaped_text`); a note with a fenced `sh` block saved by the plain form, shown again
+    `escaped_text`, the editor field with `editor-glue.js` linked); a note with a fenced `sh` block saved by the plain form, shown again
     unchanged in the form and rendered with `syn-*` spans in the entry; the moved stage tests;
   * WP-113b (`tests/tree_items.rs`): the item page's sections in order and the sidebar with the
     attributes only; resource cards (rendered note, host, archive state, a local
