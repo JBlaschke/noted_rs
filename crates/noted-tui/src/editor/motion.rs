@@ -549,6 +549,19 @@ mod tests {
     }
 
     #[test]
+    fn literal_search_on_long_repeated_prefixes() {
+        let prefix = "a".repeat(1 << 20);
+        let b = Buffer::new(&format!("{prefix}界\n"));
+        let needle = format!("{}界", "a".repeat(4096));
+        for m in [SearchNext, SearchPrev] {
+            assert_eq!(
+                motion(&b, b.end(), m, usize::MAX, Some(&needle)),
+                pos(0, prefix.len() - 4096)
+            );
+        }
+    }
+
+    #[test]
     fn text_object_table() {
         for (text, p, o, expected) in [
             (" é_4!!  b", pos(0, 2), InnerWord, Some("é_4")),
