@@ -14,7 +14,7 @@ pub enum WorkState {
     Blocked,
     /// All stages are complete.
     Done,
-    /// Explicitly cancelled; omitted from board columns.
+    /// Explicitly cancelled.
     Cancelled,
 }
 

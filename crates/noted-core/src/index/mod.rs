@@ -69,7 +69,7 @@ pub struct TodoSummary {
     pub active: bool,
     /// Open with a blocked stage and none in progress.
     pub blocked: bool,
-    /// The name of the first stage that is neither done nor skipped.
+    /// The name of the next stage selected by [`crate::Todo::next_stage`].
     pub current_stage: Option<String>,
 }
 
@@ -158,12 +158,19 @@ impl Index {
         let todo = item.todo.filter(|_| item.kind == Kind::Todo).map(|t| {
             progress = t.progress();
             let state = t.derived_state();
+            let current = t.next_stage();
+            let waits_for = current
+                .filter(|stage| !stage.needs.is_empty())
+                .into_iter()
+                .flat_map(|stage| crate::graph::waiting_for(&t, &stage.id))
+                .map(|stage| stage.name.clone())
+                .collect();
+            let current_stage = current.map(|stage| stage.name.clone());
             TodoSummary {
-                // v1.1 adapter: WP-105 replaces this body.
-                rank: None,
-                waits_for: vec![],
+                rank: t.rank,
+                waits_for,
                 state,
-                current_stage: t.next_stage().map(|s| s.name.clone()),
+                current_stage,
                 active: state == TodoState::Open && progress.in_progress > 0,
                 blocked: state == TodoState::Open
                     && progress.blocked > 0
