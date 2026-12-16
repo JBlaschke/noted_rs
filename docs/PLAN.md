@@ -911,7 +911,7 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
 
 **WP-101b — Skeleton: routes, commands, TUI plumbing and the server test split** · Tier
 **H** · second review · wave 2 · After: WP-101a; beside WP-101c
-* Owns: `noted-server/src/app.rs` (the route table, `authorize_api`); in
+* Owns: `noted-server/src/app.rs` (the route table, `authorize_api`, `AppState::index_at_head`); in
   `noted-server/src/api.rs`, `require_schema`; in `noted-server/src/pages/`, the moves of §3
   between `{todos,stages,item,layout}.rs` and the handlers that the new routes name;
   `noted-server/tests/todos_workflows.rs` and the files it becomes,
@@ -925,6 +925,7 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
   * The routes of §7.1 and §10.2 (v1.2) in the route table, each new handler answering
     `layout::not_implemented`. `api::require_schema` with a body that passes every request on
     (adapter, WP-106b), put by `app::router` inside `auth::authorize_api`.
+    `AppState::index_at_head` for real: the cache of `index()`, refreshed, with its seq.
   * The moves of §3, each unchanged: the four stage handlers with their form types,
     `StageAnswer` and `stage_controls` from `pages/todos.rs` to `pages/stages.rs`;
     `version_fields` and the body codec (`escape_nuls`, `submitted_text`) to `pages/layout.rs`.
@@ -1125,12 +1126,16 @@ wave 5 · After: WP-102c
 **WP-107c — Ops: the board** · Tier **H** · second review · wave 5 · After: WP-102c, WP-105
 * Owns: `noted-core/src/ops/board.rs`, `noted-core/tests/ops_board.rs` (new)
 * Do: §5.4 (v1.2): `move_card`, which writes the item and, when its labels changed, its event
-  log, and nothing else; ranks by the gap rule, with `OpError::NoRank` naming both neighbours
-  where no rank fits, and `Stale` for a changed card, `noted.toml` or anchor; `set_columns`;
-  `board_init` by the rules of "Bulk ops".
+  log, and nothing else; a move is an intent (card hash, `noted.toml` hash, anchor id) planned
+  from the given index and seq, with the head and the neighbours checked in the batch and a
+  new plan from the store when the head moved, at most `MAX_PLAN_ATTEMPTS`; ranks by the gap
+  rule, with `OpError::NoRank` where no rank fits, and `Stale` for a changed card, a changed
+  `noted.toml` or an anchor that left the column; `set_columns`; `board_init` by the rules of
+  "Bulk ops".
 * Accept: the case WP-107c of §11 "Ops" in full: among others the exact paths written, tied
-  ranks with `NoRank`, an anchor that moved or left the column, and `CardSlot::Rank` restoring
-  a rank exactly.
+  ranks with `NoRank`, an anchor that left the column (stale) and one whose text changed (not
+  stale), a move from an index behind the head, and `CardSlot::Rank` restoring a rank
+  exactly.
 
 **WP-108a — TUI editor core: buffer and history** · Tier **H** · wave 3 · After: the skeleton
 * Owns: `noted-tui/src/editor/{buffer,history}.rs`
@@ -1255,7 +1260,8 @@ WP-111b
   `noted-tui/tests/architecture.rs`; in `views/{todos,item,editor,board,workflows}.rs` only the
   lines that a changed `Shared` forces.
 * Do: `Snapshot` and `Shared` carry `noted.toml` and its hash (`ops::load_config`); `mutate`
-  sends each new `OpRequest` to its op with its hash; `Shared::vim` from `TuiOptions`, which
+  sends each new `OpRequest` to its op with the hashes, index and seq that the request carries,
+  and never reads a current hash in their place; `Shared::vim` from `TuiOptions`, which
   `noted tui` fills with `config::resolve_vim`; `Shared::timed` true only in `run`.
 * Accept: the case WP-111c of §11 "TUI" in full: among others `[ui] vim` local over user over
   default in `noted tui`, and `TuiOptions::default()` with vim off; every v1.1 `Msg` script
@@ -1268,8 +1274,9 @@ WP-111b
   routes `POST /items/{id}/card`, `/board/init` and `/board/columns`; the `/todos` part of
   "Todos, tree, search"; §10.3 "Drag and drop" in `js/board.js`, with `data-move-message`.
 * Accept: the case WP-112 of §11 "Dashboard" in full: among others Undo with the redirect's
-  hash, a move then another device's move then Undo (409, nothing written, the message
-  without Undo), a `NoRank` drop, a move into an empty column, to its top and to its end; the
+  hash, GET then a change of the card, the columns or the anchor's column then the POST of
+  the old form (409, nothing written), a move then another device's move then Undo (409,
+  nothing written, the message without Undo), a `NoRank` drop, a move into an empty column, to its top and to its end; the
   checks of §11 for a new page; `js/board.js` passes `node --check` and names no class of the
   stylesheets. The drag and drop is looked at in Chrome; its browser test is WP-118b's.
 

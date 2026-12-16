@@ -1123,7 +1123,8 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 //   draw), EDITOR_HISTORY_STEPS (1000 undo steps), EDITOR_HISTORY_BYTES (4 MiB of text
 //   held for undo; the oldest steps go first), BOARD_COLUMN_CARDS (50 cards drawn per column
 //   on the dashboard's board), GRAPH_MAX_NODES (200 stages and bend points in a drawn
-//   dependency graph, §4.3)
+//   dependency graph, §4.3), MAX_PLAN_ATTEMPTS (5 plans of one op whose journal head moved
+//   while it planned: `move_card`, the bulk ops and `raise_schema`, §5.4)
 ```
 
 ### 5.2 `noted-core`: model
@@ -1902,9 +1903,11 @@ pub enum OpError {
 pub fn load_config(store: &Store) -> Result<(StoreConfig, Hash), OpError>;
 pub fn set_labels(store: &Store, id: &ItemId, add: &[String], remove: &[String], expect: Expect,
                   actor: &str) -> Result<Change, OpError>;
-pub fn move_card(store: &Store, index: &Index, id: &ItemId, column: Option<&str>, slot: CardSlot,
-                 expect: Expect, config: &Hash, actor: &str) -> Result<Change, OpError>;
-                                                          // config: the noted.toml the caller showed
+pub fn move_card(store: &Store, index: &Index, seq: u64, id: &ItemId, column: Option<&str>,
+                 slot: CardSlot, expect: Expect, config: &Hash, actor: &str)
+    -> Result<Change, OpError>;                           // index: holds every change through journal
+                                                          // seq `seq`; expect, config and the slot's
+                                                          // anchor: what the user was shown (rules below)
 pub fn define_label(store: &Store, name: &str, def: LabelDef, expect: Expect, actor: &str)
     -> Result<Change, OpError>;                           // create or change a definition
 pub fn rename_label(store: &Store, from: &str, to: &str, config: &Hash, actor: &str)
@@ -1965,11 +1968,26 @@ raise are added there once, for every op that goes through it.
   is not in `[board] columns` (`NotAColumn`). It removes every column label from the todo, adds
   `column` (none for Unsorted) and sets `rank` from `slot`. It writes the todo and, when the
   labels changed, its event log, and nothing else: no neighbour, no stage, no state (D28).
-  * *Neighbours.* The column's cards in the caller's index, ordered by `(rank, id)` with the
-    moved card left out. `Top` is before the first ranked card, `End` after the last ranked
-    card, `Before(a)`/`After(a)` next to `a`. A slot among unranked cards (below the last
-    ranked card, or `Before` an unranked card) means after the last ranked card: the nearest
-    place that changes only this item (D31). `Rank(r)` sets exactly `r` (Undo).
+  * *Intent.* A move states what the user decided on what they were shown: this card
+    (`expect`, the hash of the version shown), into this column of the columns shown
+    (`config`, the hash of that `noted.toml`), at the top, at the end, before or after that
+    card (the anchor's id), or at exactly this rank (`Rank`, Undo). Only these values come
+    from the page or the request; the rank is planned from the store as it is when the move
+    is written. A handler, the CLI or the TUI's worker passes the values that its form,
+    arguments or request carry, and never reads "the current hash" of the card or of
+    `noted.toml` in their place.
+  * *Stale.* The move writes nothing and gives `Stale` when the card is not at `expect`, when
+    `noted.toml` is not at `config` (read and compared first, before any planning), or when
+    the anchor is not a card of the target column in the index the move is planned from (it
+    was moved to another column, cancelled or deleted; `Stale` for the anchor's file with its
+    current hash). A change to the anchor's text, or another card that arrived in the column
+    meanwhile, does not make it stale: "before A" means before A where A now is.
+  * *Neighbours.* The column's cards in the index the move is planned from, ordered by
+    `(rank, id)` with the moved card left out. `Top` is before the first ranked card, `End`
+    after the last ranked card, `Before(a)`/`After(a)` next to `a`. A slot among unranked
+    cards (below the last ranked card, or `Before` an unranked card) means after the last
+    ranked card: the nearest place that changes only this item (D31). `Rank(r)` sets exactly
+    `r` (Undo) and has no neighbours.
   * *The gap rule.* With neighbours `(l, il)` and `(r, ir)` (either may be missing), the op
     tries, in this order, `PosKey::between(l, r)`, `l` and `r`, and takes the first key `k`
     for which `(l, il) < (k, id) < (r, ir)` holds in the `(rank, id)` order; a missing
@@ -1979,12 +1997,18 @@ raise are added there once, for every op that goes through it.
     one of them first. Moving either of them to the top or the end of its column gives it a
     fresh rank, after which the drop fits. If the key that fits makes the item too large, the
     v1.1 rule for positions applies (a shorter fitting key, else `Invalid`).
-  * *Preconditions*, all in one `apply_batch`: the card with `expect`; `noted.toml` as a
-    `Check` with `config`, the hash of the `noted.toml` whose columns the caller showed; and
-    each neighbour that the rank was computed from as a `Check` with its hash in the caller's
-    index. `Before`/`After` of a card that is not in that column in the caller's index gives
-    `Stale` for it. So a move is stale when the card, its anchor, a neighbour or the columns
-    changed, and is never applied from an index that no longer matches what was shown.
+  * *Planning and the head.* The first plan uses `index`, which holds every change through
+    journal seq `seq` (it may hold later ones). The plan is written in one `apply_batch` with
+    `Some(seq)` as the head, in this order: the card with `expect`; `noted.toml` as a `Check`
+    with `config`; the anchor and each neighbour that the rank was computed from as a `Check`
+    with its hash in that index; the event log when the labels changed. When the head moved
+    (`Ok(None)`) or the `Check` of the anchor or a neighbour fails, the op takes
+    `plan_head()`, builds the index at that head (`Index::build`, as `tree_commit` does) and
+    plans again, with the same `expect` and `config`; after `MAX_PLAN_ATTEMPTS` plans in all
+    it gives `Stale` for the card with its current hash. A refused plan writes nothing. So the
+    rank always comes from the column as it is at the write, the op reads only the card,
+    `noted.toml`, the anchor and the neighbours on the first plan, and it scans the store only
+    when the store moved on under it.
 * `define_label` and `set_columns` change only `noted.toml`; they refuse more than
   `MAX_LABELS` definitions or `MAX_BOARD_COLUMNS` columns, a bad name and a repeated column
   (`Invalid`). `define_label` with `color: None` keeps or makes a definition without a colour.
@@ -2284,6 +2308,9 @@ impl AppState {
     pub fn store(&self) -> &Store;                                       // use it only inside `blocking`
     pub fn config(&self) -> &ServerConfig;
     pub async fn index(&self) -> Result<Arc<Index>, StoreError>;          // fresh through the journal head; D19
+    pub async fn index_at_head(&self) -> Result<(Arc<Index>, u64), StoreError>;
+                                                                         // v1.2: index() and the journal seq it
+                                                                         // holds every change through (move_card)
     pub fn dashboard(&self) -> pages::layout::Dashboard;                // store name and remote navigation
     pub async fn blocking<T, F>(&self, f: F) -> T
         where F: FnOnce(&Store, &Index) -> T + Send + 'static, T: Send + 'static;   // D19
@@ -2527,8 +2554,8 @@ New and moved page handlers (same form as the table above):
 | Module | Handler | Route | Further extractors |
 |---|---|---|---|
 | `pages::board` | `board` | `GET /board` | `Query<BoardQuery>` (`tag`, `workflow`, `q`, `parent`, and for the Undo message `moved`, `hash`, `from`, `was`) |
-| | `move_card` | `POST /items/{id}/card` | `Path<String>`, `HeaderMap`, `CsrfForm<CardForm>` (`hash`, `column`, `slot` = `top`, `end`, `before`, `after` or `rank`, `anchor`, `rank`, `next`) |
-| | `init` | `POST /board/init` | `CsrfForm<NoFields>` |
+| | `move_card` | `POST /items/{id}/card` | `Path<String>`, `HeaderMap`, `CsrfForm<CardForm>` (`hash`, `config`, `column`, `slot` = `top`, `end`, `before`, `after` or `rank`, `anchor`, `rank`, `next`) |
+| | `init` | `POST /board/init` | `CsrfForm<InitForm>` (`hash` of `noted.toml`) |
 | | `columns` | `POST /board/columns` | `CsrfForm<ColumnsForm>` (`hash` of `noted.toml`, `action` = `add`, `left`, `right` or `remove`, `column`) |
 | `pages::labels` | `list` | `GET /labels` | |
 | | `show` | `GET /labels/{name}` | `Path<String>` |
@@ -2825,10 +2852,13 @@ pub struct WorkflowLoaded { pub slug: String, pub result: Result<Option<(Workflo
                                                              // Ok(None): no such template (ops::load_workflow)
 pub enum OpRequest { ..,
     SetLabels { id: ItemId, add: Vec<String>, remove: Vec<String>, expect: Expect },
-    MoveCard { observed: ObservedIndex, id: ItemId, column: Option<String>, slot: CardSlot, expect: Expect },
+    MoveCard { observed: ObservedIndex, seq: u64, id: ItemId, column: Option<String>, slot: CardSlot,
+               expect: Expect, config: Hash },              // observed, seq: Shared::index and Shared::seq;
+                                                             // expect, config: the card's and noted.toml's
+                                                             // hashes as drawn (§5.4 move_card)
     SetColumns { columns: Vec<String>, expect: Expect },
     DefineLabel { name: String, def: LabelDef, expect: Expect },
-    BoardInit(ObservedIndex),
+    BoardInit { config: Hash },                              // the noted.toml hash as drawn
     SetResourceNote { id: ItemId, resource: String, note: Option<String>, expect: Expect },
     EditWorkflow { slug: String, edit: WorkflowEdit, expect: Expect },
 }
@@ -3232,8 +3262,9 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   clear the columns; `noted.toml` is the place for that.
 * `board mv` calls `ops::move_card`: `COLUMN` is a column label, `--unsorted` the Unsorted
   column; the card goes to the end of the ranked cards unless `--top`, `--before` or `--after`
-  (a card of that column) says otherwise. It builds the index and reads `noted.toml` once and
-  passes both (§5.4). It changes no stage (D28) and no other card; when no rank fits it says so
+  (a card of that column) says otherwise. It takes `plan_head()`, builds the index, reads the
+  card and `noted.toml` (`ops::load_config`) once, and passes the index with that seq and the
+  two hashes (§5.4). It changes no stage (D28) and no other card; when no rank fits it says so
   (`noted: error: no place between 01J… and 01J…; move one of them to the top or the end
   first`).
 * `todo needs` calls `edit_stages(SetNeeds)`: STAGE and every NEEDED are `STAGE` arguments as
@@ -4078,10 +4109,11 @@ Editor, 100×16, vim on, the preview beside the text:
   it; `Enter` opens the card in Item. `H`/`L` move the card to the top of the previous or next
   column, `J`/`K` one place down or up in its column, and `m` to the top of a column chosen
   from a list (Unsorted included). Each move is one `OpRequest::MoveCard` with the hash of the
-  version drawn (`CardSlot::Top`, or `After`/`Before` the neighbour). The message after a move
-  is `moved to COLUMN · U undo`; `U` puts the card back into its column at its old rank
-  (`CardSlot::Rank`), with the hash the move returned, until another op runs. A stale move or
-  undo writes nothing and says so.
+  version drawn, `Shared::config_hash`, and `Shared::index` with `Shared::seq` (`CardSlot::Top`,
+  or `After`/`Before` the neighbour drawn); the worker passes them to `ops::move_card` as they
+  are. The message after a move is `moved to COLUMN · U undo`; `U` puts the card back into its
+  column at its old rank (`CardSlot::Rank`), with the hash the move returned, until another op
+  runs. A stale move or undo writes nothing and says so.
 * `Space` ticks the card's next open stage, `c` cancels or reopens it, `#` edits its labels,
   `e`, `E` and `y` work as in Todos. Ticking never moves a card.
 * Column keys: `<` and `>` move the focused column one place, `N` asks for a label name and adds
@@ -4091,8 +4123,9 @@ Editor, 100×16, vim on, the preview beside the text:
   it) and saves it with `define_label`, keeping the description. Each is one hash-checked write
   of `noted.toml` with `Shared::config_hash` (`SetColumns`, `DefineLabel`); on Unsorted they say
   `Unsorted is not a column`.
-* `I` (asks first) runs `ops::board_init` (§6 `noted board init`): on a board without columns it
-  sets up todo, doing, blocked and done; then it places each Unsorted card by its work state.
+* `I` (asks first) sends `OpRequest::BoardInit` with `Shared::config_hash` as drawn, which runs
+  `ops::board_init` (§6 `noted board init`): on a board without columns it sets up todo, doing,
+  blocked and done; then it places each Unsorted card by its work state.
 
 **Workflows (v1.2).** `4` shows the workflow templates.
 
@@ -4554,8 +4587,8 @@ fields do not fit); the table gives the other answers. "Redirect" is 303 to a se
 |---|---|---|
 | `GET /` | | redirect to `/board`, as in v1.1 |
 | `GET /board` | query `tag`, `workflow`, `q`, `parent`; after a move `moved`, `hash`, `from`, `was` | 200: the board (below) |
-| `POST /items/{id}/card` | `hash`, `column` (a column label; empty = Unsorted), `slot` (`top`, `end`, `before`, `after`, `rank`), `anchor` (a card id, for `before` and `after`), `rank` (a `PosKey`, empty = none, for `rank`), `next` (a local path, default `/board`) | `ops::move_card`. Redirect to `next` with `moved`, `hash` (the hash the move returned), `from` and `was` added; with `Accept: application/json` 200 and `board::CardAnswer` `{hash, column, from, was}` (`column` and `from` null for Unsorted, `was` the old rank or null). 404 unknown item; 409 stale; 422 a note, a cancelled todo, not a column (`NotAColumn`), a bad slot, anchor or rank. 409 and 422 show the board as it is now with the reason (JSON callers get the same page and status) |
-| `POST /board/init` | none | `ops::board_init`, redirect to `/board`. 409 when the store changed during the call (nothing written) |
+| `POST /items/{id}/card` | `hash` (of the card shown), `config` (of the `noted.toml` whose columns were shown), `column` (a column label; empty = Unsorted), `slot` (`top`, `end`, `before`, `after`, `rank`), `anchor` (a card id, for `before` and `after`), `rank` (a `PosKey`, empty = none, for `rank`), `next` (a local path, default `/board`) | `ops::move_card` with these values and the index and seq of `AppState::index_at_head` (§5.4: the card or `noted.toml` changed, or the anchor left the column, is 409). Redirect to `next` with `moved`, `hash` (the hash the move returned), `from` and `was` added; with `Accept: application/json` 200 and `board::CardAnswer` `{hash, column, from, was}` (`column` and `from` null for Unsorted, `was` the old rank or null). 404 unknown item; 409 stale; 422 a note, a cancelled todo, not a column (`NotAColumn`), a bad slot, anchor or rank. 409 and 422 show the board as it is now with the reason (JSON callers get the same page and status) |
+| `POST /board/init` | `hash` (of the `noted.toml` shown) | `ops::board_init` with that hash, redirect to `/board`. 409 when `noted.toml` is not at `hash`, or the store kept changing while the op planned (§5.4 "Bulk ops"); nothing is written |
 | `POST /board/columns` | `hash` (of `noted.toml`), `action` (`add`, `left`, `right`, `remove`), `column` | `ops::set_columns`: `add` appends the label, `left`/`right` move it one place, `remove` takes it off the board (the label stays on the items). Redirect to `/board`. 409 stale `noted.toml`; 422 a bad name, a repeated column, more than `MAX_BOARD_COLUMNS`, an unknown column |
 | `GET /labels` | | 200: the label list and the New label form |
 | `POST /labels` | `hash` (of `noted.toml`), `name`, `color`, `description` | `ops::define_label` for a name that has no definition yet. Redirect to `/labels/{name}`. 409 stale; 422 a bad name, colour or description, more than `MAX_LABELS`, a name already defined. Both show the form again with the input |
@@ -4608,7 +4641,8 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
     `<details>` with one line per column ("←", "→", "Remove") and "Add column": a label name
     with a `<datalist>` of the labels in use and defined.
   * With no columns the page says "This board has no columns yet" and offers "Set up the
-    board" (`POST /board/init`), which says what it does: "Adds the columns todo, doing, blocked
+    board" (`POST /board/init` with the hash of the `noted.toml` shown), which says what it
+    does: "Adds the columns todo, doing, blocked
     and done and puts each todo in the column of its state." With columns and an Unsorted
     column the same button reads "Place unsorted todos by their state".
   * A card: the title, the parent's linked title, the work state badge (`state_badge`) unless
@@ -4619,10 +4653,12 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
   * **Move to.** Every card has "Move to", a `<details>` with one submit button per other
     column (Unsorted included) and "Up" and "Down" in its own column. They post the card form:
     `slot=top` to another column, `before` or `after` the neighbour for Up and Down, with the
-    card's `hash` and the page as `next`. This is the way without JavaScript and on a phone.
+    card's `hash`, the `config` hash of the `noted.toml` the page was drawn from and the page
+    as `next`. This is the way without JavaScript and on a phone.
   * **Undo.** After a move the board shows "Moved TITLE to COLUMN" with "Undo", a form that
     posts the card back: `column` = `from`, `slot=rank`, `rank` = `was`, `hash` = the hash the
-    move returned, and `next` without the four move fields. The hash comes from the redirect
+    move returned, `config` = the hash of the `noted.toml` the page was drawn from, and `next`
+    without the four move fields. The hash comes from the redirect
     (`hash`) or, with JavaScript, from `CardAnswer.hash`, and never from the index: so when
     anything changed the card after the move (another device moved it again), Undo is a 409 and
     writes nothing. The message and its form are shown when `moved` names a card on the board
@@ -4863,7 +4899,7 @@ as a form post without JavaScript.
   | `data-board` | the region of the board's columns (also `data-live`) | `board.js`: drag and drop |
   | `data-column` | a column's card list; the value is its label, empty for Unsorted | `board.js` |
   | `data-card`, `data-hash` | a card; the item id and the hash of the version shown | `board.js` |
-  | `data-card-form` | a card's "Move to" form; `board.js` takes `csrf` and `next` from it | `board.js` |
+  | `data-card-form` | a card's "Move to" form; `board.js` takes `csrf`, `config` (the hash of the `noted.toml` shown) and `next` from it | `board.js` |
   | `data-move-message` | the region of the move message and its Undo; it keeps the move's hash across a live refresh | `board.js` |
   | `data-editor` | a `<textarea>` that the editor may enhance | `editor-glue.js` |
   | `data-preview` | the same textarea: the URL of `POST /preview` for it | `editor-glue.js` |
@@ -4877,9 +4913,11 @@ as a form post without JavaScript.
   | `data-tracker` | the tracker region with its cycle line | `item.js` |
 
 * **Drag and drop (D28).** Where the primary pointer is fine, `board.js` makes the cards of
-  `data-board` draggable. A drop between two cards posts the card form with `slot=after` the
-  card above, at the top of a column (or into an empty one) `slot=top`; a drop on the card's own
-  place posts nothing. It posts with `fetch` and `Accept: application/json`, the card marked
+  `data-board` draggable. A drop between two cards posts the card form with `slot=after` and
+  the card above as `anchor`, at the top of a column (or into an empty one) `slot=top`; a drop
+  on the card's own place posts nothing. The post carries what the page showed: the dragged
+  card's `data-hash` as `hash` and the `config` of its `data-card-form`; nothing is read from
+  the server first. It posts with `fetch` and `Accept: application/json`, the card marked
   `aria-busy`. On 200 the card stays where it was dropped with the new `data-hash`, the move
   message of §10.2 with Undo appears in `data-move-message` (built from `CardAnswer`), and the
   live regions are fetched again. On any other answer the board region is fetched again and
@@ -5165,9 +5203,14 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     limits;
   * WP-107c: `move_card` writes the item and, when its labels changed, its event log, and
     nothing else (exact paths; a reorder in one column writes no event); no stage and no state
-    change; it refuses a note, a cancelled todo and a label that is not a column; `Stale` for a
-    changed card, a changed `noted.toml` (config hash) or an anchor that moved or left the
-    column; the gap rule, including tied ranks `(U, id1)`, `(U, id2)` with an id outside them
+    change; it refuses a note, a cancelled todo and a label that is not a column; `Stale`,
+    writing nothing, for a changed card, a changed `noted.toml` (config hash) and an anchor
+    that left the column (moved to another, cancelled, deleted); not stale for an anchor whose
+    text changed or a card that arrived in the column after the index was taken, where the
+    card lands next to the anchor as it now is; a move given an index whose seq is behind the
+    head (a neighbour moved through `ops` meanwhile) plans again and its rank fits the column
+    as stored; a module test of the private planning loop gives `Stale` after
+    `MAX_PLAN_ATTEMPTS` plans when the head moves on every plan; the gap rule, including tied ranks `(U, id1)`, `(U, id2)` with an id outside them
     (`NoRank` naming both) and adjacent keys; `CardSlot::Rank` restores a rank exactly (Undo);
     `set_columns` refuses more than its limits and a stale config hash; `board_init` on
     `store-basic` places every open todo by its work state, refuses a stale config hash, and a
@@ -5215,7 +5258,11 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * WP-112 (`tests/{board,todos}.rs`): the board's columns and "N more" (also in Unsorted,
     plain text); a card's content and no stage button; each "Move to" without JavaScript
     redirects with `moved`, `hash`, `from`, `was`, writes the item (and its log when the labels
-    changed) and no stage; `CardAnswer` with `Accept: application/json`; Undo with the
+    changed) and no stage; GET `/board`, then a change through `ops` (the card, the columns, or
+    the anchor to another column), then the POST of the form read from that GET is 409 and
+    leaves `noted.toml`, every item and every log as they were, while a change of the anchor's
+    title between GET and POST does not stop the move; the form and the set-up button carry
+    the `noted.toml` hash of the page, and a set-up post with an old hash is 409; `CardAnswer` with `Accept: application/json`; Undo with the
     redirect's hash restores column and rank; move → another device's move → Undo is 409 and
     writes nothing, and the board then shows the message without Undo; a `NoRank` drop is 422
     with the neighbours named; a move into an empty column, to its top and to its end; the
@@ -5298,7 +5345,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     local I/O with the slug and `Some((workflow, hash))` or `None` (it calls the v1.1
     `ops::load_workflow`, so the skeleton wires it for real);
   * WP-111c: `Snapshot` and `Shared` carry `noted.toml` and its hash after a refresh; the new
-    `OpRequest`s reach their ops in `mutate`; `noted tui` resolves `[ui] vim` local over user
+    `OpRequest`s reach their ops in `mutate` with the hashes, index and seq they carry (a
+    `MoveCard` queued before a change of its card or of `noted.toml` gives `Stale` in the
+    worker and writes nothing; `mutate` reads no current hash); `noted tui` resolves `[ui] vim` local over user
     over default, and `TuiOptions::default()` has vim off;
   * WP-115: Item snapshots of T1 and T3 (graph, cycle line, list when the graph does not fit)
     at the three sizes, coloured, plain and ASCII; T1 Okta's note drawn with its `sh` block
@@ -5321,8 +5370,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     a nested fence is drawn as `DocState` reads it;
     vim scripts beside the old ones; `:` and `Ctrl-P` in the editor open no command section (§9);
     snapshots at 100×30 and 50×20;
-  * WP-117a: Board `H`, `L`, `J`, `K`, `m` send `MoveCard` with the hash shown; `U` sends
-    `Rank` with the hash the move returned; a stale move and a `NoRank` say so; the column
+  * WP-117a: Board `H`, `L`, `J`, `K`, `m` send `MoveCard` with the card's hash shown,
+    `Shared::config_hash`, `Shared::index` and `Shared::seq`; `I` sends `BoardInit` with
+    `Shared::config_hash`; `U` sends `Rank` with the hash the move returned; a stale move and a `NoRank` say so; the column
     keys; Todos `#` and `c`; snapshots of Board on `store-v12` and without columns; the
     command section of Board and of Todos, for each panel, lists what `offers` accepts and each
     entry replays through `handle`;
