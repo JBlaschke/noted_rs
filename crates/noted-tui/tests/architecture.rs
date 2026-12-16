@@ -444,3 +444,30 @@ fn snapshot_keeps_observed_config_hash_and_test_budgets_are_byte_bounded() {
         assert!(!budget.take(1));
     }
 }
+
+#[test]
+fn perform_loads_workflows_with_their_observed_version() {
+    let (_, store, _dir) = common::fixture("store-basic");
+    let slug = "new-user-account";
+    let (bytes, hash) = store
+        .read(&noted_core::DocPath::workflow(slug).unwrap())
+        .unwrap()
+        .unwrap();
+    for (slug, expected) in [
+        (
+            slug,
+            Some((noted_core::Workflow::parse(&bytes).unwrap(), hash)),
+        ),
+        ("absent", None),
+    ] {
+        assert_eq!(
+            perform(&store, "test", &Effect::LoadWorkflow(slug.into())),
+            Some(Msg::WorkflowLoaded(Box::new(
+                noted_tui::app::WorkflowLoaded {
+                    slug: slug.into(),
+                    result: Ok(expected)
+                }
+            )))
+        );
+    }
+}

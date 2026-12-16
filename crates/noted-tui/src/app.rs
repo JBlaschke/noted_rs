@@ -1342,18 +1342,32 @@ fn process_messages(
     let redraw = messages.iter().any(|m| !matches!(m, Msg::Tick(_)))
         || (!messages.is_empty() && state.animating());
     for msg in messages.drain(..) {
-        dispatch(state, msg, |effect| match effect {
-            Effect::Reload | Effect::LoadItem(_) | Effect::WriteDraft(_) | Effect::Op { .. } => {
-                store_io.submit(effect)?;
-                Ok(None)
-            }
-            other => external(other),
+        dispatch(state, msg, |effect| {
+            route_io(store_io, effect, &mut external)
         })?;
         if state.quit {
             break;
         }
     }
     Ok(redraw)
+}
+
+fn route_io(
+    store_io: &mut StoreIo,
+    effect: Effect,
+    external: impl FnOnce(Effect) -> io::Result<Option<Msg>>,
+) -> io::Result<Option<Msg>> {
+    match effect {
+        Effect::Reload
+        | Effect::LoadItem(_)
+        | Effect::LoadWorkflow(_)
+        | Effect::WriteDraft(_)
+        | Effect::Op { .. } => {
+            store_io.submit(effect)?;
+            Ok(None)
+        }
+        other => external(other),
+    }
 }
 
 fn terminal_effect(effect: Effect) -> anyhow::Result<()> {
@@ -1604,6 +1618,10 @@ pub fn perform(store: &Store, actor: &str, effect: &Effect) -> Option<Msg> {
             Ok(s) => Msg::Reloaded(Box::new(s)),
             Err(e) => Msg::Failed(e.to_string()),
         }),
+        Effect::LoadWorkflow(slug) => Some(Msg::WorkflowLoaded(Box::new(WorkflowLoaded {
+            slug: slug.clone(),
+            result: ops::load_workflow(store, slug).map_err(|error| error.to_string()),
+        }))),
         Effect::LoadItem(id) => {
             let result = ops::load_item(store, id)
                 .map(|(item, hash)| {
@@ -1877,6 +1895,44 @@ mod tests {
         );
         update(&mut state, press(KeyCode::Esc));
         assert_eq!(render_to_string(&state, 32, 7), frame);
+    }
+
+    #[test]
+    fn event_loop_routes_workflow_reads_to_local_io() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "Notebook").unwrap();
+        let expected = ops::load_workflow(&store, "simple").unwrap().unwrap();
+        let mut io = StoreIo::spawn(move |effect| perform(&store, "test", &effect).unwrap());
+        for (slug, expected) in [("simple", Some(expected)), ("missing", None)] {
+            let reply = route_io(&mut io, Effect::LoadWorkflow(slug.into()), |_| {
+                panic!("terminal effect")
+            })
+            .unwrap();
+            assert!(reply.is_none());
+            let start = Instant::now();
+            loop {
+                let mut messages = VecDeque::new();
+                io.poll(Instant::now(), &mut messages).unwrap();
+                if let Some(reply) = messages
+                    .into_iter()
+                    .find(|m| matches!(m, Msg::WorkflowLoaded(_)))
+                {
+                    assert_eq!(
+                        reply,
+                        Msg::WorkflowLoaded(Box::new(WorkflowLoaded {
+                            slug: slug.into(),
+                            result: Ok(expected)
+                        }))
+                    );
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "workflow reply missing"
+                );
+                std::thread::yield_now();
+            }
+        }
     }
 
     #[test]
