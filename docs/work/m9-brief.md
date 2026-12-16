@@ -91,7 +91,62 @@ Decided by the orchestrator (the owner was told and did not object):
   the one source of geometry, `Prompt::palette` already filters `keymap::available` live. Of
   the 69 snapshots most frame, tree, todos and item ones change.
 
-(The browser findings are added below when that spike reports.)
+The browser editor (added on 2026-12-16 when the spike reported; the orchestrator looked at
+its screenshots at 1280 and 390 px):
+
+* A prebuilt CodeMirror 6 bundle with `@replit/codemirror-vim` enhances the edit textarea. The
+  textarea stays the form field: submit, the `preview` intent, the hidden `hash`, the 409 page
+  and the draft tracking of `app.js` work as before, and without JavaScript the page is
+  unchanged.
+* **CSP.** Mounted in the light DOM the editor is unstyled under `default-src 'self'`
+  (CodeMirror injects a `<style>` element). Mounted in a **shadow root** it uses an adopted
+  stylesheet: no violation, no nonce, no change to the policy, in Chrome and in Firefox 162.
+  The vim command line and the search panels work (their styles are set through CSSOM).
+* **Size.** One file, 971 kB minified, 333 kB gzip, 276 kB brotli, of which vim is 40 kB gzip
+  and the 16 languages 105 kB. The build is reproducible (same SHA-256 from three builds).
+  The server does not compress today. Splitting the bundle is not worth it.
+* **Languages.** Lezer grammars: Rust, Python, C and C++, JavaScript and TypeScript, HTML, CSS,
+  JSON, YAML, SQL. Legacy stream modes: Julia, shell, TOML, diff.
+* **Bytes.** Typed text is stored as typed. A save that does not touch the body keeps CR LF, a
+  lone CR, a missing final newline and NUL. A save that does touch the body stores LF only:
+  that is the server's `lf()` of today and is the same from a plain textarea.
+* **Preview.** `POST /preview` (CSRF-checked, the fragment `render.rs` produces) with a 250 ms
+  debounce and the older request aborted: 50 ms for 2,100 lines in a debug build, 6 ms in a
+  release build. Proportional scroll following is cheap; exact following needs source
+  positions through the sanitizer.
+* **Phone.** Only Chrome's touch emulation was run. CodeMirror has a steady stream of Android
+  keyboard and iOS selection issues, and a history of Safari selection bugs inside shadow
+  roots (the last fixed in `@codemirror/view` 6.39.14; the bundle pins 6.44.3). **No Safari,
+  on macOS or iOS, was run.**
+* Everything in the bundle is MIT; the minifier strips the notices, so a generated notice file
+  travels with the repository.
+
+Decided by the orchestrator from this:
+
+* The editor mounts in a shadow root and the CSP stays `default-src 'self'`. The light-DOM
+  mount with a per-response nonce is the fallback and is not built unless the Safari check
+  fails.
+* Under `pointer: coarse` the page opens with the plain textarea and vim off; an "Editor"
+  switch turns the editor on. With a fine pointer the editor, vim and the live preview are on.
+  The three choices are remembered in `localStorage`.
+* One bundle, loaded only on pages with an editor and only when the editor is on. It is
+  served precompressed (the design chooses the encodings; browsers offer `br` only over
+  HTTPS, so `gzip` must be covered).
+* Sources and the refresh script live in `tools/web-editor/`; the output is
+  `crates/noted-server/assets/editor.js`; `THIRD_PARTY_NOTICES` at the repository root is
+  generated (and also covers the syntax and theme data of `two-face`); a test without Node
+  pins the hashes of the bundle, the lockfile and the sources, and the bundle's size.
+* Layout: editor and preview side by side from 900 px, a Write/Preview switch below; the
+  server's own Preview button stays as the fallback. Scroll following is proportional.
+* The preview and the saved page are highlighted by the server (`syntect`); the editor by
+  CodeMirror. The two use one palette: the same colour tokens of `base.css` for the same
+  kinds of token, in light and in dark.
+* Stage texts and resource notes use the same editor through the same `data-` attributes.
+* `:w`, `:wq` and `:x` save the form; `:q` refuses with unsaved changes; `:q!` follows Cancel.
+  With vim on, `Esc` does not reach the page.
+* That a body edit in the browser stores LF only is kept and is written into §4.2 and the
+  README.
+* A check in Safari on macOS and on an iPhone is the owner's, before the release.
 
 ## 4. What the design decides
 
