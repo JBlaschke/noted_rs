@@ -164,9 +164,42 @@ fn anchored_edits<'a>(
     Some(edits)
 }
 
+fn unique_partners(old: &[(usize, &str)], new: &[(usize, &str)]) -> Option<Vec<Option<usize>>> {
+    // If the entire shorter sequence survives, every maximum alignment uses
+    // all its lines. Forward/backward greedy matches bound each partner; equal
+    // bounds prove uniqueness, even with long runs of repeated lines.
+    let old_is_shorter = old.len() <= new.len();
+    let (short, long) = if old_is_shorter {
+        (old, new)
+    } else {
+        (new, old)
+    };
+    let mut forward = long.iter().enumerate();
+    let earliest: Option<Vec<_>> = short
+        .iter()
+        .map(|(_, line)| forward.find(|(_, p)| p.1 == *line).map(|(j, _)| j))
+        .collect();
+    if let Some(earliest) = earliest {
+        let mut reverse = long.iter().enumerate().rev();
+        let mut partners = vec![None; old.len()];
+        for (i, j) in earliest.into_iter().enumerate().rev() {
+            if reverse.find(|(_, p)| p.1 == short[i].1)?.0 != j {
+                return None;
+            }
+            let (b, s) = if old_is_shorter { (i, j) } else { (j, i) };
+            partners[b] = Some(s);
+        }
+        return Some(partners);
+    }
+    unique_patch_partners(old, new)
+}
+
 // Ask Myers for one maximum alignment; its choice of edit script alone cannot
 // tell us which physical line survived. Request full context to enumerate its pairs.
-fn unique_partners(old: &[(usize, &str)], new: &[(usize, &str)]) -> Option<Vec<Option<usize>>> {
+fn unique_patch_partners(
+    old: &[(usize, &str)],
+    new: &[(usize, &str)],
+) -> Option<Vec<Option<usize>>> {
     let original: String = old.iter().map(|p| p.1).collect();
     let modified: String = new.iter().map(|p| p.1).collect();
     let patch = diffy::DiffOptions::new()

@@ -1088,7 +1088,125 @@ fn surrounding_lines_identify_repeated_note_lines() {
             Some("intro\nalpha\nBETA\n\nend"),
             Some("intro\n\nBETA\n\nend"),
         );
+        field.check(
+            Some("intro\nalpha\nbeta\n\nend"),
+            Some("intro\n\n\nbeta\n\nend"),
+            Some("intro\nalpha\nBETA\n\nend"),
+            Some("intro\n\n\nBETA\n\nend"),
+        );
+        field.check(
+            Some("intro\n\nbeta\n\nend"),
+            Some("intro\nbeta\n\nend"),
+            Some("intro\n\nBETA\n\nend"),
+            Some("intro\nBETA\n\nend"),
+        );
+        // Neither sequence of shared lines embeds in the other; a,b,x is the
+        // only longest pairing before end. Matching the first x would lose a,b.
+        field.check(
+            Some("x\na\nb\nx\nend"),
+            Some("a\nb\nx\na\nend"),
+            Some("x\nA\nb\nx\nend"),
+            Some("A\nb\nx\na\nend"),
+        );
     }
+}
+
+#[test]
+fn ambiguous_line_reordering_keeps_the_diffy_result() {
+    let (base, moved, edited) = ("a\nb\nc\nend", "b\na\nc\nend", "a\nB\nc\nend");
+    for (l, r) in [(moved, edited), (edited, moved)] {
+        let expected = diffy::merge(base, l, r);
+        for field in NOTE_FIELDS {
+            let result = merge3(
+                field.kind(),
+                Some(&field.doc(Some(base))),
+                &field.doc(Some(l)),
+                &field.doc(Some(r)),
+            );
+            let conflicts = if expected.is_ok() {
+                vec![]
+            } else {
+                vec![conflict(field.key(), Some(l), Some(r))]
+            };
+            assert_eq!(result.conflicts, conflicts);
+            assert_eq!(
+                result.bytes,
+                field.doc(Some(expected.as_deref().unwrap_or(r)))
+            );
+        }
+    }
+}
+
+// Enumerate sequences of index pairs, not paths that can skip the same lines in
+// several orders. Used only for short test inputs; independent of the diff library.
+fn only_longest_pairing(base: &[&str], side: &[&str]) -> Option<Vec<(usize, usize)>> {
+    let mut all = vec![Vec::<(usize, usize)>::new()];
+    for (i, line) in base.iter().enumerate() {
+        let previous = all.len();
+        for j in (0..side.len()).filter(|&j| side[j] == *line) {
+            for k in 0..previous {
+                if all[k].last().is_none_or(|&(_, last)| last < j) {
+                    let mut pairs = all[k].clone();
+                    pairs.push((i, j));
+                    all.push(pairs);
+                }
+            }
+        }
+    }
+    let longest = all.iter().map(Vec::len).max()?;
+    let mut best = all.into_iter().filter(|p| p.len() == longest);
+    let first = best.next()?;
+    best.next().is_none().then_some(first)
+}
+
+#[test]
+fn a_replacement_of_a_uniquely_paired_survivor_lands_on_that_physical_line() {
+    let mut variants = vec![vec![]];
+    for len in 1..=4 {
+        let mut next = Vec::new();
+        for prefix in variants.iter().filter(|p| p.len() == len - 1) {
+            for word in ["", "word", "x"] {
+                let mut lines = prefix.clone();
+                lines.push(word);
+                next.push(lines);
+            }
+        }
+        variants.extend(next);
+    }
+    let text = |lines: &[&str]| format!("intro\n{}\nend", lines.join("\n"));
+    let mut checked = 0;
+    for base in [["word", "x", "", "word"], ["", "word", "", "x"]] {
+        for side in variants.iter().filter(|s| !s.is_empty() && **s != base) {
+            let Some(pairs) = only_longest_pairing(&base, side) else {
+                continue;
+            };
+            for &(i, j) in &pairs {
+                // Exclude insertions at either boundary of the remote replacement.
+                let inserted_before =
+                    j > 0 && (i == 0 || pairs.iter().any(|&(b, s)| b + 1 == i && s + 1 < j));
+                let inserted_after = j + 1 < side.len()
+                    && (i + 1 == base.len() || pairs.iter().any(|&(b, s)| b == i + 1 && s > j + 1));
+                if inserted_before || inserted_after {
+                    continue;
+                }
+                let mut remote = base;
+                remote[i] = "changed";
+                if only_longest_pairing(&base, &remote).is_none() {
+                    continue;
+                }
+                let mut expected = side.clone();
+                expected[j] = "changed";
+                TextField::Description.check(
+                    Some(&text(&base)),
+                    Some(&text(side)),
+                    Some(&text(&remote)),
+                    Some(&text(&expected)),
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 100);
 }
 
 #[test]
