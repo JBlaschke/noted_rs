@@ -1067,7 +1067,7 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 //   SHUTDOWN_GRACE (8 s), SSE_KEEP_ALIVE (15 s)
 // v1.2: MAX_LABELS (64), MAX_BOARD_COLUMNS (16), MAX_STAGE_NEEDS (32),
 //   MAX_LABEL_DESCRIPTION_CHARS (200), HIGHLIGHT_MAX_BYTES (128 KiB of code per page or per
-//   editor buffer), HIGHLIGHT_PAGE_TIME (250 ms per rendered page or preview),
+//   editor draw), HIGHLIGHT_PAGE_TIME (250 ms per rendered page or preview),
 //   HIGHLIGHT_MAX_LINE_BYTES (4 KiB), HIGHLIGHT_STEP_TIME (8 ms of editor highlighting per
 //   draw), EDITOR_HISTORY_STEPS (1000 undo steps), EDITOR_HISTORY_BYTES (4 MiB of text
 //   held for undo; the oldest steps go first), BOARD_COLUMN_CARDS (50 cards drawn per column
@@ -2384,10 +2384,12 @@ pub const ASSETS: [Asset; 6];             // + editor-glue.js, editor.js (with e
 // render.rs
 pub struct RenderCtx<'a> { .., pub budget: &'a std::cell::RefCell<noted_highlight::Budget> }
 pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String;    // unchanged signature;
-// a fenced block whose language resolves (§5.7) and fits the budget is written as
-// <pre class="syn-code"><code><span class="syn-KIND">…</span>…</code></pre>; any other is
-// <pre><code> as before. The ammonia allowlist gains exactly these classes (§10.3).
-pub fn page_budget() -> noted_highlight::Budget;   // limits::HIGHLIGHT_PAGE_TIME, HIGHLIGHT_MAX_BYTES
+// a fenced block whose language resolves (§5.7) is written as
+// <pre class="syn-code"><code><span class="syn-KIND">…</span>…</code></pre>, its lines past the
+// budget as plain text in the same element (§5.7 "Budget and fallback"); a block without a known
+// language is <pre><code> as before. The ammonia allowlist gains exactly these classes (§10.3).
+pub fn page_budget() -> noted_highlight::Budget;   // limits::HIGHLIGHT_PAGE_TIME, HIGHLIGHT_MAX_BYTES;
+                                                   // one per page, shared by every text rendered on it
 
 // pages/layout.rs
 pub enum Tab { .., Labels }               // after Workflows
@@ -2735,9 +2737,11 @@ pub struct Snapshot { .., pub config: StoreConfig, pub config_hash: Hash }   // 
 pub enum TextTarget {                                        // Clone, PartialEq; a text the editor edits besides a body
     StageNote { id: ItemId, stage: String },                 // saved with edit_stages(SetNote)
     ResourceNote { id: ItemId, resource: String },           // ops::set_resource_note
-    StageDescription { slug: String, stage: usize },         // edit_workflow(Describe); the hash is the workflow file's
+    StageDescription { slug: String, stage: StageKey },      // edit_workflow(Describe); the hash is the workflow file's;
+                                                             // Id when the stage has one, else Row (§9 "Saving")
 }
-pub struct WorkflowLoaded { pub slug: String, pub result: Result<(Workflow, Hash), String> }
+pub struct WorkflowLoaded { pub slug: String, pub result: Result<Option<(Workflow, Hash)>, String> }
+                                                             // Ok(None): no such template (ops::load_workflow)
 pub enum OpRequest { ..,
     SetLabels { id: ItemId, add: Vec<String>, remove: Vec<String>, expect: Expect },
     MoveCard { observed: ObservedIndex, id: ItemId, column: Option<String>, slot: CardSlot, expect: Expect },
@@ -2752,11 +2756,20 @@ pub enum Msg { ..,
     WorkflowLoaded(Box<WorkflowLoaded>),
 }
 pub enum Effect { ..,
-    LoadWorkflow(String),                                    // ops::load_workflow; answered with Msg::WorkflowLoaded
+    LoadWorkflow(String),                                    // ops::load_workflow; answered with Msg::WorkflowLoaded,
+                                                             // by `perform` and by the event loop's local I/O, as LoadItem
 }
 impl State { pub fn animating(&self) -> bool; }              // now public; also true while the editor's highlighting is behind
+pub fn available(state: &State) -> Vec<&'static Binding>;   // what the command section lists: the bindings of
+                                                             // the current view whose action `offers` accepts,
+                                                             // then the global ones, `Palette` left out
+// `perform` also answers Effect::LoadWorkflow. A Msg::Key is routed as §9 "Keys (v1.2)" says:
+// the open prompt or command section, then the editor, then the current view, then the global keys.
 
 // views/board.rs, views/workflows.rs: the three items of every view (BoardState, WorkflowsState)
+// Every view (all nine) gains a fourth item, so that the command section lists only what acts now:
+pub fn offers(state: &State, action: Action) -> bool;        // true when `handle` would act on a key of this
+                                                             // action now: by the focused panel and the selection
 
 // keymap.rs: Action gains
 //   ViewBoard, ViewWorkflows, AddChildTodo, CancelReopen, EditNeeds, PrevColumn, NextColumn,
@@ -2846,7 +2859,8 @@ pub enum Outcome { None, Changed, Command(Command), Message(String) }
 pub struct Editor { /* buffer, cursor, mode, pending keys, register, history, search, the `:` line */ }   // Clone
 impl Editor {
     pub fn new(text: &str, vim: bool) -> Editor;
-    pub fn key(&mut self, key: KeyEvent) -> Outcome;         // the key tables of §9
+    pub fn key(&mut self, key: KeyEvent, page: usize) -> Outcome;   // the key tables of §9; `page` is the number
+                                                             // of text rows last drawn (at least 1), for the page keys
     pub fn paste(&mut self, text: &str) -> Outcome;          // CR LF and CR become LF, inserted at the cursor
     pub fn buffer(&self) -> &Buffer;
     pub fn cursor(&self) -> Pos;
@@ -2856,11 +2870,20 @@ impl Editor {
     pub fn selection(&self) -> Option<Range>;
 }
 // editor/highlight.rs
-pub struct HighlightCache { /* DocState at the start of each highlighted line, spans per line */ }   // Default
+pub struct HighlightCache { /* per line: its text's hash, the DocState at its start, its spans */ }
 impl HighlightCache {
+    pub fn new(max_line: usize) -> HighlightCache;           // limits::HIGHLIGHT_MAX_LINE_BYTES
     pub fn spans(&mut self, buffer: &Buffer, line: usize, budget: &mut Budget) -> Option<&[Span]>;   // None: not reached yet, draw plain
-    pub fn behind(&self) -> bool;                            // a visible line was drawn plain for lack of budget
+    pub fn behind(&self) -> bool;                            // the last `spans` call returned None for lack of budget
 }
+// The cache works up to the line asked for, never past it. After an edit it keeps the lines
+// before `first_changed` and, aligned from the end by the hash of their text, the unchanged
+// lines after the edit. It highlights again from the first changed line and stops at the first
+// line of that unchanged end whose incoming DocState equals the stored one; from there the
+// stored spans hold. Each line takes its length plus one byte from the budget. The deadline is
+// checked between lines: a slow line finishes, the next one waits for the next draw.
+// widgets/editor.rs maps a Pos to a cell by display width: a tab to the next multiple of four,
+// a control character as its two-cell caret form, a wide character two cells.
 ```
 
 ---------------------------------------------------------------------------------------------------
@@ -2885,9 +2908,11 @@ impl TokenKind {
 pub struct Span { pub start: usize, pub end: usize, pub kind: TokenKind }   // Copy, Eq; bytes of one line
 // The spans of a line cover it exactly, in order, without gaps; neighbours of one kind are joined.
 // An empty line has none.
-pub fn block(lang: Lang, code: &str, budget: &mut Budget) -> Vec<Vec<Span>>;
+pub fn block(lang: Lang, code: &str, max_line: usize, budget: &mut Budget) -> Vec<Vec<Span>>;
 // a fenced block: one entry per line of `code` (split on "\n"; a "\r" before it is Plain);
-// a line the budget does not cover, and every line after it, is one Plain span
+// a line the budget does not cover, and every line after it, is one Plain span; a line longer
+// than `max_line` bytes is one Plain span. The crate does not depend on noted-core: every
+// caller passes limits::HIGHLIGHT_MAX_LINE_BYTES as `max_line`.
 
 // lang.rs
 pub struct Lang(/* private */);           // Copy, Eq, Debug
@@ -2903,15 +2928,18 @@ impl Lang {
 // line.rs
 pub struct LineState { /* syntect parse and scope state, or failed */ }   // Clone, PartialEq, Eq
 impl LineState {
-    pub fn new(lang: Lang) -> LineState;
+    pub fn new(lang: Lang, max_line: usize) -> LineState;
     pub fn line(&mut self, line: &str) -> Vec<Span>;   // one line without its line break; a line
-                                                       // longer than HIGHLIGHT_MAX_LINE_BYTES is one
-                                                       // Plain span and leaves the state as it was
+                                                       // longer than `max_line` bytes is one Plain
+                                                       // span and leaves the state as it was
 }
 
 // doc.rs: a Markdown document whose fences hold other languages (the TUI editor)
-pub struct DocState { /* the Markdown LineState, the open fence and its LineState */ }   // Clone, PartialEq, Eq, Default
-impl DocState { pub fn line(&mut self, line: &str) -> Vec<Span>; }
+pub struct DocState { /* the Markdown LineState, the open fence and its LineState */ }   // Clone, PartialEq, Eq
+impl DocState {
+    pub fn new(max_line: usize) -> DocState;
+    pub fn line(&mut self, line: &str) -> Vec<Span>;
+}
 
 // budget.rs
 pub struct Budget { /* bytes left, deadline */ }
@@ -2921,6 +2949,8 @@ impl Budget {
     pub fn take(&mut self, bytes: usize) -> bool;  // before highlighting that many bytes; false once
                                                    // bytes or time are spent, and from then on
 }
+// The deadline is checked by `take`, between lines: it is not a pre-emption, and a slow line
+// finishes before the budget says no.
 ```
 
 **Languages.** One list for the server, the TUI and the browser editor (`tools/web-editor/src/
@@ -2978,8 +3008,12 @@ block) the editor's colours differ from the rendered page; the text is never aff
 Markdown (server and TUI preview) finds fences with pulldown-cmark and calls `block`.
 
 **Budget and fallback.** `HIGHLIGHT_MAX_BYTES` and `HIGHLIGHT_PAGE_TIME` bound one rendered page
-or preview, `HIGHLIGHT_STEP_TIME` one draw of the editor. A block or line that the budget does
-not cover is drawn as plain code, readable and complete; nothing waits for highlighting.
+or preview: one budget for the page, shared by its body, stage texts and resource notes in the
+order they are rendered. `HIGHLIGHT_MAX_BYTES` and `HIGHLIGHT_STEP_TIME` bound one draw of the
+editor; the editor's cache keeps what earlier draws did, so a long text is coloured over several
+draws, never past the last visible line. The lines of a fenced block that the budget covers are
+coloured; from the first line it does not cover the block is plain, readable and complete, in
+the same `pre.syn-code` (server) or panel (TUI). Nothing waits for highlighting.
 
 **Colours.** Each front end maps kinds to colours: the TUI in `theme.rs` (§9), the dashboard in
 `css/syntax.css`, which defines `--tok-comment`, `--tok-keyword`, `--tok-string`,
@@ -3653,8 +3687,8 @@ reference.
     other key is text or movement.
   * Open, it is a panel across the width above the status line, named `Commands` with the
     number of matching actions (`Commands 4 of 31`), and it has the keys. It lists each action
-    that a key would do now: `keymap::available` for the view and its focused panel, global
-    actions included, `Palette` left out. A row is the action's help text and, right-aligned
+    that a key would do now: `app::available` (the view's `offers` by its focused panel and
+    selection, then the global actions), `Palette` left out. A row is the action's help text and, right-aligned
     and dim, its key. The last row inside the panel is the input line, `: ` and the typed text;
     the keys are in the bottom border: `enter run · ↑/↓ choose · esc close`.
   * Typing filters the list at once: a row stays when every typed word occurs in its help text
@@ -3690,7 +3724,7 @@ reference.
   * Board, Workflows and the editor: below. Search, Sync and Help: one panel each, named after
     the view; Search has the query in its first row.
   * Below `NARROW` (60) columns only the focused panel is drawn: in Item with the title lines
-    above it, in Board the focused column, in the editor the text or, with `F2`, the preview.
+    above it, in Board the focused column, in the editor the text or, after `F2`, the preview.
 * **Rows.** The selected row has `›` in the accent colour in its first column and its title in
   bold (`>` with `ui.ascii`); every other row has a space there. A tree row is built from
   styled parts: selection mark, fold marker, for a note the kind glyph, for a todo its state
@@ -3846,7 +3880,7 @@ Item, 80×24, the Stages panel focused:
 
 
 
- space tick · s status · n needs · e stage text · Tab panel · : commands · ? h…
+ space tick · s status · n needs · e stage text · : commands · ? help
  noted  Cluster notes  Item · Onboard new user: A. Lovelace         ↑ 3 pending
 ```
 
@@ -3934,7 +3968,8 @@ Editor, 100×16, vim on, the preview beside the text:
 * `n` on a stage opens a pick list of the other stages, its needs picked; `Enter` saves the
   picked ones with `edit_stages(SetNeeds)`. A cycle is refused with the stages it would close
   (`StageCycle`). `Space` and `s` on a waiting stage are refused by `ops` with the stages it
-  waits for (`OpError::Waiting`); the message says `stage X waits for A and B`.
+  waits for (`OpError::Waiting`); the message says `stage X waits for A and B`. `s` may set a
+  waiting stage back to `not_started` (§4.3).
 * `e` opens the editor on what the focused panel holds: the selected stage's note (Stages), the
   selected resource's note (Resources), else the body. The hint row says which (`e stage
   text`, `e note`, `e edit`).
@@ -3983,8 +4018,10 @@ Editor, 100×16, vim on, the preview beside the text:
   the first line of its description. There is no graph here; every todo made from the template
   shows one.
 * A template is read when it is selected (`Effect::LoadWorkflow`, answered by
-  `Msg::WorkflowLoaded` with the template and the hash of its file). `Enter` or `Tab` focuses
-  the stages.
+  `Msg::WorkflowLoaded` with its slug and the template and the hash of its file, or with none
+  when the template is gone). A reply for a slug that is no longer selected is dropped; a gone
+  template says `template SLUG is gone` and leaves the list to the next reload. `Enter` or
+  `Tab` focuses the stages.
 * With the stages focused: `a` adds a stage after the selected one (asks for the name), `r`
   renames it, `e` edits its description in the editor, `n` picks its needs, `J`/`K` move it,
   `d` removes it (asks first; refused for the only stage). Each is one
@@ -4010,17 +4047,24 @@ keys are text.
   a CR kept inside a line included, as its caret form (`^M`, `^@`), dim.
 * **Highlighting (D32).** The text is Markdown: `HighlightCache` colours it by `Theme::syntax`
   with `DocState`, fenced code in its language (§5.7). Each draw goes on from the first line
-  without a state, within `Shared::step_budget`; a line not reached yet is drawn plain and
-  coloured on a later tick while `State::animating` holds, with no key needed. An edit drops
-  the cache from `Buffer::first_changed` on. A line over `HIGHLIGHT_MAX_LINE_BYTES` stays plain.
+  without a state up to the last visible line, within `Shared::step_budget`; a line not reached
+  yet is drawn plain and coloured on a later tick while `State::animating` holds, with no key
+  needed. After an edit the cache highlights again from `Buffer::first_changed` and stops where
+  the old state is met again on an unchanged line, as §5.6 `HighlightCache` says, so typing at
+  the top of a long text costs about one screen. A line over `HIGHLIGHT_MAX_LINE_BYTES` stays
+  plain.
 * **Bytes kept (D4).** The text is split into lines at LF. When there is at least one LF and
   every LF follows a CR, the line break is CR LF and the CRs are not part of the lines; else the
   break is LF and a CR stays in its line as a character. Whether the text ends with a break is
   kept. `Buffer::new(t).text() == t` for every `t`, so a save of untouched lines changes none of
   their bytes, NUL and lone CR included. A new line (`Enter`, `o`, a paste) gets the loaded
   break. A paste turns CR LF and lone CR into LF before it is inserted.
-* **History.** `u`/`Ctrl-R` (vim) and `Ctrl-U`/`Ctrl-R` (without vim) undo and redo one group:
-  one Normal-mode command, or one stay in Insert mode. It keeps at most
+* **History.** `u`/`Ctrl-R` (vim) and `Ctrl-U`/`Ctrl-R` (without vim) undo and redo one group.
+  With vim a group is one Normal-mode command, or one stay in Insert mode. Without vim a group
+  is a run of typed characters, or of deletions by one key, with nothing else between; any
+  other edit (`Enter`, a cut, a put, a paste, replacing a selection) is a group of its own, and
+  a movement ends a run. Replacing a selection by a typed character is two groups, the removal
+  and the typing, as in v1.1. It keeps at most
   `EDITOR_HISTORY_STEPS` groups and `EDITOR_HISTORY_BYTES` of removed and inserted text, and
   drops the oldest groups first. One unnamed register holds what was deleted or yanked; the
   editor does not touch the system clipboard.
@@ -4098,25 +4142,57 @@ v1.1 (`ratatui-textarea`'s defaults):
   written; the text stays in the editor and the message says `body changed elsewhere; text kept
   here (ctrl-o writes a draft)` (`note` or `description` for the other targets). A rejected
   save (a bound, or `Invalid`) leaves the text in the editor with the reason.
+* The target is found again by identity, never by position: a body and a resource note by the
+  item's id, a stage note by the stage id, a stage description by `StageKey::Id`. A stage
+  description whose stage had no id when the editor opened (`StageKey::Row`) is never saved
+  again by itself after a stale save: the text stays, with `the template changed; text kept
+  here (ctrl-o writes a draft)`. The same message, with `the template is gone`, when
+  `load_workflow` finds no template, and `the stage is gone` when the stage id is no longer
+  there. The editor keeps the target, the loaded hash and the loaded text from opening to the
+  last reply; a reply marks as saved only the text it carried, so text typed while a save was on
+  its way stays unsaved (`●`).
 * A change of the target elsewhere never replaces the text; the top border says so.
 * `Ctrl-O` writes the text to a draft file in the draft directory and shows its path. Unsaved
   text is never dropped without a word: on Ctrl-C and on SIGINT it is written to a draft file
   and the path is printed after the terminal is restored.
 * `:q`, `:wq`, `:x`, `:q!` (vim) or `Esc` (without vim) return to the view the editor was opened
   from.
-* **Preview.** `F2` shows the rendered text (`widgets::markdown::render` with `Shared::budget`),
-  in a panel named `Preview`, beside the text from 100 columns and in its place below that, as
-  in v1.1. It is rendered off `update`, cached by `Buffer::revision`, and follows the text when
-  typing pauses (`Msg::RefreshEditorPreview`).
+* **Preview (R11, D34).** The rendered text (`widgets::markdown::render` with
+  `Shared::budget`) is in a panel named `Preview`. From 100 columns the editor opens split, the
+  text on the left and the preview on the right; `F2` hides or shows the preview, and that
+  choice holds for the rest of the run of `noted tui`. Below 100 columns the editor opens on the
+  text; `F2` switches the one panel between the text and the preview, and the keys still edit
+  the text. A resize across 100 columns shows the split when the choice is "shown", and below
+  100 the text again. The same in both vim modes. The preview is rendered off `update`, cached
+  by the target, `Buffer::revision` and the width, and follows the text when typing pauses
+  (`Msg::RefreshEditorPreview`); a rendering for another target, revision or width is never
+  drawn.
 
 **Keys (v1.2).** `keymap::BINDINGS` holds exactly this table; Help and the command section are
 built from it. No key has two actions in one view (a test checks it, §11). "Lists" are Tree,
 Todos, Board, Item, Workflows, Search and Sync; in Search only named keys act, since the query
-takes every character.
+takes every character. The editor's keys are the two tables of "Editor" above, not this one.
+
+A key goes to the first of these that is there, and no further (`app.rs` routing, §5.6):
+
+1. an open prompt or the open command section, which takes every key: in a confirmation `n`
+   cancels, and a cancelled prompt carries nothing out;
+2. the editor, when it is the view: `:` starts vim's command line, `Ctrl-P` without vim moves
+   up a line, digits are counts or text;
+3. the current view, by its focused panel: Search takes every printable character into its
+   query, `:`, `c`, `T`, `n`, `3` and `4` included, and there `Ctrl-P` opens the command section
+   and `F1` Help;
+4. the global keys of the table.
+
+So outside text input `:` and `Ctrl-P` open the command section and `3` and `4` change the view,
+and `c`, `T` and `n` act only in the views the table names. The command section lists
+`app::available`: the actions the view `offers` now, by its focused panel and selection, then
+the global ones; `Enter` carries one out by the same `handle` as its key.
 
 | Keys | Where | Action |
 |---|---|---|
 | `j` `Down`, `k` `Up`, `g` `Home`, `G` `End` | lists | move down, up, to the first and last row (Board: in the column) |
+| `Down`, `Up`, `Home`, `End` | Help | scroll a row down, up, to the top, to the end, as in v1.1 |
 | `Enter` | lists | open (Workflows: focus the stages) |
 | `h` `Left`, `l` `Right` | Tree | collapse, expand |
 | | Board | previous, next column (v1.2) |
