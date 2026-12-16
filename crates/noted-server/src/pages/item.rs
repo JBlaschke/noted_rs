@@ -204,7 +204,7 @@ async fn resource_post(
                     @if added { "Link added before deletion. " }
                     "This item no longer exists. Copy the submitted data below to recover it."
                 }
-                (action.submitted()) p { "Version: " (raw_hash.as_deref().unwrap_or_default()) }
+                (action.submitted())
             }))
         };
         let (item, current) = match load(store, id) {
@@ -267,7 +267,7 @@ async fn resource_post(
         };
         Ok(page(layout::Tab::Tree, &item.title, &user, dashboard, issue.0, html!{
             p role="alert" { @if added {"link added; "} (issue.1) }
-            h2 {"Submitted"} (submitted) p {"Version: " (raw_hash.as_deref().unwrap_or_default())}
+            h2 {"Submitted"} (submitted)
             h2 {"Current"} (detail(store, index, &item, hash, &user, &item.parent.map(|p| p.to_string()).unwrap_or_default(), false)?)
         }))
     }).await
@@ -333,7 +333,7 @@ impl Issue {
     fn stale() -> Self {
         Self(
             StatusCode::CONFLICT,
-            "item or tree changed since this form was opened".into(),
+            "This item or its tree changed since the page was loaded".into(),
         )
     }
     fn op(e: OpError) -> Result<Self, PageError> {
@@ -773,12 +773,12 @@ fn editor(
     html! {
         @if let Some(issue) = issue {
             p role="alert" { (&issue.1) }
-            @if let Some((item, hash)) = current {
-                section { h2 { "Current version" } p { (hash) } p { (&item.title) } p { (item.tags.join(", ")) }
+            @if issue.0 == StatusCode::CONFLICT && let Some((item, _)) = current {
+                section { h2 { "Current version" } p { (&item.title) } p { (item.tags.join(", ")) }
                     @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
                     pre { "\n" @if item.body.contains('\0') { (escape_nuls(&item.body)) } @else { (&item.body) } }
                 }
-                h2 { "Submitted draft" } p { "Submitted version: " (form.hash.as_deref().unwrap_or("missing")) }
+                h2 { "Submitted draft" }
             }
         }
         form.item-editor.card data-draft action=(target) method="post" {
@@ -1052,7 +1052,7 @@ pub async fn update(
                 Err(PageError::NotFound) if form.hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) => {
                     Ok(page(layout::Tab::Tree, "Edit item", &user, dashboard, StatusCode::CONFLICT, html! {
                         p role="alert" { "This item no longer exists. Copy your draft below to recover it." }
-                        p { "Submitted version: " (form.hash.as_deref().unwrap_or("missing")) }
+                        a.btn.secondary href="/tree" { "Back to tree" }
                         fieldset { legend { "Submitted draft" } (draft_fields(&form, true)) }
                     }))
                 }
@@ -1087,28 +1087,15 @@ fn placement(index: &Index, item: &Item, form: &MoveForm) -> Result<Placement, I
         _ => Err(Issue::invalid("invalid move action")),
     }
 }
-struct ActionError<'a> {
-    issue: Issue,
-    submitted: String,
-    destination: &'a str,
-}
-fn action_error(
-    s: &Store,
-    index: &Index,
-    id: ItemId,
-    user: &SignedIn,
-    dashboard: layout::Dashboard,
-    error: ActionError<'_>,
-) -> Result<Response, PageError> {
-    let (item, hash) = load(s, id)?;
-    Ok(page(
-        layout::Tab::Tree,
-        &item.title,
-        user,
-        dashboard,
-        error.issue.0,
-        html! {p role="alert"{(error.issue.1)} p {"Submitted: " (error.submitted)} (detail(s,index,&item,hash,user,error.destination,false)?)},
-    ))
+fn action_error(issue: &Issue, item: &Item, current: Html, draft: Html) -> Html {
+    html! {
+        p.errors role="alert" { (&issue.1) }
+        @if issue.0 == StatusCode::CONFLICT { section.card { h2 { "Current version" } h3 { (&item.title) }
+            p { (item.tags.join(", ")) } @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
+            pre { (&item.body) } (current)
+        } }
+        (draft) a.btn.secondary href={"/items/" (item.id)} { "Back to item" }
+    }
 }
 fn save_move(
     s: &Store,
@@ -1129,28 +1116,22 @@ fn save_move(
             }
             Err(e) => e,
         };
-    action_error(
-        s,
-        index,
-        id,
+    let (item, hash) = load(s, id)?;
+    let current = html! { p { "Parent: " (parent_title(index, &item.parent.map(|p| p.to_string()).unwrap_or_default())) } };
+    let draft = html! { form.card method="post" action={"/items/" (id) "/move"} {
+        (fields(user, hash)) p { "Submitted move: " (&form.action) " " (parent_title(index,&form.neighbour)) }
+        input type="hidden" name="neighbour" value=(&form.neighbour);
+        label { "Destination parent" (parent_select(index, &form.parent, Some(id))) }
+        button name="action" value=(&form.action) { @if issue.0 == StatusCode::CONFLICT { "Apply to current version" } @else { "Move" } }
+    } };
+    Ok(page(
+        layout::Tab::Tree,
+        &item.title,
         user,
         dashboard,
-        ActionError {
-            issue,
-            submitted: format!(
-                "{} {} {} (version {})",
-                form.action,
-                parent_title(index, &form.parent),
-                if form.neighbour.is_empty() {
-                    ""
-                } else {
-                    parent_title(index, &form.neighbour)
-                },
-                form.hash.as_deref().unwrap_or("missing")
-            ),
-            destination: &form.parent,
-        },
-    )
+        issue.0,
+        action_error(&issue, &item, current, draft),
+    ))
 }
 /// Move to a parent or before/after the sibling identified by the rendered control.
 pub async fn move_item(
@@ -1179,7 +1160,7 @@ pub async fn move_item(
                         html! {
                             p role="alert" { "This item no longer exists. The move was not saved." }
                             h2 { "Submitted move" }
-                            p { "Submitted version: " (form.hash.as_deref().unwrap_or_default()) }
+                            a.btn.secondary href="/tree" { "Back to tree" }
                             p { "Action: " (form.action) }
                             label { "Destination parent" (parent_select(index, &form.parent, Some(id))) }
                             @if !form.neighbour.is_empty() { p { "Neighbour: " (parent_title(index,&form.neighbour)) } }
@@ -1226,18 +1207,14 @@ pub async fn delete(
                 },
                 Err(e) => e,
             };
-            action_error(
-                s,
-                index,
-                id,
-                &user,
-                dashboard,
-                ActionError {
-                    issue,
-                    submitted: form.mode,
-                    destination: &entry.parent.map(|p| p.to_string()).unwrap_or_default(),
-                },
-            )
+            let (item, hash) = load(s,id)?;
+            let ids = affected(index,id,if form.mode == "subtree" {DeleteMode::Subtree} else {DeleteMode::Reparent});
+            let draft = html! { form.card method="post" action={"/items/" (id) "/delete"} {
+                (fields(&user,hash)) input type="hidden" name="versions" value=(digest(index,&ids));
+                p { "Submitted deletion: " (&form.mode) } div.children { "Affected items:" (links(index,&ids)) }
+                button.danger name="mode" value=(&form.mode) { @if issue.0 == StatusCode::CONFLICT { "Apply to current version" } @else { "Delete" } }
+            } };
+            Ok(page(layout::Tab::Tree,&item.title,&user,dashboard,issue.0,action_error(&issue,&item,html!{},draft)))
         })
         .await
 }
