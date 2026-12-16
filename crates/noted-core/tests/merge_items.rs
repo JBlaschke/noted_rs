@@ -198,6 +198,7 @@ fn deleting_a_prerequisite_keeps_new_needs_and_keeps_an_edited_stage() {
     let base = Item::parse(BASE.as_bytes()).unwrap();
     let mut remote = base.clone();
     drop_first(&mut remote);
+    remote.normalize();
     let mut local = base.clone();
     stages(&mut local)[1].needs.push("stage1".into());
     let mut dangling = remote.clone();
@@ -328,12 +329,22 @@ fn stage_and_resource_markdown_merge_lines_and_report_the_exact_losing_text() {
 
 #[test]
 fn card_moves_and_ticks_merge_with_exact_rank_conflicts() {
-    let base = edit(&[("[todo]", "[todo]\nrank = 'A'"), ("'old'", "'todo'")]);
+    let base = edit(&[
+        ("[todo]", "[todo]\nrank = 'A'"),
+        ("'keep', 'old'", "'also', 'todo'"),
+    ]);
     let local = base
         .replace("'todo']", "'doing']")
         .replace("rank = 'A'", "rank = 'C' # laptop");
-    let remote = base.replace("'not_started'", "'done'");
-    let expected = local.replace("'not_started'", "'done'");
+    let tick = |text: &str| {
+        text.replace("'not_started'", "'done'")
+            .replace("state = 'open'", "state = 'done'")
+    };
+    let remote = tick(&base);
+    let expected = tick(&local);
+    for side in [&base, &local, &remote] {
+        assert!(Item::parse(side.as_bytes()).unwrap().validate().is_empty());
+    }
     for (l, r) in [(&local, &remote), (&remote, &local)] {
         assert_item(
             "move versus tick",
@@ -368,7 +379,7 @@ fn card_moves_and_ticks_merge_with_exact_rank_conflicts() {
         &[("todo.rank", Some("C"), Some("F"))],
     );
     let losing_move = edit(&[
-        ("'old'", "'doing'"),
+        ("'keep', 'old'", "'also', 'doing'"),
         ("[todo]", "[todo]\nrank = 'C' # laptop"),
     ]);
     assert_eq!(local.as_bytes(), losing_move.as_bytes());
