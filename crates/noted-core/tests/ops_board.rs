@@ -234,6 +234,72 @@ fn closed_cards_ignore_self_missing_and_impossible_slots_and_sort_by_updated() {
 }
 
 #[test]
+fn stale_card_anchor_or_marker_reports_live_hash_even_after_outgrowing_the_read_limit() {
+    let oversized = vec![b'x'; MAX_DOC_BYTES as usize + 1];
+    let hash = Hash::of(&oversized);
+    let card = id(2);
+    let anchor = id(1);
+    for path in [
+        DocPath::item(&card),
+        DocPath::item(&anchor),
+        DocPath::config(),
+    ] {
+        let (_dir, store) = fixture("store-v12");
+        let seen = Seen::new(&store);
+        fs::write(store.dir().join(path.as_str()), &oversized).unwrap();
+        // An oversized marker prevents preview_snapshot from reading the store id.
+        let snapshot = || (store.plan_head().unwrap(), store.list().unwrap());
+        let before = snapshot();
+        let error = seen
+            .drop(&store, card, Some("doing"), CardSlot::Before(anchor))
+            .unwrap_err();
+        assert!(
+            matches!(error, OpError::Store(StoreError::Stale {path: ref stale, current:Some(live)}) if stale == &path && live == hash),
+            "{path}: {error}"
+        );
+        assert_eq!(snapshot(), before);
+    }
+}
+
+#[test]
+fn matching_or_unconditional_oversized_card_is_too_large_and_a_missing_shown_card_is_stale() {
+    let (_dir, store) = fixture("store-v12");
+    let seen = Seen::new(&store);
+    let card = id(2);
+    let path = DocPath::item(&card);
+    let file = store.dir().join(path.as_str());
+    let oversized = vec![b'x'; MAX_DOC_BYTES as usize + 1];
+    fs::write(&file, &oversized).unwrap();
+    for expect in [Expect::Hash(Hash::of(&oversized)), Expect::Any] {
+        let error = rejected(&store, || {
+            ops::move_card(
+                &store,
+                &seen.index,
+                seen.seq,
+                &card,
+                None,
+                CardSlot::End,
+                expect,
+                &seen.config,
+                "test",
+            )
+        });
+        assert!(matches!(
+            error,
+            OpError::Store(StoreError::TooLarge {
+                limit: MAX_DOC_BYTES
+            })
+        ));
+    }
+    fs::remove_file(file).unwrap();
+    assert_stale(
+        &store,
+        rejected(&store, || seen.drop(&store, card, None, CardSlot::End)),
+        path,
+    );
+}
+
+#[test]
 fn intent_checks_config_first_then_card_and_refuses_open_self_anchor() {
     let (_dir, s) = fixture("store-v12");
     let seen = Seen::new(&s);
