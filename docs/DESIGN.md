@@ -1049,9 +1049,15 @@ event log is moved by sync as raw bytes, so a record that one binary does not kn
 
   Hence the **upgrade rule** (D37, Q10): stop every v1.1 process on a store, the server and
   every TUI included, before a v1.2 feature is first used in it. The rule is what prevents
-  the loss above; nothing else does. The README carries the rule
-  together with the note that v1.1 refuses `[ui] vim` in `.noted/local.toml` and the user
-  config (§4.5). No fence against a running v1.1 process is built.
+  the loss above; nothing else does. The README carries the rule as a procedure,
+  "Upgrading from v1.1": (1) update noted on the server and restart it; (2) update noted on
+  every device and close any v1.1 TUI that is still open; (3) sync each device once; (4) then
+  use the new features, starting with `noted board init` for the columns. It adds the note
+  that v1.1 refuses `[ui] vim` in `.noted/local.toml` and the user config (§4.5). No fence
+  against a running v1.1 process is built. Two things help a person follow the rule, and
+  neither changes an op: `noted doctor` names the store's schema in its first line, and a CLI
+  command after which the store's schema is 2 where it was 1 says so once on standard error
+  (§6 "Schema notice"). The dashboard and the TUI say nothing extra.
 * **Sync.** The client and the server both enforce the schema:
   * A v1.2 client sends `Noted-Schema: 2` (its `config::SCHEMA`) on every request to
     `/api/v1`, a clone included.
@@ -3465,6 +3471,20 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   read, for an item whose only problems are `todo.state`). It changes none of the new
   findings, because which edge or label to drop is the user's choice; each is repaired by
   the ordinary op on that todo.
+* `doctor` (text form) prints as its first line the schema that `Store::config` reads before
+  the scan: `schema 1: noted 1.1 can open this store` or `schema 2: this store needs noted
+  1.2 or later`; the problems or `no problems found` follow as in v1.1. `--json` is unchanged,
+  a list of the problems as strings (`[]` when there are none), because v1.1 tests and
+  scripts read it whole.
+* **Schema notice (Q10).** The binary reads the schema of the store a command opens or creates
+  when it first opens it (`Store::config`) and reads it again when the command ends, with
+  success or error. When it was 1 and is now 2 it prints once on standard error `noted: the
+  store is now schema 2; noted 1.1 can no longer open it` and nothing else changes: the exit
+  code and standard output are those of the command. Any command can do this, `init`,
+  `board init`, `label define`, `todo needs`, a note of several lines, `doctor --fix` and a
+  `sync` that pulled a `noted.toml` of schema 2 among them; no op returns whether it raised the
+  schema and no op signature changes. `noted tui` and `noted serve` do not compare (the TUI and
+  the dashboard say nothing extra, §4.7). When the second read fails, nothing is printed.
 * `init` creates the store with `Store::init` (schema 1, the v1.1 bytes) and then calls
   `ops::board_init` with the hash of that `noted.toml`; on a store without todos it writes
   only `noted.toml`, with the four columns, their labels and `schema = 2` (§4.5, §4.7). A
@@ -5774,7 +5794,13 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   prints the "waits for" error, exits with 1 and writes no path, and `todo tick` without
   `STAGE` finishes `next_stage`, skipping the waiting stages; `board mv --top`
   over a first card ranked `0` with a smaller id prints `no place above ID; move ID further
-  down first` and exits with 1; `todo needs` names the witness of a cycle.
+  down first` and exits with 1; `todo needs` names the witness of a cycle; `doctor` prints
+  `schema 2: …` first on `store-v12` and `schema 1: …` first on `store-basic`, and its
+  `--json` is the list of problems alone; the schema notice (Q10) on standard error, once,
+  after `label define` and after `doctor --fix` on a copy of `store-basic` (marker-only hand
+  edit), after `init` in an empty directory, and not after a second `label define`, a command
+  that fails without writing, or any command on `store-v12`; the exit code and standard
+  output of each are as without the notice.
 * **What changes in the present tests.** Where M9 changes what a page or a frame shows, the
   assertions about markup, class names and frames change; those about status codes, stored
   bytes, hashes and events stay, except where §10.2 changes a route's answer. Every other
@@ -5798,7 +5824,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     first `~~~markdown` block of §4.2, which stays the v1.1 example. `noted/tests/local.rs`
     keeps every line: its `show --json` checks read single keys, its `todo tick` ticks todos
     without needs, and its `noted init` stores (now schema 2) meet only v1.2 binaries and give
-    `doctor --json` `[]`; `e2e_scenarios.rs` and `sync_commands.rs` run v1.2 binaries only.
+    `doctor --json` `[]`. The first line that `doctor` adds is in the text form only, which
+    `local.rs` checks with `contains`, and the schema notice goes to standard error, which no
+    present test of a store command reads whole (`server_commands.rs` checks an empty
+    standard error only for `server` commands, which open no store); `e2e_scenarios.rs` and `sync_commands.rs` run v1.2 binaries only.
   * WP-101a, wave 1: `BoardState`/`board_state` become `WorkState`/`work_state` at every use
     (`index/todos.rs` `board_state_from_stages` keeps its table under the new name); every
     struct literal of `proto::Info` gains `max_schema` (`noted-server/src/api.rs`,

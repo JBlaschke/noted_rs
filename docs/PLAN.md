@@ -858,8 +858,8 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
   `ops.rs`, so whole-file edits get them too. Owners: the event format WP-102a, the shared
   write path WP-102c, the server's PUT and `restore_conflict` WP-106b. The old binary of the
   compatibility tests is v1.1 built from `8816edc`. The upgrade rule is that every v1.1
-  process on a store is stopped before a v1.2 feature is first used in it (Q10); nothing
-  fences it, and a v1.1 process left running can overwrite schema 2 files with valid v1.1
+  process on a store is stopped before a v1.2 feature is first used in it (Q10), written as
+  the README's procedure "Upgrading from v1.1" (WP-122); nothing fences it, and a v1.1 process left running can overwrite schema 2 files with valid v1.1
   bytes (§4.7). A test that says nothing is written, or one item and its log, checks the exact
   paths written.
 * **Fixtures.** `tests/fixtures/store-basic/` and `store-damaged/` never change, in bytes or in
@@ -1266,18 +1266,23 @@ WP-108a
 WP-107c)
 * Owns: `crates/noted/src/cmd/{label,board,todo,workflow,doctor,init,items}.rs`,
   `crates/noted/tests/v12_commands.rs` (new), its lines in `skeleton.rs`, in
-  `crates/noted/tests/local.rs` the lines that `show` and `todo tick` change, and the lines of
-  the README command reference that a changed help forces
+  `crates/noted/tests/local.rs` the lines that `show` and `todo tick` change, in
+  `crates/noted/src/main.rs` the schema notice, and the lines of the README command reference
+  that a changed help forces
 * Do: §6 "v1.2 commands", with the changed `add`, `todo ls`, `todo set`, `todo tick`, `show`,
   `doctor` (whose `--fix` raises an inconsistent store with `ops::raise_schema` once, after
   the scan and outside any visitor, keeps the v1.1 repair of a derived `todo.state`, and
-  changes none of the new findings) and `init`.
+  changes none of the new findings, and whose text form names the schema in its first line)
+  and `init`; the schema notice of §6 (Q10) in `main.rs`, by comparing the schema before and
+  after the command, with no change to an op.
 * Accept: the case "CLI" of §11 in full: each command on a copy of `store-v12` or
   `store-basic`, with `--json` for the listings that advertise it (`label ls`, `board`,
   `workflow stages`, `todo ls`, `show`); `--tag` and the `tags` key of v1.1; `noted doctor`
   on `store-v12` reports exactly the four findings of T3 and `--fix` changes none of them;
   `--fix` raises a marker-only and an item-only hand edit and still repairs a derived
-  `todo.state`;
+  `todo.state`; `doctor`'s first line names the schema and `--json` is unchanged; the schema
+  notice once after a raising command (`init`, `label define`, `doctor --fix`) and never
+  after a command that leaves the schema as it was;
   `board` with the closed cards of each column under `Closed (N)` and `--json` with `open` and
   `closed`; `board mv --top` over a first card ranked `0` prints the `NoRank` message that
   names the card to move further down; `todo needs` names the chain of a
@@ -1585,10 +1590,13 @@ WP-119, WP-120
   * stage needs and stage texts;
   * both editors and their vim keys: `[ui] vim` (on by default in `noted tui`), the
     browser's three switches;
-  * the upgrade rule (Q10): update the server first, then every device, and stop every v1.1
-    process on a store (the server and every TUI) before a v1.2 feature is first used in it.
-    A v1.1 binary stops on a schema 2 store, and v1.1 refuses `[ui] vim` in its configuration
-    files;
+  * a section "Upgrading from v1.1" (Q10, DESIGN.md §4.7), in these steps: update noted on
+    the server and restart it; update noted on every device and close any v1.1 TUI; sync each
+    device once; then use the new features, starting with `noted board init`. It says why
+    (a v1.1 binary stops on a schema 2 store, and a v1.1 process left running can lose the
+    new content), that `noted doctor` names the store's schema in its first line, that the
+    command that raises a store says so once, and that v1.1 refuses `[ui] vim` in its
+    configuration files;
   * `noted doctor --fix` for a store that got schema 2 content by hand;
   * a body edited in the browser is stored with LF line breaks, and a save that does not
     touch the body keeps it as it is;
@@ -1614,7 +1622,7 @@ WP-119, WP-120
 | The rework (M8) breaks behaviour that v1 and its fix wave established | The first M8 rule (tests keep their behavioural assertions); the data path is untouched (no WP of M8 owns a file of `noted-core` or `noted-sync`); WP-84 repeats the browser checks of v1 and WP-88 the stale-save and laptop-and-phone paths. |
 | Several WPs restyle at once and the result is uneven | WP-80 and WP-85 fix the vocabulary first (the third M8 rule); each page WP owns its own stylesheet file, so branches do not collide; WP-88 looks at the whole. |
 | The reading of "stages" or of phone offline use is wrong | Q1 and Q2 in `DESIGN.md` §12; answer Q1 before WP-11 starts, because it changes the item format. |
-| Schema 2 locks a v1.1 binary out of a store (Q10) | Nothing raises the schema on open (§4.7), and a new store starts at schema 1 (`Store::init`); only an op that writes schema 2 content does, in the same batch (`noted init` among them, through `ops::board_init`), and `doctor --fix` for content written by hand. A v1.2 client refuses a server whose `max_schema` is too low before it transfers anything, a schema 2 server refuses a client that does not state schema 2, and no install lowers the schema or puts schema 2 content under a schema 1 `noted.toml` (WP-102c, WP-106b). WP-106b and WP-119 check both directions with a v1.1 binary built from `8816edc`, the merge that ended M8, because the repository has no tags. The README gives the upgrade rule (WP-122). |
+| Schema 2 locks a v1.1 binary out of a store (Q10) | Nothing raises the schema on open (§4.7), and a new store starts at schema 1 (`Store::init`); only an op that writes schema 2 content does, in the same batch (`noted init` among them, through `ops::board_init`), and `doctor --fix` for content written by hand. A v1.2 client refuses a server whose `max_schema` is too low before it transfers anything, a schema 2 server refuses a client that does not state schema 2, and no install lowers the schema or puts schema 2 content under a schema 1 `noted.toml` (WP-102c, WP-106b). WP-106b and WP-119 check both directions with a v1.1 binary built from `8816edc`, the merge that ended M8, because the repository has no tags. The README gives the upgrade rule as the procedure "Upgrading from v1.1" (WP-122); `noted doctor` names the schema in its first line and the CLI command that raises a store says so once (WP-109, DESIGN.md §6). |
 | A v1.1 process left running writes into a schema 2 store | Nothing can stop it (v1.1 cannot be changed), so the upgrade rule says to stop every v1.1 process first (Q10, README). A started waiting stage or a dangling need is a diagnostic that `noted doctor` lists and an ordinary op repairs (§4.2); a label change without an event is not detected. A retained v1.1 server accepts a PUT of valid v1.1 bytes over a schema 2 `noted.toml` or a workflow with ids, which loses the label tables, the columns or the stage ids; v1.2 clients then stop with `SchemaDown`, and the data is restored from a device that has not synced since (§4.7). WP-119 checks this against §4.7. |
 | The vendored editor bundle changes unseen | `bundle.sha256`, exact versions, `bundled.txt` and the size bound are checked by a Rust test in every `cargo test` (WP-101c); `refresh.sh --check` runs in `web-editor.yml` whenever the bundle or its sources change. |
 | The snapshot churn of M9 hides a regression | WP-111a owns every TUI snapshot and lists all 71 in its report; WP-111b and the view WPs after it own disjoint snapshot prefixes; every v1.1 `Msg` script keeps passing, and a changed assertion names its old and new invariant (the first M9 rule). |
