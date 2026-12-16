@@ -28,6 +28,66 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
+impl Cli {
+    /// Parses the command line, including workflow slugs that are also stage command names.
+    pub fn from_args(args: &[std::ffi::OsString]) -> clap::error::Result<Self> {
+        use clap::{CommandFactory, FromArgMatches};
+
+        let original = match Self::try_parse_from(args) {
+            Ok(cli) => return Ok(cli),
+            Err(error) => error,
+        };
+        // Clap prefers a named subcommand over a positional. At `workflow stage`,
+        // however, the first word is always the slug. Probe that prefix using the
+        // same global flags; leave the remaining action and its arguments to clap.
+        let prefix = clap::Command::new("stage")
+            .arg(clap::Arg::new("slug").required(true))
+            .disable_help_subcommand(true)
+            .allow_external_subcommands(true);
+        let probe = Global::augment_args(clap::Command::new("noted"))
+            .subcommand(clap::Command::new("workflow").subcommand(prefix));
+        let slug = probe.try_get_matches_from(args).ok().and_then(|matches| {
+            let stage = matches
+                .subcommand_matches("workflow")?
+                .subcommand_matches("stage")?;
+            stage.subcommand()?;
+            stage.get_one::<String>("slug").cloned()
+        });
+        let Some(slug) = ["add", "rename", "describe", "needs", "mv", "rm", "help"]
+            .into_iter()
+            .find(|name| Some(*name) == slug.as_deref())
+        else {
+            return Err(original);
+        };
+        // Match the literal slug before offering the regular stage actions. This
+        // keeps global flags in their original positions, including after the action.
+        let named = WorkflowStageCommand::augment_subcommands(clap::Command::new(slug));
+        let matches = Self::command()
+            .mut_subcommand("workflow", |workflow| {
+                workflow.mut_subcommand("stage", |_| {
+                    clap::Command::new("stage")
+                        .disable_help_subcommand(true)
+                        .subcommand(named)
+                })
+            })
+            .try_get_matches_from(args)?;
+        let action = matches
+            .subcommand_matches("workflow")
+            .and_then(|wf| wf.subcommand_matches("stage"))
+            .and_then(|s| s.subcommand_matches(slug))
+            .ok_or(original)?;
+        Ok(Self {
+            global: Global::from_arg_matches(&matches)?,
+            command: Some(Command::Workflow(WorkflowArgs {
+                command: WorkflowCommand::Stage {
+                    slug: slug.into(),
+                    command: WorkflowStageCommand::from_arg_matches(action)?,
+                },
+            })),
+        })
+    }
+}
+
 /// The global flags.
 #[derive(Debug, Clone, Default, Args)]
 pub struct Global {
@@ -496,7 +556,7 @@ pub enum LabelCommand {
 pub struct LabelChange {
     #[arg(value_name = "REF")]
     pub item: String,
-    #[arg(required=true,value_name="LABEL",value_parser=label_name)]
+    #[arg(required = true, value_name = "LABEL", value_parser = label_name)]
     pub labels: Vec<String>,
 }
 
@@ -517,14 +577,14 @@ pub enum BoardCommand {
     Init,
     /// List or set the board columns
     Columns {
-        #[arg(value_name="LABEL",value_parser=label_name)]
+        #[arg(value_name = "LABEL", value_parser = label_name)]
         labels: Vec<String>,
     },
     /// Move a card to a column and position
     Mv {
         #[arg(value_name = "REF")]
         item: String,
-        #[arg(required_unless_present="unsorted", conflicts_with="unsorted", value_parser=label_name)]
+        #[arg(required_unless_present = "unsorted", conflicts_with = "unsorted", value_parser = label_name)]
         column: Option<String>,
         #[arg(long)]
         unsorted: bool,
@@ -802,6 +862,22 @@ mod tests {
             "noted mv 01JABC --after 01JDEF",
             "noted rm 01JABC -r",
             "noted todo ls --view active --tag x",
+            "noted add --label a --tag b Title",
+            "noted todo ls --label x --json",
+            "noted label ls --json",
+            "noted label add REF a b",
+            "noted label define work --color #112233 --description Test",
+            "noted board --json",
+            "noted board columns a b",
+            "noted board mv REF work --top",
+            "noted board mv REF work --after OTHER",
+            "noted board mv REF --unsorted --before OTHER",
+            "noted todo needs REF STAGE a b",
+            "noted todo note REF STAGE text",
+            "noted workflow stages paper --json",
+            "noted workflow stage paper add Draft --after Review",
+            "noted workflow stage paper describe Review text",
+            "noted workflow stage paper needs Review 1 2",
             "noted todo set 01JABC 2 in_progress",
             "noted todo set 01JABC draft in-progress",
             "noted todo tick 01JABC",
@@ -829,6 +905,28 @@ mod tests {
     }
 
     #[test]
+    fn workflow_slugs_can_equal_stage_commands() {
+        let actions = WorkflowStageCommand::augment_subcommands(clap::Command::new("stage"));
+        for slug in actions
+            .get_subcommands()
+            .map(|action| action.get_name())
+            .chain(["help"])
+        {
+            let args = [
+                "noted", "--store", "example", "workflow", "stage", slug, "rename", "1", "Draft",
+                "-q",
+            ]
+            .map(std::ffi::OsString::from);
+            let cli = Cli::from_args(&args).unwrap();
+            assert!(cli.global.quiet);
+            assert_eq!(cli.global.store, Some(PathBuf::from("example")));
+            assert!(matches!(cli.command, Some(Command::Workflow(WorkflowArgs {
+                command: WorkflowCommand::Stage { slug: found, command: WorkflowStageCommand::Rename { n, name } }
+            })) if found == slug && n == "1" && name == "Draft"));
+        }
+    }
+
+    #[test]
     fn usage_errors_are_refused() {
         for line in [
             "noted mv 01JABC",
@@ -837,6 +935,13 @@ mod tests {
             "noted archive 01JABC --all --url https://example.org",
             "noted todo set 01JABC 1 finished",
             "noted todo ls --view someday",
+            "noted todo ls --label BAD",
+            "noted add --label BAD Title",
+            "noted label add REF",
+            "noted board mv REF",
+            "noted board mv REF work --unsorted",
+            "noted board mv REF work --top --before OTHER",
+            "noted board --json init",
             "noted add",
             "noted -q -v ls",
             "noted frobnicate",

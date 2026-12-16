@@ -26,7 +26,6 @@ use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Parser;
 use noted_core::config::{self, LocalConfig, UserConfig};
 use noted_core::{Index, Store};
 use tracing::{Event, Level, Subscriber};
@@ -146,7 +145,7 @@ pub fn not_implemented() -> anyhow::Error {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::from_args(&std::env::args_os().collect::<Vec<_>>()).unwrap_or_else(|e| e.exit());
     init_logging(&cli.global);
     let ctx = Context { global: cli.global };
     match run(&ctx, cli.command) {

@@ -173,3 +173,31 @@ fn a_usage_error_exits_with_2() {
             .stdout(predicate::str::is_empty());
     }
 }
+
+#[test]
+fn label_and_tag_flags_keep_the_same_listing_and_json_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    noted(dir.path()).arg("init").assert().success();
+    noted(dir.path())
+        .args([
+            "add", "--todo", "--tag", "legacy", "--label", "current", "Example",
+        ])
+        .assert()
+        .success();
+    let listing = |flag: &str| {
+        noted(dir.path())
+            .args(["todo", "ls", flag, "legacy", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone()
+    };
+    let legacy = listing("--tag");
+    assert_eq!(legacy, listing("--label"));
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&legacy).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["title"], "Example");
+    assert_eq!(rows[0]["tags"], serde_json::json!(["current", "legacy"]));
+    assert!(rows[0].get("labels").is_none());
+}
