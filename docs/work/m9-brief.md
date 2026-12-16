@@ -416,3 +416,37 @@ Settled by the owner; they go into the contract with the second revision.
   of `cpp`, so CUDA sources are coloured as C++ and its own keywords as identifiers. The
   bundle's size and hash pins are what WP-101c measures, not the spike's numbers.
 * **Q12, undo.** One step of undo for a board move, as specified.
+
+## 9. After the second closure check (2026-12-16)
+
+The reviewer's second check of the contract (`a33427b`; section "Second closure check" of
+[`../review/m9-contract.md`](../review/m9-contract.md)) leaves no blocker. Of M9C-24 … 37,
+9 are closed and 5 partly closed; of the twelve earlier remainders, 10 are closed. Four
+major findings on the data path must be fixed in the contract before WP-101a (M9C-38 … 41);
+eight more (M9C-42 … 49, one major off the data path, seven minor) may go to package prompts.
+The orchestrator's choices:
+
+* **M9C-38, repeated `needs`:** as proposed. Bytes that are copied (raw transfer, a save
+  that changes nothing, the merge shortcuts) keep a repeated need and its diagnostic; every
+  canonical writing of an item or workflow, a structural merge included, writes each `needs`
+  sorted and without repeats. Two separate tests.
+* **M9C-39, who is inconsistent after a refused pull:** as proposed. The server is named
+  only on evidence (its marker and the fetched bytes disagree); otherwise the client checks
+  its own store again and reports the local inconsistency or a concurrent change, without
+  adopting the path or moving its cursor.
+* **M9C-40, the parked draft:** as proposed. A refused install detaches the attempt (stage,
+  receipt, checkpoint) and keeps a published park, or removes it only under the writer lock
+  after verifying that the same draft is still live; recovery after a restart decides the
+  same way.
+* **M9C-41, what `noted init` writes:** this changes §7. `noted init` is `Store::init`
+  (schema 1, the v1.1 bytes) followed by `ops::board_init` with the defaults: the four
+  columns and their four label definitions, so that a new store and an upgraded store on
+  which `noted board init` ran look the same, colours included. `ops::set_columns` is not
+  what `init` calls. One byte result, stated once and tested once.
+* **M9C-42 … 49:** the author writes the reviewer's sentences into the contract in the same
+  round where they are plain text changes (who proves the three raise cases, the order of
+  the closed half by `updated` then id, the two annotations of the code built ahead, the
+  409 wording of the label route, the skeleton gates); the rest goes into the prompts of the
+  packages named in the review.
+* **End.** After this round the reviewer looks at the four data-path fixes only. If they
+  hold, the contract is merged; no further full check.
