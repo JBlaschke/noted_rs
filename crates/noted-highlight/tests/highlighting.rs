@@ -168,3 +168,29 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn list_prose() {
+    let mut doc = DocState::new(4096);
+    for (line, marker, prose) in [
+        ("- item *em* text [link](url)", "-", "text"),
+        ("  - nested", "-", "nested"),
+        ("- [ ] task", "-", "task"),
+        ("1. numbered", "1.", "numbered"),
+    ] {
+        let spans = doc.line(line);
+        for (word, kind) in [(marker, TokenKind::Mark), (prose, TokenKind::Plain)] {
+            let pos = line.find(word).unwrap();
+            assert!(
+                spans
+                    .iter()
+                    .any(|s| s.start <= pos && s.end >= pos + word.len() && s.kind == kind),
+                "{line}: {spans:?}"
+            );
+        }
+        if line.contains("*em*") {
+            assert!(spans.iter().any(|s| s.kind == TokenKind::Emphasis));
+            assert!(spans.iter().any(|s| s.kind == TokenKind::Link));
+        }
+    }
+}

@@ -33,6 +33,7 @@ const ROWS: &[(&str, TokenKind)] = &[
         "entity.name.type entity.name.class entity.name.struct entity.name.enum entity.name.trait entity.name.namespace entity.name.tag entity.other.inherited-class support.type support.class",
         TokenKind::Type,
     ),
+    ("meta.paragraph.list", TokenKind::Plain),
     ("punctuation markup.list", TokenKind::Mark),
 ];
 static SELECTORS: LazyLock<Vec<(Scope, TokenKind)>> = LazyLock::new(|| {
