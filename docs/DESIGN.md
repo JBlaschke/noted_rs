@@ -116,7 +116,7 @@ is why this is a new tool and not an integration.
 | D29 | **Stages form a graph (v1.2).** A stage may list, in `needs`, the ids of stages of the same todo that it needs. It is *waiting* while one of them is neither done nor skipped. Waiting is derived and never stored. While a stage waits, `ops` set it only to `not_started`, and the refusal names the stages it waits for. A prerequisite may be reopened under a finished dependent: nothing cascades, and the dependent is shown as done and waiting. `ops` refuse a dependency that would close a cycle. The list order stays the display order and need not follow the graph. Rejected: dependencies by stage name (names are free and change); cascading a reopen (it would silently change other stages); dependencies between todos (the item tree and links cover them). |
 | D30 | **A stage's text is its `note` (v1.2).** The existing key `note` holds the stage's Markdown and may now have several lines. A v1.1 note is one line of valid Markdown, so nothing is migrated. Where v1.1 showed the note on one line, front ends show its first line. Creating a todo copies each template stage's `description` into the stage's `note`. Rejected: a second key `text` beside `note` (two fields for one purpose); the text as a child item (settled by the owner). |
 | D31 | **Card order is an optional rank (v1.2).** `[todo] rank` is a `PosKey` (D5). A column lists ranked cards by rank (ties by id), then unranked cards by id. A move or a drag within a column sets the card's rank between its new neighbours and changes only that file. `noted board init` ranks the cards it places in tree order. Rejected: a fixed sort (a drag within a column would not hold); a list of ids per column in `noted.toml` (every move would also change the config and conflict on sync). |
-| D32 | **Highlighting is one small crate, `noted-highlight` (v1.2)**, used by the server and the TUI, so that `noted-core` stays free of it. It wraps `syntect` (`default-fancy`: pure Rust regexes, no `onig`) with the syntax set of `two-face`, the engine of syntax-render. It maps scopes to a fixed set of token kinds and returns the tokens of one line from a resumable line state. It resolves a fence's language from the info string and stops at a budget, after which code is drawn plain. Each front end colours the kinds itself. The dashboard writes a class `syn-KIND` per token; the stylesheet `css/syntax.css` is generated from the kind table (`noted_highlight::stylesheet`), committed, and gives each class the colour token `--syn-KIND` of `base.css`, light and dark; the browser editor maps its highlight tags to the same tokens (D35), so there is one palette (§10.3). The TUI has its own palette of the sixteen named colours. The dev profile builds the highlighting crates with `opt-level = 3` (§3). Rejected: syntect's themes and scope class names (two palettes, a class list that depends on the grammars, and RGB colours in a terminal need a known background); highlighting inside `noted-core`; `tree-sitter` (C, one grammar crate per language). |
+| D32 | **Highlighting is one small crate, `noted-highlight` (v1.2)**, used by the server and the TUI, so that `noted-core` stays free of it. It wraps `syntect` (`default-fancy`: pure Rust regexes, no `onig`) with the syntax set of `two-face`, the engine of syntax-render. It maps scopes to a fixed set of token kinds and returns the tokens of one line from a resumable line state. It resolves a fence's language from the info string and stops at a budget, after which code is drawn plain. Each front end colours the kinds itself. The dashboard writes a class `syn-KIND` per token; the hand-written stylesheet `css/syntax.css` defines the colour tokens `--tok-*`, light and dark, and gives each class one of them; the browser editor's highlight style uses the same tokens (D35), so there is one palette (§5.7, §10.3). The TUI has its own palette of the sixteen named colours. The dev profile builds the highlighting crates with `opt-level = 3` (§3). Rejected: syntect's themes and scope class names (two palettes, a class list that depends on the grammars, and RGB colours in a terminal need a known background); highlighting inside `noted-core`; `tree-sitter` (C, one grammar crate per language). |
 | D33 | **The stage graph has one layout (v1.2)**: a pure function in `noted-core` (`graph::layout`) from stages and dependencies to layers, rows and edges. A long edge passes through placeholder points, so every edge joins neighbouring layers. The dashboard draws it as server-rendered SVG whose nodes are links to the stage entries, with no script and no inline style; the TUI draws it with box characters and falls back to a list where it does not fit. Rejected: a layout in each front end (two answers to one question); a graph library in the browser (a script and a build step for a static picture). |
 | D34 | **The TUI editor is our own widget (v1.2).** A pure core in `noted-tui/src/editor/` (a line buffer that keeps the loaded bytes, a modal layer, a grouped history) and a widget that draws it with highlighting from cached line states. Vim keys are on by default; `[ui] vim = false` turns them off, and the editor then works as in v1.1. The least vim set of §9 is complete, with counts and operators over motions and text objects. Rejected: `edtui` (no counts, no general operator and motion grammar, cannot take our colours, keeps up to 100 copies of the buffer for undo); `ratatui-textarea` (cannot colour tokens). |
 | D35 | **The browser editor is a vendored CodeMirror 6 bundle (v1.2).** One prebuilt `editor.js` with `@replit/codemirror-vim` and 16 languages, committed with its sources, lockfile, refresh script and notices (§3), compiled into the binary. A small hand-written `editor-glue.js` mounts it in a shadow root over a textarea marked `data-editor`, so the CSP stays `default-src 'self'`. The textarea stays the form field; without JavaScript nothing changes. The bundle is loaded only where an editor is switched on and is served precompressed (gzip; brotli where the browser offers it). With a fine pointer the editor, vim keys and the live preview are on. With a coarse pointer the page keeps the plain textarea with vim off, and an "Editor" switch turns the editor on. The browser remembers the three choices. The preview is rendered by the server (`POST /preview`) and highlighted by D32 with the same colour tokens. Rejected: a light-DOM mount with a nonce per response (a weaker policy; it is the fallback if the Safari check, Q13, fails); Monaco or an editor framework (size, web workers); Node in `cargo build`. |
@@ -156,7 +156,7 @@ crates/noted-core/            model, formats, store, index, merge, ops. No netwo
     src/index/board.rs        v1.2: the board and label queries (D28, D31)
     src/merge/needs.rs        v1.2: `needs` sets and cycles that a merge makes (§7.3)
     src/merge/config.rs       v1.2: labels and columns of noted.toml, workflow stages by id (§7.3)
-crates/noted-highlight/       v1.2 (D32): lib.rs (Lang, TokenKind, Span, re-exports),
+crates/noted-highlight/       v1.2 (D32): lib.rs (TokenKind, Span, `block`, re-exports),
                               lang.rs (the language list, fence resolution), scope.rs (scopes to
                               kinds), line.rs (LineState), doc.rs (DocState: Markdown with
                               fences), budget.rs (Budget)
@@ -199,14 +199,17 @@ pages and the generated `/label-colors.css`, and `pages/preview.rs` answers `POS
 | `package.json` | the packages with exact versions (no `^` or `~`), `"private": true`; scripts `build` and `notices` |
 | `package-lock.json` | committed; `npm ci` installs from it |
 | `build.mjs` | esbuild: one IIFE, global `NotedEditor`, minified, targets `chrome110`, `firefox110`, `safari16`, `legalComments: "none"`, no source map; writes `crates/noted-server/assets/editor.js`, then `editor.js.gz` (Node `zlib`, gzip level 9) and `editor.js.br` (brotli quality 11), with fixed timestamps so the build is reproducible |
-| `src/index.js` | the entry: `NotedEditor.mount(host, textarea, options)` and `NotedEditor.languages` (§10.3) |
+| `src/editor.js` | the entry: `NotedEditor.mount(textarea, options)` (§10.3), the editor's look and its highlight style; every colour is a `var(--…)` of `base.css` or of the `--tok-*` tokens of `syntax.css` |
 | `src/langs.js` | the languages and their aliases (the list of §5.7) |
-| `src/theme.js` | the editor's look: every colour is a `var(--…)` of `base.css`, the highlight tags mapped to the `--syn-*` tokens (§10.3) |
+| `src/vim.js` | the vim extension and its commands `:w`, `:wq`, `:x`, `:q`, `:q!` (§10.3) |
 | `notices.mjs` | writes `THIRD_PARTY_NOTICES` from the licence files of every bundled package, then the two-face syntax and theme licences, which it reads from the paths named in the file |
 | `refresh.sh` | `npm ci`, `node build.mjs`, `node notices.mjs`, then writes `bundle.sha256`; `refresh.sh --check` does the same into a temporary directory and fails if anything differs from what is committed |
 | `bundle.sha256` | SHA-256 lines in `sha256sum` form for `editor.js`, `editor.js.gz`, `editor.js.br`, `package.json`, `package-lock.json`, `build.mjs` and each file of `src/` |
 
-`cargo build` never runs Node. The first bundle is the spike's (CodeMirror `@codemirror/view
+`cargo build` never runs Node. The sources start as those of the web spike (branch
+`spike/m9-web`, `spikes/web-editor/`) without its experiments (`*-none.js`, `harness/`,
+`experiments/`, `sizes.sh`), changed only as this section and §10.3 say; WP-101 needs Node and
+npm to build them. The first bundle has the spike's packages (CodeMirror `@codemirror/view
 6.44.3`, `@codemirror/state 6.7.6`, `@replit/codemirror-vim 6.4.0`, `@codemirror/lang-markdown
 6.5.3`, `@codemirror/legacy-modes 6.5.5`, esbuild 0.28.2; 36 packages, all MIT; 971,123 bytes
 minified). A test in `noted-server` (no Node) checks the hashes of `bundle.sha256` against the
@@ -859,7 +862,8 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 //   MAX_LABEL_DESCRIPTION_CHARS (200), HIGHLIGHT_MAX_BYTES (128 KiB of code per page or per
 //   editor buffer), HIGHLIGHT_PAGE_TIME (250 ms per rendered page or preview),
 //   HIGHLIGHT_MAX_LINE_BYTES (4 KiB), HIGHLIGHT_STEP_TIME (8 ms of editor highlighting per
-//   key or tick), PREVIEW_DEBOUNCE (250 ms, browser and TUI)
+//   draw), EDITOR_HISTORY_STEPS (1000 undo steps), EDITOR_HISTORY_BYTES (4 MiB of text
+//   held for undo; the oldest steps go first)
 ```
 
 ### 5.2 `noted-core`: model
@@ -2351,6 +2355,300 @@ Rules of the TUI:
   `JobFailed::offline` is set for `RemoteError::Transport`; the status line then shows `offline`.
 * Tests need no terminal: `drive` feeds messages into `update` and carries out the store
   effects with `perform`; `render_to_string` draws into a `ratatui` test backend.
+
+**v1.2 (WP-101 declares these; D25, D27, D28, D32–D34, D36).** Added and changed items; the
+behaviour is in §9.
+
+```rust
+// app.rs
+pub struct TuiOptions { .., pub vim: bool }                  // config::resolve_vim; Default false, `noted tui` passes the setting
+pub enum ViewId { Tree, Todos, Board, Item, Editor, Search, Workflows, Sync, Help }   // + Board, Workflows
+impl ViewId { pub const ALL: [ViewId; 9]; }                  // in the order above
+pub struct State { .., pub board: views::board::BoardState,  // the view's state, not the removed core type
+                   pub workflows: views::workflows::WorkflowsState }
+pub struct Shared { ..,
+    pub config: StoreConfig, pub config_hash: Hash,         // noted.toml as loaded with the snapshot
+    pub vim: bool,                                           // from TuiOptions
+    pub timed: bool,                                         // true in `run`; false in State::new, so tests read no clock
+}
+impl Shared {
+    pub fn budget(&self) -> noted_highlight::Budget;         // timed: Budget::new(HIGHLIGHT_MAX_BYTES, HIGHLIGHT_PAGE_TIME);
+                                                             // else Budget::bytes(HIGHLIGHT_MAX_BYTES)
+    pub fn step_budget(&self) -> noted_highlight::Budget;    // the same with HIGHLIGHT_STEP_TIME (the editor, per draw)
+}
+pub struct Snapshot { .., pub config: StoreConfig, pub config_hash: Hash }   // ops::load_config
+pub enum TextTarget {                                        // Clone, PartialEq; a text the editor edits besides a body
+    StageNote { id: ItemId, stage: String },                 // saved with edit_stages(SetNote)
+    ResourceNote { id: ItemId, resource: String },           // ops::set_resource_note
+    StageDescription { slug: String, stage: usize },         // edit_workflow(Describe); the hash is the workflow file's
+}
+pub struct WorkflowLoaded { pub slug: String, pub result: Result<(Workflow, Hash), String> }
+pub enum OpRequest { ..,
+    SetLabels { id: ItemId, add: Vec<String>, remove: Vec<String>, expect: Expect },
+    MoveCard { observed: ObservedIndex, id: ItemId, column: Option<String>, slot: CardSlot, expect: Expect },
+    SetColumns { columns: Vec<String>, expect: Expect },
+    DefineLabel { name: String, def: LabelDef, expect: Expect },
+    BoardInit(ObservedIndex),
+    SetResourceNote { id: ItemId, resource: String, note: Option<String>, expect: Expect },
+    EditWorkflow { slug: String, edit: WorkflowEdit, expect: Expect },
+}
+pub enum Msg { ..,
+    OpenText { target: Box<TextTarget>, hash: Hash },       // like OpenEditor, for a TextTarget
+    WorkflowLoaded(Box<WorkflowLoaded>),
+}
+pub enum Effect { ..,
+    LoadWorkflow(String),                                    // ops::load_workflow; answered with Msg::WorkflowLoaded
+}
+impl State { pub fn animating(&self) -> bool; }              // now public; also true while the editor's highlighting is behind
+
+// views/board.rs, views/workflows.rs: the three items of every view (BoardState, WorkflowsState)
+
+// keymap.rs: Action gains
+//   ViewBoard, ViewWorkflows, AddChildTodo, CancelReopen, EditNeeds, PrevColumn, NextColumn,
+//   CardLeft, CardRight, ColumnLeft, ColumnRight, AddColumn, RemoveColumn, LabelColor,
+//   BoardInit, UndoMove
+// `Palette` keeps its name and gets the keys `: Ctrl-P` (the command section, §9).
+
+// theme.rs
+impl Theme {
+    pub fn todo(&self, state: WorkState) -> Span<'static>;  // was BoardState
+    pub fn border(&self, focused: bool) -> Style;            // accent when focused, else dim
+    pub fn border_set(&self) -> ratatui::symbols::border::Set;   // rounded; `+ - |` with ascii
+    pub fn syntax(&self, kind: TokenKind) -> Style;          // the palette of §9
+    pub fn label(&self, def: Option<&LabelDef>) -> Style;    // the nearest named colour, §9
+}
+
+// widgets/panel.rs
+pub struct Panel<'a> {
+    pub name: &'a str, pub count: Option<String>,            // "Stages", Some("2/4")
+    pub focused: bool,
+    pub bottom: Option<Line<'a>>,                            // right-aligned in the bottom border (the editor's position)
+}
+impl Panel<'_> { pub fn draw(&self, theme: &Theme, frame: &mut Frame, area: Rect) -> Rect; }   // the inner area
+pub const NARROW: u16 = 60;                                  // below this width only the focused panel is drawn
+
+// widgets/command.rs: the command section (§9)
+pub fn height(state: &State, body: u16) -> u16;              // 1 when closed; open: its rows plus the input line
+pub fn draw(state: &State, frame: &mut Frame, area: Rect);   // the hint row, an open prompt, or the command list
+
+// widgets/prompt.rs
+pub enum PromptKind { .., Pick { options: Vec<String>, picked: Vec<bool>, selected: usize } }   // Space toggles
+pub enum Answer { .., Picked(Vec<usize>) }                   // the picked indexes, ascending
+impl Prompt {
+    pub fn pick(owner: ViewId, tag: &'static str, title: &str, options: Vec<String>, picked: Vec<bool>) -> Prompt;
+    pub fn commands(state: &State) -> Prompt;                // was `palette`; the same list and filter
+}
+
+// widgets/graph.rs (D33)
+pub fn draw_graph(todo: &Todo, layout: &Layout, selected: Option<usize>, theme: &Theme, width: u16)
+    -> Option<Vec<Line<'static>>>;                           // None when it does not fit `width`; then the list
+pub fn needs_suffix(todo: &Todo, stage: usize, theme: &Theme) -> Option<Span<'static>>;   // "← Draft, Data"
+
+// widgets/markdown.rs
+pub fn render(body: &str, index: &Index, theme: &Theme, width: u16, budget: &mut Budget)
+    -> Vec<Line<'static>>;                                   // + budget: fenced code highlighted while it lasts
+
+// widgets/editor.rs
+pub fn draw(editor: &Editor, cache: &RefCell<HighlightCache>, theme: &Theme, budget: &mut Budget,
+            frame: &mut Frame, area: Rect) -> Option<Position>;   // the cursor cell, if visible
+
+// editor/: the pure core (D34): no terminal, no store, no clock
+// editor/buffer.rs
+pub struct Pos { pub line: usize, pub col: usize }           // Copy, Ord; col is a byte offset at a char boundary
+pub struct Buffer { /* lines, the line break, the final-break flag */ }   // Clone, PartialEq
+impl Buffer {
+    pub fn new(text: &str) -> Buffer;                        // the line rule of §9 "Editor"
+    pub fn text(&self) -> String;                            // Buffer::new(t).text() == t for every t
+    pub fn line_count(&self) -> usize;                       // at least 1
+    pub fn line(&self, n: usize) -> &str;
+    pub fn len(&self) -> usize;                              // bytes of text()
+    pub fn slice(&self, from: Pos, to: Pos) -> String;       // lines joined with "\n"
+    pub fn replace(&mut self, from: Pos, to: Pos, text: &str) -> Pos;   // `text` uses "\n"; returns its end
+    pub fn revision(&self) -> u64;                           // +1 per change
+    pub fn first_changed(&self, since: u64) -> Option<usize>;   // the first line changed after that revision
+}
+// editor/motion.rs
+pub enum Motion { Left, Right, Up, Down, WordNext, WordBack, WordEnd, LineStart, FirstNonBlank, LineEnd,
+                  FirstLine, LastLine, Line(usize), SearchNext, SearchPrev }   // Copy
+pub enum TextObject { InnerWord, AWord, InnerQuote(char), InnerParen, InnerParagraph }   // Copy
+pub struct Range { pub from: Pos, pub to: Pos, pub linewise: bool }   // `to` exclusive
+pub fn motion(buffer: &Buffer, at: Pos, motion: Motion, count: usize, search: Option<&str>) -> Pos;
+pub fn range(buffer: &Buffer, at: Pos, motion: Motion, count: usize, search: Option<&str>) -> Range;   // vim's exclusive and inclusive rules
+pub fn object(buffer: &Buffer, at: Pos, object: TextObject) -> Option<Range>;
+// editor/history.rs
+pub struct History { /* groups of replacements, bounded by limits::EDITOR_HISTORY_* */ }   // Default
+impl History {
+    pub fn begin(&mut self, cursor: Pos);                    // a group: one vim command or one insert session
+    pub fn record(&mut self, from: Pos, removed: &str, inserted: &str);
+    pub fn end(&mut self);
+    pub fn undo(&mut self, buffer: &mut Buffer) -> Option<Pos>;
+    pub fn redo(&mut self, buffer: &mut Buffer) -> Option<Pos>;
+}
+// editor/vim.rs: the modal grammar; editor/mod.rs:
+pub enum Mode { Normal, Insert, Visual, VisualLine }        // Copy; always Insert when vim is off
+pub enum Command { Save, Quit, SaveQuit, ForceQuit, Draft, Preview, Leave }   // Copy; what the view carries out
+pub enum Outcome { None, Changed, Command(Command), Message(String) }
+pub struct Editor { /* buffer, cursor, mode, pending keys, register, history, search, the `:` line */ }   // Clone
+impl Editor {
+    pub fn new(text: &str, vim: bool) -> Editor;
+    pub fn key(&mut self, key: KeyEvent) -> Outcome;         // the key tables of §9
+    pub fn paste(&mut self, text: &str) -> Outcome;          // CR LF and CR become LF, inserted at the cursor
+    pub fn buffer(&self) -> &Buffer;
+    pub fn cursor(&self) -> Pos;
+    pub fn mode(&self) -> Mode;
+    pub fn status(&self) -> String;                          // "NORMAL", "INSERT 2d", "VISUAL"; "" when vim is off
+    pub fn command_line(&self) -> Option<&str>;              // ":wq" or "/word" while it is typed
+    pub fn selection(&self) -> Option<Range>;
+}
+// editor/highlight.rs
+pub struct HighlightCache { /* DocState at the start of each highlighted line, spans per line */ }   // Default
+impl HighlightCache {
+    pub fn spans(&mut self, buffer: &Buffer, line: usize, budget: &mut Budget) -> Option<&[Span]>;   // None: not reached yet, draw plain
+    pub fn behind(&self) -> bool;                            // a visible line was drawn plain for lack of budget
+}
+```
+
+---------------------------------------------------------------------------------------------------
+
+### 5.7 `noted-highlight` (v1.2, D32)
+
+The crate depends only on `syntect` and `two-face`; it takes text and returns token kinds. The
+syntax set (two-face, newline form) is loaded once, on first use. Nothing in it panics on any
+input: a grammar error leaves the rest of the block or document plain.
+
+```rust
+// lib.rs
+pub enum TokenKind {                      // Copy, Eq, Hash, Debug
+    Plain, Comment, Keyword, String, Number, Function, Type, Property, Mark,
+    Heading, Link, Emphasis, Strong, Quote, Code, Inserted, Deleted,
+}
+impl TokenKind {
+    pub const ALL: [TokenKind; 17];
+    pub fn name(self) -> &'static str;    // "plain", "comment", …, lower case
+    pub fn class(self) -> &'static str;   // "syn-comment", …; "" for Plain, which gets no element
+}
+pub struct Span { pub start: usize, pub end: usize, pub kind: TokenKind }   // Copy, Eq; bytes of one line
+// The spans of a line cover it exactly, in order, without gaps; neighbours of one kind are joined.
+// An empty line has none.
+pub fn block(lang: Lang, code: &str, budget: &mut Budget) -> Vec<Vec<Span>>;
+// a fenced block: one entry per line of `code` (split on "\n"; a "\r" before it is Plain);
+// a line the budget does not cover, and every line after it, is one Plain span
+
+// lang.rs
+pub struct Lang(/* private */);           // Copy, Eq, Debug
+pub const LANGUAGES: &[(&str, &[&str])];  // (name, aliases) of the table below, in its order
+impl Lang {
+    pub fn markdown() -> Lang;
+    pub fn by_name(name: &str) -> Option<Lang>;   // a name or alias, ASCII case-insensitive
+    pub fn from_info(info: &str) -> Option<Lang>; // a fence's info string: its first word, up to
+                                                  // white space, `{` or `,`; None = plain
+    pub fn name(self) -> &'static str;
+}
+
+// line.rs
+pub struct LineState { /* syntect parse and scope state, or failed */ }   // Clone, PartialEq, Eq
+impl LineState {
+    pub fn new(lang: Lang) -> LineState;
+    pub fn line(&mut self, line: &str) -> Vec<Span>;   // one line without its line break; a line
+                                                       // longer than HIGHLIGHT_MAX_LINE_BYTES is one
+                                                       // Plain span and leaves the state as it was
+}
+
+// doc.rs: a Markdown document whose fences hold other languages (the TUI editor)
+pub struct DocState { /* the Markdown LineState, the open fence and its LineState */ }   // Clone, PartialEq, Eq, Default
+impl DocState { pub fn line(&mut self, line: &str) -> Vec<Span>; }
+
+// budget.rs
+pub struct Budget { /* bytes left, deadline */ }
+impl Budget {
+    pub fn new(bytes: usize, time: std::time::Duration) -> Budget;   // the deadline is now + time
+    pub fn bytes(bytes: usize) -> Budget;                            // no deadline; reads no clock (tests)
+    pub fn take(&mut self, bytes: usize) -> bool;  // before highlighting that many bytes; false once
+                                                   // bytes or time are spent, and from then on
+}
+```
+
+**Languages.** One list for the server, the TUI and the browser editor (`tools/web-editor/src/
+langs.js` has the same names and aliases); each maps to a syntax of two-face's set:
+
+| Name | Aliases |
+|---|---|
+| `rust` | `rs` |
+| `python` | `py`, `python3` |
+| `c` | `h` |
+| `cpp` | `c++`, `cc`, `cxx`, `hpp`, `hh` |
+| `javascript` | `js`, `jsx`, `mjs`, `node` |
+| `typescript` | `ts`, `tsx` |
+| `html` | `htm`, `xml` |
+| `css` | |
+| `json` | `jsonc`, `json5` |
+| `yaml` | `yml` |
+| `sql` | `postgres`, `postgresql`, `psql`, `pgsql` |
+| `julia` | `jl` |
+| `shell` | `sh`, `bash`, `zsh`, `console`, `sh-session` |
+| `toml` | |
+| `diff` | `patch` |
+| `markdown` | `md` |
+
+**Scopes to kinds** (`scope.rs`). For each token, the scopes of its stack are tried from the
+innermost outwards; for each scope the first row whose selector equals the scope or is a prefix
+of it followed by `.` gives the kind. No match on any scope gives `Plain`. The rows, in order:
+
+| Selectors | Kind |
+|---|---|
+| `comment`, `punctuation.definition.comment` | Comment |
+| `markup.inserted` / `markup.deleted` | Inserted / Deleted |
+| `markup.heading`, `entity.name.section` | Heading |
+| `markup.underline.link`, `string.other.link`, `meta.link` | Link |
+| `markup.bold` / `markup.italic` / `markup.quote` / `markup.raw` | Strong / Emphasis / Quote / Code |
+| `string`, `punctuation.definition.string` | String |
+| `constant.numeric`, `constant.language`, `constant.character`, `constant.other`, `support.constant` | Number |
+| `keyword.operator` | Mark |
+| `keyword`, `storage` | Keyword |
+| `entity.name.function`, `support.function`, `variable.function` | Function |
+| `entity.other.attribute-name`, `support.type.property-name`, `variable.other.member`, `variable.other.property` | Property |
+| `entity.name.type`, `entity.name.class`, `entity.name.struct`, `entity.name.enum`, `entity.name.trait`, `entity.name.namespace`, `entity.name.tag`, `entity.other.inherited-class`, `support.type`, `support.class` | Type |
+| `punctuation`, `markup.list` | Mark |
+
+The highlighting work package may add rows that two-face's grammars need and lists them here.
+
+**Fences in a document** (`DocState`). A line whose text, after leading spaces and `>` quote
+markers, begins with three or more backticks or tildes opens a fence (a backtick fence's info
+string holds no backtick). Its info string gives the language (`Lang::from_info`). The lines up
+to the closing line (the same character at least as often, then only white space) are
+highlighted in that language, or plain when there is none. Both fence lines are `Mark`. After
+the closing line the Markdown state is the one from before the opening line. An unclosed fence
+runs to the end. The rule works by line, so in rare cases (a fence line inside an indented code
+block) the editor's colours differ from the rendered page; the text is never affected. Rendered
+Markdown (server and TUI preview) finds fences with pulldown-cmark and calls `block`.
+
+**Budget and fallback.** `HIGHLIGHT_MAX_BYTES` and `HIGHLIGHT_PAGE_TIME` bound one rendered page
+or preview, `HIGHLIGHT_STEP_TIME` one draw of the editor. A block or line that the budget does
+not cover is drawn as plain code, readable and complete; nothing waits for highlighting.
+
+**Colours.** Each front end maps kinds to colours: the TUI in `theme.rs` (§9), the dashboard in
+`css/syntax.css`, which defines `--tok-comment`, `--tok-keyword`, `--tok-string`,
+`--tok-number`, `--tok-function`, `--tok-type`, `--tok-property`, `--tok-mark`,
+`--tok-heading` and `--tok-link` for light and dark and one rule per class:
+
+| Kind | Dashboard | TUI | TUI with `NO_COLOR` |
+|---|---|---|---|
+| Comment | `--tok-comment`, italic | dim, italic | dim, italic |
+| Keyword | `--tok-keyword` | magenta | bold |
+| String, Code | `--tok-string` | green | — |
+| Number | `--tok-number` | yellow | — |
+| Function | `--tok-function` | blue | — |
+| Type | `--tok-type` | cyan | — |
+| Property | `--tok-property` | blue | — |
+| Mark | `--tok-mark` | dim | dim |
+| Heading | `--tok-heading`, bold | bold | bold |
+| Link | `--tok-link`, underline | cyan, underlined | underlined |
+| Emphasis / Strong | italic / bold | italic / bold | italic / bold |
+| Quote | `--tok-comment`, italic | dim, italic | dim, italic |
+| Inserted / Deleted | `--ok` / `--bad` | green / red | — |
+
+Every `--tok-*` colour, `--ok` and `--bad` have a contrast of at least 4.5:1 against `--card` and
+`--bg` in both themes; a test computes it from `base.css` and `syntax.css`.
 
 ---------------------------------------------------------------------------------------------------
 
