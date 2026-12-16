@@ -9,13 +9,14 @@ node -e 'if (process.versions.node !== require("./package.json").engines.node) t
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/tools/web-editor"
-cp -R package.json package-lock.json build.mjs notices.mjs src licenses "$tmp/tools/web-editor/"
+cp -R package.json package-lock.json build.mjs notices.mjs check-fences.mjs src licenses "$tmp/tools/web-editor/"
 cd "$tmp/tools/web-editor"
 npm ci --ignore-scripts --no-audit --no-fund
+node check-fences.mjs
 node build.mjs
 node notices.mjs
 assets=../../crates/noted-server/assets
-shasum -a 256 "$assets"/editor.js "$assets"/editor.js.gz "$assets"/editor.js.br package.json package-lock.json build.mjs notices.mjs bundled.txt src/* licenses/two-face/* > bundle.sha256
+shasum -a 256 "$assets"/editor.js "$assets"/editor.js.gz "$assets"/editor.js.br package.json package-lock.json build.mjs notices.mjs check-fences.mjs bundled.txt src/* licenses/two-face/* > bundle.sha256
 for file in "$assets"/editor.js* bundle.sha256 bundled.txt ../../THIRD_PARTY_NOTICES; do
   if [ "${1-}" = --check ]; then cmp "$file" "$src/$file"; else cp "$file" "$src/$file"; fi
 done

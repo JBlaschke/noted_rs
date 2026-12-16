@@ -4,9 +4,8 @@ import {EditorView, keymap, drawSelection, highlightActiveLine, dropCursor} from
 import {history, defaultKeymap, historyKeymap} from '@codemirror/commands';
 import {searchKeymap, highlightSelectionMatches} from '@codemirror/search';
 import {syntaxHighlighting, HighlightStyle} from '@codemirror/language';
-import {styleTags, tags as t} from '@lezer/highlight';
-import {markdown, markdownLanguage} from '@codemirror/lang-markdown';
-import {codeLanguages} from './langs.js';
+import {tags as t} from '@lezer/highlight';
+import {editorMarkdown} from './langs.js';
 import {handlers, vimExtension} from './vim.js';
 
 // Colours come from custom properties that the page stylesheet defines for light and dark.
@@ -32,10 +31,12 @@ const highlight = HighlightStyle.define([
   {tag: t.invalid, color: 'var(--bad)'},
 ]);
 
+const fieldSize = new CSSStyleSheet();
+fieldSize.replaceSync(':host { font-size: 14px } @media (pointer: coarse) { :host { font-size: 16px } }');
+
 const theme = EditorView.theme({
   '&': {color: 'var(--fg)', backgroundColor: 'var(--card)', border: '1px solid var(--line)', borderRadius: '6px',
-    fontSize: '14px', maxHeight: '70vh'},
-  '@media (pointer: coarse)': {'&': {fontSize: '16px'}},
+    fontSize: 'inherit', maxHeight: '70vh'},
   '&.cm-focused': {outline: '2px solid var(--accent)', outlineOffset: '-2px'},
   '.cm-scroller': {fontFamily: 'ui-monospace, monospace', lineHeight: '1.5', overflow: 'auto'},
   '.cm-content': {padding: '.35rem 0', caretColor: 'var(--fg)'},
@@ -59,6 +60,7 @@ const theme = EditorView.theme({
 export function mount(textarea, {vim, onSave, onQuit}) {
   const host = document.createElement('div');
   const root = host.attachShadow({mode: 'open'});
+  root.adoptedStyleSheets = [fieldSize];
   const vimSlot = new Compartment();
   const save = () => { onSave(); return true; };
   const state = EditorState.create({
@@ -69,11 +71,7 @@ export function mount(textarea, {vim, onSave, onQuit}) {
       vimSlot.of(vim ? vimExtension() : []),
       history(), drawSelection(), dropCursor(), highlightActiveLine(), highlightSelectionMatches(),
       keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
-      markdown({
-        base: markdownLanguage, codeLanguages,
-        // Unparsed fence text is plain; inline code retains its Markdown colour.
-        extensions: {props: [styleTags({'FencedCode/CodeText': t.content})]},
-      }),
+      editorMarkdown,
       syntaxHighlighting(highlight), EditorView.lineWrapping, theme,
       EditorView.theme({'&': {minHeight: `min(70vh, ${textarea.rows * 1.5}em)`}}),
       EditorView.contentAttributes.of({

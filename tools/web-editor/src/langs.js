@@ -13,7 +13,9 @@ import {shell} from '@codemirror/legacy-modes/mode/shell';
 import {toml} from '@codemirror/legacy-modes/mode/toml';
 import {diff} from '@codemirror/legacy-modes/mode/diff';
 
-import {markdownLanguage} from '@codemirror/lang-markdown';
+import {markdown, markdownLanguage} from '@codemirror/lang-markdown';
+import {parseCode} from '@lezer/markdown';
+import {styleTags, tags} from '@lezer/highlight';
 import {java} from '@codemirror/lang-java';
 import {lua} from '@codemirror/legacy-modes/mode/lua';
 
@@ -42,7 +44,17 @@ const languages = new Map();
 for (const [name, aliases, language] of rows) {
   for (const key of [name, ...aliases]) languages.set(key, language);
 }
-export function codeLanguages(info) {
-  const word = info.trimStart().replace(/^\{?\.?/, '').split(/[\s{},]/, 1)[0];
-  return languages.get(word.toLowerCase());
+function fenceParser(info) {
+  // Rust char::is_whitespace uses White_Space (includes NEL, excludes BOM).
+  const [, word] = /^\p{White_Space}*\{?\.?([^\p{White_Space}{},]*)/u.exec(info);
+  return languages.get(word.replace(/[A-Z]/g, c => c.toLowerCase()))?.parser ?? null;
 }
+
+export const editorMarkdown = markdown({
+  base: markdownLanguage,
+  extensions: [
+    // Lezer passes the entire CodeInfo. CodeMirror's codeLanguages strips a JS-whitespace suffix.
+    parseCode({codeParser: fenceParser}),
+    {props: [styleTags({'FencedCode/CodeText': tags.content})]},
+  ],
+});
