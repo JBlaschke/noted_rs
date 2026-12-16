@@ -117,30 +117,30 @@ is why this is a new tool and not an integration.
 | D11 | **Sync is state-based with a three-way merge**, driven by the client: pull changes since the last sequence number, merge with the saved base copy, push with hash preconditions, repeat on a stale push. Rejected: git as transport (needs git on every client, cannot serve the web UI, merges front matter by lines); CRDT libraries such as automerge or loro (the stored form would no longer be plain files); last-writer-wins (silently loses edits). |
 | D12 | **Server wins, nothing is lost.** Changes to different fields, stages or text regions merge. When both sides changed the same thing, the server's value is used and the whole local version is *parked* under `.noted/conflicts/` for the user to inspect, restore or drop. |
 | D13 | **Local-first clients.** The laptop TUI works on a local store, including offline. The phone uses the authoritative server's dashboard online; a form save updates that store immediately. One sync on the laptop (`u` in the TUI or `noted sync`) pulls server edits, merges, and pushes pending local edits. No sync action on the phone is required. |
-| D14 | **Web UI is server-rendered** (maud templates, forms, POST-redirect-GET) and works without JavaScript. One small `app.js` adds live refresh over SSE, ticking a stage without a page load and remembered tree state. One hand-written `app.css`, mobile-first, light and dark. No JS framework, no build step, assets embedded with `include_bytes!`. **Changed (v1.1):** the stylesheet is written as several files under `assets/css/` and still served as the one `app.css` (§10.3, D23). **Changed (v1.2):** two more enhancements, still optional: `app.js` adds drag and drop on the board (D28), and a second script, the vendored CodeMirror bundle `editor.js`, replaces a text area by an editor (D35). The bundle is prebuilt and committed, so `cargo build` still needs no Node and no build step; without JavaScript every form works as before. |
+| D14 | **Web UI is server-rendered** (maud templates, forms, POST-redirect-GET) and works without JavaScript. One small `app.js` adds live refresh over SSE, ticking a stage without a page load and remembered tree state. One hand-written `app.css`, mobile-first, light and dark. No JS framework, no build step, assets embedded with `include_bytes!`. **Changed (v1.1):** the stylesheet is written as several files under `assets/css/` and still served as the one `app.css` (§10.3, D23). **Changed (v1.2):** two more enhancements, still optional: `app.js` adds drag and drop on the board (D28), and a second script, the vendored CodeMirror bundle `editor.js`, replaces a text area by an editor (D35). `app.js` is written as several hand-written files under `assets/js/` and still served as the one `app.js`, as the stylesheet is (§10.3). The bundle is prebuilt and committed, so `cargo build` still needs no Node and no build step; without JavaScript every form works as before. |
 | D15 | **One Markdown parser**: `pulldown-cmark` for link extraction (core), HTML (web, sanitized with `ammonia`) and the TUI preview (`tui-markdown`). Rejected for v1: depending on `md-render` for GitHub-exact output (it is unpublished and brings the style bundle); it can be added later behind a feature. **Changed (v1.2):** fenced code is highlighted by `noted-highlight` (D32) in rendered Markdown on both front ends and in the TUI editor; pulldown-cmark still finds the blocks and their info strings. The browser editor highlights with CodeMirror's own grammars (D35). |
 | D16 | **Archives are blobs**: `blobs/<aa>/<sha256>` plus a small JSON description. HTML pages are stored as one self-contained file with scripts removed. Rejected: the `monolith` crate as a library (it pins every dependency with `=`, which would dictate versions for the whole workspace). An external command can be configured instead (§8). |
 | D17 | **Single tenant.** One server serves one store. Several users and devices may sign in; all of them see the whole store. The actor name is recorded in the journal and the event logs. |
 | D18 | **Auth.** Web: password (argon2id) and a session cookie (`HttpOnly; SameSite=Lax`, only a hash stored), CSRF token per session plus a same-origin check. API: bearer tokens (random 32 bytes, only the SHA-256 stored). A loopback bind may run without auth; any other bind refuses to start without it. TLS is the reverse proxy's job. |
 | D19 | **Blocking code off the reactor.** The store API is synchronous. The server calls it through `spawn_blocking`. The TUI has no async runtime; sync and archiving run on a worker thread and report over a channel. The HTTP client is `ureq` (blocking, rustls). |
 | D20 | **One mutation path.** CLI, TUI and web call the functions in `noted_core::ops` (create, move, set stage status, …). No front end edits an `Item` and saves it on its own. Each op loads, changes, normalizes, saves with `Expect::Hash` and appends an event. |
-| D21 | **Tolerant reading, strict writing.** A store that was edited by hand or merged may contain a missing parent, a cycle or a stale derived field. Reading never fails for these: such items are shown under "Lost and found" and `noted doctor` reports them. Writers always normalize. **Changed (v1.2):** the same holds for stage dependencies (§4.3): a dependency on a missing stage or on itself is ignored, a cycle locks its stages until it is broken, and a stage that was started while it waits is shown as it is. `Item::validate` and `noted doctor` report the first two; doctor lists the third as a notice. A todo with more than one column label is drawn in the first of those columns (§10.2). |
+| D21 | **Tolerant reading, strict writing.** A store that was edited by hand or merged may contain a missing parent, a cycle or a stale derived field. Reading never fails for these: such items are shown under "Lost and found" and `noted doctor` reports them. Writers always normalize. **Changed (v1.2):** the same holds for stage dependencies (§4.3): a dependency on a missing stage or on itself is ignored, a cycle makes its stages wait until it is broken, and a stage that was started while it waits is shown as it is. These are *diagnostics*: reading, writing, sync and merge never refuse a file for them, `noted doctor` lists them, and each can be repaired on its own. The stage lock is a rule of the ops, which compare a todo's stages before and after a change (§4.3), not a property of stored data. A todo with more than one column label is drawn in the first of those columns (§10.2) and listed by doctor. |
 | D22 | **Resource bounds**, each with a message: doc 1 MiB, blob 64 MiB, change page 1000 entries, request body = the matching bound, archive fetch 50 MiB and 30 s, at most 5 redirects, at most 5 sync rounds. All are constants in one module and configurable where §4 says so. **Changed (v1.2):** more bounds in `limits`: highlighting 128 KiB of code and 250 ms per rendered page, lines over 4 KiB drawn plain (D32); 64 labels, 16 board columns, 32 dependencies per stage; a preview request is bounded like the item form. |
 | D23 | **Front-end look and structure (v1.1).** The dashboard takes its visual language from the Ticket Tracker (the colour tokens, cards, pill badges, pill filters, button variants, a top header with the navigation) and its structure from GitLab's boards and issue pages (a board of cards; an item page with the body in the main column and the attributes in a sidebar; a child-items widget; linked items). D14 still holds: server-rendered, no framework, no build step, usable without JavaScript. The TUI takes its look and feel from the terminal interfaces of Codex, Claude Code and OpenCode: almost no chrome, structure by space, weight and one accent colour, a dim hint row with the keys of the current view, prompts and the editor as a rounded composer, and a command palette (§9). Rejected: a tab bar and a bordered panel around every region (the first v1.1 draft), and OpenCode's background fills, which need to know the terminal's background. The findings behind this are in [`review/ui-rework.md`](review/ui-rework.md). **Changed (v1.2):** for the TUI, "almost no chrome" is replaced by panels (D36): the main regions are rounded panels, the focused one in the accent colour, with a docked command section and a status line. Still no background fills and no reversed rows. For the dashboard, the sidebar of the item page is wider and the activity feed is a timeline (§10.2, §10.3); the rest of D23 holds. |
 | D24 | **The board is a query, not a model.** Its columns are Not started, In progress, Blocked and Done, each derived from the stages of the todo (§10.2). Stages stay checklist steps of one todo (D6–D8, Q1); a card changes column because its stages changed, and no board position is stored or synced. Rejected for now: one column per workflow stage with drag and drop, which needs stage ids in workflow templates and a new operation (WP-90). **Changed (v1.2):** replaced by D28. The board's columns are labels (D27) and a card's place is stored; stages and board no longer drive each other. The four derived classes stay as the *work state* of a todo (`WorkState`, formerly `BoardState`), used for glyphs and badges and once by `noted board init` (§6). WP-90 is withdrawn. |
 | D25 | **The TUI edits bodies itself** in a multi-line editor built on `ratatui-textarea` (§9). It saves only the body, through `ops::update_item` with the hash it loaded. `$VISUAL`/`$EDITOR` stays available for the whole file. This answers Q6. **Changed (v1.2):** the editor is our own widget (D34), with highlighting and a vim mode; `ratatui-textarea` is removed. The editor also edits stage texts, resource notes and workflow stage descriptions. The save rules (hash-checked, body only, bytes kept, stale retry, drafts) stay. |
 | D26 | **Touch sizes follow the pointer.** Controls are at least 44 × 44 CSS px where the primary pointer is coarse (`@media (pointer: coarse)`), and at least 24 × 24 CSS px elsewhere, so that the desktop layout can be dense (§10.3). |
-| D27 | **Labels replace tags (v1.2).** An item's labels are its existing `tags` list: the key on disk, the name pattern `^[a-z0-9][a-z0-9_-]{0,31}$` and the set merge stay, so every tag is a label as it stands and no item is rewritten. A label may be defined in `noted.toml` under `[labels.NAME]` with a `color` (`#rrggbb`) and a `description` (§4.5). A label that an item carries and the config does not define is valid and drawn neutral. A pill always shows the name, so nothing is told by colour alone. Its text is black or white, whichever contrasts more with the label colour (at least 4.5:1 for every colour). A border from the colour tokens keeps a pale or a dark label visible in both themes. The colours reach the page through a generated stylesheet `/label-colors.css`, so the CSP still forbids inline styles. Renaming or deleting a label changes every item that carries it (§6). The word shown to users is "label". Rust names that say `tag` today stay; new ones say `label`. Rejected: a new key `labels` on disk (a v1.1 binary would see items without tags, and every item would change on its next save); capitals or spaces in names (they would break the tag pattern that v1.1 checks); a fixed palette of named colours (the owner asked for GitHub-style labels). |
+| D27 | **Labels replace tags (v1.2).** An item's labels are its existing `tags` list: the key on disk, the name pattern `^[a-z0-9][a-z0-9_-]{0,31}$` and the set merge stay, so every tag is a label as it stands and no item is rewritten. A label may be defined in `noted.toml` under `[labels.NAME]` with a `color` (`#rrggbb`) and a `description`, both optional (§4.5). A label that an item carries and the config does not define, or defines without a colour, is valid and drawn neutral. A pill always shows the name, so nothing is told by colour alone. Its text is black or white, whichever contrasts more with the label colour (at least 4.5:1 for every colour). A border from the colour tokens keeps a pale or a dark label visible in both themes. The colours reach the page through a generated stylesheet `/label-colors.css`, so the CSP still forbids inline styles. Renaming or deleting a label changes every item that carries it when the op runs (§5.4); an item that another device labels while offline keeps the old name (§7.3). The word shown to users is "label". Rust names that say `tag` today stay; new ones say `label`. Rejected: a new key `labels` on disk (a v1.1 binary would see items without tags, and every item would change on its next save); capitals or spaces in names (they would break the tag pattern that v1.1 checks); a fixed palette of named colours (the owner asked for GitHub-style labels). |
 | D28 | **The board is label columns (v1.2).** `[board] columns` in `noted.toml` lists the column labels in order. The board shows every todo that is not cancelled. A todo is in the column of the first column label it carries, in column order; a todo with none is in a leading *Unsorted* column. A move is `ops::move_card`: one hash-checked write that removes every column label of the todo, adds the target's label and sets the card's rank (D31). Ticking a stage never moves a card, and moving a card never changes a stage or the todo's state. A finished todo keeps its place and is drawn as done. A cancelled todo leaves the board until it is reopened, and the board says how many are hidden. Cards move by drag and drop (`app.js`), by a "Move to" control that works without JavaScript and on a phone, and by keys in the TUI. The message after a move offers Undo. The card's "Done" button is gone. `noted init` writes the columns `todo`, `doing`, `blocked` and `done` with their label definitions. An existing store gets columns, and its todos a place, only from `noted board init` or the board page's matching button (§6, §10.2). Rejected: GitLab's closed list at the end (ticking the last stage would move a card); a column key apart from labels (settled by the owner); several boards, limits per column, assignees, milestones (not in M9). |
 | D29 | **Stages form a graph (v1.2).** A stage may list, in `needs`, the ids of stages of the same todo that it needs. It is *waiting* while one of them is neither done nor skipped. Waiting is derived and never stored. While a stage waits, `ops` set it only to `not_started`, and the refusal names the stages it waits for. A prerequisite may be reopened under a finished dependent: nothing cascades, and the dependent is shown as done and waiting. `ops` refuse a dependency that would close a cycle. The list order stays the display order and need not follow the graph. Rejected: dependencies by stage name (names are free and change); cascading a reopen (it would silently change other stages); dependencies between todos (the item tree and links cover them). |
 | D30 | **A stage's text is its `note` (v1.2).** The existing key `note` holds the stage's Markdown and may now have several lines. A v1.1 note is one line of valid Markdown, so nothing is migrated. Where v1.1 showed the note on one line, front ends show its first line. Creating a todo copies each template stage's `description` into the stage's `note`. Rejected: a second key `text` beside `note` (two fields for one purpose); the text as a child item (settled by the owner). |
-| D31 | **Card order is an optional rank (v1.2).** `[todo] rank` is a `PosKey` (D5). A column lists ranked cards by rank (ties by id), then unranked cards by id. A move or a drag within a column sets the card's rank between its new neighbours and changes only that file. `noted board init` ranks the cards it places in tree order. Rejected: a fixed sort (a drag within a column would not hold); a list of ids per column in `noted.toml` (every move would also change the config and conflict on sync). |
+| D31 | **Card order is an optional rank (v1.2).** `[todo] rank` is a `PosKey` (D5). A column lists ranked cards by rank (ties by id), then unranked cards by id. A move or a drag within a column sets the card's rank between its new neighbours and changes only that item and its event log, never a neighbour. Where two neighbours leave no rank between them (equal or adjacent ranks), the move is refused with a message that names them and says to move one of them first (§5.4). `noted board init` ranks the cards it places in tree order. Rejected: a fixed sort (a drag within a column would not hold); a list of ids per column in `noted.toml` (every move would also change the config and conflict on sync). |
 | D32 | **Highlighting is one small crate, `noted-highlight` (v1.2)**, used by the server and the TUI, so that `noted-core` stays free of it. It wraps `syntect` (`default-fancy`: pure Rust regexes, no `onig`) with the syntax set of `two-face`, the engine of syntax-render. It maps scopes to a fixed set of token kinds and returns the tokens of one line from a resumable line state. It resolves a fence's language from the info string and stops at a budget, after which code is drawn plain. Each front end colours the kinds itself. The dashboard writes a class `syn-KIND` per token; the hand-written stylesheet `css/syntax.css` defines the colour tokens `--tok-*`, light and dark, and gives each class one of them; the browser editor's highlight style uses the same tokens (D35), so there is one palette (§5.7, §10.3). The TUI has its own palette of the sixteen named colours. The dev profile builds the highlighting crates with `opt-level = 3` (§3). Rejected: syntect's themes and scope class names (two palettes, a class list that depends on the grammars, and RGB colours in a terminal need a known background); highlighting inside `noted-core`; `tree-sitter` (C, one grammar crate per language). |
 | D33 | **The stage graph has one layout (v1.2)**: a pure function in `noted-core` (`graph::layout`) from stages and dependencies to layers, rows and edges. A long edge passes through placeholder points, so every edge joins neighbouring layers. The dashboard draws it as server-rendered SVG whose nodes are links to the stage entries, with no script and no inline style; the TUI draws it with box characters and falls back to a list where it does not fit. Rejected: a layout in each front end (two answers to one question); a graph library in the browser (a script and a build step for a static picture). |
 | D34 | **The TUI editor is our own widget (v1.2).** A pure core in `noted-tui/src/editor/` (a line buffer that keeps the loaded bytes, a modal layer, a grouped history) and a widget that draws it with highlighting from cached line states. Vim keys are on by default; `[ui] vim = false` turns them off, and the editor then works as in v1.1. The least vim set of §9 is complete, with counts and operators over motions and text objects. Rejected: `edtui` (no counts, no general operator and motion grammar, cannot take our colours, keeps up to 100 copies of the buffer for undo); `ratatui-textarea` (cannot colour tokens). |
 | D35 | **The browser editor is a vendored CodeMirror 6 bundle (v1.2).** One prebuilt `editor.js` with `@replit/codemirror-vim` and 16 languages, committed with its sources, lockfile, refresh script and notices (§3), compiled into the binary. A small hand-written `editor-glue.js` mounts it in a shadow root over a textarea marked `data-editor`, so the CSP stays `default-src 'self'`. The textarea stays the form field; without JavaScript nothing changes. The bundle is loaded only where an editor is switched on and is served precompressed (gzip; brotli where the browser offers it). With a fine pointer the editor, vim keys and the live preview are on. With a coarse pointer the page keeps the plain textarea with vim off, and an "Editor" switch turns the editor on. The browser remembers the three choices. The preview is rendered by the server (`POST /preview`) and highlighted by D32 with the same colour tokens. Rejected: a light-DOM mount with a nonce per response (a weaker policy; it is the fallback if the Safari check, Q13, fails); Monaco or an editor framework (size, web workers); Node in `cargo build`. |
 | D36 | **The TUI is drawn in panels (v1.2).** The main regions of a view are rounded panels with their name in the top border. The panel that has the keys has its border and name in the accent colour; the others are dim. A command section docked at the bottom (`:` or `Ctrl-P`) lists the actions of the current view and filters them as one types. A status line under it shows the store, the view, the sync state and the last message. Below 60 columns only the focused panel is shown. Rejected: D23's frame without chrome for the TUI (the owner asked for distinct panels); a palette floating over the view (it hides what it acts on). |
-| D37 | **Schema 2, protocol 1 (v1.2).** A store is schema 2 once it holds something a v1.1 binary would misread: label definitions or board columns in `noted.toml`, stage dependencies, a stage note of several lines, or workflow stage ids. The op that first writes such a thing raises `noted.toml` to `schema = 2` in the same call. Opening, reading or syncing a store rewrites nothing, and a schema 1 store stays schema 1 until such an op runs. A v1.2 binary reads schemas 1 and 2. A v1.1 binary meets `schema = 2` and stops with its existing message. The sync API does not change, so the protocol stays 1. `Info` gains `max_schema`, which v1.1 clients ignore, and a v1.2 client refuses to sync a store whose schema its server cannot read (§4.7, §7.1). Rejected: staying at schema 1 (a v1.1 binary would reject the new `noted.toml` keys with an unclear message and could bypass the stage lock); migrating at open (it rewrites files the user did not touch); protocol 2 (nothing in the API changed, and v1.1 clients of schema 1 stores would stop working). |
+| D37 | **Schema 2, protocol 1 (v1.2).** A store is schema 2 once it holds something a v1.1 binary would misread: label definitions or board columns in `noted.toml`, stage dependencies, a stage or resource note of several lines, or workflow stage ids or dependencies. Every op that writes such a thing into a schema 1 store raises `noted.toml` to `schema = 2` in the same batch; `noted doctor --fix` raises a store that got such a thing by hand. Opening, reading or syncing a store rewrites nothing, and a schema 1 store stays schema 1 until then. A v1.2 binary reads schemas 1 and 2. Two rules hold wherever a doc is installed (an op, a server PUT, a pull, a restore): the schema never goes down, and a doc that needs schema 2 is never installed under a schema 1 `noted.toml` (§4.7). A v1.1 binary that opens a schema 2 store stops with its existing message. A v1.1 process that was already running is not stopped by anything, so the **upgrade rule** is that every v1.1 process on a store is stopped before a v1.2 feature is first used in it (§4.7, Q10). The sync API keeps its routes and bodies, so the protocol stays 1: a v1.2 client states the highest schema it reads in a header on every request, a v1.2 server of a schema 2 store refuses a request that does not state 2 (a v1.1 client reports the refusal as a plain error), `Info` gains `max_schema`, and a push sends `noted.toml` before what depends on it (§7.1, §7.2). Rejected: staying at schema 1 (a v1.1 binary would reject the new `noted.toml` keys with an unclear message and could bypass the stage lock); migrating at open (it rewrites files the user did not touch); protocol 2 (v1.1 clients of schema 1 stores would stop working); a fence against a running v1.1 process (it would need a change to v1.1, which cannot be made). |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -314,9 +314,9 @@ package to `Cargo.lock` besides itself.
 
 **Changed (v1.2):** this section describes schema 2 (D37). What schema 2 adds is marked v1.2: a
 stage's `needs` and the todo's `rank` (§4.2), notes of several lines, workflow stage ids and
-`needs` (§4.4), and the `[board]` and `[labels.NAME]` tables of `noted.toml` (§4.5). A schema 1
-store is a schema 2 store without them, and §4.7 says how the two meet. The layout of §4.1 does
-not change.
+`needs` (§4.4), the `[board]` and `[labels.NAME]` tables of `noted.toml` (§4.5) and the
+`labels` event (§4.6). §4.7 says which of them need `schema = 2` (rank, labels on items and
+`labels` events do not) and how the two schemas meet. The layout of §4.1 does not change.
 
 ### 4.1 Layout
 
@@ -418,7 +418,10 @@ Account request from the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
 (The `archive` value is shortened here; a real one has 64 hex digits.) **Changed (v1.2):** the
 example shows the schema 2 keys: the label `doing` is the todo's board column (D28), `rank` its
 place in that column (D31), `needs` the stages a stage waits for (D29) and a `note` of several
-lines (D30). The third stage is *waiting* (§4.3) until the second one is finished.
+lines (D30). The third stage is *waiting* (§4.3) until the second one is finished. Up to v1.1
+this section held the same item without `rank`, `needs` and the note of several lines;
+`crates/noted-core/tests/item_format.rs` keeps that example as a pinned copy, and its v1.1
+bytes still round-trip (§11).
 
 **Canonical form.** `Item::to_bytes` writes exactly one form, and a file in that form is not
 changed by `Item::parse` followed by `Item::to_bytes`. The items of `tests/fixtures/` are in this
@@ -453,10 +456,12 @@ schema order and framing rules below:
    per resource with `id`, `url`, `title`, `note`, `archive`, `archived_at` and its unknown
    keys; then the unknown top-level tables and arrays of tables, in alphabetical order.
 5. One empty line stands before every table header (`[todo]`, `[[todo.stages]]`,
-   `[[resources]]`, an unknown table) and nowhere else in the front matter.
+   `[[resources]]`, an unknown table) and nowhere else in the front matter outside string
+   values (a note of several lines may hold empty lines).
 6. An optional key without a value is left out; so are an empty `tags` array, an empty
-   `needs` array and an empty `resources` list. `needs` is written sorted and without
-   duplicates, like `tags`.
+   `needs` array and an empty `resources` list. `needs` is written sorted bytewise and without
+   duplicates, like `tags`; so a file whose `needs` are `["b", "b", "a"]` is read as it stands
+   (§4.3 ignores the repeat) and written as `["a", "b"]`.
 7. A string is a basic string (`"…"`, with `\t` and `\uXXXX` escapes for control characters)
    unless it contains `"` or `\`. A string with `"` or `\` and without `'` is a literal string
    (`'…'`), which needs no escapes. The rare other cases (`"` or `\` together with `'`, a
@@ -465,16 +470,19 @@ schema order and framing rules below:
    escaped basic string to avoid writing a closing fence. Non-bare keys use escaped basic
    strings. The fixtures contain the first two value forms.
    **Changed (v1.2):** a stage or resource `note` may have several lines (D30), so the
-   multi-line form is now common. It is still the form that the `toml 1.2` writer chooses: a
-   multi-line basic string, `"""` and a line break, the lines as they are, and `"""` directly
-   after the last character (as in the example); a multi-line literal string `'''` when the
-   note holds `\`; escapes only where the writer needs them (control characters other than LF
-   and tab, more than two `"` in a row). The `+++` rule holds unchanged: a note with a line that
-   is exactly `+++` (also with a CR before the LF) is written as one escaped basic string with
-   `\n`, so the file never holds a closing fence inside the front matter. The fixture
-   `store-v12` holds a note of each of these three kinds and so pins their bytes. `ops` store a
-   note without its final line breaks, and leave out a note that is empty or only white space,
-   so a one-line note stays `note = "…"`.
+   multi-line form is now common. The form of a value with a line break is the one the pinned
+   `toml 1.2` writer chooses, and that choice is authoritative: this section describes it and
+   does not override it. For the notes people write it is a multi-line basic string (`"""`, a
+   line break, the lines as they are, `"""` directly after the last character, as in the
+   example), a multi-line literal string (`'''`) for a note that holds `\` and no `'''`, and
+   escapes where the writer needs them (control characters other than LF and tab, `"""` or
+   `'''` inside the note). The one exception is the `+++` rule, unchanged: a value with a line
+   that is exactly `+++` (also with a CR before the LF) is written as one escaped basic string
+   with `\n`, so the file never holds a closing fence inside the front matter (the reader takes
+   the first exact `+++` line and does not look at TOML quoting). The fixture `store-v12` holds
+   a note of each of the first two kinds and one with a `+++` line, and so pins their bytes.
+   `ops` store a note without its final line breaks, and leave out a note that is empty or only
+   white space, so a one-line note stays `note = "…"`.
 8. Arrays are written on one line as `["a", "b"]`. Timestamps are strings in the form
    `2026-12-14T09:30:00Z` (UTC, whole seconds, `Z`); dates are strings `2026-12-20`. An
    unknown key keeps its TOML type (an unknown date-time stays a date-time); an unknown inline
@@ -487,17 +495,30 @@ and fractional seconds so `validate` can diagnose them. Dates may be native TOML
 timestamps need a numeric offset or `Z` and are converted to UTC. `normalize` sorts and
 deduplicates tags, derives state and drops fractional seconds; `to_bytes` writes sorted unique
 tags and whole seconds but serializes the stored state, including a stale state. Thus the
-model round-trip applies to representable, document-sized items with canonical tags and time
-precision; a TOML NaN round-trips in bytes but does not compare equal to itself.
+model round-trip applies to representable, document-sized items with canonical tags, sorted
+`needs` without repeats and whole-second times; a TOML NaN round-trips in bytes but does not
+compare equal to itself. For any readable file, `to_bytes` of the parsed item is a fixed point:
+parsing and writing it again gives the same bytes (tested separately from model equality).
 
 Missing or wrongly typed required fields give format errors. A kind/table mismatch, absent
 or empty stages, and repeated short ids (including across stages and resources) are readable
 and reported by `validate`. The store checks the filename; the index checks parentage.
 **Changed (v1.2):** `needs` that is not an array of strings, and `rank` that is not a valid
-`PosKey`, are format errors like a bad `position`. A `needs` entry that names no stage of the
-todo, names the stage itself or repeats, more than 32 entries, and a cycle are readable and
-reported by `validate`; §4.3 says how they are read. A note of several lines is no longer a
-problem.
+`PosKey`, are format errors like a bad `position`. A note of several lines is no longer a
+problem. A `needs` entry that names no stage of the todo or the stage itself, a repeated
+entry, more than 32 entries, a cycle and a started stage that waits are *diagnostics* (§4.3,
+D21): `validate` does not report them, so no writer and no receiver refuses an item for them;
+`graph::diagnose` and `noted doctor` report them. What `validate` reports is what v1.1 reported,
+less the one-line note, and writers keep refusing it.
+
+Three classes of trouble, and who handles each (v1.2):
+
+| Class | What | Handled by |
+|---|---|---|
+| Unreadable or invalid | bytes that do not parse for their kind, over `MAX_DOC_BYTES`, an id that does not match the path, a problem of `Item::validate`, a workflow or config that its strict parser refuses | refused everywhere a doc is written or received: ops, `Store::write`, `apply_batch`, `install_pull`, the server's PUT, the client's push (as in v1.1); read tolerantly where §4.2 says so |
+| Diagnostic | dangling, self or repeated need, more than 32 needs, a cycle, a started stage that waits, a todo with two column labels | never a reason to refuse a write, a transfer or a merge result; read, shown and listed by `noted doctor`; each one is repaired by an ordinary op that removes it |
+| Forbidden transition | an op that would start a waiting stage, add an unknown or self need, grow a stage's needs past 32 or close a cycle | refused by the op that makes the change, by comparing the todo's stages before and after (§4.3 "The lock"); never checked on stored data |
+| Schema order | a doc that needs schema 2 under a schema 1 `noted.toml`; a `noted.toml` that lowers the schema | refused where a doc is installed (§4.7); a file already on disk (a hand edit) is read as it is, listed by doctor and fixed by `doctor --fix`; sync does not push it until then |
 
 | Key | Type | Rules |
 |---|---|---|
@@ -512,7 +533,7 @@ problem.
 | `todo.state` | `"open"` \| `"done"` \| `"cancelled"` | Only `cancelled` is authoritative. Otherwise it is derived from the stages and rewritten on every save, so that `grep 'state *= "open"'` works. |
 | `todo.due` | string | Optional date `YYYY-MM-DD`. |
 | `todo.rank` | string | **v1.2.** Optional `PosKey`: the card's place in its board column (D31). Absent = after the ranked cards. |
-| `todo.stages[]` | tables | At least one (D6). `id`: 6 characters `[a-z0-9]`, unique in the item, random. `name`: 1–200 characters. `status`: D7. Optional `note` (one line) and `updated`. **Changed (v1.2):** `note` is Markdown and may have several lines (D30). Optional `needs`: array of stage ids of the same todo, sorted, no duplicates, at most `MAX_STAGE_NEEDS` (32); see §4.3. |
+| `todo.stages[]` | tables | At least one (D6). `id`: 6 characters `[a-z0-9]`, unique in the item, random. `name`: 1–200 characters. `status`: D7. Optional `note` (one line) and `updated`. **Changed (v1.2):** `note` is Markdown and may have several lines (D30). Optional `needs`: array of stage ids of the same todo, written sorted and without duplicates; ops keep it to at most `MAX_STAGE_NEEDS` (32) known ids; see §4.3. |
 | `resources[]` | tables | `id` as for stages. `url`: absolute `http` or `https` URL. Optional `title`, `note`, `archive` (`sha256:<64 hex>`), `archived_at`. **Changed (v1.2):** `note` is Markdown and may have several lines. |
 | anything else | any | Kept as is (`extra` of `Item`, `Todo`, `Stage`, `Resource`) and written after the known keys of its table (rule 4 above). |
 
@@ -540,32 +561,67 @@ graph: an edge runs from each needed stage to the stage that needs it.
 * The *effective* needs of a stage are its `needs` without entries that name no stage of the
   todo or the stage itself, and without repeats. Only effective needs count anywhere below.
 * A stage is **waiting** when one of its effective needs is neither `done` nor `skipped`.
-  Waiting is derived on every read and never stored. A stage in a cycle (reachable from
-  itself over effective needs) is waiting too, whatever the stages of the cycle hold, until
-  the cycle is broken; `validate` reports the cycle with the ids of its stages.
+  Waiting is derived on every read and never stored. A *cycle group* is a strongly connected
+  component of more than one stage of the graph of effective needs. A stage in a cycle group
+  is waiting too, whatever the stages of the group hold, until the cycle is broken.
 * The five statuses stay (D7). A waiting stage may hold any status a file gives it: a stage
-  that was started before a merge or a hand edit added a need is shown as it is, marked
-  waiting. `ops` refuse to set a waiting stage to anything but `not_started` (`OpError::
-  Waiting`, which names the stages it waits for), and refuse a dependency that names an
-  unknown stage or the stage itself (`OpError::Invalid`) or that closes a cycle
-  (`OpError::StageCycle`, which names the stages of the cycle).
-* Reopening a finished stage that others need is allowed and changes nothing else. Its
-  dependents keep their status; a finished dependent is shown as done and waiting.
+  that was started before a merge, a hand edit or a v1.1 process added a need is shown as it
+  is, marked waiting.
+* **The lock** is a rule of the v1.2 ops, not of stored data (D29, D21). Every op that writes a
+  todo (`set_stage`, `advance`, `edit_stages`, `save_edited_item`, `update_item`,
+  `create_item`, `move_card`, `set_cancelled`) compares the todo's stages before and after the
+  change by stage id with `graph::check_change` and refuses, writing nothing:
+  * a stage that is new or whose status changed and that now holds any status but
+    `not_started` while it waits in the new todo (`OpError::Waiting`, which names the stages
+    it waits for);
+  * a `needs` entry that is new for its stage and names no stage of the todo or the stage
+    itself (`OpError::Invalid`, key `todo.stages[ID].needs`);
+  * a stage whose needs grew and now have more than `MAX_STAGE_NEEDS` entries (`Invalid`);
+  * a new entry that closes a cycle (`OpError::StageCycle`, which names the stages of one
+    such cycle, §5.2).
+
+  Setting a stage to `not_started` and removing a need are always allowed. What a change leaves
+  as it was is not checked, so an op on a todo that already holds a dangling need, a cycle or
+  a started waiting stage succeeds as long as it adds no new one: an unrelated edit is never
+  refused for old damage, and each kind of damage is repaired on its own (T3 of `store-v12`:
+  removing Drain's dangling need leaves the cycle, removing one edge of the cycle leaves the
+  dangling need, and both writes succeed). Because the rule compares whole todos, the
+  whole-file save of `noted edit` and the TUI's `E` is held to it like `set_stage`: a save
+  that ticks a prerequisite and starts its dependent at once is allowed, one that adds a need
+  and starts the stage at once is refused.
+* Reopening a finished stage that others need is allowed and changes nothing else; so is
+  resetting any stage to `not_started`. Its dependents keep their status; a finished dependent
+  is shown as done and waiting, and a started dependent as started and waiting.
 * `Progress`, the derived state and *active*/*blocked* do not look at `needs`. A waiting stage
   counts as what its status says.
 * `Todo::next_stage` is the first stage in list order that is not finished and not waiting;
   when every unfinished stage waits, it is the first unfinished one. The ordered list stays the
   display order (§9, §10) and the order of `advance`.
-* Removing a stage removes its id from every `needs` of the todo in the same op. A merge may
-  leave a dangling id (§7.3); it is ignored as above and removed on the next save of an op that
-  edits that stage's needs. `noted doctor` lists dangling ids, cycles and started waiting
-  stages.
-* The graph layout (§5.2 `graph::layout`, D33) places each stage in the layer one past the
-  deepest of its effective needs (stages without needs in layer 0), and orders the stages of a
-  layer by list order, then reduces crossings by one pass of the barycentre rule down and one
-  up. Before that, the edges inside a cycle that run from a later stage in list order to an
-  earlier one are set aside, which leaves no cycle. They are returned marked `broken`, are not
-  drawn as lines, and the front ends list them under the graph ("Cycle: A needs C").
+* Removing a stage removes its id from every `needs` of the todo in the same op. A merge, a
+  hand edit or a v1.1 process may leave a dangling id; it is ignored as above and stays until
+  that stage's needs are set again (the pickers of the front ends and `noted todo needs` offer
+  only existing stages, so such a save drops it). `graph::diagnose` and `noted doctor` list
+  dangling, self and repeated needs, more than `MAX_STAGE_NEEDS`, each cycle group and each
+  started waiting stage.
+* The graph layout (§5.2 `graph::layout`, D33) is deterministic and bounded:
+  1. In each cycle group, the edges from a later stage in list order to an earlier one are set
+     aside, which leaves no cycle. They are returned marked `broken`, are not drawn as lines,
+     and the front ends list them under the graph ("Cycle: A needs C"), in list order of the
+     needing stage, then of the needed one.
+  2. Each stage goes to the layer one past the deepest of its remaining effective needs (layer
+     0 without needs). An edge that spans k > 1 layers gets k − 1 bend points, one in each layer
+     between.
+  3. **Bound.** If the stages and bend points together are more than `GRAPH_MAX_NODES` (200),
+     `layout` returns `None` before it allocates them (counting them is linear in the edges),
+     and every front end shows the list alone with the line "Too many dependencies to draw;
+     the list shows them all." A chain with an extra edge from the first stage to each later
+     one has quadratically many bend points; the bound catches it.
+  4. Order in a layer: stages in list order, each bend point after the stages, by its edge (the
+     needed stage's index, then the needing one's). Then one pass of the barycentre rule down
+     the layers and one up, each a stable sort by the mean row of the node's neighbours in the
+     previous layer; a node without such neighbours keeps its row.
+  5. Separate parts of the graph and stages without needs or dependents are laid out together
+     by the same rule; nothing else is special.
 
 ### 4.4 Workflow file
 
