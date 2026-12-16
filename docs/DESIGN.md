@@ -5003,10 +5003,20 @@ as a form post without JavaScript.
   what it does: `refreshItem` and its helpers move to `item.js`, the rest is `core.js`. Each
   file is one IIFE. `core.js` sets, before anything else, the one shared object
   `window.noted = {refresh, holdsDraft, reconcile: {}}`: `refresh()` fetches the live regions
-  again (v1.1's `refresh`), `holdsDraft(node)` is v1.1's test, and after it has fetched a page
-  `core.js` calls `noted.reconcile.item(path, page)` for each acknowledged item when
-  `item.js` has set it (v1.1 called `refreshItem` there), and dispatches `noted:refreshed` on
-  `main` after it has replaced any region. `core.js` and that object are frozen after the
+  again (v1.1's `refresh`), and `holdsDraft(node)` is v1.1's test. After it has fetched a page
+  while the page is protected, `core.js` calls `noted.reconcile.item(path, page, saved)` when
+  `item.js` has set it, where v1.1 called `refreshItem`: on an item's own page once, with
+  that page's path, whether or not this tab saved anything (a change made elsewhere or in
+  another tab included); on any other page once for each item whose write this tab had
+  acknowledged. `saved` is true when a write of this tab to that item was acknowledged since
+  the last refresh (v1.1's `acknowledged.has(path)` inside `refreshItem`); `item.js` then
+  also replaces the item's actions and the stage forms that hold no draft. `core.js`
+  dispatches `noted:refreshed` on `main` after it has replaced any region. The draft
+  bookkeeping stays in `core.js` and `item.js` keeps none of its own: `holdsDraft(node)` is
+  true when the node holds a form typed into since the page loaded, or is or contains a
+  `data-draft` form, a form with `data-unsaved`, an open `data-protect-open` or a focused
+  `data-protect-focus`; a page with a `data-unsaved` form is protected as one with a draft
+  is. v1.1 markup has no `data-unsaved`, so this changes nothing on its pages. `core.js` and that object are frozen after the
   skeleton like a declaration of §5; `board.js` belongs to the board's package and `item.js`
   to the item page's (PLAN.md, M9). Both listen on `main` (event delegation), so a replaced
   region needs no new listeners; `board.js` sets `draggable` on the cards of `data-board` at
@@ -5504,9 +5514,12 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * the board: a card dragged to another column, and within its column, is there after a
     reload; Undo puts it back; "Move to" without JavaScript;
   * the item page: options of one stage left open with a typed change, another stage ticked
-    elsewhere: the tracker and that stage's summary follow live, the open form keeps its text
-    and, submitted, gets the 409 of its original hash; a tracker node opens its entry without
-    JavaScript;
+    elsewhere (another tab, nothing acknowledged in this one): the tracker and that stage's
+    summary follow live, the open form keeps its text and, submitted, gets the 409 of its
+    original hash; the same with the other stage ticked in this tab (acknowledged): the
+    tracker, the summaries and the stage forms without a draft follow, the open form is kept;
+    a page rendered again with `data-unsaved` is not replaced by a change made elsewhere and
+    says "changed elsewhere"; a tracker node opens its entry without JavaScript;
   * a resource card with a rendered note and a working local archive link.
   Safari is not covered (Q13).
 * **TUI** (`noted-tui/tests/`, driving `update`, snapshots with `insta`):

@@ -984,7 +984,8 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
     packages and neither `esbuild` nor an `@esbuild/*` package; `GET /static/editor.js`
     answers 200;
   * each script file passes `node --check` and names no class of the stylesheets; the v1.1
-    opt-in browser test passes unchanged in Chrome;
+    opt-in browser test passes unchanged in Chromium, its tick in another tab while a detail
+    page holds a stage draft included (the call of `reconcile.item` with `saved` false);
   * `fixtures.rs` finds the 14 docs of `store-v12` and the counts that need no v1.2 code
     (docs, items, event logs); `store-basic` and `store-damaged` are unchanged;
   * the report lists every stub file and the WP its first line names.
@@ -1308,8 +1309,10 @@ WP-111b
   plain form, shown again unchanged and drawn highlighted; a body that spends the page's
   budget before a stage's fence, and a `noted:` link in a stage note; a stale text that keeps
   the typed one; a text over the limit refused; the checks of §11 for a new page; `js/item.js` passes
-  `node --check` and names no class of the stylesheets. The live update is looked at in Chrome
-  with one stage's options open; its browser test is WP-118b's.
+  `node --check` and names no class of the stylesheets. `item.js` handles both calls of
+  `reconcile.item` (§10.3): the live update is looked at in Chromium with one stage's options
+  open and a typed change, once with another stage ticked in another tab (`saved` false) and
+  once in this tab (`saved` true), and the report says how; its browser test is WP-118b's.
 
 **WP-113b — Item page: sections, sidebar, resources and tree** · Tier **H** · second review
 · wave 9 · After: WP-110a, WP-110c
