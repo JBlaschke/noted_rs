@@ -527,3 +527,369 @@ fn immutable_blob_meta_uses_remote_bytes_without_decoding() {
         );
     }
 }
+
+// A complete, separately specified TOML result in the structural writer's spelling.
+fn canonical(text: &str) -> Vec<u8> {
+    toml::to_string(&toml::from_str::<Table>(text).unwrap())
+        .unwrap()
+        .into_bytes()
+}
+
+fn assert_toml(
+    kind: DocKind,
+    base: Option<&str>,
+    local: &str,
+    remote: &str,
+    expected: &str,
+    conflicts: Vec<Conflict>,
+) {
+    let result = merge3(
+        kind,
+        base.map(str::as_bytes),
+        local.as_bytes(),
+        remote.as_bytes(),
+    );
+    assert_eq!(result.conflicts, conflicts);
+    assert_eq!(
+        String::from_utf8(result.bytes).unwrap().as_bytes(),
+        canonical(expected)
+    );
+}
+
+fn conflict(key: &str, local: Option<&str>, remote: Option<&str>) -> Conflict {
+    Conflict {
+        key: key.into(),
+        local: local.map(str::to_owned),
+        remote: remote.map(str::to_owned),
+    }
+}
+
+fn config(fields: &str) -> String {
+    format!("id='00000000000000000000000001'\nname='sample'\nschema=2\n{fields}")
+}
+
+#[test]
+fn label_definitions_merge_by_name_then_by_optional_field() {
+    let base = config("");
+    let work = config("[labels.work]\ncolor='#123abc'");
+    let home = config("[labels.home]");
+    assert_toml(
+        DocKind::Config,
+        Some(&base),
+        &work,
+        &home,
+        &format!("{work}\n[labels.home]"),
+        vec![],
+    );
+    let text = config("[labels.work]\ndescription='Desk'");
+    let both = format!("{work}\ndescription='Desk'");
+    assert_toml(DocKind::Config, Some(&base), &work, &text, &both, vec![]);
+    // Independent optional-field removals retain the definition itself.
+    assert_toml(
+        DocKind::Config,
+        Some(&both),
+        &work,
+        &text,
+        &config("[labels.work]"),
+        vec![],
+    );
+    let recolored = both.replace("#123abc", "#ffffff");
+    assert_toml(
+        DocKind::Config,
+        Some(&base),
+        &work,
+        &recolored,
+        &recolored,
+        vec![conflict(
+            "labels.work.color",
+            Some("#123abc"),
+            Some("#ffffff"),
+        )],
+    );
+    assert_eq!(
+        work.as_bytes(),
+        b"id='00000000000000000000000001'\nname='sample'\nschema=2\n[labels.work]\ncolor='#123abc'"
+    );
+    assert_toml(
+        DocKind::Config,
+        Some(&both),
+        &text,
+        &recolored,
+        &recolored,
+        vec![conflict("labels.work.color", None, Some("#ffffff"))],
+    );
+    for (l, r) in [(&base, &recolored), (&recolored, &base)] {
+        assert_toml(DocKind::Config, Some(&both), l, r, &recolored, vec![]);
+    }
+}
+
+#[test]
+fn offline_label_rename_leaves_a_new_carrier_with_the_old_name() {
+    let base = config("[labels.lab]\ndescription='Desk'");
+    let local = base.replace("labels.lab", "labels.work");
+    let remote = format!("{base}\n# phone");
+    assert_toml(
+        DocKind::Config,
+        Some(&base),
+        &local,
+        &remote,
+        &local,
+        vec![],
+    );
+    let carrier =
+        include_str!("../../../tests/fixtures/store-v12/items/01M8RQKZA00000000000000008.md")
+            .replace("\"todo\"]", "\"lab\"]");
+    let new_name = carrier.replace("\"lab\"]", "\"work\"]");
+    let other =
+        include_str!("../../../tests/fixtures/store-v12/items/01M8RQKXBG0000000000000006.md");
+    let new_carrier = other.replace("created =", "tags = [\"lab\"]\ncreated =");
+    for (b, l, r, expected) in [
+        (&*carrier, &*new_name, &*carrier, &*new_name),
+        (other, other, &*new_carrier, &*new_carrier),
+    ] {
+        assert_eq!(
+            merge3(
+                DocKind::Item,
+                Some(b.as_bytes()),
+                l.as_bytes(),
+                r.as_bytes()
+            ),
+            Merged {
+                bytes: expected.as_bytes().to_vec(),
+                conflicts: vec![]
+            }
+        );
+    }
+    assert_eq!(Item::parse(new_name.as_bytes()).unwrap().tags, ["work"]);
+    assert_eq!(Item::parse(new_carrier.as_bytes()).unwrap().tags, ["lab"]);
+}
+
+#[test]
+fn board_lead_applies_shared_reorders_removals_and_additions() {
+    fn board(columns: &str) -> String {
+        if columns.is_empty() {
+            return config("");
+        }
+        let list: Vec<_> = columns.split_whitespace().collect();
+        config(&format!("[board]\ncolumns={list:?}"))
+    }
+    for (b, l, r, expected, clash) in [
+        ("todo", "todo lab", "todo ops", "todo ops lab", false),
+        ("todo", "todo lab", "todo lab", "todo lab", false),
+        ("a b c", "a c", "a b c x", "a c x", false),
+        ("a b c", "a b c x", "a c", "a c x", false),
+        ("a b c", "c a b x", "a b c y", "c a b x y", false),
+        ("a b c", "a b c x", "c a b y", "c a b y x", false),
+        ("a b c", "c a b x", "c a b y", "c a b y x", false),
+        ("a b c d e", "c b a d x", "b a c e y", "b a c y x", true),
+        ("a b", "a", "b", "", false),
+    ] {
+        let base = board(b);
+        let local = format!("# laptop\r\n{}", board(l));
+        let remote = format!("# phone\n{}", board(r));
+        let conflicts = if clash {
+            // Exact local config retained by the caller, including its CRLF comment.
+            assert_eq!(local.as_bytes(), b"# laptop\r\nid='00000000000000000000000001'\nname='sample'\nschema=2\n[board]\ncolumns=[\"c\", \"b\", \"a\", \"d\", \"x\"]");
+            vec![conflict(
+                "board.columns",
+                Some(r#"["c", "b", "a", "d", "x"]"#),
+                Some(r#"["b", "a", "c", "e", "y"]"#),
+            )]
+        } else {
+            vec![]
+        };
+        assert_toml(
+            DocKind::Config,
+            Some(&base),
+            &local,
+            &remote,
+            &board(expected),
+            conflicts,
+        );
+    }
+}
+
+#[test]
+fn structural_schema_takes_max_but_both_shortcuts_keep_a_lower_marker() {
+    let base = config("");
+    let lowered = format!(
+        "# exact v1 spelling\r\n{}",
+        base.replace("schema=2", "schema=1")
+    );
+    let edited = base.replace("sample", "renamed");
+    for (l, r) in [(&lowered, &edited), (&edited, &lowered)] {
+        assert_toml(DocKind::Config, Some(&base), l, r, &edited, vec![]);
+    }
+    for (l, r) in [(&lowered, &base), (&base, &lowered)] {
+        assert_eq!(
+            merge3(
+                DocKind::Config,
+                Some(base.as_bytes()),
+                l.as_bytes(),
+                r.as_bytes()
+            ),
+            Merged {
+                bytes: lowered.as_bytes().to_vec(),
+                conflicts: vec![]
+            }
+        );
+    }
+}
+
+fn workflow(stages: &[&str]) -> String {
+    let mut doc = "name='example'\n".to_string();
+    for stage in stages {
+        doc.push_str(&format!("[[stages]]\n{stage}\n"));
+    }
+    doc
+}
+
+const A: &str = "id='a'\nname='First'";
+const B: &str = "id='b'\nname='Second'";
+const C: &str = "id='c'\nname='Third'";
+
+#[test]
+fn identified_workflow_stages_merge_fields_sets_and_sync3_order() {
+    let stage = |name: &str, needs: &str, text: &str| {
+        format!("id='d'\nname='{name}'\nneeds=[{needs}]\ndescription='''{text}'''")
+    };
+    let base = workflow(&[A, B, C, &stage("Last", "'a'", "one\nmiddle\nend")]);
+    let local = workflow(&[B, A, C, &stage("Renamed", "'b'", "laptop\nmiddle\nend")]);
+    let remote = workflow(&[
+        A,
+        B,
+        "id='x'\nname='Extra'",
+        C,
+        &stage("Last", "'a','c'", "one\nmiddle\nphone"),
+    ]);
+    let expected = workflow(&[
+        B,
+        A,
+        "id='x'\nname='Extra'",
+        C,
+        &stage("Renamed", "'b','c'", "laptop\nmiddle\nphone"),
+    ]);
+    assert_toml(
+        DocKind::Workflow,
+        Some(&base),
+        &local,
+        &remote,
+        &expected,
+        vec![],
+    );
+    let remote = remote
+        .replace("'Last'", "'Other'")
+        .replace("one\nmiddle\nphone", "phone\nmiddle\nend");
+    let expected = expected
+        .replace("'Renamed'", "'Other'")
+        .replace("laptop\nmiddle\nphone", "phone\nmiddle\nend");
+    assert_toml(
+        DocKind::Workflow,
+        Some(&base),
+        &local,
+        &remote,
+        &expected,
+        vec![
+            conflict("stages[d].name", Some("Renamed"), Some("Other")),
+            conflict(
+                "stages[d].description",
+                Some("laptop\nmiddle\nend"),
+                Some("phone\nmiddle\nend"),
+            ),
+        ],
+    );
+
+    assert_toml(
+        DocKind::Workflow,
+        None,
+        &workflow(&[A]),
+        &workflow(&[B]),
+        &workflow(&[B, A]),
+        vec![],
+    );
+    let local = workflow(&[B, A, C]);
+    let remote = workflow(&[A, C, B]);
+    assert_toml(
+        DocKind::Workflow,
+        Some(&workflow(&[A, B, C])),
+        &local,
+        &remote,
+        &remote,
+        vec![conflict("stages.order", Some("b, a, c"), Some("a, c, b"))],
+    );
+}
+
+#[test]
+fn any_idless_workflow_stage_keeps_the_entire_stages_array_atomic() {
+    for idless in 0..3 {
+        let mut docs = [
+            workflow(&[A, B]),
+            workflow(&[A, "id='b'\nname='Laptop'"]),
+            workflow(&["id='a'\nname='Phone'", B]),
+        ];
+        docs[idless] = docs[idless].replace("id='a'\n", "");
+        let [base, local, remote] = docs;
+        let array = |s: &str| toml::from_str::<Table>(s).unwrap()["stages"].to_string();
+        assert_toml(
+            DocKind::Workflow,
+            Some(&base),
+            &local,
+            &remote,
+            &remote,
+            vec![conflict(
+                "stages",
+                Some(&array(&local)),
+                Some(&array(&remote)),
+            )],
+        );
+    }
+}
+
+#[test]
+fn invalid_workflow_graph_or_ambiguous_identity_returns_one_whole_doc_conflict() {
+    let base = workflow(&[A, B]);
+    let local = format!(
+        "# laptop\r\n{}",
+        workflow(&[A, &format!("{B}\nneeds=['a']")])
+    );
+    for remote in [
+        workflow(&[B]),
+        workflow(&[&format!("{A}\nneeds=['b']"), B]),
+        workflow(&[A, A]),
+    ] {
+        whole_conflict(
+            DocKind::Workflow,
+            Some(base.as_bytes()),
+            local.as_bytes(),
+            remote.as_bytes(),
+        );
+    }
+    let unknown_field = format!("{local}typo = 'keep my bytes'\n");
+    whole_conflict(
+        DocKind::Workflow,
+        Some(base.as_bytes()),
+        unknown_field.as_bytes(),
+        base.replace("First", "New name").as_bytes(),
+    );
+}
+
+#[test]
+fn raw_shortcuts_retain_even_oversized_non_utf8_input() {
+    let oversized = vec![0xff; MAX_DOC_BYTES as usize + 1];
+    for kind in [
+        DocKind::Item,
+        DocKind::Config,
+        DocKind::Workflow,
+        DocKind::Events,
+    ] {
+        for (l, r) in [
+            (oversized.as_slice(), &b"x"[..]),
+            (b"x", oversized.as_slice()),
+            (&oversized, &oversized),
+        ] {
+            let result = merge3(kind, Some(b"x"), l, r);
+            assert!(result.conflicts.is_empty());
+            assert_eq!(result.bytes, oversized);
+        }
+    }
+}
