@@ -46,6 +46,25 @@ impl Site {
             &DocPath::workflow("simple").unwrap(),
             &Workflow::simple().to_bytes(),
         );
+        Self::start(dir, server)
+    }
+
+    fn fixture(name: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("server");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures")
+            .join(name);
+        for (relative, bytes) in tree(&source) {
+            let file = root.join(relative);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, bytes).unwrap();
+        }
+        let server = Store::open(&root).unwrap();
+        Self::start(dir, server)
+    }
+
+    fn start(dir: tempfile::TempDir, server: Store) -> Self {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -402,6 +421,7 @@ struct Probe<'a> {
     calls: RefCell<Vec<Call>>,
     hook: Box<Hook<'a>>,
     limit: usize,
+    legacy_info: bool,
     // One response per GET, for unjournaled observations. Other calls use the live server.
     doc_reads: RefCell<Vec<Option<Vec<u8>>>>,
 }
@@ -415,6 +435,7 @@ impl<'a> Probe<'a> {
             calls: Default::default(),
             hook: Box::new(hook),
             limit: limits::MAX_CHANGE_PAGE,
+            legacy_info: false,
             doc_reads: Default::default(),
         }
     }
@@ -436,7 +457,15 @@ impl Remote for Probe<'_> {
         self.http.url()
     }
     fn info(&self) -> Result<proto::Info, RemoteError> {
-        self.call(Call::Info, || self.http.info())
+        self.call(Call::Info, || {
+            let info = self.http.info()?;
+            if self.legacy_info {
+                let mut wire = serde_json::to_value(info).unwrap();
+                wire.as_object_mut().unwrap().remove("max_schema");
+                return Ok(serde_json::from_value(wire).unwrap());
+            }
+            Ok(info)
+        })
     }
     fn changes(&self, s: u64, l: usize) -> Result<proto::ChangePage, RemoteError> {
         self.call(Call::Changes(s), || self.http.changes(s, l.min(self.limit)))
@@ -466,6 +495,467 @@ impl Remote for Probe<'_> {
     }
     fn put_blob(&self, h: &Hash, b: &mut dyn Read, s: u64) -> Result<(), RemoteError> {
         self.call(Call::PutBlob, || self.http.put_blob(h, b, s))
+    }
+}
+
+fn recorded(remote: &HttpRemote) -> Probe<'_> {
+    Probe::new(remote, |_, _, _| Ok(()))
+}
+
+fn archived_todo() -> DocPath {
+    DocPath::parse("items/01M9SY6DNVZS8JAG15ZS5YMNRZ.md").unwrap()
+}
+
+fn multiline_todo(store: &Store) -> Item {
+    let mut item = Item::parse(&bytes(store, &archived_todo())).unwrap();
+    item.todo.as_mut().unwrap().stages[1].note = Some("first line\nsecond line".into());
+    item
+}
+
+fn raise_with_note(store: &Store) {
+    let path = archived_todo();
+    let item = multiline_todo(store);
+    let original = store.read(&path).unwrap().unwrap().1;
+    ops::save_edited_item(store, &item.id, &item.to_bytes(), original, "laptop").unwrap();
+    assert_eq!(store.config().unwrap().schema, 2);
+}
+
+#[test]
+fn idle_store_basic_preserves_all_synced_bytes_and_schema() {
+    let site = Site::fixture("store-basic");
+    let original = docs(&site.server);
+    let laptop = site.clone("laptop");
+    assert_eq!(docs(&laptop), original);
+    let report = sync(&laptop, &site.remote, &options()).unwrap();
+    assert!(report.actions.is_empty() && report.pending.is_empty());
+    assert_eq!(docs(&site.server), original);
+    assert_eq!(docs(&laptop), original);
+    assert_eq!(laptop.config().unwrap().schema, 1);
+}
+
+#[test]
+fn legacy_info_capacity_is_checked_before_transfer_and_rechecked_before_push() {
+    let site = Site::fixture("store-basic");
+    for raise_during_pull in [false, true] {
+        let laptop = site.clone(if raise_during_pull {
+            "during"
+        } else {
+            "already"
+        });
+        if !raise_during_pull {
+            raise_with_note(&laptop);
+        }
+        let mut probe = Probe::new(&site.remote, |call, _, after| {
+            if raise_during_pull && matches!(call, Call::Changes(_)) && after {
+                raise_with_note(&laptop);
+            }
+            Ok(())
+        });
+        probe.legacy_info = true;
+        let before = tree(laptop.dir());
+        let server = site.server.preview_snapshot().unwrap();
+        let error = sync(&laptop, &probe, &options()).unwrap_err();
+        assert!(matches!(
+            error,
+            SyncError::Unsupported {
+                what: "server schema",
+                found: 2,
+                supported: 1
+            }
+        ));
+        assert!(error.to_string().contains("update the server"));
+        if raise_during_pull {
+            assert!(matches!(
+                &probe.calls.borrow()[..],
+                [Call::Info, Call::Changes(_)]
+            ));
+        } else {
+            assert_eq!(probe.calls.into_inner(), [Call::Info]);
+            assert_eq!(tree(laptop.dir()), before);
+        }
+        assert_eq!(site.server.preview_snapshot().unwrap(), server);
+    }
+}
+
+#[test]
+fn raised_http_server_admits_every_client_verb_and_refuses_legacy_events() {
+    let site = Site::fixture("store-basic");
+    raise_with_note(&site.server);
+    let remote = &site.remote;
+    let marker = DocPath::config();
+    let item = archived_todo();
+    let info = remote.info().unwrap();
+    assert_eq!((info.schema, info.max_schema), (2, 2));
+    remote.changes(0, 1).unwrap();
+    let created = remote.get_doc(&item).unwrap().unwrap();
+    remote
+        .put_doc(&item, &created.0, Expect::Hash(created.1))
+        .unwrap();
+    remote.delete_doc(&item, Expect::Hash(created.1)).unwrap();
+    let data = b"local blob";
+    let hash = Hash::of(data);
+    assert!(!remote.has_blob(&hash).unwrap());
+    remote
+        .put_blob(&hash, &mut data.as_slice(), data.len() as u64)
+        .unwrap();
+    let mut downloaded = Vec::new();
+    assert!(remote.get_blob(&hash, &mut downloaded).unwrap());
+    assert_eq!(downloaded, data);
+    let before = site.server.preview_snapshot().unwrap();
+    assert!(
+        matches!(remote.put_doc(&marker, MARKER, Expect::Hash(before.docs[&marker])), Err(RemoteError::Rejected { status: 422, code, .. }) if code == "schema_down")
+    );
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut response = agent
+        .get(format!("{}/api/v1/events", remote.url()))
+        .call()
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    let body: proto::ErrorBody = serde_json::from_reader(response.body_mut().as_reader()).unwrap();
+    assert_eq!(body.error.code, "schema_required");
+    assert_eq!(site.server.preview_snapshot().unwrap(), before);
+}
+
+#[test]
+fn lower_remote_marker_stops_with_schema_down_before_any_checkpoint() {
+    let site = Site::fixture("store-basic");
+    raise_with_note(&site.server);
+    let laptop = site.clone("laptop");
+    let marker = DocPath::config();
+    fs::write(site.server.dir().join(marker.as_str()), MARKER).unwrap();
+    site.server.reconcile().unwrap();
+    let before = tree(laptop.dir());
+    for dry_run in [true, false] {
+        let probe = recorded(&site.remote);
+        assert!(matches!(
+            sync(
+                &laptop,
+                &probe,
+                &SyncOptions {
+                    dry_run,
+                    ..options()
+                }
+            ),
+            Err(SyncError::Store(noted_core::StoreError::SchemaDown {
+                from: 2,
+                to: 1
+            }))
+        ));
+        assert!(
+            matches!(&probe.calls.borrow()[..], [Call::Info, Call::Changes(_), Call::Get(p)] if p == &marker)
+        );
+        assert_eq!(tree(laptop.dir()), before);
+    }
+}
+
+#[test]
+fn stale_marker_stops_the_round_then_repairs_blob_and_pushes_item() {
+    use std::cell::Cell;
+    let site = Site::fixture("store-basic");
+    let laptop = site.clone("laptop");
+    let peer = site.clone("peer");
+    let item = archived_todo();
+    let marker = DocPath::config();
+    let hash = multiline_todo(&laptop).resources[0].archive.unwrap();
+    let raw = site
+        .server
+        .dir()
+        .join(DocPath::blob_meta(&hash).as_str())
+        .with_extension("");
+    fs::remove_file(raw).unwrap();
+    raise_with_note(&laptop);
+    let raced = Cell::new(false);
+    let probe = Probe::new(&site.remote, |call, _, after| {
+        if !after && *call == Call::Put(marker.clone()) && !raced.replace(true) {
+            write(&site.server, &marker, &name("phone rename"));
+        }
+        Ok(())
+    });
+    let report = sync(&laptop, &probe, &options()).unwrap();
+    assert_eq!(report.rounds, 2);
+    assert!(report.pending.is_empty());
+    let calls = probe.calls.into_inner();
+    assert!(
+        matches!(&calls[..], [Call::Info, Call::Changes(_), Call::Put(first), Call::Changes(_), Call::Get(current), Call::Put(second), Call::HeadBlob, Call::PutBlob, Call::Put(doc), ..]
+        if [first, current, second] == [&marker; 3] && doc == &item),
+        "{calls:?}"
+    );
+    assert!(site.server.has_blob(&hash));
+    assert_eq!(laptop.config().unwrap().name, "phone rename");
+    assert_eq!(docs(&laptop), docs(&site.server));
+    for dry_run in [true, false] {
+        let before = tree(peer.dir());
+        let probe = recorded(&site.remote);
+        let report = sync(
+            &peer,
+            &probe,
+            &SyncOptions {
+                dry_run,
+                ..options()
+            },
+        )
+        .unwrap();
+        assert!(
+            matches!(&probe.calls.borrow()[..], [Call::Info, Call::Get(p), Call::Changes(_), ..] if p == &marker)
+        );
+        assert_eq!(
+            report.actions[0],
+            SyncAction {
+                path: marker.clone(),
+                kind: ActionKind::Pulled
+            }
+        );
+        assert!(report.actions.contains(&SyncAction {
+            path: item.clone(),
+            kind: ActionKind::Pulled
+        }));
+        if dry_run {
+            assert_eq!(tree(peer.dir()), before);
+        } else {
+            assert_eq!(docs(&peer), docs(&site.server));
+        }
+    }
+}
+
+#[test]
+fn unanswered_marker_with_pending_blob_stops_at_the_put() {
+    let site = Site::fixture("store-basic");
+    let laptop = site.clone("laptop");
+    let hash = multiline_todo(&laptop).resources[0].archive.unwrap();
+    fs::remove_file(
+        site.server
+            .dir()
+            .join(DocPath::blob_meta(&hash).as_str())
+            .with_extension(""),
+    )
+    .unwrap();
+    raise_with_note(&laptop);
+    let marker = DocPath::config();
+    let base = read_base(&laptop, &marker).unwrap();
+    let docs_before = docs(&site.server);
+    let probe = Probe::new(&site.remote, |call, _, after| {
+        if after && *call == Call::Put(marker.clone()) {
+            return Err(RemoteError::Transport("lost reply".into()));
+        }
+        Ok(())
+    });
+    assert!(matches!(
+        sync(&laptop, &probe, &options()),
+        Err(SyncError::Remote(RemoteError::Transport(_)))
+    ));
+    assert!(
+        matches!(&probe.calls.borrow()[..], [Call::Info, Call::Changes(_), Call::Put(p)] if p == &marker)
+    );
+    let mut expected = docs_before;
+    expected.insert(marker.clone(), bytes(&laptop, &marker));
+    assert_eq!(docs(&site.server), expected);
+    assert!(!site.server.has_blob(&hash));
+    assert_eq!(read_base(&laptop, &marker).unwrap(), base);
+    assert!(status(&laptop).unwrap().pending.contains(&marker));
+    assert!(laptop.state_dir().join("sync/inflight.json").exists());
+}
+
+fn assert_inconsistent(error: SyncError, path: &DocPath, on_server: bool) {
+    assert!(
+        matches!(&error, SyncError::Inconsistent { path: p, server } if p == path && *server == on_server),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("noted doctor --fix"));
+    assert!(error.to_string().contains(if on_server {
+        "server store"
+    } else {
+        "local store"
+    }));
+}
+
+#[test]
+fn inconsistent_local_bytes_stop_after_info_even_when_equal_to_base() {
+    let site = Site::fixture("store-basic");
+    let laptop = site.clone("laptop");
+    let item = archived_todo();
+    let workflow = DocPath::workflow("simple").unwrap();
+    let marker = DocPath::config();
+    let mut needs = Item::parse(&bytes(&laptop, &item)).unwrap();
+    needs.todo.as_mut().unwrap().stages[0].needs = vec!["absent".into()];
+    let mut resource_note = Item::parse(&bytes(&laptop, &item)).unwrap();
+    resource_note.resources[0].note = Some("a\nb".into());
+    let simple = bytes(&laptop, &workflow);
+    let cases = [
+        (&marker, [MARKER, b"\n[labels.x]\n"].concat()),
+        (&marker, [MARKER, b"\n[labels]\n"].concat()),
+        (&marker, [MARKER, b"\n[board]\n"].concat()),
+        (&workflow, [simple.as_slice(), b"\nneeds = []\n"].concat()),
+        (&workflow, [simple.as_slice(), b"\nid = 'done'\n"].concat()),
+        (&item, needs.to_bytes()),
+        (&item, resource_note.to_bytes()),
+        (&item, multiline_todo(&laptop).to_bytes()),
+    ];
+    let refuse = |p| {
+        let before = tree(laptop.dir());
+        for dry_run in [true, false] {
+            let probe = recorded(&site.remote);
+            let error = sync(
+                &laptop,
+                &probe,
+                &SyncOptions {
+                    dry_run,
+                    ..options()
+                },
+            )
+            .unwrap_err();
+            assert_inconsistent(error, p, false);
+            assert_eq!(&probe.calls.borrow()[..], [Call::Info]);
+            assert_eq!(tree(laptop.dir()), before);
+        }
+    };
+    for (p, edited) in cases {
+        let original = bytes(&laptop, p);
+        fs::write(laptop.dir().join(p.as_str()), edited).unwrap();
+        refuse(p);
+        fs::write(laptop.dir().join(p.as_str()), original).unwrap();
+    }
+    raise_with_note(&laptop);
+    sync(&laptop, &site.remote, &options()).unwrap();
+    assert_eq!(
+        read_base(&laptop, &item).unwrap().unwrap(),
+        bytes(&laptop, &item)
+    );
+    fs::write(laptop.dir().join(marker.as_str()), MARKER).unwrap();
+    refuse(&item);
+}
+
+#[test]
+fn bad_server_item_retries_marker_once_bad_marker_does_not_retry_itself() {
+    for bad_marker in [false, true] {
+        let site = Site::fixture("store-basic");
+        let laptop = site.clone("laptop");
+        let marker = DocPath::config();
+        let (p, edited) = if bad_marker {
+            (marker.clone(), [MARKER, b"\n[labels.work]\n"].concat())
+        } else {
+            (archived_todo(), multiline_todo(&site.server).to_bytes())
+        };
+        fs::write(site.server.dir().join(p.as_str()), edited).unwrap();
+        site.server.reconcile().unwrap();
+        let before = tree(laptop.dir());
+        for dry_run in [true, false] {
+            let probe = recorded(&site.remote);
+            let error = sync(
+                &laptop,
+                &probe,
+                &SyncOptions {
+                    dry_run,
+                    ..options()
+                },
+            )
+            .unwrap_err();
+            assert_inconsistent(error, &p, true);
+            let seq = SyncState::load(&laptop).unwrap().unwrap().last_seq;
+            let mut expected = vec![Call::Info, Call::Changes(seq), Call::Get(p.clone())];
+            if !bad_marker {
+                expected.push(Call::Get(marker.clone()));
+            }
+            assert_eq!(probe.calls.into_inner(), expected);
+            assert_eq!(tree(laptop.dir()), before);
+        }
+    }
+}
+
+#[test]
+fn needs_schema_on_page_one_takes_marker_before_staging_then_finishes_page_two() {
+    for dry_run in [true, false] {
+        let site = Site::fixture("store-basic");
+        let laptop = site.clone("laptop");
+        let item = archived_todo();
+        let marker = DocPath::config();
+        let edited = multiline_todo(&site.server).to_bytes();
+        let before = tree(laptop.dir());
+        let cursor = SyncState::load(&laptop).unwrap().unwrap().last_seq;
+        let mut probe = Probe::new(&site.remote, |call, _, after| {
+            if *call == Call::Info && after {
+                fs::write(site.server.dir().join(item.as_str()), &edited).unwrap();
+                site.server.reconcile().unwrap();
+                ops::raise_schema(&site.server, "phone").unwrap().unwrap();
+            }
+            if *call == Call::Get(marker.clone()) && !after {
+                assert_eq!(tree(laptop.dir()), before, "preflight must precede staging");
+            }
+            Ok(())
+        });
+        probe.limit = 1;
+        let report = sync(
+            &laptop,
+            &probe,
+            &SyncOptions {
+                dry_run,
+                ..options()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            probe.calls.into_inner(),
+            [
+                Call::Info,
+                Call::Changes(cursor),
+                Call::Get(item.clone()),
+                Call::Get(marker.clone()),
+                Call::Changes(cursor + 1)
+            ]
+        );
+        assert_eq!(report.pulled, 2);
+        assert_eq!(report.actions[0].path, marker);
+        assert_eq!(report.actions[1].path, item);
+        if dry_run {
+            assert_eq!(tree(laptop.dir()), before);
+        } else {
+            assert_eq!(docs(&laptop), docs(&site.server));
+            assert_eq!(
+                SyncState::load(&laptop).unwrap().unwrap().last_seq,
+                cursor + 2
+            );
+        }
+    }
+}
+
+#[test]
+fn base_equal_server_marker_allows_fetched_item_while_lower_local_marker_is_kept() {
+    let site = Site::fixture("store-basic");
+    let item = archived_todo();
+    let original = bytes(&site.server, &item);
+    raise_with_note(&site.server);
+    let edited = bytes(&site.server, &item);
+    // A marker can legitimately stay at 2 on a store of all schema-1 docs.
+    write(&site.server, &item, &original);
+    let laptop = site.clone("laptop");
+    let marker = DocPath::config();
+    assert_eq!(
+        read_base(&laptop, &marker).unwrap().unwrap(),
+        bytes(&site.server, &marker)
+    );
+    fs::write(laptop.dir().join(marker.as_str()), MARKER).unwrap();
+    write(&site.server, &item, &edited);
+    let before = tree(laptop.dir());
+    for dry_run in [true, false] {
+        let probe = recorded(&site.remote);
+        let error = sync(
+            &laptop,
+            &probe,
+            &SyncOptions {
+                dry_run,
+                ..options()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, SyncError::Store(noted_core::StoreError::NeedsSchema { path }) if path == item)
+        );
+        assert!(
+            matches!(&probe.calls.borrow()[..], [Call::Info, Call::Get(a), Call::Changes(_), Call::Get(p), Call::Get(b)] if a == &marker && b == &marker && p == &item)
+        );
+        assert_eq!(tree(laptop.dir()), before);
     }
 }
 
@@ -1916,9 +2406,9 @@ fn interrupt_every_call_and_lose_every_mutation_reply() {
         .iter()
         .filter(|c| matches!(c, Call::PutBlob | Call::Delete(_) | Call::Put(_)))
         .collect::<Vec<_>>();
-    assert_eq!(mutations[0], &Call::PutBlob);
-    assert!(matches!(mutations[1],Call::Put(p) if p.blob_hash().is_some()));
-    assert_eq!(mutations[2], &Call::Put(DocPath::config()));
+    assert_eq!(mutations[0], &Call::Put(DocPath::config()));
+    assert_eq!(mutations[1], &Call::PutBlob);
+    assert!(matches!(mutations[2],Call::Put(p) if p.blob_hash().is_some()));
     assert!(matches!(mutations[3],Call::Delete(p) if p.workflow_slug().is_some()));
     assert!(matches!(mutations[4],Call::Put(p) if p.kind()==noted_core::DocKind::Item));
     assert!(matches!(mutations[5],Call::Put(p) if p.kind()==noted_core::DocKind::Events));
