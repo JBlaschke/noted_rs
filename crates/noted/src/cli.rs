@@ -29,22 +29,14 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Checks the local board-list option after clap has resolved globals and actions.
-    fn try_parse_from<I, T>(args: I) -> clap::error::Result<Self>
+    /// Parses command lines from the binary or the command-reference checks.
+    pub fn try_parse_from<I, T>(args: I) -> clap::error::Result<Self>
     where
         I: IntoIterator<Item = T>,
-        T: Into<std::ffi::OsString> + Clone,
+        T: Into<std::ffi::OsString>,
     {
-        use clap::CommandFactory;
-        let cli = <Self as Parser>::try_parse_from(args)?;
-        if matches!(&cli.command, Some(Command::Board(board)) if board.json && board.command.is_some())
-        {
-            return Err(Self::command().error(
-                clap::error::ErrorKind::ArgumentConflict,
-                "--json cannot be used with a board action",
-            ));
-        }
-        Ok(cli)
+        let args = args.into_iter().map(Into::into).collect::<Vec<_>>();
+        Self::from_args(&args)
     }
 
     /// Parses the first operand of `workflow stage` as a slug, even if it names an action.
@@ -64,7 +56,24 @@ impl Cli {
             .and_then(|m| m.subcommand_matches("stage"))
             .and_then(|m| m.subcommand());
         let Some((slug, tail)) = operand else {
-            return Self::try_parse_from(args);
+            let cli = <Self as Parser>::try_parse_from(args)?;
+            if let Some(Command::Board(board)) = &cli.command {
+                // Clap checks conflicts at one command level. Check the board list/action
+                // split and globals from different levels after parsing the entire command.
+                let conflict = if board.json && board.command.is_some() {
+                    Some("--json cannot be used with a board action")
+                } else if cli.global.quiet && cli.global.verbose != 0 {
+                    Some("--quiet cannot be used with --verbose")
+                } else {
+                    None
+                };
+                if let Some(message) = conflict {
+                    return Err(
+                        Self::command().error(clap::error::ErrorKind::ArgumentConflict, message)
+                    );
+                }
+            }
+            return Ok(cli);
         };
         // Feed the derived grammar an unambiguous positional; the real spelling is
         // retained below. Only the slug is replaced, never an option value or action.

@@ -223,6 +223,8 @@ fn board_globals_do_not_conflict_with_actions() {
         "board --json init",
         "board init --json",
         "board -q -v init",
+        "-v board init -q",
+        "board -q init -v",
         "board mv ref col --unsorted",
         "board mv ref --unsorted --before x --top",
     ] {
