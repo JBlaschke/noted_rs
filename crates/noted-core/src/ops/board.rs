@@ -302,7 +302,8 @@ pub fn set_columns(
 #[derive(Default)]
 struct InitScan {
     unplaced: BTreeMap<ItemId, (Item, Hash)>,
-    tails: BTreeMap<String, (Slot, Hash)>,
+    tails: BTreeMap<String, PosKey>,
+    versions: BTreeMap<DocPath, Hash>,
 }
 
 impl InitScan {
@@ -323,18 +324,21 @@ impl InitScan {
             let Ok(item) = Item::parse(&bytes) else {
                 continue;
             };
-            if path.item_id() != Some(item.id) || item.kind != Kind::Todo {
+            if path.item_id() != Some(item.id) {
+                continue;
+            }
+            scan.versions.insert(path, hash);
+            if item.kind != Kind::Todo {
                 continue;
             }
             let Some(todo) = &item.todo else {
                 continue;
             };
             if let Some(column) = columns.iter().find(|c| item.tags.contains(c)) {
-                if let Some(rank) = &todo.rank {
-                    let slot = (rank.clone(), item.id);
-                    if scan.tails.get(column).is_none_or(|(tail, _)| *tail < slot) {
-                        scan.tails.insert(column.clone(), (slot, hash));
-                    }
+                if let Some(rank) = &todo.rank
+                    && scan.tails.get(column).is_none_or(|tail| tail < rank)
+                {
+                    scan.tails.insert(column.clone(), rank.clone());
                 }
             } else if todo.derived_state() != TodoState::Cancelled {
                 scan.unplaced.insert(item.id, (item, hash));
@@ -356,10 +360,18 @@ fn plan_init(
     // The tree's treatment of missing parents and cycles belongs to the index.
     // Use it only for ordering and work state, with the carrier versions of the scan.
     if scan.unplaced.is_empty() {
+        docs.extend(scan.versions.into_iter().map(|(p, h)| dependency(p, h)));
         return Ok(Some(docs));
     }
     let index = Index::build(store)?;
-    let mut tails = BTreeMap::new();
+    let entries = index.entries();
+    if scan.versions.len() != entries.len()
+        || entries
+            .iter()
+            .any(|e| scan.versions.get(&DocPath::item(&e.id)) != Some(&e.hash))
+    {
+        return Ok(None);
+    }
     let order = index.todos(&TodoFilter {
         view: TodoView::All,
         sort: TodoSort::Tree,
@@ -382,23 +394,20 @@ fn plan_init(
         if !columns.iter().any(|c| c == column) {
             continue;
         }
-        if let Some((slot, hash)) = scan.tails.remove(column) {
-            docs.push(dependency(DocPath::item(&slot.1), hash));
-            tails.insert(column, slot.0);
-        }
         let mut item = old.clone();
         item.updated = change_time();
         item.tags.push(column.into());
         let window = PositionWindow {
             // Init appends a new rank. Using this card's id for the lower bound
             // rules out reusing the tail key even when looking for a shorter key.
-            left: tails.get(column).cloned().map(|rank| (rank, id)),
+            left: scan.tails.get(column).cloned().map(|rank| (rank, id)),
             right: None,
         };
         assign_rank(&mut item, &window)?;
         if let Some(rank) = &todo(&mut item)?.rank {
-            tails.insert(column, rank.clone());
+            scan.tails.insert(column.into(), rank.clone());
         }
+        scan.versions.remove(&DocPath::item(&id)); // the item write carries this check
         docs.extend(prepare(
             store,
             &mut item,
@@ -411,6 +420,7 @@ fn plan_init(
     if !scan.unplaced.is_empty() {
         return Ok(None);
     }
+    docs.extend(scan.versions.into_iter().map(|(p, h)| dependency(p, h)));
     check_promotion(&cfg, &docs)?;
     Ok(Some(docs))
 }
@@ -566,6 +576,48 @@ mod tests {
             page.changes.into_iter().map(|c| c.path).collect::<Vec<_>>(),
             [DocPath::item(&closed), DocPath::events(&closed)]
         );
+    }
+
+    #[test]
+    fn changed_tree_parent_invalidates_init_even_without_journal_movement() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "test").unwrap();
+        let (parent, _) = create_item(
+            &store,
+            &Index::default(),
+            NewItem {
+                title: "parent".into(),
+                ..NewItem::default()
+            },
+            "setup",
+        )
+        .unwrap();
+        create_item(
+            &store,
+            &Index::build(&store).unwrap(),
+            NewItem {
+                kind: Kind::Todo,
+                place: Placement::Last(Some(parent)),
+                title: "child".into(),
+                ..NewItem::default()
+            },
+            "setup",
+        )
+        .unwrap();
+        let head = store.plan_head().unwrap();
+        let (cfg, marker, hash) = checked_config(&store, Expect::Any).unwrap();
+        let docs = plan_init(&store, cfg, hash, "board").unwrap().unwrap();
+        let path = DocPath::item(&parent);
+        let (mut note, _) = load_item(&store, &parent).unwrap();
+        note.position = "00".parse().unwrap();
+        let bytes = note.to_bytes();
+        std::fs::write(store.dir().join(path.as_str()), &bytes).unwrap();
+        let before = store.preview_snapshot().unwrap();
+        assert_eq!(before.head, head);
+        assert!(
+            matches!(commit(&store,Some(head),docs,Some(&marker),"board"), Err(StoreError::Stale{path:p,current:Some(h)}) if p==path && h==Hash::of(&bytes))
+        );
+        assert_eq!(store.preview_snapshot().unwrap(), before);
     }
 
     #[test]
