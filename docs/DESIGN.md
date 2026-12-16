@@ -191,7 +191,7 @@ crates/noted-server/          config.rs, app.rs (state, router), auth.rs, guard.
                               v1.2: pages/{stages,labels,preview,activity,graph}.rs
     assets/                   css/{base,board,item,tree,pages}.css (served as one app.css, §10.3),
                               manifest.webmanifest, icon.svg,
-                              v1.2: css/{labels,editor,syntax}.css, editor-glue.js, editor.js,
+                              v1.2: css/{stages,labels,editor,syntax}.css, editor-glue.js, editor.js,
                               editor.js.gz, editor.js.br (D35), js/{core,board,item}.js (v1.1's
                               app.js split, served as one /static/app.js, §10.3)
 crates/noted-tui/             app.rs (State, Msg, update), term.rs, keymap.rs, theme.rs, worker.rs,
@@ -212,7 +212,10 @@ julia/Noted.jl/               optional (WP-72)
 **Changed (v1.2):** the stage handlers (`set_stage`, `edit_stages`, `set_state`, `advance`) move
 from `pages/todos.rs` to `pages/stages.rs` unchanged, with their form types, `StageAnswer` and
 `stage_controls`, so that the item page and the board are built by different work packages;
-`version_fields`, which both modules use, moves to `pages/layout.rs`. WP-101b moves them and
+`version_fields`, which both modules use, moves to `pages/layout.rs`, and so does the body
+codec of `pages/item.rs` (`escape_nuls`, `submitted_text`, §5.6), which the stage, note and
+preview forms share. The item page draws its stages by calling `stages::stage_controls`, so the
+stages section and the rest of the item page are separate files. WP-101b moves them and
 edits the route table. `pages/graph.rs`
 draws the stage tracker (SVG), `pages/activity.rs` the timeline, `pages/labels.rs` the label
 pages and the generated `/label-colors.css`, and `pages/preview.rs` answers `POST /preview`.
@@ -2434,6 +2437,11 @@ pub struct EditorField<'a> {              // a Markdown text area that editor-gl
 }
 pub fn editor_field(field: &EditorField<'_>) -> maud::Html;          // the markup of §10.3
 pub fn sidebar(sections: maud::Html) -> maud::Html;                  // the wider item sidebar (§10.2)
+pub fn escape_nuls(text: &str) -> String;                 // the body codec of v1.1, moved here from
+pub fn submitted_text(text: &str, escaped: bool)          // pages/item.rs by WP-101b unchanged, so that
+    -> Result<String, String>;                            // the item, stage, note and preview forms share
+                                                          // it: CR LF and CR to LF, then `\0`/`\\` decoded
+                                                          // when `escaped`; Err is the message of a 422
 
 // pages/activity.rs
 pub fn timeline(item: &Item, events: &[Event], index: &Index, today: jiff::civil::Date)
@@ -2443,6 +2451,13 @@ pub fn timeline(item: &Item, events: &[Event], index: &Index, today: jiff::civil
 
 // pages/graph.rs (D33)
 pub fn tracker(item: &ItemId, todo: &Todo, layout: &noted_core::graph::Layout) -> maud::Html;   // inline <svg>
+
+// pages/stages.rs
+pub(crate) fn stage_controls(user: &SignedIn, item: &Item, hash: Hash, open: Option<&str>)
+    -> maud::Html;                                        // moved from pages/todos.rs; v1.2: the item
+                                                          // page's whole "Stages" section, tracker and
+                                                          // entries (§10.2), so pages/item.rs only places
+                                                          // it; `open`: the stage id of `?stage=`
 
 // pages/labels.rs
 pub fn label_css(config: &StoreConfig) -> String;        // the body of GET /label-colors.css
@@ -4620,7 +4635,7 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
   beside it, as the body form does; a 422 shows the reason. An empty text removes the note.
   A note that holds NUL is shown and sent as the body is (§4.2 rule 2, DATA-2): `\0` and `\\`
   in the field, `escaped_text=true` in the form, decoded by the body's codec
-  (`pages/item.rs`), so a NUL never turns into U+FFFD on a save or a preview. A browser save of
+  (`layout::submitted_text`, §5.6), so a NUL never turns into U+FFFD on a save or a preview. A browser save of
   a changed note stores LF line breaks, as for the body.
 * **Activity timeline** (`pages::activity::timeline`). The item's events, newest first, under
   day headings ("Today", "Yesterday", "Monday 14 December 2026", in the server's time zone). An
@@ -4751,9 +4766,11 @@ as a form post without JavaScript.
   and its remove button: a section is a heading over its values, and a `<details>` that opens
   in it (Move, Add label, Delete) shows its fields under its summary across the full width, a
   label above each input, the buttons on their own line.
-* **Stylesheet.** `/static/app.css` is `base.css`, `board.css`, `item.css`, `tree.css`,
-  `pages.css`, `labels.css`, `editor.css` and `syntax.css`, joined in this order. `labels.css`
-  has the pill and `--label-edge`; `editor.css` the editor field, its switches, the split and
+* **Stylesheet.** `/static/app.css` is `base.css`, `board.css`, `item.css`, `stages.css`,
+  `tree.css`, `pages.css`, `labels.css`, `editor.css` and `syntax.css`, joined in this order.
+  `stages.css` has the stage entries and the tracker (the item page's other parts stay in
+  `item.css`, so the two packages of the item page own one file each); `labels.css` has the
+  pill and `--label-edge`; `editor.css` the editor field, its switches, the split and
   the preview region; `syntax.css` the `--tok-*` tokens and the `syn-*` classes (§5.7). The
   ammonia allowlist gains the class `syn-code` on `pre` and the `syn-*` classes of
   `TokenKind::class` on `span`, and nothing else.
