@@ -151,26 +151,76 @@ crates/noted-core/            model, formats, store, index, merge, ops. No netwo
     src/ops.rs                every mutation the front ends offer (D20)
     src/proto.rs              serde types of the sync API (§7.1)
     src/limits.rs             the bounds of D22
+    src/label.rs              v1.2: label definitions, Color and contrast (D27)
+    src/graph.rs              v1.2: stage dependencies: waiting, cycles, the graph layout (D29, D33)
+    src/index/board.rs        v1.2: the board and label queries (D28, D31)
+    src/merge/needs.rs        v1.2: `needs` sets and cycles that a merge makes (§7.3)
+    src/merge/config.rs       v1.2: labels and columns of noted.toml, workflow stages by id (§7.3)
+crates/noted-highlight/       v1.2 (D32): lib.rs (Lang, TokenKind, Span, re-exports),
+                              lang.rs (the language list, fence resolution), scope.rs (scopes to
+                              kinds), line.rs (LineState), doc.rs (DocState: Markdown with
+                              fences), budget.rs (Budget)
 crates/noted-sync/            remote.rs (Remote trait, HttpRemote), state.rs, engine.rs,
                               conflicts.rs, clone.rs
 crates/noted-archive/         fetch.rs, guard.rs (address rules), inline.rs, lib.rs (archive_url)
 crates/noted-server/          config.rs, app.rs (state, router), auth.rs, guard.rs (host, CSRF,
                               headers), api.rs (/api/v1), events.rs (SSE), render.rs (Markdown),
-                              assets.rs, pages/{layout,board,tree,item,todos,workflows,search,sync,login,blobs}.rs
+                              assets.rs, pages/{layout,board,tree,item,todos,workflows,search,sync,login,blobs}.rs,
+                              v1.2: pages/{stages,labels,preview,activity,graph}.rs
     assets/                   css/{base,board,item,tree,pages}.css (served as one app.css, §10.3),
-                              app.js, manifest.webmanifest, icon.svg
+                              app.js, manifest.webmanifest, icon.svg,
+                              v1.2: css/{labels,editor}.css, editor-glue.js, editor.js,
+                              editor.js.gz, editor.js.br (D35)
 crates/noted-tui/             app.rs (State, Msg, update), term.rs, keymap.rs, theme.rs, worker.rs,
                               views/{tree,todos,item,editor,search,sync,help}.rs,
-                              widgets/{archive,markdown,progress,prompt}.rs
+                              widgets/{archive,markdown,progress,prompt}.rs,
+                              v1.2: views/{board,workflows}.rs, widgets/{panel,command,editor,graph}.rs,
+                              editor/{mod,buffer,motion,vim,history,highlight}.rs (D34)
 crates/noted/                 the binary: main.rs, cli.rs (clap),
-                              cmd/{init,items,todo,workflow,doctor,sync,archive,tui,serve,server_admin}.rs
-tests/fixtures/               committed sample stores and their README (§11)
+                              cmd/{init,items,todo,workflow,doctor,sync,archive,tui,serve,server_admin}.rs,
+                              v1.2: cmd/{label,board}.rs
+tests/fixtures/               committed sample stores and their README (§11); v1.2: store-v12/
+tools/web-editor/             v1.2 (D35): the sources of editor.js, not built by cargo (below)
+THIRD_PARTY_NOTICES           v1.2: generated licences of the vendored bundle and of two-face's data
 docs/                         DESIGN.md, PLAN.md, work/BOARD.md (state of the WPs)
 julia/Noted.jl/               optional (WP-72)
 ```
 
+**Changed (v1.2):** the stage handlers (`set_stage`, `edit_stages`, `set_state`, `advance`) move
+from `pages/todos.rs` to `pages/stages.rs` unchanged, so that the item page and the board are
+built by different work packages; WP-101 moves them and edits the route table. `pages/graph.rs`
+draws the stage tracker (SVG), `pages/activity.rs` the timeline, `pages/labels.rs` the label
+pages and the generated `/label-colors.css`, and `pages/preview.rs` answers `POST /preview`.
+
+**The vendored editor (D35).** `tools/web-editor/` holds:
+
+| File | What it is |
+|---|---|
+| `package.json` | the packages with exact versions (no `^` or `~`), `"private": true`; scripts `build` and `notices` |
+| `package-lock.json` | committed; `npm ci` installs from it |
+| `build.mjs` | esbuild: one IIFE, global `NotedEditor`, minified, targets `chrome110`, `firefox110`, `safari16`, `legalComments: "none"`, no source map; writes `crates/noted-server/assets/editor.js`, then `editor.js.gz` (Node `zlib`, gzip level 9) and `editor.js.br` (brotli quality 11), with fixed timestamps so the build is reproducible |
+| `src/index.js` | the entry: `NotedEditor.mount(host, textarea, options)` and `NotedEditor.languages` (§10.3) |
+| `src/langs.js` | the languages and their aliases (the list of §5.7) |
+| `src/theme.js` | the editor's look: every colour is a `var(--…)` of `base.css`, the highlight tags mapped to the `--syn-*` tokens (§10.3) |
+| `notices.mjs` | writes `THIRD_PARTY_NOTICES` from the licence files of every bundled package, then the two-face syntax and theme licences, which it reads from the paths named in the file |
+| `refresh.sh` | `npm ci`, `node build.mjs`, `node notices.mjs`, then writes `bundle.sha256`; `refresh.sh --check` does the same into a temporary directory and fails if anything differs from what is committed |
+| `bundle.sha256` | SHA-256 lines in `sha256sum` form for `editor.js`, `editor.js.gz`, `editor.js.br`, `package.json`, `package-lock.json`, `build.mjs` and each file of `src/` |
+
+`cargo build` never runs Node. The first bundle is the spike's (CodeMirror `@codemirror/view
+6.44.3`, `@codemirror/state 6.7.6`, `@replit/codemirror-vim 6.4.0`, `@codemirror/lang-markdown
+6.5.3`, `@codemirror/legacy-modes 6.5.5`, esbuild 0.28.2; 36 packages, all MIT; 971,123 bytes
+minified). A test in `noted-server` (no Node) checks the hashes of `bundle.sha256` against the
+files, that every version in `package.json` is exact, that `THIRD_PARTY_NOTICES` names every
+package of `package-lock.json` and the two-face data, that `editor.js` is at most 1,100,000
+bytes. That the compressed files hold the same bytes as `editor.js` is shown by `refresh.sh
+--check`, which compresses again; the Rust test needs no decompressor. CI has a second workflow, `.github/workflows/web-editor.yml`, run only when
+`tools/web-editor/**`, the `editor.js*` assets or `THIRD_PARTY_NOTICES` change: it installs the
+Node version named in `package.json` (`engines`) and runs `refresh.sh --check`.
+
 Dependency direction: `noted-core` ← `noted-sync`, `noted-archive` ← `noted-server`, `noted-tui` ←
-`noted`. Nothing depends on a crate to its right. One exception, for tests only: `noted-sync`
+`noted`. Nothing depends on a crate to its right. **Changed (v1.2):** `noted-highlight` depends
+on nothing of ours (it takes `&str` and returns token kinds); `noted-server` and `noted-tui`
+depend on it. One exception, for tests only: `noted-sync`
 has `noted-server` as a dev-dependency, because its tests sync against a real server (§11). Such
 tests live under `crates/noted-sync/tests/`, never in a `#[cfg(test)]` module of the library.
 
@@ -179,7 +229,8 @@ re-exports the items of §5. These files were written by WP-00; a later work pac
 module and so never needs to edit one that it does not own.
 **Changed (v1.1):** WP-80 adds `pages/board.rs` and the `assets/css/` files, WP-85 adds
 `views/editor.rs` and `widgets/markdown.rs`, each as a declared stub for the work package that
-fills it in.
+fills it in. **Changed (v1.2):** WP-101 adds every file marked v1.2 above as a declared stub
+(the bundle and its tools as real files), with the items of §5 marked v1.2.
 
 ### Dependencies
 
@@ -202,6 +253,7 @@ package to `Cargo.lock` besides itself.
 | client, archiver | `ureq 3` (features `rustls-no-provider`, `platform-verifier`, `gzip`; no charset conversion of archive or sync payloads), `encoding_rs 0.8` (decode HTML and stylesheets for rewriting), `rustls 0.23` (features `ring`, `std`, `tls12`, `logging`), `url 2`, `dom_query 0.30` (the DOM of the archiver; also parses HTML in server tests), `cssparser 0.38` (tokenize stylesheet references and decode CSS escapes), `regex 1` (MIME parameters; tests) |
 | CLI, errors, logs | `clap 4.6` (features `derive`, `env`), `anyhow 1`, `thiserror 2`, `tracing 0.1`, `tracing-subscriber 0.3`, `open 5`, `rpassword 7` (reads a password or token without echo), `whoami 2` (OS user and host name for the actor) |
 | tests | `proptest 1`, `insta 1`, `assert_cmd 2`, `predicates 3` |
+| highlighting (v1.2, D32) | `syntect 5.3.0` (no default features; feature `default-fancy`: the parser, the syntax-set dump loader and pure Rust `fancy-regex`, without the C library `onig`), `two-face 0.5.3` (no default features; feature `syntect-fancy`: bat's syntax set, which has TOML and Julia, built for `fancy-regex`). Used only by `noted-highlight`. They add eleven packages to `Cargo.lock` (syntect, two-face, fancy-regex, bit-set, bit-vec, bincode, plist, quick-xml, time-macros, yaml-rust, linked-hash-map) and about 1 MB of syntax data to the binary; nothing in the lockfile is upgraded. |
 
 * No OpenSSL and no C library besides what `ring` compiles. `ureq` is built without its default
   TLS provider, which would bring in `aws-lc-rs` (C, needs `cmake`); every `ureq::Agent` is
@@ -212,6 +264,23 @@ package to `Cargo.lock` besides itself.
   `[lints] workspace = true`. Do not remove a dependency to silence a warning.
   **Changed (v1.1):** WP-85 adds `ratatui-textarea` to the workspace and to `noted-tui`; that
   is the only change to `Cargo.lock` in M8.
+  **Changed (v1.2):** WP-101 adds `syntect` and `two-face` and the crate `noted-highlight`.
+  `ratatui-textarea` stays until the TUI editor view is replaced; the work package that replaces
+  it (PLAN.md, M9) removes it from `noted-tui`, from `[workspace.dependencies]` and from
+  `Cargo.lock`, the one lockfile change after WP-101.
+* **Changed (v1.2):** the dev profile (and so `cargo test`) builds the highlighting crates
+  optimized, because unoptimized highlighting is unusable (2,000 lines: 9.6 s instead of
+  0.86 s). The root `Cargo.toml` has, for each of `syntect`, `two-face`, `fancy-regex`,
+  `regex-automata`, `regex-syntax`, `aho-corasick`, `bit-set` and `bit-vec`:
+
+  ```toml
+  [profile.dev.package.syntect]
+  opt-level = 3
+  ```
+* **Changed (v1.2):** the browser bundle is not a Rust dependency. It is vendored as described
+  above, its licences are in `THIRD_PARTY_NOTICES`, and the README says how to refresh it.
+  Compression of the editor assets is done once by `refresh.sh`, so the server needs no
+  compression crate.
 * A new dependency needs a line in this table.
 
 ---------------------------------------------------------------------------------------------------
