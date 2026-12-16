@@ -475,17 +475,16 @@ fn submit_change(
                 form data-draft method="post" action=(url) {
                     (layout::csrf_field(user)) input name="hash" type="hidden" value=[current.map(|(_, h)| h)];
                     @for (key, value) in fields {
-                        @if stale { input type="hidden" name=(key) value=(value); }
-                        @else { label { (key) input name=(key) value=(value); } }
+                        input type="hidden" name=(key) value=(value);
                     }
-                    button disabled[current.is_none()] { "Apply to current version" }
+                    @if message != ALL_DONE { button disabled[current.is_none()] { "Apply to current version" } }
                     a.btn.secondary href={"/items/" (id)} { "Back to todo" }
                 }
-                h2 { "Current version" }
+                @if stale { h2 { "Current version" }
                 @if let Some((item, hash)) = current { h3 { (&item.title) }
                     @if let Some(todo) = &item.todo && todo.state == TodoState::Cancelled { (layout::state_badge(layout::BoardState::Cancelled)) }
                     (stage_controls(user, item, *hash))
-                } @else { p { "item does not exist" } }
+                } @else { p { "item does not exist" } } }
             }
 
         };
@@ -494,7 +493,7 @@ fn submit_change(
     let Some(hash) = form.hash().and_then(|h| h.parse().ok()) else {
         return Ok(error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid item hash".into(),
+            "the submitted item version is invalid".into(),
             snapshot.as_ref(),
         ));
     };
@@ -505,6 +504,20 @@ fn submit_change(
             snapshot.as_ref(),
         ));
     };
+    const ALL_DONE: &str = "all stages of this todo are already done";
+    if matches!(form, Submission::Advance(_))
+        && item.todo.as_ref().is_some_and(|t| {
+            t.stages
+                .iter()
+                .all(|s| matches!(s.status, StageStatus::Done | StageStatus::Skipped))
+        })
+    {
+        return Ok(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ALL_DONE.into(),
+            snapshot.as_ref(),
+        ));
+    }
     if let Err(e) = form.apply(store, item, hash, &user.actor) {
         if e.is_stale() {
             return Ok(error(

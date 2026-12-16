@@ -711,7 +711,13 @@ async fn advance_versions_events_and_local_return() {
                 0,
                 &ops::load_item(&b.store, &id).unwrap().1.to_string(),
             );
-            b.post(&fresh, 422, false).await;
+            let page = Document::from(text(b.post(&fresh, 422, false).await).await);
+            assert_eq!(
+                page.select("[role=alert]").text().as_ref(),
+                "all stages of this todo are already done"
+            );
+            assert!(page.select("input[name=next][type=hidden]").exists());
+            assert!(!page.select("main button").exists());
         }
     }
 }
