@@ -155,11 +155,23 @@ try {
           if (path === '/tree') {
             const row = await phone.js(`(() => {
               const title = document.querySelector('nav[aria-label="Item tree"] a[href="${item}"]');
-              const t = title.getBoundingClientRect(), m = title.nextElementSibling.getBoundingClientRect();
+              const t = (innerWidth < 768 ? title.firstElementChild : title).getBoundingClientRect(), m = title.nextElementSibling.getBoundingClientRect();
               return {sameLine: Math.abs(t.y+t.height/2-m.y-m.height/2) < 1,
                 below: m.top >= t.bottom && Math.abs(t.x-m.x) < 1};
             })()`);
             assert.ok(width >= 768 ? row.sameLine : row.below, `tree row at ${width}px: ${JSON.stringify(row)}`);
+            if (touch && width < 768) {
+              const tall = await phone.js(`(() => {
+                document.querySelectorAll('[data-tree-node]').forEach(el => el.open = true);
+                return [...document.querySelectorAll('.tree-row')].filter(row => {
+                  const box = row.closest('summary') || row;
+                  const css = getComputedStyle(box);
+                  const limit = 2 * parseFloat(css.lineHeight) + parseFloat(css.paddingTop) + parseFloat(css.paddingBottom) + parseFloat(css.borderBottomWidth);
+                  return box.getBoundingClientRect().height > limit + 1;
+                }).map(row => row.textContent);
+              })()`);
+              assert.deepEqual(tall, [], `tree row height at ${width}px: ${tall}`);
+            }
           }
           if (path === item && width <= 390) {
             assert.ok(await phone.js(`(() => {
