@@ -142,7 +142,7 @@ is why this is a new tool and not an integration.
 | D34 | **The TUI editor is our own widget (v1.2).** A pure core in `noted-tui/src/editor/` (a line buffer that keeps the loaded bytes, a modal layer, a grouped history) and a widget that draws it with highlighting from cached line states. Vim keys are on by default; `[ui] vim = false` turns them off, and the editor then works as in v1.1. The least vim set of §9 is complete, with counts and operators over motions and text objects. Rejected: `edtui` (no counts, no general operator and motion grammar, cannot take our colours, keeps up to 100 copies of the buffer for undo); `ratatui-textarea` (cannot colour tokens). |
 | D35 | **The browser editor is a vendored CodeMirror 6 bundle (v1.2).** One prebuilt `editor.js` with `@replit/codemirror-vim` and the 18 languages of §5.7 (Q11), committed with its sources, lockfile, refresh script and notices (§3), compiled into the binary. A small hand-written `editor-glue.js` mounts it in a shadow root over a textarea marked `data-editor`, so the CSP stays `default-src 'self'`. The textarea stays the form field; without JavaScript nothing changes. The bundle is loaded only where an editor is switched on and is served precompressed (gzip; brotli where the browser offers it). With a fine pointer the editor, vim keys and the live preview are on. With a coarse pointer the page keeps the plain textarea with vim off, and an "Editor" switch turns the editor on. The browser remembers the three choices. The preview is rendered by the server (`POST /preview`) and highlighted by D32 with the same colour tokens. Rejected: a light-DOM mount with a nonce per response (a weaker policy; it is the fallback if the Safari check, Q13, fails); Monaco or an editor framework (size, web workers); Node in `cargo build`. |
 | D36 | **The TUI is drawn in panels (v1.2).** The main regions of a view are rounded panels with their name in the top border. The panel that has the keys has its border and name in the accent colour; the others are dim. A command section docked at the bottom (`:` or `Ctrl-P`) lists the actions of the current view and filters them as one types. A status line under it shows the store, the view, the sync state and the last message. Below 60 columns only the focused panel is shown. Rejected: D23's frame without chrome for the TUI (the owner asked for distinct panels); a palette floating over the view (it hides what it acts on). |
-| D37 | **Schema 2, protocol 1 (v1.2).** A store is schema 2 once it holds something a v1.1 binary would misread: label definitions or board columns in `noted.toml`, stage dependencies, a stage or resource note of several lines, or workflow stage ids or dependencies. Every op that writes such a thing into a schema 1 store raises `noted.toml` to `schema = 2` in the same batch; `noted doctor --fix` raises a store that got such a thing by hand. Opening, reading or syncing a store rewrites nothing, and a schema 1 store stays schema 1 until then: a store is schema 2 exactly when schema 2 content was written into it. `Store::init` creates a schema 1 store (the v1.1 bytes); `noted init` raises it only because it then sets the default columns through an op. A v1.2 binary reads schemas 1 and 2. Two rules hold wherever a doc is installed (an op, a server PUT, a pull, a clone, a restore): the schema never goes down, and a doc that needs schema 2 is never installed under a schema 1 `noted.toml` (§4.7). A v1.1 binary that opens a schema 2 store stops with its existing message. A v1.1 process that was already running is not stopped by anything, so the **upgrade rule** is that every v1.1 process on a store is stopped before a v1.2 feature is first used in it (§4.7, Q10). The sync API keeps its routes and bodies, so the protocol stays 1: a v1.2 client states the highest schema it reads in a header on every request, a v1.2 server of a schema 2 store refuses a request that does not state 2 (a v1.1 client reports the refusal as a plain error), `Info` gains `max_schema`, and a push sends `noted.toml` before what depends on it (§7.1, §7.2). Rejected: staying at schema 1 (a v1.1 binary would reject the new `noted.toml` keys with an unclear message and could bypass the stage lock); migrating at open (it rewrites files the user did not touch); protocol 2 (v1.1 clients of schema 1 stores would stop working); a fence against a running v1.1 process (it would need a change to v1.1, which cannot be made). |
+| D37 | **Schema 2, protocol 1 (v1.2).** A store is schema 2 once it holds something a v1.1 binary would misread: label definitions or board columns in `noted.toml`, stage dependencies, a stage or resource note of several lines, or workflow stage ids or dependencies. Every op that writes such a thing into a schema 1 store raises `noted.toml` to `schema = 2` in the same batch; `noted doctor --fix` raises a store that got such a thing by hand. Opening, reading or syncing a store rewrites nothing, and a schema 1 store stays schema 1 until then: a store is schema 2 exactly when schema 2 content was written into it. `Store::init` creates a schema 1 store (the v1.1 bytes), and a store that only it made stays schema 1; `noted init` raises it only because it then calls `ops::board_init`, which sets the four default columns and defines their four labels (§4.5). A v1.2 binary reads schemas 1 and 2. Two rules hold wherever a doc is installed (an op, a server PUT, a pull, a clone, a restore): the schema never goes down, and a doc that needs schema 2 is never installed under a schema 1 `noted.toml` (§4.7). A v1.1 binary that opens a schema 2 store stops with its existing message. A v1.1 process that was already running is not stopped by anything, so the **upgrade rule** is that every v1.1 process on a store is stopped before a v1.2 feature is first used in it (§4.7, Q10). The sync API keeps its routes and bodies, so the protocol stays 1: a v1.2 client states the highest schema it reads in a header on every request, a v1.2 server of a schema 2 store refuses a request that does not state 2 (a v1.1 client reports the refusal as a plain error), `Info` gains `max_schema`, and a push sends `noted.toml` before what depends on it (§7.1, §7.2). Rejected: staying at schema 1 (a v1.1 binary would reject the new `noted.toml` keys with an unclear message and could bypass the stage lock); migrating at open (it rewrites files the user did not touch); protocol 2 (v1.1 clients of schema 1 stores would stop working); a fence against a running v1.1 process (it would need a change to v1.1, which cannot be made). |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -821,10 +821,15 @@ max_bytes = 52428800
 command   = []          # optional external archiver template; the executing host must approve it (§8)
 ```
 
-**Changed (v1.2):** `noted.toml` of schema 2, as it is after `noted init` (the comments are for
-the reader). `StoreConfig::new` and `Store::init` still write the schema 1 file above; `noted
-init` then calls `ops::board_init`, which sets the columns, defines their labels and raises the
-schema in one write (§4.7, §6):
+**Changed (v1.2):** `noted.toml` of schema 2 as `noted init --name "Johannes' notes"` writes
+it: with its one comment left out and the new store's id in place of this one, these are the
+exact bytes (§11 "CLI" tests them). `StoreConfig::new` and `Store::init` alone still write the
+schema 1 file above, and a store that only they made stays schema 1. `noted init` then calls
+`ops::board_init` with the defaults (not `ops::set_columns`), which sets the four columns,
+defines their four labels (`default_labels`, colours and descriptions included) and raises the
+schema in one write (§4.7, §6). `noted board init` on an upgraded store that defines none of
+the four writes the same `[board]` and `[labels.*]` tables, so a new store and an upgraded one
+look the same:
 
 ```toml
 schema = 2
@@ -994,9 +999,10 @@ event log is moved by sync as raw bytes, so a record that one binary does not kn
   `needs` or with a described stage of several lines, `update_item`, and the whole-file saves
   `save_edited_item` and `save_workflow`. They all use one helper (`ops` private, §5.4) that
   asks `store::required_schema` of every doc the batch writes. A new store is schema 1:
-  `StoreConfig::new` and `Store::init` write the v1.1 bytes (no labels, no columns), and
-  `noted init` sets the default columns afterwards through `ops::board_init`, which raises the
-  schema like any first use. So a store is schema 2 exactly when schema 2 content was written
+  `StoreConfig::new` and `Store::init` write the v1.1 bytes (no labels, no columns), and a
+  store that only they made stays schema 1; `noted init` then calls `ops::board_init`, which
+  sets the four default columns, defines their four labels (§4.5) and raises the schema like
+  any first use. So a store is schema 2 exactly when schema 2 content was written
   into it, and a v1.2 server over a store that `Store::init` made requires no header (below).
   `noted doctor --fix` raises an inconsistent store (a hand edit put the content there); it
   is the only way the schema rises without new content being written.
@@ -3586,9 +3592,10 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   schema and no op signature changes. `noted tui` and `noted serve` do not compare (the TUI and
   the dashboard say nothing extra, §4.7). When the second read fails, nothing is printed.
 * `init` creates the store with `Store::init` (schema 1, the v1.1 bytes) and then calls
-  `ops::board_init` with the hash of that `noted.toml`; on a store without todos it writes
-  only `noted.toml`, with the four columns, their labels and `schema = 2` (§4.5, §4.7). A
-  crash between the two leaves a valid schema 1 store, which `noted board init` completes.
+  `ops::board_init` (not `ops::set_columns`) with the hash of that `noted.toml`; on a store
+  without todos it writes only `noted.toml`: the four columns, their four label definitions
+  and `schema = 2`, the bytes of the schema 2 example of §4.5 (§4.7). A crash between the two
+  leaves a valid schema 1 store, which `noted board init` completes.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -5976,9 +5983,11 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   with `--json` for the listings that advertise it (`label ls`, `board`, `workflow stages`,
   `todo ls`, `show`); `board` prints `Closed (1)` with T7 `cancelled` under `todo` and with
   T6 `done` under `done`, and `--json` gives `open` and `closed` per column;
-  `--tag` still works as an alias and v1.1 JSON keeps `tags`; `init` gives the schema 2
-  `noted.toml` of §4.5 through `ops::board_init`, `board init` twice changes nothing the
-  second time; `noted doctor` on `store-v12`
+  `--tag` still works as an alias and v1.1 JSON keeps `tags`; `noted init DIR --name
+  "Johannes' notes"` writes byte for byte the schema 2 example of §4.5 with its comment left
+  out and the new store's id in place (the one test of these bytes), and `board init` on a
+  copy of `store-basic` writes the same `[board]` and `[labels.*]` tables; `board init` twice
+  changes nothing the second time; `noted doctor` on `store-v12`
   reports exactly the four findings of T3, and `--fix` changes none of them; `--fix` raises a
   copy of `store-basic` that got a label table in `noted.toml` by hand (marker only) and one
   that got a stage `needs` by hand (item only), each with one write of `noted.toml`, and still

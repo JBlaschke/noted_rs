@@ -849,10 +849,11 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
 * **Stored data and schema 2** (`DESIGN.md` D37, §4.7). From WP-102a on, `SCHEMA` is 2 and
   `MIN_SCHEMA` 1; in WP-101a, 101b and 101c `SCHEMA` is still 1. A new store is schema 1:
   `StoreConfig::new` and `Store::init` keep writing the v1.1 bytes, and `noted init` raises the
-  store only because it then sets the default columns through `ops::board_init`. A store is
-  schema 2 exactly when schema 2 content was written into it, so a v1.2 server over a store
-  that `Store::init` made requires no header, and a test of a refusal that only a schema 2
-  store gives raises its store first. Every op that writes schema 2 content into a schema 1
+  store only because it then calls `ops::board_init` (not `ops::set_columns`), which sets the
+  four default columns and defines their four labels (the bytes are in `DESIGN.md` §4.5). A
+  store is schema 2 exactly when schema 2 content was written into it, so a v1.2 server over
+  a store that `Store::init` made requires no header, and a test of a refusal that only a
+  schema 2 store gives raises its store first. Every op that writes schema 2 content into a schema 1
   store raises `noted.toml` in the same batch (`ops::schema::raise`). Wherever a doc is
   installed (an op, a server PUT, a pull, a restore) the schema never goes down, and no doc
   that needs schema 2 goes under a schema 1 `noted.toml`. A blob description stays schema 1;
@@ -1326,16 +1327,19 @@ core (WP-102a … WP-107c but WP-106c)
   (new), its lines in `skeleton.rs`, and the lines of the README command reference that its
   changed help forces
 * Do: §6 "v1.2 commands" for `label`, `board`, `board init`, `board columns` and `board mv`,
-  and the changed `init` (through `ops::board_init` after `Store::init`). `--label` with
+  and the changed `init` (through `ops::board_init`, not `ops::set_columns`, after
+  `Store::init`; `board_init` is WP-107c's, merged two waves before). `--label` with
   `--tag` as its alias is the skeleton's clap and needs no handler change.
 * Accept: the part of WP-109a in the case "CLI" of §11 in full: each command on a copy of
   `store-v12` or `store-basic`, with `--json` for `label ls` and `board`; `--tag` and the
   `tags` key of v1.1; `board` with the closed cards of each column under `Closed (N)` and
   `--json` with `open` and `closed`; `board mv --top` over a first card ranked `0` prints the
   `NoRank` message that names the card to move further down; `board init` twice changes
-  nothing the second time; `init` gives the schema 2 `noted.toml` of §4.5 through
-  `ops::board_init` on a store that `Store::init` made schema 1, and a store that
-  `Store::init` makes stays schema 1; each command that calls an op passes the hashes (and for
+  nothing the second time; `noted init` writes byte for byte the schema 2 `noted.toml` of
+  §4.5 (its comment left out, the new store's id in place) through `ops::board_init` on a
+  store that `Store::init` made schema 1, and `board init` on a copy of `store-basic` writes
+  the same `[board]` and `[labels.*]` tables; a store that `Store::init` makes stays
+  schema 1; each command that calls an op passes the hashes (and for
   `board mv` the `seq`) it read once, one test per op; `readme_commands.rs` passes and its
   lines moved to `IMPLEMENTED`.
 
