@@ -582,8 +582,12 @@ deduplicates tags, derives state and drops fractional seconds; `to_bytes` writes
 tags and whole seconds but serializes the stored state, including a stale state. Thus the
 model round-trip applies to representable, document-sized items with canonical tags, sorted
 `needs` without repeats and whole-second times; a TOML NaN round-trips in bytes but does not
-compare equal to itself. For any readable file, `to_bytes` of the parsed item is a fixed point:
-parsing and writing it again gives the same bytes (tested separately from model equality).
+compare equal to itself. For any readable file whose written form fits the doc limit
+(`to_bytes` of the parsed item at most `MAX_DOC_BYTES`), that form is a fixed point: parsing and
+writing it again gives the same bytes (tested separately from model equality). The written form
+can be longer than the file (unknown arrays are written with `, `, for example), so a readable
+file near the limit may have none that fits; an op that would save such an item is refused by
+the store with `TooLarge`, and the file keeps its bytes.
 
 Missing or wrongly typed required fields give format errors. A kind/table mismatch, absent
 or empty stages, and repeated short ids (including across stages and resources) are readable
@@ -5288,8 +5292,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     repeats, canonical labels, whole seconds), with `needs`, `rank`, labels and notes of several
     lines holding `"`, `\`, `'`, `'''`, `"""`, a `+++` line (also CR LF), control characters, NUL
     and no final line break;
-  * for any readable file, writing the parsed item is a fixed point, tested apart from model
-    equality: `["b", "b", "a"]` reads as it stands, `validate` says nothing of it (class 2;
+  * for any readable file whose written form fits `MAX_DOC_BYTES`, writing the parsed item is
+    a fixed point, tested apart from model equality; a compact file just below the limit with
+    an unknown array `[0,0,…]` whose written form does not fit: `update_item` with an empty
+    patch is `TooLarge` and the file keeps its bytes; `["b", "b", "a"]` reads as it stands, `validate` says nothing of it (class 2;
     `graph::diagnose` reports the repeat, a case of WP-102b), and the bytes written are
     `["a", "b"]`;
   * the second `~~~markdown` block of §4.2 (the v1.2 item) parses, validates and is canonical;
