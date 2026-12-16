@@ -377,3 +377,42 @@ otherwise. The orchestrator's choices:
   The contract is merged when no blocker and no major finding on the data path is left;
   what remains goes into the prompt of the package it concerns, whose tier H author may
   correct the contract (`AGENTS.md` rule 3).
+
+## 8. The owner's answers to Q9–Q12 (2026-12-16)
+
+Settled by the owner; they go into the contract with the second revision.
+
+* **Q9, closed todos on the board.** Yes, they stay, in a lower half of their column: open
+  cards on top, then a rule that folds ("Closed (N)"), and below it the closed cards. The
+  orchestrator's reading of the details:
+  * closed means done or cancelled, as on GitHub; a cancelled card carries its Cancelled
+    badge. This replaces "cancelled todos are hidden and counted" (D28);
+  * the lower half is folded when the page opens; it is a `<details>`, so it works without
+    JavaScript, and the script may remember which columns are unfolded;
+  * the closed half is ordered by when the card was closed, newest first (the author says
+    from which stored value), not by rank; a rank is kept and not shown there;
+  * a drop or "Move to" on a closed card changes its column only; it lands in the closed
+    half of the target. A card that is reopened returns to the open half at its rank;
+    nothing about a card's place is written when it is closed or reopened;
+  * the limit of cards drawn per column holds for each half on its own;
+  * the TUI's Board view shows the same two halves, the lower one folded behind a key.
+* **Q10, v1.1 and schema 2.** No strong opinion; "a pragmatic migration process". So the
+  rule stays as written (the first v1.2 feature raises the store to schema 2, v1.1 then
+  refuses to open it, no fence against a running v1.1 process) and gets a procedure
+  instead of machinery:
+  * the README has "Upgrading from v1.1" in a few steps: install v1.2 on the server and
+    restart it; install v1.2 on every device and close any open v1.1 TUI; sync each device
+    once; then use the new features, starting with `noted board init` for the columns;
+  * `noted doctor` states the store's schema in its first line, and the CLI command that
+    raises a store to schema 2 says so once on standard error ("the store is now schema 2;
+    noted 1.1 can no longer open it"). The CLI learns it by comparing the schema before and
+    after its command; no op signature changes for this. The dashboard and the TUI say
+    nothing extra.
+* **Q11, languages.** The list must hold C and C++, CUDA, Python, Rust, Julia, JSON, YAML,
+  TOML, Java, JavaScript, TypeScript and Lua. Against the 16 of §5.7 that adds **Java** and
+  **Lua** (both are in two-face's set and usable with `fancy-regex`; the browser bundle
+  takes `@codemirror/lang-java` and the `lua` legacy mode), which makes 18. **CUDA** has a
+  grammar neither in two-face 0.5.3 nor in CodeMirror: `cuda`, `cu` and `cuh` are aliases
+  of `cpp`, so CUDA sources are coloured as C++ and its own keywords as identifiers. The
+  bundle's size and hash pins are what WP-101c measures, not the spike's numbers.
+* **Q12, undo.** One step of undo for a board move, as specified.
