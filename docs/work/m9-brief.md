@@ -231,3 +231,76 @@ orchestrator's and may be overruled with a reason.
   are an independent review of both front ends, a fix wave and the README.
 * Not `docs/work/BOARD.md`: the orchestrator writes the waves from the plan.
 * A report in the form of `AGENTS.md`, listing every decision of §4 above with its choice.
+
+## 6. After the contract review (2026-12-16)
+
+The review of WP-100 is [`../review/m9-contract.md`](../review/m9-contract.md): 9 blockers, 11
+major and 3 minor findings, `M9C-1` … `M9C-23`. Its verdict stands: the contract is revised
+before WP-101 is dispatched. Every finding is fixed as the review proposes unless this section
+says otherwise. Where the review leaves a choice open, the orchestrator chose:
+
+* **M9C-1, the stage lock and old processes.** The lock is a rule of the v1.2 operations, on
+  every path that changes a status (`set_stage` and the whole-file save), not an invariant of
+  stored data. A started stage that waits can arrive by a hand edit, a merge or a v1.1
+  process that was still open; it is readable, shown as such and reported by `doctor` (D21).
+  The upgrade rule: every v1.1 process on a store (server, TUI) is stopped before a v1.2
+  feature is first used in it. No fence against a local v1.1 process is built. §4.7 says
+  truthfully, from the code, what such a process can and cannot do to a schema 2 store, and
+  the README carries the rule. `[ui] vim` in a local or user config is part of the same note.
+* **M9C-2, sync.** (a) A v1.2 client states the highest schema it reads with every API
+  request, and a v1.2 server whose store is schema 2 refuses a request that does not state
+  at least 2, with a status and body that a v1.1 client reports as a plain error. (b) A push
+  sends `noted.toml` first; if that push is stale the round ends there and the next round
+  merges. A pull installs `noted.toml` first. (c) The receiver, server and client alike,
+  refuses a document that needs schema 2 while its `noted.toml` says 1, and refuses a
+  `noted.toml` that lowers the schema; restoring a parked config cannot lower it either.
+  (d) Schema 2 content that reached a schema 1 store by hand is readable; `doctor` reports
+  it, `doctor --fix` raises the schema (an explicit act), and sync refuses until then.
+  (e) The raw-byte shortcuts of `merge3` stay; "never lower" is enforced where a
+  `noted.toml` is installed.
+* **M9C-3, merge.** `needs` merge as sets. A cycle that only the merge creates is kept: no
+  conflict, nothing parked; it is reported and drawn like a hand-made one, and removing a
+  need is always allowed. Additions to `board.columns` by two devices never conflict;
+  the author writes the one rule for the list (additions and removals of both sides apply;
+  an order changed on one side is taken; orders changed differently on both sides take the
+  remote order and report `board.columns`).
+* **M9C-4, validation.** Three classes, as the review proposes: unreadable bytes are errors
+  everywhere; readable diagnostics (a dangling or self need, a cycle, a started waiting
+  stage, two column labels) are never a reason to refuse a write or a transfer; a forbidden
+  transition is refused by the op, which compares the old and the new stages by id. An item
+  that already carries such damage can still be edited, and each kind of damage can be
+  repaired on its own. The store's and the sync engine's validators get owners.
+* **M9C-5, bulk operations.** Renaming or deleting a label and `board init` find their
+  carriers by a fresh scan inside the transaction, checked by the batch's own hashes and the
+  expected head; the form or the TUI carries the hash of `noted.toml` it showed. A mismatch
+  writes nothing (items, config and logs unchanged) and is a stale result. The count shown
+  for confirmation is information, not a precondition. A move relative to an anchor card is
+  stale when the anchor or the columns changed.
+* **M9C-6, M9C-7.** As proposed: Undo posts exactly the hash that the move returned, carried
+  in the redirect; a workflow stage is addressed by its id, and a row without an id keeps
+  its draft and is not retried by itself.
+* **M9C-8, M9C-9.** As proposed. The order rule reads: after the skeleton no package adds a
+  dependency, a module declaration, a route or a public signature; filling in bodies in a
+  `lib.rs` or `mod.rs` is ordinary work. The one exception stays WP-116 (it removes
+  `ratatui-textarea` from the manifests and the lockfile).
+* **M9C-10.** One `labels` event per item whose labels changed, whichever op changed them
+  (`update_item` included); a reorder that changes no label appends none; a bulk rename or
+  delete appends one per carrier. "One file" becomes "one item and its event log".
+* **M9C-11.** A move never changes a second item and never fails without a reason the user
+  can act on; the author chooses between a stated refusal and the nearest place that can be
+  represented, and gives the way out for tied ranks.
+* **M9C-13.** From 100 columns the editor opens split, with the preview on. Below, it opens
+  on the text. `F2` switches the preference where the split fits and the pane where it does
+  not.
+* **M9C-17.** The guarantee of a rename or delete covers the carriers that exist when it
+  runs; what two offline devices produce is written down and tested, and no rename record
+  is stored. A label definition may have no colour (drawn neutral).
+* **M9C-23.** `app.js` is written as several files under `assets/js/` and served as the one
+  `/static/app.js`, as the stylesheet is, so that the board and the item page have one owner
+  each for their script. The `data-` hooks they share are fixed in §10.3 by the contract.
+* **Sizes.** The review's table is taken: WP-101, 102, 106, 107, 108, 110, 111, 113, 117 and
+  118 are split, with letter suffixes so that the numbers stay (`WP-101a` …). The skeleton
+  declares the private modules that let two halves of one file run side by side
+  (for example `ops/`). At most four packages run at once, as before.
+* **Owner.** Nothing in the review needs the owner beyond Q9–Q13. The upgrade rule of M9C-1
+  goes to the owner with Q10.
