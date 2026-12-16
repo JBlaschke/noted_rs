@@ -5144,16 +5144,17 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     name or the same name is refused; rename and delete change every carrier present at run
     time and `noted.toml` in one batch, refuse a stale config hash and write nothing when one
     carrier changed meanwhile (fresh scan, retry); the offline outcomes of §7.3 (rename against
-    a new carrier, delete against a changed definition); `define_label` and `set_columns` refuse
-    more than their limits;
+    a new carrier, delete against a changed definition); `define_label` refuses more than its
+    limits;
   * WP-107c: `move_card` writes the item and, when its labels changed, its event log, and
     nothing else (exact paths; a reorder in one column writes no event); no stage and no state
     change; it refuses a note, a cancelled todo and a label that is not a column; `Stale` for a
     changed card, a changed `noted.toml` (config hash) or an anchor that moved or left the
     column; the gap rule, including tied ranks `(U, id1)`, `(U, id2)` with an id outside them
     (`NoRank` naming both) and adjacent keys; `CardSlot::Rank` restores a rank exactly (Undo);
-    `board_init` on `store-basic` places every open todo by its work state, refuses a stale
-    config hash, and a second run writes nothing.
+    `set_columns` refuses more than its limits and a stale config hash; `board_init` on
+    `store-basic` places every open todo by its work state, refuses a stale config hash, and a
+    second run writes nothing.
 * **Highlighting** (WP-103; `noted-highlight/tests/`): the language list and its aliases
   (`md` and `markdown` included) are pinned; fence info strings resolve as §5.7 says; one
   sample per language gives the kinds a snapshot pins; tokens from a resumed `LineState` equal
@@ -5201,9 +5202,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     redirect's hash restores column and rank; move → another device's move → Undo is 409 and
     writes nothing, and the board then shows the message without Undo; a `NoRank` drop is 422
     with the neighbours named; a move into an empty column, to its top and to its end; the
-    set-up button; the columns form and its 409 and 422s; a
-    column's pill links to a label page that answers 200; `/todos` with "Label", pills, the
-    advance button and "waiting";
+    set-up button; the columns form and its 409 and 422s; a column's pill links to
+    `/labels/NAME` (that page answering 200 for a column is WP-114's case); `/todos` with
+    "Label", pills, the advance button and "waiting";
   * WP-113a (`tests/stages.rs`): the stages section of T1 and T3: the tracker (nodes as links
     to entries, edges, the cycle line, no `style`, marker ids with the item id), no tracker on
     T5, the list fallback when `layout` is `None`; the entry of `next_stage` open, or the one
@@ -5219,7 +5220,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     origin); the resource note page as the stage text page; a title-only save keeps CR LF, a
     lone CR and NUL, a changed body is stored with LF only; `/tree` rows with pills; the edit,
     new and note pages link `editor-glue.js` and no other item page does;
-  * WP-114 (`tests/{labels,workflows,search}.rs`): every label route with each answer of §10.2;
+  * WP-114 (`tests/{labels,workflows,search}.rs`): every label route with each answer of §10.2,
+    `/labels/NAME` 200 for a column label that no item carries and that is not defined;
     rename and delete with counts, a stale form writing nothing, a rename onto a column refused;
     `/label-colors.css` with `Color::ink`, an ETag and a 304, neutral for a label without a
     colour; workflow rows by `stage_id`, a new row's id, a removed row leaving every `needs`,
@@ -5283,7 +5285,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * WP-115: Item snapshots of T1 and T3 (graph, cycle line, list when the graph does not fit)
     at the three sizes, coloured, plain and ASCII; T1 Okta's note drawn with its `sh` block
     coloured; `n` saves `SetNeeds` with the hash shown; the messages for `Waiting` and
-    `StageCycle`; `s` may reset to `not_started`; `e` opens the focused text; `T`, `c` and `#`;
+    `StageCycle`; `s` may reset to `not_started`; `e` sends `Msg::OpenText` for the focused
+    stage or resource with the hash shown (the editor that opens is WP-116's); `T`, `c` and `#`;
     `Tab`; the command section of Item, for each panel, lists what `offers` accepts and each
     entry replays through `handle` (a table over every entry);
   * WP-116: every script of `tests/editor.rs` passes, `composer_and_preview_frames` changed as
@@ -5309,7 +5312,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     gone template says so; `a`, `r`, `n`, `J`, `K`, `d` send `EditWorkflow` with the loaded
     hash and `StageKey::Id` where the stage has an id; after a saved edit the view loads the
     template again and shows the file's stages; a stale edit of a `Row` stage keeps the draft
-    and is not retried; `e` opens `StageDescription`; the command section of Workflows as for
+    and is not retried; `e` sends `Msg::OpenText` with `StageDescription`; the command section
+    of Workflows as for
     Board; snapshots of Workflows.
 * **CLI** (WP-109; `crates/noted/tests/v12_commands.rs`): each command of §6 for labels, the
   board, stage needs and texts and workflow stages, on a copy of `store-v12` or `store-basic`,
