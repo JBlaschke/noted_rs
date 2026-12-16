@@ -91,7 +91,9 @@ pub const EDITOR_HISTORY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Maximum cards drawn per half-column.
 pub const BOARD_COLUMN_CARDS: usize = 50;
-/// Maximum stages and bends drawn in a graph.
+/// Maximum visible child todos in the tracker, before the overflow row.
+pub const GRAPH_MAX_CHILDREN: usize = 8;
+/// Maximum nodes in a graph, including bends and item relations.
 pub const GRAPH_MAX_NODES: usize = 200;
 /// Maximum plans for one operation.
 pub const MAX_PLAN_ATTEMPTS: usize = 5;

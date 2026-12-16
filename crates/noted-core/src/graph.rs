@@ -1,7 +1,7 @@
-// Stub of WP-101a: WP-102b implements stage semantics; WP-104 implements layout and Layout::position.
+// Stub of WP-101a: WP-102b implements stage semantics; WP-104 implements tracker_links, layout and Layout::position.
 #![allow(unused_variables, dead_code)]
 
-use crate::{Stage, Todo};
+use crate::{Entry, Index, ItemId, Stage, Todo};
 /// Prerequisite ids after resolving them against the stage list.
 pub fn effective_needs<'a>(todo: &'a Todo, stage: &str) -> Vec<&'a str> {
     todo!()
@@ -50,17 +50,36 @@ pub enum Refusal {
 pub fn check_change(old: Option<&Todo>, new: &Todo) -> Result<(), Refusal> {
     todo!()
 }
-/// Stage nodes, bends and edges arranged in layers.
+/// The direct todo neighbours of an item, borrowed from the index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackerLinks<'a> {
+    pub parent: Option<&'a Entry>,
+    /// The visible prefix of children in tree order.
+    pub children: Vec<&'a Entry>,
+    /// All child todos, including those beyond the visible prefix.
+    pub child_count: usize,
+}
+/// Projects direct neighbours with a todo summary from the supplied index.
+pub fn tracker_links<'a>(index: &'a Index, item: &ItemId) -> TrackerLinks<'a> {
+    todo!()
+}
+/// Stage dependencies and item relations arranged in layers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     pub layers: Vec<Vec<Node>>,
     pub edges: Vec<Edge>,
+    /// Directed relation edges, separate from prerequisite edges.
+    pub link_edges: Vec<(Node, Node)>,
 }
-/// A stage or an intermediate bend on an edge.
+/// A stage, a bend or a target on the item's relation tracker.
 #[derive(Debug, Clone, PartialEq, Eq, Copy, Hash)]
 pub enum Node {
     Stage(usize),
     Bend(usize),
+    Child(usize),
+    MoreChildren(usize),
+    Here,
+    Parent,
 }
 /// A dependency from a prerequisite to its dependent stage.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +95,7 @@ impl Layout {
         todo!()
     }
 }
-/// Builds a bounded graph layout for the supplied stages.
-pub fn layout(stages: &[Stage]) -> Option<Layout> {
+/// Lays out the stages and direct relations within the total node bound.
+pub fn layout(stages: &[Stage], has_parent: bool, child_count: usize) -> Option<Layout> {
     todo!()
 }
