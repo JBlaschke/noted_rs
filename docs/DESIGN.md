@@ -3080,8 +3080,12 @@ impl HighlightCache {
 // before `first_changed` and, aligned from the end by the hash of their text, the unchanged
 // lines after the edit. It highlights again from the first changed line and stops at the first
 // line of that unchanged end whose incoming DocState equals the stored one; from there the
-// stored spans hold. Each line takes its length plus one byte from the budget. The deadline is
-// checked between lines: a slow line finishes, the next one waits for the next draw.
+// stored spans hold. Each line takes min(its length, max_line) plus one byte from the budget: a
+// line longer than max_line is a completed plain line (one Plain span, the DocState after it
+// is the one before it), so it costs at most max_line + 1, less than a fresh draw's budget
+// (HIGHLIGHT_MAX_BYTES), and the lines after it are reached. The deadline is checked between
+// lines: a slow line finishes, the next one waits for the next draw; so each draw with lines
+// left takes at least one, and the line asked for is reached after finitely many draws.
 // widgets/editor.rs maps a Pos to a cell by display width: a tab to the next multiple of four,
 // a control character as its two-cell caret form, a wide character two cells.
 ```
@@ -3111,7 +3115,8 @@ pub struct Span { pub start: usize, pub end: usize, pub kind: TokenKind }   // C
 pub fn block(lang: Lang, code: &str, max_line: usize, budget: &mut Budget) -> Vec<Vec<Span>>;
 // a fenced block: one entry per line of `code` (split on "\n"; a "\r" before it is Plain);
 // a line the budget does not cover, and every line after it, is one Plain span; a line longer
-// than `max_line` bytes is one Plain span. The crate does not depend on noted-core: every
+// than `max_line` bytes is one Plain span, leaves the state as it was and costs max_line + 1,
+// as every line costs min(its length, max_line) + 1. The crate does not depend on noted-core: every
 // caller passes limits::HIGHLIGHT_MAX_LINE_BYTES as `max_line`.
 
 // lang.rs
@@ -3138,7 +3143,9 @@ impl LineState {
 pub struct DocState { /* the Markdown LineState, the open fence and its LineState */ }   // Clone, PartialEq, Eq
 impl DocState {
     pub fn new(max_line: usize) -> DocState;
-    pub fn line(&mut self, line: &str) -> Vec<Span>;
+    pub fn line(&mut self, line: &str) -> Vec<Span>;   // a line longer than `max_line` bytes is one
+                                                       // Plain span and leaves the whole state as it
+                                                       // was: it opens and closes no fence
 }
 
 // budget.rs
@@ -4293,7 +4300,8 @@ keys are text.
   needed. After an edit the cache highlights again from `Buffer::first_changed` and stops where
   the old state is met again on an unchanged line, as §5.6 `HighlightCache` says, so typing at
   the top of a long text costs about one screen. A line over `HIGHLIGHT_MAX_LINE_BYTES` stays
-  plain.
+  plain and costs that many bytes plus one, so the lines after it are reached and coloured
+  and the animation ends.
 * **Bytes kept (D4).** The text is split into lines at LF. When there is at least one LF and
   every LF follows a CR, the line break is CR LF and the CRs are not part of the lines; else the
   break is LF and a CR stays in its line as a character. Whether the text ends with a break is
@@ -5400,7 +5408,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   (`md` and `markdown` included) are pinned; fence info strings resolve as §5.7 says; one
   sample per language gives the kinds a snapshot pins; tokens from a resumed `LineState` equal
   those of a run from the start (proptest over split points); spans cover each line exactly;
-  past the budget and over `max_line` the text is plain and complete; `DocState` with open,
+  past the budget and over `max_line` the text is plain and complete, and a line over
+  `max_line` leaves the state as it was (a fence line over it opens no fence); `DocState` with open,
   closed, unclosed, tilde, quoted, nested and slow fences; the scope table maps each row of
   §5.7. `tests/profile.rs` (WP-101a) checks the `opt-level = 3` overrides of §3. No test
   measures time.
@@ -5417,7 +5426,13 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     page of 10 and of 30 rows moves by that page;
   * WP-108d: `HighlightCache` after any edit equals a fresh run (proptest); an edit near the
     top re-highlights only to the met state (counted in lines, not time); `behind()` after a
-    `None`; a line over `max_line` is plain.
+    `None`; a line over `max_line` is plain. A text of 900 KiB with a line of 150 KiB placed
+    where the first call's budget runs out (short lines before it leave less than
+    `max_line` of it) and a fenced `rust` block after it: asking for a line after the long
+    one, each call with a fresh `Budget::bytes(HIGHLIGHT_MAX_BYTES)`, returns `None` on the
+    first call and `Some` on the second, `behind()` is then false, the long line is one Plain span and the
+    block after it is coloured as without the long line; the measure is the number of calls,
+    not time.
 * **Dashboard** (`noted-server/tests/`, with `oneshot`):
   * WP-110a (`tests/frame.rs`, `tests/activity.rs`): the navigation with "Labels";
     `/label-colors.css` linked after `/static/app.css`; `editor-glue.js` only where

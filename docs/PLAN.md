@@ -1171,8 +1171,10 @@ WP-108a
 * Owns: `noted-tui/src/editor/highlight.rs`
 * Do: `HighlightCache` of §5.6 over `DocState`: it works up to the line asked for, keeps the
   unchanged start and end after an edit, stops where the state meets the stored one, spends
-  the budget per line and checks the deadline between lines.
-* Accept: the case WP-108d of §11 "Editor core" in full; no test measures time.
+  the budget per line (a line over `max_line` as a completed plain line at a bounded cost)
+  and checks the deadline between lines.
+* Accept: the case WP-108d of §11 "Editor core" in full, the line after a 150 KiB line
+  reached and `behind()` false included; no test measures time.
 
 **WP-109 — Command line for v1.2** · Tier **M** · wave 6 · After: the core (WP-102a …
 WP-107c)
