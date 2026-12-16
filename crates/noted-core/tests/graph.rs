@@ -207,10 +207,14 @@ fn status_lock_uses_final_graph_on_create_edit_reset_and_reopen() {
         };
         assert_eq!(check_change(None, &new), expected);
         assert_eq!(check_change(Some(&original), &new), expected);
+        let only_prerequisite = Todo::new(None, vec![new.stages[1].clone()]);
+        assert_eq!(check_change(Some(&only_prerequisite), &new), expected);
         let mut finished = new.clone();
         finished.stages[1].status = Done;
         assert_eq!(check_change(Some(&original), &finished), Ok(()));
         assert_eq!(check_change(Some(&finished), &new), Ok(()));
+        assert!(new.is_waiting("use"));
+        assert_eq!(new.stages[0].status, status);
         for other in StageStatus::ALL {
             let mut changed = new.clone();
             changed.stages[0].status = other;
@@ -335,4 +339,80 @@ fn witness_is_shortest_then_list_order_for_first_new_closing_edge() {
             need: "missing".into()
         })
     );
+}
+
+#[test]
+fn distinct_over_limit_needs_can_be_kept_or_reduced() {
+    let mut stages = vec![stage("use", NotStarted, &[])];
+    for i in 0..MAX_STAGE_NEEDS + 2 {
+        let id = format!("need{i}");
+        stages[0].needs.push(id.clone());
+        stages.push(stage(&id, Done, &[]));
+    }
+    let over = Todo::new(None, stages);
+    let mut fewer = over.clone();
+    fewer.stages[0].needs.pop();
+    assert_eq!(check_change(Some(&over), &fewer), Ok(()));
+    let mut reordered = fewer.clone();
+    reordered.stages[0].needs.reverse();
+    assert_eq!(check_change(Some(&fewer), &reordered), Ok(()));
+    assert_eq!(
+        effective_needs(&fewer, "use"),
+        effective_needs(&reordered, "use")
+    );
+    let limit = Err(Refusal::TooManyNeeds {
+        stage: "use".into(),
+    });
+    assert_eq!(check_change(Some(&fewer), &over), limit);
+    assert_eq!(check_change(None, &fewer), limit);
+}
+
+#[test]
+fn all_three_stage_graph_edits_match_short_cycle_oracle() {
+    let ids = ["z", "a", "q"];
+    let edges = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)];
+    let todos: Vec<_> = (0..1 << edges.len())
+        .map(|mask: usize| {
+            let mut stages = ids.map(|id| stage(id, NotStarted, &[]));
+            for (bit, &(s, t)) in edges.iter().enumerate().rev() {
+                if mask & (1 << bit) != 0 {
+                    stages[s].needs.push(ids[t].into());
+                }
+            }
+            Todo::new(None, stages.into())
+        })
+        .collect();
+    for old in &todos {
+        for new in &todos {
+            let has = |todo: &Todo, s: usize, t: usize| {
+                todo.stages[s].needs.iter().any(|id| id == ids[t])
+            };
+            let witness = edges.iter().find_map(|&(s, t)| {
+                if !has(new, s, t) || has(old, s, t) {
+                    return None;
+                }
+                // With three stages the only possible simple return paths are direct
+                // or through the single remaining vertex. No graph traversal needed.
+                let middle = 3 - s - t;
+                if has(new, t, s) {
+                    Some(vec![ids[s], ids[t], ids[s]])
+                } else if has(new, t, middle) && has(new, middle, s) {
+                    Some(vec![ids[s], ids[t], ids[middle], ids[s]])
+                } else {
+                    None
+                }
+            });
+            let expected = match witness {
+                Some(path) => Err(Refusal::Cycle {
+                    stages: path.into_iter().map(String::from).collect(),
+                }),
+                None => Ok(()),
+            };
+            assert_eq!(
+                check_change(Some(old), new),
+                expected,
+                "old={old:?} new={new:?}"
+            );
+        }
+    }
 }
