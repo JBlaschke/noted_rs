@@ -1096,18 +1096,61 @@ fn interleaved_note_edits_retain_line_endings_indentation_and_spaces() {
         );
         field.check(None, Some("new\nlocal"), Some("new\nremote"), None);
         field.check(Some("a\nb"), None, Some("A\nb"), None);
+        field.check(
+            Some("a\nb\nc"),
+            Some("a\r\nb\nc"),
+            Some("a\n\tb  \nc"),
+            Some("a\r\n\tb  \nc"),
+        );
         let base = field.doc(None);
         let local = [
             b"\xef\xbb\xbf".as_slice(),
             &field.doc(Some("  one\r\nlast\n")),
         ]
         .concat();
-        assert_eq!(
-            merge3(field.kind(), Some(&base), &local, &base),
-            Merged {
-                bytes: local,
-                conflicts: vec![]
-            }
+        for (l, r) in [(&local, &base), (&base, &local), (&local, &local)] {
+            let result = merge3(field.kind(), Some(&base), l, r);
+            assert!(result.conflicts.is_empty());
+            assert_eq!(result.bytes, local);
+        }
+    }
+    TextField::Description.check(
+        Some("first\nlast\r\n"),
+        Some("FIRST\nlast\r\n"),
+        Some("first\nlast\n"),
+        Some("FIRST\nlast\n"),
+    );
+}
+
+#[test]
+fn note_insertions_deletions_and_repeated_lines_preserve_both_edits_or_conflict() {
+    for field in NOTE_FIELDS {
+        field.check(
+            Some("a\nb\nc\nd\nend"),
+            Some("a\nextra\nb\nc\nd\nend"),
+            Some("a\nb\nc\nend"),
+            Some("a\nextra\nb\nc\nend"),
+        );
+        field.check(
+            Some("a\nb\nend"),
+            Some("a\nleft\nb\nend"),
+            Some("a\nright\nb\nend"),
+            None,
+        );
+        field.check(Some("a\nb\nend"), Some("a\nend"), Some("a\nB\nend"), None);
+        // Losing an occurrence makes the pairing of the repeated line ambiguous.
+        // A separated edit still merges through diffy; an edit in the same region parks.
+        field.check(
+            Some("same\nsame\nmiddle\nlast"),
+            Some("first\nsame\nmiddle\nlast"),
+            Some("same\nsame\nmiddle\nremote"),
+            Some("first\nsame\nmiddle\nremote"),
+        );
+        field.check(
+            Some("same\nsame\nend"),
+            Some("first\nsame\nend"),
+            Some("same\nsecond\nend"),
+            None,
         );
     }
 }
@@ -1123,12 +1166,15 @@ fn wholesale_replacements_of_notes_keep_the_whole_remote_text() {
     let (b, l, r) = (bulk('b'), bulk('l'), bulk('r'));
     for field in NOTE_FIELDS {
         field.check(Some(&b), Some(&l), Some(&r), None);
-        let with_context = |s: &str| format!("repeat\nrepeat\n{s}\nrepeat\nend");
-        field.check(
-            Some(&with_context(&b)),
-            Some(&with_context(&l)),
-            Some(&with_context(&r)),
-            None,
-        );
+        let base = format!("repeat\nrepeat\nheader\n{b}\nfooter\nrepeat\nend");
+        let local = format!("repeat\nrepeat\nupdated header\n{l}\nextra\nfooter\nrepeat\nend");
+        let remote = format!("repeat\nrepeat\nheader\n{r}\nupdated footer\nrepeat\nend");
+        field.check(Some(&base), Some(&local), Some(&remote), None);
+        // Two wholesale replacements of *different*, directly adjacent blocks.
+        let (b1, b2) = b.split_at(b.find("b 005000").unwrap());
+        let local = format!("{l}\n{b2}");
+        let remote = format!("{b1}{r}");
+        let both = format!("{l}\n{r}");
+        field.check(Some(&b), Some(&local), Some(&remote), Some(&both));
     }
 }

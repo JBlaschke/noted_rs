@@ -167,6 +167,7 @@ fn note_lines(base: &str, local: &str, remote: &str) -> Option<String> {
     edits.extend(remote_edits);
     edits.sort_by_key(|e| (e.base.start, e.base.end));
     edits.dedup();
+    let mut ambiguous_insertion = false;
     for pair in edits.windows(2) {
         let (first, next) = (&pair[0].base, &pair[1].base);
         if first == next || first.end > next.start {
@@ -176,8 +177,11 @@ fn note_lines(base: &str, local: &str, remote: &str) -> Option<String> {
         }
         if first.end == next.start && (first.is_empty() || next.is_empty()) {
             // At a replacement boundary the placement of an insertion can be ambiguous.
-            return diff_lines(base, local, remote);
+            ambiguous_insertion = true;
         }
+    }
+    if ambiguous_insertion {
+        return diff_lines(base, local, remote);
     }
     let mut text = String::new();
     let mut offset = 0;
