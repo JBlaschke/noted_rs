@@ -3173,6 +3173,11 @@ outcome alongside an existing error without replacing its recovery path.
 | **Search** (`/`) | fuzzy match over titles, then tags and body text; `Enter` opens |
 | **Sync** (`S`) | remote, last sync, pending docs, parked conflicts with show, restore and drop, and retained recovery paths |
 | **Help** (`?`) | key list for the current view |
+| **Board** (`3`, v1.2) | the board's columns side by side, the cards in each (D28; "Board" below) |
+| **Workflows** (`4`, v1.2) | the workflow templates and the stages of the selected one, editable ("Workflows" below) |
+
+**Changed (v1.2):** "tags" in this table reads "labels" (D27). Item shows the stage graph and
+the stage texts, and edits needs, stage texts and resource notes ("Item" below).
 
 **Changed:** (UI-4) Search keeps printable characters, including `?`, in the query. `F1`
 opens Search Help; the Search footer lists its own shortcuts and `Esc` from Help resumes the query.
@@ -3194,107 +3199,563 @@ recovery report in this session. Long paths wrap and scroll with the arrow or pa
 Refreshing status or running an idle sync keeps the list. The paths are read-only; show,
 restore and drop apply only to parked conflicts.
 
-**Changed (v1.1, D23):** the frame and the look. The content of each view stays as the table
-says; this is how it is drawn.
+**Changed (v1.2, D36; it replaces the frame of v1.1, D23):** the frame and the look. The content
+of each view stays as the table says; this is how it is drawn. The mock-ups below are the
+reference.
 
 * **Model.** The look and feel are those of the terminal interfaces of Codex, Claude Code and
-  OpenCode: almost no chrome. Space, weight (bold and dim) and one accent colour give the
-  structure, not boxes. A border, always rounded, is drawn only around what takes typed text
-  or floats above a view: a prompt, the command palette, the editor. Secondary text (paths,
-  dates, counts, hints) is dim. Nothing is drawn in reverse video across a whole row.
-* **Frame.** From 60 columns the content keeps one empty column at the left and the right.
-  * The first row is the header: `noted` in the accent colour and bold, the store name dim,
-    then where the user is (`Tree`, `Todos · Active`, `Item · ` and the title, cut with `…`);
-    right-aligned the sync state with its glyph: `✓ synced`, `↑ 3 pending`, `○ offline`,
-    `! 2 conflicts`, and while a sync runs a spinner and `syncing`. There is no tab bar.
-  * The last row is the hint row, dim, the keys themselves in normal weight:
-    `a add · t todo · e edit · space tick · / search · ? help`. Its entries come from the
-    keymap for the current view and what has the keys, the most useful first; it is cut at
-    the width between two entries, and `? help` is always the last one.
-  * A message has its own row above the hint row, so it never hides the hints. It starts
-    with `✓` (green) for something done, `!` (red) for an error and `•` otherwise.
-  * The header and the hint row are dropped, in that order, when the body would otherwise
-    have fewer than five rows; the rules for the archive preview and for wrapped errors
-    (SEC-5) hold on what remains.
-  * The spinner advances on a tick of 120 ms that runs only while a sync or a fetch is in
-    flight; an idle TUI redraws nothing. With `ui.ascii` it is `| / - \`.
-* **Prompts.** A one-line input, a confirmation and a choice are drawn as a composer: a
-  rounded box across the width, directly above the hint row, with the question in its top
-  border and `› ` before the typed text. The choices of a choice prompt are listed in the
-  box above the input line, filtered by what is typed, the selected one marked as a selected
-  row. While a prompt is open the hint row shows its keys (`enter accept · esc cancel`).
-* **Command palette.** `Ctrl-P` opens a choice prompt of every action that the current view
-  binds, each with its key, dim, at the right. Typing filters by the action's name; `Enter`
-  does what the key would have done; `Esc` closes. The editor has no palette (its keys are
-  text and movement). The palette is built from the keymap, so it cannot name an action that
-  a key does not have.
-* **Regions.** A region of a view has no border. It has a heading line, its name in bold with
-  a dim count where there is one (`Stages 2/4`), its rows indented by two columns under it,
-  and an empty row before the next region. The region that has the keys has its heading in
-  the accent colour; the others are dim. Two regions side by side (the tree and its preview)
-  are separated by one dim vertical line. `Tab` and `Shift-Tab` move between the regions of
-  the Item view; in Todos they change the tab as in v1.
-  Tree: the tree, and the preview headed by the title of the selected item. Item: the title
-  in bold, under it one dim line with the state, the path in the tree, the due date, the
-  tags, the workflow and the last change, then the regions Stages, Body, Children, Links and
-  Resources. A child or linked item is shown with its state glyph, title and progress. A
-  detail that belongs to the row above it starts with a dim `└` (`` `- `` with `ui.ascii`).
+  OpenCode, with the main regions of a view in panels. A panel is a rounded border (`+ - |`
+  with `ui.ascii`) with the panel's name in bold and a dim count in its top border
+  (`╭ Stages 1/3 ─`). The *focused* panel, the one that has the keys, has its border and name in
+  the accent colour; the others are dim. Inside a panel, space, weight (bold and dim) and the
+  accent colour give the structure, not more boxes. Secondary text (paths, dates, counts,
+  hints) is dim. Nothing is drawn in reverse video across a whole row and nothing has a
+  background colour. A view draws its panels with `widgets::panel::Panel` and no other border.
+* **Frame.** From top to bottom: the panels of the view, the command section, the status line.
+  From 60 columns the frame keeps one empty column at the left and the right.
+  * The status line is the last row: `noted` in the accent colour and bold, the store name dim,
+    then where the user is (`Tree`, `Todos · Active`, `Item · ` and the title, `Board · doing`,
+    cut with `…`); right-aligned the last message and then the sync state with its glyph:
+    `✓ synced`, `↑ 3 pending`, `○ offline`, `! 2 conflicts`, and while a sync runs a spinner
+    and `syncing`. There is no header row and no tab bar.
+  * A message starts with `✓` (green) for something done, `!` (red) for an error and `•`
+    otherwise. One that fits beside the place and the sync state is drawn in the status line;
+    a longer one is wrapped onto its own rows above the command section, so it never hides the
+    hints. Clearing a message leaves the hints of the current view.
+  * The command section and then the status line are dropped when the body would otherwise
+    have fewer than five rows; the rules for the archive preview and for wrapped errors (SEC-5)
+    hold on what remains.
+  * A tick of 120 ms redraws the frame only while a sync or a fetch is in flight (it advances
+    the spinner, `| / - \` with `ui.ascii`) or while the editor's highlighting is behind
+    (`State::animating`); an idle TUI redraws nothing.
+* **Command section (D36).** Closed, it is one row, the hint row: dim, the keys themselves in
+  normal weight: `a add · t todo · e edit · space tick · : commands · ? help`. Its entries come
+  from the keymap for the current view and its focused panel, or from what has the keys (an
+  open prompt, the editor), the most useful first. It is cut at the width between two entries;
+  `: commands · ? help` are always the last two (`? help` alone where both do not fit).
+  * `:` or `Ctrl-P` opens it (`Action::Palette`). In Search `:` is text, so only `Ctrl-P` opens
+    it; the editor has no command section, because there `:` is vim's command line and every
+    other key is text or movement.
+  * Open, it is a panel across the width above the status line, named `Commands` with the
+    number of matching actions (`Commands 4 of 31`), and it has the keys. It lists each action
+    that a key would do now: `keymap::available` for the view and its focused panel, global
+    actions included, `Palette` left out. A row is the action's help text and, right-aligned
+    and dim, its key. The last row inside the panel is the input line, `: ` and the typed text;
+    the keys are in the bottom border: `enter run · ↑/↓ choose · esc close`.
+  * Typing filters the list at once: a row stays when every typed word occurs in its help text
+    or equals its key, ignoring case, and the rows keep the keymap's order. `Up` and `Down`
+    choose; after each change of the text the first row is chosen. `Enter` closes the section
+    and does what the key would have done, by the same path as the key. `Esc`, and `Backspace`
+    on an empty input, close it. With no match the list says `no command matches`, dim.
+  * The section is at most half of the body high and shows at least three rows of actions; it
+    scrolls to keep the chosen row in view. The panels above get the rest of the height;
+    nothing is drawn over a panel.
+  * The list is built from the keymap, so it cannot name an action that a key does not have,
+    and every action of the view can be found in it.
+* **Prompts.** A one-line input, a confirmation, a choice and (v1.2) a pick list open in the
+  command section in the same way: a panel with the question in its top border, its keys in the
+  bottom border (`enter accept · esc cancel`) and `› ` before the typed text in its last row.
+  The options of a choice or a pick list are listed above the input line and filtered by what
+  is typed; the selected one is marked as a selected row. A pick list puts `[x]` or `[ ]` before
+  each option. In it `Space` toggles the selected option and is not typed, and `Enter` answers
+  with every picked option, also those the filter hides (`Answer::Picked`).
+* **Panels of the views.**
+  * Tree: the tree, named `Tree` with the number of top-level items, and from 70 columns the
+    preview of the selected item beside it, named with its title. The preview never takes the
+    keys.
+  * Todos: one panel, `Todos` and the number of rows. Its first row is the tabs, one line of
+    words separated by ` · `, the current one bold in the accent colour; the detail rows of UI-8
+    come below the list.
+  * Item: above the panels, without a border, the title in bold and one dim line with the state,
+    the path in the tree, the due date, the labels, the workflow and the last change. Then the
+    panels Stages, Body, Children, Links and Resources, each as high as its content; the view
+    scrolls as a whole and keeps the focused panel in view. A panel with nothing in it is left
+    out, except Stages of a todo (`No stages · a adds one`). `Tab` and `Shift-Tab` move the focus
+    between the panels, `j`/`k` move within the focused one.
+  * Board, Workflows and the editor: below. Search, Sync and Help: one panel each, named after
+    the view; Search has the query in its first row.
+  * Below `NARROW` (60) columns only the focused panel is drawn: in Item with the title lines
+    above it, in Board the focused column, in the editor the text or, with `F2`, the preview.
 * **Rows.** The selected row has `›` in the accent colour in its first column and its title in
   bold (`>` with `ui.ascii`); every other row has a space there. A tree row is built from
-  styled parts: selection mark, fold marker, for a note the kind glyph, for a todo its state glyph in its place, title,
-  progress bar with `3/5`, and as far as the width allows the due date and the tags, both
-  dim. The Todos table has a dim header row, and its tabs are one line of words separated by
-  ` · `, the current one bold in the accent colour.
+  styled parts: selection mark, fold marker, for a note the kind glyph, for a todo its state
+  glyph in its place, title, progress bar with `3/5`, and as far as the width allows the due
+  date, dim, and the labels. The Todos table has a dim header row. A child or linked item is
+  shown with its state glyph, title and progress. A detail that belongs to the row above it
+  starts with a dim `└` (`` `- `` with `ui.ascii`).
 * **Empty views.** A view with nothing to show says what is missing and which key adds it
   (`No todos yet · t adds one`), dim, in the middle of the body.
 * **Colour.** Only the sixteen named terminal colours, so that the terminal's own palette
   decides the shades, and no background colour at all, because the terminal's background is
-  not known: in progress blue, blocked red, done green, skipped and cancelled dim, an
-  overdue date red, the accent (the name `noted`, the selection mark, the heading of the
-  region with the keys, the current tab, links, the border of an open prompt) cyan. With a
-  non-empty `NO_COLOR` no colour is sent, only bold, dim and underline. Nothing is told by
-  colour alone: the glyph or the text says it too, and every snapshot has to be readable
-  without styles. A due date is overdue when it is before today in the laptop’s time zone.
+  not known: in progress blue, blocked red, done green, skipped and cancelled dim, an overdue
+  date red, the accent (the name `noted`, the selection mark, the focused panel's border and
+  name, the current tab, links, the border of an open prompt) cyan; labels and code as below.
+  With a non-empty `NO_COLOR` no colour is sent, only bold, dim, italic and underline. Nothing
+  is told by colour alone: the glyph or the text says it too, and every snapshot has to be
+  readable without styles. A due date is overdue when it is before today in the laptop's time
+  zone.
+* **Labels (D27).** A label is drawn as its name (`hpc`), never as a colour alone, in the colour
+  `Theme::label` gives for its definition: the nearest, by distance in RGB, of the twelve named
+  colours that are neither black nor white, taken at the xterm defaults (red `#cd0000`, green
+  `#00cd00`, yellow `#cdcd00`, blue `#0000ee`, magenta `#cd00cd`, cyan `#00cdcd`, and the bright
+  ones `#ff0000`, `#00ff00`, `#ffff00`, `#5c5cff`, `#ff00ff`, `#00ffff`; a tie goes to the first
+  in this order). A label without a colour, and every label under `NO_COLOR`, is dim. Labels are
+  separated by one space.
 * **Text.** Text is wrapped between words by display width; a word longer than the line is
-  cut at a grapheme boundary. In a rendered body headings are bold without `#` markers and have an empty row before them unless first; code is dim, and the
-  continuation lines of a list item or a quote keep their indent. A `noted:` link shows as
-  `→` and the title of its target (`->` with `ui.ascii`; `missing` and the id when there is no
-  such item), an autolink shows its address once, any other link as `text (address)`.
+  cut at a grapheme boundary. In a rendered body headings are bold without `#` markers and have
+  an empty row before them unless first; the continuation lines of a list item or a quote keep
+  their indent. Fenced code whose language `Lang::from_info` knows is coloured by
+  `Theme::syntax` (§5.7) while `Shared::budget` lasts; other code, and code past the budget,
+  is dim. A `noted:` link shows as `→` and the title of its target (`->` with `ui.ascii`;
+  `missing` and the id when there is no such item), an autolink shows its address once, any
+  other link as `text (address)`.
 
-**Changed (v1.1, D25): Editor.** `e` on an item (Tree, Todos, Item) opens its body in the
-editor view. `E` opens the whole file, front matter included, in `$VISUAL`, `$EDITOR` or `vi`
-as `e` did in v1 (the TUI suspends).
+**Mock-ups (v1.2).** The fixture store, with the onboarding todo of `store-v12` (§11). Styles
+are not shown: the focused panel's border, `noted` and `›` are in the accent colour, the other
+borders, counts and the hint row dim.
 
-* The editor is multi-line with soft word wrap, undo and redo, selection, bracketed paste and
-  the movement and deletion keys of `ratatui-textarea`. While it is open it gets every key, so
-  `q`, `1`, `/` and the other global keys are text. It is drawn as a large composer: the
-  text in a rounded box that fills the body, the item title in the top border, a `●` after
-  the title when the text differs from the stored body, and the line and column dim in the
-  bottom border. The hint row shows the editor's keys.
-* `Ctrl-S` saves and stays. `Esc` leaves; with unsaved text it first asks: save, discard or
-  keep editing. `F2` shows the rendered body beside the text from 100 columns and in its place
-  below that.
-* A save changes only the body: `ops::update_item` with `ItemPatch::body` and `Expect::Hash`
-  of the version the editor loaded. After a save the editor continues on the new version.
-  Saving text that equals the stored body writes nothing. Line endings and the presence or
-  absence of the final newline are kept as they were loaded (D4).
-* A stale save: the item is read again. When its stored body is still the one the editor
-  started from (a stage was ticked or a tag changed elsewhere), the save is repeated once on
-  the new version and the other change is kept. When the body changed elsewhere too, nothing
-  is written; the text stays in the editor, the message says so, and `Ctrl-O` writes the text
-  to a draft file in the draft directory and shows its path. A rejected save (the doc would
-  exceed its bound) leaves the text in the editor with the reason.
-* A change of the item elsewhere while the editor is open never replaces the text; the top
-  border shows `changed elsewhere`.
-* Unsaved text is never dropped without a word: on Ctrl-C and on SIGINT it is written to a
-  draft file and the path is printed after the terminal is restored.
+Tree, 120×40, after `:` and `todo` (the command section is open):
 
-Keys: `j`/`k` and arrows move; `h`/`l` collapse and expand; `g`/`G` first and last; `a` add
-sibling, `A` add child, `t` add todo (asks for a workflow); `r` rename; `e` edit the body
-(v1: open in `$EDITOR`), `E` open the whole file in `$EDITOR`
-(the TUI suspends); `space` tick the selected stage or, on a todo row, its next open stage; `s`
-choose a stage status; `m` move (pick a new parent), `J`/`K` reorder among siblings; `d` delete
-(confirm); `o` open a resource or link; `y` copy a `noted:` link; `u` run sync now; `q` quit.
+```text
+ ╭ Tree 3 ──────────────────────────────────────╮╭ Cluster operations ────────────────────────────────────────────────╮
+ │ › ▸ • Cluster operations          ▰▰▱▱▱ 8/15 ││ Everything about running the cluster.                              │
+ │   ▾ • Reading list                           ││                                                                    │
+ │     ○ Read the "Slurm accounting"… ▱▱▱▱▱ 0/1 ││ - → Onboarding of new users                                        │
+ │                                              ││ - the next → Maintenance window in January                         │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ │                                              ││                                                                    │
+ ╰──────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
+ ╭ Commands 4 of 31 ──────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │   add a todo (asks for a workflow)                                                                               t │
+ │ › add a todo below this one                                                                                      T │
+ │   cancel the todo, or reopen it (asks first)                                                                     c │
+ │   todos                                                                                                          2 │
+ │ : todo                                                                                                             │
+ │                                                                                                                    │
+ ╰─────────────────────────────────────────────────────────────────────────────── enter run · ↑/↓ choose · esc close ─╯
+ noted  Cluster notes  Tree                                                                                 ↑ 3 pending
+```
+
+Tree, 80×24:
+
+```text
+ ╭ Tree 3 ──────────────────────────────────╮╭ Cluster operations ────────────╮
+ │ › ▸ • Cluster operations      ▰▰▱▱▱ 8/15 ││ Everything about running the   │
+ │   ▾ • Reading list                       ││ cluster.                       │
+ │     ○ Read the "Slurm accoun…  ▱▱▱▱▱ 0/1 ││                                │
+ │                                          ││ - → Onboarding of new users    │
+ │                                          ││ - the next → Maintenance       │
+ │                                          ││   window in January            │
+ │                                          ││                                │
+ │                                          ││                                │
+ │                                          ││                                │
+ │                                          ││                                │
+ │                                          ││                                │
+ │                                          ││                                │
+ │                                          ││                                │
+ │                                          ││                                │
+ │                                          ││                                │
+ │                                          ││                                │
+ │                                          ││                                │
+ │                                          ││                                │
+ │                                          ││                                │
+ │                                          ││                                │
+ ╰──────────────────────────────────────────╯╰────────────────────────────────╯
+ a add · t todo · T child todo · e edit · space tick · : commands · ? help
+ noted  Cluster notes  Tree                               ✓ saved   ↑ 3 pending
+```
+
+Tree, 40×12 (only the focused panel):
+
+```text
+╭ Tree 3 ──────────────────────────────╮
+│ › ▸ • Cluster operations  ▰▰▱▱▱ 8/15 │
+│   ▾ • Reading list                   │
+│     ○ Read the "Slurm…     ▱▱▱▱▱ 0/1 │
+│                                      │
+│                                      │
+│                                      │
+│                                      │
+│                                      │
+╰──────────────────────────────────────╯
+a add · t todo · : commands · ? help
+noted  Cluster notes  Tree   ↑ 3 pending
+```
+
+Item, 80×24, the Stages panel focused:
+
+```text
+ Onboard new user: A. Lovelace
+ ◐ open · Cluster operations › Onboarding · due 2026-12-20 · doing hpc
+ ╭ Stages 1/3 ────────────────────────────────────────────────────────────────╮
+ │ ● Request Okta PAM OPA ─┬▶ ◐ Provision Slurm acc… ─┬▶ ○ Send welcome mail  │
+ │                         ╰──────────────────────────╯                       │
+ │                                                                            │
+ │   ● Request Okta PAM OPA                                                   │
+ │     └ Ask in the okta-requests channel. …                                  │
+ │ › ◐ Provision Slurm account    ← Request Okta PAM OPA                      │
+ │     └ waiting for the project code                                         │
+ │   ○ Send welcome mail          waiting ← Request Okta PAM OPA, Provision … │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ ╭ Body ──────────────────────────────────────────────────────────────────────╮
+ │ Account request from the → Onboarding notes.                               │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ ╭ Resources 1 ───────────────────────────────────────────────────────────────╮
+ │ sacctmgr manual  slurm.schedmd.com                     archived 2026-12-14 │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+ space tick · s status · n needs · e stage text · Tab panel · : commands · ? h…
+ noted  Cluster notes  Item · Onboard new user: A. Lovelace         ↑ 3 pending
+```
+
+Board, 80×24, after `L` moved a card from todo to doing:
+
+```text
+ ╭ todo 2 ────────────────╮╭ doing 2 ───────────────╮╭ blocked 1 ─────────────╮
+ │ ○ Renew the TLS c… 0/1 ││ › ◐ Onboard new u… 1/3 ││ ⊘ Order spare dis… 0/2 │
+ │ ○ Read the "Slurm… 0/1 ││     hpc onboarding     ││   hardware             │
+ │   reading              ││   ◐ Maintenance w… 2/5 ││                        │
+ │                        ││                        ││                        │
+ │                        ││                        ││                        │
+ │                        ││                        ││                        │
+ │                        ││                        ││                        │
+ │                        ││                        ││                        │
+ │                        ││                        ││                        │
+ │                        ││                        ││                        │
+ │                        ││                        ││                        │
+ │                        ││                        ││                        │
+ │                        ││                        ││                        │
+ │                        ││                        ││                        │
+ │                        ││                        ││                        │
+ │                        ││                        ││                        │
+ │                        ││                        ││                        │
+ │                        ││                        ││                        │
+ │                        ││                        ││                        │
+ ╰────────────────────────╯╰────────────────────────╯╰────────────────────────╯
+ 2 cancelled todos are not shown                                       done 4 ›
+ h/l column · H/L move · J/K order · m move to · : commands · ? help
+ noted  Cluster notes  Board · doing    ✓ moved to doing · U undo   ↑ 3 pending
+```
+
+Board, 40×12 (only the focused column):
+
+```text
+╭ doing 2 ─────────────────────────────╮
+│ › ◐ Onboard new user: A. Lov…    1/3 │
+│     hpc onboarding                   │
+│   ◐ Maintenance window           2/5 │
+│                                      │
+│                                      │
+│                                      │
+│                                      │
+╰──────────────────────────────────────╯
+‹ todo 2                     blocked 1 ›
+h/l column · m move to · ? help
+noted  Cluster notes  Board  ↑ 3 pending
+```
+
+Editor, 100×16, vim on, the preview beside the text:
+
+```text
+ ╭ Onboard new user: A. Lovelace ● ──────────────╮╭ Preview ──────────────────────────────────────╮
+ │ # Steps                                       ││ Steps                                         │
+ │                                               ││                                               │
+ │ Ask in the *okta-requests* channel:           ││ Ask in the okta-requests channel:             │
+ │                                               ││                                               │
+ │ ```sh                                         ││ okta-pam request --role opa                   │
+ │ okta-pam request --role opa                   ││                                               │
+ │ ```                                           ││                                               │
+ │                                               ││                                               │
+ │                                               ││                                               │
+ │                                               ││                                               │
+ │                                               ││                                               │
+ │                                               ││                                               │
+ ╰───────────────────────────────── NORMAL  6:9 ─╯╰───────────────────────────────────────────────╯
+ :w save · :q leave · i insert · F2 preview · ctrl-o draft · u undo
+ noted  Cluster notes  Editor · Onboard new user: A. Lovelace                           ↑ 3 pending
+```
+
+**Item (v1.2: stages as a graph, D29, D30, D33).**
+
+* When a stage of the todo has needs, the Stages panel begins with the graph:
+  `widgets::graph::draw_graph` draws `graph::layout` from left to right, each node as the
+  stage's status glyph and name (cut with `…`), each edge with `─ ┬ ╰ ╯ │` and an arrow `▶`
+  into the stage that needs the other (`- + ' |` and `>` with `ui.ascii`). The selected stage's
+  node is bold and in the accent colour. When the graph does not fit the panel's width there is
+  no graph; the list says the same. Edges set aside to break a cycle (§4.3) are listed under
+  the graph, dim: `Cycle: Request Okta PAM OPA needs Send welcome mail`. Then an empty row and
+  the list.
+* The list keeps the stages' order. A row is the status glyph, the name and, dim, `← ` and the
+  names of the stage's effective needs (`needs_suffix`); a waiting stage has `waiting` before
+  them, so that the word, not the colour, says it. Under the selected stage its note is
+  rendered in full; under every other stage the first line of its note, cut with `…` (D30).
+* `n` on a stage opens a pick list of the other stages, its needs picked; `Enter` saves the
+  picked ones with `edit_stages(SetNeeds)`. A cycle is refused with the stages it would close
+  (`StageCycle`). `Space` and `s` on a waiting stage are refused by `ops` with the stages it
+  waits for (`OpError::Waiting`); the message says `stage X waits for A and B`.
+* `e` opens the editor on what the focused panel holds: the selected stage's note (Stages), the
+  selected resource's note (Resources), else the body. The hint row says which (`e stage
+  text`, `e note`, `e edit`).
+* A resource row shows the first line of its note under the resource, dim, after `└`.
+* `T` adds a todo as the last child of the open item (asks for a workflow); `c` cancels the
+  todo or reopens it, after a confirmation, with `set_cancelled`.
+
+**Board (v1.2, D28, D31).** `3` shows the board.
+
+* Its panels are the columns of `Index::board` with the `[board] columns` of `Shared::config`:
+  Unsorted first, drawn only when it holds a card, then the columns in order, each named with
+  its label in the label's colour and its number of cards. The columns share the width, each at
+  least 26 columns wide. Columns that do not fit are named with their counts in a dim line under
+  the panels (`‹ todo 2`, `done 4 ›`), and the focused one is always drawn. The same line says
+  `N cancelled todos are not shown` when N > 0. Below 60 columns only the focused column.
+* A card is a row with the todo's state glyph (`Theme::todo`), its title and `done/total`, and
+  under it, dim, its labels other than the column's and its due date. A finished todo keeps its
+  place and is drawn with `●` and a dim title.
+* With no columns the view says `No board columns yet · I sets up todo, doing, blocked and
+  done`.
+* `h`/`l` and `Left`/`Right` focus the previous or next column; `j`/`k`, `g`/`G` move within
+  it; `Enter` opens the card in Item. `H`/`L` move the card to the top of the previous or next
+  column, `J`/`K` one place down or up in its column, and `m` to the top of a column chosen
+  from a list (Unsorted included). Each move is one `OpRequest::MoveCard` with the hash of the
+  version drawn (`CardSlot::Top`, or `After`/`Before` the neighbour). The message after a move
+  is `moved to COLUMN · U undo`; `U` puts the card back into its column at its old rank
+  (`CardSlot::Rank`), with the hash the move returned, until another op runs. A stale move or
+  undo writes nothing and says so.
+* `Space` ticks the card's next open stage, `c` cancels or reopens it, `#` edits its labels,
+  `e`, `E` and `y` work as in Todos. Ticking never moves a card.
+* Column keys: `<` and `>` move the focused column one place, `N` asks for a label name and adds
+  that label as a column after the focused one, `D` takes the focused column off the board
+  (asks first; its label stays on the todos, which then show in another column label they carry
+  or in Unsorted), and `C` asks for the colour of the column's label (`#rrggbb`, empty removes
+  it) and saves it with `define_label`, keeping the description. Each is one hash-checked write
+  of `noted.toml` with `Shared::config_hash` (`SetColumns`, `DefineLabel`); on Unsorted they say
+  `Unsorted is not a column`.
+* `I` (asks first) runs `ops::board_init` (§6 `noted board init`): on a board without columns it
+  sets up todo, doing, blocked and done; then it places each Unsorted card by its work state.
+
+**Workflows (v1.2).** `4` shows the workflow templates.
+
+* Two panels: `Workflows` with their number, one row per template (its name, its slug dim, and
+  its number of stages); and the stages of the selected template, named with its name: per
+  stage its number, its name and, dim, `← ` and the names of the stages it needs, and under it
+  the first line of its description. There is no graph here; every todo made from the template
+  shows one.
+* A template is read when it is selected (`Effect::LoadWorkflow`, answered by
+  `Msg::WorkflowLoaded` with the template and the hash of its file). `Enter` or `Tab` focuses
+  the stages.
+* With the stages focused: `a` adds a stage after the selected one (asks for the name), `r`
+  renames it, `e` edits its description in the editor, `n` picks its needs, `J`/`K` move it,
+  `d` removes it (asks first; refused for the only stage). Each is one
+  `OpRequest::EditWorkflow` with the hash of the loaded file; the first edit of needs gives
+  every stage an id (§4.4). Editing a template changes no todo made from it. Creating a
+  template stays with `noted workflow new` and the dashboard.
+
+**Changed (v1.2, D34): Editor.** `e` opens the body of an item in the editor view as in v1.1
+(Tree, Todos, Board, Item). In Item it opens instead the selected stage's note or resource's
+note when that panel has the focus, and in Workflows the selected stage's description
+(`Msg::OpenText` with a `TextTarget`). `E` opens the whole file in `$VISUAL`, `$EDITOR` or `vi`
+as in v1.1. While the editor is open it gets every key, so `q`, `1`, `/` and the other global
+keys are text.
+
+* **Drawing.** The text is in a panel that fills the body, named with what is edited: the item's
+  title, `Stage · NAME`, `Note · TITLE` (of the resource) or `SLUG · NAME` (a stage
+  description). A `●` follows the name when the text differs from the stored one, and `changed
+  elsewhere` when the stored one changed after the editor loaded it. The bottom border shows,
+  right-aligned and dim, `Editor::status` (`NORMAL`, `NORMAL 2d` while a count or an operator is
+  pending, `INSERT`, `VISUAL`, `V-LINE`; nothing without vim) and the line and column, 1-based,
+  the column in characters (`6:9`). Lines wrap between words by display width; `j`/`k` move by
+  text line. A tab is drawn as spaces to the next multiple of four; another control character,
+  a CR kept inside a line included, as its caret form (`^M`, `^@`), dim.
+* **Highlighting (D32).** The text is Markdown: `HighlightCache` colours it by `Theme::syntax`
+  with `DocState`, fenced code in its language (§5.7). Each draw goes on from the first line
+  without a state, within `Shared::step_budget`; a line not reached yet is drawn plain and
+  coloured on a later tick while `State::animating` holds, with no key needed. An edit drops
+  the cache from `Buffer::first_changed` on. A line over `HIGHLIGHT_MAX_LINE_BYTES` stays plain.
+* **Bytes kept (D4).** The text is split into lines at LF. When there is at least one LF and
+  every LF follows a CR, the line break is CR LF and the CRs are not part of the lines; else the
+  break is LF and a CR stays in its line as a character. Whether the text ends with a break is
+  kept. `Buffer::new(t).text() == t` for every `t`, so a save of untouched lines changes none of
+  their bytes, NUL and lone CR included. A new line (`Enter`, `o`, a paste) gets the loaded
+  break. A paste turns CR LF and lone CR into LF before it is inserted.
+* **History.** `u`/`Ctrl-R` (vim) and `Ctrl-U`/`Ctrl-R` (without vim) undo and redo one group:
+  one Normal-mode command, or one stay in Insert mode. It keeps at most
+  `EDITOR_HISTORY_STEPS` groups and `EDITOR_HISTORY_BYTES` of removed and inserted text, and
+  drops the oldest groups first. One unnamed register holds what was deleted or yanked; the
+  editor does not touch the system clipboard.
+
+**Vim keys** (the default; `[ui] vim = false` turns them off). The editor opens in Normal mode.
+This is the least set of D34, and all of it works with counts:
+
+| Mode | Keys | What they do |
+|---|---|---|
+| Normal | `h` `j` `k` `l`, arrows | left, down, up, right; `h` and `l` stay in the line |
+| | `w` `b` `e` | next word start, previous word start, word end; a word is a run of letters, digits and `_`, or a run of other non-blank characters |
+| | `0` `^` `$`, `Home` `End` | line start, first non-blank character, line end |
+| | `gg` `G`, N`G` | first line, last line, line N |
+| | `PgUp` `PgDn` | a page up or down |
+| | `1`–`9`, then digits | a count for the motion or command that follows |
+| | `i` `a` `I` `A` `o` `O` | Insert before the cursor, after it, at the first non-blank, at the line end, on a new line below, above |
+| | `x` | delete the character under the cursor |
+| | `dd` `cc` `yy` | delete, change, yank whole lines |
+| | `D` `C` | as `d$`, `c$` |
+| | `d` `c` `y` + motion | delete, change or yank over the motion (`dw`, `d$`, `c2w`, `dG`, `d/word`); `cw` acts as `ce`, as in vim |
+| | `d` `c` `y` + object | `iw` the word, `aw` the word with its following blanks; `i"`, `i'`, `` i` `` inside quotes on the line; `i(`, `i)`, `ib` inside parentheses, across lines; `ip` the paragraph |
+| | `p` `P` | put the register after or before the cursor; whole lines go below or above |
+| | `u` `Ctrl-R` | undo, redo |
+| | `.` | repeat the last change with its inserted text; a new count replaces its count |
+| | `v` `V` | Visual, Visual line |
+| | `/` text `Enter` | search forward, plain text, case-sensitive, wrapping at the end; `n` `N` next, previous |
+| | `:` | the command line, shown in the hint row: `:w` save, `:q` leave, `:wq` and `:x` save and leave, `:q!` leave without saving; `Esc` cancels; another command gives `not an editor command: …` |
+| | `Esc` | clears a pending count or operator; nothing else |
+| Insert | text, `Enter`, `Tab`, `Backspace`, `Delete`, arrows, `Home`, `End`, `PgUp`, `PgDn` | as usual; `Tab` inserts spaces to the next multiple of four, as in v1.1 |
+| | `Esc` | back to Normal, the cursor one character to the left, as in vim |
+| Visual | the motions above | extend the selection, by characters or (Visual line) by whole lines |
+| | `d` `x` `c` `y` | delete, delete, change, yank the selection |
+| | `Esc`, `v`, `V` | back to Normal, or the other kind of Visual |
+| every mode | `Ctrl-S` | save |
+| | `Ctrl-O` | write a draft |
+| | `F2` | show or hide the preview |
+| | a paste | inserted at the cursor (in Normal and Visual after the cursor), one undo group |
+
+A key that the table does not give a meaning in Normal or Visual mode does nothing and clears
+what is pending. `:q` with text that differs from the stored text writes nothing and says
+`unsaved changes · :w saves · :q! discards`; `:q!` leaves at once and the text is gone.
+
+**Without vim** (`[ui] vim = false`). The editor is always in Insert mode and has the keys of
+v1.1 (`ratatui-textarea`'s defaults):
+
+| Keys | What they do |
+|---|---|
+| text, `Enter`, `Ctrl-M`, `Tab` | insert; `Tab` inserts spaces to the next multiple of four |
+| arrows, `Ctrl-B` `Ctrl-F` `Ctrl-P` `Ctrl-N` | a character or a line |
+| `Home` `Ctrl-A` `Ctrl-Alt-B`, `End` `Ctrl-E` `Ctrl-Alt-F` | line start, line end |
+| `Ctrl-Left` `Alt-B`, `Ctrl-Right` `Alt-F` | previous, next word |
+| `Ctrl-Up` `Alt-P` `Alt-[`, `Ctrl-Down` `Alt-N` `Alt-]` | previous, next paragraph |
+| `Alt-<` `Ctrl-Alt-P`, `Alt->` `Ctrl-Alt-N` | first, last line |
+| `PgUp` `Alt-V`, `PgDn` `Ctrl-V` | a page |
+| `Shift` with a movement | select |
+| `Backspace` `Ctrl-H`, `Delete` `Ctrl-D` | delete a character back, forward |
+| `Ctrl-W` `Alt-H` `Alt-Backspace`, `Alt-D` `Alt-Delete` | delete a word back, forward |
+| `Ctrl-K`, `Ctrl-J` | delete to the line end, to the line start |
+| `Ctrl-X`, `Ctrl-Y` | cut the selection, put what was last cut or deleted |
+| `Ctrl-U`, `Ctrl-R` | undo, redo |
+| `Ctrl-S`, `Ctrl-O`, `F2` | save, write a draft, show or hide the preview |
+| `Esc` | leave; with unsaved text it first asks: save, discard or keep editing |
+
+**Saving and leaving** (both modes; the rules of v1.1 for every target):
+
+* A save writes only the edited text, hash-checked against the version the editor loaded: a body
+  with `ops::update_item` (`ItemPatch::body`, `Expect::Hash`), a stage note with
+  `edit_stages(SetNote)` and the item's hash, a resource note with `set_resource_note`, a stage
+  description with `edit_workflow(Describe)` and the hash of the workflow file. An empty note or
+  description is removed. After a save the editor continues on the new version. Saving text
+  that equals the stored text writes nothing.
+* A stale save: the target is read again. When its stored text is still the one the editor
+  started from (a stage was ticked or a label changed elsewhere), the save is repeated once on
+  the new version and the other change is kept. When the text changed elsewhere too, nothing is
+  written; the text stays in the editor and the message says `body changed elsewhere; text kept
+  here (ctrl-o writes a draft)` (`note` or `description` for the other targets). A rejected
+  save (a bound, or `Invalid`) leaves the text in the editor with the reason.
+* A change of the target elsewhere never replaces the text; the top border says so.
+* `Ctrl-O` writes the text to a draft file in the draft directory and shows its path. Unsaved
+  text is never dropped without a word: on Ctrl-C and on SIGINT it is written to a draft file
+  and the path is printed after the terminal is restored.
+* `:q`, `:wq`, `:x`, `:q!` (vim) or `Esc` (without vim) return to the view the editor was opened
+  from.
+* **Preview.** `F2` shows the rendered text (`widgets::markdown::render` with `Shared::budget`),
+  in a panel named `Preview`, beside the text from 100 columns and in its place below that, as
+  in v1.1. It is rendered off `update`, cached by `Buffer::revision`, and follows the text when
+  typing pauses (`Msg::RefreshEditorPreview`).
+
+**Keys (v1.2).** `keymap::BINDINGS` holds exactly this table; Help and the command section are
+built from it. No key has two actions in one view (a test checks it, §11). "Lists" are Tree,
+Todos, Board, Item, Workflows, Search and Sync; in Search only named keys act, since the query
+takes every character.
+
+| Keys | Where | Action |
+|---|---|---|
+| `j` `Down`, `k` `Up`, `g` `Home`, `G` `End` | lists | move down, up, to the first and last row (Board: in the column) |
+| `Enter` | lists | open (Workflows: focus the stages) |
+| `h` `Left`, `l` `Right` | Tree | collapse, expand |
+| | Board | previous, next column (v1.2) |
+| `a` | Tree | add a note after this one |
+| | Item, Workflows | add a stage |
+| `A` | Tree, Item | add a note below this one |
+| `t` | Tree, Item | add a todo (asks for a workflow) |
+| `T` | Tree, Item | add a todo below this one (v1.2) |
+| `r` | Tree, Todos | rename |
+| | Item, Workflows | rename the selected stage |
+| `e` | Tree, Todos, Board | edit the body |
+| | Item | edit the body, the stage text or the resource note, by the focused panel |
+| | Workflows | edit the stage description (v1.2) |
+| `E` | Tree, Todos, Board, Item | edit in `$EDITOR` |
+| `Space` | Tree, Todos, Board | tick the stage, or the next open stage |
+| | Item | mark the selected stage done |
+| `s` | Todos, Item | choose a stage status |
+| `n` | Item, Workflows | choose the stage's needs (v1.2) |
+| `c` | Tree, Todos, Board, Item | cancel the todo, or reopen it (asks first; v1.2) |
+| `m` | Tree | move to a new parent |
+| | Board | move the card to a column (v1.2) |
+| `J`, `K` | Tree, Item, Workflows | move one place down, up |
+| | Board | move the card one place down, up |
+| `H`, `L` | Board | move the card to the previous, next column (v1.2) |
+| `<`, `>` | Board | move the column left, right (v1.2) |
+| `N` | Board | add a column (v1.2) |
+| `D` | Board | remove the column (asks first; v1.2) |
+| `C` | Board | the colour of the column's label (v1.2) |
+| `I` | Board | set up the board (asks first; v1.2) |
+| `U` | Board | undo the last move (v1.2) |
+| `d` | Tree, Todos, Item, Workflows | delete the item, stage or resource (asks first) |
+| | Sync | drop the parked version (asks first) |
+| `o` | Tree, Item | open a resource or link |
+| `y` | Tree, Todos, Board, Item | copy a `noted:` link |
+| `Tab`, `S-Tab` | Todos | next, previous tab |
+| | Item, Workflows | next, previous panel |
+| `z` | Todos | change the sort order |
+| `#` | Todos | filter by label |
+| | Item, Board | edit the labels |
+| `x` | Item | archive the selected link |
+| `R` | Sync | restore the parked version |
+| `Left`, `Right` | Sync | pan a conflict detail |
+| `PgUp`, `PgDn` | Sync, Help | a page |
+| `u` | everywhere | sync now |
+| `1` `2` `3` `4` | everywhere | Tree, Todos, Board, Workflows (`3`, `4`: v1.2) |
+| `/` | everywhere | search |
+| `S` | everywhere | the Sync view |
+| `?` | everywhere | help (`F1` in Search) |
+| `:` `Ctrl-P` | everywhere | the command section (`:` is v1.2; not in Search) |
+| `Esc` | everywhere | back |
+| `q` | everywhere | quit |
+
+`#` in Item and Board opens a one-line prompt with the labels, space-separated; an empty line
+removes them all. It saves the difference with `OpRequest::SetLabels` and the hash of the
+version shown (CONF-2).
 
 **Changed:** (UI-6) A confirmation accepts only `y`/`Y` as affirmative; `Enter`, `Esc` and
 `n`/`N` cancel. The prompt shows that `Enter` means no.
@@ -3306,7 +3767,8 @@ choose a stage status; `m` move (pick a new parent), `J`/`K` reorder among sibli
   coalesced on a background store worker. A failed read remains pending for a paced retry,
   including when no further journal notification arrives. Only the read is retried.
 * A status line shows the store name, the sync state (`synced`, `3 pending`, `syncing…`,
-  `offline`, `2 conflicts`) and the last message.
+  `offline`, `2 conflicts`) and the last message. **Changed (v1.2):** it is the last row of
+  the frame ("Frame" above).
 * Auto-sync (when `remote.auto_sync`): at start, every `interval`, and 10 s after the last local
   change. With `remote.auto_sync = false` in the laptop's `.noted/local.toml`, `u` still runs
   the full pull, merge and push. A failed sync shows `offline` and never blocks editing.
@@ -3314,6 +3776,8 @@ choose a stage status; `m` move (pick a new parent), `J`/`K` reorder among sibli
   names. **Changed (v1.1, D25):** the body is edited in the editor view described above.
   **Changed:** (CONF-2) In Item, `#` edits the item's space-separated tags; an empty line clears
   them. The save uses the version displayed when the prompt opened. In Todos, `#` filters rows.
+  **Changed (v1.2):** the editor also edits stage texts, resource notes and workflow stage
+  descriptions, and `#` edits labels in Item and Board as the key table says.
 
 ---------------------------------------------------------------------------------------------------
 
