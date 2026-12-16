@@ -52,17 +52,17 @@ pub(super) fn raise(
     {
         use crate::limits::{MAX_BOARD_COLUMNS, MAX_LABELS};
         let config = parse_config(bytes)?;
-        if config.labels.len() > MAX_LABELS {
-            return Err(invalid(
-                "labels",
-                format!("at most {MAX_LABELS} label definitions are allowed"),
-            ));
-        }
-        if config.board.columns.len() > MAX_BOARD_COLUMNS {
-            return Err(invalid(
-                "board.columns",
-                format!("at most {MAX_BOARD_COLUMNS} board columns are allowed"),
-            ));
+        let (key, limit, what) = if config.labels.len() > MAX_LABELS {
+            ("labels", MAX_LABELS, "label definitions")
+        } else if config.board.columns.len() > MAX_BOARD_COLUMNS {
+            ("board.columns", MAX_BOARD_COLUMNS, "board columns")
+        } else {
+            return Ok(());
+        };
+        // A byte-identical write still checks its version and returns its Change,
+        // but it does not install a new marker. Only hash here on the refusal path.
+        if doc.expected != Some(Hash::of(bytes)) {
+            return Err(invalid(key, format!("at most {limit} {what} are allowed")));
         }
     }
     Ok(())

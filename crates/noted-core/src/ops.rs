@@ -474,10 +474,27 @@ fn commit(
     observed_config: Option<&[u8]>,
     actor: &str,
 ) -> Result<Option<Vec<Change>>, OpError> {
-    schema::raise(store, &mut docs, observed_config)?;
+    let refusal = match schema::raise(store, &mut docs, observed_config) {
+        Ok(()) => None,
+        Err(error @ OpError::Invalid(_)) => {
+            // Refuse only if this plan still describes the store. Keep every original
+            // precondition, including the marker that a first raise added to the batch.
+            for doc in &mut docs {
+                doc.action = BatchAction::Check;
+            }
+            Some(error)
+        }
+        Err(error) => return Err(error),
+    };
     #[cfg(test)]
     tests::run_before_commit();
-    Ok(store.apply_batch(head, &docs, actor)?)
+    let changes = store.apply_batch(head, &docs, actor)?;
+    if let Some(error) = refusal
+        && changes.is_some()
+    {
+        return Err(error);
+    }
+    Ok(changes)
 }
 
 fn save(
@@ -1467,7 +1484,7 @@ mod tests {
         }
     }
 
-    fn interleave(run: impl FnOnce() + 'static) {
+    pub(super) fn interleave(run: impl FnOnce() + 'static) {
         BEFORE_COMMIT.set(Some(Box::new(run)));
     }
 
