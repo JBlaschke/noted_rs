@@ -1345,7 +1345,9 @@ core (WP-102a … WP-107c but WP-106c)
   changed help forces
 * Do: §6 "v1.2 commands" for `label`, `board`, `board init`, `board columns` and `board mv`,
   and the changed `init` (through `ops::board_init`, not `ops::set_columns`, after
-  `Store::init`; `board_init` is WP-107c's, merged two waves before). `--label` with
+  `Store::init`; `board_init` is WP-107c's, merged two waves before), in the two steps that
+  §6 "Schema notice" names, `create` and `finish`, so that WP-109b can observe the schema of
+  the store `init` created; `main.rs` keeps calling `init`. `--label` with
   `--tag` as its alias is the skeleton's clap and needs no handler change.
 * Accept: the part of WP-109a in the case "CLI" of §11 in full: each command on a copy of
   `store-v12` or `store-basic`, with `--json` for `label ls` and `board`; `--tag` and the
@@ -1371,15 +1373,18 @@ review · wave 9 · After: WP-109a
   (whose `--fix` raises an inconsistent store with `ops::raise_schema` once, after the scan
   and outside any visitor, keeps the v1.1 repair of a derived `todo.state`, and changes none
   of the new findings, and whose text form names the schema in its first line); the schema
-  notice of §6 (Q10) in `main.rs`, by comparing the schema before and after the command, with
-  no change to an op.
+  notice of §6 (Q10) in `main.rs`, by comparing the schema before and after the command
+  through the store handle the command opened (`Context::store`, `init`'s `create`), on
+  success and on error, with no extra open and no change to an op.
 * Accept: the part of WP-109b in the case "CLI" of §11 in full: each command on a copy of
   `store-v12` or `store-basic`, with `--json` for `workflow stages`, `todo ls` and `show`;
   `noted doctor` on `store-v12` reports exactly the four findings of T3 and `--fix` changes
   none of them; `--fix` raises a marker-only and an item-only hand edit and still repairs a
-  derived `todo.state`; `doctor`'s first line names the schema and `--json` is unchanged; the
-  schema notice once after a raising command (`init`, `label define`, `doctor --fix`) and
-  never after a command that leaves the schema as it was; `todo tick` of a waiting stage and
+  derived `todo.state`; `doctor`'s first line names the schema before the fix and promises
+  nothing about v1.1, and `--json` is unchanged; the schema notice once after a raising
+  command (`init`, `label define`, `doctor --fix`), once after a raise followed by an error,
+  never after a command that leaves the schema as it was, and no private file written for
+  it by `sync --dry-run`; `todo tick` of a waiting stage and
   without `STAGE`; `todo needs` names the chain of a cycle; `readme_commands.rs` passes and
   its lines moved to `IMPLEMENTED`; `crates/noted/tests/local.rs` passes unchanged (§11
   "What changes in the present tests").

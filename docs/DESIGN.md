@@ -3610,19 +3610,32 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   findings, because which edge or label to drop is the user's choice; each is repaired by
   the ordinary op on that todo.
 * `doctor` (text form) prints as its first line the schema that `Store::config` reads before
-  the scan: `schema 1: noted 1.1 can open this store` or `schema 2: this store needs noted
-  1.2 or later`; the problems or `no problems found` follow as in v1.1. `--json` is unchanged,
+  the scan and before any fix: `schema 1` or `schema 2: this store needs noted 1.2 or later`.
+  The line for schema 1 promises nothing about v1.1: a schema 1 `noted.toml` with schema 2
+  content (an empty `[board]` added by hand, say) is one that v1.1 refuses, and the finding
+  that follows says so. The problems or `no problems found` follow as in v1.1. `--json` is unchanged,
   a list of the problems as strings (`[]` when there are none), because v1.1 tests and
   scripts read it whole.
-* **Schema notice (Q10).** The binary reads the schema of the store a command opens or creates
-  when it first opens it (`Store::config`) and reads it again when the command ends, with
-  success or error. When it was 1 and is now 2 it prints once on standard error `noted: the
+* **Schema notice (Q10).** The binary observes the schema through the store handle that the
+  command itself opens, in the command's own opening mode, and never opens a store for the
+  notice: the first `Store::config` of the handle that `Context::store` or
+  `Context::store_and_index` gives the command, and for `init` that of the handle `Store::init`
+  returned for the directory `init` resolved (schema 1, read before `ops::board_init`). When
+  the command ends, with success or with an error, it reads `Store::config` once more through
+  the same handle. When it was 1 and is now 2 it prints once on standard error `noted: the
   store is now schema 2; noted 1.1 can no longer open it` and nothing else changes: the exit
-  code and standard output are those of the command. Any command can do this, `init`,
-  `board init`, `label define`, `todo needs`, a note of several lines, `doctor --fix` and a
-  `sync` that pulled a `noted.toml` of schema 2 among them; no op returns whether it raised the
-  schema and no op signature changes. `noted tui` and `noted serve` do not compare (the TUI and
-  the dashboard say nothing extra, §4.7). When the second read fails, nothing is printed.
+  code, the error message and standard output are those of the command. Any command can do
+  this, `init`, `board init`, `label define`, `todo needs`, a note of several lines,
+  `doctor --fix` and a `sync` that pulled a `noted.toml` of schema 2 among them, also one that
+  fails after the raise; no op returns whether it raised the schema and no op signature
+  changes. Nothing is observed, and no store is opened, for a command that opened none before
+  it ended, for `init`'s default store (only the directory it creates counts), `clone`,
+  `noted` without a command and `noted tui`, `serve`, the server administration commands and
+  `sync --dry-run` (whose preview handle writes nothing, so it cannot raise; it writes no
+  private file for the notice either). The TUI and the dashboard say nothing extra (§4.7).
+  When the first or the second read fails, nothing is printed. `cmd/init.rs` exposes its two
+  steps for this, `create` (resolve the directory, `Store::init`, return the handle) and
+  `finish` (`ops::board_init` on that handle); `init` runs both.
 * `init` creates the store with `Store::init` (schema 1, the v1.1 bytes) and then calls
   `ops::board_init` (not `ops::set_columns`) with the hash of that `noted.toml`; on a store
   without todos it writes only `noted.toml`: the four columns, their four label definitions
@@ -6050,12 +6063,17 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   `STAGE` finishes `next_stage`, skipping the waiting stages; `board mv --top`
   over a first card ranked `0` with a smaller id prints `no place above ID; move ID further
   down first` and exits with 1; `todo needs` names the witness of a cycle; `doctor` prints
-  `schema 2: …` first on `store-v12` and `schema 1: …` first on `store-basic`, and its
-  `--json` is the list of problems alone; the schema notice (Q10) on standard error, once,
-  after `label define` and after `doctor --fix` on a copy of `store-basic` (marker-only hand
-  edit), after `init` in an empty directory, and not after a second `label define`, a command
-  that fails without writing, or any command on `store-v12`; the exit code and standard
-  output of each are as without the notice.
+  `schema 2: …` first on `store-v12` and `schema 1` first on `store-basic` and on a copy
+  with an empty `[board]` added by hand (then the finding), and its `--json` is the list of
+  problems alone; the schema notice (Q10) on standard error, once, after `label define` and
+  after `doctor --fix` on a copy of `store-basic` (marker-only hand edit), after `init` in an
+  empty directory (a configured default store, a copy without `.noted/`, is not opened and
+  stays without it), and not after a
+  second `label define`, a command that fails without writing, or any command on
+  `store-v12`; a unit test of the notice in `main.rs`: a command that raises and then returns
+  an error prints the notice once and keeps its error and exit code; `sync --dry-run` on a
+  copy of `store-basic` without `.noted/` prints no notice and leaves no `.noted/`; the exit
+  code and standard output of each are as without the notice.
 * **What changes in the present tests.** Where M9 changes what a page or a frame shows, the
   assertions about markup, class names and frames change; those about status codes, stored
   bytes, hashes and events stay, except where §10.2 changes a route's answer. Every other
