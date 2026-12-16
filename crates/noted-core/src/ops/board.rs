@@ -352,18 +352,20 @@ fn plan_init(
         }
         if let Some((slot, hash)) = scan.tails.remove(column) {
             docs.push(dependency(DocPath::item(&slot.1), hash));
-            tails.insert(column, slot);
+            tails.insert(column, slot.0);
         }
         let mut item = old.clone();
         item.updated = change_time();
         item.tags.push(column.into());
         let window = PositionWindow {
-            left: tails.get(column).cloned(),
+            // Init appends a new rank. Using this card's id for the lower bound
+            // rules out reusing the tail key even when looking for a shorter key.
+            left: tails.get(column).cloned().map(|rank| (rank, id)),
             right: None,
         };
         assign_rank(&mut item, &window)?;
         if let Some(rank) = &todo(&mut item)?.rank {
-            tails.insert(column, (rank.clone(), id));
+            tails.insert(column, rank.clone());
         }
         docs.extend(prepare(
             store,
@@ -472,6 +474,65 @@ mod tests {
             assert_eq!(after.docs, expected);
             assert_eq!(after.head - before.head, attempts as u64);
         }
+    }
+
+    #[test]
+    fn a_closed_move_does_not_check_even_an_obsolete_unranked_anchor() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "test").unwrap();
+        let open = card(&store, "open");
+        let closed = card(&store, "closed");
+        let anchor = card(&store, "anchor");
+        let (mut item, hash) = load_item(&store, &closed).unwrap();
+        item.todo.as_mut().unwrap().state = TodoState::Cancelled;
+        store
+            .write(
+                &DocPath::item(&closed),
+                &item.to_bytes(),
+                Expect::Hash(hash),
+                "setup",
+            )
+            .unwrap();
+        set_columns(&store, &["todo".into()], Expect::Any, "setup").unwrap();
+        let config = load_config(&store).unwrap().1;
+        move_card(
+            &store,
+            &Index::build(&store).unwrap(),
+            store.plan_head().unwrap(),
+            &anchor,
+            Some("todo"),
+            CardSlot::Rank(None),
+            Expect::Any,
+            &config,
+            "setup",
+        )
+        .unwrap();
+        let shown = Index::build(&store).unwrap();
+        let head = store.plan_head().unwrap();
+        std::fs::remove_file(store.dir().join(DocPath::item(&anchor).as_str())).unwrap();
+        let before = store.preview_snapshot().unwrap();
+        let attempt = |id| {
+            MoveIntent {
+                id,
+                column: Some("todo"),
+                slot: CardSlot::Before(anchor),
+                expect: Expect::Hash(shown.get(&id).unwrap().hash),
+                config,
+            }
+            .attempt(&store, Some(&shown), head, "move")
+            .unwrap()
+        };
+        // No head movement: only the old anchor Check can invalidate this first plan.
+        assert!(attempt(open).is_none());
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+        assert_eq!(attempt(closed).unwrap().path, DocPath::item(&closed));
+        let page = store
+            .changes_since(head, crate::limits::MAX_CHANGE_PAGE)
+            .unwrap();
+        assert_eq!(
+            page.changes.into_iter().map(|c| c.path).collect::<Vec<_>>(),
+            [DocPath::item(&closed), DocPath::events(&closed)]
+        );
     }
 
     #[test]

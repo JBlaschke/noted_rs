@@ -197,7 +197,10 @@ fn closed_cards_ignore_self_missing_and_impossible_slots_and_sort_by_updated() {
         (7, CardSlot::After(id(7)), "todo"),
     ] {
         let card = id(n);
-        edit(&s, card, |i| i.todo.as_mut().unwrap().rank = key("0000"));
+        edit(&s, card, |i| {
+            i.todo.as_mut().unwrap().rank = key("0000");
+            i.updated = jiff::Timestamp::UNIX_EPOCH;
+        });
         let old = item(&s, card);
         let log = bytes(&s, &DocPath::events(&card));
         let seen = Seen::new(&s);
@@ -357,6 +360,12 @@ fn tied_and_adjacent_keys_use_ids_or_refuse_without_rebalancing() {
     assert!(
         matches!(rejected(&s, || seen.drop(&s,id(2),Some("doing"),CardSlot::After(id(3)))),OpError::NoRank {before: Some(l), after: Some(r)} if (l,r)==(id(3),id(1)))
     );
+    seen.drop(&s, id(2), Some("doing"), CardSlot::Rank(key("A0")))
+        .unwrap();
+    let seen = Seen::new(&s);
+    seen.drop(&s, id(1), Some("doing"), CardSlot::Before(id(2)))
+        .unwrap();
+    assert_eq!(rank(&s, id(1)), key("A0"));
 }
 
 #[test]
@@ -488,6 +497,21 @@ fn board_init_places_legacy_cards_in_tree_order_with_one_event_and_is_idempotent
     assert_eq!(paths, returned);
     let (cfg, h) = ops::load_config(&s).unwrap();
     assert_eq!(cfg.schema, 2);
+    let done = seen.index.resolve("01M7Q2QA2T").unwrap();
+    let cancelled = seen.index.resolve("01M8XTP8BS").unwrap();
+    let board = Index::build(&s).unwrap().board(&cfg.board.columns);
+    assert_eq!(board.columns[0].label, None);
+    assert_eq!(board.columns[0].closed, [cancelled]);
+    assert_eq!(board.columns.last().unwrap().label.as_deref(), Some("done"));
+    assert_eq!(board.columns.last().unwrap().closed, [done]);
+    assert_eq!(
+        item(&s, done).todo.unwrap().derived_state(),
+        TodoState::Done
+    );
+    assert_eq!(
+        item(&s, cancelled).todo.unwrap().derived_state(),
+        TodoState::Cancelled
+    );
     let tables = "[board]\ncolumns = [\"todo\", \"doing\", \"blocked\", \"done\"]\n\n[labels.blocked]\ncolor = \"#d73a4a\"\ndescription = \"Waits for something outside\"\n\n[labels.doing]\ncolor = \"#fbca04\"\ndescription = \"In progress\"\n\n[labels.done]\ncolor = \"#0e8a16\"\ndescription = \"Finished\"\n\n[labels.todo]\ncolor = \"#c5def5\"\ndescription = \"Not started\"\n";
     assert!(
         String::from_utf8(bytes(&s, &DocPath::config()))
