@@ -1037,7 +1037,8 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
     `NotedEditor.mount(textarea, {vim, onSave, onQuit})`, colours as `var(--…)`, the `:`
     commands defined once, `langs.js` with the 18 rows of §5.7 in order (`markdown`, `md`,
     Java from `@codemirror/lang-java`, Lua from the `lua` legacy mode, `cuda`, `cu`, `cuh` as
-    aliases of `cpp`; Q11), one line per row as §3 says; `notices.mjs` from esbuild's
+    aliases of `cpp`; Q11), one line per row as §3 says, and the info-string rule of
+    `Lang::from_info` for the Markdown extension's fences; `notices.mjs` from esbuild's
     metafile, `bundled.txt`, and `licenses/two-face/` from the `.crate` of the locked version.
     Then `editor.js` with `.gz` and `.br`, `bundle.sha256`, `THIRD_PARTY_NOTICES`, the
     hash-pin test, `web-editor.yml`, and `Asset::{gzip, br}` with the six `ASSETS`, served
@@ -1127,12 +1128,18 @@ WP-101a) · After: WP-100 at `c98f404`
   `Cargo.toml` the two dependencies of §3 and the eight `opt-level = 3` overrides, and the
   member; their entries in `Cargo.lock` (`noted-highlight` and eleven registry packages); the
   scope table of `DESIGN.md` §5.7 (rows that two-face's grammars need)
-* Do: §5.7 in full (D32): the 18 languages and their aliases, fence info strings,
-  `LineState`, `DocState`, the budget and its fallback, and `max_line` as the caller passes it
-  (a line over it costs `max_line + 1`, is one Plain span and leaves the state as it was).
-  Nothing panics on any input.
+* Do: §5.7 in full (D32): the 18 languages and their aliases, fence info strings with the
+  Quarto and Pandoc forms (`{python}`, `{.python}`, `.python`, `{julia, echo=false}`),
+  `LineState`, `DocState` with fences after a list marker and the `>` count of the opener,
+  the `meta.paragraph.list` row of the scope table, a failing fence grammar plain to its
+  closing line, `Debug` for `LineState`, `DocState` and `Budget`, the budget and its fallback,
+  and `max_line` as the caller passes it (a line over it costs at most `max_line + 1`, is one
+  Plain span and leaves the state as it was, except a fence line, which opens or closes its
+  fence). Nothing panics on any input.
 * Accept: the case "Highlighting" of §11 in full; no test measures time. The report gives the
-  time for 2,000 lines and for 1 MiB in the dev profile, beside the spike's 0.86 s.
+  time for 2,000 lines and for 1 MiB in the dev profile, beside the spike's 0.86 s, and the
+  times of single long lines that §5.7 `Budget` quotes; it names the position of the
+  `meta.paragraph.list` row in the scope table.
 
 **WP-104 — Stage graph layout** · Tier **H** · wave 4 · After: WP-102b
 * Owns: `graph::layout` and `Layout::position` in `noted-core/src/graph.rs`,
@@ -1262,8 +1269,9 @@ WP-108a
 * Owns: `noted-tui/src/editor/highlight.rs`
 * Do: `HighlightCache` of §5.6 over `DocState`: it works up to the line asked for, keeps the
   unchanged start and end after an edit, stops where the state meets the stored one, spends
-  the budget per line (a line over `max_line` as a completed plain line at a bounded cost)
-  and checks the deadline between lines.
+  the budget per line (a line over `max_line` as a completed plain line at a bounded cost; a
+  fence line among them still changes the fence state) and checks the deadline between
+  lines, so the step bounds the lines begun and a draw highlights at most one line past it.
 * Accept: the case WP-108d of §11 "Editor core" in full, the line after a 150 KiB line
   reached and `behind()` false included; no test measures time.
 
@@ -1318,7 +1326,8 @@ After: the core, WP-103
 * Owns: `noted-server/src/render.rs`, `noted-server/assets/css/syntax.css`,
   `noted-server/tests/render.rs`; in the page modules other than `pages/{board,todos}.rs`,
   the lines that give a page its one `page_budget()`
-* Do: fenced code by `noted-highlight` within the page budget (§5.6 `render.rs`), one budget
+* Do: fenced code by `noted-highlight` within the page budget (§5.6 `render.rs`), its language
+  from `Lang::from_info` of the whole info string that pulldown-cmark gives, one budget
   for everything a page renders, the ammonia allowlist of §10.3, and `syntax.css` with the
   `--tok-*` tokens and `syn-*` classes of §5.7.
 * Accept: the case WP-110b of §11 "Dashboard" in full: among others one budget over body,
@@ -1559,7 +1568,11 @@ reach the ops too)
     retained v1.1 server's PUT included (§4.7 says it is possible and is a loss);
   * the merge laws on schema 2, and the merge-made cycle;
   * no op, form, key or command gets past the stage lock or writes labels without an event;
-  * the bulk ops and the board moves against interleaved writers.
+  * the bulk ops and the board moves against interleaved writers;
+  * measured in a release build, the one timing of this review: typing in the TUI editor in a
+    paragraph line of 4 KiB of Markdown (the time of one draw, which `HIGHLIGHT_STEP_TIME`
+    does not bound, DESIGN.md §5.6 `HighlightCache`); the report gives the times and whether
+    a draw is late enough to notice.
 * Accept: the findings file exists; every finding can be reproduced from its text.
 
 **WP-120 — Front-end review** · Tier **H** · second model · wave 12 · After: as WP-119; beside

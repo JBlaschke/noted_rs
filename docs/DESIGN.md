@@ -229,7 +229,7 @@ pages and the generated `/label-colors.css`, and `pages/preview.rs` answers `POS
 | `package-lock.json` | committed; `npm ci` installs from it |
 | `build.mjs` | esbuild: one IIFE, global `NotedEditor`, minified, targets `chrome110`, `firefox110`, `safari16`, `legalComments: "none"`, no source map; writes `crates/noted-server/assets/editor.js`, then `editor.js.gz` (Node `zlib`, gzip level 9) and `editor.js.br` (brotli quality 11), with fixed timestamps so the build is reproducible |
 | `src/editor.js` | the entry: `NotedEditor.mount(textarea, options)` (§10.3), the editor's look and its highlight style; every colour is a `var(--…)` of `base.css` or of the `--tok-*` tokens of `syntax.css` |
-| `src/langs.js` | the languages and their aliases, exactly the list of §5.7 in its order (`markdown` and `md` included, for a fenced block inside the text, and `java` and `lua`, Q11; the spike lacks them), as one line per row of the form `["NAME", ["ALIAS", …], LOADER],` so that a test without Node can read the names and aliases; Java from `@codemirror/lang-java`, Lua from the `lua` mode of `@codemirror/legacy-modes`, and `cuda`, `cu`, `cuh` as aliases of `cpp` |
+| `src/langs.js` | the languages and their aliases, exactly the list of §5.7 in its order (`markdown` and `md` included, for a fenced block inside the text, and `java` and `lua`, Q11; the spike lacks them), as one line per row of the form `["NAME", ["ALIAS", …], LOADER],` so that a test without Node can read the names and aliases, and the function that turns a fence's info string into a language by the rule of `Lang::from_info` (`{python}`, `{.python}`, `.python`, `{julia, echo=false}`), which the Markdown extension calls for each fence; Java from `@codemirror/lang-java`, Lua from the `lua` mode of `@codemirror/legacy-modes`, and `cuda`, `cu`, `cuh` as aliases of `cpp` |
 | `src/vim.js` | the vim extension and its commands `:w`, `:wq`, `:x`, `:q`, `:q!` (§10.3) |
 | `notices.mjs` | writes `bundled.txt`, one `name@version` line per package that has a file among the inputs of esbuild's metafile (sorted; build tools such as `esbuild` and the `@esbuild/*` platform packages are in the lockfile but not in it), then `THIRD_PARTY_NOTICES` from the licence files of exactly those packages, then the two-face syntax and theme licences from `licenses/two-face/` |
 | `bundled.txt` | committed; the list above |
@@ -2637,7 +2637,9 @@ pub async fn require_schema(State(state): State<AppState>, request: Request, nex
 // render.rs
 pub struct RenderCtx<'a> { .., pub budget: &'a std::cell::RefCell<noted_highlight::Budget> }
 pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String;    // unchanged signature;
-// a fenced block whose language resolves (§5.7) is written as
+// a fenced block whose language resolves (§5.7: `Lang::from_info` of the whole info string of
+// `CodeBlockKind::Fenced`, so `{python}` and `{julia, echo=false}` resolve as in the editor) is
+// written as
 // <pre class="syn-code"><code><span class="syn-KIND">…</span>…</code></pre>, its lines past the
 // budget as plain text in the same element (§5.7 "Budget and fallback"); a block without a known
 // language is <pre><code> as before. The ammonia allowlist gains exactly these classes (§10.3).
@@ -3163,11 +3165,14 @@ impl HighlightCache {
 // lines after the edit. It highlights again from the first changed line and stops at the first
 // line of that unchanged end whose incoming DocState equals the stored one; from there the
 // stored spans hold. Each line takes min(its length, max_line) plus one byte from the budget: a
-// line longer than max_line is a completed plain line (one Plain span, the DocState after it
-// is the one before it), so it costs at most max_line + 1, less than a fresh draw's budget
-// (HIGHLIGHT_MAX_BYTES), and the lines after it are reached. The deadline is checked between
-// lines: a slow line finishes, the next one waits for the next draw; so each draw with lines
-// left takes at least one, and the line asked for is reached after finitely many draws.
+// line longer than max_line is a completed plain line (one Plain span; the DocState after it
+// is the one before it, except that a fence line opens or closes its fence, §5.7), so it costs
+// at most max_line + 1, less than a fresh draw's budget (HIGHLIGHT_MAX_BYTES), and the lines
+// after it are reached. The deadline is checked between lines: a slow line finishes, the next
+// one waits for the next draw; so each draw with lines left takes at least one, and the line
+// asked for is reached after finitely many draws. HIGHLIGHT_STEP_TIME therefore bounds the
+// lines begun in a draw, not the time of one line: a draw highlights at most one line past its
+// deadline, which under the 4 KiB line limit can take tens of milliseconds (§5.7 `Budget`).
 // widgets/editor.rs maps a Pos to a cell by display width: a tab to the next multiple of four,
 // a control character as its two-cell caret form, a wide character two cells.
 ```
@@ -3178,7 +3183,9 @@ impl HighlightCache {
 
 The crate depends only on `syntect` and `two-face`; it takes text and returns token kinds. The
 syntax set (two-face, newline form) is loaded once, on first use. Nothing in it panics on any
-input: a grammar error leaves the rest of the block or document plain.
+input. A grammar error in `block` or `LineState` leaves the rest of that block plain. In
+`DocState` a fence whose grammar fails is plain up to its closing line, and Markdown goes on
+after it; only a failure of the Markdown state leaves the rest of the document plain.
 
 ```rust
 // lib.rs
@@ -3207,13 +3214,18 @@ pub const LANGUAGES: &[(&str, &[&str])];  // (name, aliases) of the table below,
 impl Lang {
     pub fn markdown() -> Lang;
     pub fn by_name(name: &str) -> Option<Lang>;   // a name or alias, ASCII case-insensitive
-    pub fn from_info(info: &str) -> Option<Lang>; // a fence's info string: its first word, up to
-                                                  // white space, `{` or `,`; None = plain
+    pub fn from_info(info: &str) -> Option<Lang>; // a fence's whole info string: after leading
+                                                  // white space one `{` and then one `.` are
+                                                  // skipped when present, and the language is
+                                                  // the word that follows, up to white space,
+                                                  // `{`, `}` or `,` (`rust`, `{python}`,
+                                                  // `{.python}`, `.python`, `{julia, echo=false}`);
+                                                  // then `by_name`; None = plain
     pub fn name(self) -> &'static str;
 }
 
 // line.rs
-pub struct LineState { /* syntect parse and scope state, or failed */ }   // Clone, PartialEq, Eq
+pub struct LineState { /* syntect parse and scope state, or failed */ }   // Clone, PartialEq, Eq, Debug
 impl LineState {
     pub fn new(lang: Lang, max_line: usize) -> LineState;
     pub fn line(&mut self, line: &str) -> Vec<Span>;   // one line without its line break; a line
@@ -3222,16 +3234,18 @@ impl LineState {
 }
 
 // doc.rs: a Markdown document whose fences hold other languages (the TUI editor)
-pub struct DocState { /* the Markdown LineState, the open fence and its LineState */ }   // Clone, PartialEq, Eq
+pub struct DocState { /* the Markdown LineState, the open fence and its LineState */ }   // Clone, PartialEq, Eq, Debug
 impl DocState {
     pub fn new(max_line: usize) -> DocState;
     pub fn line(&mut self, line: &str) -> Vec<Span>;   // a line longer than `max_line` bytes is one
-                                                       // Plain span and leaves the whole state as it
-                                                       // was: it opens and closes no fence
+                                                       // Plain span and costs at most max_line + 1;
+                                                       // it leaves the state as it was, except that
+                                                       // a fence line opens or closes its fence
+                                                       // ("Fences in a document")
 }
 
 // budget.rs
-pub struct Budget { /* bytes left, deadline */ }
+pub struct Budget { /* bytes left, deadline */ }   // Debug
 impl Budget {
     pub fn new(bytes: usize, time: std::time::Duration) -> Budget;   // the deadline is now + time
     pub fn bytes(bytes: usize) -> Budget;                            // no deadline; reads no clock (tests)
@@ -3239,7 +3253,12 @@ impl Budget {
                                                    // bytes or time are spent, and from then on
 }
 // The deadline is checked by `take`, between lines: it is not a pre-emption, and a slow line
-// finishes before the budget says no.
+// finishes before the budget says no. So a time budget bounds the lines begun, not the time of
+// one line. Measured in the dev profile under the 4 KiB line limit: a 4 KiB prose line of
+// Markdown 62–77 ms, a 3.8 KB line of minified JavaScript 55 ms, a pathological line up to
+// 0.7 s (4,000 backticks through `block` in Markdown; `DocState` reads that line as a fence in
+// 0.04 ms). The limit is not lowered and no timeout is added; WP-119 measures the editor's
+// case in a release build.
 ```
 
 **Languages.** One list for the server, the TUI and the browser editor (`tools/web-editor/src/
@@ -3290,19 +3309,36 @@ of it followed by `.` gives the kind. No match on any scope gives `Plain`. The r
 | `entity.name.function`, `support.function`, `variable.function` | Function |
 | `entity.other.attribute-name`, `support.type.property-name`, `variable.other.member`, `variable.other.property` | Property |
 | `entity.name.type`, `entity.name.class`, `entity.name.struct`, `entity.name.enum`, `entity.name.trait`, `entity.name.namespace`, `entity.name.tag`, `entity.other.inherited-class`, `support.type`, `support.class` | Type |
+| `meta.paragraph.list` | Plain |
 | `punctuation`, `markup.list` | Mark |
 
-The highlighting work package may add rows that two-face's grammars need and lists them here.
+A row whose kind is Plain ends the search like any other: the text of a Markdown list item is
+inside `meta.paragraph.list`, so it is plain, while its bullet or number
+(`punctuation.definition.list_item`, inside `markup.list`) is Mark; without that row all of
+a list item's text would be Mark. The highlighting work package may add rows that two-face's
+grammars need and lists them here.
 
-**Fences in a document** (`DocState`). A line whose text, after leading spaces and `>` quote
-markers, begins with three or more backticks or tildes opens a fence (a backtick fence's info
-string holds no backtick). Its info string gives the language (`Lang::from_info`). The lines up
-to the closing line (the same character at least as often, then only white space) are
-highlighted in that language, or plain when there is none. Both fence lines are `Mark`. After
-the closing line the Markdown state is the one from before the opening line. An unclosed fence
-runs to the end. The rule works by line, so in rare cases (a fence line inside an indented code
-block) the editor's colours differ from the rendered page; the text is never affected. Rendered
-Markdown (server and TUI preview) finds fences with pulldown-cmark and calls `block`.
+**Fences in a document** (`DocState`). On a line outside a fence, after leading spaces and `>`
+quote markers, one list marker (`-`, `+`, `*`, or 1 to 9 digits followed by `.` or `)`)
+followed by at least one space is skipped; when the text then begins with three or more
+backticks or tildes, the line opens a fence (a backtick fence's info string holds no backtick),
+so ``- ```rust`` opens one. Its info string gives the language (`Lang::from_info`). The lines up
+to the closing line are highlighted in that language, or plain when there is none. The closing
+line has, after leading spaces, exactly as many `>` markers as the opening line and then the
+same character at least as often, then only white space; no list marker is skipped on it. A
+line with fewer `>` markers than the opening line ends the fence before that line, which is
+then read as a line outside a fence. Both fence lines are `Mark`. After the closing line the
+Markdown state is the one from before the opening line. An unclosed fence runs to the end. A
+fence line is recognised from the start of the line whatever its length: an opening or closing
+line longer than `max_line` changes the fence state as above, is one Plain span and costs at
+most `max_line + 1`; any other line longer than `max_line` leaves the state as it was. The rule
+works by line, so in rare cases the editor's colours differ from the rendered page; the text is
+never affected. Known and accepted: a fence line inside an indented code block, and a fence line
+indented by four or more spaces, which opens a fence here where CommonMark reads indented code.
+Rendered Markdown (server and TUI preview) finds fences with pulldown-cmark and calls `block`
+with `Lang::from_info` of the whole info string that pulldown-cmark gives
+(`CodeBlockKind::Fenced`), so a page colours the same fences as the editor; an indented code
+block has no language and is not coloured.
 
 **Budget and fallback.** `HIGHLIGHT_MAX_BYTES` and `HIGHLIGHT_PAGE_TIME` bound one rendered page
 or preview: one budget for the page, shared by its body, stage texts and resource notes in the
@@ -4433,7 +4469,11 @@ keys are text.
   the old state is met again on an unchanged line, as §5.6 `HighlightCache` says, so typing at
   the top of a long text costs about one screen. A line over `HIGHLIGHT_MAX_LINE_BYTES` stays
   plain and costs that many bytes plus one, so the lines after it are reached and coloured
-  and the animation ends.
+  and the animation ends; a fence line among them still opens or closes its fence (§5.7).
+  `Shared::step_budget` bounds the lines a draw begins, not the time of one line: a draw
+  highlights at most one line past `HIGHLIGHT_STEP_TIME`, and one long line (a 4 KiB
+  paragraph line of Markdown takes tens of milliseconds in the dev profile) can make that
+  draw late. No timeout is added; WP-119 measures it in a release build.
 * **Bytes kept (D4).** The text is split into lines at LF. When there is at least one LF and
   every LF follows a CR, the line break is CR LF and the CRs are not part of the lines; else the
   break is LF and a CR stays in its line as a character. Whether the text ends with a break is
@@ -5251,7 +5291,9 @@ as a form post without JavaScript.
     `destroy()`, shows the textarea with the same text and keeps the focus. When the bundle
     cannot be loaded or mounted, the textarea stays and the switch reads "Editor not loaded".
   * **Look.** Markdown, fenced code in its language (the bundle's 18 languages and the aliases of
-    §5.7, `md` included, CUDA as C++; others plain),
+    §5.7, `md` included, CUDA as C++, the language taken from the info string by the rule of
+    `Lang::from_info`, so `{python}` is Python as on the rendered page; others plain), the text
+    of a list item plain and its bullet or number as a mark, as in §5.7,
     lines wrapped, no line numbers, the textarea's font: monospace 14 px, 16 px where the
     pointer is coarse. At least as high as the textarea's rows, it grows with the text up to
     70 % of the window's height and then scrolls. Every colour is a `var(--…)` of `base.css` or
@@ -5593,13 +5635,20 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     second run writes nothing.
 * **Highlighting** (WP-103; `noted-highlight/tests/`): the language list and its aliases
   (the 18 rows of §5.7 in order, `md` and `markdown` included, `java`, `lua`, and `cuda`,
-  `cu`, `cuh` resolving to `cpp`) are pinned; fence info strings resolve as §5.7 says; one
+  `cu`, `cuh` resolving to `cpp`) are pinned; fence info strings resolve as §5.7 says,
+  `{python}`, `{.python}`, `.python` and `{julia, echo=false}` included; one
   sample per language gives the kinds a snapshot pins; tokens from a resumed `LineState` equal
   those of a run from the start (proptest over split points); spans cover each line exactly;
   past the budget and over `max_line` the text is plain and complete, and a line over
-  `max_line` leaves the state as it was (a fence line over it opens no fence); `DocState` with open,
-  closed, unclosed, tilde, quoted, nested and slow fences; the scope table maps each row of
-  §5.7. `tests/profile.rs` (WP-103) checks the `opt-level = 3` overrides of §3. No test
+  `max_line` leaves the state as it was, except a fence line over it, which opens or closes
+  its fence and is charged at most `max_line + 1`; `DocState` with open, closed, unclosed,
+  tilde, quoted, nested and slow fences, a fence after a list marker (``- ```rust``,
+  ``1. ```rust``, ``10) ```rust``; ``-```rust`` without the space opens none), a closing line
+  with another number of `>` markers than the opener (no closer), a quoted fence ended by a
+  line with fewer `>` markers, a fence whose grammar fails (plain to its closing line,
+  Markdown after it) and a fence line indented by four spaces (opens a fence, as accepted);
+  `- text` gives Mark for `-` and Plain for `text`; `LineState`, `DocState` and `Budget`
+  implement `Debug`; the scope table maps each row of §5.7. `tests/profile.rs` (WP-103) checks the `opt-level = 3` overrides of §3. No test
   measures time.
 * **Editor core** (`noted-tui/src/editor/`, module tests; no terminal, store or clock):
   * WP-108a: `Buffer::new(t).text() == t` (proptest, CR, LF, CR LF, NUL, no final break);
@@ -5633,7 +5682,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     event drawn under two label definitions (one with a colour for the label: the pill has
     `l-NAME`; one without: the neutral pill);
   * WP-110b (`tests/render.rs`): the fences of N2 (`rust`, `sh`, `julia`, `toml` highlighted,
-    `nosuchlang` plain); past the page budget the rest of a block is plain inside the same
+    `nosuchlang` plain); a `{python}` and a `{julia, echo=false}` fence highlighted, and a fence
+    inside a list item; past the page budget the rest of a block is plain inside the same
     `pre.syn-code`, and one budget covers body, stage notes and resource notes; ammonia keeps
     `syn-code` and the `syn-*` classes and drops any other class that v1.1's allowlist does not
     keep (`a.broken` and the other v1.1 classes stay); the contrast test of §5.7 for
