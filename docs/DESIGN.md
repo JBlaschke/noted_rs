@@ -757,7 +757,8 @@ needs = ["okta", "slurm"]
   by its id where it has one (`StageKey`, §5.4).
 * Unlike an item, a workflow is checked strictly: an unknown or repeated id in `needs`, a stage
   that needs itself, a cycle, a repeated `id` or more than 32 needs make `Workflow::parse` fail
-  with `FormatError::Field` (key `stages[N].needs` or `stages[N].id`, N from 0). Such a file is
+  with `FormatError::Field` (key `stages[N].needs` or `stages[N].id`, N from 0). `workflow.rs`
+  checks this on the template's own ids; `graph` reads the stages of a todo and is not used. Such a file is
   in the first class of §4.2 (refused on every write and transfer). A merge never makes one: a
   merged workflow that `Workflow::parse` rejects, a cycle included, takes the remote bytes and
   parks the local ones (§7.3).
@@ -5042,8 +5043,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     lines holding `"`, `\`, `'`, `'''`, `"""`, a `+++` line (also CR LF), control characters, NUL
     and no final line break;
   * for any readable file, writing the parsed item is a fixed point, tested apart from model
-    equality: `["b", "b", "a"]` reads as it stands, `validate` says nothing of it (class 2),
-    `graph::diagnose` reports the repeat, and the bytes written are `["a", "b"]`;
+    equality: `["b", "b", "a"]` reads as it stands, `validate` says nothing of it (class 2;
+    `graph::diagnose` reports the repeat, a case of WP-102b), and the bytes written are
+    `["a", "b"]`;
   * the second `~~~markdown` block of §4.2 (the v1.2 item) parses, validates and is canonical;
     the first (v1.1) block keeps its test in `item_format.rs` unchanged;
   * byte fixtures for each value form of rule 7, an empty `needs` left out, the key order of
