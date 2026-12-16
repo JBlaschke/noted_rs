@@ -1,4 +1,5 @@
 //! Browser-style round trips through the real session, form and routing layers.
+use super::server;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -7,7 +8,7 @@ use axum::{
 };
 use dom_query::{Document, Selection};
 use noted_core::{Store, limits};
-use noted_server::{AppState, ServeConfig, router};
+use server::{AppState, ServeConfig, router};
 use std::{fs, path::Path};
 use tower::ServiceExt;
 
@@ -40,16 +41,20 @@ pub async fn text(response: Response) -> String {
 }
 impl Browser {
     pub async fn new() -> Self {
+        Self::with_tokens(vec![]).await
+    }
+    pub async fn with_tokens(tokens: Vec<server::config::TokenEntry>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         copy_tree(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/store-basic"),
             dir.path(),
         );
         let store = Store::open(dir.path()).unwrap();
-        let config = noted_server::ServerConfig {
-            users: vec![noted_server::config::UserEntry {
+        let config = server::ServerConfig {
+            tokens,
+            users: vec![server::config::UserEntry {
                 name: "fixture-editor".into(),
-                password_hash: noted_server::auth::hash_password("fake-fixture-password").unwrap(),
+                password_hash: server::auth::hash_password("fake-fixture-password").unwrap(),
             }],
             ..Default::default()
         };
@@ -196,5 +201,62 @@ impl Form {
             .nth(n)
             .expect("rendered input")
             .1 = value.into()
+    }
+}
+
+/// Exercises each pending handler through the signed-in frame and the native form boundary.
+pub async fn assert_placeholders(routes: &[(&str, &str, &str)]) {
+    let browser = Browser::new().await;
+    let csrf = browser
+        .chapter_item()
+        .await
+        .select("input[name=csrf]")
+        .attr("value")
+        .unwrap()
+        .to_string();
+    for &(method, path, heading) in routes {
+        let request = || {
+            Request::builder()
+                .uri(path)
+                .method(method)
+                .header("host", "localhost")
+        };
+        let anonymous = browser
+            .app
+            .clone()
+            .oneshot(request().body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            anonymous.status(),
+            if method == "GET" { 303 } else { 401 },
+            "{path}"
+        );
+        let response = if method == "GET" {
+            browser
+                .app
+                .clone()
+                .oneshot(
+                    request()
+                        .header("cookie", &browser.cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        } else {
+            let mut form = Form {
+                action: path.into(),
+                fields: vec![],
+            };
+            browser.post(&form, 403, false).await;
+            form.fields.push(("csrf".into(), csrf.clone()));
+            browser.post(&form, 501, false).await
+        };
+        assert_eq!(response.status(), 501, "{path}");
+        let page = Document::from(text(response).await);
+        assert_eq!(page.select("main h1").text().as_ref(), heading);
+        assert!(page.select("main").text().contains("not implemented"));
+        assert!(page.select("form[action='/logout']").exists());
     }
 }

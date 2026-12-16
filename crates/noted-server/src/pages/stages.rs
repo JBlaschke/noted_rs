@@ -525,3 +525,16 @@ pub async fn text_form(
         state.dashboard(),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn stage_placeholders_use_native_session_and_csrf() {
+        crate::app::dashboard_forms::assert_placeholders(&[(
+            "GET",
+            "/items/id/stages/sid/text",
+            "Stage text",
+        )])
+        .await;
+    }
+}

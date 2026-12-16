@@ -1,8 +1,11 @@
 //! Classification and the completed-card window of the board.
+use noted_server as server;
+pub mod dashboard_forms;
 use axum::{
     body::{Body, to_bytes},
     http::Request,
 };
+use dashboard_forms::Browser;
 use dom_query::Document;
 use noted_core::{DocPath, Expect, Index, ItemId, Store, TodoState, limits};
 use noted_server::{
@@ -127,9 +130,6 @@ async fn done_column_lists_twenty_newest_and_links_to_full_count() {
     );
 }
 
-pub mod dashboard_forms;
-use dashboard_forms::Browser;
-
 #[tokio::test]
 async fn board_columns_metadata_filters_and_options() {
     let browser = Browser::new().await;
@@ -213,92 +213,4 @@ async fn board_columns_metadata_filters_and_options() {
             .contains("1 child · subtree 1/4")
     );
     assert!(!list.select("select[name=status]").exists());
-}
-
-#[tokio::test]
-async fn new_dashboard_routes_use_native_session_and_csrf() {
-    use dashboard_forms::{Form, text};
-
-    let browser = Browser::new().await;
-    let item = browser.chapter_item().await;
-    let csrf = item
-        .select("input[name=csrf]")
-        .attr("value")
-        .unwrap()
-        .to_string();
-    assert_eq!(item.select("[data-child-items]#child-items").length(), 1);
-    for (method, path, heading) in [
-        ("GET", "/labels", "Labels"),
-        ("GET", "/labels/slurm", "Label"),
-        ("GET", "/label-colors.css", "Label colors"),
-        ("GET", "/items/id/stages/sid/text", "Stage text"),
-        ("GET", "/items/id/resources/rid/note", "Resource note"),
-        ("POST", "/items/id/card", "Move card"),
-        ("POST", "/board/init", "Initialize board"),
-        ("POST", "/board/columns", "Board columns"),
-        ("POST", "/labels", "Define label"),
-        ("POST", "/labels/slurm", "Edit label"),
-        ("POST", "/items/id/labels", "Set labels"),
-        ("POST", "/items/id/resources/rid/note", "Resource note"),
-        ("POST", "/preview", "Preview"),
-        ("POST", "/workflows/simple/stages", "Workflow stages"),
-    ] {
-        let request = || {
-            Request::builder()
-                .uri(path)
-                .method(method)
-                .header("host", "localhost")
-        };
-        let anonymous = browser
-            .app
-            .clone()
-            .oneshot(request().body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(
-            anonymous.status(),
-            if method == "GET" { 303 } else { 401 },
-            "{path}"
-        );
-        let response = if method == "GET" {
-            browser
-                .app
-                .clone()
-                .oneshot(
-                    request()
-                        .header("cookie", &browser.cookie)
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap()
-        } else {
-            let mut form = Form {
-                action: path.into(),
-                fields: vec![],
-            };
-            browser.post(&form, 403, false).await;
-            form.fields.push(("csrf".into(), csrf.clone()));
-            browser.post(&form, 501, false).await
-        };
-        assert_eq!(response.status(), 501, "{path}");
-        let page = Document::from(text(response).await);
-        assert_eq!(page.select("main h1").text().as_ref(), heading);
-        assert!(page.select("main").text().contains("not implemented"));
-        assert!(page.select("form[action='/logout']").exists());
-    }
-    for cookie in [None, Some(&browser.cookie)] {
-        let mut request = Request::get("/api/v1/info").header("host", "localhost");
-        if let Some(cookie) = cookie {
-            request = request.header("cookie", cookie);
-        }
-        let response = browser
-            .app
-            .clone()
-            .oneshot(request.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 401);
-        assert_eq!(response.headers()["content-type"], "application/json");
-    }
 }

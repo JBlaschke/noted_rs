@@ -121,3 +121,19 @@ pub async fn set_labels(
         state.dashboard(),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn labels_placeholders_use_native_session_and_csrf() {
+        crate::app::dashboard_forms::assert_placeholders(&[
+            ("GET", "/labels", "Labels"),
+            ("GET", "/labels/slurm", "Label"),
+            ("GET", "/label-colors.css", "Label colors"),
+            ("POST", "/labels", "Define label"),
+            ("POST", "/labels/slurm", "Edit label"),
+            ("POST", "/items/id/labels", "Set labels"),
+        ])
+        .await;
+    }
+}

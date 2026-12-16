@@ -1334,3 +1334,31 @@ pub async fn set_note(
         state.dashboard(),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn resource_note_placeholders_use_native_session_and_csrf() {
+        crate::app::dashboard_forms::assert_placeholders(&[
+            ("GET", "/items/id/resources/rid/note", "Resource note"),
+            ("POST", "/items/id/resources/rid/note", "Resource note"),
+        ])
+        .await;
+    }
+
+    #[tokio::test]
+    async fn stage_query_keeps_the_child_items_fragment_on_the_actual_list() {
+        let browser = crate::app::dashboard_forms::Browser::new().await;
+        let page = browser
+            .get("/items/01M9SY6DNVZS8JAG15ZS5YMNRZ?stage=k3f9qz")
+            .await;
+        let children = page.select("#child-items");
+        assert_eq!(children.length(), 1);
+        assert!(children.is("[data-child-items]"));
+        assert!(
+            children
+                .select("a[href='/items/01M9SZEPVB79946KQNSEW3Y8Y4']")
+                .exists()
+        );
+    }
+}

@@ -494,8 +494,52 @@ pub async fn healthz(State(state): State<AppState>) -> Response {
     axum::Json(serde_json::json!({"seq": seq})).into_response()
 }
 
+// The page-module tests and integration binaries drive the same signed-in browser.
+#[cfg(test)]
+use crate as server;
+#[cfg(test)]
+#[path = "../tests/dashboard_forms/mod.rs"]
+pub mod dashboard_forms;
+
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn api_identity_is_independent_of_the_page_session() {
+        use super::dashboard_forms::{Browser, text};
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+        let browser = Browser::with_tokens(vec![crate::config::TokenEntry {
+            name: "fixture-device".into(),
+            sha256: noted_core::Hash::of(b"fake-device-token").to_string(),
+        }])
+        .await;
+        for cookie in [None, Some(&browser.cookie)] {
+            for bearer in [false, true] {
+                let mut request = Request::get("/api/v1/info").header("host", "localhost");
+                if let Some(cookie) = cookie {
+                    request = request.header("cookie", cookie);
+                }
+                if bearer {
+                    request = request.header("authorization", "Bearer fake-device-token");
+                }
+                let response = browser
+                    .app
+                    .clone()
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), if bearer { 200 } else { 401 });
+                assert_eq!(response.headers()["content-type"], "application/json");
+                let body: serde_json::Value = serde_json::from_str(&text(response).await).unwrap();
+                if bearer {
+                    assert_eq!(body["schema"], 1);
+                } else {
+                    assert_eq!(body["error"]["code"], "unauthorized");
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn index_watermark_tracks_the_scan_across_an_intervening_update() {
         use super::*;

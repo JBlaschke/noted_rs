@@ -192,3 +192,16 @@ pub async fn columns(
         state.dashboard(),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn board_placeholders_use_native_session_and_csrf() {
+        crate::app::dashboard_forms::assert_placeholders(&[
+            ("POST", "/items/id/card", "Move card"),
+            ("POST", "/board/init", "Initialize board"),
+            ("POST", "/board/columns", "Board columns"),
+        ])
+        .await;
+    }
+}

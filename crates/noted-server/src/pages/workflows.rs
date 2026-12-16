@@ -401,3 +401,16 @@ pub async fn edit_stages(
         state.dashboard(),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn workflow_placeholders_use_native_session_and_csrf() {
+        crate::app::dashboard_forms::assert_placeholders(&[(
+            "POST",
+            "/workflows/simple/stages",
+            "Workflow stages",
+        )])
+        .await;
+    }
+}

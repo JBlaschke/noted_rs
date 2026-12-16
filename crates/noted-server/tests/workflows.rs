@@ -1,3 +1,4 @@
+use noted_server as server;
 pub mod dashboard_forms;
 use axum::http::header;
 use dashboard_forms::{Browser, Form, text};

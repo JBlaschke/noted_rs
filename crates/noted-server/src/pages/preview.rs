@@ -37,3 +37,11 @@ pub async fn preview(
         state.dashboard(),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn preview_placeholders_use_native_session_and_csrf() {
+        crate::app::dashboard_forms::assert_placeholders(&[("POST", "/preview", "Preview")]).await;
+    }
+}
