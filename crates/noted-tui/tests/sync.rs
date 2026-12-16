@@ -177,6 +177,10 @@ fn sync_hints_follow_the_selected_row() {
             .to_string()
     };
     let check_help = |state: &State, can_open: bool| {
+        let options = palette_entries(state);
+        for action in ["open", "restore the parked version"] {
+            assert_eq!(options.iter().any(|entry| entry == action), can_open);
+        }
         let mut state = state.clone();
         update(&mut state, ch('?'));
         let help = render_to_string(&state, 100, 64);
@@ -203,6 +207,40 @@ fn sync_hints_follow_the_selected_row() {
     fake.send(&mut state, key(KeyCode::Down));
     assert_eq!(hints(&state), "u sync · esc back · ? help");
     check_help(&state, false);
+}
+
+fn palette_entries(state: &State) -> Vec<String> {
+    use noted_tui::widgets::prompt::{Prompt, PromptKind};
+    let PromptKind::Choice { options, .. } = Prompt::palette(state).kind else {
+        panic!("expected the command palette");
+    };
+    options
+}
+
+#[test]
+fn other_view_palettes_keep_their_executable_entries() {
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let root = state.shared.index.roots()[0];
+    for msg in [
+        Msg::Go(ViewId::Tree),
+        Msg::Go(ViewId::Todos),
+        Msg::OpenItem(root),
+        Msg::Go(ViewId::Search),
+    ] {
+        drive(&mut state, &store, [msg]);
+        let expected: Vec<_> = noted_tui::keymap::bindings_for(state.view)
+            .into_iter()
+            .filter(|binding| {
+                state.view != ViewId::Search
+                    || binding
+                        .keys
+                        .split_whitespace()
+                        .any(|key| key.len() > 1 && key != "Space")
+            })
+            .map(|binding| binding.help)
+            .collect();
+        assert_eq!(palette_entries(&state), expected, "{:?}", state.view);
+    }
 }
 
 #[test]
