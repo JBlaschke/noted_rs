@@ -288,6 +288,9 @@ and `two-face` in `[workspace.dependencies]`, the eight overrides below, their l
 and `tests/profile.rs`; the editor's buffer package wrote `editor/{buffer,history}.rs`, an
 `editor/mod.rs` that declares only those two, the line `pub mod editor;` of the TUI's `lib.rs`
 and `EDITOR_HISTORY_STEPS` and `EDITOR_HISTORY_BYTES` in `limits`.
+WP-108b also started early: the skeleton base includes its motions at `9fabbb3`.
+Integrate the reviewed motions (including `f488fb2`) before merging the skeleton;
+keep the real module and its tests. §5.6 gives the reviewed declarations.
 **Changed (v1.1):** WP-80 adds `pages/board.rs` and the `assets/css/` files, WP-85 adds
 `views/editor.rs` and `widgets/markdown.rs`, each as a declared stub for the work package that
 fills it in. **Changed (v1.2):** the skeleton adds every file marked v1.2 above as a declared
@@ -3177,17 +3180,28 @@ impl Buffer {
                                                              // one buffer
 }
 pub fn normalize_paste(text: &str) -> std::borrow::Cow<'_, str>;   // CR LF and lone CR become LF
-// editor/motion.rs
+// editor/motion.rs: the rules are §9 "Motions and ranges"
 pub enum Motion { Left, Right, Up, Down, WordNext, WordBack, WordEnd, LineStart, FirstNonBlank, LineEnd,
-                  FirstLine, LastLine, Line(usize), SearchNext, SearchPrev }   // Copy
+                  FirstLine, LastLine, Line(usize), SearchNext, SearchPrev }   // Copy; Line(n) is 1-based (nG)
 pub enum TextObject { InnerWord, AWord, InnerQuote(char), InnerParen, InnerParagraph }   // Copy
-pub struct Range { pub from: Pos, pub to: Pos, pub linewise: bool }   // `to` exclusive
+pub struct Range { pub from: Pos, pub to: Pos, pub lines: Option<(usize, usize)> }   // Copy; `to` exclusive;
+                                                             // `lines`: for a linewise range its first and
+                                                             // last selected line, else None
+impl Range { pub fn linewise(&self) -> bool; }               // lines.is_some()
 pub fn motion(buffer: &Buffer, at: Pos, motion: Motion, count: usize, search: Option<&str>) -> Pos;
-pub fn range(buffer: &Buffer, at: Pos, motion: Motion, count: usize, search: Option<&str>) -> Range;   // vim's exclusive and inclusive rules
-pub fn object(buffer: &Buffer, at: Pos, object: TextObject) -> Option<Range>;
+                                                             // an insertion position (a line's end included)
+pub fn range(buffer: &Buffer, at: Pos, motion: Motion, count: usize, search: Option<&str>) -> Range;
+                                                             // ordered; vim's exclusive and inclusive rules
+pub fn object(buffer: &Buffer, at: Pos, object: TextObject) -> Option<Range>;   // None: no such object here
+pub fn display_col(buffer: &Buffer, at: Pos) -> usize;       // the first cell of `at` (clamped), from 0; linear
+                                                             // in the line
+pub fn at_display_col(buffer: &Buffer, line: usize, wanted: usize) -> Pos;   // on `line` (clamped) the character
+                                                             // that covers cell `wanted`, or the line's end past it
+pub fn normal_pos(buffer: &Buffer, at: Pos) -> Pos;          // Normal mode's resting place: `at` clamped, and on a
+                                                             // non-empty line's end its last character
 // Motions step through lines by `Buffer::line` and through a line by char boundaries; display
-// width (the column that `j` and `k` keep, a tab, a wide character) is the motions' and the
-// widget's, never the buffer's. A count makes one range: `1000dd` is one `Range` and one
+// width (§9 "Motions and ranges": per character, the same in the widget) is the motions' and
+// the widget's, never the buffer's. A count makes one range: `1000dd` is one `Range` and one
 // `History::edit`.
 // editor/history.rs
 pub struct History { /* groups of replacements, bounded by limits::EDITOR_HISTORY_* */ }   // Default (those bounds), Clone, Debug
@@ -4591,8 +4605,9 @@ keys are text.
   elsewhere` when the stored one changed after the editor loaded it. The bottom border shows,
   right-aligned and dim, `Editor::status` (`NORMAL`, `NORMAL 2d` while a count or an operator is
   pending, `INSERT`, `VISUAL`, `V-LINE`; nothing without vim) and the line and column, 1-based,
-  the column in characters (`6:9`). Lines wrap between words by display width; `j`/`k` move by
-  text line. A tab is drawn as spaces to the next multiple of four; another control character,
+  the column in characters (`6:9`). Lines wrap between words by display width, per character
+  as "Motions and ranges" below says; `j`/`k` move by text line. A tab is drawn as spaces
+  to the next multiple of four; another control character,
   a CR kept inside a line included, as its caret form (`^M`, `^@`), dim.
 * **Highlighting (D32).** The text is Markdown: `HighlightCache` colours it by `Theme::syntax`
   with `DocState`, fenced code in its language (§5.7). Each draw goes on from the first line
@@ -4642,23 +4657,23 @@ This is the least set of D34, and all of it works with counts:
 
 | Mode | Keys | What they do |
 |---|---|---|
-| Normal | `h` `j` `k` `l`, arrows | left, down, up, right; `h` and `l` stay in the line |
-| | `w` `b` `e` | next word start, previous word start, word end; a word is a run of letters, digits and `_`, or a run of other non-blank characters |
+| Normal | `h` `j` `k` `l`, arrows | left, down, up, right; `h` and `l` stay in the line; `j` and `k` keep the wanted column |
+| | `w` `b` `e` | next word start, previous word start, word end; a word is a run of letters, digits and `_`, or a run of other non-blank characters; an empty line is a stop for `w` and `b` |
 | | `0` `^` `$`, `Home` `End` | line start, first non-blank character, line end |
-| | `gg` `G`, N`G` | first line, last line (the empty line after a final break included), line N |
+| | `gg` `G`, N`G` | first line, last line (the empty line after a final break included), line N, each at its first non-blank character |
 | | `PgUp` `PgDn` | a page up or down |
 | | `1`–`9`, then digits | a count for the motion or command that follows |
 | | `i` `a` `I` `A` `o` `O` | Insert before the cursor, after it, at the first non-blank, at the line end, on a new line below, above; `o` on the last line adds a break at its end and a line after it, also when the last line is empty |
 | | `x` | delete the character under the cursor |
 | | `dd` `cc` `yy` | delete, change, yank whole lines; N`dd` is one range and one change; `dd` on the last line removes it with the break before it, and on the only line empties it |
 | | `D` `C` | as `d$`, `c$` |
-| | `d` `c` `y` + motion | delete, change or yank over the motion (`dw`, `d$`, `c2w`, `dG`, `d/word`); `cw` acts as `ce`, as in vim |
-| | `d` `c` `y` + object | `iw` the word, `aw` the word with its following blanks; `i"`, `i'`, `` i` `` inside quotes on the line; `i(`, `i)`, `ib` inside parentheses, across lines; `ip` the paragraph |
+| | `d` `c` `y` + motion | delete, change or yank over the motion (`dw`, `d$`, `c2w`, `dG`, `d/word`); `cw` is `ce` on a non-blank and the range of `w` on a blank, as in vim; with `j` or `k` that cannot move (`dj` on the last line, `dk` on the first) nothing happens |
+| | `d` `c` `y` + object | `iw` the word (on blanks the blanks), `aw` the word with its following blanks; `i"`, `i'`, `` i` `` inside quotes on the line; `i(`, `i)`, `ib` inside parentheses, across lines; `ip` the paragraph (the rules below) |
 | | `p` `P` | put the register after or before the cursor; whole lines go below or above, as one insertion: below a line, a break at its end and then the lines; above, the lines each followed by a break at its start |
 | | `u` `Ctrl-R` | undo, redo |
 | | `.` | repeat the last change with its inserted text; a new count replaces its count |
 | | `v` `V` | Visual, Visual line |
-| | `/` text `Enter` | search forward, plain text, case-sensitive, wrapping at the end; `n` `N` next, previous |
+| | `/` text `Enter` | search forward for the literal text, case-sensitive, from beyond the cursor, wrapping at the end; `n` `N` next, previous |
 | | `:` | the command line, shown in the hint row: `:w` save, `:q` leave, `:wq` and `:x` save and leave, `:q!` leave without saving; `Esc` cancels; another command gives `not an editor command: …` |
 | | `Esc` | clears a pending count or operator; nothing else |
 | Insert | text, `Enter`, `Tab`, `Backspace`, `Delete`, arrows, `Home`, `End`, `PgUp`, `PgDn` | as usual; `Tab` inserts spaces to the next multiple of four, as in v1.1 |
@@ -4674,6 +4689,66 @@ This is the least set of D34, and all of it works with counts:
 A key that the table does not give a meaning in Normal or Visual mode does nothing and clears
 what is pending. `:q` with text that differs from the stored text writes nothing and says
 `unsaved changes · :w saves · :q! discards`; `:q!` leaves at once and the text is gone.
+
+**Motions and ranges** (`editor/motion.rs`, WP-108b, and the grammar, WP-108c). The rules of
+the table above, stated once:
+
+* **Positions and counts.** A motion gives an insertion position, which may be a line's end;
+  in Normal and Visual mode the cursor then rests at `normal_pos` (on a non-empty line's end,
+  its last character). A count of 0 is 1, and a count is clamped to the text: a motion goes
+  as far as the text allows (`100j` to the last line, `9w` before the last word to the
+  text's end), and a search counts on around the wrap.
+* **The wanted column.** Over consecutive vertical moves (`j`, `k`, the arrows, `PgUp`,
+  `PgDn`) the editor keeps the display column the first of them started from and places the
+  cursor with `at_display_col`; any other motion or edit sets it anew. After `$` it is the
+  line's end, so each `j` then goes to the end of its line.
+* **Widths** are per character: `unicode-width` of each `char` (0 for a combining or
+  zero-width character), a tab to the next multiple of 4 counted from the start of the line,
+  another control character two cells (its caret form). The editor widget (§9 "Editor",
+  WP-116a) draws and places the cursor by the same rule, so the wanted column does not drift.
+* **Words.** A line break is a blank between words. An empty line is a stop for `w` and `b`;
+  `e` passes it.
+* **Exclusive and inclusive.** `e` and `$` are inclusive: the character at the end is in the
+  range. `h`, `l`, `w`, `b`, `0`, `^` and the searches are exclusive. An exclusive range
+  whose end is at column 0 of a later line than its start ends at the end of the line before
+  instead, and is linewise when it starts at or before the first non-blank character of its
+  line (vim's rule).
+  For an operator's `w`, if the **last counted step** crosses a break, stop at the end of
+  the line that step started on (so `dw` on its last word does not join lines); from an
+  empty line stop at the next line's start, then apply the column-0 rule above.
+* **Linewise ranges.** Vertical and line-jump motions (`j`, `k`, `gg`, `G`, N`G`) are
+  linewise, as are `dd`, `cc`, `yy`, `ip` and Visual line. A linewise range runs from the
+  start of its first line to the start of the line after its last, so it holds the break
+  after its last line; when its last line is the text's last, it holds the break before its
+  first line instead (none when it starts at line 0). It is deleted with one `History::edit`
+  over `from..to`, and `lines` names its first and last line for the register.
+* **The grammar's rules.** `cw` on a non-blank is `ce`, on a blank the range of `w`. An
+  operator with `j` or `k` that cannot move does nothing (`range` itself gives the one line).
+* **Objects.** `iw` on a blank is the run of blanks; `aw` on a word is the word and the blanks
+  after it, or, when none follow, the blanks before it; `aw` on blanks is the blanks and the
+  word after them. On an empty line both are `None`, and the operator does nothing. A quote
+  object needs an enclosing pair on the cursor's line, the quotes paired from the line's
+  start; ignore a delimiter immediately preceded by an **odd** run of backslashes (an even
+  run leaves it a delimiter). The cursor may be on either quote. A parenthesis
+  object takes the innermost pair around the cursor, or the one whose `(` is under it,
+  nesting across lines; a pair ahead of the cursor is not looked for. A blank line is an
+  empty or white-space-only line; a paragraph is a run of non-blank lines, and `ip` on a
+  blank line is the run of blank lines.
+* **Search** is literal and case-sensitive, starts beyond the cursor (before it for `N`),
+  wraps at the end, and counts overlapping matches each. A search with no pattern, an empty
+  one, one that holds a line break or one that does not occur leaves the cursor where it is.
+
+**Differences from vim, recorded** (the review of WP-108b, compared with nvim 0.13):
+
+* a blank line is empty or white space only, as Markdown has it (vim: empty only);
+* counts are clamped to the text, never refused;
+* `i(` and `ib` do not look ahead on the line for a pair after the cursor;
+* overlapping matches of a search count each;
+* on a wanted column inside a tab or a wide character, the cursor is on that character;
+* `de`, `ye` and `ce` all use the same characterwise `WordEnd` range. On the `b` in
+  `a\nb\n` it covers `b\n` with `lines = None`. Neovim can promote **delete** here to a
+  linewise register. We deliberately keep the common range and register kind; an EOF `e`
+  does not silently change a subsequent put into a whole-line put.
 
 **Without vim** (`[ui] vim = false`). The editor is always in Insert mode and has the keys of
 v1.1 (`ratatui-textarea`'s defaults):
@@ -5856,13 +5931,19 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * WP-108b: every motion, range and text object of the vim table, with counts, on text with
     wide characters, tabs and control characters (cursor to cell by display width), and on a
     text whose last line is the empty line after a final break; a count of 1000 gives one
-    range;
+    range. Check both ordered ends and inclusive `lines`, including identical deletion bounds
+    for different line selections at EOF. Cover the column-0 and counted last-word exceptions,
+    empty-line stops, `aw` on trailing blanks into the next word, odd/even escapes, blank
+    paragraphs, nested parentheses, clamped counts and overlapping literal search both ways;
   * WP-108c: a table-driven test with a row for every entry of both key tables of §9 (start
     text and cursor, keys, expected text, cursor, mode and register), with rows for `G`, `dd`,
     `o` and `p` on the empty last line, `1000dd` undone by one `u`, a movement that ends a run
     without vim (real keys), and `.` after its group was dropped from the history: operators over motions,
     `.`, Visual, search, the `:` commands, digits as counts and as text; `Editor::key` with a
-    page of 10 and of 30 rows moves by that page;
+    page of 10 and of 30 rows moves by that page. Drive `cw` on blanks and on a word, `dj`/`dk`
+    at their limits (no edit, register or history change), EOF linewise yank/delete and put
+    using `lines`, and `de`/`ye`/`ce` on the `b` in `a\nb\n` (characterwise register `b\n`).
+    Check the wanted cell across a short line and back, and `$` then consecutive vertical moves;
   * WP-108d: `HighlightCache` after any edit equals a fresh run (proptest); an edit near the
     top re-highlights only to the met state (counted in lines, not time); `behind()` after a
     `None`; a line over `max_line` is plain. A text of 900 KiB with a line of 150 KiB placed
@@ -6029,7 +6110,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     step budget the lines not reached are plain and `animating()` is true until they are, and
     a nested fence is drawn as `DocState` reads it;
     vim scripts beside the old ones; `:` and `Ctrl-P` in the editor open no command section (§9);
-    snapshots at 100×30 and 50×20;
+    snapshots at 100×30 and 50×20; compare drawn cursor cells with the motions' display columns
+    on a wrapped line with a tab, a control, a wide character and a combining mark;
   * WP-116b: a stale save of an `Id`
     target finds the stage again, also when two stages with empty descriptions exchanged rows
     elsewhere (the text goes to the stage with that id, not to the row), of an `Id` whose

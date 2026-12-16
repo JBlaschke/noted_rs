@@ -73,7 +73,8 @@ M8  WP-61 → WP-80 → WP-81 | WP-82 | WP-83 → WP-84
     WP-61 → WP-91   (the fix for the first hosted CI run; independent of the rework)
 M9  WP-103 | WP-108a, started ahead of the skeleton from WP-100 at `c98f404`, merged before WP-101a
     WP-89 → WP-100 → WP-101a → WP-101b | WP-101c
-    WP-101a … WP-101c (the skeleton) → WP-102a | WP-102b | WP-108b | WP-108d
+    WP-108b started early after WP-108a; integrate its reviewed motions before merging WP-101a
+    WP-101a … WP-101c (the skeleton) → WP-102a | WP-102b | WP-108d
     WP-102a + WP-102b → WP-102c | WP-105
     WP-102b → WP-104
     WP-102a → WP-106a
@@ -106,11 +107,10 @@ M9  WP-103 | WP-108a, started ahead of the skeleton from WP-100 at `c98f404`, me
 * M9 runs in these waves. A wave starts when the one before it is merged; at most four WPs run
   at once; the WPs of one wave own disjoint files; and two H WPs of one wave that change
   `DESIGN.md` change different sections:
-  0. before the waves, ahead of the skeleton: WP-103 and WP-108a (merged before WP-101a; a
-     WP-108b that starts ahead joins them, otherwise it is in wave 3);
+  0. ahead of the skeleton: WP-103 and WP-108a, then WP-108b's early motions (see its handoff);
   1. WP-101a alone (the manifests, the lockfile, the crates, the modules and every declaration);
   2. WP-101b | WP-101c;
-  3. WP-102a | WP-102b | WP-108b | WP-108d;
+  3. WP-102a | WP-102b | WP-108d;
   4. WP-102c | WP-104 | WP-105 | WP-106a;
   5. WP-106b | WP-107a | WP-107b | WP-107c; after this wave the core is merged (the core is
      WP-102a … WP-107c but WP-106c, which no front end needs);
@@ -129,7 +129,7 @@ M9  WP-103 | WP-108a, started ahead of the skeleton from WP-100 at `c98f404`, me
   `noted-server/src/api.rs` (101b, 106b), `tests/fixtures/store-v12/` (101c, 102a), the
   fixtures README (101c, 122), the TUI's `app.rs` (101b, 111a, 111b, 111c, 116a, 116b),
   `tests/architecture.rs` and the snapshots (111a, 111b, 111c, then the views),
-  `editor/mod.rs` (101a, 108c; 108b's one line when it starts ahead), `views/editor.rs` and
+  `editor/mod.rs` (108b's module line, then 101a, 108c), `views/editor.rs` and
   `tests/editor.rs` (111a … 111c, 116a, 116b), `pages/layout.rs` (101b, 110a, 118a), the
   server's page modules and tests (101b, 110a, 110b, then the page WPs),
   `assets/css/item.css` (101c, 113b), `crates/noted/src/main.rs` (101b, 109b), `skeleton.rs`
@@ -137,8 +137,9 @@ M9  WP-103 | WP-108a, started ahead of the skeleton from WP-100 at `c98f404`, me
   (101b, 109b) and the README (101b, 109a, 109b, 122). The disjointness was checked
   mechanically: each WP's "Owns" line, with its allowances for forced lines, expanded to paths
   (braces expanded, snapshot prefixes matched against `git ls-files`, new files added by name),
-  and the paths of every pair of WPs in one wave intersected: 40 WPs in 14 waves (WP-103 and
-  WP-108a ahead of them), 48 pairs, none shares a path. The orchestrator
+  and the paths of every pair of WPs in one wave intersected: in the original wave plan,
+  48 pairs, none shares a path. Starting WP-108b early removes its three wave-3 pairs;
+  its module line precedes WP-101a, and its review fixes touch only `motion.rs`. The orchestrator
   runs the same check again when it changes a wave and on the split of WP-121.
 
 | Milestone | Demonstration |
@@ -778,8 +779,8 @@ replace the three rules of M8 for every WP of this milestone:
   and a WP starts on a base that holds every WP of the waves before it. "After" in a WP's
   header names what it builds on; the wave there is when it runs. WP-103 and WP-108a were
   started ahead of the skeleton from the contract at `c98f404` and are merged before WP-101a
-  (WP-108b may join them, see its entry). Then the skeleton runs; then the core (WP-102a …
-  WP-107c but WP-106c), with the rest of the pure TUI editor core (WP-108b … WP-108d) beside
+  (the early WP-108b handoff is below). Then the skeleton runs; then the core (WP-102a …
+  WP-107c but WP-106c), with the remaining editor core packages in their waves beside
   it; then the front ends, with WP-106c, which no front end needs, beside the first of them.
 
 A WP marked **second review** touches stored data, the sync protocol, authentication, what a
@@ -950,8 +951,8 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
     `ops/{schema,stages,workflow,labels,board}.rs` and `merge/{needs,config}.rs`, and every item
     marked v1.2 in §5 with the signature given there and a `todo!()` body, including the
     constants of `limits` with their values (`EDITOR_HISTORY_*` are WP-108a's and there
-    already; so are `editor/{buffer,history}.rs`, and `editor/motion.rs` if WP-108b was merged
-    ahead). The first line names the WP of this section that implements the file, with its
+    already; so are `editor/{buffer,history,motion}.rs`; take the reviewed motions as below).
+    The first line names the WP of this section that implements the file, with its
     letter; `graph.rs` names WP-102b and WP-104 (`layout`,
     `Layout::position`). A new `match` arm that no v1.1 path reaches calls `todo!()`.
   * The renames of §5 at every use, behaviour unchanged: `BoardState`/`board_state` →
@@ -1312,17 +1313,16 @@ wave 5 · After: WP-102c
   "a movement ends a run" is WP-108c's. No terminal, store or clock.
 * Accept: the case WP-108a of §11 "Editor core" in full.
 
-**WP-108b — TUI editor core: motions and text objects** · Tier **M** · wave 3 · After: WP-108a
-* Owns: `noted-tui/src/editor/motion.rs`. It may start ahead of the skeleton as soon as
-  WP-108a is merged: it needs only `Buffer`, `Pos` and `unicode-width`, which `noted-tui`
-  already has. Then it also owns the line `pub mod motion;` in `editor/mod.rs` and must be
-  merged before WP-101a starts (which keeps it, as it keeps WP-108a's files); a WP-108b that
-  is not merged by then waits for wave 3 and owns only `motion.rs`.
+**WP-108b — TUI editor core: motions and text objects** · Tier **M** · started early · After: WP-108a
+* Owns: `noted-tui/src/editor/motion.rs` and its original `pub mod motion;` line. WP-101a's
+  base took `9fabbb3` while review was open; integrate the review fixes through `f488fb2`
+  before merging the skeleton. This is a handoff, not another wave-3 implementation.
 * Do: `motion`, `range` and `object` of §5.6 for every motion, range and text object of the
   vim table of §9, with counts (a count makes one range), by display width, stepping by
   `Buffer::line` and char boundaries; the empty last line after a final break is a line like
   any other.
-* Accept: the case WP-108b of §11 "Editor core" in full.
+* Accept: the case WP-108b of §11 "Editor core" in full, including the inclusive line-pair
+  register metadata, three display/resting-position helpers and the §9 motion boundaries.
 
 **WP-108c — TUI editor core: the modal grammar** · Tier **H** · wave 8 · After: WP-108b
 * Owns: `noted-tui/src/editor/{mod,vim}.rs`
@@ -1332,7 +1332,8 @@ wave 5 · After: WP-102c
   `Editor::key` is given. Every change goes through `History::edit` (`1000dd` is one range and
   one `edit`; a linewise put one insertion); without vim the editor ends a run on a movement.
 * Accept: the case WP-108c of §11 "Editor core" in full: a table with a row for every entry of
-  both key tables.
+  both key tables, including sticky cells, `$`, `cw`, blocked vertical moves, characterwise
+  `de` at EOF and linewise registers from `Range::lines` (not inferred from deletion bytes).
 
 **WP-108d — TUI editor core: highlighting cache** · Tier **H** · wave 3 · After: the skeleton;
 WP-103 and WP-108a, both merged ahead of it
@@ -1575,7 +1576,8 @@ After: WP-108c, WP-108d, WP-111c
   `noted-tui/tests/editor.rs` and the snapshots `editor__*`; in `noted-tui/src/app.rs` only
   `State::animating` and `Msg::RefreshEditorPreview`
 * Do: §9 "Editor" on the core of WP-108a … WP-108d for the body, the one target of v1.1: the
-  view drives `Editor` in place of the `TextArea`; drawing by display width, the status line,
+  view drives `Editor` in place of the `TextArea`; wrapping, drawing and placing the cursor
+  by the motions' per-character display cells (§9, §11); the status line,
   vim from `Shared::vim`, highlighting from `HighlightCache` within `step_budget`, the preview
   of §9 "Preview" (split from 100 columns, `F2`, cached off `update`), and the rules of v1.1
   that stay. Afterwards no source of `noted-tui` uses `ratatui-textarea`; the manifests keep
