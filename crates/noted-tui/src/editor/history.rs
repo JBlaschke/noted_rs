@@ -997,9 +997,14 @@ mod tests {
     #[ignore = "timing probe: prints the time, asserts none; run with --nocapture"]
     fn timing_of_a_large_text() {
         use std::time::Instant;
-        let line = "0123456789 abcdefghij klmnopqrst uvwxyz é\n";
-        let text = line.repeat(20_000);
-        let text = text[..1 << 20].to_owned() + "\n";
+        // 20,000 lines of 51 or 52 bytes and a break each: exactly 1 MiB
+        let base = "0123456789 abcdefghij klmnopqrst uvwxyz é";
+        let pad = ".".repeat(51 - base.len());
+        let extra = (1 << 20) - 20_000 * 52;
+        let text: String = (0..20_000)
+            .map(|i| format!("{base}{pad}{}\n", if i < extra { "x" } else { "" }))
+            .collect();
+        assert_eq!(text.len(), 1 << 20);
         let started = Instant::now();
         let mut r = Rig::new(&text);
         let loaded = started.elapsed();
