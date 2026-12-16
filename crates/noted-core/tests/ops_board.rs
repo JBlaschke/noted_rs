@@ -1,5 +1,5 @@
 use noted_core::events::{self, EventKind};
-use noted_core::limits::{MAX_BOARD_COLUMNS, MAX_CHANGE_PAGE, MAX_DOC_BYTES};
+use noted_core::limits::{MAX_BOARD_COLUMNS, MAX_CHANGE_PAGE, MAX_DOC_BYTES, MAX_LABELS};
 use noted_core::ops::{self, CardSlot, OpError};
 use noted_core::{
     Change, DocPath, Expect, Hash, Index, Item, ItemId, PosKey, Store, StoreError, TodoState,
@@ -491,6 +491,64 @@ fn set_columns_checks_names_count_uniqueness_and_shown_hash() {
             OpError::Invalid(_)
         ));
     }
+}
+
+#[test]
+fn count_limits_apply_to_the_result_of_marker_writes_but_not_checks() {
+    let (_dir, s) = fixture("store-v12");
+    let path = DocPath::config();
+    let (mut cfg, _) = ops::load_config(&s).unwrap();
+    cfg.labels = (0..MAX_LABELS + 2)
+        .map(|i| (format!("l{i}"), Default::default()))
+        .collect();
+    cfg.board.columns = (0..MAX_BOARD_COLUMNS + 2)
+        .map(|i| format!("c{i}"))
+        .collect();
+    let marker = s.dir().join(path.as_str());
+    fs::write(&marker, cfg.to_bytes()).unwrap();
+    let h = ops::load_config(&s).unwrap().1;
+    let before = s.preview_snapshot().unwrap();
+    assert!(ops::board_init(&s, &h, "test").unwrap().is_empty());
+    assert_eq!(s.preview_snapshot().unwrap(), before);
+    let small = vec!["small".into()];
+    assert!(
+        matches!(rejected(&s,|| ops::set_columns(&s,&small,Expect::Hash(h),"test")), OpError::Invalid(p) if p[0].key == "labels")
+    );
+    cfg.labels.clear();
+    fs::write(&marker, cfg.to_bytes()).unwrap();
+    s.reconcile().unwrap();
+    let seen = Seen::new(&s);
+    ops::set_columns(&s, &small, Expect::Hash(seen.config), "test").unwrap();
+    writes(&s, seen.seq, vec![path]);
+    assert_eq!(s.config().unwrap().board.columns, small);
+}
+
+#[test]
+fn raising_an_over_limit_checked_marker_is_an_atomic_refusal() {
+    let (_dir, s) = fixture("store-v12");
+    let path = DocPath::config();
+    let (mut cfg, _) = ops::load_config(&s).unwrap();
+    cfg.schema = 1;
+    cfg.board.columns = vec!["todo".into()];
+    cfg.labels = (0..=MAX_LABELS)
+        .map(|i| (format!("l{i}"), Default::default()))
+        .collect();
+    fs::write(s.dir().join(path.as_str()), cfg.to_bytes()).unwrap();
+    let seen = Seen::new(&s);
+    let err = rejected(&s, || seen.drop(&s, id(1), None, CardSlot::Top));
+    assert!(matches!(err,OpError::Invalid(p) if p[0].key == "labels"));
+    let mut unplaced = item(&s, id(5));
+    unplaced.todo.as_mut().unwrap().stages[0]
+        .needs
+        .push("absent".into());
+    fs::write(
+        s.dir().join(DocPath::item(&id(5)).as_str()),
+        unplaced.to_bytes(),
+    )
+    .unwrap();
+    let err = rejected(&s, || ops::board_init(&s, &seen.config, "test"));
+    assert!(matches!(err,OpError::Invalid(p) if p[0].key == "labels"));
+    assert_eq!(s.config().unwrap().schema, 1);
 }
 
 #[test]

@@ -12,6 +12,30 @@ fn checked_config(store: &Store, expect: Expect) -> Result<(StoreConfig, Vec<u8>
     Ok((crate::store::parse_config(&bytes)?, bytes, hash))
 }
 
+fn config_bounds(cfg: &StoreConfig) -> Result<(), OpError> {
+    if cfg.labels.len() > MAX_LABELS {
+        return Err(invalid("labels", "too many label definitions"));
+    }
+    if cfg.board.columns.len() > MAX_BOARD_COLUMNS {
+        return Err(invalid("board.columns", "too many board columns"));
+    }
+    Ok(())
+}
+
+fn config_write(cfg: &StoreConfig, hash: Hash) -> Result<BatchDoc, OpError> {
+    config_bounds(cfg)?;
+    write_doc(DocPath::config(), Some(hash), cfg.to_bytes())
+}
+
+fn check_promotion(cfg: &StoreConfig, docs: &[BatchDoc]) -> Result<(), OpError> {
+    // Count limits govern writes, including promotion of a Check. Only an over-limit
+    // marker at the old schema needs to inspect the batch before the shared raise.
+    if cfg.schema < crate::config::SCHEMA && let Err(error) = config_bounds(cfg)
+        && docs.iter().any(|d| matches!(&d.action, BatchAction::Write(bytes) if crate::store::required_schema(&d.path, bytes) > cfg.schema))
+    { return Err(error); }
+    Ok(())
+}
+
 fn initial_columns(cfg: &mut StoreConfig, hash: Hash) -> Result<BatchDoc, OpError> {
     if !cfg.board.columns.is_empty() {
         return Ok(dependency(DocPath::config(), hash));
@@ -20,10 +44,7 @@ fn initial_columns(cfg: &mut StoreConfig, hash: Hash) -> Result<BatchDoc, OpErro
     for (name, definition) in default_labels() {
         cfg.labels.entry(name).or_insert(definition);
     }
-    if cfg.labels.len() > MAX_LABELS {
-        return Err(invalid("labels", "too many label definitions"));
-    }
-    write_doc(DocPath::config(), Some(hash), cfg.to_bytes())
+    config_write(cfg, hash)
 }
 
 fn stale(store: &Store, path: DocPath) -> Result<OpError, StoreError> {
@@ -235,6 +256,7 @@ impl MoveIntent<'_> {
         }
         let mut docs = prepare(store, &mut item, Some((&old, hash)), vec![], actor, None)?;
         docs.splice(1..1, checks);
+        check_promotion(&cfg, &docs)?;
         match commit(store, Some(head), docs, Some(&marker), actor) {
             Ok(Some(changes)) => Ok(Some(
                 changes
@@ -272,7 +294,7 @@ pub fn set_columns(
         ));
     }
     config.board.columns = columns.to_vec();
-    let doc = write_doc(DocPath::config(), Some(hash), config.to_bytes())?;
+    let doc = config_write(&config, hash)?;
     apply(store, vec![doc], actor)?
         .pop()
         .ok_or_else(|| invalid("board.columns", "missing configuration change"))
@@ -384,6 +406,7 @@ fn plan_init(
     if !scan.unplaced.is_empty() {
         return Ok(None);
     }
+    check_promotion(&cfg, &docs)?;
     Ok(Some(docs))
 }
 
