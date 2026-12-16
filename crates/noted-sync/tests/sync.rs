@@ -653,7 +653,7 @@ fn early_marker_get_preserves_local_reversion_to_an_unanswered_raise() {
     write(&laptop, &item, &original);
     fs::write(laptop.dir().join(marker.as_str()), MARKER).unwrap();
     let idle = sync(&laptop, &site.remote, &options()).unwrap();
-    assert_eq!(idle.pending, [marker.clone()]);
+    assert_eq!(idle.pending, std::slice::from_ref(&marker));
     assert_eq!(idle.rounds, 1);
     // The queued marker arrives later. The next sync must advance its base from
     // the feed without replacing the working bytes. The server refuses the downgrade.
