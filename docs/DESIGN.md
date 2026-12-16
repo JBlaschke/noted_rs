@@ -2394,8 +2394,12 @@ pub enum Tab { .., Labels }               // after Workflows
 pub use noted_core::{WorkState, work_state};             // replaces BoardState, board_state
 pub fn state_words(state: WorkState) -> &'static str;
 pub fn state_badge(state: WorkState) -> maud::Html;
-pub fn label_pill(name: &str, href: Option<&str>) -> maud::Html;   // <a|span class="label l-NAME">NAME</a|span>
-pub fn labels(values: &[String]) -> maud::Html;          // replaces `tags`: pills linking to /labels/NAME
+pub fn label_pill(name: &str, def: Option<&LabelDef>, href: Option<&str>) -> maud::Html;
+                                                         // <a|span class="label l-NAME">; `l-NAME` only
+                                                         // when def has a colour, else neutral (§10.2)
+pub fn labels(values: &[String], defs: &BTreeMap<String, LabelDef>) -> maud::Html;
+                                                         // replaces `tags`: pills linking to /labels/NAME;
+                                                         // defs: the page's StoreConfig::labels
 pub struct Layout<'a> { .., pub editor: bool }            // the page has an editor field: the frame
                                                          // links /static/editor-glue.js (§10.3);
                                                          // WP-101 sets false at every present use
@@ -2411,7 +2415,10 @@ pub fn editor_field(field: &EditorField<'_>) -> maud::Html;          // the mark
 pub fn sidebar(sections: maud::Html) -> maud::Html;                  // the wider item sidebar (§10.2)
 
 // pages/activity.rs
-pub fn timeline(events: &[Event], index: &Index, today: jiff::civil::Date) -> maud::Html;   // §10.2
+pub fn timeline(item: &Item, events: &[Event], index: &Index, today: jiff::civil::Date)
+    -> maud::Html;                                       // §10.2; `item` is the loaded item whose log this
+                                                         // is: its kind, and its stages and resources by id,
+                                                         // so an event of a removed stage says "a removed stage"
 
 // pages/graph.rs (D33)
 pub fn tracker(item: &ItemId, todo: &Todo, layout: &noted_core::graph::Layout) -> maud::Html;   // inline <svg>
@@ -2427,13 +2434,16 @@ pub struct CardAnswer {                   // the JSON answer of a card move (§1
     pub from: Option<String>,             // the column it was drawn in; None = Unsorted
     pub was: Option<String>,              // its rank before the move; None = no rank
 }
+// The redirect after a move carries the same four values as query fields `moved` (the id),
+// `hash`, `from` and `was`; the Undo form takes its `hash` from there, never from the index
+// (§10.2 "Undo").
 ```
 
 New and moved page handlers (same form as the table above):
 
 | Module | Handler | Route | Further extractors |
 |---|---|---|---|
-| `pages::board` | `board` | `GET /board` | `Query<BoardQuery>` (`tag`, `workflow`, `q`, `parent`, and for the Undo message `moved`, `from`, `was`) |
+| `pages::board` | `board` | `GET /board` | `Query<BoardQuery>` (`tag`, `workflow`, `q`, `parent`, and for the Undo message `moved`, `hash`, `from`, `was`) |
 | | `move_card` | `POST /items/{id}/card` | `Path<String>`, `HeaderMap`, `CsrfForm<CardForm>` (`hash`, `column`, `slot` = `top`, `end`, `before`, `after` or `rank`, `anchor`, `rank`, `next`) |
 | | `init` | `POST /board/init` | `CsrfForm<NoFields>` |
 | | `columns` | `POST /board/columns` | `CsrfForm<ColumnsForm>` (`hash` of `noted.toml`, `action` = `add`, `left`, `right` or `remove`, `column`) |
