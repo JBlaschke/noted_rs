@@ -13,6 +13,18 @@ each one, in which order, and where it stands. Only the orchestrator edits this 
 | **L** | `sllm/codex/gpt-6.2-sol#medium` | Tier-L WPs: small parsers, plumbing, documentation |
 | **R** | `sllm/codex/gpt-6.2-sol#high` | Reviews (WP-60) and the second look at H+ WPs: a different model from the one that wrote the code |
 
+**From M9 on** (the owner asked on 2026-12-16 for models of both vendors): the tiers keep their
+meaning, and each WP names its model. The author and the reviewer of a WP are never of the same
+vendor.
+
+| Tier | OpenAI | Anthropic | Leaning |
+|---|---|---|---|
+| **H+** | `sllm/codex/gpt-6.2-astra#xhigh` | `sllm/claude/claude-opus-5-5#xhigh` | formats, merge and sync: OpenAI writes, Anthropic reviews; the design: Anthropic writes, OpenAI reviews |
+| **H** | `sllm/codex/gpt-6.2-astra#high` | `sllm/claude/claude-opus-5-5#high` | architecture of a front end, the editors |
+| **M** | `sllm/codex/gpt-6.2-astra#medium` | `sllm/claude/claude-sonnet-5-5#high` | pages and views: the look to Anthropic, ops and commands to OpenAI |
+| **L** | `sllm/codex/gpt-6.2-sol#medium` | `sllm/claude/claude-haiku-5-5#high` | documentation, fixtures |
+| **R** | `sllm/codex/gpt-6.2-sol#high` | `sllm/claude/claude-opus-5-5#medium` | the other vendor than the author |
+
 Escalation: a WP that comes back PARTIAL or BLOCKED for a reason other than a missing
 dependency or a contract question is sent again one tier higher, with the first report attached.
 A WP is never sent to a lower tier than listed.
@@ -116,6 +128,18 @@ install also succeeded with the lockfile and no network. The four local packages
 M8 (WP-80 … WP-89) started on 2026-12-15: the owner reviewed the v1 front ends and asked for a
 rework. Findings: [`../review/ui-rework.md`](../review/ui-rework.md).
 
+M9 (v1.2) started on 2026-12-16 with a request of the owner in seven points: (1) syntax
+highlighting in both editors and a live Markdown preview, on by default; (2) a vim mode in both
+editors, switchable in the browser; (3) stages editable in the TUI, workflows included; (4) a
+wider sidebar and a GitHub/GitLab-like activity feed on the dashboard; (5) a board with drag and
+drop whose columns are label filters, independent of the stages, with stages as a section
+below the description under a clickable stage graph, and roomier, richer linked resources;
+(6) a richer TUI with distinct panels and a live-searched command section; (7) workflows as a
+full DAG (stage dependencies). Two spikes run first (`spike/m9-tui`: `syntect` + `two-face`
+and the TUI editor, `gpt-6.2-astra#high`; `spike/m9-web`: CodeMirror 6 with vim under the CSP,
+`claude-sonnet-5-5#high`); their reports go to `docs/work/spikes/`. Then the design package
+(D27 and later, the changed sections, the M9 entries of `PLAN.md`), its review, and the waves.
+
 M8 was finished on 2026-12-16 with the merge of WP-89e (`8816edc`): the second review
 [`../review/ui-2.md`](../review/ui-2.md) and its closure check are in the repository; local
 `main` is ahead of `origin/main` (`37caa4e`) and is not pushed, so hosted CI has not yet run on
@@ -208,6 +232,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | 2026-12-15 | WP-85 owned the TUI snapshots but not the test sources that assert the frame, so its test gate could not pass. It was given `noted-tui/tests/{item,search_help,sync,todos,tree}.rs` and the PTY decoder of `noted/tests/e2e_scenarios.rs` for frame assertions and the `e` to `E` key only; behavioural assertions stay. |
 | 2026-12-15 | WP-87 stopped before writing anything: `architecture.rs::frame_sizes_and_styles` (WP-85) snapshots a whole Tree view, so the Tree redesign of §9 cannot pass it. WP-87 may regenerate the nine `architecture__frame_*.snap` files; the test source stays, and only the view body may differ in them, not the header, message or hint row. |
 | 2026-12-15 | WP-87 asked twice more and was given: the two Tree-row literals that `e2e_scenarios.rs` waits for, and one pure function in `noted-core`, `title_match_positions`, because `SearchHit` does not say which characters the fuzzy matcher chose and `nucleo-matcher` is a dependency of the core only. `search`, `SearchHit` and the ranking are unchanged; the atom is built by one function for both. |
+| 2026-12-16 | M9, answered by the owner before the design: **labels replace tags** (one concept; the existing tags become labels, each with an optional colour and description in `noted.toml`); **board columns are label filters**, a store starts with Todo, Doing, Blocked and Done, todos without a column label sit in a leading \"Unsorted\" column, and existing todos are placed by an explicit command, never by themselves; **a stage with unfinished prerequisites is locked** (shown as waiting; it cannot be started or ticked until they are done or skipped); **CodeMirror 6 is vendored** as a prebuilt, committed bundle (npm only to refresh it; the textarea stays without JavaScript). This replaces D24 and answers Q1 anew; D14's \"no build step\" becomes \"no build step in `cargo build`\". |
 | 2026-12-16 | After the closure check, decided not to change: UI2-40 (seven visible windows of one browser on one server: the limit of six connections holds for plain HTTP/1.1 only, and behind the TLS proxy of the README HTTP/2 multiplexes the streams; sharing one stream between windows is not worth its risk for drafts and frozen tabs); a snippet for a title hit (the title with its marked characters is the reason for the hit); the long address in the 80×24 preview (it fills the line before it is cut, as chosen); the stage name "Done" of the default workflow, which reads like a state beside `0/1` (D6; a question for the owner). |
 | 2026-12-15 | Choices of the orchestrator for the fix wave where `ui-2.md` left one: a TUI row has one glyph (a todo shows its state glyph and no kind glyph; §9 "Rows" changes); the Item regions follow the order of §9, so `Tab` scripts in tests change their count; "today" is the civil date of the rendering machine (the server for the dashboard, the laptop for the TUI), and the TUI keeps the zone in `State` so that `update` stays pure and snapshots use UTC; timestamps on pages are in the server's zone inside `<time>`; a tree row of the dashboard has no "Add child" button (the item page has it); `Ctrl-U` in a line prompt stays as it is, because it is undo in the editor. Noted on 89a: a literal `<em>` in a body line is dropped from the snippet and leaves two spaces. |
 | 2026-12-15 | Seen by the orchestrator in the merged TUI snapshots (wave 16), for WP-88 to confirm or dismiss: in the Tree a todo's kind glyph `○` is the glyph of "not started", so a row reads `○ ○ title`; the Tree's progress bars follow the titles and do not form a column; the Item header shows a raw RFC 3339 timestamp; the Todos header labels its columns "Bar" and "Done"; "overdue" is decided by the UTC date of the tick, which may differ from what the dashboard and the CLI use. |
