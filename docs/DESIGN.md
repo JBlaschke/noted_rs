@@ -1004,17 +1004,31 @@ event log is moved by sync as raw bytes, so a record that one binary does not kn
   * Every read of `noted.toml` re-parses the file and fails with the schema message: the TUI's
     refresh, creating a todo from the default workflow, archiving, and the server's `info`
     (so its own sync clients stop with an error).
-  * Its strict checks refuse to write `noted.toml`, a workflow with stage ids, or an item with
-    a note of several lines, and its workflow parser refuses a workflow with ids: it cannot
-    drop a label table, the columns or a stage id.
+  * Its own ops read `noted.toml` or the workflow before they change it and fail on schema 2
+    bytes (the schema message, or the workflow parser's refusal of ids), and its strict checks
+    refuse to write a schema 2 `noted.toml`, a workflow with stage ids or an item with a note
+    of several lines.
+  * But it checks only the bytes it is given, never those they replace (`store/mod.rs`
+    `validate`). So a retained v1.1 **server** writes a `PUT /api/v1/docs` of valid v1.1 bytes
+    at the current hash, which its own GET gives (any client with a token can send it): a
+    schema 1 `noted.toml` with the same store id replaces the schema 2 one, and the label
+    tables and the columns are gone and the schema is 1 again; a workflow without ids or
+    `needs` replaces one that had them. That is a loss of data, not a diagnostic. What remains
+    is on devices that have not synced since (their copies, bases and conflict copies). A
+    v1.2 client then stops at the install with `SchemaDown` and keeps its own copy; a v1.2
+    binary over the server's store finds it inconsistent where items still need schema 2
+    (`noted doctor --fix` raises it again); the lost tables and stage ids are written again
+    by hand or copied from a device that still has them.
   * It can still change other items through its own ops. It keeps `rank`, `needs` and any
-    other unknown key and writes them back. It can start a stage that waits (it knows no lock),
-    change tags (so labels, without a `labels` event), and delete a stage that others need
-    (leaving a dangling need). Each result is a diagnostic of §4.2: readable, shown, listed by
-    doctor and repairable; nothing is lost.
+    other unknown key and writes them back. It can start a stage that waits (it knows no
+    lock) and delete a stage that others need (leaving a dangling need); each is a
+    diagnostic of §4.2: readable, shown, listed by doctor and repairable. It can change tags,
+    so labels, without a `labels` event; nothing detects that afterwards: the labels are
+    right and the activity timeline lacks the entry.
 
   Hence the **upgrade rule** (D37, Q10): stop every v1.1 process on a store, the server and
-  every TUI included, before a v1.2 feature is first used in it. The README carries the rule
+  every TUI included, before a v1.2 feature is first used in it. The rule is what prevents
+  the loss above; nothing else does. The README carries the rule
   together with the note that v1.1 refuses `[ui] vim` in `.noted/local.toml` and the user
   config (§4.5). No fence against a running v1.1 process is built.
 * **Sync.** The client and the server both enforce the schema:

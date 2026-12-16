@@ -1434,7 +1434,9 @@ reach the ops too)
   * the schema rules wherever a doc is installed, and the raise in one batch;
   * a v1.1 binary built from `8816edc` on a schema 2 store stops with its message and writes
     nothing; a v1.1 client with a v1.2 server and a v1.2 client with a v1.1 server;
-  * what a v1.1 process left running can do to a schema 2 store, against §4.7;
+  * what a v1.1 process left running can do to a schema 2 store, against §4.7, the overwrite
+    of a schema 2 `noted.toml` or of a workflow with ids by valid v1.1 bytes through a
+    retained v1.1 server's PUT included (§4.7 says it is possible and is a loss);
   * the merge laws on schema 2, and the merge-made cycle;
   * no op, form, key or command gets past the stage lock or writes labels without an event;
   * the bulk ops and the board moves against interleaved writers.
@@ -1500,7 +1502,7 @@ WP-119, WP-120
 | Several WPs restyle at once and the result is uneven | WP-80 and WP-85 fix the vocabulary first (the third M8 rule); each page WP owns its own stylesheet file, so branches do not collide; WP-88 looks at the whole. |
 | The reading of "stages" or of phone offline use is wrong | Q1 and Q2 in `DESIGN.md` §12; answer Q1 before WP-11 starts, because it changes the item format. |
 | Schema 2 locks a v1.1 binary out of a store (Q10) | Nothing raises the schema on open (§4.7), and a new store starts at schema 1 (`Store::init`); only an op that writes schema 2 content does, in the same batch (`noted init` among them, through `ops::board_init`), and `doctor --fix` for content written by hand. A v1.2 client refuses a server whose `max_schema` is too low before it transfers anything, a schema 2 server refuses a client that does not state schema 2, and no install lowers the schema or puts schema 2 content under a schema 1 `noted.toml` (WP-102c, WP-106b). WP-106b and WP-119 check both directions with a v1.1 binary built from `8816edc`, the merge that ended M8, because the repository has no tags. The README gives the upgrade rule (WP-122). |
-| A v1.1 process left running writes into a schema 2 store | Nothing can stop it (v1.1 cannot be changed), so the upgrade rule says to stop every v1.1 process first (Q10, README). What it can do is bounded: it can start a waiting stage or change labels without an event; each result is a diagnostic that `noted doctor` lists and an ordinary op repairs (§4.2), and nothing is lost. WP-119 checks this against §4.7. |
+| A v1.1 process left running writes into a schema 2 store | Nothing can stop it (v1.1 cannot be changed), so the upgrade rule says to stop every v1.1 process first (Q10, README). A started waiting stage or a dangling need is a diagnostic that `noted doctor` lists and an ordinary op repairs (§4.2); a label change without an event is not detected. A retained v1.1 server accepts a PUT of valid v1.1 bytes over a schema 2 `noted.toml` or a workflow with ids, which loses the label tables, the columns or the stage ids; v1.2 clients then stop with `SchemaDown`, and the data is restored from a device that has not synced since (§4.7). WP-119 checks this against §4.7. |
 | The vendored editor bundle changes unseen | `bundle.sha256`, exact versions, `bundled.txt` and the size bound are checked by a Rust test in every `cargo test` (WP-101c); `refresh.sh --check` runs in `web-editor.yml` whenever the bundle or its sources change. |
 | The snapshot churn of M9 hides a regression | WP-111a owns every TUI snapshot and lists all 71 in its report; WP-111b and the view WPs after it own disjoint snapshot prefixes; every v1.1 `Msg` script keeps passing, and a changed assertion names its old and new invariant (the first M9 rule). |
 | Highlighting is too slow in the dev profile | The `opt-level = 3` overrides of §3 (WP-101a, with a test that finds them); every caller passes a `Budget` and `max_line`, and past them text is plain and complete (WP-103, WP-108d, WP-110b). |
