@@ -436,6 +436,7 @@ fn parent_title<'a>(index: &'a Index, raw: &str) -> &'a str {
         .map_or("Unavailable item", |entry| entry.title.as_str())
 }
 fn parent_select(index: &Index, selected: &str, exclude: Option<ItemId>) -> Html {
+    let selected_id = selected.parse().ok();
     let mut pending: Vec<_> = index
         .roots()
         .iter()
@@ -456,11 +457,11 @@ fn parent_select(index: &Index, selected: &str, exclude: Option<ItemId>) -> Html
     html! {
         select name="parent" {
             option value="" selected[selected.is_empty()] { "Root" }
-            @if !selected.is_empty() && selected.parse().ok().and_then(|id| index.get(&id)).is_none() {
+            @if !selected.is_empty() && !entries.iter().any(|(entry,_)| Some(entry.id) == selected_id) {
                 option selected value=(selected) { "Unavailable parent" }
             }
             @for (entry,depth) in entries {
-                option value=(entry.id) selected[entry.id.to_string() == selected] { ("— ".repeat(depth.min(16))) (&entry.title) }
+                option value=(entry.id) selected[Some(entry.id) == selected_id] { ("— ".repeat(depth.min(16))) (&entry.title) }
             }
         }
     }
@@ -1120,7 +1121,7 @@ fn save_move(
     let (item, hash) = load(s, id)?;
     let current = html! { p { "Parent: " (parent_title(index, &item.parent.map(|p| p.to_string()).unwrap_or_default())) } };
     let draft = html! { form.card method="post" action={"/items/" (id) "/move"} {
-        (fields(user, hash)) p { "Submitted move: " (&form.action) " " (parent_title(index,&form.neighbour)) }
+        (fields(user, hash)) p { "Submitted move: " (&form.action) @if !form.neighbour.is_empty() { " " (parent_title(index,&form.neighbour)) } }
         input type="hidden" name="neighbour" value=(&form.neighbour);
         label { "Destination parent" (parent_select(index, &form.parent, Some(id))) }
         button name="action" value=(&form.action) { @if issue.0 == StatusCode::CONFLICT { "Apply to current version" } @else { "Move" } }

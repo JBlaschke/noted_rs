@@ -482,6 +482,12 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     for f in [&subtree, &reparent] {
         let conflict = document(b.submit(f, 409).await).await;
         assert!(conflict.select(".children").text().contains("Edited child"));
+        assert!(
+            conflict
+                .select("button.danger")
+                .text()
+                .contains("Apply to current version")
+        );
     }
     let fresh = b.get(&root).await;
     let old = Form::read(&fresh, "button[value=subtree]");
@@ -493,7 +499,11 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     assert!(!original.select(&format!("select[name=parent] option[value='{parent}'], select[name=parent] option[value='{kid}']")).exists());
     assert!(original.select("select[name=parent]").text().contains("— "));
     cycle.set("parent", parent);
-    b.submit(&cycle, 422).await;
+    let rejected = document(b.submit(&cycle, 422).await).await;
+    assert_eq!(
+        Form::read(&rejected, "button[value=to]").values["parent"],
+        parent
+    );
     cycle.set("parent", kid);
     b.submit(&cycle, 422).await;
     let down = Form::read(&b.get(&child).await, ".item-actions button[value=down]");

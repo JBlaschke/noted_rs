@@ -554,6 +554,15 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
     assert_eq!(ops::load_item(&b.store, &id).unwrap(), old);
     let stale = text(b.post(&initial, 409, false).await).await;
     assert!(stale.contains("Review") && stale.contains("Submitted workflow"));
+    let comparison = Document::from(stale);
+    assert!(
+        comparison
+            .select("main button")
+            .text()
+            .contains("Apply to current version")
+    );
+    let observed = comparison.select("input[name=hash]").attr("value").unwrap();
+    assert!(!comparison.select("main").text().contains(observed.as_ref()));
     let mut invalid = Form::read(page.select("main"), "button");
     invalid.set("name", 0, "");
     assert!(
