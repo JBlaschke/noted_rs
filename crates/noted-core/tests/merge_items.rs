@@ -83,6 +83,343 @@ fn structural_merge_keeps_the_stored_todo_rank() {
 }
 
 #[test]
+fn stage_rename_and_note_edit_keep_the_existing_need() {
+    let base = edit(&[("owner = 'base'", "needs = ['stage2']\nowner = 'base'")]);
+    let local = base.replace("name = 'first'", "name = 'renamed'");
+    let remote = base.replace("owner = 'base'", "note = 'phone edit'\nowner = 'base'");
+    let expected = remote.replace("name = 'first'", "name = 'renamed'");
+    assert_item(
+        "F-2",
+        Some(base.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+        Item::parse(expected.as_bytes()).unwrap(),
+        &[],
+    );
+}
+
+fn repeated_need_local() -> String {
+    edit(&[(
+        "owner = 'base'",
+        "needs = ['stage2', 'stage2'] # laptop\nowner = 'base'",
+    )])
+}
+
+#[test]
+fn raw_shortcut_keeps_the_repeated_need_and_its_diagnostic() {
+    let local = repeated_need_local();
+    let result = merge3(
+        DocKind::Item,
+        Some(BASE.as_bytes()),
+        local.as_bytes(),
+        BASE.as_bytes(),
+    );
+    assert_eq!(result.bytes, local.as_bytes());
+    assert!(result.conflicts.is_empty());
+    let parsed = Item::parse(&result.bytes).unwrap();
+    assert_eq!(
+        noted_core::graph::diagnose(parsed.todo.as_ref().unwrap()),
+        [noted_core::graph::Diagnostic::RepeatedNeed {
+            stage: "stage1".into(),
+            need: "stage2".into()
+        }]
+    );
+}
+
+#[test]
+fn structural_merge_writes_one_need_for_a_whole_or_field_merged_stage() {
+    let local = repeated_need_local();
+    let title = BASE.replace("title = 'base'", "title = 'phone'");
+    for remote in [
+        title.clone(),
+        title.replace("name = 'first'", "name = 'renamed'"),
+    ] {
+        let expected = remote.replace("owner = 'base'", "needs = ['stage2']\nowner = 'base'");
+        assert_item(
+            "canonical need",
+            Some(BASE.as_bytes()),
+            local.as_bytes(),
+            remote.as_bytes(),
+            Item::parse(expected.as_bytes()).unwrap(),
+            &[],
+        );
+    }
+}
+
+#[test]
+fn needs_merge_as_sets_even_if_the_union_closes_a_cycle() {
+    let base = edit(&[(
+        "owner = 'base'",
+        "needs = ['remove', 'keepit']\nowner = 'base'",
+    )]);
+    let local = base.replace("'remove', 'keepit'", "'stage2', 'local1', 'keepit'");
+    let remote = base
+        .replace("'remove', 'keepit'", "'remove', 'keepit', 'other1'")
+        .replace("name = 'last'", "name = 'last'\nneeds = ['stage1']");
+    let expected = remote.replace(
+        "'remove', 'keepit', 'other1'",
+        "'keepit', 'local1', 'other1', 'stage2'",
+    );
+    for (l, r) in [(&local, &remote), (&remote, &local)] {
+        assert_item(
+            "cycle, dangling needs and skipped waiter",
+            Some(base.as_bytes()),
+            l.as_bytes(),
+            r.as_bytes(),
+            Item::parse(expected.as_bytes()).unwrap(),
+            &[],
+        );
+    }
+}
+
+#[test]
+fn merged_item_keeps_self_and_over_limit_needs() {
+    let base = Item::parse(BASE.as_bytes()).unwrap();
+    let mut local = base.clone();
+    stages(&mut local)[0].needs = (0..noted_core::limits::MAX_STAGE_NEEDS)
+        .map(|i| format!("n{i:05}"))
+        .collect();
+    let mut remote = base.clone();
+    stages(&mut remote)[0].needs.push("stage1".into());
+    let mut expected = local.clone();
+    stages(&mut expected)[0].needs.push("stage1".into());
+    assert_item(
+        "over-limit and self need",
+        Some(&base.to_bytes()),
+        &local.to_bytes(),
+        &remote.to_bytes(),
+        expected,
+        &[],
+    );
+}
+
+#[test]
+fn deleting_a_prerequisite_keeps_new_needs_and_keeps_an_edited_stage() {
+    let base = Item::parse(BASE.as_bytes()).unwrap();
+    let mut remote = base.clone();
+    drop_first(&mut remote);
+    remote.normalize();
+    let mut local = base.clone();
+    stages(&mut local)[1].needs.push("stage1".into());
+    let mut dangling = remote.clone();
+    stages(&mut dangling)[0].needs.push("stage1".into());
+    assert_item(
+        "delete unchanged prerequisite",
+        Some(&base.to_bytes()),
+        &local.to_bytes(),
+        &remote.to_bytes(),
+        dangling,
+        &[],
+    );
+    // Only A's needs changed: same_stage must count them when comparing with deletion.
+    stages(&mut local)[0].needs.push("stage2".into());
+    let mut expected = local.clone();
+    rotate(&mut expected); // remote order then the retained, unpositioned A
+    assert_item(
+        "retain edited prerequisite",
+        Some(&base.to_bytes()),
+        &local.to_bytes(),
+        &remote.to_bytes(),
+        expected,
+        &[],
+    );
+}
+
+#[test]
+fn a_cycle_can_appear_when_a_new_stage_resolves_a_dangling_need() {
+    let local = Item::parse(BASE.as_bytes()).unwrap();
+    let mut base = local.clone();
+    stages(&mut base).truncate(1);
+    let mut remote = base.clone();
+    stages(&mut remote)[0].needs = vec!["stage2".into()];
+    let mut local = local;
+    stages(&mut local)[1].needs = vec!["stage1".into()];
+    let mut expected = local.clone();
+    stages(&mut expected)[0].needs = vec!["stage2".into()];
+    assert_item(
+        "new stage closes cycle",
+        Some(&base.to_bytes()),
+        &local.to_bytes(),
+        &remote.to_bytes(),
+        expected,
+        &[],
+    );
+}
+
+#[test]
+fn removing_todo_against_only_rank_or_needs_is_a_table_conflict() {
+    let base = Item::parse(BASE.as_bytes()).unwrap();
+    let mut note = base.clone();
+    convert(&mut note);
+    let mut ranked = base.clone();
+    todo(&mut ranked).rank = Some("A".parse().unwrap());
+    let mut dependent = base.clone();
+    stages(&mut dependent)[0].needs = vec!["stage2".into()];
+    for edited in [ranked, dependent] {
+        for (l, r) in [(&note, &edited), (&edited, &note)] {
+            let merged = merge3(
+                DocKind::Item,
+                Some(&base.to_bytes()),
+                &l.to_bytes(),
+                &r.to_bytes(),
+            );
+            assert_eq!(merged.bytes, r.to_bytes());
+            assert_eq!(
+                merged
+                    .conflicts
+                    .iter()
+                    .map(|c| c.key.as_str())
+                    .collect::<Vec<_>>(),
+                ["todo"]
+            );
+        }
+    }
+}
+
+#[test]
+fn stage_and_resource_markdown_merge_lines_and_report_the_exact_losing_text() {
+    for (anchor, key) in [
+        ("owner = 'base'", "todo.stages[stage1].note"),
+        ("size = 8", "resources[res001].note"),
+    ] {
+        let base = BASE.replace(anchor, &format!("{anchor}\nnote = '''one\nmiddle\nlast'''"));
+        let local = base.replace("'''one", "'''laptop");
+        let remote = base.replace("last'''", "phone'''");
+        let expected = remote.replace("'''one", "'''laptop");
+        assert_item(
+            key,
+            Some(base.as_bytes()),
+            local.as_bytes(),
+            remote.as_bytes(),
+            Item::parse(expected.as_bytes()).unwrap(),
+            &[],
+        );
+        let remote = base.replace("'''one", "'''phone");
+        assert_item(
+            key,
+            Some(base.as_bytes()),
+            local.as_bytes(),
+            remote.as_bytes(),
+            Item::parse(remote.as_bytes()).unwrap(),
+            &[(
+                key,
+                Some("laptop\nmiddle\nlast"),
+                Some("phone\nmiddle\nlast"),
+            )],
+        );
+        assert_item(
+            key,
+            Some(base.as_bytes()),
+            local.as_bytes(),
+            BASE.as_bytes(),
+            Item::parse(BASE.as_bytes()).unwrap(),
+            &[(key, Some("laptop\nmiddle\nlast"), None)],
+        );
+        // The local file selected for parking retains its hand-written TOML (and body NUL).
+        assert_eq!(
+            local.as_bytes(),
+            BASE.replace(
+                anchor,
+                &format!("{anchor}\nnote = '''laptop\nmiddle\nlast'''")
+            )
+            .as_bytes()
+        );
+    }
+}
+
+#[test]
+fn card_moves_and_ticks_merge_with_exact_rank_conflicts() {
+    let base = edit(&[
+        ("[todo]", "[todo]\nrank = 'A'"),
+        ("'keep', 'old'", "'also', 'todo'"),
+    ]);
+    let local = base
+        .replace("'todo']", "'doing']")
+        .replace("rank = 'A'", "rank = 'C' # laptop");
+    let tick = |text: &str| {
+        text.replace("'not_started'", "'done'")
+            .replace("state = 'open'", "state = 'done'")
+    };
+    let remote = tick(&base);
+    let expected = tick(&local);
+    for side in [&base, &local, &remote] {
+        assert!(Item::parse(side.as_bytes()).unwrap().validate().is_empty());
+    }
+    for (l, r) in [(&local, &remote), (&remote, &local)] {
+        assert_item(
+            "move versus tick",
+            Some(base.as_bytes()),
+            l.as_bytes(),
+            r.as_bytes(),
+            Item::parse(expected.as_bytes()).unwrap(),
+            &[],
+        );
+    }
+    let remote = base
+        .replace("'todo']", "'doing']")
+        .replace("rank = 'A'", "rank = 'C'");
+    assert_item(
+        "same move",
+        Some(base.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+        Item::parse(remote.as_bytes()).unwrap(),
+        &[],
+    );
+    let remote = remote
+        .replace("'doing']", "'blocked']")
+        .replace("rank = 'C'", "rank = 'F'");
+    let expected = remote.replace("'blocked']", "'blocked', 'doing']");
+    assert_item(
+        "divergent moves",
+        Some(base.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+        Item::parse(expected.as_bytes()).unwrap(),
+        &[("todo.rank", Some("C"), Some("F"))],
+    );
+    let losing_move = edit(&[
+        ("'keep', 'old'", "'also', 'doing'"),
+        ("[todo]", "[todo]\nrank = 'C' # laptop"),
+    ]);
+    assert_eq!(local.as_bytes(), losing_move.as_bytes());
+    let unranked = base
+        .replace("rank = 'A'\n", "")
+        .replace("title = 'base'", "title = 'phone'");
+    assert_item(
+        "rank edited against removed",
+        Some(base.as_bytes()),
+        local.as_bytes(),
+        unranked.as_bytes(),
+        Item::parse(unranked.replace("'todo']", "'doing']").as_bytes()).unwrap(),
+        &[("todo.rank", Some("C"), None)],
+    );
+    let rename = base.replace("'base'\nposition", "'renamed'\nposition");
+    assert_item(
+        "rank removed",
+        Some(base.as_bytes()),
+        unranked.as_bytes(),
+        base.replace("weight = 10", "weight = 11").as_bytes(),
+        Item::parse(unranked.replace("weight = 10", "weight = 11").as_bytes()).unwrap(),
+        &[],
+    );
+    let added = local.replace("'doing']", "'todo']");
+    assert_item(
+        "rank added",
+        Some(base.replace("rank = 'A'\n", "").as_bytes()),
+        added.as_bytes(),
+        rename.replace("rank = 'A'\n", "").as_bytes(),
+        Item::parse(
+            added
+                .replace("'base'\nposition", "'renamed'\nposition")
+                .as_bytes(),
+        )
+        .unwrap(),
+        &[],
+    );
+}
+
+#[test]
 fn named_item_field_cases() {
     const L: Edits = &[("title = 'base'", "title = 'local'")];
     const R: Edits = &[("title = 'base'", "title = 'remote'")];

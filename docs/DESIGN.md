@@ -4059,10 +4059,11 @@ these rules add to it.
 * **`needs` of a stage** is a set: within a stage entry that both sides changed, the additions
   and removals of both apply (as `tags`). An entry changed on one side only takes that side,
   `needs` included.
-* **`note` of a stage or a resource** merges like the body: equal to the base on one side → the
-  other side; else `diffy::merge` of the three notes (an absent note is empty); a conflict there
-  keeps the remote note and adds a `Conflict` with key `todo.stages[ID].note` or
-  `resources[ID].note`.
+* **`note` of a stage or a resource** treats an absent note as empty. Equal to the base on
+  one side → the other side. Unambiguously separate line edits combine, even on adjacent
+  lines; incompatible replacements of the same lines conflict. Where line alignment or
+  insertion placement is ambiguous, use `diffy::merge`. A conflict keeps the entire remote
+  note and adds a `Conflict` with key `todo.stages[ID].note` or `resources[ID].note`.
 * **A cycle in the merged todo is kept**, whether a side had it or only the merge made it: no
   conflict, nothing parked. It is a diagnostic (§4.2): its stages wait, the graph sets one edge
   aside and lists it, `noted doctor` reports it, and removing a need, which every op allows,
@@ -4111,7 +4112,7 @@ and, where there is a conflict, the exact parked local bytes:
 | Both move the same card | to the same column: one column label; to different columns: the todo carries both labels (the set merge), is drawn in the first of them in column order (D28) with both pills, and `noted doctor` lists it; `rank` follows the scalar rule, so different ranks give the remote rank and a conflict `todo.rank` that parks the local file, whose restore is the local move. The next move removes every column label but the target's |
 | Stage B gains a need on A here; A is deleted there | A is removed (deleted on one side, unchanged on the other); B keeps the need on A as a dangling id, ignored (§4.3), listed by doctor and dropped when B's needs are next set; no conflict. When A was also changed here, A is kept (removed there, changed here) and the need holds |
 | Each side adds one edge of a cycle (A needs B here, B needs A there) | both needs (set merge); the cycle is kept, no conflict, nothing parked; A and B wait, the graph lists "Cycle: B needs A", doctor reports it |
-| Stage text changed on both sides | `diffy::merge`; changes to different lines combine, an overlapping change keeps the remote text and adds a conflict `todo.stages[ID].note` |
+| Stage text changed on both sides | Independent edits to different lines combine, including adjacent lines; incompatible edits to the same lines keep the remote text and add a conflict `todo.stages[ID].note` |
 | Each side adds a column (`lab` here, `ops` there) | `[todo, ops, lab]`, no conflict; both sides reorder the shared columns differently: the remote order with both sides' additions and removals, a conflict `board.columns`, the local `noted.toml` parked |
 | A renames `lab` to `work` offline; B adds `lab` to another item | A's rename covers its own carriers; B's item keeps `lab`, now a valid label without a definition (drawn neutral, listed on `/labels`); no conflict. A delete against a concurrent change of the definition keeps the changed definition (removed on one side, changed on the other) |
 | `noted.toml`: the base and the local side at schema 2, the remote at 1 | the raw shortcut gives the remote bytes; the pull's install refuses them with `SchemaDown` and stops (§7.2); nothing is installed. Both shortcut directions are tested |

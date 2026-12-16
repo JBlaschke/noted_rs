@@ -1,12 +1,9 @@
 //! The merge of item files: key by key, stages and resources by id, the body by lines.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use serde::Serialize;
-use toml::Table;
-
-use super::toml::{merge_keys, same_table};
-use super::{Conflict, Merged, choose, unmergeable};
+use super::toml::same_table;
+use super::{Conflict, Fields, Merged, Versions, entries, needs, stage_order, unmergeable};
 use crate::frontmatter;
 use crate::item::{Item, Resource};
 use crate::todo::{Stage, Todo, TodoState};
@@ -45,90 +42,6 @@ pub(crate) fn merge(base: Option<&[u8]>, local: &[u8], remote: &[u8]) -> Merged 
         return unmergeable(local, remote);
     }
     Merged { bytes, conflicts }
-}
-
-#[derive(Clone, Copy)]
-struct Versions<T> {
-    base: Option<T>,
-    local: T,
-    remote: T,
-}
-
-impl<T> Versions<T> {
-    fn map<U>(self, f: impl Fn(T) -> U) -> Versions<U> {
-        Versions {
-            base: self.base.map(&f),
-            local: f(self.local),
-            remote: f(self.remote),
-        }
-    }
-
-    fn iter(self) -> impl Iterator<Item = T> {
-        self.base.into_iter().chain([self.local, self.remote])
-    }
-}
-
-struct Fields<'a> {
-    prefix: &'a str,
-    conflicts: &'a mut Vec<Conflict>,
-}
-
-impl Fields<'_> {
-    fn scalar<T: Copy + PartialEq + Serialize>(&mut self, key: &str, v: Versions<T>) -> T {
-        self.formatted(key, v, scalar_text)
-    }
-
-    fn formatted<T: Copy + PartialEq>(
-        &mut self,
-        key: &str,
-        v: Versions<T>,
-        text: impl Fn(T) -> Option<String>,
-    ) -> T {
-        choose(
-            v.base,
-            v.local,
-            v.remote,
-            |a, b| a == b,
-            || {
-                self.conflicts.push(Conflict {
-                    key: format!("{}{key}", self.prefix),
-                    local: text(v.local),
-                    remote: text(v.remote),
-                });
-            },
-        )
-    }
-
-    fn optional<'v, T: PartialEq + Serialize>(
-        &mut self,
-        key: &str,
-        v: Versions<Option<&'v T>>,
-    ) -> Option<&'v T> {
-        self.scalar(key, v.with_absence())
-    }
-
-    fn extra(&mut self, v: Versions<&Table>) -> Table {
-        merge_keys(self.prefix, v.base, v.local, v.remote, self.conflicts)
-    }
-}
-
-impl<T: Copy> Versions<Option<T>> {
-    // An absent ancestor has no optional keys. Thus an addition on one side
-    // and absence on the other is always a clean addition, even on creation.
-    fn with_absence(self) -> Self {
-        Self {
-            base: Some(self.base.flatten()),
-            ..self
-        }
-    }
-}
-
-// All the known item fields merged by the scalar rule serialize as strings or null.
-fn scalar_text<T: Serialize>(value: T) -> Option<String> {
-    serde_json::to_value(value)
-        .ok()?
-        .as_str()
-        .map(str::to_owned)
 }
 
 fn kind_and_todo(v: Versions<&Item>, fields: &mut Fields<'_>) -> (crate::Kind, Option<Todo>) {
@@ -205,7 +118,11 @@ fn combine(v: Versions<&Item>, fields: &mut Fields<'_>) -> Item {
         position: fields.scalar("position", v.map(|i| &i.position)).clone(),
         created: fields.formatted("created", v.map(|i| i.created), |t| Some(format!("{t:.0}"))),
         updated: v.local.updated.max(v.remote.updated),
-        tags: merge_tags(v.map(|i| &i.tags)),
+        tags: needs::merge(
+            v.base.map_or(&[], |i| i.tags.as_slice()),
+            &v.local.tags,
+            &v.remote.tags,
+        ),
         resources: entries(
             "resources",
             v.map(|i| i.resources.as_slice()),
@@ -215,38 +132,9 @@ fn combine(v: Versions<&Item>, fields: &mut Fields<'_>) -> Item {
             fields.conflicts,
         ),
         extra: fields.extra(v.map(|i| &i.extra)),
-        body: merge_body(v.map(|i| i.body.as_str()), fields.conflicts),
-    }
-}
-
-fn merge_tags(v: Versions<&Vec<String>>) -> Vec<String> {
-    let v = v.map(|tags| tags.iter().collect::<BTreeSet<_>>());
-    let base = v.base.unwrap_or_default();
-    v.local
-        .union(&v.remote)
-        .filter(|tag| !base.contains(*tag) || (v.local.contains(*tag) && v.remote.contains(*tag)))
-        .map(|&s| s.clone())
-        .collect()
-}
-
-fn merge_body(v: Versions<&str>, conflicts: &mut Vec<Conflict>) -> String {
-    let base = v.base.unwrap_or("");
-    if v.local == v.remote || v.local == base {
-        return v.remote.into();
-    }
-    if v.remote == base {
-        return v.local.into();
-    }
-    match diffy::merge(base, v.local, v.remote) {
-        Ok(body) => body,
-        Err(_) => {
-            conflicts.push(Conflict {
-                key: "body".into(),
-                local: Some(v.local.into()),
-                remote: Some(v.remote.into()),
-            });
-            v.remote.into()
-        }
+        body: fields
+            .text("body", v.map(|i| Some(i.body.as_str())), super::diff_lines)
+            .unwrap_or_default(),
     }
 }
 
@@ -263,7 +151,6 @@ fn merge_todo(v: Versions<&Todo>, conflicts: &mut Vec<Conflict>) -> Todo {
         cancelled.local
     };
     Todo {
-        // v1.1 adapter: WP-106a replaces this body.
         rank: fields.optional("rank", v.map(|t| t.rank.as_ref())).cloned(),
         state: if cancel {
             TodoState::Cancelled
@@ -275,55 +162,15 @@ fn merge_todo(v: Versions<&Todo>, conflicts: &mut Vec<Conflict>) -> Todo {
             .cloned(),
         due: fields.optional("due", v.map(|t| t.due.as_ref())).copied(),
         extra: fields.extra(v.map(|t| &t.extra)),
-        stages: merge_stages(v.map(|t| t.stages.as_slice()), fields.conflicts),
+        stages: stage_order::entries(
+            "todo.stages",
+            v.map(|t| t.stages.as_slice()),
+            |s| &s.id,
+            same_stage,
+            merge_stage,
+            fields.conflicts,
+        ),
     }
-}
-
-fn stage_order<'a>(list: &'a [Stage], ids: &BTreeSet<&str>) -> Vec<&'a str> {
-    list.iter()
-        .map(|s| s.id.as_str())
-        .filter(|id| ids.contains(id))
-        .collect()
-}
-
-fn merge_stages(v: Versions<&[Stage]>, conflicts: &mut Vec<Conflict>) -> Vec<Stage> {
-    let mut stages = entries(
-        "todo.stages",
-        v,
-        |s| &s.id,
-        same_stage,
-        merge_stage,
-        conflicts,
-    );
-    if v.local
-        .iter()
-        .map(|s| &s.id)
-        .eq(v.remote.iter().map(|s| &s.id))
-    {
-        return stages;
-    }
-    let surviving: BTreeSet<_> = stages.iter().map(|s| s.id.as_str()).collect();
-    let order = v.map(|list| stage_order(list, &surviving));
-    if let Some(merged) = super::stage_order::merge(
-        order.base.as_deref().unwrap_or_default(),
-        &order.local,
-        &order.remote,
-    ) {
-        let positions: BTreeMap<_, _> = merged
-            .into_iter()
-            .enumerate()
-            .map(|(i, id)| (id, i))
-            .collect();
-        stages.sort_by_cached_key(|s| positions[s.id.as_str()]);
-    } else {
-        // entries() already emitted remote order followed by local-only survivors.
-        conflicts.push(Conflict {
-            key: "todo.stages.order".into(),
-            local: Some(order.local.join(", ")),
-            remote: Some(order.remote.join(", ")),
-        });
-    }
-    stages
 }
 
 fn ambiguous_entries(item: &Item) -> bool {
@@ -336,55 +183,11 @@ fn ambiguous_entries(item: &Item) -> bool {
             .any(|s| !ids.insert(&s.id))
 }
 
-// Visit each identity once, in output order. Removed-vs-edited is explicitly
-// edit-wins for entries; fields within surviving entries use the scalar rule.
-fn entries<T: Clone>(
-    key: &str,
-    v: Versions<&[T]>,
-    id: fn(&T) -> &String,
-    same: fn(&T, &T) -> bool,
-    merge: fn(Versions<&T>, &mut Fields<'_>) -> T,
-    conflicts: &mut Vec<Conflict>,
-) -> Vec<T> {
-    let maps = v.map(|list| {
-        list.iter()
-            .map(|entry| (id(entry), entry))
-            .collect::<BTreeMap<_, _>>()
-    });
-    let mut out = Vec::new();
-    for entry in v
-        .remote
-        .iter()
-        .chain(v.local.iter().filter(|e| !maps.remote.contains_key(id(e))))
-    {
-        let id = id(entry);
-        let base = maps.base.as_ref().and_then(|m| m.get(id)).copied();
-        match (maps.local.get(id), maps.remote.get(id)) {
-            (Some(&local), Some(&remote)) => {
-                let prefix = format!("{key}[{id}].");
-                out.push(merge(
-                    Versions {
-                        base,
-                        local,
-                        remote,
-                    },
-                    &mut Fields {
-                        prefix: &prefix,
-                        conflicts,
-                    },
-                ));
-            }
-            _ if base.is_none_or(|b| !same(b, entry)) => out.push(entry.clone()),
-            _ => (),
-        }
-    }
-    out
-}
-
 fn same_stage(a: &Stage, b: &Stage) -> bool {
     a.id == b.id
         && a.name == b.name
         && a.status == b.status
+        && a.needs == b.needs
         && a.note == b.note
         && a.updated == b.updated
         && same_table(&a.extra, &b.extra)
@@ -415,12 +218,15 @@ fn same_todo(a: &Todo, b: &Todo) -> bool {
 
 fn merge_stage(v: Versions<&Stage>, f: &mut Fields<'_>) -> Stage {
     Stage {
-        // v1.1 adapter: WP-106a replaces this body.
-        needs: vec![],
+        needs: needs::merge(
+            v.base.map_or(&[], |s| s.needs.as_slice()),
+            &v.local.needs,
+            &v.remote.needs,
+        ),
         id: v.remote.id.clone(),
         name: f.scalar("name", v.map(|s| &s.name)).clone(),
         status: f.scalar("status", v.map(|s| s.status)),
-        note: f.optional("note", v.map(|s| s.note.as_ref())).cloned(),
+        note: f.text("note", v.map(|s| s.note.as_deref()), super::note_lines),
         updated: f.formatted("updated", v.map(|s| s.updated).with_absence(), |t| {
             t.map(|t| format!("{t:.0}"))
         }),
@@ -433,7 +239,7 @@ fn merge_resource(v: Versions<&Resource>, f: &mut Fields<'_>) -> Resource {
         id: v.remote.id.clone(),
         url: f.scalar("url", v.map(|r| &r.url)).clone(),
         title: f.optional("title", v.map(|r| r.title.as_ref())).cloned(),
-        note: f.optional("note", v.map(|r| r.note.as_ref())).cloned(),
+        note: f.text("note", v.map(|r| r.note.as_deref()), super::note_lines),
         archive: f.formatted("archive", v.map(|r| r.archive).with_absence(), |h| {
             h.map(|h| format!("sha256:{h}"))
         }),

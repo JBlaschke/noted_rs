@@ -9,6 +9,8 @@
 
 use noted_core::config::StoreConfig;
 use noted_core::events::{Event, EventKind};
+use noted_core::label::LabelDef;
+use noted_core::workflow::StageDef;
 use noted_core::{DocKind, Hash, Item, ItemId, Merged, StageStatus, TodoState, Workflow, merge3};
 use proptest::prelude::*;
 
@@ -100,6 +102,124 @@ fn parses(kind: DocKind, bytes: &[u8]) -> bool {
                 && v["size"].is_u64()
                 && v["media_type"].is_string()
         }),
+    }
+}
+
+// The same laws on schema 2 documents, also sampling graph damage that readers accept.
+// Templates remain valid: prerequisite ids point to stages of lower number in any list order.
+impl Sample {
+    fn item_v2(&self) -> Vec<u8> {
+        let mut item = Item::parse(&self.doc(DocKind::Item)).unwrap();
+        let todo = item.todo.as_mut().unwrap();
+        todo.rank = Some(self.name.parse().unwrap());
+        let ids: Vec<_> = todo.stages.iter().map(|s| s.id.clone()).collect();
+        for (i, stage) in todo.stages.iter_mut().enumerate() {
+            stage.note = Some(format!("{}\n{}", self.name, self.body));
+            stage.needs = self
+                .ids
+                .iter()
+                .map(|&n| {
+                    ids.get((usize::from(n) + i) % (ids.len() + 1))
+                        .cloned()
+                        .unwrap_or_else(|| "absent".into())
+                })
+                .collect();
+        }
+        item.normalize();
+        item.to_bytes()
+    }
+
+    fn config_v2(&self) -> Vec<u8> {
+        let mut config = StoreConfig::new(ItemId::from_parts(0, 1), &self.name);
+        config.schema = 2;
+        config.labels.insert(
+            self.name.clone(),
+            LabelDef {
+                color: Some(format!("#00{:02x}00", self.flags).parse().unwrap()),
+                description: None,
+            },
+        );
+        for n in &self.ids {
+            let column = format!("c{n}");
+            if !config.board.columns.contains(&column) {
+                config.board.columns.push(column);
+            }
+        }
+        config.to_bytes()
+    }
+
+    fn workflow_v2(&self) -> Vec<u8> {
+        let mut workflow = Workflow {
+            name: self.name.clone(),
+            description: None,
+            stages: Vec::new(),
+        };
+        for n in std::iter::once(&0).chain(&self.ids) {
+            let id = format!("s{n}");
+            if workflow.stages.iter().any(|s| s.id.as_ref() == Some(&id)) {
+                continue;
+            }
+            let needs = workflow
+                .stages
+                .iter()
+                .filter(|s| s.id.as_ref() < Some(&id))
+                .filter_map(|s| s.id.clone())
+                .collect();
+            workflow.stages.push(StageDef {
+                id: Some(id),
+                name: self.name.clone(),
+                description: Some(self.body.clone()),
+                needs,
+            });
+        }
+        if self.flags % 2 == 1 {
+            workflow.stages.reverse();
+        }
+        workflow.to_bytes()
+    }
+
+    fn label_log(&self) -> Vec<u8> {
+        Event {
+            id: ItemId::from_parts(0, u128::from(self.flags % 4)),
+            at: jiff::Timestamp::from_second(i64::from(self.flags)).unwrap(),
+            actor: "device".into(),
+            kind: EventKind::Labels {
+                added: vec![self.name.clone()],
+                removed: vec![],
+            },
+        }
+        .to_line()
+        .into_bytes()
+    }
+}
+
+proptest! {
+    #[test]
+    fn schema_2_merge_laws(b in sample(), l in sample(), r in sample()) {
+        let id = Item::parse(TODO).unwrap().id;
+        for (kind, doc) in [
+            (DocKind::Item, Sample::item_v2 as fn(&Sample) -> Vec<u8>),
+            (DocKind::Config, Sample::config_v2),
+            (DocKind::Workflow, Sample::workflow_v2),
+            (DocKind::Events, Sample::label_log),
+        ] {
+            let (base, local, remote) = (doc(&b), doc(&l), doc(&r));
+            prop_assert_eq!(merge3(kind, Some(&base), &local, &base), clean(&local));
+            prop_assert_eq!(merge3(kind, Some(&base), &base, &remote), clean(&remote));
+            prop_assert_eq!(merge3(kind, Some(&base), &local, &local), clean(&local));
+            for ancestor in [None, Some(base.as_slice())] {
+                let merged = merge3(kind, ancestor, &local, &remote);
+                for bytes in [&base, &local, &remote, &merged.bytes] {
+                    prop_assert!(parses(kind, bytes));
+                    prop_assert!(bytes.len() as u64 <= noted_core::limits::MAX_DOC_BYTES);
+                    if kind == DocKind::Item {
+                        let item = Item::parse(bytes).unwrap();
+                        prop_assert!(item.validate().is_empty());
+                        prop_assert_eq!(item.id, id);
+                    }
+                }
+            }
+        }
     }
 }
 
