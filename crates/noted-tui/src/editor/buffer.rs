@@ -182,47 +182,56 @@ impl Buffer {
         if from == to && text.is_empty() {
             return end;
         }
-        self.revision += 1;
         if from.line == to.line && !text.contains('\n') {
             let line = &mut self.lines[from.line];
-            let changed = line[from.col..to.col] != *text;
+            if line[from.col..to.col] == *text {
+                return end;
+            }
             line.replace_range(from.col..to.col, text);
             self.bytes = self.bytes - (to.col - from.col) + text.len();
-            if changed {
-                self.note_change(from.line);
-            }
+            self.revision += 1;
+            self.note_change(from.line);
             return end;
         }
         let pieces: Vec<&str> = text.split('\n').collect();
         let head = &self.lines[from.line][..from.col];
         let tail = &self.lines[to.line][to.col..];
+        let last = pieces.len() - 1;
         let mut new = Vec::with_capacity(pieces.len());
         for (i, piece) in pieces.iter().enumerate() {
-            let mut line = String::with_capacity(piece.len() + head.len() + tail.len());
+            let mut size = piece.len();
+            if i == 0 {
+                size += head.len();
+            }
+            if i == last {
+                size += tail.len();
+            }
+            let mut line = String::with_capacity(size);
             if i == 0 {
                 line.push_str(head);
             }
             line.push_str(piece);
-            if i + 1 == pieces.len() {
+            if i == last {
                 line.push_str(tail);
             }
             new.push(line);
         }
         let old = &self.lines[from.line..=to.line];
         let same = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        if same == old.len() && same == new.len() {
+            return end;
+        }
         let eol = self.eol().len();
         let old_bytes: usize = old.iter().map(String::len).sum::<usize>() + (old.len() - 1) * eol;
         let new_bytes: usize = new.iter().map(String::len).sum::<usize>() + (new.len() - 1) * eol;
-        let changed = same < old.len() || same < new.len();
         self.bytes = self.bytes - old_bytes + new_bytes;
         self.lines.splice(from.line..=to.line, new);
-        if changed {
-            self.note_change(from.line + same);
-        }
+        self.revision += 1;
+        self.note_change(from.line + same);
         end
     }
 
-    /// The number of changes made since [`Buffer::new`]; one per [`Buffer::replace`] that is not empty.
+    /// The number of changes made since [`Buffer::new`]; one per [`Buffer::replace`] that changes a byte.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -656,12 +665,66 @@ mod tests {
         assert_eq!(b.first_changed(2), Some(5));
         assert_eq!(b.first_changed(3), None);
         assert_eq!(b.first_changed(99), None);
-        // a replacement by the same text changes no line
+        // a replacement that changes no byte is no change
         let rev = b.revision();
         b.replace(pos(1, 0), pos(1, 2), "l1");
-        assert_eq!(b.revision(), rev + 1);
+        b.replace(pos(1, 0), pos(2, 0), "l1\n");
+        b.replace(pos(0, 0), b.end(), &b.text());
+        assert_eq!(b.revision(), rev);
         assert_eq!(b.first_changed(rev), None);
         assert_eq!(b.first_changed(0), Some(2));
+    }
+
+    #[test]
+    fn a_replacement_that_changes_no_byte_is_no_change() {
+        for text in ["a\nb\nc", "a\r\nb\r\n", "", "x\n\ny", "é\n"] {
+            let mut b = Buffer::new(text);
+            b.replace(pos(0, 0), pos(0, 0), "q");
+            let (rev, log) = (b.revision(), b.changes.clone());
+            let all = b.text().replace("\r\n", "\n");
+            let end = b.end();
+            assert_eq!(b.replace(pos(0, 0), end, &all), end.advance(""));
+            assert_eq!(b.replace(pos(0, 0), pos(0, 1), "q"), pos(0, 1));
+            assert_eq!((b.revision(), &b.changes), (rev, &log), "{text:?}");
+            assert_eq!(b.text(), format!("q{text}"));
+        }
+    }
+
+    #[test]
+    fn first_changed_when_the_last_empty_line_comes_and_goes() {
+        let mut b = Buffer::new("a\nb");
+        let r = b.revision();
+        // a final break adds an empty last line
+        b.replace(pos(1, 1), pos(1, 1), "\n");
+        assert_eq!(b.text(), "a\nb\n");
+        assert_eq!(b.first_changed(r), Some(2));
+        let r = b.revision();
+        // and removing it again
+        b.replace(pos(1, 1), pos(2, 0), "");
+        assert_eq!(b.text(), "a\nb");
+        assert_eq!(b.first_changed(r), Some(2));
+        assert_eq!(b.line_count(), 2);
+        let r = b.revision();
+        // typing in the empty last line of a terminated text
+        let mut b = Buffer::new("a\n");
+        b.replace(pos(1, 0), pos(1, 0), "z");
+        assert_eq!(b.first_changed(0), Some(1));
+        assert!(r > 0);
+    }
+
+    #[test]
+    fn many_breaks_in_a_long_line_reserve_no_more_than_the_text() {
+        let long = "x".repeat(512 * 1024);
+        let mut b = Buffer::new(&long);
+        b.replace(pos(0, 256 * 1024), pos(0, 256 * 1024), &"\n".repeat(1000));
+        assert_eq!(b.line_count(), 1001);
+        assert_eq!(b.len(), long.len() + 1000);
+        let capacity: usize = b.lines.iter().map(String::capacity).sum();
+        assert!(capacity <= 2 * b.len(), "{capacity} bytes reserved");
+        let mut b = Buffer::new(&long);
+        b.replace(pos(0, 100), pos(0, 200), &"ab\n".repeat(1000));
+        let capacity: usize = b.lines.iter().map(String::capacity).sum();
+        assert!(capacity <= 2 * b.len(), "{capacity} bytes reserved");
     }
 
     #[test]
