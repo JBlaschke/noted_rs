@@ -1414,6 +1414,166 @@ fn marker_acknowledgement_rechecks_live_consistency_and_agreement() {
 }
 
 #[test]
+fn lowering_marker_during_blob_head_or_put_stops_the_next_dependent_request() {
+    for pause in [Call::HeadBlob, Call::PutBlob] {
+        let site = Site::fixture("store-basic");
+        let laptop = site.clone("laptop");
+        let marker = DocPath::config();
+        let item = archived_todo();
+        let blob = Item::parse(&bytes(&laptop, &item)).unwrap().resources[0]
+            .archive
+            .unwrap();
+        fs::remove_file(
+            site.server
+                .dir()
+                .join(DocPath::blob_meta(&blob).as_str())
+                .with_extension(""),
+        )
+        .unwrap();
+        raise_with_note(&laptop);
+        write(
+            &laptop,
+            &DocPath::workflow("another").unwrap(),
+            &Workflow::simple().to_bytes(),
+        );
+
+        let sent = bytes(&laptop, &marker);
+        let mut local = laptop.preview_snapshot().unwrap();
+        local.docs.insert(marker.clone(), Hash::of(MARKER));
+        let mut server = site.server.preview_snapshot().unwrap();
+        server.docs.insert(marker.clone(), Hash::of(&sent));
+        server.head += 1;
+        let base_dir = laptop.state_dir().join("sync/base");
+        let mut bases = tree(&base_dir);
+        bases.insert(marker.to_string(), sent.clone());
+        let mut state = SyncState::load(&laptop).unwrap().unwrap();
+        state.docs.get_mut(&marker).unwrap().hash = Hash::of(&sent);
+        let probe = Probe::new(&site.remote, |call, _, after| {
+            if after && call == &pause {
+                fs::write(laptop.dir().join(marker.as_str()), MARKER).unwrap();
+            }
+            Ok(())
+        });
+        assert_inconsistent(sync(&laptop, &probe, &options()).unwrap_err(), &item, false);
+        let mut calls = vec![
+            Call::Info,
+            Call::Changes(state.last_seq),
+            Call::Put(marker.clone()),
+            Call::HeadBlob,
+        ];
+        if pause == Call::PutBlob {
+            calls.push(Call::PutBlob);
+        }
+        assert_eq!(probe.calls.into_inner(), calls);
+        assert_eq!(site.server.has_blob(&blob), pause == Call::PutBlob);
+        assert_eq!(site.server.preview_snapshot().unwrap(), server);
+        assert_eq!(laptop.preview_snapshot().unwrap(), local);
+        assert_eq!(tree(&base_dir), bases);
+        assert_eq!(SyncState::load(&laptop).unwrap(), Some(state));
+        assert!(!laptop.state_dir().join("sync/inflight.json").exists());
+    }
+}
+
+#[test]
+fn new_marker_during_doc_put_preserves_the_ack_and_defers_the_next_put_or_delete() {
+    for downgrade in [false, true] {
+        let site = Site::new();
+        let marker = DocPath::config();
+        let first = DocPath::workflow("first").unwrap();
+        let second = DocPath::workflow("second").unwrap();
+        let simple = Workflow::simple().to_bytes();
+        write(&site.server, &second, &simple);
+        if downgrade {
+            let mut workflow = Workflow::simple();
+            workflow.stages[0].id = Some("done".into());
+            ops::save_workflow(&site.server, "raised", &workflow, Expect::Absent, "setup").unwrap();
+            site.server
+                .delete(&DocPath::workflow("raised").unwrap(), Expect::Any, "setup")
+                .unwrap();
+        }
+        let laptop = site.clone("laptop");
+        // The earlier request has no answer and its working bytes have been reverted.
+        // It stays pending, independently of the paths admitted in this round.
+        let unanswered = DocPath::events(&ItemId::generate());
+        write(&laptop, &unanswered, b"queued\n");
+        let queued = Probe::new(&site.remote, |call, _, after| {
+            if !after && *call == Call::Put(unanswered.clone()) {
+                return Err(RemoteError::Transport("queued".into()));
+            }
+            Ok(())
+        });
+        assert!(sync(&laptop, &queued, &options()).is_err());
+        laptop.delete(&unanswered, Expect::Any, "setup").unwrap();
+        let idle = sync(&laptop, &site.remote, &options()).unwrap();
+        assert_eq!(idle.pending, std::slice::from_ref(&unanswered));
+        let waiting = laptop.state_dir().join("sync/unacknowledged.json");
+        let earlier = fs::read(&waiting).unwrap();
+
+        write(&laptop, &first, &simple);
+        if downgrade {
+            laptop.delete(&second, Expect::Any, "laptop").unwrap();
+        } else {
+            let mut draft = Workflow::simple();
+            draft.name = "working edit".into();
+            write(&laptop, &second, &draft.to_bytes());
+        }
+        let replacement = if downgrade {
+            MARKER.to_vec()
+        } else {
+            name("later local name")
+        };
+        let mut local = laptop.preview_snapshot().unwrap();
+        local.docs.insert(marker.clone(), Hash::of(&replacement));
+        let mut server = site.server.preview_snapshot().unwrap();
+        server.docs.insert(first.clone(), Hash::of(&simple));
+        server.head += 1;
+        let base_dir = laptop.state_dir().join("sync/base");
+        let mut bases = tree(&base_dir);
+        bases.insert(first.to_string(), simple.clone());
+        let mut state = SyncState::load(&laptop).unwrap().unwrap();
+        state.docs.insert(
+            first.clone(),
+            noted_sync::state::DocState {
+                hash: Hash::of(&simple),
+            },
+        );
+        let probe = Probe::new(&site.remote, |call, _, after| {
+            if after && *call == Call::Put(first.clone()) {
+                fs::write(laptop.dir().join(marker.as_str()), &replacement).unwrap();
+            }
+            Ok(())
+        });
+        let report = sync(&laptop, &probe, &options()).unwrap();
+        assert_eq!(
+            probe.calls.into_inner(),
+            [
+                Call::Info,
+                Call::Changes(state.last_seq),
+                Call::Put(first.clone())
+            ]
+        );
+        assert_eq!(
+            report.actions,
+            [SyncAction {
+                path: first.clone(),
+                kind: ActionKind::Pushed
+            }]
+        );
+        let mut pending = vec![marker.clone(), second, unanswered.clone()];
+        pending.sort();
+        assert_eq!(report.pending, pending);
+        assert_eq!(fs::read(waiting).unwrap(), earlier);
+        assert!(!laptop.state_dir().join("sync/inflight.json").exists());
+        assert_eq!(tree(&base_dir), bases);
+        let saved = SyncState::load(&laptop).unwrap().unwrap();
+        state.last_sync = saved.last_sync;
+        assert_eq!(saved, state);
+        assert_eq!(laptop.preview_snapshot().unwrap(), local);
+        assert_eq!(site.server.preview_snapshot().unwrap(), server);
+    }
+}
+
+#[test]
 fn needs_schema_on_page_one_takes_marker_before_staging_then_finishes_page_two() {
     for dry_run in [true, false] {
         let site = Site::fixture("store-basic");

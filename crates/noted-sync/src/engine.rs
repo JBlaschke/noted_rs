@@ -230,12 +230,16 @@ pub fn sync(
         run.report.pending.clear();
         let planned = run.local_hashes()?;
         marker_confirmed = run.push(&planned, info.max_schema)?;
-        if run.report.pending.is_empty() {
+        // A 412 on the marker needs another round. Drift of the local marker
+        // stops here, even if a previous dependent push also got a 412.
+        if run.report.pending.is_empty()
+            || (!marker_confirmed && !run.report.pending.contains(&DocPath::config()))
+        {
             break;
         }
     }
     if marker_confirmed && !opts.dry_run && opts.blobs == BlobPolicy::Eager {
-        run.fetch_blobs()?;
+        run.fetch_blobs(info.max_schema)?;
     }
     let mut remaining = differences(&run.local_hashes()?, Some(&run.state));
     remaining.extend(run.report.pending.drain(..));
@@ -1099,8 +1103,16 @@ impl Run<'_> {
         Ok(local)
     }
 
-    // Check the whole working store at each transfer boundary. A slow HTTP
-    // response can separate two boundaries even within a single push round.
+    fn check_push_schema(&self, marker: &[u8], max_schema: u32) -> Result<u32, SyncError> {
+        let schema = marker_schema(marker)?;
+        check_capacity(schema, max_schema)?;
+        if schema < config::SCHEMA {
+            self.check_working_consistency()?;
+        }
+        Ok(schema)
+    }
+
+    // Full admission at push entry and after the marker's own acknowledgement.
     fn checked_push_marker(
         &self,
         expected: Option<Hash>,
@@ -1114,16 +1126,29 @@ impl Run<'_> {
                 Err(doc_error(&marker, "cannot delete store marker"))
             };
         };
-        let schema = marker_schema(&bytes)?;
-        check_capacity(schema, max_schema)?;
+        let schema = self.check_push_schema(&bytes, max_schema)?;
         if schema < config::SCHEMA {
-            self.check_working_consistency()?;
             // The scan can take time; make sure its marker still agrees with the plan.
             if hash(&self.local(&marker)?) != expected {
                 return Ok(None);
             }
         }
         Ok((Some(observed) == expected).then_some((bytes, observed)))
+    }
+
+    // Once admitted, the marker's base is the exact version that allows
+    // dependent requests. Check its live hash between calls; a new working
+    // version needs its own admission and push before any further transfer.
+    fn marker_still_agrees(&self, max_schema: u32) -> Result<bool, SyncError> {
+        let path = DocPath::config();
+        let Some((bytes, observed)) = self.local(&path)? else {
+            return Ok(false);
+        };
+        if Some(observed) == self.base_hash(&path) {
+            return Ok(true);
+        }
+        self.check_push_schema(&bytes, max_schema)?;
+        Ok(false)
     }
 
     fn push(
@@ -1180,7 +1205,9 @@ impl Run<'_> {
             }
         }
         for (h, p) in blobs {
-            self.upload_blob(p, h)?;
+            if !self.upload_blob(p, h, max_schema)? {
+                return Ok(false);
+            }
         }
         for p in pending {
             // A conditional item DELETE may have met an unseen edit (412). The log
@@ -1196,13 +1223,19 @@ impl Run<'_> {
             let working = self.local(&p)?;
             // A later edit may reference a blob or description outside this round's upload plan.
             if hash(&working) == local.get(&p).copied() {
+                if !self.marker_still_agrees(max_schema)? {
+                    return Ok(false);
+                }
                 self.push_path(&p, working)?;
             }
         }
-        Ok(true)
+        self.marker_still_agrees(max_schema)
     }
 
-    fn upload_blob(&self, p: &DocPath, h: Hash) -> Result<(), SyncError> {
+    fn upload_blob(&self, p: &DocPath, h: Hash, max_schema: u32) -> Result<bool, SyncError> {
+        if !self.marker_still_agrees(max_schema)? {
+            return Ok(false);
+        }
         if !self.remote.has_blob(&h)? {
             let mut file = self
                 .store
@@ -1212,11 +1245,14 @@ impl Run<'_> {
             if size > limits::MAX_BLOB_BYTES {
                 return Err(doc_error(p, "blob exceeds size limit"));
             }
+            if !self.marker_still_agrees(max_schema)? {
+                return Ok(false);
+            }
             if !self.opts.dry_run {
                 self.remote.put_blob(&h, &mut file, size)?;
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn push_path(&mut self, p: &DocPath, local: Doc) -> Result<bool, SyncError> {
@@ -1298,12 +1334,17 @@ impl Run<'_> {
         Ok(true)
     }
 
-    fn fetch_blobs(&self) -> Result<(), SyncError> {
+    fn fetch_blobs(&self, max_schema: u32) -> Result<(), SyncError> {
         for (p, _) in self.store.list()? {
             if let Some(h) = p.blob_hash()
-                && !crate::remote::fetch_blob(self.store, self.remote, &h)?
+                && !self.store.has_blob(&h)
             {
-                return Err(doc_error(&p, "blob is missing on the server"));
+                if !self.marker_still_agrees(max_schema)? {
+                    break;
+                }
+                if !crate::remote::fetch_missing_blob(self.store, self.remote, &h)? {
+                    return Err(doc_error(&p, "blob is missing on the server"));
+                }
             }
         }
         Ok(())
