@@ -1120,7 +1120,11 @@ wave 4 · After: WP-102a, WP-102b
   marker-only and an item-only hand edit of `store-basic`, planned again when the store moved
   and `Stale` after `MAX_PLAN_ATTEMPTS`; the lock for the v1.1 ops; the labels event of
   `update_item` and `save_edited_item` with the exact paths written; a blob description of
-  schema 1.
+  schema 1; and the two changes of present tests that §11 "What changes in the present
+  tests" gives WP-102c, each keeping every other assertion: in `noted-core/tests/operations.rs`
+  `editor_preserves_whole_draft_and_appends_semantic_events` finds a fifth record, the
+  `labels` event, and `normalizing_metadata_preserves_nested_extensions_and_text` finds the
+  `state` event second to last and a `labels` event last.
 
 **WP-103 — `noted-highlight`** · Tier **H** · started ahead of the skeleton (merged before
 WP-101a) · After: WP-100 at `c98f404`
