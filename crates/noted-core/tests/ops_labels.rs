@@ -414,6 +414,83 @@ fn label_lifetime_is_definition_carrier_or_column() {
 }
 
 #[test]
+fn bulk_marker_rewrites_check_both_result_counts_and_allow_repair() {
+    let (_dir, store) = fixture("store-v12");
+    for (definitions, columns, key) in [
+        (MAX_LABELS + 2, MAX_BOARD_COLUMNS + 2, "labels"),
+        (MAX_LABELS, MAX_BOARD_COLUMNS + 2, "board.columns"),
+    ] {
+        let config = install_with_counts(&store, definitions, columns);
+        let hash = Hash::of(&config.to_bytes());
+        let rename = refused(&store, || {
+            ops::rename_label(&store, "l0", "new", &hash, ACTOR)
+        });
+        let delete = refused(&store, || ops::delete_label(&store, "c1", &hash, ACTOR));
+        for error in [rename, delete] {
+            assert!(matches!(error, OpError::Invalid(p) if p.len() == 1 && p[0].key == key));
+        }
+    }
+
+    // Removing one name from both lists brings both counts exactly to the writable limit.
+    let mut expected = install_with_counts(&store, MAX_LABELS + 1, MAX_BOARD_COLUMNS + 1);
+    let hash = marker(&store);
+    let head = store.plan_head().unwrap();
+    ops::delete_label(&store, "l0", &hash, ACTOR).unwrap();
+    expected.labels.remove("l0");
+    expected.board.columns.remove(0);
+    exact_changes(&store, head, &[DocPath::config()].into());
+    assert_eq!(bytes(&store, &DocPath::config()), expected.to_bytes());
+}
+
+fn install_with_counts(store: &Store, definitions: usize, columns: usize) -> StoreConfig {
+    let (mut config, hash) = ops::load_config(store).unwrap();
+    config.labels = (0..definitions)
+        .map(|n| (format!("l{n}"), LabelDef::default()))
+        .collect();
+    config.board.columns = (0..columns).map(|n| format!("c{n}")).collect();
+    config.board.columns[0] = "l0".into();
+    store
+        .write(
+            &DocPath::config(),
+            &config.to_bytes(),
+            Expect::Hash(hash),
+            "setup",
+        )
+        .unwrap();
+    config
+}
+
+#[test]
+fn oversized_counts_allow_a_marker_check_but_not_its_promotion_to_write() {
+    let (_dir, store) = fixture("store-v12");
+    let mut config = install_with_counts(&store, MAX_LABELS + 2, MAX_BOARD_COLUMNS + 2);
+    let hash = marker(&store);
+    let id = "01M8RQM0980000000000000009".parse().unwrap();
+    let paths = [DocPath::item(&id), DocPath::events(&id)].into();
+    let head = store.plan_head().unwrap();
+    ops::rename_label(&store, "reading", "novel", &hash, ACTOR).unwrap();
+    exact_changes(&store, head, &paths);
+    let head = store.plan_head().unwrap();
+    ops::delete_label(&store, "novel", &hash, ACTOR).unwrap();
+    exact_changes(&store, head, &paths);
+    assert_eq!(marker(&store), hash);
+
+    // A hand-edited schema 1 marker over the fixture's schema 2 `hpc` todos.
+    // The same carrier-only plan would now rewrite the marker to raise its schema.
+    config.schema = 1;
+    fs::write(
+        store.dir().join(DocPath::config().as_str()),
+        config.to_bytes(),
+    )
+    .unwrap();
+    store.reconcile().unwrap();
+    let error = refused(&store, || {
+        ops::delete_label(&store, "hpc", &marker(&store), ACTOR)
+    });
+    assert!(matches!(error, OpError::Invalid(p) if p.len() == 1 && p[0].key == "labels"));
+}
+
+#[test]
 fn stale_marker_takes_precedence_over_an_unscannable_item() {
     let (_dir, store) = fixture("store-basic");
     let old = marker(&store);

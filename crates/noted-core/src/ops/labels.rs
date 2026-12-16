@@ -60,6 +60,14 @@ pub fn define_label(
         ));
     }
     config.labels.insert(name.to_owned(), def);
+    check_config_counts(&config)?;
+    let doc = write_doc(DocPath::config(), Some(hash), config.to_bytes())?;
+    apply(store, vec![doc], actor)?
+        .pop()
+        .ok_or_else(|| StoreError::Io(std::io::Error::other("missing config change")).into())
+}
+
+fn check_config_counts(config: &StoreConfig) -> Result<(), OpError> {
     if config.labels.len() > MAX_LABELS {
         return Err(invalid(
             "labels",
@@ -72,10 +80,7 @@ pub fn define_label(
             format!("at most {MAX_BOARD_COLUMNS} columns"),
         ));
     }
-    let doc = write_doc(DocPath::config(), Some(hash), config.to_bytes())?;
-    apply(store, vec![doc], actor)?
-        .pop()
-        .ok_or_else(|| StoreError::Io(std::io::Error::other("missing config change")).into())
+    Ok(())
 }
 
 /// Renames a label in its definition, columns and carriers.
@@ -214,6 +219,10 @@ fn plan_carriers(
         )?);
     }
     schema::raise(store, &mut docs, Some(observed))?;
+    // A schema raise can promote the marker's Check to a Write even on a carrier-only edit.
+    if matches!(docs[0].action, BatchAction::Write(_)) {
+        check_config_counts(&config)?;
+    }
     Ok(docs)
 }
 
