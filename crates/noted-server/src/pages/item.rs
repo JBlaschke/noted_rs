@@ -205,6 +205,7 @@ async fn resource_post(
                     "This item no longer exists. Copy the submitted data below to recover it."
                 }
                 (action.submitted())
+                input type="hidden" name="hash" value=[raw_hash.as_deref()];
             }))
         };
         let (item, current) = match load(store, id) {
@@ -1055,7 +1056,10 @@ pub async fn update(
                     Ok(page(layout::Tab::Tree, "Edit item", &user, dashboard, StatusCode::CONFLICT, html! {
                         p role="alert" { "This item no longer exists. Copy your draft below to recover it." }
                         a.btn.secondary href="/tree" { "Back to tree" }
-                        fieldset { legend { "Submitted draft" } (draft_fields(&form, true)) }
+                        fieldset { legend { "Submitted draft" }
+                            input type="hidden" name="hash" value=[form.hash.as_deref()];
+                            (draft_fields(&form, true))
+                        }
                     }))
                 }
                 result => result,
@@ -1162,6 +1166,7 @@ pub async fn move_item(
                         html! {
                             p role="alert" { "This item no longer exists. The move was not saved." }
                             h2 { "Submitted move" }
+                            input type="hidden" name="hash" value=[form.hash.as_deref()];
                             a.btn.secondary href="/tree" { "Back to tree" }
                             p { "Action: " (form.action) }
                             label { "Destination parent" (parent_select(index, &form.parent, Some(id))) }

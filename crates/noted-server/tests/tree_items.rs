@@ -555,6 +555,13 @@ async fn deleted_move_shows_destination_without_writing() {
             .contains(&draft.values["hash"])
     );
     let destination = conflict.select("select[name=parent] option[selected]");
+    assert_eq!(
+        conflict
+            .select("main input[type=hidden][name=hash]")
+            .attr("value")
+            .as_deref(),
+        Some(draft.values["hash"].as_str())
+    );
     assert_eq!(destination.attr("value").unwrap().as_ref(), parent);
     assert!(destination.text().contains("Destination"));
     assert!(!conflict.select("main form").exists());
