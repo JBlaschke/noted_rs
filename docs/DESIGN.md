@@ -1899,8 +1899,14 @@ pub const SCHEMA_HEADER: &str = "Noted-Schema";           // sent by a v1.2 clie
 Rules of the v1.2 ops:
 
 The ops live in `ops.rs` and, from v1.2, in the private modules that the skeleton declares
-under `ops/` (`ops/labels.rs`, `ops/board.rs`, `ops/stages.rs`, `ops/workflow.rs`,
-`ops/schema.rs`); `ops.rs` re-exports them, so the paths above stay `noted_core::ops::…`.
+under `ops/`; `ops.rs` re-exports them, so the paths above stay `noted_core::ops::…`:
+`ops/schema.rs` has `load_config`, `raise_schema` and the helper `raise`; `ops/stages.rs` has
+`edit_stages` (moved there from `ops.rs` unchanged by the skeleton) and `set_resource_note`;
+`ops/workflow.rs` has `edit_workflow`; `ops/labels.rs` has `set_labels`, `define_label`,
+`rename_label` and `delete_label`; `ops/board.rs` has `move_card`, `set_columns` and
+`board_init`. The shared write path of v1.1 (`change`, `create_item`, `update_item`,
+`save_edited_item` and the rest) stays in `ops.rs`; the lock, the labels event and the schema
+raise are added there once, for every op that goes through it.
 
 * **Schema.** Every op builds its batch and then calls the private helper `ops::schema::raise`,
   which asks `store::required_schema` of every doc the batch writes. When one needs schema 2
@@ -2508,7 +2514,7 @@ New and moved page handlers (same form as the table above):
 gains one more function for the resource note:
 
 ```rust
-// ops.rs (v1.2)
+// ops (v1.2), in ops/stages.rs
 pub fn set_resource_note(store: &Store, id: &ItemId, resource: &str, note: Option<String>,
                          expect: Expect, actor: &str) -> Result<Change, OpError>;   // §4.2 rule 7
 ```
