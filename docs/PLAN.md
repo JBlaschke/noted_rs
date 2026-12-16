@@ -71,18 +71,26 @@ M8  WP-61 → WP-80 → WP-81 | WP-82 | WP-83 → WP-84
     WP-61 → WP-85 → WP-86 | WP-87
     WP-84 + WP-86 + WP-87 → WP-88 → WP-89
     WP-61 → WP-91   (the fix for the first hosted CI run; independent of the rework)
-M9  WP-89 → WP-100 → WP-101 → WP-102 | WP-103
-    WP-102 → WP-104 | WP-105 | WP-106
-    WP-102 + WP-105 → WP-107
-    WP-103 → WP-108                     (beside WP-104 … WP-107)
-    WP-102 … WP-107 → WP-109 | WP-110 | WP-111
-    WP-110 → WP-112 | WP-114
-    WP-104 + WP-110 → WP-113
-    WP-104 + WP-111 → WP-115
-    WP-108 + WP-111 → WP-116
-    WP-111 → WP-117
-    WP-112 + WP-113 + WP-114 → WP-118
-    WP-109 + WP-115 … WP-118 → WP-119 | WP-120 → WP-121 → WP-122
+M9  WP-89 → WP-100 → WP-101a → WP-101b | WP-101c
+    WP-101a … WP-101c (the skeleton) → WP-102a | WP-102b | WP-103 | WP-108a
+    WP-102a + WP-102b → WP-102c | WP-105
+    WP-102b → WP-104
+    WP-102a → WP-106a
+    WP-102c + WP-106a → WP-106b
+    WP-102c → WP-107a | WP-107b
+    WP-102c + WP-105 → WP-107c
+    WP-108a → WP-108b → WP-108c
+    WP-103 + WP-108a → WP-108d          (WP-108a … WP-108d beside the core)
+    the core (WP-102a … WP-107c) → WP-109 | WP-110a | WP-110b | WP-110c | WP-111a
+    WP-111a → WP-111b → WP-111c
+    WP-110a + WP-110c → WP-112 | WP-113b | WP-114
+    WP-104 + WP-110a + WP-110b + WP-110c → WP-113a
+    WP-104 + WP-111c → WP-115
+    WP-108c + WP-108d + WP-111c → WP-116
+    WP-111c → WP-117a | WP-117b
+    WP-110b + WP-113a + WP-113b + WP-114 → WP-118a
+    WP-112 + WP-118a → WP-118b
+    WP-109 + WP-115 + WP-116 + WP-117a + WP-117b + WP-118b → WP-119 | WP-120 → WP-121 → WP-122
 ```
 
 * M2 (TUI) and M3 (web) are independent of each other and can run at the same time.
@@ -91,19 +99,33 @@ M9  WP-89 → WP-100 → WP-101 → WP-102 | WP-103
 * WP-40 (merge) needs only WP-11 and WP-15 and can start as soon as the item format exists.
 * The first usable tool is the end of M1 (CLI on a local store). The first tool that meets the
   three steps of requirement R5 is the end of M4.
-* M9 runs in these waves, at most four WPs at once; the WPs of one wave own disjoint files, and
-  two H WPs of one wave that change `DESIGN.md` change different sections:
-  1. WP-101 alone (every change to `Cargo.toml`, `Cargo.lock`, the module lists and the
-     routes);
-  2. WP-102 | WP-103;
-  3. WP-104 | WP-105 | WP-106 | WP-108;
-  4. WP-107 (WP-108 may still run);
-  5. WP-109 | WP-110 | WP-111, once the core (WP-102 … WP-107) is merged;
-  6. WP-112 | WP-113 | WP-114 | WP-115;
-  7. WP-116 | WP-117 | WP-118;
-  8. WP-119 | WP-120, the two independent reviews;
-  9. WP-121, split by files into WPs of at most four at once;
-  10. WP-122.
+* M9 runs in these waves. A wave starts when the one before it is merged; at most four WPs run
+  at once; the WPs of one wave own disjoint files; and two H WPs of one wave that change
+  `DESIGN.md` change different sections:
+  1. WP-101a alone (the manifests, the lockfile, the crates, the modules and every declaration);
+  2. WP-101b | WP-101c;
+  3. WP-102a | WP-102b | WP-103 | WP-108a;
+  4. WP-102c | WP-104 | WP-105 | WP-106a;
+  5. WP-106b | WP-107a | WP-107b | WP-107c; after this wave the core is merged;
+  6. WP-109 | WP-110a | WP-110c | WP-111a;
+  7. WP-108b | WP-110b | WP-111b | WP-112;
+  8. WP-108c | WP-108d | WP-111c | WP-113a;
+  9. WP-113b | WP-114 | WP-115 | WP-117a;
+  10. WP-116 | WP-117b | WP-118a;
+  11. WP-118b;
+  12. WP-119 | WP-120, the two independent reviews;
+  13. WP-121, split by files into WP-121a, … of at most four at once, then its closure check;
+  14. WP-122.
+
+  Where two WPs of M9 change one file, they are in different waves in this order: `graph.rs`
+  (102b, 104), `store/mod.rs` (102a, 102c), `noted-sync/src/engine.rs` (102a, 106b),
+  `tests/fixtures/store-v12/` (101c, 102a), the TUI's `app.rs`, `tests/architecture.rs` and snapshots
+  (111a, 111b, 111c, then the views), `pages/layout.rs` (110a, 118a), the README command
+  reference (101b, 109). The disjointness was checked mechanically: each WP's "Owns" line,
+  with its allowances for forced lines, expanded to paths (braces expanded, snapshot prefixes
+  matched against `git ls-files`, new files added by name), and the paths of every pair of
+  WPs in one wave intersected: 47 pairs, none shares a path. The orchestrator runs the same
+  check again when it changes a wave and on the split of WP-121.
 
 | Milestone | Demonstration |
 |---|---|
@@ -115,7 +137,7 @@ M9  WP-89 → WP-100 → WP-101 → WP-102 | WP-103
 | M5 | `noted archive` stores a web page; it opens from the TUI and the dashboard without network. |
 | M6 | The review findings are fixed; a release binary runs behind a reverse proxy from the README alone. |
 | M8 | `noted serve` opens on a board of cards in four columns; a tap on a card's button moves it; an item page shows its parent, child items and linked items as such, in the look of the Ticket Tracker. `noted tui` looks and feels like the Codex, Claude Code and OpenCode terminal interfaces (little chrome, a dim hint row, composer prompts, a command palette), and `e` edits a body without leaving it. |
-| M9 | On a copy of `store-v12`, `noted serve` shows a board of label columns; a card dragged to another column stays there after a reload, and "Move to" does the same without JavaScript. T3's page draws its stages as a graph with the cycle named, a waiting stage cannot be ticked, and its body opens in a highlighting editor with vim keys and a live preview. `noted tui` shows the same board and graph in panels, opens a command section with `:`, edits a stage's text in its own editor with vim on, and edits a workflow's stages. `noted doctor` reports the four findings of T3. A v1.1 binary refuses the store with its own message. |
+| M9 | On a copy of `store-v12`, `noted serve` shows a board of label columns; a card dragged to another column stays there after a reload, and "Move to" does the same without JavaScript. T3's page draws its stages as a graph with the cycle named, a waiting stage cannot be ticked, and its body opens in a highlighting editor with vim keys and a live preview. `noted tui` shows the same board and graph in panels, opens a command section with `:`, edits a stage's text in its own editor with vim on, and edits a workflow's stages. `noted doctor` reports the four findings of T3. A v1.1 binary refuses the store with its own message, and a v1.1 client that syncs with the v1.2 server gets a plain error and changes nothing. |
 
 ---------------------------------------------------------------------------------------------------
 
