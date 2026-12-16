@@ -5180,7 +5180,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * WP-110a (`tests/frame.rs`, `tests/activity.rs`): the navigation with "Labels";
     `/label-colors.css` linked after `/static/app.css`; `editor-glue.js` only where
     `Layout::editor` is set; `label_pill` with `l-NAME` only for a defined label with a colour;
-    `sidebar` markup; the timeline's sentences, day headings and folding for a log with each
+    `sidebar` markup; `editor_field` markup as §10.3 "Editor field" says, with and without a
+    preview; `state_words` and `state_badge` for each `WorkState`; the timeline's sentences, day headings and folding for a log with each
     event type, a removed stage, and a stage event beside a state event; each entry with its
     actor, a `<time datetime>` and, for a stage or resource that still exists, a link to its
     entry;
@@ -5291,11 +5292,12 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     target finds the stage again, of a `Row` target keeps the text and is not retried, of a
     gone template keeps the text; a reply marks saved only the text it carried; each
     `TextTarget` saves through its op with the hash it was opened with (T1 Okta's note, a
-    fenced `sh` block added, saved and then drawn coloured in Item); the preview
-    is cached by target, revision and width and never computed in `update`, follows the text
-    after `Msg::RefreshEditorPreview`, and a preview of an older revision is not shown; a styled snapshot while typing in a fenced `rust` block
-    shows its tokens coloured, with a spent step budget the lines not reached are plain and
-    `animating()` is true until they are, and a nested fence is drawn as `DocState` reads it;
+    fenced `sh` block added, saved and then drawn coloured in Item); the preview is cached by
+    target, revision and width and never computed in `update`, follows the text after
+    `Msg::RefreshEditorPreview`, and a preview of an older revision is not shown; a styled
+    snapshot while typing in a fenced `rust` block shows its tokens coloured, with a spent
+    step budget the lines not reached are plain and `animating()` is true until they are, and
+    a nested fence is drawn as `DocState` reads it;
     vim scripts beside the old ones; `:` and `Ctrl-P` in the editor open no command section (§9);
     snapshots at 100×30 and 50×20;
   * WP-117a: Board `H`, `L`, `J`, `K`, `m` send `MoveCard` with the hash shown; `U` sends
@@ -5311,7 +5313,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     Board; snapshots of Workflows.
 * **CLI** (WP-109; `crates/noted/tests/v12_commands.rs`): each command of §6 for labels, the
   board, stage needs and texts and workflow stages, on a copy of `store-v12` or `store-basic`,
-  with `--json` for the listings that advertise it (`label ls`, `board`, `todo ls`, `show`);
+  with `--json` for the listings that advertise it (`label ls`, `board`, `workflow stages`,
+  `todo ls`, `show`);
   `--tag` still works as an alias and v1.1 JSON keeps `tags`; `noted doctor` on `store-v12`
   reports exactly the four findings of T3 and `--fix` only raises the schema; `board mv` with
   tied ranks prints the `NoRank` message; `todo needs` names the witness of a cycle.
