@@ -761,9 +761,11 @@ replace the three rules of M8 for every WP of this milestone:
   the exact set of paths written.
 * **Order.** The waves of §3: at most four WPs at once, the WPs of a wave own disjoint files,
   and a WP starts on a base that holds every WP of the waves before it. "After" in a WP's
-  header names what it builds on; the wave there is when it runs. The skeleton runs
-  first; then the core (WP-102a … WP-107c), with the pure TUI editor core (WP-108a … WP-108d)
-  beside it; then the front ends.
+  header names what it builds on; the wave there is when it runs. WP-103 and WP-108a were
+  started ahead of the skeleton from the contract at `c98f404` and are merged before WP-101a
+  (WP-108b may join them, see its entry). Then the skeleton runs; then the core (WP-102a …
+  WP-107c), with the rest of the pure TUI editor core (WP-108b … WP-108d) beside it; then the
+  front ends.
 
 A WP marked **second review** touches stored data, the sync protocol, authentication, what a
 signed-in browser runs, or the mapping of a front end's requests to ops and their
@@ -879,22 +881,25 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
 
 **WP-101a — Skeleton: crates, modules and declarations** · Tier **H** · second review · wave 1
 · After: WP-100; runs alone
-* Owns: every `Cargo.toml`, `Cargo.lock`, the new crate `crates/noted-highlight/` (stubs, and
-  `tests/profile.rs`), every Rust file that `DESIGN.md` §3 marks v1.2, and the lines of
-  `lib.rs`, `mod.rs` and `ops.rs` that declare and re-export them. In any other Rust file,
+* Owns: every `Cargo.toml` and `Cargo.lock`; every Rust file that `DESIGN.md` §3 marks v1.2
+  except those of WP-103 and WP-108a (below), which it finds merged and keeps; and the lines
+  of `lib.rs`, `mod.rs` (`editor/mod.rs` included, around WP-108a's two lines) and `ops.rs`
+  that declare and re-export them. Not `crates/noted-highlight/`. In any other Rust file,
   tests included, only the lines that a declaration, a rename, a move or a new field, variant
   or item of §5 (v1.2) forces. Not the routes, the CLI, the TUI's event loop, the scripts, the
   stylesheets, the bundle or the fixture (WP-101b, WP-101c).
 * Do:
-  * Dependencies of §3: `syntect` and `two-face` with their features in
-    `[workspace.dependencies]`; `noted-highlight` as a member and as a dependency of
-    `noted-server` and `noted-tui`; the eight `opt-level = 3` overrides; `Cargo.lock`.
-    `ratatui-textarea` stays.
+  * Dependencies of §3. WP-103 has already added `syntect` and `two-face` with their features,
+    the member `noted-highlight`, the eight `opt-level = 3` overrides and their lockfile
+    entries; WP-101a keeps them and makes `noted-highlight` a dependency of `noted-server` and
+    `noted-tui` where WP-103 has not. `ratatui-textarea` stays.
   * Every Rust file marked v1.2 in §3 as a declared stub, among them the private modules
     `ops/{schema,stages,workflow,labels,board}.rs` and `merge/{needs,config}.rs`, and every item
     marked v1.2 in §5 with the signature given there and a `todo!()` body, including the
-    constants of `limits` with their values. The first line names the WP of this section that
-    implements the file, with its letter; `graph.rs` names WP-102b and WP-104 (`layout`,
+    constants of `limits` with their values (`EDITOR_HISTORY_*` are WP-108a's and there
+    already; so are `editor/{buffer,history}.rs`, and `editor/motion.rs` if WP-108b was merged
+    ahead). The first line names the WP of this section that implements the file, with its
+    letter; `graph.rs` names WP-102b and WP-104 (`layout`,
     `Layout::position`). A new `match` arm that no v1.1 path reaches calls `todo!()`.
   * The renames of §5 at every use, behaviour unchanged: `BoardState`/`board_state` →
     `WorkState`/`work_state`, `layout::tags` → `layout::labels`, `Prompt::palette` →
@@ -905,27 +910,30 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
     `config.rs`) gains `vim`, read into `UiConfig::vim` and not yet used; `config::SCHEMA`
     stays 1 (WP-102a raises it).
   * `ops::edit_stages` moves from `ops.rs` into `ops/stages.rs` unchanged, re-exported.
-  * The compatibility adapters of §3 that are declarations. `noted_highlight::Budget`,
-    `render::page_budget` and `Shared::{budget, step_budget}` are written in full as §5
-    states them and are final (no adapter line). The others start with the adapter line
-    naming the WP that replaces them: `layout::labels`; `work_state`, `Theme::todo`,
+  * The compatibility adapters of §3 that are declarations. `render::page_budget` and
+    `Shared::{budget, step_budget}` are written in full as §5 states them and are final (no
+    adapter line), on WP-103's `Budget`; so is the pure rename `work_state`. The others start
+    with the adapter line naming the WP that replaces them: `layout::labels`; `Theme::todo`,
     `Prompt::commands`; `widgets::markdown::render` and `render_markdown`; the TUI views
-    Board and Workflows (`handle` acts on nothing, `draw` one empty panel with the view's
-    name, `offers` false); `offers` of the seven v1.1 views; `app::available`; the defaults
-    of every new field of a v1.1 struct.
+    Board and Workflows (`handle` acts on nothing, so no new message reaches a `todo!()`;
+    `draw` writes the view's name in the v1.1 frame and does not call the stub
+    `Panel::draw`; `offers` false); `offers` of the seven v1.1 views; `app::available`; the
+    defaults of every new field of a v1.1 struct.
   * Where an item cannot be declared as §5 writes it, change §5 and report it.
 * Accept:
   * the three gates pass with `--locked`, and `cargo +1.88 build --workspace --locked`;
-  * the diff of `Cargo.lock` adds exactly `noted-highlight` and the eleven packages of §3 and
-    changes no version; `cargo tree -i syntect` shows only `noted-highlight`, and
-    `cargo tree -i onig` finds no such package;
-  * `noted-highlight/tests/profile.rs` passes;
+  * the diff of `Cargo.lock` adds no package and changes no version; `cargo tree -i syntect`
+    shows only `noted-highlight`, and `cargo tree -i onig` finds no such package;
+  * WP-103's and WP-108a's files are unchanged, and their tests and `profile.rs` pass;
   * every v1.1 test passes, changed only by the renames and the `Info` literals, and
-    `cargo test -- --list` before and after shows the same tests per crate, plus `profile.rs`;
+    `cargo test -- --list` before and after shows the same tests per crate;
   * `ViewId::ALL` has nine views, and every v1.1 TUI test, among them those that visit each
     view, passes with Board and Workflows in it;
   * the report lists every stub file and every adapter with the WP its first line names, and
-    for each adapter a v1.1 test that reaches it.
+    for each adapter a v1.1 test that reaches it, or, where only a new command or view
+    reaches it, a new test of WP-101a that does (beside the v1.1 tests, which stay);
+  * no v1.1 script of the TUI reaches a `todo!()` or a panic through a new message, event or
+    view.
 
 **WP-101b — Skeleton: routes, commands, TUI plumbing and the server test split** · Tier
 **H** · second review · wave 2 · After: WP-101a; beside WP-101c
@@ -959,7 +967,8 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
   * `Effect::LoadWorkflow`, answered with `Msg::WorkflowLoaded` through `perform` and through
     the event loop's local I/O by the v1.1 `ops::load_workflow`: real from the start.
 * Accept:
-  * the three gates pass with `--locked`; every v1.1 test passes;
+  * the three gates pass with `--locked`, on this branch and on its union with WP-101c (the
+    orchestrator merges the two and runs them before wave 3); every v1.1 test passes;
   * `cargo test -- --list` shows the same test names and count per crate before and after the
     split (the binaries differ), plus the new tests;
   * every new route answers the not-implemented page, and every v1.1 route, `/api/v1` with
@@ -996,7 +1005,9 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
     plain until WP-110c. `editor-glue.js` is a stub (WP-118a's). This needs Node and npm.
   * The fixture `store-v12` exactly as §11 specifies, written by hand in canonical form.
 * Accept:
-  * the three gates pass with `--locked`;
+  * the three gates pass with `--locked`, on this branch and on its union with WP-101b;
+  * every v1.1 test of the assets passes with the new `ASSETS`, each served plain (no
+    `Content-Encoding`) until WP-110c;
   * `tools/web-editor/refresh.sh --check` passes with the Node version of `engines`; the
     hash-pin test passes; `editor.js` is at most 1,100,000 bytes; `bundled.txt` names 36
     packages and neither `esbuild` nor an `@esbuild/*` package; `GET /static/editor.js`
@@ -1068,12 +1079,16 @@ wave 4 · After: WP-102a, WP-102b
   `update_item` and `save_edited_item` with the exact paths written; a blob description of
   schema 1.
 
-**WP-103 — `noted-highlight`** · Tier **H** · wave 3 · After: the skeleton
-* Owns: `crates/noted-highlight/src/`, `crates/noted-highlight/tests/` except `profile.rs`, and
-  the scope table of `DESIGN.md` §5.7 (rows that two-face's grammars need)
-* Do: §5.7 in full (D32): the language list and its aliases, fence info strings, `LineState`,
-  `DocState`, the budget and its fallback, and `max_line` as the caller passes it. Nothing
-  panics on any input.
+**WP-103 — `noted-highlight`** · Tier **H** · started ahead of the skeleton (merged before
+WP-101a) · After: WP-100 at `c98f404`
+* Owns: `crates/noted-highlight/` in full, `tests/profile.rs` included; in the root
+  `Cargo.toml` the two dependencies of §3 and the eight `opt-level = 3` overrides, and the
+  member; their entries in `Cargo.lock` (`noted-highlight` and eleven registry packages); the
+  scope table of `DESIGN.md` §5.7 (rows that two-face's grammars need)
+* Do: §5.7 in full (D32): the 18 languages and their aliases, fence info strings,
+  `LineState`, `DocState`, the budget and its fallback, and `max_line` as the caller passes it
+  (a line over it costs `max_line + 1`, is one Plain span and leaves the state as it was).
+  Nothing panics on any input.
 * Accept: the case "Highlighting" of §11 in full; no test measures time. The report gives the
   time for 2,000 lines and for 1 MiB in the dev profile, beside the spike's 0.86 s.
 
@@ -1167,16 +1182,23 @@ wave 5 · After: WP-102c
   stale), a move from an index behind the head, and `CardSlot::Rank` restoring a rank
   exactly.
 
-**WP-108a — TUI editor core: buffer and history** · Tier **H** · wave 3 · After: the skeleton
-* Owns: `noted-tui/src/editor/{buffer,history}.rs`
+**WP-108a — TUI editor core: buffer and history** · Tier **H** · started ahead of the skeleton
+(merged before WP-101a) · After: WP-100 at `c98f404`
+* Owns: `noted-tui/src/editor/{buffer,history}.rs`; `noted-tui/src/editor/mod.rs` with only
+  `pub mod buffer; pub mod history;`; the line `pub mod editor;` in `noted-tui/src/lib.rs`;
+  `EDITOR_HISTORY_STEPS` and `EDITOR_HISTORY_BYTES` in `noted-core/src/limits.rs`
 * Do: `Buffer` with the line rule of §9 "Editor" (the bytes kept: CR, LF, CR LF, NUL, no final
   break), `revision` and `first_changed`; `History` with the groups of §9 "History" within
   `EDITOR_HISTORY_STEPS` and `EDITOR_HISTORY_BYTES`; the paste rule. No terminal, store or
   clock.
 * Accept: the case WP-108a of §11 "Editor core" in full.
 
-**WP-108b — TUI editor core: motions and text objects** · Tier **M** · wave 7 · After: WP-108a
-* Owns: `noted-tui/src/editor/motion.rs`
+**WP-108b — TUI editor core: motions and text objects** · Tier **M** · wave 3 · After: WP-108a
+* Owns: `noted-tui/src/editor/motion.rs`. It may start ahead of the skeleton as soon as
+  WP-108a is merged: it needs only `Buffer`, `Pos` and `unicode-width`, which `noted-tui`
+  already has. Then it also owns the line `pub mod motion;` in `editor/mod.rs` and must be
+  merged before WP-101a starts (which keeps it, as it keeps WP-108a's files); a WP-108b that
+  is not merged by then waits for wave 3 and owns only `motion.rs`.
 * Do: `motion`, `range` and `object` of §5.6 for every motion, range and text object of the
   vim table of §9, with counts, by display width.
 * Accept: the case WP-108b of §11 "Editor core" in full.

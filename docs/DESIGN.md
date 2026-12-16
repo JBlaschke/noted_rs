@@ -273,7 +273,13 @@ no work package adds or removes a dependency, a module declaration, a route, a p
 one exception is the package that replaces the TUI editor view: it removes `ratatui-textarea`
 from `noted-tui`, from `[workspace.dependencies]` and from `Cargo.lock`. A package that finds a
 declaration wrong stops and reports it; the orchestrator changes the contract and the
-skeleton.
+skeleton. Two packages were started ahead of the skeleton from the contract as it stood at
+`c98f404` and are merged before WP-101a, which keeps what they wrote and declares the rest
+around it: the highlighting package wrote the crate `noted-highlight` in full, with `syntect`
+and `two-face` in `[workspace.dependencies]`, the eight overrides below, their lockfile entries
+and `tests/profile.rs`; the editor's buffer package wrote `editor/{buffer,history}.rs`, an
+`editor/mod.rs` that declares only those two, the line `pub mod editor;` of the TUI's `lib.rs`
+and `EDITOR_HISTORY_STEPS` and `EDITOR_HISTORY_BYTES` in `limits`.
 **Changed (v1.1):** WP-80 adds `pages/board.rs` and the `assets/css/` files, WP-85 adds
 `views/editor.rs` and `widgets/markdown.rs`, each as a declared stub for the work package that
 fills it in. **Changed (v1.2):** the skeleton adds every file marked v1.2 above as a declared
@@ -283,17 +289,20 @@ routes, commands and TUI plumbing, WP-101c the scripts, stylesheets, the bundle 
 **Compatibility adapters (v1.2).** A `todo!()` body is safe only where no v1.1 path reaches it.
 Where a rename or a changed signature of §5 puts a new item on a v1.1 path, the skeleton gives
 it a working body that does what v1.1 did, so every v1.1 test passes; the package that
-implements the item replaces that body. These are: `noted_highlight::Budget` (written in full,
-it is small), `render::page_budget` and `Shared::{budget, step_budget}` (as §5.6 states them);
-`layout::labels` (the v1.1 markup of `tags`, `defs` unused); `work_state`, `Theme::todo` and
-`Prompt::commands` (the v1.1 bodies under the new names); `widgets::markdown::render` and
+implements the item replaces that body. These are: `render::page_budget` and
+`Shared::{budget, step_budget}` (as §5.6 states them, final; `noted_highlight::Budget` is the
+highlighting package's, real before the skeleton); `layout::labels` (the v1.1 markup of
+`tags`, `defs` unused); `Theme::todo` and `Prompt::commands` (the v1.1 bodies under the new
+names; `work_state` is a pure rename of `board_state` and final, with no adapter line); `widgets::markdown::render` and
 `render_markdown` (the budget passed and unused); `stages::stage_controls` (`open` and `ctx`
 unused);
 `Effect::LoadWorkflow` (through the v1.1 `ops::load_workflow`, real from the start);
 `api::require_schema` (wired by WP-101b, it passes every request on); in the TUI, whose
 `update` calls `handle` of every view on every message and whose tests visit every view of
-`ViewId::ALL`, the views Board and Workflows (`handle` acts on nothing, `draw` draws one panel
-with the view's name and nothing in it, `offers` is false), `offers` of the seven v1.1 views
+`ViewId::ALL`, the views Board and Workflows (`handle` acts on nothing and no message reaches a
+`todo!()` through it, `draw` writes the view's name in the v1.1 frame without
+`widgets::panel::Panel`, whose new `draw` is a stub until the frame package, `offers` is
+false), `offers` of the seven v1.1 views
 (true for every action the view binds, which is what the v1.1 palette listed) and
 `app::available` (the list of v1.1's `keymap::available`, which stays); a new
 field of a v1.1 struct gets its default wherever v1.1 code builds or reads that struct
@@ -332,8 +341,9 @@ package to `Cargo.lock` besides itself.
   `[lints] workspace = true`. Do not remove a dependency to silence a warning.
   **Changed (v1.1):** WP-85 adds `ratatui-textarea` to the workspace and to `noted-tui`; that
   is the only change to `Cargo.lock` in M8.
-  **Changed (v1.2):** WP-101a adds `syntect` and `two-face` and the crate `noted-highlight`.
-  `ratatui-textarea` stays until the TUI editor view is replaced; the work package that replaces
+  **Changed (v1.2):** WP-103, ahead of the skeleton, adds `syntect` and `two-face` and the
+  crate `noted-highlight`; WP-101a makes it a dependency of `noted-server` and `noted-tui`
+  (unless WP-103 did) and adds no package. `ratatui-textarea` stays until the TUI editor view is replaced; the work package that replaces
   it (PLAN.md, M9) removes it from `noted-tui`, from `[workspace.dependencies]` and from
   `Cargo.lock`, the one lockfile change after WP-101a.
 * **Changed (v1.2):** the dev profile (and so `cargo test`) builds the highlighting crates
@@ -5467,7 +5477,7 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   past the budget and over `max_line` the text is plain and complete, and a line over
   `max_line` leaves the state as it was (a fence line over it opens no fence); `DocState` with open,
   closed, unclosed, tilde, quoted, nested and slow fences; the scope table maps each row of
-  §5.7. `tests/profile.rs` (WP-101a) checks the `opt-level = 3` overrides of §3. No test
+  §5.7. `tests/profile.rs` (WP-103) checks the `opt-level = 3` overrides of §3. No test
   measures time.
 * **Editor core** (`noted-tui/src/editor/`, module tests; no terminal, store or clock):
   * WP-108a: `Buffer::new(t).text() == t` (proptest, CR, LF, CR LF, NUL, no final break);
