@@ -5093,7 +5093,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   reordering: the remote order and a conflict); `schema` the higher of two; a `noted.toml`
   whose raw shortcut gives the lower schema in both directions (the merge returns it; the
   install refuses it, WP-106b); workflow stages by id and the `*` fallback for a result that
-  `Workflow::parse` rejects; the merge laws of §11 for readable schema 2 versions.
+  `Workflow::parse` rejects; a stage ticked on one device while the card is moved (labels and
+  `rank`) on the other merges without a conflict and keeps both; the merge laws of §11 for
+  readable schema 2 versions.
 * **Sync** (WP-106b; `noted-sync/tests/{sync,schema}.rs` with a real server, and the server's
   API tests in `noted-server/tests/sync_api.rs`):
   * every request of a v1.2 client carries `Noted-Schema: 2`; a schema 2 server answers a
@@ -5163,7 +5165,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     `/label-colors.css` linked after `/static/app.css`; `editor-glue.js` only where
     `Layout::editor` is set; `label_pill` with `l-NAME` only for a defined label with a colour;
     `sidebar` markup; the timeline's sentences, day headings and folding for a log with each
-    event type, a removed stage, and a stage event beside a state event;
+    event type, a removed stage, and a stage event beside a state event; each entry with its
+    actor, a `<time datetime>` and, for a stage or resource that still exists, a link to its
+    entry;
   * WP-110b (`tests/render.rs`): the fences of N2 (`rust`, `sh`, `julia`, `toml` highlighted,
     `nosuchlang` plain); past the page budget the rest of a block is plain inside the same
     `pre.syn-code`, and one budget covers body, stage notes and resource notes; ammonia keeps
@@ -5179,7 +5183,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     changed) and no stage; `CardAnswer` with `Accept: application/json`; Undo with the
     redirect's hash restores column and rank; move → another device's move → Undo is 409 and
     writes nothing, and the board then shows the message without Undo; a `NoRank` drop is 422
-    with the neighbours named; the set-up button; the columns form and its 409 and 422s; a
+    with the neighbours named; a move into an empty column, to its top and to its end; the
+    set-up button; the columns form and its 409 and 422s; a
     column's pill links to a label page that answers 200; `/todos` with "Label", pills, the
     advance button and "waiting";
   * WP-113a (`tests/stages.rs`): the stages section of T1 and T3: the tracker (nodes as links
@@ -5189,7 +5194,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     `advance` 422 when every open stage waits; a reset to `not_started` allowed; needs saved and
     a cycle 422 with the witness; the stage text page (200, 404, save, 409 with typed and
     current text, 413/422 for a long text, empty removes, a note with NUL through
-    `escaped_text`); the moved stage tests;
+    `escaped_text`); a note with a fenced `sh` block saved by the plain form, shown again
+    unchanged in the form and rendered with `syn-*` spans in the entry; the moved stage tests;
   * WP-113b (`tests/tree_items.rs`): the item page's sections in order and the sidebar with the
     attributes only; resource cards (rendered note, host, archive state, a local
     `/blobs/{sha256}` link on a copy of `store-basic`, which has the blob; nothing from another
@@ -5258,23 +5264,33 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     `OpRequest`s reach their ops in `mutate`; `noted tui` resolves `[ui] vim` local over user
     over default, and `TuiOptions::default()` has vim off;
   * WP-115: Item snapshots of T1 and T3 (graph, cycle line, list when the graph does not fit)
-    at the three sizes, coloured, plain and ASCII; `n` saves `SetNeeds` with the hash shown;
-    the messages for `Waiting` and `StageCycle`; `s` may reset to `not_started`; `e` opens the
-    focused text; `T`, `c` and `#`; `Tab`;
+    at the three sizes, coloured, plain and ASCII; T1 Okta's note drawn with its `sh` block
+    coloured; `n` saves `SetNeeds` with the hash shown; the messages for `Waiting` and
+    `StageCycle`; `s` may reset to `not_started`; `e` opens the focused text; `T`, `c` and `#`;
+    `Tab`; the command section of Item, for each panel, lists what `offers` accepts and each
+    entry replays through `handle` (a table over every entry);
   * WP-116: every script of `tests/editor.rs` passes, `composer_and_preview_frames` changed as
     below; at 100 columns the editor opens split with the preview, below 100 on the text, `F2`
     switches the preference or the pane, a resize keeps the rule; a stale save of an `Id`
     target finds the stage again, of a `Row` target keeps the text and is not retried, of a
     gone template keeps the text; a reply marks saved only the text it carried; the preview
-    is cached by target, revision and width and never computed in `update`; vim scripts beside
-    the old ones; snapshots at 100×30 and 50×20;
+    is cached by target, revision and width and never computed in `update`, and a preview of
+    an older revision is not shown; a styled snapshot while typing in a fenced `rust` block
+    shows its tokens coloured, with a spent step budget the lines not reached are plain and
+    `animating()` is true until they are, and a nested fence is drawn as `DocState` reads it;
+    vim scripts beside the old ones; `:` and `Ctrl-P` in the editor open no command section (§9);
+    snapshots at 100×30 and 50×20;
   * WP-117a: Board `H`, `L`, `J`, `K`, `m` send `MoveCard` with the hash shown; `U` sends
     `Rank` with the hash the move returned; a stale move and a `NoRank` say so; the column
-    keys; Todos `#` and `c`; snapshots of Board on `store-v12` and without columns;
+    keys; Todos `#` and `c`; snapshots of Board on `store-v12` and without columns; the
+    command section of Board and of Todos, for each panel, lists what `offers` accepts and each
+    entry replays through `handle`;
   * WP-117b: selecting a template sends `LoadWorkflow`, a reply for another slug is dropped, a
     gone template says so; `a`, `r`, `n`, `J`, `K`, `d` send `EditWorkflow` with the loaded
-    hash and `StageKey::Id` where the stage has an id; `e` opens `StageDescription`;
-    snapshots of Workflows.
+    hash and `StageKey::Id` where the stage has an id; after a saved edit the view loads the
+    template again and shows the file's stages; a stale edit of a `Row` stage keeps the draft
+    and is not retried; `e` opens `StageDescription`; the command section of Workflows as for
+    Board; snapshots of Workflows.
 * **CLI** (WP-109; `crates/noted/tests/v12_commands.rs`): each command of §6 for labels, the
   board, stage needs and texts and workflow stages, on a copy of `store-v12` or `store-basic`,
   with `--json` for the listings that advertise it (`label ls`, `board`, `todo ls`, `show`);
