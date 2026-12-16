@@ -478,3 +478,9 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     }
     frame.render_widget(ratatui::widgets::Paragraph::new(lines), area);
 }
+
+/// Whether this view binds the action.
+pub fn offers(_state: &State, action: crate::keymap::Action) -> bool {
+    // v1.1 adapter: WP-117a replaces this body.
+    crate::keymap::BINDINGS.iter().any(|binding| binding.action == action && matches!(binding.scope, crate::keymap::Scope::Views(views) if views.contains(&ViewId::Todos)))
+}

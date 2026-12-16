@@ -5,6 +5,18 @@
 //! saw (`Entry::hash`); a doc that changed since gives `OpError::Store(StoreError::Stale)` and
 //! changes nothing. The `Change` an op returns is the one of the item file.
 
+mod board;
+mod labels;
+mod schema;
+mod stages;
+mod workflow;
+
+pub use board::{board_init, move_card, set_columns};
+pub use labels::{define_label, delete_label, rename_label, set_labels};
+pub use schema::{load_config, raise_schema};
+pub use stages::{edit_stages, set_resource_note};
+pub use workflow::edit_workflow;
+
 use crate::position::PosKey;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -85,6 +97,8 @@ pub enum DeleteMode {
 /// One change to the stage list of a todo. Stages are named by their id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StagesEdit {
+    /// Replace the prerequisites of one stage.
+    SetNeeds { stage: String, needs: Vec<String> },
     /// Add a stage (not started) after the stage `after`; `None` = at the end.
     Add {
         /// The name of the new stage.
@@ -136,6 +150,24 @@ pub struct NewResource {
 /// the store may already have committed the operation and its events.
 #[derive(Debug, thiserror::Error)]
 pub enum OpError {
+    #[error("stage {stage} waits for {}", .waits_for.join(" and "))]
+    Waiting {
+        stage: String,
+        waits_for: Vec<String>,
+    },
+    #[error("stage cycle: {}", .stages.join(" -> "))]
+    StageCycle { stages: Vec<String> },
+    #[error("unknown label {0}")]
+    UnknownLabel(String),
+    #[error("label {0} already exists")]
+    LabelExists(String),
+    #[error("{0} is not a column")]
+    NotAColumn(String),
+    #[error("{}", no_rank_message(.before.as_ref(), .after.as_ref()))]
+    NoRank {
+        before: Option<ItemId>,
+        after: Option<ItemId>,
+    },
     /// The store refused; a stale `expect` is `StoreError::Stale`.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -184,6 +216,15 @@ pub enum OpError {
     /// Removing the only stage of a todo (D6).
     #[error("a todo needs at least one stage")]
     LastStage,
+}
+
+fn no_rank_message(before: Option<&ItemId>, after: Option<&ItemId>) -> String {
+    match (before, after) {
+        (Some(b), Some(a)) => format!("no place between {b} and {a}; move {a} further down first"),
+        (None, Some(a)) => format!("no place above {a}; move {a} further down first"),
+        (Some(b), None) => format!("no place below {b}; move {b} further up first"),
+        (None, None) => "no place for the card".to_owned(),
+    }
 }
 
 impl OpError {
@@ -1019,64 +1060,6 @@ pub fn set_stage(
     })
 }
 
-/// Adds, renames, annotates, moves or removes a stage.
-pub fn edit_stages(
-    store: &Store,
-    id: &ItemId,
-    edit: StagesEdit,
-    expect: Expect,
-    actor: &str,
-) -> Result<Change, OpError> {
-    change(store, id, expect, actor, |item| {
-        let at = item.updated;
-        match edit {
-            StagesEdit::Add { name, after } => {
-                let stage = Stage {
-                    id: fresh_id(item),
-                    name,
-                    status: StageStatus::NotStarted,
-                    note: None,
-                    updated: Some(at),
-                    extra: Default::default(),
-                };
-                let t = todo(item)?;
-                let i = match after {
-                    Some(s) => stage_index(*id, t, &s)? + 1,
-                    None => t.stages.len(),
-                };
-                t.stages.insert(i, stage);
-            }
-            StagesEdit::Rename { stage, name } => {
-                let t = todo(item)?;
-                let i = stage_index(*id, t, &stage)?;
-                t.stages[i].name = name;
-                t.stages[i].updated = Some(at);
-            }
-            StagesEdit::SetNote { stage, note } => {
-                let t = todo(item)?;
-                let i = stage_index(*id, t, &stage)?;
-                t.stages[i].note = note;
-                t.stages[i].updated = Some(at);
-            }
-            StagesEdit::Move { stage, to } => {
-                let t = todo(item)?;
-                let i = stage_index(*id, t, &stage)?;
-                let s = t.stages.remove(i);
-                t.stages.insert(to.min(t.stages.len()), s);
-            }
-            StagesEdit::Remove { stage } => {
-                let t = todo(item)?;
-                let i = stage_index(*id, t, &stage)?;
-                if t.stages.len() == 1 {
-                    return Err(OpError::LastStage);
-                }
-                t.stages.remove(i);
-            }
-        }
-        Ok(None)
-    })
-}
-
 /// Cancels a todo (`true`) or reopens it (`false`; the state is then derived again).
 pub fn set_cancelled(
     store: &Store,
@@ -1226,11 +1209,79 @@ pub fn save_workflow(
         .ok_or_else(|| StoreError::Io(std::io::Error::other("missing workflow change")).into())
 }
 
+/// The requested position of a card in its destination column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CardSlot {
+    Top,
+    End,
+    Before(ItemId),
+    After(ItemId),
+    Rank(Option<PosKey>),
+}
+/// A workflow stage addressed by stable id or observed row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StageKey {
+    Id(String),
+    Row(usize),
+}
+/// A change to one workflow’s stage list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowEdit {
+    Add {
+        name: String,
+        after: Option<StageKey>,
+    },
+    Rename {
+        stage: StageKey,
+        name: String,
+    },
+    Describe {
+        stage: StageKey,
+        description: Option<String>,
+    },
+    SetNeeds {
+        stage: StageKey,
+        needs: Vec<StageKey>,
+    },
+    Move {
+        stage: StageKey,
+        to: usize,
+    },
+    Remove {
+        stage: StageKey,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     thread_local! { pub(super) static NEXT_CHANGE_TIME: std::cell::Cell<Option<jiff::Timestamp>> = const { std::cell::Cell::new(None) }; }
+
+    #[test]
+    fn no_rank_names_the_neighbours_and_the_recovery_move() {
+        let b = ItemId::from_parts(0, 1);
+        let a = ItemId::from_parts(0, 2);
+        for (before, after, message) in [
+            (
+                Some(b),
+                Some(a),
+                format!("no place between {b} and {a}; move {a} further down first"),
+            ),
+            (
+                None,
+                Some(a),
+                format!("no place above {a}; move {a} further down first"),
+            ),
+            (
+                Some(b),
+                None,
+                format!("no place below {b}; move {b} further up first"),
+            ),
+        ] {
+            assert_eq!(OpError::NoRank { before, after }.to_string(), message);
+        }
+    }
 
     #[test]
     fn same_second_archive_retry_is_silent_and_later_refresh_is_logged() {

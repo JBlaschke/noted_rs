@@ -3,8 +3,9 @@
 use crate::{Context, ascii, cli, edit_draft, json, resolve};
 use anyhow::Context as _;
 use noted_core::{
-    BoardState, DocPath, Entry, Expect, Index, ItemId, Kind, Progress, StageStatus, board_state,
+    DocPath, Entry, Expect, Index, ItemId, Kind, Progress, StageStatus, WorkState,
     ops::{self, DeleteMode, NewItem, NewResource, Placement},
+    work_state,
 };
 
 pub(super) fn entry(index: &Index, id: ItemId) -> anyhow::Result<&Entry> {
@@ -25,15 +26,15 @@ fn glyph(status: StageStatus, ascii: bool) -> &'static str {
 }
 
 pub(super) fn row(e: &Entry, progress: Progress, ascii: bool) -> String {
-    let icon = match board_state(e) {
+    let icon = match work_state(e) {
         None => "-",
         Some(state) => glyph(
             match state {
-                BoardState::Cancelled => StageStatus::Skipped,
-                BoardState::Done => StageStatus::Done,
-                BoardState::InProgress => StageStatus::InProgress,
-                BoardState::Blocked => StageStatus::Blocked,
-                BoardState::NotStarted => StageStatus::NotStarted,
+                WorkState::Cancelled => StageStatus::Skipped,
+                WorkState::Done => StageStatus::Done,
+                WorkState::InProgress => StageStatus::InProgress,
+                WorkState::Blocked => StageStatus::Blocked,
+                WorkState::NotStarted => StageStatus::NotStarted,
             },
             ascii,
         ),

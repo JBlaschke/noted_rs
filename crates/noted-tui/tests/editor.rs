@@ -358,6 +358,7 @@ fn preview_uses_heading_text_and_fills_long_addresses() {
         &s.shared.index,
         &s.shared.theme,
         10,
+        &mut s.shared.budget(),
     );
     assert_eq!(
         lines.iter().map(ToString::to_string).collect::<Vec<_>>(),

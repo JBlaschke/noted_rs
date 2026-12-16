@@ -16,10 +16,12 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::keymap::Binding;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use noted_core::ops::{self, OpError};
+use noted_core::ops::{self, CardSlot, OpError, StageKey, WorkflowEdit};
 use noted_core::ops::{DeleteMode, ItemPatch, NewItem, NewResource, Placement, StagesEdit};
 use noted_core::{Change, Expect, Hash, Index, Item, ItemId, StageStatus, Store, Workflow};
+use noted_core::{config::StoreConfig, label::LabelDef};
 use noted_sync::{ParkedContent, SyncReport, SyncStatus};
 use ratatui::Frame;
 use ratatui::Terminal;
@@ -42,6 +44,8 @@ use crate::{
 /// What `noted tui` passes to [`run`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TuiOptions {
+    /// Enable vim editor keys.
+    pub vim: bool,
     /// Draw with ASCII characters only (already resolved: flag, then `ui.ascii`).
     pub ascii: bool,
     /// The actor name of every change made here.
@@ -58,12 +62,16 @@ pub enum ViewId {
     Tree,
     /// The todo table.
     Todos,
+    /// The board view.
+    Board,
     /// One item.
     Item,
     /// Body editor.
     Editor,
     /// Search.
     Search,
+    /// The workflows view.
+    Workflows,
     /// Sync state and parked conflicts.
     Sync,
     /// The key list.
@@ -72,12 +80,14 @@ pub enum ViewId {
 
 impl ViewId {
     /// Every view, in the order in which `update` offers messages to them.
-    pub const ALL: [ViewId; 7] = [
+    pub const ALL: [ViewId; 9] = [
         ViewId::Tree,
         ViewId::Todos,
+        ViewId::Board,
         ViewId::Item,
         ViewId::Editor,
         ViewId::Search,
+        ViewId::Workflows,
         ViewId::Sync,
         ViewId::Help,
     ];
@@ -109,6 +119,10 @@ pub struct State {
     pub prompt: Option<Prompt>,
     /// Set by `Msg::Quit`; the event loop ends.
     pub quit: bool,
+    /// State of the Board view.
+    pub board: views::board::BoardState,
+    /// State of the Workflows view.
+    pub workflows: views::workflows::WorkflowsState,
     /// State of the Tree view.
     pub tree: views::tree::TreeState,
     /// State of the Todos view.
@@ -128,6 +142,14 @@ pub struct State {
 /// The part of the state that belongs to no view. Views read it; they write only `message`.
 #[derive(Debug, Clone)]
 pub struct Shared {
+    /// Whether the editor uses vim keys.
+    pub vim: bool,
+    /// Use real-time highlighting deadlines.
+    pub timed: bool,
+    /// Configuration observed with the snapshot.
+    pub config: StoreConfig,
+    /// Hash of the observed configuration bytes.
+    pub config_hash: Hash,
     /// The name of the store, for the status line.
     pub store_name: String,
     /// The index at `seq`.
@@ -227,6 +249,10 @@ impl Message {
 /// A new picture of the store, made by `Effect::Reload` and after every store change.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
+    /// Configuration observed with the snapshot.
+    pub config: StoreConfig,
+    /// Hash of the observed configuration bytes.
+    pub config_hash: Hash,
     /// The name of the store.
     pub store_name: String,
     /// The index.
@@ -243,6 +269,8 @@ impl PartialEq for Snapshot {
     /// Two snapshots are equal when they share the index and agree elsewhere.
     fn eq(&self, other: &Snapshot) -> bool {
         Arc::ptr_eq(&self.index, &other.index)
+            && self.config == other.config
+            && self.config_hash == other.config_hash
             && self.seq == other.seq
             && self.store_name == other.store_name
             && self.default_workflow == other.default_workflow
@@ -284,6 +312,44 @@ impl Eq for ObservedIndex {}
 /// A mutation, one variant per function of `noted_core::ops` that the TUI uses (D20).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpRequest {
+    SetLabels {
+        id: ItemId,
+        add: Vec<String>,
+        remove: Vec<String>,
+        expect: Expect,
+    },
+    MoveCard {
+        observed: ObservedIndex,
+        seq: u64,
+        id: ItemId,
+        column: Option<String>,
+        slot: CardSlot,
+        expect: Expect,
+        config: Hash,
+    },
+    SetColumns {
+        columns: Vec<String>,
+        expect: Expect,
+    },
+    DefineLabel {
+        name: String,
+        def: LabelDef,
+        expect: Expect,
+    },
+    BoardInit {
+        config: Hash,
+    },
+    SetResourceNote {
+        id: ItemId,
+        resource: String,
+        note: Option<String>,
+        expect: Expect,
+    },
+    EditWorkflow {
+        slug: String,
+        edit: WorkflowEdit,
+        expect: Expect,
+    },
     /// `ops::create_item`
     Create(ObservedIndex, NewItem),
     /// `ops::update_item`
@@ -418,6 +484,11 @@ pub enum ConflictAction {
 /// Everything that can happen.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
+    OpenText {
+        target: Box<TextTarget>,
+        hash: Hash,
+    },
+    WorkflowLoaded(Box<WorkflowLoaded>),
     /// Completion of one requested archive preview, including retrieval failures.
     BlobOpened {
         /// The open request this result answers.
@@ -507,6 +578,7 @@ pub enum Msg {
 /// What `update` asks the event loop to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
+    LoadWorkflow(String),
     /// Feed this message into `update`. `update` does that itself before it returns; the
     /// event loop never sees this variant.
     Msg(Box<Msg>),
@@ -759,7 +831,7 @@ fn global_key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
     let msg = match keymap::global_action(key) {
         Some(Action::Back) => Msg::Back,
         Some(Action::Palette) => {
-            state.prompt = Some(Prompt::palette(state));
+            state.prompt = Some(Prompt::commands(state));
             return vec![];
         }
         Some(Action::ViewTree) => Msg::Go(ViewId::Tree),
@@ -780,6 +852,8 @@ fn global_key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
 
 fn handle(id: ViewId, state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     let handler = match id {
+        ViewId::Board => views::board::handle,
+        ViewId::Workflows => views::workflows::handle,
         ViewId::Tree => views::tree::handle,
         ViewId::Todos => views::todos::handle,
         ViewId::Item => views::item::handle,
@@ -810,6 +884,8 @@ fn draw_body(state: &State, frame: &mut Frame, area: Rect) {
         ViewId::Item if views::item::ItemState::READY => views::item::draw,
         ViewId::Search if views::search::SearchState::READY => views::search::draw,
         ViewId::Sync if views::sync::SyncState::READY => views::sync::draw,
+        ViewId::Board => views::board::draw,
+        ViewId::Workflows => views::workflows::draw,
         ViewId::Editor => views::editor::draw,
         ViewId::Help if views::help::HelpState::READY => views::help::draw,
         _ => draw_placeholder,
@@ -1015,6 +1091,7 @@ fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
             (Sort, "sort"),
             (FilterTag, "filter"),
         ],
+        ViewId::Board | ViewId::Workflows => &[],
         ViewId::Search => &[(Open, "open"), (Back, "back")],
         ViewId::Sync => &[
             (SyncNow, "sync"),
@@ -1102,6 +1179,7 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
     let local = noted_core::config::LocalConfig::load(store.dir())?;
     let changes = store.subscribe();
     let mut state = State::with_options(&opts, local.remote.is_some());
+    state.shared.timed = true;
     state.shared.zone = jiff::tz::TimeZone::system();
     state.shared.auto_sync_interval = local
         .remote
@@ -1407,6 +1485,11 @@ fn edit_draft(
 impl Default for Shared {
     fn default() -> Self {
         Self {
+            // v1.1 adapter: WP-111c replaces this body.
+            config: StoreConfig::new(ItemId::from_parts(0, 0), ""),
+            config_hash: Hash::of(&[]),
+            vim: false,
+            timed: false,
             store_name: Default::default(),
             index: Default::default(),
             workflows: Default::default(),
@@ -1432,7 +1515,8 @@ impl Shared {
 }
 
 impl State {
-    fn animating(&self) -> bool {
+    /// Whether the frame needs an animation tick.
+    pub fn animating(&self) -> bool {
         self.shared.sync == SyncIndicator::Syncing || self.fetches > 0
     }
     /// The first state for a store: the snapshot, the options, every view in its default.
@@ -1446,6 +1530,7 @@ impl State {
         let mut state = State::default();
         state.shared.actor.clone_from(&opts.actor);
         state.shared.theme.ascii = opts.ascii;
+        state.shared.vim = opts.vim;
         if has_remote {
             state.shared.sync = SyncIndicator::Unknown;
         }
@@ -1474,6 +1559,8 @@ impl State {
 impl Shared {
     fn reload(&mut self, snapshot: &Snapshot) {
         self.store_name.clone_from(&snapshot.store_name);
+        self.config.clone_from(&snapshot.config);
+        self.config_hash = snapshot.config_hash;
         self.index.clone_from(&snapshot.index);
         self.workflows.clone_from(&snapshot.workflows);
         self.default_workflow.clone_from(&snapshot.default_workflow);
@@ -1494,8 +1581,10 @@ impl Shared {
 pub fn snapshot(store: &Store) -> anyhow::Result<Snapshot> {
     // Read the watermark first: a notification racing the build must cause another reload.
     let seq = store.head_seq();
-    let config = store.config()?;
+    let (config, config_hash) = ops::load_config(store)?;
     Ok(Snapshot {
+        config: config.clone(),
+        config_hash,
         seq,
         store_name: config.name,
         default_workflow: config.todo.default_workflow,
@@ -1551,6 +1640,13 @@ pub fn perform(store: &Store, actor: &str, effect: &Effect) -> Option<Msg> {
 fn mutate(store: &Store, actor: &str, request: &OpRequest) -> Result<OpOk, OpError> {
     let mut ok = OpOk::default();
     let change = match request {
+        OpRequest::SetLabels { .. }
+        | OpRequest::MoveCard { .. }
+        | OpRequest::SetColumns { .. }
+        | OpRequest::DefineLabel { .. }
+        | OpRequest::BoardInit { .. }
+        | OpRequest::SetResourceNote { .. }
+        | OpRequest::EditWorkflow { .. } => todo!(),
         OpRequest::Create(observed, new) => {
             let (id, change) = ops::create_item(store, &observed.0, new.clone(), actor)?;
             ok.created = Some(id);
@@ -1698,6 +1794,47 @@ fn render_frame(state: &State, width: u16, height: u16, draw: fn(&State, &mut Fr
         rows.push(row.trim_end().to_owned());
     }
     rows.join("\n")
+}
+
+/// A text field edited independently of an item body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextTarget {
+    StageNote { id: ItemId, stage: String },
+    ResourceNote { id: ItemId, resource: String },
+    StageDescription { slug: String, stage: StageKey },
+}
+/// A workflow and its revision, or the reason it could not be loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowLoaded {
+    pub slug: String,
+    pub result: Result<Option<(Workflow, Hash)>, String>,
+}
+/// Bindings available in the command section.
+pub fn available(state: &State) -> Vec<&'static Binding> {
+    // v1.1 adapter: WP-111b replaces this body.
+    keymap::available(state)
+        .into_iter()
+        .map(|(binding, _)| binding)
+        .collect()
+}
+
+impl Shared {
+    /// Shared highlighting allowance for a rendered page.
+    pub fn budget(&self) -> noted_highlight::Budget {
+        self.highlight_budget(noted_core::limits::HIGHLIGHT_PAGE_TIME)
+    }
+    /// Highlighting allowance for one editor draw.
+    pub fn step_budget(&self) -> noted_highlight::Budget {
+        self.highlight_budget(noted_core::limits::HIGHLIGHT_STEP_TIME)
+    }
+    fn highlight_budget(&self, time: Duration) -> noted_highlight::Budget {
+        use noted_core::limits::HIGHLIGHT_MAX_BYTES;
+        if self.timed {
+            noted_highlight::Budget::new(HIGHLIGHT_MAX_BYTES, time)
+        } else {
+            noted_highlight::Budget::bytes(HIGHLIGHT_MAX_BYTES)
+        }
+    }
 }
 
 #[cfg(test)]

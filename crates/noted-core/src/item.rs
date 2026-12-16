@@ -121,6 +121,11 @@ pub enum FormatError {
 }
 
 impl Item {
+    /// Whether these contents require schema 2.
+    pub fn needs_schema_2(&self) -> bool {
+        todo!()
+    }
+
     /// Reads an item file. Tolerant (D21): fails only when the file cannot be understood at
     /// all; broken rules of §4.2 are reported by [`Item::validate`].
     pub fn parse(bytes: &[u8]) -> Result<Item, FormatError> {
@@ -632,6 +637,8 @@ fn read_todo(mut fields: Fields) -> Result<Todo, FormatError> {
         })
         .transpose()?;
     Ok(Todo {
+        // v1.1 adapter: WP-102a replaces this body.
+        rank: None,
         workflow: fields.optional("workflow")?,
         state: fields.required("state")?,
         due,
@@ -642,6 +649,8 @@ fn read_todo(mut fields: Fields) -> Result<Todo, FormatError> {
 
 fn read_stage(mut fields: Fields) -> Result<Stage, FormatError> {
     Ok(Stage {
+        // v1.1 adapter: WP-102a replaces this body.
+        needs: vec![],
         id: fields.required("id")?,
         name: fields.required("name")?,
         status: fields.required("status")?,
@@ -1069,6 +1078,8 @@ more = {"odd.key" = []}
             if let Some(statuses) = statuses {
                 item.kind = Kind::Todo;
                 let stages = statuses.into_iter().enumerate().map(|(i, status)| Stage {
+                    // v1.1 adapter: WP-102a replaces this body.
+                    needs:vec![],
                     id: format!("{i:06}"), status: StageStatus::ALL[status], name: item.title.clone(),
                     updated: Some(item.created), note: None, extra: item.extra.clone(),
                 }).collect();

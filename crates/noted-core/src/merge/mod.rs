@@ -1,7 +1,9 @@
 //! Three-way merge of docs (§7.3). Pure and total: it reads no file and never fails.
 
+mod config;
 pub mod item;
 pub mod jsonl;
+mod needs;
 mod stage_order;
 pub mod toml;
 

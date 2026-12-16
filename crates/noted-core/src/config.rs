@@ -16,6 +16,8 @@ use crate::workflow::{SIMPLE, decode, field_error, unknown_keys, utf8_text};
 
 /// The store schema this code reads and writes.
 pub const SCHEMA: u32 = 1;
+/// Oldest schema this binary reads.
+pub const MIN_SCHEMA: u32 = 1;
 /// The name of the device-state directory inside a store.
 pub const STATE_DIR: &str = ".noted";
 /// The environment variable that names the store directory.
@@ -33,6 +35,10 @@ const USER_FILE: &str = "config.toml";
 /// The content of `noted.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreConfig {
+    /// Configured board columns.
+    pub board: crate::label::BoardConfig,
+    /// Label definitions keyed by name.
+    pub labels: std::collections::BTreeMap<String, crate::label::LabelDef>,
     /// The schema of the store; this code supports [`SCHEMA`].
     pub schema: u32,
     /// The store id, a ULID set by `noted init`. Never changes.
@@ -103,6 +109,8 @@ pub enum BlobPolicy {
 pub struct UiConfig {
     /// Draw with ASCII characters only.
     pub ascii: Option<bool>,
+    /// Whether the editor uses vim keys.
+    pub vim: Option<bool>,
 }
 
 /// The content of the user-wide `<config dir>/noted/config.toml`.
@@ -218,6 +226,8 @@ fn default_interval() -> String {
 struct RawUi {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ascii: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vim: Option<bool>,
 }
 
 /// The serde shape of the user-wide `config.toml`; it is only read.
@@ -235,14 +245,22 @@ const TODO_KEYS: &[&str] = &["default_workflow"];
 const ARCHIVE_KEYS: &[&str] = &["max_bytes", "command"];
 const LOCAL_KEYS: &[&str] = &["device", "remote", "ui"];
 const REMOTE_KEYS: &[&str] = &["url", "auto_sync", "interval", "blobs"];
-const UI_KEYS: &[&str] = &["ascii"];
+const UI_KEYS: &[&str] = &["ascii", "vim"];
 const USER_KEYS: &[&str] = &["default_store", "ui"];
 
 impl StoreConfig {
+    /// Whether these contents require schema 2.
+    pub fn needs_schema_2(&self) -> bool {
+        todo!()
+    }
+
     /// The configuration that `noted init` writes: the current schema, the given id and name,
     /// defaults elsewhere.
     pub fn new(id: ItemId, name: &str) -> StoreConfig {
         StoreConfig {
+            // v1.1 adapter: WP-102a replaces this body.
+            board: Default::default(),
+            labels: Default::default(),
             schema: SCHEMA,
             id,
             name: name.to_string(),
@@ -280,6 +298,9 @@ impl StoreConfig {
             ));
         }
         Ok(StoreConfig {
+            // v1.1 adapter: WP-102a replaces this body.
+            board: Default::default(),
+            labels: Default::default(),
             schema: raw.schema,
             id: raw.id,
             name: raw.name,
@@ -337,6 +358,7 @@ impl LocalConfig {
             remote,
             ui: UiConfig {
                 ascii: raw.ui.ascii,
+                vim: raw.ui.vim,
             },
         })
     }
@@ -353,6 +375,7 @@ impl LocalConfig {
             }),
             ui: RawUi {
                 ascii: self.ui.ascii,
+                vim: self.ui.vim,
             },
         })
     }
@@ -422,6 +445,7 @@ impl UserConfig {
             default_store,
             ui: UiConfig {
                 ascii: raw.ui.ascii,
+                vim: raw.ui.vim,
             },
         })
     }
@@ -656,6 +680,11 @@ fn check_sub(table: &toml::Table, name: &str, known: &[&str]) -> Result<(), Form
     }
 }
 
+/// Resolves vim mode from device and user settings.
+pub fn resolve_vim(_local: &LocalConfig, _user: &UserConfig) -> bool {
+    todo!()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -777,6 +806,20 @@ mod tests {
     }
 
     #[test]
+    fn ui_vim_is_optional_in_both_config_files() {
+        for value in [None, Some(false), Some(true)] {
+            let ui = value
+                .map(|vim| format!("[ui]\nvim = {vim}\n"))
+                .unwrap_or_default();
+            assert_eq!(UserConfig::parse(ui.as_bytes()).unwrap().ui.vim, value);
+            let bytes = format!("device = \"fixture\"\n{ui}");
+            let local = LocalConfig::parse(bytes.as_bytes()).unwrap();
+            assert_eq!(local.ui.vim, value);
+            assert_eq!(LocalConfig::parse(&local.to_bytes()).unwrap(), local);
+        }
+    }
+
+    #[test]
     fn spec_local_example_parses() {
         let config = LocalConfig::parse(design_example(LOCAL_EXAMPLE)).expect("parses");
         assert_eq!(config.device, "laptop");
@@ -849,7 +892,10 @@ mod tests {
                 interval: Duration::from_secs(90),
                 blobs: BlobPolicy::Lazy,
             }),
-            ui: UiConfig { ascii: Some(true) },
+            ui: UiConfig {
+                ascii: Some(true),
+                vim: None,
+            },
         };
         assert_eq!(LocalConfig::parse(&with_remote.to_bytes()), Ok(with_remote));
     }
@@ -864,7 +910,10 @@ mod tests {
                 interval: Duration::from_secs(300),
                 blobs: BlobPolicy::Eager,
             }),
-            ui: UiConfig { ascii: Some(false) },
+            ui: UiConfig {
+                ascii: Some(false),
+                vim: None,
+            },
         };
         let expected = "device = \"laptop\"\n\n[remote]\nurl = \"https://notes.example.org\"\n\
                         auto_sync = true\ninterval = \"5m\"\nblobs = \"eager\"\n\n[ui]\nascii = false\n";
@@ -1300,11 +1349,11 @@ mod tests {
     #[test]
     fn resolve_ascii_follows_the_precedence_chain() {
         let local = |ascii| LocalConfig {
-            ui: UiConfig { ascii },
+            ui: UiConfig { ascii, vim: None },
             ..LocalConfig::new("laptop")
         };
         let user = |ascii| UserConfig {
-            ui: UiConfig { ascii },
+            ui: UiConfig { ascii, vim: None },
             ..UserConfig::default()
         };
         assert!(resolve_ascii(true, &local(Some(false)), &user(Some(false))));

@@ -514,6 +514,8 @@ mod tests {
         fn info(&self) -> Result<proto::Info, RemoteError> {
             let config = self.0.config().unwrap();
             Ok(proto::Info {
+                // v1.1 adapter: WP-106b replaces this body.
+                max_schema: noted_core::config::SCHEMA,
                 protocol: proto::PROTOCOL,
                 schema: config.schema,
                 name: config.name,

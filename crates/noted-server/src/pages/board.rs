@@ -3,7 +3,7 @@ use crate::{
     AppState,
     auth::SignedIn,
     pages::{
-        layout::{self, BoardState, PageError},
+        layout::{self, PageError, WorkState},
         todos,
     },
 };
@@ -56,19 +56,19 @@ pub async fn board(
         .collect::<Vec<_>>();
     let next = uri.to_string();
     let columns = [
-        BoardState::NotStarted,
-        BoardState::InProgress,
-        BoardState::Blocked,
-        BoardState::Done,
+        WorkState::NotStarted,
+        WorkState::InProgress,
+        WorkState::Blocked,
+        WorkState::Done,
     ]
     .map(|column| {
         let mut cards = entries
             .iter()
             .copied()
-            .filter(|entry| layout::board_state(entry) == Some(column))
+            .filter(|entry| layout::work_state(entry) == Some(column))
             .collect::<Vec<_>>();
         let total = cards.len();
-        if column == BoardState::Done {
+        if column == WorkState::Done {
             cards.sort_by_key(|entry| std::cmp::Reverse(entry.updated));
             cards.truncate(20);
         }
@@ -86,7 +86,7 @@ pub async fn board(
         }
         div.board-columns { @for (column, cards, total) in columns {
             @let count = cards.len();
-            details.board-column open[column!=BoardState::Done] {
+            details.board-column open[column!=WorkState::Done] {
                 summary { (layout::state_badge(column)) span.column-count { (count) } }
                 div.column-body {
                     @for entry in cards { (todos::overview(&index,entry,&user,&next,true)) }
@@ -98,6 +98,8 @@ pub async fn board(
     } };
     Ok(layout::page(
         &layout::Layout {
+            // v1.1 adapter: WP-110a replaces this body.
+            editor: false,
             title: "Board",
             tab: Some(layout::Tab::Board),
             user: Some(&user),
@@ -106,4 +108,13 @@ pub async fn board(
         content,
     )
     .into_response())
+}
+
+/// JSON reply to a successful card move.
+#[derive(serde::Serialize)]
+pub struct CardAnswer {
+    pub hash: String,
+    pub column: Option<String>,
+    pub from: Option<String>,
+    pub was: Option<String>,
 }

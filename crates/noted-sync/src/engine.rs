@@ -100,6 +100,9 @@ pub struct SyncStatus {
 /// continues from the hashes on disk.
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
+    /// A document needs a newer schema than its store declares.
+    #[error("{path} needs schema 2; run `noted doctor --fix` on the {} store", if *.server {"server"} else {"local"})]
+    Inconsistent { path: DocPath, server: bool },
     /// The store has no remote.
     #[error("this store has no remote; set one with `noted remote set URL`")]
     NoRemote,

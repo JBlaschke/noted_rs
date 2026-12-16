@@ -18,9 +18,11 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use maud::{DOCTYPE, Html, html};
 use noted_archive::ArchiveError;
+use noted_core::label::LabelDef;
 use noted_core::ops::OpError;
 use noted_core::{Entry, Index, ItemId, Kind, Progress, StageStatus, StoreError};
 use noted_sync::SyncError;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::auth::SignedIn;
@@ -40,6 +42,8 @@ pub enum Tab {
     Sync,
     /// `/workflows`
     Workflows,
+    /// `/labels`
+    Labels,
     /// `/items/new`
     Add,
 }
@@ -64,6 +68,8 @@ pub struct Layout<'a> {
     pub user: Option<&'a SignedIn>,
     /// Store identity and available navigation.
     pub store: Dashboard,
+    /// Whether this page has an editor field.
+    pub editor: bool,
 }
 
 /// A complete HTML document: the frame of §10.3 around `content`.
@@ -139,7 +145,7 @@ pub fn progress(progress: Progress) -> Html {
     html! { @if progress.total != 0 { span.progress { progress value=(progress.done) max=(progress.total) {} " " (progress.done) "/" (progress.total) } } }
 }
 
-pub use noted_core::{BoardState, board_state};
+pub use noted_core::{WorkState, work_state};
 
 // Keep the words in native selects and column headings identical to their badges.
 struct Badge {
@@ -160,13 +166,13 @@ impl Badge {
         Self { tone, glyph, words }
     }
 
-    fn state(state: BoardState) -> Self {
+    fn state(state: WorkState) -> Self {
         match state {
-            BoardState::NotStarted => Self::stage(StageStatus::NotStarted),
-            BoardState::InProgress => Self::stage(StageStatus::InProgress),
-            BoardState::Blocked => Self::stage(StageStatus::Blocked),
-            BoardState::Done => Self::stage(StageStatus::Done),
-            BoardState::Cancelled => Self {
+            WorkState::NotStarted => Self::stage(StageStatus::NotStarted),
+            WorkState::InProgress => Self::stage(StageStatus::InProgress),
+            WorkState::Blocked => Self::stage(StageStatus::Blocked),
+            WorkState::Done => Self::stage(StageStatus::Done),
+            WorkState::Cancelled => Self {
                 tone: "warn",
                 glyph: "⊖",
                 words: "Cancelled",
@@ -185,7 +191,7 @@ pub fn stage_words(status: StageStatus) -> &'static str {
 }
 
 /// The human-readable todo state for a column heading.
-pub fn state_words(state: BoardState) -> &'static str {
+pub fn state_words(state: WorkState) -> &'static str {
     Badge::state(state).words
 }
 
@@ -195,7 +201,7 @@ pub fn stage_badge(status: StageStatus) -> Html {
 }
 
 /// Renders a todo's derived board state as a badge.
-pub fn state_badge(state: BoardState) -> Html {
+pub fn state_badge(state: WorkState) -> Html {
     Badge::state(state).render()
 }
 
@@ -211,7 +217,7 @@ pub fn kind_glyph(kind: Kind) -> Html {
 /// A linked title with its kind, state and subtree progress.
 pub fn item_ref(index: &Index, entry: &Entry) -> Html {
     html! { span.item-ref { (kind_glyph(entry.kind))
-        @if let Some(state) = board_state(entry) { (state_badge(state)) }
+        @if let Some(state) = work_state(entry) { (state_badge(state)) }
         a href={"/items/" (entry.id)} { (&entry.title) } (progress(index.rollup(&entry.id)))
     } }
 }
@@ -227,7 +233,8 @@ pub fn breadcrumb(index: &Index, id: &ItemId, title: &str) -> Html {
 }
 
 /// Pill links to todos filtered by each tag.
-pub fn tags(values: &[String]) -> Html {
+pub fn labels(values: &[String], _defs: &BTreeMap<String, LabelDef>) -> Html {
+    // v1.1 adapter: WP-110a replaces this body.
     html! { @if !values.is_empty() { span.tags { @for tag in values {
         @let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("tag", tag).finish();
         a href={"/todos?" (query)} { (tag) }
@@ -321,6 +328,8 @@ pub(crate) struct PendingPage {
 impl PendingPage {
     pub(crate) fn render(&self, user: &SignedIn, has_remote: bool) -> Response {
         let frame = Layout {
+            // v1.1 adapter: WP-110a replaces this body.
+            editor: false,
             title: &self.title,
             user: Some(user),
             store: Dashboard {
@@ -339,10 +348,62 @@ impl PendingPage {
 
 fn message_page(status: StatusCode, title: &str, message: &str) -> Response {
     let layout = Layout {
+        // v1.1 adapter: WP-110a replaces this body.
+        editor: false,
         title,
         tab: None,
         user: None,
         store: Dashboard::default(),
     };
     (status, page(&layout, html! { p { (message) } })).into_response()
+}
+
+/// A pill for an item label.
+pub fn label_pill(_name: &str, _def: Option<&LabelDef>, _href: Option<&str>) -> maud::Html {
+    todo!()
+}
+/// Description of a Markdown editor field.
+pub struct EditorField<'a> {
+    pub name: &'a str,
+    pub value: &'a str,
+    pub label: &'a str,
+    pub preview: bool,
+    pub item: Option<&'a ItemId>,
+    pub rows: u32,
+}
+/// Renders an editor field.
+pub fn editor_field(_field: &EditorField<'_>) -> maud::Html {
+    todo!()
+}
+/// Wraps sections in the item sidebar.
+pub fn sidebar(_sections: maud::Html) -> maud::Html {
+    todo!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pending_label_page_uses_the_signed_in_frame_without_an_editor() {
+        let store = Dashboard {
+            name: "Fixture store".into(),
+            has_remote: false,
+        };
+        let response = not_implemented("Labels", Tab::Labels, store);
+        let pending = response.extensions().get::<PendingPage>().unwrap();
+        let user = SignedIn {
+            actor: "fixture".into(),
+            csrf: "fake-fixture-token".into(),
+        };
+        let page = pending.render(&user, false);
+        assert_eq!(page.status(), StatusCode::NOT_IMPLEMENTED);
+        let bytes = axum::body::to_bytes(page.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&bytes).unwrap();
+        assert!(html.contains("Fixture store"));
+        assert!(html.contains("/logout"));
+        assert!(!html.contains("/static/editor-glue.js"));
+    }
 }

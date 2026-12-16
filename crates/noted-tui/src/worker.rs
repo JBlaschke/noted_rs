@@ -419,6 +419,11 @@ mod tests {
 
     fn reloaded(seq: u64) -> Msg {
         Msg::Reloaded(Box::new(crate::app::Snapshot {
+            config: noted_core::config::StoreConfig::new(
+                noted_core::ItemId::from_parts(0, 0),
+                "fixture",
+            ),
+            config_hash: noted_core::Hash::of(&[]),
             store_name: format!("revision {seq}"),
             seq,
             index: Default::default(),

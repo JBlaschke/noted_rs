@@ -23,10 +23,10 @@ fn branches(index: &Index, roots: &[ItemId]) -> Html {
             (layout::kind_glyph(entry.kind))
             a.tree-title href={"/items/" (entry.id)} { span { (&entry.title) } }
             span.tree-meta {
-                @if let Some(state) = layout::board_state(entry) { (layout::state_badge(state)) }
+                @if let Some(state) = layout::work_state(entry) { (layout::state_badge(state)) }
                 (layout::progress(index.rollup(id)))
                 (layout::due_date(entry.todo.as_ref().and_then(|t| t.due), today))
-                (layout::tags(&entry.tags))
+                (layout::labels(&entry.tags, &Default::default()))
             }
         } };
 
@@ -66,6 +66,8 @@ async fn page(
     }
     Ok(layout::page(
         &Layout {
+            // v1.1 adapter: WP-110a replaces this body.
+            editor: false,
             title: "Tree",
             tab: Some(Tab::Tree),
             user: Some(&user),

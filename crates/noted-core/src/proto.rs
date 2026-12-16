@@ -10,6 +10,12 @@ pub use crate::store::{Change, ChangePage};
 
 /// The protocol version this code speaks.
 pub const PROTOCOL: u32 = 1;
+/// Request header advertising the highest supported schema.
+pub const SCHEMA_HEADER: &str = "Noted-Schema";
+fn one() -> u32 {
+    // v1.1 adapter: WP-106b replaces this body.
+    1
+}
 /// The path prefix of the API.
 pub const API_PREFIX: &str = "/api/v1";
 
@@ -24,6 +30,9 @@ pub struct Info {
     pub name: String,
     /// The schema of the store.
     pub schema: u32,
+    /// Highest schema supported by the server.
+    #[serde(default = "one")]
+    pub max_schema: u32,
     /// The sequence number of its newest change.
     pub seq: u64,
     /// The version of the server binary.
@@ -74,6 +83,14 @@ fn present_hash<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn info_without_max_schema_means_schema_one() {
+        let old = serde_json::json!({ "protocol": 1, "store_id": ItemId::from_parts(0, 1),
+            "name": "fixture", "schema": 1, "seq": 0, "version": "old" });
+        let info: Info = serde_json::from_value(old).unwrap();
+        assert_eq!(info.max_schema, 1);
+    }
 
     #[test]
     fn current_round_trips_missing_null_and_hash() {

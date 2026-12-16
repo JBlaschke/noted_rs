@@ -471,7 +471,9 @@ fn rebuild(state: &mut State) {
     } else {
         crate::app::body_area(state).width
     };
-    let rows = rows(state, detail, width);
+    // Rebuilding selection in update must not consult a clock.
+    let mut budget = noted_highlight::Budget::bytes(noted_core::limits::HIGHLIGHT_MAX_BYTES);
+    let rows = rows(state, detail, width, &mut budget);
     let cursor = selected_row(&state.item, &rows);
     state.item.return_to = None;
     state.item.rows = rows;
@@ -499,7 +501,12 @@ fn selected_row(item: &ItemState, rows: &[Row]) -> usize {
         .unwrap_or_default()
 }
 
-fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
+fn rows(
+    state: &State,
+    detail: &ItemDetail,
+    width: u16,
+    budget: &mut noted_highlight::Budget,
+) -> Vec<Row> {
     let item = &detail.item;
     let index = &state.shared.index;
     let theme = &state.shared.theme;
@@ -543,15 +550,15 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
     let mut metadata = Vec::new();
     let mut line = Line::default();
     if let Some(entry) = index.get(&item.id)
-        && let Some(status) = noted_core::board_state(entry)
+        && let Some(status) = noted_core::work_state(entry)
     {
         line.push_span(theme.todo(status));
         let label = match status {
-            noted_core::BoardState::NotStarted => "not started",
-            noted_core::BoardState::InProgress => "in progress",
-            noted_core::BoardState::Blocked => "blocked",
-            noted_core::BoardState::Done => "done",
-            noted_core::BoardState::Cancelled => "cancelled",
+            noted_core::WorkState::NotStarted => "not started",
+            noted_core::WorkState::InProgress => "in progress",
+            noted_core::WorkState::Blocked => "blocked",
+            noted_core::WorkState::Done => "done",
+            noted_core::WorkState::Cancelled => "cancelled",
         };
         line.push_span(format!(" {label}"));
     }
@@ -628,10 +635,15 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
     }
     if !item.body.is_empty() {
         push("Body", None, Line::from("Body"));
-        for (n, line) in
-            crate::widgets::markdown::render(&item.body, index, theme, width.saturating_sub(2))
-                .into_iter()
-                .enumerate()
+        for (n, line) in crate::widgets::markdown::render(
+            &item.body,
+            index,
+            theme,
+            width.saturating_sub(2),
+            budget,
+        )
+        .into_iter()
+        .enumerate()
         {
             push("Body", Some(Target::Body(n)), line);
         }
@@ -741,7 +753,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let (rows, cursor) = if item.width == area.width {
         (&item.rows, item.cursor)
     } else {
-        resized = rows(state, detail, area.width.max(1));
+        resized = rows(state, detail, area.width.max(1), &mut state.shared.budget());
         (&resized, selected_row(item, &resized))
     };
     let start = (cursor + 1).saturating_sub(area.height.into());
@@ -779,4 +791,10 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// Whether this view binds the action.
+pub fn offers(_state: &State, action: crate::keymap::Action) -> bool {
+    // v1.1 adapter: WP-115 replaces this body.
+    crate::keymap::BINDINGS.iter().any(|binding| binding.action == action && matches!(binding.scope, crate::keymap::Scope::Views(views) if views.contains(&ViewId::Item)))
 }

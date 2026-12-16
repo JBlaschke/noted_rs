@@ -9,6 +9,7 @@ fn render(body: &str) -> Document {
     Document::from(render_markdown(
         body,
         &RenderCtx {
+            budget: &std::cell::RefCell::new(noted_server::render::page_budget()),
             index: &Index::default(),
             resources: &[],
         },
@@ -37,6 +38,7 @@ fn item_and_archive_links() {
     let doc = Document::from(render_markdown(
         &body,
         &RenderCtx {
+            budget: &std::cell::RefCell::new(noted_server::render::page_budget()),
             index: &index,
             resources: &item.resources,
         },

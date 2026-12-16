@@ -8,6 +8,8 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 /// What rendering needs to know about the item whose body is rendered.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderCtx<'a> {
+    /// Highlighting allowance shared by this page's texts.
+    pub budget: &'a std::cell::RefCell<noted_highlight::Budget>,
     /// Decides whether a `noted:` link is known or broken.
     pub index: &'a Index,
     /// The item's resources: a link whose URL equals one with an archive gets an "archived
@@ -19,6 +21,7 @@ pub struct RenderCtx<'a> {
 /// `noted:` links rewritten to `/items/{id}` (class `broken` when unknown); the result
 /// passed through `ammonia`.
 pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
+    // v1.1 adapter: WP-110b replaces this body.
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_STRIKETHROUGH
@@ -114,4 +117,10 @@ pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
         })
         .clean(&rendered)
         .to_string()
+}
+
+/// The shared highlighting allowance for one rendered page.
+pub fn page_budget() -> noted_highlight::Budget {
+    use noted_core::limits::{HIGHLIGHT_MAX_BYTES, HIGHLIGHT_PAGE_TIME};
+    noted_highlight::Budget::new(HIGHLIGHT_MAX_BYTES, HIGHLIGHT_PAGE_TIME)
 }

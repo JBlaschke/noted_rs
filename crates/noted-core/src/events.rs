@@ -59,6 +59,11 @@ pub enum EventKind {
         /// The text.
         text: String,
     },
+    /// Labels added to and removed from an item.
+    Labels {
+        added: Vec<String>,
+        removed: Vec<String>,
+    },
 }
 
 impl Event {
@@ -108,6 +113,10 @@ fn decode_line(raw: &[u8]) -> Option<Event> {
     }
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     let object = value.as_object()?;
+    // v1.1 adapter: WP-102a replaces this body.
+    if object.get("type")?.as_str()? == "labels" {
+        return None;
+    }
     if object.get("type")?.as_str()? == "moved" && !object.contains_key("parent") {
         return None;
     }
@@ -156,6 +165,7 @@ mod tests {
             EventKind::Moved { .. } => "moved",
             EventKind::Archived { .. } => "archived",
             EventKind::Comment { .. } => "comment",
+            EventKind::Labels { .. } => todo!(),
         }
     }
 
@@ -247,6 +257,17 @@ mod tests {
         assert!(a.at <= after);
         assert_eq!(a.at.subsec_nanosecond(), 0);
         assert_eq!(parse(a.to_line().as_bytes()), vec![a]);
+    }
+
+    #[test]
+    fn labels_line_without_a_payload_keeps_the_rest_of_the_log_readable() {
+        let invalid = CREATED.replace("\"created\"", "\"labels\"");
+        let log = format!("{CREATED}\n{invalid}\n{COMMENT}\n");
+        let events = parse(log.as_bytes());
+        assert_eq!(
+            events.iter().map(type_name).collect::<Vec<_>>(),
+            ["created", "comment"]
+        );
     }
 
     #[test]

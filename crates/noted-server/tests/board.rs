@@ -7,7 +7,7 @@ use dom_query::Document;
 use noted_core::{DocPath, Expect, Index, ItemId, Store, TodoState, limits};
 use noted_server::{
     AppState, ServeConfig,
-    pages::layout::{BoardState, board_state},
+    pages::layout::{WorkState, work_state},
     router,
 };
 use tower::ServiceExt;
@@ -18,7 +18,7 @@ fn badges_keep_their_tone_in_one_class_attribute() {
     use noted_server::pages::layout::{stage_badge, state_badge};
 
     for (badge, selector) in [
-        (state_badge(BoardState::InProgress), ".badge.info"),
+        (state_badge(WorkState::InProgress), ".badge.info"),
         (stage_badge(StageStatus::Blocked), ".badge.bad"),
     ] {
         let markup = badge.into_string();
@@ -58,7 +58,7 @@ status = "done"
 
 #[test]
 fn column_rule_in_priority_order() {
-    use BoardState::{Blocked, Cancelled, Done, InProgress, NotStarted};
+    use WorkState::{Blocked, Cancelled, Done, InProgress, NotStarted};
     let (_dir, store) = done_store(1);
     let index = Index::build(&store).unwrap();
     let mut entry = index.entries()[0].clone();
@@ -75,7 +75,7 @@ fn column_rule_in_priority_order() {
         todo.blocked = blocked;
         todo.active = active;
         entry.progress.done = completed;
-        assert_eq!(board_state(&entry), Some(column));
+        assert_eq!(work_state(&entry), Some(column));
     }
 }
 

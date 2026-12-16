@@ -150,3 +150,9 @@ fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
     }
     lines
 }
+
+/// Whether this view binds the action.
+pub fn offers(_state: &State, action: crate::keymap::Action) -> bool {
+    // v1.1 adapter: WP-111b replaces this body.
+    crate::keymap::BINDINGS.iter().any(|binding| binding.action == action && matches!(binding.scope, crate::keymap::Scope::Views(views) if views.contains(&ViewId::Help)))
+}

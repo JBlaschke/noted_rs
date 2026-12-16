@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+pub mod board;
+pub use board::{Board, Column, LabelUse};
 pub mod links;
 pub mod search;
 pub mod todos;
@@ -19,7 +21,7 @@ use crate::store::{Change, Store, StoreError};
 use crate::todo::{Progress, TodoState};
 
 pub use search::{HitField, SearchHit, title_match_positions};
-pub use todos::{BoardState, TodoFilter, TodoSort, TodoView, board_state};
+pub use todos::{TodoFilter, TodoSort, TodoView, WorkState, work_state};
 
 /// What the index knows about one item: the front matter without stages and resources.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +53,12 @@ pub struct Entry {
 /// The todo fields of an [`Entry`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TodoSummary {
+    /// Board ordering key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<PosKey>,
+    /// Names of prerequisites of the current stage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits_for: Vec<String>,
     /// The derived state (§4.3), not the stored one.
     pub state: TodoState,
     /// The workflow slug.
@@ -151,6 +159,9 @@ impl Index {
             progress = t.progress();
             let state = t.derived_state();
             TodoSummary {
+                // v1.1 adapter: WP-105 replaces this body.
+                rank: None,
+                waits_for: vec![],
                 state,
                 current_stage: t.next_stage().map(|s| s.name.clone()),
                 active: state == TodoState::Open && progress.in_progress > 0,

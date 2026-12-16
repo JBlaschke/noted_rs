@@ -263,6 +263,8 @@ fn merge_todo(v: Versions<&Todo>, conflicts: &mut Vec<Conflict>) -> Todo {
         cancelled.local
     };
     Todo {
+        // v1.1 adapter: WP-106a replaces this body.
+        rank: fields.optional("rank", v.map(|t| t.rank.as_ref())).cloned(),
         state: if cancel {
             TodoState::Cancelled
         } else {
@@ -402,6 +404,7 @@ fn same_todo(a: &Todo, b: &Todo) -> bool {
     (a.state == TodoState::Cancelled) == (b.state == TodoState::Cancelled)
         && a.workflow == b.workflow
         && a.due == b.due
+        && a.rank == b.rank
         && same_table(&a.extra, &b.extra)
         && a.stages.len() == b.stages.len()
         && a.stages
@@ -412,6 +415,8 @@ fn same_todo(a: &Todo, b: &Todo) -> bool {
 
 fn merge_stage(v: Versions<&Stage>, f: &mut Fields<'_>) -> Stage {
     Stage {
+        // v1.1 adapter: WP-106a replaces this body.
+        needs: vec![],
         id: v.remote.id.clone(),
         name: f.scalar("name", v.map(|s| &s.name)).clone(),
         status: f.scalar("status", v.map(|s| s.status)),
@@ -438,5 +443,38 @@ fn merge_resource(v: Versions<&Resource>, f: &mut Fields<'_>) -> Resource {
             |t| t.map(|t| format!("{t:.0}")),
         ),
         extra: f.extra(v.map(|r| &r.extra)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_rank_participates_in_equality_and_scalar_merge() {
+        let base = Todo::new(None, vec![Stage::new("Draft")]);
+        let mut local = base.clone();
+        local.rank = Some("U".parse().unwrap());
+        assert!(!same_todo(&base, &local));
+        let mut versions = Versions {
+            base: Some(&base),
+            local: &local,
+            remote: &base,
+        };
+        let mut conflicts = Vec::new();
+        assert_eq!(merge_todo(versions, &mut conflicts).rank, local.rank);
+        assert!(conflicts.is_empty());
+        let mut remote = base.clone();
+        remote.rank = Some("V".parse().unwrap());
+        versions.remote = &remote;
+        assert_eq!(merge_todo(versions, &mut conflicts).rank, remote.rank);
+        assert_eq!(
+            conflicts,
+            [Conflict {
+                key: "todo.rank".into(),
+                local: Some("U".into()),
+                remote: Some("V".into())
+            }]
+        );
     }
 }

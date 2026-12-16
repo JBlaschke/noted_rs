@@ -428,6 +428,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
                     &shared.index,
                     theme,
                     preview.width.saturating_sub(2),
+                    &mut shared.budget(),
                 )
                 .into_iter()
                 .map(|line| theme.row(false, line)),
@@ -548,4 +549,10 @@ fn progress_text(state: &State, e: &noted_core::Entry) -> String {
         ));
     }
     counts
+}
+
+/// Whether this view binds the action.
+pub fn offers(_state: &State, action: crate::keymap::Action) -> bool {
+    // v1.1 adapter: WP-111b replaces this body.
+    crate::keymap::BINDINGS.iter().any(|binding| binding.action == action && matches!(binding.scope, crate::keymap::Scope::Views(views) if views.contains(&ViewId::Tree)))
 }

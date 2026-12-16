@@ -28,6 +28,12 @@ pub struct Prompt {
 /// The kinds of prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptKind {
+    /// A set of choices.
+    Pick {
+        options: Vec<String>,
+        picked: Vec<bool>,
+        selected: usize,
+    },
     /// A one-line text field. `Enter` answers `Answer::Text`.
     Line {
         /// The text so far.
@@ -49,6 +55,8 @@ pub enum PromptKind {
 /// The answer to a prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
+    /// Chosen indexes of a pick list.
+    Picked(Vec<usize>),
     /// The text of a `Line` prompt.
     Text(String),
     /// A `Confirm` prompt was confirmed.
@@ -60,8 +68,19 @@ pub enum Answer {
 }
 
 impl Prompt {
+    /// Opens a multiple-choice prompt.
+    pub fn pick(
+        _owner: ViewId,
+        _tag: &'static str,
+        _title: &str,
+        _options: Vec<String>,
+        _picked: Vec<bool>,
+    ) -> Prompt {
+        todo!()
+    }
     /// A choice composer whose right column shows the key each action executes.
-    pub fn palette(state: &crate::State) -> Self {
+    pub fn commands(state: &crate::State) -> Self {
+        // v1.1 adapter: WP-111b replaces this body.
         let actions = crate::keymap::available(state);
         let mut prompt = Self::choice(
             state.view,
@@ -102,6 +121,7 @@ impl Prompt {
                 self.filter.push_str(&text);
                 *selected = 0;
             }
+            PromptKind::Pick { .. } => todo!(),
             PromptKind::Confirm => (),
         }
     }
@@ -198,6 +218,7 @@ pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
                 _ => (),
             }
         }
+        PromptKind::Pick { .. } => todo!(),
         PromptKind::Confirm => {
             return match key.code {
                 KeyCode::Char('y' | 'Y') => Some(Answer::Yes),
@@ -264,6 +285,7 @@ pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
     }
     let count = usize::from(inner.height.saturating_sub(1));
     let (text, cursor) = match &prompt.kind {
+        PromptKind::Pick { .. } => todo!(),
         PromptKind::Confirm => ("[y] yes   [n/Enter] no", None),
         PromptKind::Line { text, cursor } => (text.as_str(), Some(*cursor)),
         PromptKind::Choice { options, selected } => {

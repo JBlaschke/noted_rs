@@ -121,6 +121,8 @@ fn render(
     let pending = report.map_or(&status.pending, |report| &report.pending);
     layout::page(
         &Layout {
+            // v1.1 adapter: WP-110a replaces this body.
+            editor: false,
             title: "Sync",
             tab: Some(Tab::Sync),
             user: Some(user),

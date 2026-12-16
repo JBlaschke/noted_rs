@@ -9,9 +9,11 @@ mod cli;
 /// The commands, one module per group and owner.
 mod cmd {
     pub mod archive;
+    pub mod board;
     pub mod doctor;
     pub mod init;
     pub mod items;
+    pub mod label;
     pub mod serve;
     pub mod server_admin;
     pub mod sync;

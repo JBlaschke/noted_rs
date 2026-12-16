@@ -7,6 +7,23 @@ use crate::app::ViewId;
 /// What a key asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
+    ViewBoard,
+    ViewWorkflows,
+    AddChildTodo,
+    CancelReopen,
+    EditNeeds,
+    PrevColumn,
+    NextColumn,
+    CardLeft,
+    CardRight,
+    ColumnLeft,
+    ColumnRight,
+    AddColumn,
+    RemoveColumn,
+    LabelColor,
+    BoardInit,
+    UndoMove,
+    ToggleClosed,
     /// Move the selection up.
     Up,
     /// Move the selection down.

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 /// The board state of a todo, including explicitly cancelled todos.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BoardState {
+pub enum WorkState {
     /// Every stage is still waiting.
     NotStarted,
     /// Work has begun or a stage is complete.
@@ -19,14 +19,14 @@ pub enum BoardState {
 }
 
 /// Classifies an entry by the board rule; a note has no state.
-pub fn board_state(entry: &Entry) -> Option<BoardState> {
+pub fn work_state(entry: &Entry) -> Option<WorkState> {
     let todo = entry.todo.as_ref()?;
     Some(match todo.state {
-        TodoState::Cancelled => BoardState::Cancelled,
-        TodoState::Done => BoardState::Done,
-        TodoState::Open if todo.blocked => BoardState::Blocked,
-        TodoState::Open if todo.active || entry.progress.done > 0 => BoardState::InProgress,
-        TodoState::Open => BoardState::NotStarted,
+        TodoState::Cancelled => WorkState::Cancelled,
+        TodoState::Done => WorkState::Done,
+        TodoState::Open if todo.blocked => WorkState::Blocked,
+        TodoState::Open if todo.active || entry.progress.done > 0 => WorkState::InProgress,
+        TodoState::Open => WorkState::NotStarted,
     })
 }
 
@@ -151,7 +151,7 @@ mod tests {
     use crate::{Hash, Item, Kind, StageStatus::*};
 
     #[test]
-    fn board_state_from_stages() {
+    fn work_state_from_stages() {
         let bytes = include_bytes!(
             "../../../../tests/fixtures/store-basic/items/01M9SY6DNVZS8JAG15ZS5YMNRZ.md"
         );
@@ -162,14 +162,14 @@ mod tests {
                 NotStarted,
                 NotStarted,
                 TodoState::Open,
-                BoardState::NotStarted,
+                WorkState::NotStarted,
             ),
-            (Done, NotStarted, TodoState::Open, BoardState::InProgress),
-            (Skipped, NotStarted, TodoState::Open, BoardState::InProgress),
-            (Blocked, Done, TodoState::Open, BoardState::Blocked),
-            (Blocked, InProgress, TodoState::Open, BoardState::InProgress),
-            (Done, Skipped, TodoState::Open, BoardState::Done),
-            (Done, Skipped, TodoState::Cancelled, BoardState::Cancelled),
+            (Done, NotStarted, TodoState::Open, WorkState::InProgress),
+            (Skipped, NotStarted, TodoState::Open, WorkState::InProgress),
+            (Blocked, Done, TodoState::Open, WorkState::Blocked),
+            (Blocked, InProgress, TodoState::Open, WorkState::InProgress),
+            (Done, Skipped, TodoState::Open, WorkState::Done),
+            (Done, Skipped, TodoState::Cancelled, WorkState::Cancelled),
         ] {
             let todo = item.todo.as_mut().unwrap();
             todo.stages.truncate(2);
@@ -177,12 +177,12 @@ mod tests {
             todo.stages[1].status = second;
             todo.state = state;
             index.insert(item.clone(), Hash::of(bytes));
-            assert_eq!(board_state(index.get(&item.id).unwrap()), Some(expected));
+            assert_eq!(work_state(index.get(&item.id).unwrap()), Some(expected));
         }
         item.kind = Kind::Note;
         item.todo = None;
         let id = item.id;
         index.insert(item, Hash::of(bytes));
-        assert_eq!(board_state(index.get(&id).unwrap()), None);
+        assert_eq!(work_state(index.get(&id).unwrap()), None);
     }
 }

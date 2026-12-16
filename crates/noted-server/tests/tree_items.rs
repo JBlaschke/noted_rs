@@ -828,7 +828,7 @@ async fn unchanged_requests_share_an_index_and_an_external_write_is_visible_imme
 #[tokio::test]
 async fn item_reference_and_badges_share_the_board_vocabulary() {
     use noted_core::{StageStatus, TodoState};
-    use noted_server::pages::layout::{self, BoardState};
+    use noted_server::pages::layout::{self, WorkState};
 
     let browser = Browser::new("store-basic", false).await;
     let index = noted_core::Index::build(&browser.store).unwrap();
@@ -841,19 +841,19 @@ async fn item_reference_and_badges_share_the_board_vocabulary() {
     assert!(!doc.select(".item-ref").text().contains(&id.to_string()));
 
     for (state, blocked, active, done, expected) in [
-        (TodoState::Open, false, false, 0, BoardState::NotStarted),
-        (TodoState::Open, false, false, 1, BoardState::InProgress),
-        (TodoState::Open, false, true, 0, BoardState::InProgress),
-        (TodoState::Open, true, false, 1, BoardState::Blocked),
-        (TodoState::Done, false, false, 4, BoardState::Done),
-        (TodoState::Cancelled, true, false, 1, BoardState::Cancelled),
+        (TodoState::Open, false, false, 0, WorkState::NotStarted),
+        (TodoState::Open, false, false, 1, WorkState::InProgress),
+        (TodoState::Open, false, true, 0, WorkState::InProgress),
+        (TodoState::Open, true, false, 1, WorkState::Blocked),
+        (TodoState::Done, false, false, 4, WorkState::Done),
+        (TodoState::Cancelled, true, false, 1, WorkState::Cancelled),
     ] {
         let todo = entry.todo.as_mut().unwrap();
         todo.state = state;
         todo.blocked = blocked;
         todo.active = active;
         entry.progress.done = done;
-        assert_eq!(layout::board_state(&entry), Some(expected));
+        assert_eq!(layout::work_state(&entry), Some(expected));
         assert!(
             layout::state_badge(expected)
                 .into_string()
@@ -866,7 +866,8 @@ async fn item_reference_and_badges_share_the_board_vocabulary() {
             .into_string()
             .contains("⊖ Skipped")
     );
-    let tags = Document::from(layout::tags(&["a&b / c".into()]).into_string());
+    let tags =
+        Document::from(layout::labels(&["a&b / c".into()], &Default::default()).into_string());
     assert_eq!(
         tags.select("a").attr("href").unwrap().as_ref(),
         "/todos?tag=a%26b+%2F+c"
