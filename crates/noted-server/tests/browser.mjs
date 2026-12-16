@@ -171,6 +171,17 @@ try {
                 }).map(row => row.textContent);
               })()`);
               assert.deepEqual(tall, [], `tree row height at ${width}px: ${tall}`);
+              const offCentre = await phone.js(`(() => {
+                const centre = rect => rect.top + rect.height / 2;
+                return [...document.querySelectorAll('.tree-row')].filter(row => {
+                  if ([...row.querySelector('.tree-meta').children].some(el => el.checkVisibility())) return false;
+                  const text = document.createRange();
+                  text.selectNodeContents(row.querySelector('.tree-title span'));
+                  const box = (row.closest('summary') || row).getBoundingClientRect();
+                  return Math.abs(centre(text.getBoundingClientRect()) - centre(box)) > 2;
+                }).map(row => row.textContent);
+              })()`);
+              assert.deepEqual(offCentre, [], `tree title alignment at ${width}px: ${offCentre}`);
             }
           }
           if (path === item && width <= 390) {
