@@ -43,6 +43,33 @@ pub(super) fn raise(
     store: &Store,
     docs: &mut Vec<BatchDoc>,
     observed: Option<&[u8]>,
+) -> Result<(), OpError> {
+    plan_raise(store, docs, observed)?;
+    if let Some(doc) = docs.iter().find(|d| d.path == DocPath::config())
+        && let BatchAction::Write(bytes) = &doc.action
+    {
+        use crate::limits::{MAX_BOARD_COLUMNS, MAX_LABELS};
+        let config = parse_config(bytes)?;
+        if config.labels.len() > MAX_LABELS {
+            return Err(invalid(
+                "labels",
+                format!("at most {MAX_LABELS} label definitions are allowed"),
+            ));
+        }
+        if config.board.columns.len() > MAX_BOARD_COLUMNS {
+            return Err(invalid(
+                "board.columns",
+                format!("at most {MAX_BOARD_COLUMNS} board columns are allowed"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn plan_raise(
+    store: &Store,
+    docs: &mut Vec<BatchDoc>,
+    observed: Option<&[u8]>,
 ) -> Result<(), StoreError> {
     let needs_raise = docs.iter().any(|doc| match &doc.action {
         BatchAction::Write(bytes) => required_schema(&doc.path, bytes) == SCHEMA,
@@ -106,8 +133,8 @@ pub fn raise_schema(store: &Store, actor: &str) -> Result<Option<Change>, OpErro
         }
         match commit(store, Some(head), docs, None, actor) {
             Ok(Some(mut changes)) => return Ok(changes.pop()),
-            Ok(None) | Err(StoreError::Stale { .. }) => continue,
-            Err(e) => return Err(e.into()),
+            Ok(None) | Err(OpError::Store(StoreError::Stale { .. })) => continue,
+            Err(e) => return Err(e),
         }
     }
     Err(StoreError::Stale {

@@ -473,11 +473,11 @@ fn commit(
     mut docs: Vec<BatchDoc>,
     observed_config: Option<&[u8]>,
     actor: &str,
-) -> Result<Option<Vec<Change>>, StoreError> {
+) -> Result<Option<Vec<Change>>, OpError> {
     schema::raise(store, &mut docs, observed_config)?;
     #[cfg(test)]
     tests::run_before_commit();
-    store.apply_batch(head, &docs, actor)
+    Ok(store.apply_batch(head, &docs, actor)?)
 }
 
 fn save(
