@@ -1,12 +1,12 @@
 use crate::{Lang, LineState, Span, TokenKind, append, uniform};
 /// Markdown parse state, including an optional fenced language.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocState {
     max_line: usize,
     markdown: LineState,
     fence: Option<Fence>,
 }
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Fence {
     depth: usize,
     marker: char,

@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 /// A sticky byte allowance with an optional deadline.
+#[derive(Debug)]
 pub struct Budget {
     left: Option<usize>,
     deadline: Option<Instant>,
