@@ -98,6 +98,8 @@ pub async fn board(
     } };
     Ok(layout::page(
         &layout::Layout {
+            // v1.1 adapter: WP-110a replaces this body.
+            editor: false,
             title: "Board",
             tab: Some(layout::Tab::Board),
             user: Some(&user),
@@ -106,4 +108,13 @@ pub async fn board(
         content,
     )
     .into_response())
+}
+
+/// JSON reply to a successful card move.
+#[derive(serde::Serialize)]
+pub struct CardAnswer {
+    pub hash: String,
+    pub column: Option<String>,
+    pub from: Option<String>,
+    pub was: Option<String>,
 }

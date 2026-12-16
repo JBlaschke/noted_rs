@@ -119,6 +119,8 @@ fn destination<'a>(next: Option<&'a str>, fallback: &'a str) -> &'a str {
 
 fn form_page(store: layout::Dashboard, next: &str, name: &str, message: Option<&str>) -> Html {
     let frame = layout::Layout {
+        // v1.1 adapter: WP-110a replaces this body.
+        editor: false,
         title: "Sign in",
         user: None,
         store,

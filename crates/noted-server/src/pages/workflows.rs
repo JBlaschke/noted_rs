@@ -113,6 +113,8 @@ fn editor(
 }
 fn frame<'a>(user: &'a SignedIn, state: &AppState, title: &'a str) -> Layout<'a> {
     Layout {
+        // v1.1 adapter: WP-110a replaces this body.
+        editor: false,
         title,
         tab: Some(Tab::Workflows),
         user: Some(user),
@@ -292,6 +294,8 @@ fn save_template(
     let current = ops::load_workflow(store, slug)?;
     let error = |status, message: String, current: Option<&(Workflow, Hash)>| {
         let frame = Layout {
+            // v1.1 adapter: WP-110a replaces this body.
+            editor: false,
             title: slug,
             user: Some(user),
             tab: Some(Tab::Workflows),

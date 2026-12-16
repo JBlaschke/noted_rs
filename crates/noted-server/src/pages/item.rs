@@ -316,6 +316,8 @@ fn page(
         status,
         layout::page(
             &layout::Layout {
+                // v1.1 adapter: WP-110a replaces this body.
+                editor: false,
                 title,
                 user: Some(user),
                 store: dashboard,
@@ -572,6 +574,7 @@ fn detail(
     let markdown = render_markdown(
         &item.body,
         &RenderCtx {
+            budget: &std::cell::RefCell::new(crate::render::page_budget()),
             index,
             resources: &item.resources,
         },
@@ -634,7 +637,7 @@ fn detail(
                     dt { "Parent" } dd { @if let Some(p) = item.parent.and_then(|p| index.get(&p)) { (layout::item_ref(index,p)) } @else { "Root" } }
                     @if let Some(todo) = &item.todo { dt { "Due date" } dd { @if todo.due.is_some() { (layout::due_date(todo.due,today)) } @else { "None" } }
                         dt { "Workflow" } dd { (workflow_name) } }
-                    dt { "Tags" } dd { @if item.tags.is_empty() { "None" } @else { (layout::tags(&item.tags)) } }
+                    dt { "Tags" } dd { @if item.tags.is_empty() { "None" } @else { (layout::labels(&item.tags, &Default::default())) } }
                     dt { "Created" } dd { (layout::timestamp(item.created)) } dt { "Last change" } dd { (layout::timestamp(item.updated)) }
                 }
                     @if let Some(todo) = &item.todo {
@@ -669,6 +672,8 @@ pub async fn show(
             let (item, hash) = load(store, id)?;
             Ok(layout::item_page(
                 &layout::Layout {
+                    // v1.1 adapter: WP-110a replaces this body.
+                    editor: false,
                     title: &item.title,
                     tab: Some(layout::Tab::Tree),
                     user: Some(&user),
@@ -804,7 +809,7 @@ fn editor(
             }
         }
         @if form.intent == "preview" { section.card.markdown { h2 { "Preview" }
-            (Html::from_already_escaped(render_markdown(&submitted_body(form).unwrap_or_else(|_|form.body.clone()), &RenderCtx{index,resources:current.map_or(&[],|(item,_)|item.resources.as_slice())})))
+            (Html::from_already_escaped(render_markdown(&submitted_body(form).unwrap_or_else(|_|form.body.clone()), &RenderCtx{budget:&std::cell::RefCell::new(crate::render::page_budget()),index,resources:current.map_or(&[],|(item,_)|item.resources.as_slice())})))
         } }
     }
 }

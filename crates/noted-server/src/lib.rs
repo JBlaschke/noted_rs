@@ -15,12 +15,17 @@ pub mod render;
 
 /// The pages of §10.2, one module per group of routes.
 pub mod pages {
+    pub mod activity;
     pub mod blobs;
     pub mod board;
+    pub mod graph;
     pub mod item;
+    pub mod labels;
     pub mod layout;
     pub mod login;
+    pub mod preview;
     pub mod search;
+    pub mod stages;
     pub mod sync;
     pub mod todos;
     pub mod tree;

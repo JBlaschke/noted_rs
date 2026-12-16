@@ -210,6 +210,8 @@ pub async fn list(
         }
     };
     let frame = Layout {
+        // v1.1 adapter: WP-110a replaces this body.
+        editor: false,
         title: "Todos",
         user: Some(&user),
         tab: Some(Tab::Todos),
@@ -270,7 +272,7 @@ pub(super) fn overview(
                 @let subtree = index.rollup(&entry.id);
                 span { (children.len()) (if children.len() == 1 { " child" } else { " children" }) " · subtree " (subtree.done) "/" (subtree.total) }
             }
-            (layout::tags(&entry.tags))
+            (layout::labels(&entry.tags, &Default::default()))
         }
         @if let Some(stage) = &todo.current_stage && todo.state == TodoState::Open {
             form data-advance-form method="post" action={"/items/" (entry.id) "/advance"} {
@@ -497,6 +499,8 @@ fn submit_change(
         };
         let (url, fields) = form.fields(id);
         let frame = Layout {
+            // v1.1 adapter: WP-110a replaces this body.
+            editor: false,
             title: current.map_or("Todo", |(item, _)| &item.title),
             user: Some(user),
             tab: Some(Tab::Todos),

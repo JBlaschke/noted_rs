@@ -866,7 +866,8 @@ async fn item_reference_and_badges_share_the_board_vocabulary() {
             .into_string()
             .contains("⊖ Skipped")
     );
-    let tags = Document::from(layout::tags(&["a&b / c".into()]).into_string());
+    let tags =
+        Document::from(layout::labels(&["a&b / c".into()], &Default::default()).into_string());
     assert_eq!(
         tags.select("a").attr("href").unwrap().as_ref(),
         "/todos?tag=a%26b+%2F+c"

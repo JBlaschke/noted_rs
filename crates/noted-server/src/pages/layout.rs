@@ -18,9 +18,11 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use maud::{DOCTYPE, Html, html};
 use noted_archive::ArchiveError;
+use noted_core::label::LabelDef;
 use noted_core::ops::OpError;
 use noted_core::{Entry, Index, ItemId, Kind, Progress, StageStatus, StoreError};
 use noted_sync::SyncError;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::auth::SignedIn;
@@ -40,6 +42,8 @@ pub enum Tab {
     Sync,
     /// `/workflows`
     Workflows,
+    /// `/labels`
+    Labels,
     /// `/items/new`
     Add,
 }
@@ -64,6 +68,8 @@ pub struct Layout<'a> {
     pub user: Option<&'a SignedIn>,
     /// Store identity and available navigation.
     pub store: Dashboard,
+    /// Whether this page has an editor field.
+    pub editor: bool,
 }
 
 /// A complete HTML document: the frame of §10.3 around `content`.
@@ -227,7 +233,8 @@ pub fn breadcrumb(index: &Index, id: &ItemId, title: &str) -> Html {
 }
 
 /// Pill links to todos filtered by each tag.
-pub fn tags(values: &[String]) -> Html {
+pub fn labels(values: &[String], _defs: &BTreeMap<String, LabelDef>) -> Html {
+    // v1.1 adapter: WP-110a replaces this body.
     html! { @if !values.is_empty() { span.tags { @for tag in values {
         @let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("tag", tag).finish();
         a href={"/todos?" (query)} { (tag) }
@@ -321,6 +328,8 @@ pub(crate) struct PendingPage {
 impl PendingPage {
     pub(crate) fn render(&self, user: &SignedIn, has_remote: bool) -> Response {
         let frame = Layout {
+            // v1.1 adapter: WP-110a replaces this body.
+            editor: false,
             title: &self.title,
             user: Some(user),
             store: Dashboard {
@@ -339,10 +348,34 @@ impl PendingPage {
 
 fn message_page(status: StatusCode, title: &str, message: &str) -> Response {
     let layout = Layout {
+        // v1.1 adapter: WP-110a replaces this body.
+        editor: false,
         title,
         tab: None,
         user: None,
         store: Dashboard::default(),
     };
     (status, page(&layout, html! { p { (message) } })).into_response()
+}
+
+/// A pill for an item label.
+pub fn label_pill(_name: &str, _def: Option<&LabelDef>, _href: Option<&str>) -> maud::Html {
+    todo!()
+}
+/// Description of a Markdown editor field.
+pub struct EditorField<'a> {
+    pub name: &'a str,
+    pub value: &'a str,
+    pub label: &'a str,
+    pub preview: bool,
+    pub item: Option<&'a ItemId>,
+    pub rows: u32,
+}
+/// Renders an editor field.
+pub fn editor_field(_field: &EditorField<'_>) -> maud::Html {
+    todo!()
+}
+/// Wraps sections in the item sidebar.
+pub fn sidebar(_sections: maud::Html) -> maud::Html {
+    todo!()
 }
