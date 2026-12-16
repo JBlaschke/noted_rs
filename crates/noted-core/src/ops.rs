@@ -286,13 +286,35 @@ fn write_doc(path: DocPath, expected: Option<Hash>, bytes: Vec<u8>) -> Result<Ba
 fn prepare(
     store: &Store,
     item: &mut Item,
-    expected: Option<Hash>,
-    kinds: Vec<EventKind>,
+    old: Option<(&Item, Hash)>,
+    mut kinds: Vec<EventKind>,
     actor: &str,
     window: Option<&PositionWindow>,
 ) -> Result<Vec<BatchDoc>, OpError> {
     item.normalize();
     validate_item(item)?;
+    let expected = old.map(|(_, hash)| hash);
+    let original = old.map(|(item, _)| item);
+    if let Some(todo) = &item.todo {
+        check_stages(original.and_then(|i| i.todo.as_ref()), todo)?;
+    }
+    if let Some(original) = original
+        && original.tags != item.tags
+    {
+        let before: BTreeSet<_> = original
+            .tags
+            .iter()
+            .filter(|s| crate::item::is_tag(s))
+            .cloned()
+            .collect();
+        let after: BTreeSet<_> = item.tags.iter().cloned().collect();
+        if before != after {
+            kinds.push(EventKind::Labels {
+                added: after.difference(&before).cloned().collect(),
+                removed: before.difference(&after).cloned().collect(),
+            });
+        }
+    }
     let mut bytes = item.to_bytes();
     if bytes.len() as u64 > MAX_DOC_BYTES
         && let Some(window) = window
@@ -333,8 +355,38 @@ fn prepare(
     Ok(writes)
 }
 
-fn apply(store: &Store, docs: &[BatchDoc], actor: &str) -> Result<Vec<Change>, OpError> {
-    commit(store, None, docs, actor)?.ok_or_else(|| {
+fn check_stages(old: Option<&Todo>, new: &Todo) -> Result<(), OpError> {
+    use crate::graph::Refusal;
+    let name = |id: String| {
+        new.stages
+            .iter()
+            .find(|s| s.id == id)
+            .map_or(id, |s| s.name.clone())
+    };
+    crate::graph::check_change(old, new).map_err(|error| match error {
+        Refusal::Waiting { stage, waits_for } => OpError::Waiting {
+            stage: name(stage),
+            waits_for: waits_for.into_iter().map(name).collect(),
+        },
+        Refusal::Cycle { stages } => OpError::StageCycle {
+            stages: stages.into_iter().map(name).collect(),
+        },
+        Refusal::UnknownNeed { stage, need } => invalid(
+            &format!("todo.stages[{stage}].needs"),
+            format!("invalid prerequisite {need}"),
+        ),
+        Refusal::TooManyNeeds { stage } => invalid(
+            &format!("todo.stages[{stage}].needs"),
+            format!(
+                "at most {} distinct prerequisites are allowed",
+                crate::limits::MAX_STAGE_NEEDS
+            ),
+        ),
+    })
+}
+
+fn apply(store: &Store, docs: Vec<BatchDoc>, actor: &str) -> Result<Vec<Change>, OpError> {
+    commit(store, None, docs, None, actor)?.ok_or_else(|| {
         StoreError::Io(std::io::Error::other(
             "unfenced batch unexpectedly invalidated",
         ))
@@ -345,23 +397,25 @@ fn apply(store: &Store, docs: &[BatchDoc], actor: &str) -> Result<Vec<Change>, O
 fn commit(
     store: &Store,
     head: Option<u64>,
-    docs: &[BatchDoc],
+    mut docs: Vec<BatchDoc>,
+    observed_config: Option<&[u8]>,
     actor: &str,
 ) -> Result<Option<Vec<Change>>, StoreError> {
+    schema::raise(store, &mut docs, observed_config)?;
     #[cfg(test)]
     tests::run_before_commit();
-    store.apply_batch(head, docs, actor)
+    store.apply_batch(head, &docs, actor)
 }
 
 fn save(
     store: &Store,
     item: &mut Item,
-    expected: Option<Hash>,
+    old: (&Item, Hash),
     kinds: Vec<EventKind>,
     actor: &str,
 ) -> Result<Change, OpError> {
-    let writes = prepare(store, item, expected, kinds, actor, None)?;
-    apply(store, &writes, actor)?
+    let writes = prepare(store, item, Some(old), kinds, actor, None)?;
+    apply(store, writes, actor)?
         .into_iter()
         .next()
         .ok_or(OpError::NotFound(item.id))
@@ -375,11 +429,12 @@ fn change(
     edit: impl FnOnce(&mut Item) -> Result<Option<EventKind>, OpError>,
 ) -> Result<Change, OpError> {
     let (mut item, hash) = checked_item(store, id, expect)?;
+    let original = item.clone();
     let before = item.todo.as_ref().map(|t| (t.state, t.derived_state()));
     item.updated = change_time();
     let mut kinds: Vec<_> = edit(&mut item)?.into_iter().collect();
     kinds.extend(state_event(before, &item));
-    save(store, &mut item, Some(hash), kinds, actor)
+    save(store, &mut item, (&original, hash), kinds, actor)
 }
 
 fn change_time() -> jiff::Timestamp {
@@ -639,13 +694,14 @@ fn tree_dependencies(
 fn tree_commit(
     store: &Store,
     actor: &str,
-    mut plan: impl FnMut(&Index) -> Result<Vec<BatchDoc>, OpError>,
+    mut plan: impl FnMut(&Index, &mut Option<Vec<u8>>) -> Result<Vec<BatchDoc>, OpError>,
 ) -> Result<Vec<Change>, OpError> {
     loop {
         let head = store.plan_head()?;
         let live = Index::build(store)?;
-        let docs = plan(&live)?;
-        if let Some(changes) = commit(store, Some(head), &docs, actor)? {
+        let mut config = None;
+        let docs = plan(&live, &mut config)?;
+        if let Some(changes) = commit(store, Some(head), docs, config.as_deref(), actor)? {
             return Ok(changes
                 .into_iter()
                 .filter(|c| c.path.kind() == crate::path::DocKind::Item)
@@ -662,7 +718,7 @@ pub fn create_item(
     actor: &str,
 ) -> Result<(ItemId, Change), OpError> {
     let id = ItemId::generate();
-    let mut changes = tree_commit(store, actor, |live| {
+    let mut changes = tree_commit(store, actor, |live, observed| {
         let (parent, window) = current_placement(store, live, index, id, new.place)?;
         let position = gap(id, window.left.as_ref(), window.right.as_ref())?;
         let mut docs = tree_dependencies(live, id, parent, true);
@@ -681,6 +737,7 @@ pub fn create_item(
                         }
                     })?;
                     docs.push(dependency(path, hash));
+                    *observed = Some(bytes);
                     config.todo.default_workflow
                 }
             };
@@ -767,7 +824,7 @@ pub fn save_edited_item(
     }
     if Hash::of(bytes) == expected {
         validate_item(&original)?;
-        apply(store, &[dependency(DocPath::item(id), expected)], actor)?;
+        apply(store, vec![dependency(DocPath::item(id), expected)], actor)?;
         return Ok(None);
     }
     let mut edited = Item::parse(bytes).map_err(|e| invalid("document", e))?;
@@ -777,13 +834,13 @@ pub fn save_edited_item(
     let events = editor_events(&original, &edited);
     edited.updated = jiff::Timestamp::now();
     if edited.parent != original.parent {
-        let mut changes = tree_commit(store, actor, |live| {
+        let mut changes = tree_commit(store, actor, |live, _| {
             check_parent(live, *id, edited.parent)?;
             let mut docs = tree_dependencies(live, *id, edited.parent, false);
             docs.extend(prepare(
                 store,
                 &mut edited,
-                Some(expected),
+                Some((&original, expected)),
                 events.clone(),
                 actor,
                 None,
@@ -792,7 +849,7 @@ pub fn save_edited_item(
         })?;
         return changes.pop().map(Some).ok_or(OpError::NotFound(*id));
     }
-    save(store, &mut edited, Some(expected), events, actor).map(Some)
+    save(store, &mut edited, (&original, expected), events, actor).map(Some)
 }
 
 fn editor_events(original: &Item, edited: &Item) -> Vec<EventKind> {
@@ -841,7 +898,7 @@ pub fn move_item(
     actor: &str,
 ) -> Result<Change, OpError> {
     let (original, hash) = checked_item(store, id, expect)?;
-    let mut changes = tree_commit(store, actor, |live| {
+    let mut changes = tree_commit(store, actor, |live, _| {
         let mut item = original.clone();
         let (parent, window) = current_placement(store, live, index, *id, to)?;
         let position = gap(*id, window.left.as_ref(), window.right.as_ref())?;
@@ -861,7 +918,7 @@ pub fn move_item(
         docs.extend(prepare(
             store,
             &mut item,
-            Some(hash),
+            Some((&original, hash)),
             kinds,
             actor,
             Some(&window),
@@ -899,6 +956,7 @@ fn affected(
 }
 
 struct ReparentChild {
+    original: Item,
     item: Item,
     hash: Hash,
     budget: usize,
@@ -949,7 +1007,7 @@ pub fn delete_item(
     actor: &str,
 ) -> Result<Vec<Change>, OpError> {
     let expected = affected(index, *id, mode)?;
-    tree_commit(store, actor, |live| {
+    tree_commit(store, actor, |live, _| {
         for (key, hash) in &expected {
             let path = DocPath::item(key);
             let actual = match live.get(key) {
@@ -983,6 +1041,7 @@ pub fn delete_item(
             for (_, child) in siblings(live, Some(*id), *id) {
                 let hash = expected[&child];
                 let (mut item, _) = checked_item(store, &child, Expect::Hash(hash))?;
+                let original = item.clone();
                 check_parent(live, child, root.parent)?;
                 item.parent = root.parent;
                 item.updated = jiff::Timestamp::now();
@@ -999,6 +1058,7 @@ pub fn delete_item(
                 validate_item(&item)?;
                 let budget = key_budget(&item, item.to_bytes().len());
                 children.push(ReparentChild {
+                    original,
                     item,
                     hash,
                     budget,
@@ -1011,7 +1071,7 @@ pub fn delete_item(
                 writes.extend(prepare(
                     store,
                     &mut child.item,
-                    Some(child.hash),
+                    Some((&child.original, child.hash)),
                     child.kinds,
                     actor,
                     None,
@@ -1203,7 +1263,7 @@ pub fn save_workflow(
     let bytes = workflow.to_bytes();
     Workflow::parse(&bytes).map_err(|e| invalid("workflow", e))?;
     let doc = write_doc(path, current, bytes)?;
-    apply(store, &[doc], actor)?
+    apply(store, vec![doc], actor)?
         .into_iter()
         .next()
         .ok_or_else(|| StoreError::Io(std::io::Error::other("missing workflow change")).into())

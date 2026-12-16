@@ -93,7 +93,7 @@ fn editor_preserves_whole_draft_and_appends_semantic_events() {
     let history = log(&s, &id);
     assert!(history.starts_with(b"opaque\xff\n"));
     let records = events::parse(&history);
-    assert_eq!(records.len(), 4);
+    assert_eq!(records.len(), 5);
     assert!(
         matches!(&records[0].kind,EventKind::Stage{stage,from:StageStatus::NotStarted,to:StageStatus::Done} if stage==&saved.todo.as_ref().unwrap().stages[1].id)
     );
@@ -107,6 +107,9 @@ fn editor_preserves_whole_draft_and_appends_semantic_events() {
     assert!(matches!(records[2].kind,EventKind::Moved{parent:p} if p==Some(parent)));
     assert!(
         matches!(&records[3].kind,EventKind::Archived{resource} if resource==&saved.resources[0].id)
+    );
+    assert!(
+        matches!(&records[4].kind, EventKind::Labels { added, removed } if added == &["a", "x"] && removed == &["reading", "slurm"])
     );
     assert!(
         records
@@ -425,8 +428,12 @@ fn normalizing_metadata_preserves_nested_extensions_and_text() {
     assert_eq!(normalized.todo, item.todo);
     assert_eq!(normalized.body, item.body);
     assert_eq!(normalized.tags, ["a", "z"]);
+    let history = events::parse(&log(&s, &id));
+    assert!(
+        matches!(&history.last().unwrap().kind, EventKind::Labels { added, removed } if added == &["a", "z"] && removed == &["reading", "slurm"])
+    );
     assert!(matches!(
-        events::parse(&log(&s, &id)).last().unwrap().kind,
+        history[history.len() - 2].kind,
         EventKind::State {
             from: TodoState::Done,
             to: TodoState::Open
