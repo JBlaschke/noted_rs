@@ -535,6 +535,102 @@ mod tests {
     }
 
     #[test]
+    fn motion_boundaries() {
+        for (text, p, m, n, want) in [
+            ("abc\nx", pos(0, 2), Up, 5, pos(0, 2)),
+            ("x\nabc", pos(1, 2), Down, 5, pos(1, 2)),
+            ("abc\nx", pos(0, 0), LineEnd, 100, pos(1, 1)),
+            ("界🙂z", pos(0, 0), Right, 2, pos(0, 7)),
+            ("\tX\n界界Y", pos(0, 1), Down, 1, pos(1, 6)),
+            ("\tX\n界界Y", pos(1, 3), Up, 1, pos(0, 0)),
+            ("foo\nbar", pos(1, 0), WordBack, 1, pos(0, 0)),
+            ("foo\n\nbar", pos(2, 0), WordBack, 1, pos(1, 0)),
+            ("foo\n\nbar", pos(0, 0), WordNext, 1, pos(1, 0)),
+            ("foo\n\nbar", pos(0, 0), WordNext, 2, pos(2, 0)),
+            ("foo\n\nbar", pos(0, 2), WordEnd, 1, pos(2, 2)),
+            ("foo", pos(0, 0), WordBack, 100, pos(0, 0)),
+            ("z x\ny", pos(0, 0), SearchNext, 1, pos(0, 0)),
+        ] {
+            assert_eq!(
+                motion(&Buffer::new(text), p, m, n, Some("x\ny")),
+                want,
+                "{m:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn word_and_search_operator_edges() {
+        for (text, p, m, n, removed, selected) in [
+            ("foo bar\nbaz qux\n", pos(0, 4), WordNext, 1, "bar", None),
+            (
+                "foo bar\nbaz qux\n",
+                pos(0, 0),
+                WordNext,
+                2,
+                "foo bar",
+                None,
+            ),
+            ("a\n", pos(0, 0), WordNext, 1, "a", None),
+            ("a\n\n  b", pos(1, 0), WordNext, 1, "\n", Some((1, 1))),
+            ("a  b", pos(0, 1), WordNext, 1, "  ", None),
+            ("a  \nb", pos(0, 1), WordNext, 1, "  ", None),
+            ("a\nb\n", pos(1, 0), WordBack, 1, "a\n", Some((0, 0))),
+            ("a\nb\n", pos(1, 0), WordEnd, 1, "b\n", None),
+            ("ab\nc d", pos(0, 1), WordEnd, 1, "b\nc", None),
+            ("a界", pos(0, 0), WordEnd, 1, "a界", None),
+            ("a\nbc", pos(0, 1), WordEnd, 1, "\nbc", None),
+            ("a", pos(0, 1), WordEnd, 1, "", None),
+            (" abc\nx", pos(0, 2), SearchNext, 1, "bc", None),
+            (" abc\nx", pos(0, 1), SearchNext, 1, " abc\n", Some((0, 0))),
+            (" ax\ny", pos(1, 0), SearchPrev, 1, "x", None),
+        ] {
+            let b = Buffer::new(text);
+            let r = range(&b, p, m, n, Some("x"));
+            assert_eq!(
+                (b.slice(r.from, r.to), r.lines),
+                (removed.to_owned(), selected),
+                "{text:?} {m:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn linewise_bounds_name_the_deleted_lines() {
+        for sep in ["\n", "\r\n"] {
+            for n in [1, 2, 5] {
+                for final_break in [false, true] {
+                    let mut contents = vec!["x"; n];
+                    if final_break {
+                        *contents.last_mut().unwrap() = "";
+                    }
+                    let text = contents.join(sep);
+                    for at in 0..n {
+                        for (m, first, last) in [
+                            (FirstLine, 0, at),
+                            (LastLine, at, n - 1),
+                            (Line(at + 1), at, at),
+                        ] {
+                            let mut b = Buffer::new(&text);
+                            let r = range(&b, pos(at, 0), m, 1, None);
+                            assert_eq!(r.lines, Some((first, last)));
+                            let mut expected = contents.clone();
+                            expected.drain(first..=last);
+                            b.replace(r.from, r.to, "");
+                            assert_eq!(b.text(), expected.join(sep));
+                        }
+                    }
+                }
+            }
+        }
+        let b = Buffer::new("\na");
+        let all = range(&b, pos(0, 0), LastLine, 1, None);
+        let last = range(&b, pos(1, 0), LastLine, 1, None);
+        assert_eq!((all.from, all.to), (last.from, last.to));
+        assert_ne!(all.lines, last.lines);
+    }
+
+    #[test]
     fn columns_and_resting_places() {
         let b = Buffer::new("界\t\0\r🙂e\u{301}\u{200b}z\ns\n0123456789abcdef\n");
         for (byte, cell) in [
@@ -645,6 +741,22 @@ mod tests {
             (" é_4!!  b", pos(0, 2), InnerWord, Some("é_4")),
             ("é!!  b", pos(0, 3), AWord, Some("!!  ")),
             ("a b", pos(0, 1), InnerWord, Some(" ")),
+            ("a  b", pos(0, 2), InnerWord, Some("  ")),
+            ("a  b", pos(0, 2), AWord, Some("  b")),
+            ("foo bar", pos(0, 4), AWord, Some(" bar")),
+            ("", pos(0, 0), InnerWord, None),
+            ("xax", pos(0, 1), InnerQuote('x'), None),
+            (r#""\\""#, pos(0, 2), InnerQuote('"'), Some(r"\\")),
+            (")(", pos(0, 0), InnerParen, None),
+            (")(", pos(0, 1), InnerParen, None),
+            ("())", pos(0, 2), InnerParen, None),
+            ("x (a)", pos(0, 0), InnerParen, None),
+            (
+                "a\n  \n\t\n\nb",
+                pos(3, 0),
+                InnerParagraph,
+                Some("  \n\t\n\n"),
+            ),
             ("a\n", pos(1, 0), AWord, None),
             ("\"a\\\"b\"", pos(0, 2), InnerQuote('"'), Some("a\\\"b")),
             ("''", pos(0, 1), InnerQuote('\''), Some("")),
