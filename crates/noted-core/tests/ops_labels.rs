@@ -493,6 +493,94 @@ fn oversized_counts_allow_a_marker_check_but_not_its_promotion_to_write() {
 }
 
 #[test]
+fn set_labels_refuses_to_raise_a_marker_with_too_many_definitions() {
+    check_set_labels_raise_refusal(MAX_LABELS + 1, MAX_BOARD_COLUMNS, "labels");
+}
+
+#[test]
+fn set_labels_refuses_to_raise_a_marker_with_too_many_columns() {
+    check_set_labels_raise_refusal(MAX_LABELS, MAX_BOARD_COLUMNS + 1, "board.columns");
+}
+
+fn hand_edit_counts(store: &Store, schema: u32, definitions: usize, columns: usize) {
+    let mut config = store.config().unwrap();
+    config.schema = schema;
+    for i in config.labels.len()..definitions {
+        config
+            .labels
+            .insert(format!("extra{i}"), LabelDef::default());
+    }
+    for i in config.board.columns.len()..columns {
+        config.board.columns.push(format!("c{i}"));
+    }
+    fs::write(
+        store.dir().join(DocPath::config().as_str()),
+        config.to_bytes(),
+    )
+    .unwrap();
+    store.reconcile().unwrap();
+}
+
+fn check_set_labels_raise_refusal(definitions: usize, columns: usize, key: &str) {
+    let (_dir, store) = fixture("store-v12");
+    hand_edit_counts(&store, 1, definitions, columns);
+    let t1 = "01M8RQKSEG0000000000000002".parse().unwrap();
+    let paths = [DocPath::item(&t1), DocPath::events(&t1), DocPath::config()];
+    let before = paths.each_ref().map(|p| bytes(&store, p));
+    let journal = store.state_dir().join("changes.jsonl");
+    let journal_before = fs::read(&journal).unwrap();
+    let snapshot = store.preview_snapshot().unwrap();
+    let result = ops::set_labels(
+        &store,
+        &t1,
+        &["undefined".into()],
+        &[],
+        Expect::Hash(Hash::of(&before[0])),
+        ACTOR,
+    );
+    assert!(
+        matches!(&result, Err(OpError::Invalid(problems)) if problems.len() == 1 && problems[0].key == key),
+        "{result:?}"
+    );
+    assert_eq!(paths.each_ref().map(|p| bytes(&store, p)), before);
+    assert_eq!(fs::read(&journal).unwrap(), journal_before);
+    assert_eq!(store.preview_snapshot().unwrap(), snapshot);
+}
+
+#[test]
+fn set_labels_accepts_excess_counts_when_no_marker_write_is_needed() {
+    // The note needs only schema 1; the todo needs schema 2 and already has it.
+    for (schema, id) in [
+        (1, "01M8RQKRF80000000000000001"),
+        (2, "01M8RQKSEG0000000000000002"),
+    ] {
+        let (_dir, store) = fixture("store-v12");
+        hand_edit_counts(&store, schema, MAX_LABELS + 1, MAX_BOARD_COLUMNS + 1);
+        let before = bytes(&store, &DocPath::config());
+        let head = store.plan_head().unwrap();
+        let id = id.parse().unwrap();
+        let (mut expected, hash) = ops::load_item(&store, &id).unwrap();
+        ops::set_labels(
+            &store,
+            &id,
+            &["undefined".into()],
+            &[],
+            Expect::Hash(hash),
+            ACTOR,
+        )
+        .unwrap();
+        exact_changes(
+            &store,
+            head,
+            &[DocPath::item(&id), DocPath::events(&id)].into(),
+        );
+        assert_eq!(bytes(&store, &DocPath::config()), before);
+        expected.tags.push("undefined".into());
+        assert_eq!(ops::load_item(&store, &id).unwrap().0.tags, expected.tags);
+    }
+}
+
+#[test]
 fn stale_marker_takes_precedence_over_an_unscannable_item() {
     let (_dir, store) = fixture("store-basic");
     let old = marker(&store);
