@@ -428,20 +428,47 @@ const CREATED: &str = r#"{"id":"00000000000000000000000001","at":"2026-01-01T00:
 #[test]
 fn malformed_labels_with_the_same_envelope_keep_the_valid_event_and_opaque_bytes() {
     let good = CREATED.replace("\"created\"", r#""labels", "added":["work"], "removed":[]"#);
+    let original = noted_core::events::parse(good.as_bytes());
+    assert_eq!(original.len(), 1);
     for bad in [
         good.replace("[\"work\"]", "[]"),
         good.replace("work", "bad label"),
     ] {
         assert!(noted_core::events::parse(bad.as_bytes()).is_empty());
         for (l, r) in [(&good, &bad), (&bad, &good)] {
+            let merged = merge3(DocKind::Events, None, l.as_bytes(), r.as_bytes());
+            assert_eq!(noted_core::events::parse(&merged.bytes), original);
             assert_eq!(
-                merge3(DocKind::Events, None, l.as_bytes(), r.as_bytes()),
+                merged,
                 Merged {
                     bytes: format!("{good}\n{bad}\n").into_bytes(),
                     conflicts: vec![]
                 }
             );
         }
+        // An unchanged remote keeps the malformed line exactly, without even adding LF.
+        assert_eq!(
+            merge3(
+                DocKind::Events,
+                Some(good.as_bytes()),
+                bad.as_bytes(),
+                good.as_bytes()
+            ),
+            Merged {
+                bytes: bad.into_bytes(),
+                conflicts: vec![]
+            }
+        );
+    }
+    let future = CREATED.replace("created", "future");
+    for (l, r) in [(&future, &good), (&good, &future)] {
+        assert_eq!(
+            merge3(DocKind::Events, None, l.as_bytes(), r.as_bytes()),
+            Merged {
+                bytes: format!("{r}\n").into_bytes(),
+                conflicts: vec![]
+            }
+        );
     }
 }
 
@@ -550,10 +577,11 @@ fn assert_toml(
         remote.as_bytes(),
     );
     assert_eq!(result.conflicts, conflicts);
-    assert_eq!(
-        String::from_utf8(result.bytes).unwrap().as_bytes(),
-        canonical(expected)
-    );
+    let expected = match kind {
+        DocKind::Workflow => Workflow::parse(expected.as_bytes()).unwrap().to_bytes(),
+        _ => canonical(expected),
+    };
+    assert_eq!(result.bytes, expected);
 }
 
 fn conflict(key: &str, local: Option<&str>, remote: Option<&str>) -> Conflict {
@@ -843,6 +871,35 @@ fn any_idless_workflow_stage_keeps_the_entire_stages_array_atomic() {
             )],
         );
     }
+}
+
+#[test]
+fn an_atomically_selected_workflow_array_still_writes_sorted_needs() {
+    let base = workflow(&[A, B, "name='No id'"]);
+    let local = format!("# laptop\n{base}").replace("No id", "Laptop");
+    let remote = workflow(&[A, B, "name='Phone'\nneeds=['b','a']"]);
+    let array = |s: &str| toml::from_str::<Table>(s).unwrap()["stages"].to_string();
+    let merged = merge3(
+        DocKind::Workflow,
+        Some(base.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+    );
+    assert_eq!(
+        merged.conflicts,
+        [conflict(
+            "stages",
+            Some(&array(&local)),
+            Some(&array(&remote))
+        )]
+    );
+    assert_eq!(merged.bytes, b"name = \"example\"\n\n[[stages]]\nid = \"a\"\nname = \"First\"\n\n[[stages]]\nid = \"b\"\nname = \"Second\"\n\n[[stages]]\nname = \"Phone\"\nneeds = [\"a\", \"b\"]\n");
+    whole_conflict(
+        DocKind::Workflow,
+        Some(base.as_bytes()),
+        local.as_bytes(),
+        remote.replace("'b','a'", "'b','b'").as_bytes(),
+    );
 }
 
 #[test]

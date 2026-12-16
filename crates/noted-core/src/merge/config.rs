@@ -148,11 +148,7 @@ fn stages(v: Versions<Option<&Value>>, conflicts: &mut Vec<Conflict>) -> Result<
             return Err(());
         }
     }
-    let mut stages =
-        stage_order::entries("stages", lists, id, PartialEq::eq, merge_stage, conflicts);
-    for stage in &mut stages {
-        stage.needs.sort_unstable();
-    }
+    let stages = stage_order::entries("stages", lists, id, PartialEq::eq, merge_stage, conflicts);
     Value::try_from(stages).map_err(|_| ())
 }
 

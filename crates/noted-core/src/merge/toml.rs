@@ -27,18 +27,33 @@ pub(crate) fn merge(kind: DocKind, base: Option<&[u8]>, local: &[u8], remote: &[
     let Ok(table) = super::config::merge(kind, versions, &mut conflicts) else {
         return unmergeable(local, remote);
     };
-    let valid = |bytes: &[u8]| match kind {
-        DocKind::Config => StoreConfig::parse(bytes).is_ok(),
-        DocKind::Workflow => Workflow::parse(bytes).is_ok(),
-        _ => unreachable!("only config and workflow are TOML docs"),
-    };
-    match ::toml::to_string(&table) {
-        Ok(text) if valid(text.as_bytes()) => Merged {
-            bytes: text.into_bytes(),
-            conflicts,
-        },
-        _ => unmergeable(local, remote),
+    match checked_bytes(kind, &table) {
+        Some(bytes) => Merged { bytes, conflicts },
+        None => unmergeable(local, remote),
     }
+}
+
+fn checked_bytes(kind: DocKind, table: &Table) -> Option<Vec<u8>> {
+    let bytes = ::toml::to_string(table).ok()?.into_bytes();
+    match kind {
+        DocKind::Config => {
+            StoreConfig::parse(&bytes).ok()?;
+        }
+        DocKind::Workflow => {
+            let workflow = Workflow::parse(&bytes).ok()?;
+            // Even when a mixed-id array was selected whole, a rewritten workflow
+            // spells its needs canonically. Validate before the writer deduplicates.
+            let stage_keys = table.get("stages")?.as_array()?;
+            if stage_keys
+                .iter()
+                .any(|s| s.get("id").is_some() || s.get("needs").is_some())
+            {
+                return Some(workflow.to_bytes());
+            }
+        }
+        _ => unreachable!("only config and workflow are TOML docs"),
+    }
+    Some(bytes)
 }
 
 const DATETIME_KEY: &str = "$__toml_private_datetime";

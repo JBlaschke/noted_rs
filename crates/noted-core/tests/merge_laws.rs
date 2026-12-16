@@ -149,9 +149,11 @@ impl Sample {
     }
 
     fn workflow_v2(&self) -> Vec<u8> {
-        let mut workflow = Workflow::simple();
-        workflow.name.clone_from(&self.name);
-        workflow.stages.clear();
+        let mut workflow = Workflow {
+            name: self.name.clone(),
+            description: None,
+            stages: Vec::new(),
+        };
         for n in std::iter::once(&0).chain(&self.ids) {
             let id = format!("s{n}");
             if workflow.stages.iter().any(|s| s.id.as_ref() == Some(&id)) {
@@ -194,20 +196,26 @@ impl Sample {
 proptest! {
     #[test]
     fn schema_2_merge_laws(b in sample(), l in sample(), r in sample()) {
-        for (kind, doc) in [(DocKind::Item, Sample::item_v2 as fn(&Sample) -> Vec<u8>), (DocKind::Config, Sample::config_v2), (DocKind::Workflow, Sample::workflow_v2), (DocKind::Events, Sample::label_log)] {
-            let (base, local, remote) = (doc(&b),doc(&l),doc(&r));
+        let id = Item::parse(TODO).unwrap().id;
+        for (kind, doc) in [
+            (DocKind::Item, Sample::item_v2 as fn(&Sample) -> Vec<u8>),
+            (DocKind::Config, Sample::config_v2),
+            (DocKind::Workflow, Sample::workflow_v2),
+            (DocKind::Events, Sample::label_log),
+        ] {
+            let (base, local, remote) = (doc(&b), doc(&l), doc(&r));
             prop_assert_eq!(merge3(kind, Some(&base), &local, &base), clean(&local));
             prop_assert_eq!(merge3(kind, Some(&base), &base, &remote), clean(&remote));
             prop_assert_eq!(merge3(kind, Some(&base), &local, &local), clean(&local));
             for ancestor in [None, Some(base.as_slice())] {
                 let merged = merge3(kind, ancestor, &local, &remote);
-                for bytes in [&base,&local,&remote,&merged.bytes] {
+                for bytes in [&base, &local, &remote, &merged.bytes] {
                     prop_assert!(parses(kind, bytes));
                     prop_assert!(bytes.len() as u64 <= noted_core::limits::MAX_DOC_BYTES);
                     if kind == DocKind::Item {
                         let item = Item::parse(bytes).unwrap();
                         prop_assert!(item.validate().is_empty());
-                        prop_assert_eq!(item.id, Item::parse(TODO).unwrap().id);
+                        prop_assert_eq!(item.id, id);
                     }
                 }
             }
