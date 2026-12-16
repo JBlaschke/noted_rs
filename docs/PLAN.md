@@ -720,7 +720,7 @@ rules hold for every WP of this milestone, besides those of §2:
 
 ### M9 — labels, stage graphs and editors (v1.2)
 
-The reasons are the owner's requests R11 … R17 (`DESIGN.md` §1); the contract is D27–D37 and
+The reasons are the owner's requests R11 … R18 (`DESIGN.md` §1); the contract is D27–D38 and
 the parts of §3–§12 marked "v1.2" or "**Changed (v1.2)**". The rules of §2 hold, and these
 replace the three rules of M8 for every WP of this milestone:
 
@@ -936,7 +936,7 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
 **WP-101a — Skeleton: crates, modules and declarations** · Tier **H** · second review · wave 1
 · After: WP-100; runs alone
 * Owns: every `Cargo.toml` and `Cargo.lock`; every Rust file that `DESIGN.md` §3 marks v1.2
-  except those of WP-103 and WP-108a (below), which it finds merged and keeps; and the lines
+  except those of WP-103, WP-108a and the real `motion.rs` of early WP-108b (below), which it keeps; and the lines
   of `lib.rs`, `mod.rs` (`editor/mod.rs` included, around WP-108a's two lines) and `ops.rs`
   that declare and re-export them. Not `crates/noted-highlight/`. In any other Rust file,
   tests included, only the lines that a declaration, a rename, a move or a new field, variant
@@ -953,8 +953,17 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
     constants of `limits` with their values (`EDITOR_HISTORY_*` are WP-108a's and there
     already; so are `editor/{buffer,history,motion}.rs`; take the reviewed motions as below).
     The first line names the WP of this section that implements the file, with its
-    letter; `graph.rs` names WP-102b and WP-104 (`layout`,
-    `Layout::position`). A new `match` arm that no v1.1 path reaches calls `todo!()`.
+    letter; `graph.rs` names WP-102b (semantics) and WP-104 (`layout`, `Layout::position`,
+    `tracker_links`). A new `match` arm that no v1.1 path reaches calls `todo!()`.
+  * D38 declaration delta against `2c75bb8`, exact signatures in §5: in `limits.rs` add
+    `pub const GRAPH_MAX_CHILDREN: usize = 8;`; in `noted-core/src/graph.rs` add borrowed `TrackerLinks` and `tracker_links`,
+    four `Node` variants and `Layout::link_edges`; `layout` gains `has_parent, child_count`.
+    `Layout::position(usize)` and prerequisite `Edge` stay. Server `pages/graph.rs:tracker`
+    gains `links` and takes `Option<&Layout>`; TUI `widgets/graph.rs:draw_graph` gains `links`
+    and selection changes from `Option<usize>` to `Option<Node>`. No re-export needed: use
+    `noted_core::graph`. No new `Msg`, action, route or `data-` name. `editor/motion.rs`
+    takes WP-108b's reviewed `Range::lines` and `linewise()`; its three column/cursor helpers
+    already exist on this skeleton, as does `Theme::border_set` returning `Set<'_>`.
   * The renames of §5 at every use, behaviour unchanged: `BoardState`/`board_state` →
     `WorkState`/`work_state`, `layout::tags` → `layout::labels`, `Prompt::palette` →
     `Prompt::commands`, `Theme::todo`, `RenderCtx::budget`, the `budget` of
@@ -1014,7 +1023,8 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
     `submitted_text(text, escaped)` taken out of `submitted_body` (which stays and calls it).
     `pages::item::show` takes `Query<ShowQuery>` and passes `stage` and its page's `RenderCtx`
     to `stages::stage_controls`, whose new `open` and `ctx` are unused (adapter, WP-113a); the
-    comparison page of a refused stage change passes its own `RenderCtx`.
+    comparison page of a refused stage change passes its own `RenderCtx`. On the item page
+    give `data-child-items` its stable `id="child-items"` (D38), ready before WP-113a.
   * The split of `tests/todos_workflows.rs` that §11 describes, each test unchanged.
   * The CLI: clap for every command and flag of §6 "v1.2 commands" (`--label`, with `--tag` as
     its alias). Each new command prints `noted: error: not implemented` and exits with 1. Its
@@ -1109,7 +1119,7 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
 
 **WP-102b — Stage semantics** · Tier **H** · second review · wave 3 · After: the skeleton;
 beside WP-102a
-* Owns: `noted-core/src/graph.rs` except `layout` and `Layout::position` (WP-104),
+* Owns: `noted-core/src/graph.rs` stage semantics only (the layout and link projection are WP-104's),
   `noted-core/src/todo.rs`, `noted-core/tests/graph.rs` (new)
 * Do: §4.3 and §5.2 (v1.2), pure functions without a store: `effective_needs`,
   `waiting_for`, `cycle_groups` (the strongly connected parts, without recursion),
@@ -1173,14 +1183,16 @@ WP-101a) · After: WP-100 at `c98f404`
   `meta.paragraph.list` row in the scope table.
 
 **WP-104 — Stage graph layout** · Tier **H** · wave 4 · After: WP-102b
-* Owns: `graph::layout` and `Layout::position` in `noted-core/src/graph.rs`,
+* Owns: `graph::{layout, tracker_links}` and `Layout::position` in `noted-core/src/graph.rs`,
   `noted-core/tests/layout.rs` (new)
-* Do: the layout rule of §4.3 (D33) as a pure function over `cycle_groups`: `None` once the
+* Do: §4.3 (D33, D38): project bounded link data from the supplied index. Layout uses only
+  stages (same cycle groups as `cycle_groups`), parent presence and total direct todo children. Return `None` once the
   nodes would pass `GRAPH_MAX_NODES`, decided before any node or bend is allocated (the
   working memory of the count itself is linear in stages and needs); `position` gives
   `None` for an index that is not a stage.
 * Accept: the case "Graph layout" of §11 in full, with its proptest: among others two cycles
-  sharing a stage, a long edge, T3, and the bound.
+  sharing a stage, a long edge, T3, and the bound. Check the exact D38 layers and directed
+  relation edges at both caps, with empty/independent stages, and the damaged-tree projection.
 
 **WP-105 — Index: board, labels and waiting** · Tier **M** · wave 4 · After: WP-102a, WP-102b
 * Owns: `noted-core/src/index/{mod,board,todos}.rs`, `noted-core/tests/index.rs`
@@ -1508,7 +1520,7 @@ origin; move and Undo against other writers) · wave 7 · After: WP-110a, WP-110
   `crates/noted/tests/e2e_scenarios.rs` only the lines that read the stage form of the item
   page
 * Do: §10.2 (v1.2) the "Stages" section of "Item page" drawn whole by `stage_controls`, with
-  the tracker of `pages::graph::tracker` and the list when `layout` gives `None`, its texts
+  the D38 tracker of `pages::graph::tracker` and the navigable list when `layout` gives `None`, its texts
   rendered with the `RenderCtx` it is given (no index or budget of its own); the stage
   routes with the lock's answers; "Stage text and resource note pages" for the stage text,
   with `Layout::editor` and `editor_field`;
@@ -1524,6 +1536,9 @@ origin; move and Undo against other writers) · wave 7 · After: WP-110a, WP-110
   `reconcile.item` (§10.3): the live update is looked at in Chromium with one stage's options
   open and a typed change, once with another stage ticked in another tab (`saved` false) and
   once in this tab (`saved` true), and the report says how; its browser test is WP-118b's.
+  Follow the real child, parent and overflow hrefs and prove no writes as §11 specifies.
+  For the 320/390/1280 px Chromium shots, light and dark, move T5 under T1 on the working
+  copy and inspect both trackers, including the no-needs child, with stage controls open.
 
 **WP-113b — Item page: sections, sidebar, resources and tree** · Tier **H** · second review
 · wave 9 · After: WP-110a, WP-110c
@@ -1532,7 +1547,7 @@ origin; move and Undo against other writers) · wave 7 · After: WP-110a, WP-110
 * Do: §10.2 (v1.2) "Item page" except its Stages section (which it places by calling
   `stages::stage_controls` with the page's one `RenderCtx`, after the body and before the
   resource notes), with the sidebar and the activity timeline (given the page's label
-  definitions); the resource cards
+  definitions); retain `id="child-items"` on `data-child-items`; the resource cards
   and "Stage text and resource note pages" for the resource note; the `/tree` part of "Todos,
   tree, search"; `Layout::editor` and `editor_field` on the item's edit and new forms and on
   the resource note page.
@@ -1563,12 +1578,15 @@ WP-110a, WP-110c
 WP-111c
 * Owns: `noted-tui/src/views/item.rs`, `noted-tui/src/widgets/graph.rs`,
   `noted-tui/tests/item.rs`, and the snapshots `item__*` and `tree__view_item_*`
-* Do: §9 "Panels of the views" for Item, and "Item (v1.2)": the graph or the list, needs by a
+* Do: §9 "Panels of the views" for Item, and "Item (v1.2)": graph or list with selectable D38
+  targets from `Shared::index`. Keep link target ids in private Item state, open via existing
+  `Msg::OpenItem`; overflow focuses Children locally. Needs by a
   pick list, the stage and resource panels, and the view's `offers`.
 * Accept: the case WP-115 of §11 "TUI" in full: among others T1 Okta's note with its `sh`
   block coloured, and a table over every entry of the command section; every v1.1 script of
   the view passes; the data-path check (M9) for `edit_stages(SetNeeds)`, the stage and
-  resource text requests and the stage status changes.
+  resource text requests and the stage status changes. Drive Enter both ways and on overflow
+  with no writes; inspect the linked-item frames at all three sizes, plain, colour and ASCII.
 
 **WP-116a — TUI editor view: widget and preview** · Tier **H** · second review · wave 10 ·
 After: WP-108c, WP-108d, WP-111c
@@ -1661,7 +1679,8 @@ WP-110b, WP-113a, WP-113b, WP-114
     Undo;
   * the item page: one stage's options left open with a typed change while another stage is
     ticked elsewhere (the tracker and summary follow, the open form keeps its text and gets
-    its 409), and a tracker node that opens its entry without JavaScript;
+    its 409); tracker stage, child, parent and overflow destinations work without JavaScript;
+    refresh the tracker after a neighbour changes without disturbing a protected stage form;
   * a resource card with its rendered note and a working local archive link.
   The report says that Safari and Firefox were not run (Q13).
 
@@ -1691,11 +1710,11 @@ end, because forms and keys reach the ops too)
 WP-119
 * Owns: `docs/review/ui-3.md` (findings only; no code changes)
 * Do: one independent run in the form of WP-88:
-  * both front ends against R11–R17, D23 (v1.2), D27, D28, D32–D36 and the v1.2 parts of §9
+  * both front ends against R11–R18, D23 (v1.2), D27, D28, D32–D36, D38 and the v1.2 parts of §9
     and §10, in Chromium at phone and desktop width (Firefox and Safari are the owner's
     check, Q13), and in a real terminal at
     120×40, 80×24 and 40×12 with and without colour;
-  * each of R11–R17 marked met or not, with the evidence;
+  * each of R11–R18 marked met or not, with the evidence;
   * what M9 could have broken: the stale-save paths, use without JavaScript, the byte rules,
     the laptop and phone scenario of §11, and the keys of v1.1;
   * the command section in every view with the focus on each panel.
