@@ -1327,8 +1327,9 @@ wave 5 · After: WP-102c
 
 **WP-108b — TUI editor core: motions and text objects** · Tier **M** · started early · After: WP-108a
 * Owns: `noted-tui/src/editor/motion.rs` and its original `pub mod motion;` line. WP-101a's
-  base took `9fabbb3` while review was open; integrate the review fixes through `f488fb2`
-  before merging the skeleton. This is a handoff, not another wave-3 implementation.
+  base took `9fabbb3` while review was open; integrate `f488fb2` and the remaining §11
+  counted-`w` and trailing-blank `aw` fixes before merging the skeleton. This is a handoff,
+  not another wave-3 implementation.
 * Do: `motion`, `range` and `object` of §5.6 for every motion, range and text object of the
   vim table of §9, with counts (a count makes one range), by display width, stepping by
   `Buffer::line` and char boundaries; the empty last line after a final break is a line like
@@ -1344,7 +1345,8 @@ wave 5 · After: WP-102c
   `Editor::key` is given. Every change goes through `History::edit` (`1000dd` is one range and
   one `edit`; a linewise put one insertion); without vim the editor ends a run on a movement.
 * Accept: the case WP-108c of §11 "Editor core" in full: a table with a row for every entry of
-  both key tables, including sticky cells, `$`, `cw`, blocked vertical moves, characterwise
+  both key tables, including sticky cells, `$`, the word-end `cw`/`c2w`/`ce` key sequences,
+  blocked vertical moves, characterwise
   `de` at EOF and linewise registers from `Range::lines` (not inferred from deletion bytes).
 
 **WP-108d — TUI editor core: highlighting cache** · Tier **H** · wave 3 · After: the skeleton;

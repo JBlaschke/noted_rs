@@ -4727,7 +4727,7 @@ This is the least set of D34, and all of it works with counts:
 | | `x` | delete the character under the cursor |
 | | `dd` `cc` `yy` | delete, change, yank whole lines; N`dd` is one range and one change; `dd` on the last line removes it with the break before it, and on the only line empties it |
 | | `D` `C` | as `d$`, `c$` |
-| | `d` `c` `y` + motion | delete, change or yank over the motion (`dw`, `d$`, `c2w`, `dG`, `d/word`); `cw` is `ce` on a non-blank and the range of `w` on a blank, as in vim; with `j` or `k` that cannot move (`dj` on the last line, `dk` on the first) nothing happens |
+| | `d` `c` `y` + motion | delete, change or yank over the motion (`dw`, `d$`, `c2w`, `dG`, `d/word`); see “Motions and ranges” below for counted `w`, `cw` and a vertical motion that cannot move |
 | | `d` `c` `y` + object | `iw` the word (on blanks the blanks), `aw` the word with its following blanks; `i"`, `i'`, `` i` `` inside quotes on the line; `i(`, `i)`, `ib` inside parentheses, across lines; `ip` the paragraph (the rules below) |
 | | `p` `P` | put the register after or before the cursor; whole lines go below or above, as one insertion: below a line, a break at its end and then the lines; above, the lines each followed by a break at its start |
 | | `u` `Ctrl-R` | undo, redo |
@@ -4775,18 +4775,26 @@ the table above, stated once:
   line (vim's rule).
   For an operator's `w`, if the **last counted step** crosses a break, stop at the end of
   the line that step started on (so `dw` on its last word does not join lines); from an
-  empty line stop at the next line's start, then apply the column-0 rule above.
+  empty line stop at the next line's start, then apply the column-0 rule above. If a step
+  has already reached the actual empty last line and the count asks for another, that step
+  cannot advance: keep the endpoint there and apply the column-0 rule. Do not shorten the
+  previous step. Delete and yank use the same range and selected line identities.
 * **Linewise ranges.** Vertical and line-jump motions (`j`, `k`, `gg`, `G`, N`G`) are
   linewise, as are `dd`, `cc`, `yy`, `ip` and Visual line. A linewise range runs from the
   start of its first line to the start of the line after its last, so it holds the break
   after its last line; when its last line is the text's last, it holds the break before its
   first line instead (none when it starts at line 0). It is deleted with one `History::edit`
   over `from..to`, and `lines` names its first and last line for the register.
-* **The grammar's rules.** `cw` on a non-blank is `ce`, on a blank the range of `w`. An
+* **The grammar's rules.** On a non-blank, counted `cw` includes the current word's end as
+  its first end, even when the cursor is already on that scalar. For count N, continue for
+  N−1 more word ends. A literal `ce` at the current word's end advances to the next end;
+  `cw` with count one does not. On a blank, use the ordinary counted operator `w` range. An
   operator with `j` or `k` that cannot move does nothing (`range` itself gives the one line).
 * **Objects.** `iw` on a blank is the run of blanks; `aw` on a word is the word and the blanks
-  after it, or, when none follow, the blanks before it; `aw` on blanks is the blanks and the
-  word after them. On an empty line both are `None`, and the operator does nothing. A quote
+  after it, or, when none follow, the blanks before it. On blanks, `aw` starts at the run's
+  beginning and includes the next word, even on a later line. If an actual empty line is
+  reached first, stop at its start. If neither stop exists, return `None`: the buffer and
+  register stay unchanged. On an empty line both objects are `None`. A quote
   object needs an enclosing pair on the cursor's line, the quotes paired from the line's
   start; ignore a delimiter immediately preceded by an **odd** run of backslashes (an even
   run leaves it a delimiter). The cursor may be on either quote. A parenthesis
@@ -6013,14 +6021,24 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     text whose last line is the empty line after a final break; a count of 1000 gives one
     range. Check both ordered ends and inclusive `lines`, including identical deletion bounds
     for different line selections at EOF. Cover the column-0 and counted last-word exceptions,
-    empty-line stops, `aw` on trailing blanks into the next word, odd/even escapes, blank
-    paragraphs, nested parentheses, clamped counts and overlapping literal search both ways;
+    empty-line stops, odd/even escapes, blank paragraphs, nested parentheses, clamped counts
+    and overlapping literal search both ways. In `head\ntail\n` from `t`, operator `w` takes
+    `tail` with `lines = None`; counts 2 and 1000 take `tail\n` with `lines = Some((1, 1))`.
+    Deleting that line leaves `head\n`, including its final empty line; from `a` in `tail`,
+    count 2 takes only `ail`, characterwise. From the first space in `a  `, `aw` is `None`
+    and `iw` takes both spaces; in `a  \n\nb` and `a  \nb`, `aw` takes `  \n` and `  \nb`
+    respectively;
   * WP-108c: a table-driven test with a row for every entry of both key tables of §9 (start
     text and cursor, keys, expected text, cursor, mode and register), with rows for `G`, `dd`,
     `o` and `p` on the empty last line, `1000dd` undone by one `u`, a movement that ends a run
     without vim (real keys), and `.` after its group was dropped from the history: operators over motions,
     `.`, Visual, search, the `:` commands, digits as counts and as text; `Editor::key` with a
-    page of 10 and of 30 rows moves by that page. Drive `cw` on blanks and on a word, `dj`/`dk`
+    page of 10 and of 30 rows moves by that page. Drive real keys from `a` in `a b cc dd`:
+    `cwX<Esc>` gives `X b cc dd`; `c2wX<Esc>` and `ceX<Esc>` each give `X cc dd`. From `t`
+    in `cat bat song`, `cwX<Esc>` gives `caX bat song`; from the first blank in `a  b`, it
+    gives `aXb`. From `t` in `head\ntail\n`, `yw` yanks characterwise `tail`, `y2w` yanks
+    just the line `tail`. With a populated register, `daw` on trailing blanks without a stop
+    changes neither text nor register. Check `dj`/`dk`
     at their limits (no edit, register or history change), EOF linewise yank/delete and put
     using `lines`, and `de`/`ye`/`ce` on the `b` in `a\nb\n` (characterwise register `b\n`).
     Check the wanted cell across a short line and back, and `$` then consecutive vertical moves;
