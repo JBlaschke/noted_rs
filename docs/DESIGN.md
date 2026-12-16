@@ -237,7 +237,8 @@ pages and the generated `/label-colors.css`, and `pages/preview.rs` answers `POS
 | `refresh.sh` | `npm ci`, `node build.mjs`, `node notices.mjs`, then writes `bundle.sha256`; `refresh.sh --check` does the same into a temporary directory and fails if anything differs from what is committed |
 | `bundle.sha256` | SHA-256 lines in `sha256sum` form for `editor.js`, `editor.js.gz`, `editor.js.br`, `package.json`, `package-lock.json`, `build.mjs`, `notices.mjs`, `bundled.txt`, each file of `src/` and of `licenses/two-face/` |
 
-`cargo build` never runs Node. The sources start as those of the web spike (branch
+`cargo build` never runs Node, and neither does a test that runs by default (PLAN.md M9
+"Dependencies and builds"). The sources start as those of the web spike (branch
 `spike/m9-web`, `spikes/web-editor/`) without its experiments (`*-none.js`, `harness/`,
 `experiments/`, `sizes.sh`), changed only as this section and §10.3 say; WP-101c needs Node and
 npm to build them. The first bundle has the spike's packages (CodeMirror `@codemirror/view
@@ -5188,8 +5189,9 @@ as a form post without JavaScript.
     missing final newline and NUL in the body, and a stage text or resource note that was not
     changed is not written. A changed text is stored with LF only (§4.2, README). A body with NUL
     uses the `\0` form of v1.1 in the textarea and in the editor.
-  * **Safari.** The shadow-root mount was checked in Chrome and Firefox only. The owner checks
-    it in Safari on macOS and on an iPhone before the release (Q13); if it fails there, the
+  * **Safari and Firefox.** The shadow-root mount was checked in the spike in Chrome and
+    Firefox; the packages run Chromium only. The owner checks the editor in Safari on macOS,
+    on an iPhone and in Firefox before the release (Q13); if it fails there, the
     fallback of D35 (a light-DOM mount with a nonce per response) is built.
 
 ---------------------------------------------------------------------------------------------------
@@ -5558,7 +5560,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * every new page (each page package for its pages): the CSP header of §10.1, no `style`
     attribute outside SVG presentation attributes, no `<script>` without `src`, no `src` or
     stylesheet `href` to another origin, and the `data-` hooks of §10.3 it is said to carry.
-* **Browser** (opt-in, `#[ignore]` as before; Chrome and Node; Firefox where installed). Each
+* **Browser** (opt-in, `#[ignore]` as before; Chromium and Node; no package runs Firefox or
+  Safari, which are the owner's check, Q13). Each
   page package looks at its own pages with `shots.mjs` (PLAN.md M9 "Look at it"); the browser
   test itself is WP-118b's and runs once all pages are in (`tests/browser.mjs`):
   * the v1.1 checks of WP-84, with the advance form on `/board` (gone in v1.2) replaced: the

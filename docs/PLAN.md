@@ -724,7 +724,9 @@ replace the three rules of M8 for every WP of this milestone:
   `noted_core::ops`. The look wanted is that of §9 and §10.3; the screenshots of M8 are not a
   target.
 * **Look at it.** A WP that changes a page runs `noted-server/tests/shots.mjs` (WP-110c makes
-  it ready) on a copy of `tests/fixtures/store-v12/` for each page it changed, at 320, 390 and
+  it ready for v1.2; a WP beside or before WP-110c, such as WP-110a, uses it as it is on its
+  base, with one `name|/path|width|height[|dark]` argument per shot) on a copy of
+  `tests/fixtures/store-v12/` for each page it changed, at 320, 390 and
   1280 px in light and dark, with the page's `<details>` controls open where it has them,
   looks at every image and names the files in its report. A WP that changes a frame looks at
   each snapshot it changed as rendered, and runs its views in a real terminal at 120×40, 80×24
@@ -796,9 +798,17 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
 * **Dependencies and builds.** The features are those of §3: `syntect` with `default-fancy`,
   `two-face` with `syntect-fancy`, no `onig`. The root `Cargo.toml` has the eight
   `opt-level = 3` overrides of §3, checked by `noted-highlight/tests/profile.rs`; keep them.
-  No Rust build or test runs Node. Only WP-101c, and WP-118a when the bundle must change, need
-  Node and npm, through `tools/web-editor/refresh.sh`; after any change there,
-  `refresh.sh --check` and `noted-server/tests/editor_bundle.rs` pass. The licences come from
+  No Node in a Cargo build or in the default gates: no build script runs it, and no test that
+  runs without `--ignored` does. Node runs in four places only: `tools/web-editor/refresh.sh`
+  (the only one that runs npm; WP-101c, and WP-118a when the bundle must change), the opt-in
+  browser test (`noted-server/tests/browser.rs` starts `browser.mjs`, `#[ignore]`), the shot
+  tool `shots.mjs`, and `node --check` of a script file where an Accept names it. A WP whose
+  Accept names `node --check` or the browser test needs Node but not npm; when Node or Chrome
+  is missing, its report says which item could not be shown. After any change under
+  `tools/web-editor/`, `refresh.sh --check` and `noted-server/tests/editor_bundle.rs` pass.
+  The only browser any package runs is Chromium (Google Chrome, or another Chromium that
+  `CHROME_BIN` names); Firefox and Safari are the owner's check before the release (Q13),
+  and every report that looks at a page says so. The licences come from
   esbuild's metafile (`bundled.txt`) and `licenses/two-face/`. Every bound comes from
   `noted_core::limits`; `noted-highlight` depends on no crate of ours, so its callers pass the
   limits in (`HighlightCache::new`, `Budget`). A WP that changes a manifest also runs
@@ -1299,7 +1309,7 @@ WP-111b
   the old form (409, nothing written), a move then another device's move then Undo (409,
   nothing written, the message without Undo), a `NoRank` drop, a move into an empty column, to its top and to its end; the
   checks of §11 for a new page; `js/board.js` passes `node --check` and names no class of the
-  stylesheets. The drag and drop is looked at in Chrome; its browser test is WP-118b's.
+  stylesheets. The drag and drop is looked at in Chromium; its browser test is WP-118b's.
 
 **WP-113a — Item page: stages, tracker and stage texts** · Tier **H** · second review · wave 8
 · After: WP-104, WP-110a, WP-110b, WP-110c
@@ -1412,15 +1422,15 @@ WP-110b, WP-113a, WP-113b, WP-114
   live preview, the bytes; `POST /preview` of §10.2.
 * Accept: the case WP-118a of §11 "Dashboard" in full; `editor-glue.js` passes `node --check`
   and names no class of the stylesheets; the hash-pin test and, when the bundle changed,
-  `refresh.sh --check` pass. The editor is looked at in Chrome with vim on and off and with
+  `refresh.sh --check` pass. The editor is looked at in Chromium with vim on and off and with
   touch emulation; its browser test is WP-118b's.
 
 **WP-118b — The browser test of M9** · Tier **H** · wave 11 · After: WP-112, WP-118a
 * Owns: `noted-server/tests/{browser.rs,browser.mjs}`
 * Do: §11 "Browser" in full, on a copy of `store-v12` (and of `store-basic` for the blob).
-* Accept: the opt-in browser test passes in Chrome at 320, 390, 768 and 1280 px, light and
-  dark, with touch emulation on and off, and in Firefox where it is installed, with every item
-  of §11 "Browser", among them:
+* Accept: the opt-in browser test passes in Chromium at 320, 390, 768 and 1280 px, light and
+  dark, with touch emulation on and off, with every item of §11 "Browser" (the report says
+  that Firefox and Safari were not run; Q13), among them:
   * the v1.1 checks, with the advance form moved to "Move to" and `/todos`;
   * the sidebar at 900 and 1200 px with its controls open, and a 390 px shot of it;
   * the editor: text stored as typed; the three switches and their remembered choice; a
@@ -1463,7 +1473,8 @@ WP-119
 * Owns: `docs/review/ui-3.md` (findings only; no code changes)
 * Do: one independent run in the form of WP-88:
   * both front ends against R11–R17, D23 (v1.2), D27, D28, D32–D36 and the v1.2 parts of §9
-    and §10, in Chrome and Firefox at phone and desktop width, and in a real terminal at
+    and §10, in Chromium at phone and desktop width (Firefox and Safari are the owner's
+    check, Q13), and in a real terminal at
     120×40, 80×24 and 40×12 with and without colour;
   * each of R11–R17 marked met or not, with the evidence;
   * what M9 could have broken: the stale-save paths, use without JavaScript, the byte rules,
