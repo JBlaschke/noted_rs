@@ -3188,7 +3188,11 @@ pub fn object(buffer: &Buffer, at: Pos, object: TextObject) -> Option<Range>;
 // editor/history.rs
 pub struct History { /* groups of replacements, bounded by limits::EDITOR_HISTORY_* */ }   // Default (those bounds), Clone, Debug
 impl History {
-    pub fn with_limits(steps: usize, bytes: usize) -> History;   // other bounds (tests)
+    #[cfg(test)]
+    pub(crate) fn with_limits(max_steps: usize, max_bytes: usize) -> History;
+                                                             // other bounds, for the unit tests of
+                                                             // noted-tui only; everything else uses
+                                                             // Default
     pub fn begin(&mut self, cursor: Pos);                    // a group: one vim command or one insert session; ends an
                                                              // open group first
     pub fn edit(&mut self, buffer: &mut Buffer, from: Pos, to: Pos, text: &str) -> Pos;
@@ -3409,7 +3413,11 @@ then read as a line outside a fence. Both fence lines are `Mark`. After the clos
 Markdown state is the one from before the opening line. An unclosed fence runs to the end. A
 fence line is recognised from the start of the line whatever its length: an opening or closing
 line longer than `max_line` changes the fence state as above, is one Plain span and costs at
-most `max_line + 1`; any other line longer than `max_line` leaves the state as it was. The rule
+most `max_line + 1`; any other line longer than `max_line` leaves the state as it was. An
+opening line longer than `max_line` selects a language only when the language word of its info
+string (the word `Lang::from_info` reads) ends within the first `max_line` bytes of the line;
+otherwise the fence opens with no language and its lines are plain, so the word is never read
+past the bound. The rule
 works by line, so in rare cases the editor's colours differ from the rendered page; the text is
 never affected. Known and accepted: a fence line inside an indented code block, and a fence line
 indented by four or more spaces, which opens a fence here where CommonMark reads indented code.
@@ -5796,7 +5804,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   those of a run from the start (proptest over split points); spans cover each line exactly;
   past the budget and over `max_line` the text is plain and complete, and a line over
   `max_line` leaves the state as it was, except a fence line over it, which opens or closes
-  its fence and is charged at most `max_line + 1`; `DocState` with open, closed, unclosed,
+  its fence and is charged at most `max_line + 1`, and opens it in a language only when the
+  language word ends within `max_line` (one opener each side of the bound); `DocState` with open, closed, unclosed,
   tilde, quoted, nested and slow fences, a fence after a list marker (``- ```rust``,
   ``1. ```rust``, ``10) ```rust``; ``-```rust`` without the space opens none), a closing line
   with another number of `>` markers than the opener (no closer), a quoted fence ended by a

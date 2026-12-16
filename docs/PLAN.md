@@ -1156,7 +1156,8 @@ WP-101a) · After: WP-100 at `c98f404`
   closing line, `Debug` for `LineState`, `DocState` and `Budget`, the budget and its fallback,
   and `max_line` as the caller passes it (a line over it costs at most `max_line + 1`, is one
   Plain span and leaves the state as it was, except a fence line, which opens or closes its
-  fence). Nothing panics on any input.
+  fence, in a language only when the language word ends within `max_line`). Nothing panics
+  on any input.
 * Accept: the case "Highlighting" of §11 in full; no test measures time. The report gives the
   time for 2,000 lines and for 1 MiB in the dev profile, beside the spike's 0.86 s, and the
   times of single long lines that §5.7 `Budget` quotes; it names the position of the
