@@ -24,6 +24,12 @@ fn hashes_cover_the_bundle_and_all_its_sources() {
         "package.json",
         "package-lock.json",
         "bundled.txt",
+        "src/editor.js",
+        "src/langs.js",
+        "src/vim.js",
+        "licenses/two-face/README",
+        "licenses/two-face/syntaxes.txt",
+        "licenses/two-face/themes.txt",
     ]
     .map(PathBuf::from)
     .into_iter()
