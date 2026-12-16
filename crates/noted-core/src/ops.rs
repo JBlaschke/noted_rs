@@ -257,10 +257,25 @@ fn check(path: &DocPath, current: Option<Hash>, expect: Expect) -> Result<(), Op
     .into())
 }
 
+fn checked_doc(
+    store: &Store,
+    path: &DocPath,
+    expect: Expect,
+) -> Result<Option<(Vec<u8>, Hash)>, OpError> {
+    let doc = match store.read(path) {
+        Err(error @ StoreError::TooLarge { .. }) if expect != Expect::Any => {
+            check(path, store.live_hash(path)?, expect)?;
+            return Err(error.into());
+        }
+        result => result?,
+    };
+    check(path, doc.as_ref().map(|d| d.1), expect)?;
+    Ok(doc)
+}
+
 fn checked_item(store: &Store, id: &ItemId, expect: Expect) -> Result<(Item, Hash), OpError> {
     let path = DocPath::item(id);
-    let doc = store.read(&path)?;
-    check(&path, doc.as_ref().map(|d| d.1), expect)?;
+    let doc = checked_doc(store, &path, expect)?;
     let (bytes, hash) = doc.ok_or(OpError::NotFound(*id))?;
     let item = Item::parse(&bytes).map_err(|error| OpError::Unreadable { path, error })?;
     if item.id != *id {
@@ -285,6 +300,24 @@ fn write_doc(path: DocPath, expected: Option<Hash>, bytes: Vec<u8>) -> Result<Ba
 
 fn prepare(
     store: &Store,
+    item: &mut Item,
+    old: Option<(&Item, Hash)>,
+    kinds: Vec<EventKind>,
+    actor: &str,
+    window: Option<&PositionWindow>,
+) -> Result<Vec<BatchDoc>, OpError> {
+    prepare_with_reader(
+        &mut store.doc_reader(false),
+        item,
+        old,
+        kinds,
+        actor,
+        window,
+    )
+}
+
+fn prepare_with_reader(
+    read: &mut impl FnMut(&DocPath) -> crate::store::DocRead,
     item: &mut Item,
     old: Option<(&Item, Hash)>,
     mut kinds: Vec<EventKind>,
@@ -336,9 +369,7 @@ fn prepare(
     let mut writes = vec![write_doc(DocPath::item(&item.id), expected, bytes)?];
     if !kinds.is_empty() {
         let path = DocPath::events(&item.id);
-        let (mut bytes, expect) = store
-            .read(&path)?
-            .map_or((Vec::new(), None), |(b, h)| (b, Some(h)));
+        let (mut bytes, expect) = read(&path)?.map_or((Vec::new(), None), |(b, h)| (b, Some(h)));
         if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
             bytes.push(b'\n');
         }
@@ -1444,6 +1475,36 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path(), "operations").unwrap();
         (dir, store)
+    }
+
+    #[test]
+    fn oversized_replacement_reports_its_live_version_without_writing() {
+        let (_dir, store) = setup();
+        let id = add(&store, None);
+        let path = DocPath::item(&id);
+        let (_, shown) = load_item(&store, &id).unwrap();
+        std::fs::File::create(store.dir().join(path.as_str()))
+            .unwrap()
+            .set_len(MAX_DOC_BYTES + 1)
+            .unwrap();
+        let before = store.preview_snapshot().unwrap();
+        let actual = before.docs[&path];
+        let error =
+            |expect| update_item(&store, &id, ItemPatch::default(), expect, "test").unwrap_err();
+        for expect in [Expect::Hash(shown), Expect::Absent] {
+            assert!(
+                matches!(error(expect),OpError::Store(StoreError::Stale{path:p,current}) if p==path && current==Some(actual))
+            );
+        }
+        for expect in [Expect::Hash(actual), Expect::Any] {
+            assert!(matches!(
+                error(expect),
+                OpError::Store(StoreError::TooLarge {
+                    limit: MAX_DOC_BYTES
+                })
+            ));
+        }
+        assert_eq!(store.preview_snapshot().unwrap(), before);
     }
 
     #[test]
