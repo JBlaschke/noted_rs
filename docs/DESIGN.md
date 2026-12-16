@@ -107,7 +107,7 @@ is why this is a new tool and not an integration.
 | D20 | **One mutation path.** CLI, TUI and web call the functions in `noted_core::ops` (create, move, set stage status, …). No front end edits an `Item` and saves it on its own. Each op loads, changes, normalizes, saves with `Expect::Hash` and appends an event. |
 | D21 | **Tolerant reading, strict writing.** A store that was edited by hand or merged may contain a missing parent, a cycle or a stale derived field. Reading never fails for these: such items are shown under "Lost and found" and `noted doctor` reports them. Writers always normalize. **Changed (v1.2):** the same holds for stage dependencies (§4.3): a dependency on a missing stage or on itself is ignored, a cycle locks its stages until it is broken, and a stage that was started while it waits is shown as it is. `Item::validate` and `noted doctor` report the first two; doctor lists the third as a notice. A todo with more than one column label is drawn in the first of those columns (§10.2). |
 | D22 | **Resource bounds**, each with a message: doc 1 MiB, blob 64 MiB, change page 1000 entries, request body = the matching bound, archive fetch 50 MiB and 30 s, at most 5 redirects, at most 5 sync rounds. All are constants in one module and configurable where §4 says so. **Changed (v1.2):** more bounds in `limits`: highlighting 128 KiB of code and 250 ms per rendered page, lines over 4 KiB drawn plain (D32); 64 labels, 16 board columns, 32 dependencies per stage; a preview request is bounded like the item form. |
-| D23 | **Front-end look and structure (v1.1).** The dashboard takes its visual language from the Ticket Tracker (the colour tokens, cards, pill badges, pill filters, button variants, a top header with the navigation) and its structure from GitLab's boards and issue pages (a board of cards; an item page with the body in the main column and the attributes in a sidebar; a child-items widget; linked items). D14 still holds: server-rendered, no framework, no build step, usable without JavaScript. The TUI takes its look and feel from the terminal interfaces of Codex, Claude Code and OpenCode: almost no chrome, structure by space, weight and one accent colour, a dim hint row with the keys of the current view, prompts and the editor as a rounded composer, and a command palette (§9). Rejected: a tab bar and a bordered panel around every region (the first v1.1 draft), and OpenCode's background fills, which need to know the terminal's background. The findings behind this are in [`review/ui-rework.md`](review/ui-rework.md). **Changed (v1.2):** for the TUI, "almost no chrome" is replaced by panels (D36): the main regions are rounded panels, the focused one in the accent colour, with a docked command section and a status line. Still no background fills and no reversed rows. For the dashboard, the sidebar of the item page is wider and the activity feed is a timeline (§10.3); the rest of D23 holds. |
+| D23 | **Front-end look and structure (v1.1).** The dashboard takes its visual language from the Ticket Tracker (the colour tokens, cards, pill badges, pill filters, button variants, a top header with the navigation) and its structure from GitLab's boards and issue pages (a board of cards; an item page with the body in the main column and the attributes in a sidebar; a child-items widget; linked items). D14 still holds: server-rendered, no framework, no build step, usable without JavaScript. The TUI takes its look and feel from the terminal interfaces of Codex, Claude Code and OpenCode: almost no chrome, structure by space, weight and one accent colour, a dim hint row with the keys of the current view, prompts and the editor as a rounded composer, and a command palette (§9). Rejected: a tab bar and a bordered panel around every region (the first v1.1 draft), and OpenCode's background fills, which need to know the terminal's background. The findings behind this are in [`review/ui-rework.md`](review/ui-rework.md). **Changed (v1.2):** for the TUI, "almost no chrome" is replaced by panels (D36): the main regions are rounded panels, the focused one in the accent colour, with a docked command section and a status line. Still no background fills and no reversed rows. For the dashboard, the sidebar of the item page is wider and the activity feed is a timeline (§10.2, §10.3); the rest of D23 holds. |
 | D24 | **The board is a query, not a model.** Its columns are Not started, In progress, Blocked and Done, each derived from the stages of the todo (§10.2). Stages stay checklist steps of one todo (D6–D8, Q1); a card changes column because its stages changed, and no board position is stored or synced. Rejected for now: one column per workflow stage with drag and drop, which needs stage ids in workflow templates and a new operation (WP-90). **Changed (v1.2):** replaced by D28. The board's columns are labels (D27) and a card's place is stored; stages and board no longer drive each other. The four derived classes stay as the *work state* of a todo (`WorkState`, formerly `BoardState`), used for glyphs and badges and once by `noted board init` (§6). WP-90 is withdrawn. |
 | D25 | **The TUI edits bodies itself** in a multi-line editor built on `ratatui-textarea` (§9). It saves only the body, through `ops::update_item` with the hash it loaded. `$VISUAL`/`$EDITOR` stays available for the whole file. This answers Q6. **Changed (v1.2):** the editor is our own widget (D34), with highlighting and a vim mode; `ratatui-textarea` is removed. The editor also edits stage texts, resource notes and workflow stage descriptions. The save rules (hash-checked, body only, bytes kept, stale retry, drafts) stay. |
 | D26 | **Touch sizes follow the pointer.** Controls are at least 44 × 44 CSS px where the primary pointer is coarse (`@media (pointer: coarse)`), and at least 24 × 24 CSS px elsewhere, so that the desktop layout can be dense (§10.3). |
@@ -864,7 +864,8 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 //   editor buffer), HIGHLIGHT_PAGE_TIME (250 ms per rendered page or preview),
 //   HIGHLIGHT_MAX_LINE_BYTES (4 KiB), HIGHLIGHT_STEP_TIME (8 ms of editor highlighting per
 //   draw), EDITOR_HISTORY_STEPS (1000 undo steps), EDITOR_HISTORY_BYTES (4 MiB of text
-//   held for undo; the oldest steps go first)
+//   held for undo; the oldest steps go first), BOARD_COLUMN_CARDS (50 cards drawn per column
+//   on the dashboard's board)
 ```
 
 ### 5.2 `noted-core`: model
@@ -2071,7 +2072,8 @@ pub struct EditorField<'a> {              // a Markdown text area that editor-gl
     pub name: &'a str,                    // the form field: "body", "text"
     pub value: &'a str,
     pub label: &'a str,                   // the visible <label>
-    pub preview: Option<&'a ItemId>,      // Some = live preview against this item's links
+    pub preview: bool,                    // a live preview (bodies, stage texts, notes; not workflow descriptions)
+    pub item: Option<&'a ItemId>,         // the item whose archived resources the preview links
     pub rows: u32,                        // at least 16 for a body, 8 for a stage text or note
 }
 pub fn editor_field(field: &EditorField<'_>) -> maud::Html;          // the markup of §10.3
@@ -2085,6 +2087,15 @@ pub fn tracker(item: &ItemId, todo: &Todo, layout: &noted_core::graph::Layout) -
 
 // pages/labels.rs
 pub fn label_css(config: &StoreConfig) -> String;        // the body of GET /label-colors.css
+
+// pages/board.rs
+#[derive(Serialize)]
+pub struct CardAnswer {                   // the JSON answer of a card move (§10.2)
+    pub hash: String,                     // the item's hash after the move
+    pub column: Option<String>,           // where it is now; None = Unsorted
+    pub from: Option<String>,             // the column it was drawn in; None = Unsorted
+    pub was: Option<String>,              // its rank before the move; None = no rank
+}
 ```
 
 New and moved page handlers (same form as the table above):
@@ -2092,6 +2103,7 @@ New and moved page handlers (same form as the table above):
 | Module | Handler | Route | Further extractors |
 |---|---|---|---|
 | `pages::board` | `board` | `GET /board` | `Query<BoardQuery>` (`tag`, `workflow`, `q`, `parent`, and for the Undo message `moved`, `from`, `was`) |
+| `pages::item` | `show` | `GET /items/{id}` | `Path<String>`, `Query<ShowQuery>` (`stage`: the stage entry to open) |
 | | `move_card` | `POST /items/{id}/card` | `Path<String>`, `HeaderMap`, `CsrfForm<CardForm>` (`hash`, `column`, `slot` = `top`, `end`, `before`, `after` or `rank`, `anchor`, `rank`, `next`) |
 | | `init` | `POST /board/init` | `CsrfForm<NoFields>` |
 | | `columns` | `POST /board/columns` | `CsrfForm<ColumnsForm>` (`hash` of `noted.toml`, `action` = `add`, `left`, `right` or `remove`, `column`) |
@@ -2101,12 +2113,13 @@ New and moved page handlers (same form as the table above):
 | | `edit` | `POST /labels/{name}` | `Path<String>`, `CsrfForm<LabelEditForm>` (`hash`, `action` = `save`, `rename` or `delete`, `name`, `color`, `description`) |
 | | `colors` | `GET /label-colors.css` | `HeaderMap` |
 | | `set_labels` | `POST /items/{id}/labels` | `Path<String>`, `CsrfForm<LabelsForm>` (`hash`, repeated `add` and `remove`, `next`) |
-| `pages::stages` | `advance`, `set_stage`, `edit_stages`, `set_state` | as before | moved from `pages::todos` unchanged; `StagesForm` gains repeated `need` and the action `needs`; `note` takes several lines |
+| `pages::stages` | `advance`, `set_stage`, `edit_stages`, `set_state` | as before | moved from `pages::todos` unchanged with their form types and `StageAnswer` (now `stages::StageAnswer`); `StagesForm` gains repeated `need` and the action `needs`; `note` takes several lines |
 | | `text_form` | `GET /items/{id}/stages/{sid}/text` | `Path<(String, String)>` |
 | `pages::item` | `note_form` | `GET /items/{id}/resources/{rid}/note` | `Path<(String, String)>` |
 | | `set_note` | `POST /items/{id}/resources/{rid}/note` | `Path<(String, String)>`, `CsrfForm<NoteForm>` (`hash`, `text`) |
 | `pages::preview` | `preview` | `POST /preview` | `Query<PreviewQuery>` (`item`), `CsrfForm<PreviewForm>` (`body`, `escaped_body`) |
-| `pages::workflows` | `edit_stages` | `POST /workflows/{slug}/stages` | `Path<String>`, `CsrfForm<WorkflowStagesForm>` (`hash`, `action` = `add`, `rename`, `describe`, `needs`, `up`, `down` or `remove`, `stage`, `text`, repeated `need`) |
+| `pages::workflows` | `save` | `POST /workflows/{slug}` | as before; `WorkflowForm` gains repeated `stage_id`, parallel to `stage_name` |
+| | `edit_stages` | `POST /workflows/{slug}/stages` | `Path<String>`, `CsrfForm<WorkflowStagesForm>` (`hash`, `action` = `needs`, `up` or `down`, `stage`, repeated `need`) |
 
 `pages::todos` keeps `list`. Status codes and answers of the new routes are in §10.2. `ops`
 gains one more function for the resource note:
@@ -3828,6 +3841,8 @@ allow_private = false
 * Every response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
   `Referrer-Policy: same-origin` and `Content-Security-Policy: default-src 'self'` (pages use no
   inline script and no inline style; progress widths are set with `<progress>`).
+  **Changed (v1.2):** the policy stays (D35). Label colours come from `/label-colors.css`, the
+  stage tracker is SVG styled by classes, and the editor styles itself in a shadow root.
 * Sign-in: argon2id check on a blocking thread, at most two at once; unknown names cost the same
   work; ten failures lock a name for 15 minutes; a new session row per sign-in. Sessions last 30
   days and live in memory plus `.noted/sessions.json` (hashes only). Each row is bound to its
@@ -3901,8 +3916,10 @@ allow_private = false
   stages. Board cards and todo rows use the parent's linked title and one progress bar for
   the todo's own stages; on the board the column supplies the state and every card is a todo.
   No page shows an item id as text.
-* **Board** (`/board`). The column of a todo follows from its index entry (`TodoSummary` and
-  `Entry::progress`, §5.4), by the first line that holds:
+* **Board** (`/board`). **Replaced in v1.2** by the board of the v1.2 text below; the rule
+  that follows is now the *work state* (`work_state`) used for badges. The column of a todo
+  follows from its index entry (`TodoSummary` and `Entry::progress`, §5.4), by the first line
+  that holds:
   1. **Done**: its derived state is done;
   2. **Blocked**: it is blocked (a blocked stage and none in progress);
   3. **In progress**: it is active (a stage in progress), or at least one of its stages is
@@ -3932,7 +3949,8 @@ allow_private = false
   due date, tags and the advance button. No stage editor is on this page. The views are pill
   links with their counts; tag and workflow are `<select>`s of the values in use; the sort
   order is a `<select>` with words ("Due date", "Last change", "Tree order").
-* **Item page.** A header with the breadcrumb, the title, the kind, the state badge and
+* **Item page.** (**Changed in v1.2** below: the stages move to the main column, the sidebar
+  keeps the attributes.) A header with the breadcrumb, the title, the kind, the state badge and
   "Edit". From 900 px two columns, below that one column in this order:
   1. *stages* (todo only): a compact checklist, see §10.3, headed by "This todo 2/4";
   2. *body*, rendered;
@@ -3963,6 +3981,169 @@ allow_private = false
 * **Index.** A page handler takes the index from `AppState` and never builds one. The index a
   handler gets contains every change the store had accepted when the request arrived, so the
   page after a redirect shows the write that caused it.
+
+**Changed (v1.2, D27–D31, D35):** routes. The routes above stay, with their fields and
+answers, except where this table says otherwise. Every POST is checked by `CsrfForm` as before
+(403 cross-site or a wrong token, 401 without a session, 413 over `MAX_FORM_BYTES`, 422 when the
+fields do not fit); the table gives the other answers. "Redirect" is 303 to a server-built path.
+
+| Method and path | Fields | Answers |
+|---|---|---|
+| `GET /` | | redirect to `/board`, as in v1.1 |
+| `GET /board` | query `tag`, `workflow`, `q`, `parent`; after a move `moved`, `from`, `was` | 200: the board (below) |
+| `POST /items/{id}/card` | `hash`, `column` (a column label; empty = Unsorted), `slot` (`top`, `end`, `before`, `after`, `rank`), `anchor` (a card id, for `before` and `after`), `rank` (a `PosKey`, empty = none, for `rank`), `next` (a local path, default `/board`) | `ops::move_card`. Redirect to `next` with `moved`, `from` and `was` added; with `Accept: application/json` 200 and `board::CardAnswer` `{hash, column, from, was}` (`column` and `from` null for Unsorted, `was` the old rank or null). 404 unknown item; 409 stale; 422 a note, a cancelled todo, not a column (`NotAColumn`), a bad slot, anchor or rank. 409 and 422 show the board as it is now with the reason (JSON callers get the same page and status) |
+| `POST /board/init` | none | `ops::board_init`, redirect to `/board`. 409 when the store changed during the call (nothing written) |
+| `POST /board/columns` | `hash` (of `noted.toml`), `action` (`add`, `left`, `right`, `remove`), `column` | `ops::set_columns`: `add` appends the label, `left`/`right` move it one place, `remove` takes it off the board (the label stays on the items). Redirect to `/board`. 409 stale `noted.toml`; 422 a bad name, a repeated column, more than `MAX_BOARD_COLUMNS`, an unknown column |
+| `GET /labels` | | 200: the label list and the New label form |
+| `POST /labels` | `hash` (of `noted.toml`), `name`, `color`, `description` | `ops::define_label` for a name that has no definition yet. Redirect to `/labels/{name}`. 409 stale; 422 a bad name, colour or description, more than `MAX_LABELS`, a name already defined. Both show the form again with the input |
+| `GET /labels/{name}` | | 200 for a defined label or one that an item carries; 404 otherwise, a bad name included |
+| `POST /labels/{name}` | `hash`, `action` (`save`, `rename`, `delete`), `color` and `description` (`save`), `name` (`rename`: the new name) | `save`: `define_label` keeps or creates the definition, redirect to `/labels/{name}`; `rename`: `ops::rename_label`, redirect to `/labels/{new}`; `delete`: `ops::delete_label`, redirect to `/labels`. 409 when `hash` is not the hash of `noted.toml` now, or an item changed during the call; 422 a bad colour or name, `LabelExists`; 404 an unknown label |
+| `GET /label-colors.css` | | 200 `text/css; charset=utf-8`, the body of `labels::label_css`, ETag the content hash, `Cache-Control: no-cache`; 304 when `If-None-Match` matches |
+| `POST /items/{id}/labels` | `hash`, repeated `add`, repeated `remove`, `next` | `ops::set_labels`. Redirect to `next`, default the item. 409 stale, 422 a bad name: the item page with the reason and the input |
+| `GET /items/{id}` | query `stage` (v1.2: a stage id) | 200; the entry of that stage is open (below) |
+| `POST /items/{id}/stages` | v1.2: `action` also `needs` with repeated `need` (stage ids); `text` of `note` may have several lines | as before; the redirect goes to `/items/{id}?stage={sid}#stage-{sid}`. A `needs` that closes a cycle is 422 with the stages of the cycle (`StageCycle`); a `note` form that is stale or invalid comes back as the stage text page |
+| `POST /items/{id}/stages/{sid}` | as before | as before; v1.2: a status other than `not_started` for a waiting stage is 422, "waits for A and B" (`Waiting`) |
+| `POST /items/{id}/advance` | as before | as before; 422 also when every unfinished stage waits |
+| `GET /items/{id}/stages/{sid}/text` | | 200: the stage text page; 404 unknown item or stage |
+| `GET /items/{id}/resources/{rid}/note` | | 200: the resource note page; 404 unknown item or resource |
+| `POST /items/{id}/resources/{rid}/note` | `hash`, `text` | `ops::set_resource_note` (empty text removes the note). Redirect to `/items/{id}#resource-{rid}`. 409 stale: the page with the typed text next to the current note; 422 too long |
+| `POST /preview` | query `item` (optional), `body`, `escaped_body` | 200 `text/html; charset=utf-8`, `Cache-Control: no-store`: the fragment `render_markdown` makes of `body` with `page_budget()`, its `noted:` links resolved against the index and, with `item`, that item's archived resources; no page frame. 422 a bad `\0` escape, with the reason as a fragment. An unknown `item` renders as if none was given |
+| `POST /workflows/{slug}` | v1.2: repeated `stage_id`, parallel to `stage_name` | as before. A row keeps the id it carries and with it the stage's `needs`; a row without an id is a new stage (it gets an id when the workflow has ids, §4.4); a stage whose row is gone is removed from every `needs` |
+| `POST /workflows/{slug}/stages` | `hash`, `action` (`needs`, `up`, `down`), `stage` (0-based), repeated `need` (0-based) | `ops::edit_workflow`. Redirect to `/workflows/{slug}#stage-{n}`. 409 stale, 422 a cycle or more than `MAX_STAGE_NEEDS`, with the workflow page and the reason |
+
+The query fields `tag` of `/board` and `/todos` keep their name, so v1.1 links still work; the
+pages call them "Label". The item form keeps its field `tags`, labelled "Labels".
+
+**Changed (v1.2):** what the pages show. The v1.1 text above holds where this says nothing.
+
+* **Labels (D27).** A label is drawn as a pill: `layout::label_pill`, a link to
+  `/labels/NAME` with the class `label` and, when the label is defined, `l-NAME`. The name is
+  always the text of the pill. `/label-colors.css` gives each `l-NAME` its colour as background
+  and `Color::ink` as text colour, so the text has a contrast of at least 4.5:1 in both themes;
+  `css/labels.css` gives every pill a 1 px edge in `--label-edge` (light `rgb(0 0 0 / 0.2)`,
+  dark `rgb(255 255 255 / 0.25)`), so that a pale label on a light page and a dark one on a dark
+  page keep their outline. A label that is not defined is drawn with `--card`, `--fg` and
+  `--line`. Pills replace the tag text of v1.1 on cards, rows, the tree, search hits and the
+  item page.
+* **Label pages.** `/labels` lists every defined label and every label an item carries, by
+  name: the pill, the description, the number of items and of todos that carry it (a link to
+  its page), and "Board column" when it is one. Under the list, "New label": name, colour
+  (`<input type="color">`, first `#ededed`) and description. `/labels/NAME` shows the pill and
+  the description, a form for colour and description ("Save"; for a label without a definition
+  it reads "Define"), "Rename" and "Delete" each in a `<details>` that says what it does
+  ("Renames it in 12 items and on the board", "Removes it from 12 items and from the board; the
+  items stay"), then links to the board and the todos filtered by it, then the items that carry
+  it as item references in tree order.
+* **Board (D28, D31)** (`/board`). The columns of `Index::board` with the `[board] columns` of
+  the config: Unsorted first, drawn only when it holds cards, then the columns in order, each
+  headed by its label pill and its number of cards. A column draws its first
+  `BOARD_COLUMN_CARDS` cards and then "N more", a link to the label's page.
+  * Above the columns: the filters of v1.1 (Label, Workflow, text, `parent`), "N cancelled
+    todos are not shown" with a link to `/todos?view=cancelled` when N > 0, and "Columns", a
+    `<details>` with one line per column ("←", "→", "Remove") and "Add column": a label name
+    with a `<datalist>` of the labels in use and defined.
+  * With no columns the page says "This board has no columns yet" and offers "Set up the
+    board" (`POST /board/init`), which says what it does: "Adds the columns todo, doing, blocked
+    and done and puts each todo in the column of its state." With columns and an Unsorted
+    column the same button reads "Place unsorted todos by their state".
+  * A card: the title, the parent's linked title, the work state badge (`state_badge`) unless
+    Not started, the name of `Todo::next_stage` or "waiting for A, B" when every open stage
+    waits, the progress of its own stages, the number of children with their roll-up, the due
+    date ("overdue" when past) and its labels other than the column's. A finished todo stays in
+    its column with its Done badge and a muted title (D28). A card has no stage button.
+  * **Move to.** Every card has "Move to", a `<details>` with one submit button per other
+    column (Unsorted included) and "Up" and "Down" in its own column. They post the card form:
+    `slot=top` to another column, `before` or `after` the neighbour for Up and Down, with the
+    card's `hash` and the page as `next`. This is the way without JavaScript and on a phone.
+  * **Undo.** After a move the board shows "Moved TITLE to COLUMN" with "Undo", a form that
+    posts the card back: `column` = `from`, `slot=rank`, `rank` = `was`, the card's hash as
+    the page shows it, and `next` without the three move fields. It is shown when `moved` names
+    a card on the board; a stale undo is a 409 like any move. Undo restores the column the card was drawn in
+    and its rank; a second column label that the card carried before the move (D21) is not
+    restored. Without JavaScript the move's redirect carries `moved`, `from` and `was`; with it,
+    `app.js` builds the same message from `CardAnswer` (§10.3).
+  * The order within a column is the rank (D31); the page says nothing else about it. Due dates
+    no longer order the columns.
+  * From 900 px the columns are side by side, each 272 px wide, in a region that scrolls
+    sideways when they do not fit; the page itself does not. Below 900 px they are stacked, each
+    a `<details>` with its pill and count in the summary, open unless every card in it is
+    finished.
+* **Item page (v1.2, D29, D30, D33).** The header is as in v1.1 with the labels as pills after
+  the state badge. The main column, top to bottom:
+  1. *body*, rendered (fenced code highlighted, §5.7), with "Edit";
+  2. *stages* (todo only), a section headed "Stages" with "This todo 2/4" and its progress bar:
+     * the **tracker**, when a stage has an effective need: `pages::graph::tracker`, an inline
+       `<svg>` drawn from `graph::layout`, left to right. A node is a rounded box with the
+       stage's status glyph and name (cut at 24 characters with `…`; the full name in its
+       `<title>`), and is a link to `/items/{id}?stage={sid}#stage-{sid}`. An edge is a path
+       from a need to the stage that needs it, through its bends, ending in an arrow. The
+       classes of the nodes and edges give the colours (`s-done`, `s-in-progress`, …, `waiting`,
+       `current` for `next_stage`); the status is also in the glyph. The SVG has no `style`
+       attribute and no script; its marker ids carry the item id. Each node is 200 × 36 px with
+       48 px between layers and 16 px between rows, and the SVG is drawn at that size in a
+       region that scrolls sideways when it is wider than the column (§10.3). Edges set aside
+       to break a cycle are not drawn; under the tracker, muted: "Cycle: A needs C" (§4.3);
+     * the **stage entries**, in the stages' order, each a `<details id="stage-{sid}">`. Its
+       summary is one line: the stage checkbox of v1.1, the name, the status badge when the
+       status is neither `not_started` nor `done`, and, muted, "waiting for A, B" when it waits
+       (its checkbox is then disabled and says so) or else the first line of its note. Open,
+       it shows the note rendered (highlighted), "Needs: A, B", "Edit text" (a link to the stage
+       text page) and "Options" (v1.1's status, rename, up, down, remove, and v1.2 "Needs": one
+       checkbox per other stage). At first the entry of `next_stage` is open, or the one the
+       query `stage` names, and the others are closed. "Add stage" follows the last entry;
+  3. *child items*, as v1.1;
+  4. *linked items*, as v1.1;
+  5. *resources*, one card per resource (`id="resource-{rid}"`), the full width of the column:
+     the title (or the URL) as a link to the URL, under it the host, muted; the note rendered
+     as Markdown; then the archive state: "Archived copy" (a link to `/blobs/{sha256}`), the
+     date of `archived_at`, size and media type from the blob, or "Not archived" with
+     "Archive"; and "Edit note". Nothing is loaded from the resource's site: no favicon, no
+     preview image. "Add link" follows the last card;
+  6. *activity*: the timeline (below), open.
+
+  The sidebar (from 900 px, §10.3) holds the attributes and nothing else: the state badge with
+  "Cancel" or "Reopen"; "Labels": the pills, each with a remove button (`POST
+  /items/{id}/labels`, `remove`), and "Add label", an input with a `<datalist>` of the labels in
+  use and defined (`add`); due date; workflow; parent with "Move"; created; last change;
+  "Delete". Below 900 px the sidebar comes after the body.
+* **Stage text and resource note pages.** `GET /items/{id}/stages/{sid}/text` shows the item's
+  title, the stage's name, status and needs, and a form with the item's `hash`, `action=note`,
+  `stage` and `text` as an editor field (`layout::editor_field`, 8 rows, preview against this
+  item), "Save" and "Cancel" (back to the entry). The resource note page is the same for a
+  resource (`hash`, `text`). A 409 shows the typed text in the form and the current text
+  beside it, as the body form does; a 422 shows the reason. An empty text removes the note.
+* **Activity timeline** (`pages::activity::timeline`). The item's events, newest first, under
+  day headings ("Today", "Yesterday", "Monday 14 December 2026", in the server's time zone). An
+  event is a row on a vertical line: an icon (a glyph, `aria-hidden`), the actor in bold, one
+  sentence, and the time (`<time datetime>`, `10:02`). The sentence names what changed and
+  links to it:
+
+  | `type` | Sentence |
+  |---|---|
+  | `created` | created this note, or created this todo |
+  | `stage` | started STAGE, marked STAGE done, marked STAGE blocked, skipped STAGE, reset STAGE (by `to`); STAGE links to its entry, or reads "a removed stage" |
+  | `state` | finished the todo, cancelled the todo, reopened the todo (by `from` and `to`) |
+  | `moved` | moved it under PARENT (an item reference), or to the top level |
+  | `archived` | archived RESOURCE (a link to its card) |
+  | `comment` | commented, with the text below as plain text |
+  | `labels` | added A and B, removed C (pills) |
+
+  Events of the same actor and the same `type`, next to each other in the log and on the same
+  day, are folded into the first of them: its sentence ends "and N more", and a `<details>`
+  below it lists the others. A `state` event at the same time as a `stage` event of the same
+  actor is folded into that stage event ("marked Send welcome mail done, which finished the
+  todo"). Unknown types are skipped, as in §4.6.
+* **Workflows.** The page of a workflow keeps its form (name, description, a row per stage) with
+  the row's id hidden; each stage description is an editor field (8 rows, no preview). Under
+  each row of an existing stage: "Needs" (one checkbox per other stage, "Save needs") and "Up"
+  and "Down", posted to `POST /workflows/{slug}/stages`. The list of workflows shows per stage
+  its needs, muted, after its name ("← A, B").
+* **Todos, tree, search.** Labels are pills. The filter of `/todos` is called "Label". A todo
+  row keeps its advance button, labelled with `next_stage`; when every open stage waits there
+  is no button and the row says "waiting".
+* **Preview.** "Preview" stays a second submit button of the item's edit and new forms, as in
+  v1.1. The stage text, resource note and workflow forms have no such button. With JavaScript
+  the live preview of §10.3 shows the rendering while the text is typed.
 
 ### 10.3 Layout and mobile rules
 
@@ -4045,6 +4226,113 @@ allow_private = false
   reconnect and refresh through the same path as a change elsewhere.
   `pages/layout.rs` lists the attributes in its module comment.
 * A web manifest and icon allow "Add to Home Screen". There is no service worker in v1.
+
+**Changed (v1.2, D23, D27, D28, D35):** layout, scripts and the editor. Every rule above holds
+for the v1.2 pages unless a line here says otherwise: the CSP and its ban on inline script and
+style, no request to another origin, the 320 px width, the touch sizes and the 16 px inputs of
+D26, nothing reachable only by hover, nothing told by colour alone, and every action available
+as a form post without JavaScript.
+
+* **Frame.** The navigation gains "Labels" after "Workflows" (below 900 px in "More"). The
+  content is at most 1280 px wide (was 1100). Every page links `/label-colors.css` after
+  `/static/app.css`.
+* **Sidebar.** From 900 px the item page is the main column and a sidebar 320 px wide, 360 px
+  from 1200 px (v1.1: about 280 px). In the sidebar nothing stands side by side except a pill
+  and its remove button: a section is a heading over its values, and a `<details>` that opens
+  in it (Move, Add label, Delete) shows its fields under its summary across the full width, a
+  label above each input, the buttons on their own line.
+* **Stylesheet.** `/static/app.css` is `base.css`, `board.css`, `item.css`, `tree.css`,
+  `pages.css`, `labels.css`, `editor.css` and `syntax.css`, joined in this order. `labels.css`
+  has the pill and `--label-edge`; `editor.css` the editor field, its switches, the split and
+  the preview region; `syntax.css` the `--tok-*` tokens and the `syn-*` classes (§5.7). The
+  ammonia allowlist gains the class `syn-code` on `pre` and the `syn-*` classes of
+  `TokenKind::class` on `span`, and nothing else.
+* **Weakened (v1.2), on purpose:** the exception of UI-3, a region that scrolls sideways inside
+  a page that does not, now also covers the stage tracker at every width and the board's
+  columns from 900 px. Each such region can be focused with the keyboard, has a name, and has
+  the visible hint of UI-3. Everything the tracker shows is also in the stage entries under it,
+  and every column can also be reached below 900 px, where the columns are stacked.
+* **Precompressed assets.** `/static/editor.js` is sent as brotli or gzip as `Accept-Encoding`
+  allows (§5.6); browsers offer brotli only over HTTPS, so a local HTTP dashboard gets gzip.
+* **`data-` attributes (v1.2),** added to those of v1.1 and listed in the module comment of
+  `pages/layout.rs`:
+
+  | Attribute | On | Used by |
+  |---|---|---|
+  | `data-board` | the region of the board's columns (also `data-live`) | `app.js`: drag and drop |
+  | `data-column` | a column's card list; the value is its label, empty for Unsorted | `app.js` |
+  | `data-card`, `data-hash` | a card; the item id and the hash of the version shown | `app.js` |
+  | `data-card-form` | a card's "Move to" form; `app.js` takes `csrf` and `next` from it | `app.js` |
+  | `data-move-message` | the region of the move message and its Undo | `app.js` |
+  | `data-editor` | a `<textarea>` that the editor may enhance | `editor-glue.js` |
+  | `data-preview` | the same textarea: the URL of `POST /preview` for it | `editor-glue.js` |
+  | `data-editor-preview` | the empty, hidden region where its preview goes | `editor-glue.js` |
+  | `data-cancel` | the Cancel link of a form with an editor field | `editor-glue.js` (`:q`) |
+
+* **Drag and drop (D28).** Where the primary pointer is fine, `app.js` makes the cards of
+  `data-board` draggable. A drop between two cards posts the card form with `slot=after` the
+  card above, at the top of a column (or into an empty one) `slot=top`; a drop on the card's own
+  place posts nothing. It posts with `fetch` and `Accept: application/json`, the card marked
+  `aria-busy`. On 200 the card stays where it was dropped with the new `data-hash`, the move
+  message of §10.2 with Undo appears in `data-move-message` (built from `CardAnswer`), and the
+  live regions are fetched again. On any other answer the board region is fetched again and
+  the message says "The card was not moved", with "it changed elsewhere" for a 409. Undo posts
+  its form the same way. Keyboard and touch users move cards with "Move to"; a drag never
+  starts on a link or button inside the card.
+* **Editor field.** `layout::editor_field` writes a wrapper `editor-field` with the `<label>`,
+  the `<textarea>` (the field's `name`, at least `rows` rows, monospace, `data-editor`, and
+  `data-preview="/preview"` or `"/preview?item=ID"` when it has a preview) and, with a preview,
+  an empty `<div data-editor-preview hidden>` styled as rendered Markdown. A form with an editor
+  field has `data-draft` and a Cancel link with `data-cancel`. Without JavaScript this is the
+  whole field: a textarea in a form.
+* **Editor (D35).** A page with an editor field also loads `/static/editor-glue.js` (`defer`);
+  no other page does. For each `textarea[data-editor]` the glue adds, before the field, three
+  switches, `<button aria-pressed>`: "Editor", "Vim" (shown while the editor is on) and
+  "Preview" (when the textarea has `data-preview`).
+  * **Defaults.** Where `(pointer: fine)` matches: editor, vim and preview on. Elsewhere: the
+    plain textarea, vim off, preview on. The browser keeps each choice in `localStorage` under
+    `noted.editor.rich`, `noted.editor.vim` and `noted.editor.preview` (`"on"` or `"off"`); a
+    kept choice wins over the default. Without `localStorage` the defaults hold and the
+    switches act on the page only.
+  * **Mount.** With the editor on, the glue loads `/static/editor.js` once (a `<script src>` it
+    adds) and calls `NotedEditor.mount(textarea, {vim, onSave, onQuit})`. The bundle hides the
+    textarea, puts a host element after it, attaches an open shadow root and mounts CodeMirror
+    in it with its styles as an adopted `CSSStyleSheet`, so that no `<style>` element and no
+    style attribute needs the CSP to allow it. It returns `{setVim(on), destroy(), focus()}`.
+    Each change writes the whole text into the textarea and fires `input` on it, so the form
+    always submits what is shown and `app.js` sees a draft. Turning the editor off calls
+    `destroy()`, shows the textarea with the same text and keeps the focus. When the bundle
+    cannot be loaded or mounted, the textarea stays and the switch reads "Editor not loaded".
+  * **Look.** Markdown, fenced code in its language (the bundle's 16 languages; others plain),
+    lines wrapped, no line numbers, the textarea's font: monospace 14 px, 16 px where the
+    pointer is coarse. At least as high as the textarea's rows, it grows with the text up to
+    70 % of the window's height and then scrolls. Every colour is a `var(--…)` of `base.css` or
+    a `--tok-*` of `syntax.css`, so the editor, the preview and the saved page share one
+    palette in light and dark (D32).
+  * **Keys.** With vim on: the keys of `@replit/codemirror-vim`, and `:w` saves the form (it
+    submits it with its Save button), `:wq` and `:x` do the same (a save leaves the page),
+    `:q` follows `data-cancel` when the text equals the textarea's first value and otherwise
+    says "unsaved changes · :w saves · :q! discards" in vim's command line, and `:q!` follows
+    `data-cancel`. With vim on, `Esc` stays in the editor and never reaches the page. With vim
+    on or off, `Ctrl-S` and `⌘-S` save the form.
+  * **Live preview.** With preview on, the glue posts to the textarea's `data-preview` URL
+    250 ms after the last change and when the page opens: `csrf` from the form, the text as
+    `body`, and `escaped_body` when the form has it set. It aborts the request before it
+    (`AbortController`) and puts the answer into `data-editor-preview`. A failed request keeps
+    the last preview and adds "Preview not updated", muted. From 900 px the text and the
+    preview are side by side, each half the width; below, "Write" and "Preview" choose which
+    one is shown. The preview follows the text's scroll in proportion. With preview off the
+    region is hidden and nothing is posted.
+  * **Bytes.** The textarea is the form field, with the editor or without, so the server sees
+    what v1.1 saw. The browser sends line breaks as CR LF; the server's `lf()` turns them into
+    LF, and a form whose text after `lf()` equals `lf()` of the stored text leaves that text out
+    of the write. So a save of the title, the labels or the due date keeps CR LF, a lone CR, a
+    missing final newline and NUL in the body, and a stage text or resource note that was not
+    changed is not written. A changed text is stored with LF only (§4.2, README). A body with NUL
+    uses the `\0` form of v1.1 in the textarea and in the editor.
+  * **Safari.** The shadow-root mount was checked in Chrome and Firefox only. The owner checks
+    it in Safari on macOS and on an iPhone before the release (Q13); if it fails there, the
+    fallback of D35 (a light-DOM mount with a nonce per response) is built.
 
 ---------------------------------------------------------------------------------------------------
 
