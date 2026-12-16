@@ -300,7 +300,8 @@ pub fn set_columns(
 }
 #[derive(Default)]
 struct InitScan {
-    unplaced: BTreeMap<ItemId, (Item, Hash)>,
+    index: Index,
+    unplaced: BTreeMap<ItemId, Item>,
     tails: BTreeMap<String, PosKey>,
     versions: BTreeMap<DocPath, Hash>,
 }
@@ -327,22 +328,22 @@ impl InitScan {
                 continue;
             }
             scan.versions.insert(path, hash);
-            if item.kind != Kind::Todo {
-                continue;
-            }
-            let Some(todo) = &item.todo else {
-                continue;
-            };
-            if let Some(column) = columns.iter().find(|c| item.tags.contains(c)) {
-                if let Some(rank) = &todo.rank
-                    && scan.tails.get(column).is_none_or(|tail| tail < rank)
-                {
-                    scan.tails.insert(column.clone(), rank.clone());
+            if item.kind == Kind::Todo
+                && let Some(todo) = &item.todo
+            {
+                if let Some(column) = columns.iter().find(|c| item.tags.contains(c)) {
+                    if let Some(rank) = &todo.rank
+                        && scan.tails.get(column).is_none_or(|tail| tail < rank)
+                    {
+                        scan.tails.insert(column.clone(), rank.clone());
+                    }
+                } else if todo.derived_state() != TodoState::Cancelled {
+                    scan.unplaced.insert(item.id, item.clone());
                 }
-            } else if todo.derived_state() != TodoState::Cancelled {
-                scan.unplaced.insert(item.id, (item, hash));
             }
+            scan.index.insert(item, hash);
         }
+        scan.index = scan.index.finish();
         Ok(scan)
     }
 }
@@ -352,38 +353,22 @@ fn plan_init(
     mut cfg: StoreConfig,
     config: Hash,
     actor: &str,
-) -> Result<Option<Vec<BatchDoc>>, OpError> {
+) -> Result<Vec<BatchDoc>, OpError> {
     let mut docs = vec![initial_columns(&mut cfg, config)?];
     let columns = &cfg.board.columns;
     let mut scan = InitScan::collect(store, columns)?;
-    // The tree's treatment of missing parents and cycles belongs to the index.
-    // Use it only for ordering and work state, with the carrier versions of the scan.
-    if scan.unplaced.is_empty() {
-        docs.extend(scan.versions.into_iter().map(|(p, h)| dependency(p, h)));
-        return Ok(Some(docs));
-    }
-    let index = Index::build(store)?;
-    let entries = index.entries();
-    if scan.versions.len() != entries.len()
-        || entries
-            .iter()
-            .any(|e| scan.versions.get(&DocPath::item(&e.id)) != Some(&e.hash))
-    {
-        return Ok(None);
-    }
-    let order = index.todos(&TodoFilter {
+    let order = scan.index.todos(&TodoFilter {
         view: TodoView::All,
         sort: TodoSort::Tree,
         ..TodoFilter::default()
     });
+    let mut read = store.doc_reader(true);
     for id in order {
-        let Some((old, hash)) = scan.unplaced.remove(&id) else {
+        let Some(old) = scan.unplaced.remove(&id) else {
             continue;
         };
-        let Some(e) = index.get(&id).filter(|e| e.hash == hash) else {
-            return Ok(None);
-        };
-        let column = match work_state(e) {
+        let entry = scan.index.get(&id).ok_or(OpError::NotFound(id))?;
+        let column = match work_state(entry) {
             Some(WorkState::NotStarted) => "todo",
             Some(WorkState::InProgress) => "doing",
             Some(WorkState::Blocked) => "blocked",
@@ -407,30 +392,25 @@ fn plan_init(
             scan.tails.insert(column.into(), rank.clone());
         }
         scan.versions.remove(&DocPath::item(&id)); // the item write carries this check
-        docs.extend(prepare(
-            store,
+        docs.extend(prepare_with_reader(
+            &mut read,
             &mut item,
-            Some((&old, hash)),
+            Some((&old, entry.hash)),
             vec![],
             actor,
             None,
         )?);
     }
-    if !scan.unplaced.is_empty() {
-        return Ok(None);
-    }
     docs.extend(scan.versions.into_iter().map(|(p, h)| dependency(p, h)));
     check_promotion(&cfg, &docs)?;
-    Ok(Some(docs))
+    Ok(docs)
 }
 
 /// Initializes the board and places eligible cards.
 pub fn board_init(store: &Store, config: &Hash, actor: &str) -> Result<Vec<Change>, OpError> {
     retry_plan(store, DocPath::config(), None, |head, _| {
         let (cfg, marker, _) = checked_config(store, Expect::Hash(*config))?;
-        let Some(docs) = plan_init(store, cfg, *config, actor)? else {
-            return Ok(None);
-        };
+        let docs = plan_init(store, cfg, *config, actor)?;
         match commit(store, Some(head), docs, Some(&marker), actor) {
             Err(StoreError::Stale { path, .. }) if path != DocPath::config() => Ok(None),
             result => Ok(result?),
@@ -605,7 +585,7 @@ mod tests {
         .unwrap();
         let head = store.plan_head().unwrap();
         let (cfg, marker, hash) = checked_config(&store, Expect::Any).unwrap();
-        let docs = plan_init(&store, cfg, hash, "board").unwrap().unwrap();
+        let docs = plan_init(&store, cfg, hash, "board").unwrap();
         let path = DocPath::item(&parent);
         let (mut note, _) = load_item(&store, &parent).unwrap();
         note.position = "00".parse().unwrap();
@@ -627,9 +607,7 @@ mod tests {
         let (cfg, marker, hash) = checked_config(&store, Expect::Any).unwrap();
         for path in [DocPath::item(&id), DocPath::events(&id)] {
             let head = store.plan_head().unwrap();
-            let docs = plan_init(&store, cfg.clone(), hash, "board")
-                .unwrap()
-                .unwrap();
+            let docs = plan_init(&store, cfg.clone(), hash, "board").unwrap();
             let (mut bytes, old) = store.read(&path).unwrap().unwrap();
             bytes.extend(b"\n");
             store
@@ -642,7 +620,7 @@ mod tests {
             assert_eq!(store.preview_snapshot().unwrap(), before);
         }
         let head = store.plan_head().unwrap();
-        let docs = plan_init(&store, cfg, hash, "board").unwrap().unwrap();
+        let docs = plan_init(&store, cfg, hash, "board").unwrap();
         let later = card(&store, "second");
         let before = store.preview_snapshot().unwrap();
         assert!(
