@@ -35,6 +35,11 @@ impl DocState {
         }
         let text = line.strip_suffix('\r').unwrap_or(line);
         let content = text.trim_start_matches([' ', '>']);
+        let content = if self.fence.is_none() {
+            skip_list_marker(content)
+        } else {
+            content
+        };
         let delimiter = content
             .chars()
             .next()
@@ -69,5 +74,29 @@ impl DocState {
         let mut spans = uniform(text.len(), TokenKind::Mark);
         append(&mut spans, text.len(), line.len(), TokenKind::Plain);
         spans
+    }
+}
+
+fn skip_list_marker(content: &str) -> &str {
+    let rest = if let Some(rest) = content.strip_prefix(['-', '+', '*']) {
+        rest
+    } else {
+        let digits = content
+            .bytes()
+            .take(10)
+            .take_while(u8::is_ascii_digit)
+            .count();
+        if !(1..=9).contains(&digits) {
+            return content;
+        }
+        let Some(rest) = content[digits..].strip_prefix(['.', ')']) else {
+            return content;
+        };
+        rest
+    };
+    if rest.starts_with(' ') {
+        rest.trim_start_matches(' ')
+    } else {
+        content
     }
 }

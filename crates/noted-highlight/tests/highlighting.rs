@@ -194,3 +194,34 @@ fn list_prose() {
         }
     }
 }
+
+#[test]
+fn list_fences() {
+    let mut repeated = DocState::new(4096);
+    let mut md = LineState::new(Lang::markdown(), 4096);
+    for line in ["- - - ```rust", "fn x() {}"] {
+        assert_eq!(repeated.line(line), md.line(line));
+    }
+    for quote in ["", "> "] {
+        for marker in ["-", "+", "*", "1.", "123456789)"] {
+            let mut doc = DocState::new(4096);
+            let original = doc.clone();
+            doc.line(&format!("{quote}{marker} ```rust"));
+            assert!(
+                doc.line(&format!("{quote}  fn x() {{}}"))
+                    .iter()
+                    .any(|s| s.kind == TokenKind::Function),
+                "{quote}{marker}"
+            );
+            doc.line(&format!("{quote}- ```")); // A list marker does not introduce a closer.
+            doc.line(&format!("{quote}  ```"));
+            assert!(doc == original);
+            doc.line("");
+            assert!(
+                !doc.line("fn after() {}")
+                    .iter()
+                    .any(|s| s.kind == TokenKind::Function)
+            );
+        }
+    }
+}
