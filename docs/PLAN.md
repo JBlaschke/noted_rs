@@ -1130,7 +1130,10 @@ wave 4 · After: WP-102a, WP-102b
   stage lock through `graph::check_change`, and one `labels` event for each item whose labels
   changed, so that `set_stage`, `update_item` and `save_edited_item` keep them too.
 * Accept: the case "Schema" of §11 in full: the install refusals with nothing written; the
-  raise in the same batch, and nothing written when `noted.toml` is stale; `raise_schema` on a
+  raise in the same batch, shown through the v1.1 ops and a module test of `raise` on three
+  representative batches (no `noted.toml`, a written one, a `Check`), with exact paths and
+  bytes and no call of an op of WP-107a … c, whose bodies come a wave later (each proves its
+  own first raise), and nothing written when `noted.toml` is stale; `raise_schema` on a
   marker-only and an item-only hand edit of `store-basic`, planned again when the store moved
   and `Stale` after `MAX_PLAN_ATTEMPTS`; the lock for the v1.1 ops; the labels event of
   `update_item` and `save_edited_item` with the exact paths written; a blob description of
@@ -1243,8 +1246,9 @@ wave 5 · After: WP-102c
   §4.3 changes, `set_resource_note`, and `edit_workflow` with stages addressed by `StageKey`
   (ids given on the first edit of needs).
 * Accept: the case WP-107a of §11 "Ops" in full: among others `StageKey::Id` stale when the
-  id is gone and `StageKey::Row` stale when the row's stage changed, and todos made from the
-  template unchanged.
+  id is gone and `StageKey::Row` stale when the row's stage changed, todos made from the
+  template unchanged, and the raise of the first resource note of several lines on a schema 1
+  copy of `store-basic` (exact paths and bytes).
 
 **WP-107b — Ops: labels** · Tier **H** · second review · wave 5 · After: WP-102c
 * Owns: `noted-core/src/ops/labels.rs`, `noted-core/tests/ops_labels.rs` (new)
@@ -1257,7 +1261,8 @@ wave 5 · After: WP-102c
 * Accept: the case WP-107b of §11 "Ops" in full: among others a rename while another writer
   adds a carrier (found by the next plan), a changed config hash (`Stale`, nothing written),
   the head moving on every plan (`Stale` after `MAX_PLAN_ATTEMPTS`), a rename onto a column
-  refused, and both offline outcomes.
+  refused, both offline outcomes, and the raise of the first definition on a schema 1 copy
+  of `store-basic` (one `noted.toml`, exact bytes).
 
 **WP-107c — Ops: the board** · Tier **H** · second review · wave 5 · After: WP-102c, WP-105
 * Owns: `noted-core/src/ops/board.rs`, `noted-core/tests/ops_board.rs` (new)
@@ -1276,7 +1281,9 @@ wave 5 · After: WP-102c
   `before`, nothing written), an anchor that left the column (stale) and one whose text changed (not
   stale), a move from an index behind the head, a `NoRank` of a stale index that the
   current head makes possible, `CardSlot::Rank` restoring a rank
-  exactly, and a closed card moved with its rank unchanged and no anchor checked.
+  exactly, a closed card moved with its rank unchanged and no anchor checked, and the raise
+  by a move of a card that already needs schema 2 on a schema 1 store (its `noted.toml`
+  check made the raise, exact paths and bytes).
 
 **WP-108a — TUI editor core: buffer and history** · Tier **H** · started ahead of the skeleton
 (merged before WP-101a) · After: WP-100 at `c98f404`

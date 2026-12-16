@@ -5614,10 +5614,13 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * `ops::schema::raise`: the first op that writes schema 2 content adds `schema = 2` to the
     same batch; with a stale `noted.toml` it writes nothing (no item, no event, no config);
     `update_item`, `save_edited_item`, `create_item` from a template and `save_workflow` each
-    raise, and so does `set_resource_note` with the first note of several lines on a copy of
-    `store-basic` (not on `store-v12`, which is schema 2 already); `define_label` on a schema 1 store writes one `noted.toml` with the definition and
-    `schema = 2` (no repeated path); `move_card` of a card that already needs schema 2 on a
-    schema 1 store makes its `noted.toml` check the raise;
+    raise on a copy of `store-basic` (exact paths and bytes); a module test of `raise` on
+    three representative batches of a schema 1 store: one without `noted.toml` gets a
+    hash-checked `noted.toml` with only `schema` changed, one that writes `noted.toml` gets
+    `schema = 2` in that same entry (no repeated path), and one that holds `noted.toml` as a
+    `Check` gets that check turned into a write with the same hash. WP-102c calls no op of
+    WP-107a … c (their bodies come a wave later); the first use of each of those ops is
+    tested by its own package under "Ops" below;
   * `Store::init` gives a schema 1 store whose `noted.toml` equals the bytes of
     `StoreConfig::new`, and a v1.2 op that writes no schema 2 content leaves it schema 1;
   * the lock in the shared write path: `set_stage` and `save_edited_item` that start a waiting
@@ -5736,6 +5739,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     `set_resource_note` store the three note forms; `edit_workflow` gives ids on the first
     `needs`, addresses a stage by `StageKey::Id` (stale when the id is gone) and by
     `StageKey::Row` (stale when the row's stage changed), and leaves todos unchanged (D8);
+    `set_resource_note` with the first note of several lines on a copy of `store-basic` (not
+    on `store-v12`, which is schema 2 already) writes the item and `noted.toml` with
+    `schema = 2` in one batch (exact paths and bytes);
   * WP-107b: `set_labels`, `define_label` (no colour, `--color none`), `rename_label` and
     `delete_label`: one `labels` event per item whose labels changed; a rename onto a column
     name or the same name is refused; rename and delete change every carrier present at run
@@ -5745,7 +5751,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     moving on every plan, `Stale` after `MAX_PLAN_ATTEMPTS` plans and nothing written; the
     visitor of the scan calls nothing that takes the store lock; the offline outcomes of §7.3 (rename against
     a new carrier, delete against a changed definition); `define_label` refuses more than its
-    limits;
+    limits; `define_label` on a schema 1 copy of `store-basic` writes one `noted.toml` with
+    the definition and `schema = 2` (one path, exact bytes);
   * WP-107c: `move_card` writes the item and, when its labels changed, its event log, and
     nothing else (exact paths; a reorder in one column writes no event); no stage and no state
     change; it refuses a note and a label that is not a column; a closed card (T7 cancelled,
@@ -5769,6 +5776,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     and a card `id2 > id1` moved to `Top` and to `Before(id1)`: `NoRank { before: None,
     after: Some(id1) }`, and neither card nor any event log is written; after `id1` is moved
     to `End` the same drop fits; `CardSlot::Rank` restores a rank exactly (Undo);
+    `move_card` of a card that already needs schema 2 (a need written by hand) on a schema 1
+    copy of `store-basic` writes the item and `noted.toml`, its check turned into the raise
+    (exact paths and bytes), and raises it once;
     `set_columns` refuses more than its limits and a stale config hash; `board_init` on
     `store-basic` places every open todo by its work state, refuses a stale config hash, and a
     second run writes nothing.
