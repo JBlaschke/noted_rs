@@ -471,7 +471,9 @@ fn rebuild(state: &mut State) {
     } else {
         crate::app::body_area(state).width
     };
-    let rows = rows(state, detail, width);
+    // Rebuilding selection in update must not consult a clock.
+    let mut budget = noted_highlight::Budget::bytes(noted_core::limits::HIGHLIGHT_MAX_BYTES);
+    let rows = rows(state, detail, width, &mut budget);
     let cursor = selected_row(&state.item, &rows);
     state.item.return_to = None;
     state.item.rows = rows;
@@ -499,7 +501,12 @@ fn selected_row(item: &ItemState, rows: &[Row]) -> usize {
         .unwrap_or_default()
 }
 
-fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
+fn rows(
+    state: &State,
+    detail: &ItemDetail,
+    width: u16,
+    budget: &mut noted_highlight::Budget,
+) -> Vec<Row> {
     let item = &detail.item;
     let index = &state.shared.index;
     let theme = &state.shared.theme;
@@ -633,7 +640,7 @@ fn rows(state: &State, detail: &ItemDetail, width: u16) -> Vec<Row> {
             index,
             theme,
             width.saturating_sub(2),
-            &mut state.shared.budget(),
+            budget,
         )
         .into_iter()
         .enumerate()
@@ -746,7 +753,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let (rows, cursor) = if item.width == area.width {
         (&item.rows, item.cursor)
     } else {
-        resized = rows(state, detail, area.width.max(1));
+        resized = rows(state, detail, area.width.max(1), &mut state.shared.budget());
         (&resized, selected_row(item, &resized))
     };
     let start = (cursor + 1).saturating_sub(area.height.into());

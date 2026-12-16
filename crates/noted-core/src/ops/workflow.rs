@@ -3,6 +3,7 @@
 
 use super::*;
 
+/// Applies a single edit to the observed workflow.
 pub fn edit_workflow(
     store: &Store,
     slug: &str,

@@ -5,17 +5,19 @@
 //! saw (`Entry::hash`); a doc that changed since gives `OpError::Store(StoreError::Stale)` and
 //! changes nothing. The `Change` an op returns is the one of the item file.
 
-mod schema;
-pub use schema::{load_config, raise_schema};
-mod stages;
-pub use stages::{edit_stages, set_resource_note};
-mod workflow;
-pub use workflow::edit_workflow;
-mod labels;
-pub use labels::{define_label, delete_label, rename_label, set_labels};
 mod board;
-use crate::position::PosKey;
+mod labels;
+mod schema;
+mod stages;
+mod workflow;
+
 pub use board::{board_init, move_card, set_columns};
+pub use labels::{define_label, delete_label, rename_label, set_labels};
+pub use schema::{load_config, raise_schema};
+pub use stages::{edit_stages, set_resource_note};
+pub use workflow::edit_workflow;
+
+use crate::position::PosKey;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::events::{Event, EventKind};
@@ -1198,6 +1200,7 @@ pub fn save_workflow(
         .ok_or_else(|| StoreError::Io(std::io::Error::other("missing workflow change")).into())
 }
 
+/// The requested position of a card in its destination column.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CardSlot {
     Top,
@@ -1206,11 +1209,13 @@ pub enum CardSlot {
     After(ItemId),
     Rank(Option<PosKey>),
 }
+/// A workflow stage addressed by stable id or observed row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StageKey {
     Id(String),
     Row(usize),
 }
+/// A change to one workflow’s stage list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkflowEdit {
     Add {

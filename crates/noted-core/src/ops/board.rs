@@ -4,6 +4,7 @@
 use super::*;
 
 // The contract carries every version and placement input explicitly.
+/// Moves a card against the versions observed on the board.
 #[allow(clippy::too_many_arguments)]
 pub fn move_card(
     store: &Store,
@@ -18,6 +19,7 @@ pub fn move_card(
 ) -> Result<Change, OpError> {
     todo!()
 }
+/// Replaces the configured board columns.
 pub fn set_columns(
     store: &Store,
     columns: &[String],
@@ -26,6 +28,7 @@ pub fn set_columns(
 ) -> Result<Change, OpError> {
     todo!()
 }
+/// Initializes the board and places eligible cards.
 pub fn board_init(store: &Store, config: &Hash, actor: &str) -> Result<Vec<Change>, OpError> {
     todo!()
 }

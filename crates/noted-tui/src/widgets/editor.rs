@@ -11,6 +11,7 @@ use ratatui::{
     layout::{Position, Rect},
 };
 use std::cell::RefCell;
+/// Draws the editor and returns the visible cursor cell.
 pub fn draw(
     editor: &Editor,
     cache: &RefCell<HighlightCache>,

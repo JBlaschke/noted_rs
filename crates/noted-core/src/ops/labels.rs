@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::label::LabelDef;
+/// Adds and removes labels on one item.
 pub fn set_labels(
     store: &Store,
     id: &ItemId,
@@ -13,6 +14,7 @@ pub fn set_labels(
 ) -> Result<Change, OpError> {
     todo!()
 }
+/// Creates or updates a label definition.
 pub fn define_label(
     store: &Store,
     name: &str,
@@ -22,6 +24,7 @@ pub fn define_label(
 ) -> Result<Change, OpError> {
     todo!()
 }
+/// Renames a label in its definition, columns and carriers.
 pub fn rename_label(
     store: &Store,
     from: &str,
@@ -31,6 +34,7 @@ pub fn rename_label(
 ) -> Result<Vec<Change>, OpError> {
     todo!()
 }
+/// Removes a label from its definition, columns and carriers.
 pub fn delete_label(
     store: &Store,
     name: &str,

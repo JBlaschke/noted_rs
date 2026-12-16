@@ -4,6 +4,7 @@
 use crate::theme::Theme;
 use noted_core::{Todo, graph::Layout};
 use ratatui::text::{Line, Span};
+/// Draws the stage layout when it fits the available width.
 pub fn draw_graph(
     todo: &Todo,
     layout: &Layout,
@@ -13,6 +14,7 @@ pub fn draw_graph(
 ) -> Option<Vec<Line<'static>>> {
     todo!()
 }
+/// Describes the prerequisites of a stage.
 pub fn needs_suffix(todo: &Todo, stage: usize, theme: &Theme) -> Option<Span<'static>> {
     todo!()
 }

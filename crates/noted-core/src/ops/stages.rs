@@ -17,7 +17,7 @@ pub fn edit_stages(
             StagesEdit::SetNeeds { .. } => todo!(),
             StagesEdit::Add { name, after } => {
                 let stage = Stage {
-                    // v1.1 adapter: WP-102a replaces this body.
+                    // v1.1 adapter: WP-107a replaces this body.
                     needs: vec![],
                     id: fresh_id(item),
                     name,
@@ -64,6 +64,7 @@ pub fn edit_stages(
     })
 }
 
+/// Replaces the Markdown note on one resource.
 pub fn set_resource_note(
     store: &Store,
     id: &ItemId,

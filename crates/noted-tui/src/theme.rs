@@ -327,15 +327,19 @@ impl Theme {
 }
 
 impl Theme {
+    /// Style of a focused or unfocused panel border.
     pub fn border(&self, _focused: bool) -> Style {
         todo!()
     }
+    /// The border glyphs for this theme.
     pub fn border_set(&self) -> ratatui::symbols::border::Set<'_> {
         todo!()
     }
+    /// The terminal style for a highlighted token.
     pub fn syntax(&self, _kind: noted_highlight::TokenKind) -> Style {
         todo!()
     }
+    /// The terminal style for a label.
     pub fn label(&self, _def: Option<&noted_core::label::LabelDef>) -> Style {
         todo!()
     }

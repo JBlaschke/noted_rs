@@ -3,9 +3,11 @@
 
 use crate::State;
 use ratatui::{Frame, layout::Rect};
+/// Returns the command section height for the available body.
 pub fn height(state: &State, body: u16) -> u16 {
     todo!()
 }
+/// Draws the command section.
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     todo!()
 }

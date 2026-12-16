@@ -1796,12 +1796,14 @@ fn render_frame(state: &State, width: u16, height: u16, draw: fn(&State, &mut Fr
     rows.join("\n")
 }
 
+/// A text field edited independently of an item body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextTarget {
     StageNote { id: ItemId, stage: String },
     ResourceNote { id: ItemId, resource: String },
     StageDescription { slug: String, stage: StageKey },
 }
+/// A workflow and its revision, or the reason it could not be loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowLoaded {
     pub slug: String,
