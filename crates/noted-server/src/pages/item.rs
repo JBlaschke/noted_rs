@@ -776,10 +776,7 @@ fn editor(
         @if let Some(issue) = issue {
             p role="alert" { (&issue.1) }
             @if issue.0 == StatusCode::CONFLICT && let Some((item, _)) = current {
-                section { h2 { "Current version" } p { (&item.title) } p { (item.tags.join(", ")) }
-                    @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
-                    pre { "\n" @if item.body.contains('\0') { (escape_nuls(&item.body)) } @else { (&item.body) } }
-                }
+                (current_version(item, html! {}))
                 h2 { "Submitted draft" }
             }
         }
@@ -1093,13 +1090,24 @@ fn placement(index: &Index, item: &Item, form: &MoveForm) -> Result<Placement, I
         _ => Err(Issue::invalid("invalid move action")),
     }
 }
+fn current_version(item: &Item, attributes: Html) -> Html {
+    html! {
+        section.card {
+            h2 { "Current version" }
+            dl.values {
+                @if !item.title.is_empty() { dt { "Title" } dd { (&item.title) } }
+                @if !item.tags.is_empty() { dt { "Tags" } dd { (item.tags.join(", ")) } }
+                @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { dt { "Due" } dd { (due) } }
+                @if !item.body.is_empty() { dt { "Body" } dd { pre { "\n" @if item.body.contains('\0') { (escape_nuls(&item.body)) } @else { (&item.body) } } } }
+                (attributes)
+            }
+        }
+    }
+}
 fn action_error(issue: &Issue, item: &Item, current: Html, draft: Html) -> Html {
     html! {
         p.errors role="alert" { (&issue.1) }
-        @if issue.0 == StatusCode::CONFLICT { section.card { h2 { "Current version" } h3 { (&item.title) }
-            p { (item.tags.join(", ")) } @if let Some(due) = item.todo.as_ref().and_then(|t| t.due) { p { "Due " (due) } }
-            pre { (&item.body) } (current)
-        } }
+        @if issue.0 == StatusCode::CONFLICT { (current_version(item, current)) }
         (draft) a.btn.secondary href={"/items/" (item.id)} { "Back to item" }
     }
 }
@@ -1123,7 +1131,7 @@ fn save_move(
             Err(e) => e,
         };
     let (item, hash) = load(s, id)?;
-    let current = html! { p { "Parent: " (parent_title(index, &item.parent.map(|p| p.to_string()).unwrap_or_default())) } };
+    let current = html! { dt { "Parent" } dd { (parent_title(index, &item.parent.map(|p| p.to_string()).unwrap_or_default())) } };
     let draft = html! { form.card method="post" action={"/items/" (id) "/move"} {
         (fields(user, hash)) p { "Submitted move: " (&form.action) @if !form.neighbour.is_empty() { " " (parent_title(index,&form.neighbour)) } }
         input type="hidden" name="neighbour" value=(&form.neighbour);

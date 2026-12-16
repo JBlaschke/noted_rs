@@ -399,11 +399,21 @@ async fn authenticated_editor_round_trip_and_stage_tick() {
     let mut stale = edit.clone();
     let body = ops::load_item(&b.store, &id).unwrap().0.body;
     edit.set("title", "current title");
+    edit.set("tags", "onboarding");
     b.submit(&edit, 303).await;
     assert_eq!(ops::load_item(&b.store, &id).unwrap().0.body, body);
     stale.set("body", "submitted body");
     let conflict = document(b.submit(&stale, 409).await).await;
     assert!(conflict.select("section").text().contains("current title"));
+    let values = conflict.select("section.card dl.values");
+    assert!(
+        values
+            .select("dt + dd")
+            .iter()
+            .zip(values.select("dt").iter())
+            .any(|(value, label)| label.text().as_ref() == "Tags"
+                && value.text().as_ref() == "onboarding")
+    );
     assert!(
         !conflict
             .select("main")
@@ -444,6 +454,15 @@ async fn native_metadata_form_keeps_body_bytes_and_accepts_literal_replacement()
     b.submit(&form, 303).await;
     assert_eq!(ops::load_item(&b.store, &id).unwrap().0.body, body);
     let stale = document(b.submit(&form, 409).await).await;
+    let current = stale.select("section.card:has(dl.values)");
+    assert!(current.exists());
+    assert!(
+        !current
+            .select("dt")
+            .iter()
+            .any(|label| label.text().as_ref() == "Tags")
+    );
+    assert!(!current.select(":empty").exists());
     assert_eq!(
         stale.select("section pre").text().as_ref(),
         "\nleft\\0right\nnext\nlast\\\\0�"
