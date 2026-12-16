@@ -5404,7 +5404,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   of v1.1 ops and direct writes, `Index::apply` equals `Index::build` in these fields.
 * **Merge** (WP-106a; `noted-core/tests/merge_{docs,items,laws}.rs`): every row of the case
   table of §7.3 with its exact result bytes, conflict keys and parked bytes; `needs` as sets
-  (A→B→A with a dangling need: the kept cycle); a stage note by lines; `[board] columns` by the
+  (A→B→A with a dangling need: the kept cycle; `["b", "b"]` on a side changed alone stays as
+  it is, and written once where both sides changed that stage's `needs`); a stage note by lines; `[board] columns` by the
   list rule (additions on both sides, a removal on either, a one-sided reorder taken, both
   reordering to the same order: that order and no conflict, both reordering differently: the
   remote order and a conflict); `schema` the higher of two; a `noted.toml`
