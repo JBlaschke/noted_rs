@@ -114,29 +114,39 @@ fn long_chain_uses_no_recursive_graph_walk() {
 
 #[test]
 fn t3_damage_can_be_repaired_independently_and_in_sequence() {
+    let (drain, reinstall, test) = ("s40001", "s40002", "s40003");
     let original = Todo::new(
         None,
         vec![
-            stage("Drain", Done, &["zzzzzz"]),
-            stage("Reinstall", InProgress, &["Test"]),
-            stage("Test", NotStarted, &["Reinstall"]),
+            Stage {
+                name: "Drain".into(),
+                ..stage(drain, Done, &["zzzzzz"])
+            },
+            Stage {
+                name: "Reinstall".into(),
+                ..stage(reinstall, InProgress, &[test])
+            },
+            Stage {
+                name: "Test".into(),
+                ..stage(test, NotStarted, &[reinstall])
+            },
         ],
     );
     let dangling = Diagnostic::DanglingNeed {
-        stage: "Drain".into(),
+        stage: drain.into(),
         need: "zzzzzz".into(),
     };
     let started = Diagnostic::StartedWhileWaiting {
-        stage: "Reinstall".into(),
+        stage: reinstall.into(),
     };
     let cycle = Diagnostic::Cycle {
-        stages: vec!["Reinstall".into(), "Test".into()],
+        stages: vec![reinstall.into(), test.into()],
     };
     assert_eq!(
         diagnose(&original),
         [dangling.clone(), started.clone(), cycle.clone()]
     );
-    assert_eq!(original.next_stage(), original.stage("Reinstall"));
+    assert_eq!(original.next_stage(), original.stage(reinstall));
     assert!(original.is_active());
     assert!(!original.is_blocked());
     assert_eq!(
@@ -149,7 +159,7 @@ fn t3_damage_can_be_repaired_independently_and_in_sequence() {
         }
     );
     let mut reordered = original.clone();
-    reordered.stages.reverse();
+    reordered.stages.rotate_left(1);
     reordered.stages[1].name = "renamed".into();
     assert_eq!(check_change(Some(&original), &original), Ok(()));
     assert_eq!(check_change(Some(&original), &reordered), Ok(()));
