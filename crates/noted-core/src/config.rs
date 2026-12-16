@@ -806,6 +806,20 @@ mod tests {
     }
 
     #[test]
+    fn ui_vim_is_optional_in_both_config_files() {
+        for value in [None, Some(false), Some(true)] {
+            let ui = value
+                .map(|vim| format!("[ui]\nvim = {vim}\n"))
+                .unwrap_or_default();
+            assert_eq!(UserConfig::parse(ui.as_bytes()).unwrap().ui.vim, value);
+            let bytes = format!("device = \"fixture\"\n{ui}");
+            let local = LocalConfig::parse(bytes.as_bytes()).unwrap();
+            assert_eq!(local.ui.vim, value);
+            assert_eq!(LocalConfig::parse(&local.to_bytes()).unwrap(), local);
+        }
+    }
+
+    #[test]
     fn spec_local_example_parses() {
         let config = LocalConfig::parse(design_example(LOCAL_EXAMPLE)).expect("parses");
         assert_eq!(config.device, "laptop");

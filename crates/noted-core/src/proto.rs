@@ -85,6 +85,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn info_without_max_schema_means_schema_one() {
+        let old = serde_json::json!({ "protocol": 1, "store_id": ItemId::from_parts(0, 1),
+            "name": "fixture", "schema": 1, "seq": 0, "version": "old" });
+        let info: Info = serde_json::from_value(old).unwrap();
+        assert_eq!(info.max_schema, 1);
+    }
+
+    #[test]
     fn current_round_trips_missing_null_and_hash() {
         for current in [None, Some(None), Some(Some(Hash::of(b"doc")))] {
             let body = ErrorBody {

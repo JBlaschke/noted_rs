@@ -380,3 +380,67 @@ fn no_color_follows_nonempty_environment() {
         disabled
     );
 }
+
+#[test]
+fn skeleton_views_offer_their_bound_actions_and_draw_without_effects() {
+    use ViewId::*;
+    use noted_tui::{
+        app,
+        keymap::{self, Action, Scope},
+        views,
+    };
+    let (mut state, _store, _dir) = common::fixture("store-basic");
+    assert_eq!(
+        ViewId::ALL,
+        [
+            Tree, Todos, Board, Item, Editor, Search, Workflows, Sync, Help
+        ]
+    );
+    for view in ViewId::ALL {
+        state.view = view;
+        let offers: fn(&State, Action) -> bool = match view {
+            Tree => views::tree::offers,
+            Todos => views::todos::offers,
+            Board => views::board::offers,
+            Item => views::item::offers,
+            Editor => views::editor::offers,
+            Search => views::search::offers,
+            Workflows => views::workflows::offers,
+            Sync => views::sync::offers,
+            Help => views::help::offers,
+        };
+        for action in keymap::BINDINGS.iter().map(|binding| binding.action) {
+            let bound = keymap::bindings_for(view)
+                .iter()
+                .any(|b| b.action == action && matches!(b.scope, Scope::Views(_)));
+            assert_eq!(offers(&state, action), bound, "{view:?}: {action:?}");
+        }
+        let legacy: Vec<_> = keymap::available(&state)
+            .into_iter()
+            .map(|(binding, _)| binding)
+            .collect();
+        assert_eq!(app::available(&state), legacy);
+        if matches!(view, Board | Workflows) {
+            assert!(noted_tui::update(&mut state, key(KeyCode::Char('j'))).is_empty());
+            assert!(
+                app::render_to_string(&state, 80, 24)
+                    .lines()
+                    .any(|line| line.trim() == format!("{view:?}"))
+            );
+        }
+    }
+}
+
+#[test]
+fn snapshot_keeps_observed_config_hash_and_test_budgets_are_byte_bounded() {
+    use noted_core::{DocPath, limits::HIGHLIGHT_MAX_BYTES};
+    let (state, store, _dir) = common::fixture("store-basic");
+    let (_, hash) = store.read(&DocPath::config()).unwrap().unwrap();
+    assert_eq!(state.shared.config_hash, hash);
+    assert_eq!(state.shared.config, store.config().unwrap());
+    assert!(!state.shared.timed && !state.shared.vim);
+    for mut budget in [state.shared.budget(), state.shared.step_budget()] {
+        assert!(budget.take(HIGHLIGHT_MAX_BYTES));
+        assert!(!budget.take(1));
+    }
+}
