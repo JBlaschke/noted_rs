@@ -462,19 +462,21 @@ pub fn object(buffer: &Buffer, at: Pos, object: TextObject) -> Option<Range> {
         TextObject::InnerWord | TextObject::AWord => {
             let kind = class(text[at.col..].chars().next()?);
             let mut left = text[..at.col].trim_end_matches(|c| class(c) == kind).len();
-            let mut rest = text[at.col..].trim_start_matches(|c| class(c) == kind);
+            let rest = text[at.col..].trim_start_matches(|c| class(c) == kind);
+            let mut end = pos(at.line, text.len() - rest.len());
             if object == TextObject::AWord {
                 if kind == Class::Blank {
-                    if let Some(c) = rest.chars().next() {
-                        rest = rest.trim_start_matches(|next| class(next) == class(c));
+                    end = word(buffer, at, Motion::WordNext);
+                    if let Some(c) = buffer.line(end.line)[end.col..].chars().next() {
+                        end = skip(buffer, end, forward, class(c));
                     }
                 } else if rest.starts_with(char::is_whitespace) {
-                    rest = rest.trim_start();
+                    end.col = text.len() - rest.trim_start().len();
                 } else {
                     left = text[..left].trim_end().len();
                 }
             }
-            (pos(at.line, left), pos(at.line, text.len() - rest.len()))
+            (pos(at.line, left), end)
         }
         TextObject::InnerQuote(c) => {
             let (left, right) = quote(text, at.col, c)?;
@@ -743,6 +745,8 @@ mod tests {
             ("a b", pos(0, 1), InnerWord, Some(" ")),
             ("a  b", pos(0, 2), InnerWord, Some("  ")),
             ("a  b", pos(0, 2), AWord, Some("  b")),
+            ("a  \n  b c", pos(0, 1), AWord, Some("  \n  b")),
+            ("a  \n\nb", pos(0, 1), AWord, Some("  \n")),
             ("foo bar", pos(0, 4), AWord, Some(" bar")),
             ("", pos(0, 0), InnerWord, None),
             ("xax", pos(0, 1), InnerQuote('x'), None),
