@@ -45,7 +45,9 @@ pub(super) fn raise(
     observed: Option<&[u8]>,
 ) -> Result<(), OpError> {
     plan_raise(store, docs, observed)?;
-    if let Some(doc) = docs.iter().find(|d| d.path == DocPath::config())
+    if let Some(doc) = docs
+        .iter()
+        .find(|d| d.path.kind() == crate::DocKind::Config)
         && let BatchAction::Write(bytes) = &doc.action
     {
         use crate::limits::{MAX_BOARD_COLUMNS, MAX_LABELS};
@@ -147,6 +149,155 @@ pub fn raise_schema(store: &Store, actor: &str) -> Result<Option<Change>, OpErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::limits::{MAX_BOARD_COLUMNS, MAX_LABELS};
+
+    fn copied_store() -> (tempfile::TempDir, Store) {
+        use std::{fs, path::Path};
+        fn copy(src: &Path, dst: &Path) {
+            for entry in fs::read_dir(src).unwrap() {
+                let entry = entry.unwrap();
+                let dest = dst.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    fs::create_dir(&dest).unwrap();
+                    copy(&entry.path(), &dest);
+                } else {
+                    fs::copy(entry.path(), dest).unwrap();
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        copy(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/store-v12"),
+            dir.path(),
+        );
+        let store = Store::open(dir.path()).unwrap();
+        (dir, store)
+    }
+
+    fn at_limits(store: &Store) -> StoreConfig {
+        let mut config = store.config().unwrap();
+        config.labels = (0..MAX_LABELS)
+            .map(|i| (format!("label{i}"), Default::default()))
+            .collect();
+        config.board.columns = (0..MAX_BOARD_COLUMNS)
+            .map(|i| format!("label{i}"))
+            .collect();
+        config
+    }
+
+    #[test]
+    fn item_workflow_and_doctor_promotions_refuse_over_limit_markers_atomically() {
+        let (_dir, store) = copied_store();
+        let path = DocPath::config();
+        let id = "01M8RQKSEG0000000000000002".parse().unwrap();
+        let (mut item, hash) = load_item(&store, &id).unwrap();
+        item.tags.push("extra".into());
+        let (workflow, _) = load_workflow(&store, "onboarding").unwrap().unwrap();
+        for key in ["labels", "board.columns"] {
+            let mut config = at_limits(&store);
+            config.schema = crate::config::MIN_SCHEMA;
+            if key == "labels" {
+                config.labels.insert("extra".into(), Default::default());
+            } else {
+                config.board.columns.push("extra".into());
+            }
+            let bytes = config.to_bytes();
+            std::fs::write(store.dir().join(path.as_str()), &bytes).unwrap();
+            let before = store.preview_snapshot().unwrap();
+            let checked_marker = dependency(path.clone(), Hash::of(&bytes));
+            let proposed_workflow = write_doc(
+                DocPath::workflow("copy").unwrap(),
+                None,
+                workflow.to_bytes(),
+            )
+            .unwrap();
+            for error in [
+                update_item(
+                    &store,
+                    &id,
+                    ItemPatch {
+                        tags: Some(item.tags.clone()),
+                        ..Default::default()
+                    },
+                    Expect::Hash(hash),
+                    "test",
+                )
+                .unwrap_err(),
+                save_edited_item(&store, &id, &item.to_bytes(), hash, "test").unwrap_err(),
+                save_workflow(&store, "copy", &workflow, Expect::Absent, "test").unwrap_err(),
+                raise_schema(&store, "test").unwrap_err(),
+                commit(
+                    &store,
+                    None,
+                    vec![checked_marker, proposed_workflow],
+                    Some(&bytes),
+                    "test",
+                )
+                .unwrap_err(),
+            ] {
+                assert!(
+                    matches!(error,OpError::Invalid(problems) if problems.len()==1 && problems[0].key==key)
+                );
+            }
+            assert_eq!(store.preview_snapshot().unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn marker_checks_tolerate_excess_but_explicit_writes_must_repair_it() {
+        let (_dir, store) = copied_store();
+        let path = DocPath::config();
+        let bounded = at_limits(&store);
+        let mut excess = bounded.clone();
+        excess.labels.insert("extra".into(), Default::default());
+        excess.board.columns.push("extra".into());
+        let bytes = excess.to_bytes();
+        let hash = Hash::of(&bytes);
+        store.write(&path, &bytes, Expect::Any, "transfer").unwrap();
+        let id = "01M8RQKSEG0000000000000002".parse().unwrap();
+        let mut expected = store.preview_snapshot().unwrap();
+        let change = update_item(
+            &store,
+            &id,
+            ItemPatch {
+                title: Some("new title".into()),
+                ..Default::default()
+            },
+            Expect::Hash(expected.docs[&DocPath::item(&id)]),
+            "test",
+        )
+        .unwrap();
+        expected.docs.insert(change.path, change.hash.unwrap());
+        expected.head += 1;
+        commit(
+            &store,
+            None,
+            vec![dependency(path.clone(), hash)],
+            Some(&bytes),
+            "test",
+        )
+        .unwrap();
+        assert_eq!(raise_schema(&store, "test").unwrap(), None);
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+        let rewrite = |config: &StoreConfig| {
+            commit(
+                &store,
+                None,
+                vec![write_doc(path.clone(), Some(hash), config.to_bytes()).unwrap()],
+                None,
+                "test",
+            )
+        };
+        excess.name = "rename".into();
+        assert!(matches!(rewrite(&excess),Err(OpError::Invalid(p)) if p[0].key=="labels"));
+        excess.labels = bounded.labels.clone();
+        assert!(matches!(rewrite(&excess),Err(OpError::Invalid(p)) if p[0].key=="board.columns"));
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+        rewrite(&bounded).unwrap().unwrap();
+        expected.docs.insert(path, Hash::of(&bounded.to_bytes()));
+        expected.head += 1;
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+    }
 
     #[test]
     fn schema_two_keeps_an_explicit_marker_precondition() {
