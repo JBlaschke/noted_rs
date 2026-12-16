@@ -126,14 +126,25 @@ impl Run<'_> {
         // Even a match that cannot be attributed (e.g. its precondition no longer holds)
         // can be displaced by a normal merge and push. Preserve it without changing §7.2.
         self.preserve_match(path, bytes)?;
-        Ok(attempts.iter().any(|a| {
-            a.store_id == self.state.store_id
-                && a.expected == self.base_hash(path)
-                && a.target == hash
-                && a.position.as_ref().is_some_and(|(url, since)| {
-                    *url == self.state.remote && seq.is_some_and(|n| n > *since)
-                })
-        }))
+        Ok(self
+            .confirmation_cursor(path, hash)
+            .is_some_and(|since| seq.is_some_and(|n| n > since)))
+    }
+
+    // A journal revision after this cursor, on this timeline, can confirm the target.
+    pub(super) fn confirmation_cursor(&self, path: &DocPath, hash: Option<Hash>) -> Option<u64> {
+        self.waiting
+            .get(path)?
+            .iter()
+            .filter_map(|attempt| {
+                let (url, since) = attempt.position.as_ref()?;
+                (attempt.store_id == self.state.store_id
+                    && attempt.expected == self.base_hash(path)
+                    && attempt.target == hash
+                    && *url == self.state.remote)
+                    .then_some(*since)
+            })
+            .min()
     }
 
     pub(super) fn at_risk(&self, path: &DocPath, remote: Option<Hash>) -> bool {

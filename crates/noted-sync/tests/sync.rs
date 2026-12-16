@@ -502,6 +502,179 @@ fn recorded(remote: &HttpRemote) -> Probe<'_> {
     Probe::new(remote, |_, _, _| Ok(()))
 }
 
+#[test]
+fn every_http_remote_request_carries_one_decimal_schema_header() {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let remote =
+        HttpRemote::new(&format!("http://{}", listener.local_addr().unwrap()), None).unwrap();
+    let server = std::thread::spawn(move || {
+        for method in ["GET", "GET", "GET", "PUT", "DELETE", "HEAD", "GET", "PUT"] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut head).unwrap(), 0);
+            }
+            let head = head.to_ascii_lowercase();
+            assert!(head.starts_with(&format!("{} /api/v1/", method.to_ascii_lowercase())));
+            assert_eq!(
+                head.lines()
+                    .filter(|l| l.starts_with("noted-schema:"))
+                    .collect::<Vec<_>>(),
+                ["noted-schema: 2"]
+            );
+            socket
+                .write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                )
+                .unwrap();
+        }
+    });
+    let p = DocPath::config();
+    let hash = Hash::of(b"");
+    let errors = [
+        remote.info().unwrap_err(),
+        remote.changes(0, 1).unwrap_err(),
+        remote.get_doc(&p).unwrap_err(),
+        remote.put_doc(&p, b"", Expect::Absent).unwrap_err(),
+        remote.delete_doc(&p, Expect::Hash(hash)).unwrap_err(),
+        remote.has_blob(&hash).unwrap_err(),
+        remote.get_blob(&hash, &mut Vec::new()).unwrap_err(),
+        remote.put_blob(&hash, &mut b"".as_slice(), 0).unwrap_err(),
+    ];
+    assert!(
+        errors
+            .iter()
+            .all(|err| matches!(err, RemoteError::Unauthorized))
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn split_edits_refused_at_preflight_compare_server_bytes_not_the_merge() {
+    let site = Site::fixture("store-basic");
+    let laptop = site.clone("laptop");
+    let p = archived_todo();
+    let mut phone = Item::parse(&bytes(&site.server, &p)).unwrap();
+    phone.title = "phone title".into();
+    write(&site.server, &p, &phone.to_bytes());
+    let mut draft = multiline_todo(&laptop);
+    draft.title = "laptop title".into(); // A merge that would also park this draft.
+    let draft = draft.to_bytes();
+    let before = tree(laptop.dir());
+    let probe = Probe::new(&site.remote, |call, _, after| {
+        if after && *call == Call::Get(p.clone()) {
+            fs::write(laptop.dir().join(p.as_str()), &draft).unwrap();
+        }
+        Ok(())
+    });
+    let err = sync(&laptop, &probe, &options()).unwrap_err();
+    assert_inconsistent(err, &p, false);
+    assert!(
+        matches!(&probe.calls.borrow()[..], [Call::Info, Call::Changes(_), Call::Get(item), Call::Get(marker)] if item == &p && marker == &DocPath::config())
+    );
+    let mut expected = before;
+    drop(probe);
+    expected.insert(p.to_string(), draft);
+    assert_eq!(tree(laptop.dir()), expected);
+    assert!(site.server.inconsistent_docs().unwrap().is_empty());
+    ops::raise_schema(&laptop, "repair").unwrap().unwrap();
+    let report = sync(&laptop, &site.remote, &options()).unwrap();
+    assert_eq!(report.parked.len(), 1);
+    assert_eq!(docs(&laptop), docs(&site.server));
+}
+
+#[test]
+fn readable_graph_damage_survives_transfer_and_partial_repair() {
+    let site = Site::fixture("store-v12");
+    let laptop = site.clone("laptop");
+    let peer = site.clone("peer");
+    assert_eq!(docs(&laptop), docs(&site.server));
+    let p = DocPath::parse("items/01M8RQKVD00000000000000004.md").unwrap();
+    let (original, hash) = laptop.read(&p).unwrap().unwrap();
+    let mut item = Item::parse(&original).unwrap();
+    let todo = item.todo.as_mut().unwrap();
+    assert_eq!(todo.stages[0].needs, ["zzzzzz"]);
+    assert_eq!(noted_core::graph::diagnose(todo).len(), 3);
+    todo.stages[0].needs.clear();
+    ops::save_edited_item(&laptop, &item.id, &item.to_bytes(), hash, "repair").unwrap();
+    sync(&laptop, &site.remote, &options()).unwrap();
+    sync(&peer, &site.remote, &options()).unwrap();
+    assert_eq!(docs(&laptop), docs(&site.server));
+    assert_eq!(docs(&peer), docs(&site.server));
+    let received = Item::parse(&bytes(&peer, &p)).unwrap();
+    assert_eq!(received.tags, ["blocked", "doing"]);
+    assert_eq!(
+        noted_core::graph::diagnose(received.todo.as_ref().unwrap()).len(),
+        2
+    );
+}
+
+#[test]
+fn empty_item_needs_is_schema_one_and_transfers_verbatim() {
+    let site = Site::fixture("store-basic");
+    let laptop = site.clone("laptop");
+    let p = archived_todo();
+    let source = String::from_utf8(bytes(&laptop, &p)).unwrap();
+    let edited = source.replacen("[[todo.stages]]", "[[todo.stages]]\nneeds = []", 1);
+    assert_ne!(source, edited);
+    fs::write(laptop.dir().join(p.as_str()), &edited).unwrap();
+    let report = sync(&laptop, &site.remote, &options()).unwrap();
+    assert_eq!(report.pushed, 1);
+    assert_eq!(bytes(&site.server, &p), edited.as_bytes());
+    assert_eq!(
+        (
+            site.server.config().unwrap().schema,
+            laptop.config().unwrap().schema
+        ),
+        (1, 1)
+    );
+}
+
+#[test]
+fn early_marker_get_preserves_local_reversion_to_an_unanswered_raise() {
+    let site = Site::fixture("store-basic");
+    let laptop = site.clone("laptop");
+    let marker = DocPath::config();
+    let item = archived_todo();
+    let original = bytes(&laptop, &item);
+    raise_with_note(&laptop);
+    let raised = bytes(&laptop, &marker);
+    let queued = Probe::new(&site.remote, |call, _, after| {
+        if !after && *call == Call::Put(marker.clone()) {
+            return Err(RemoteError::Transport("queued".into()));
+        }
+        Ok(())
+    });
+    assert!(sync(&laptop, &queued, &options()).is_err());
+    write(&laptop, &item, &original);
+    fs::write(laptop.dir().join(marker.as_str()), MARKER).unwrap();
+    let idle = sync(&laptop, &site.remote, &options()).unwrap();
+    assert_eq!(idle.pending, [marker.clone()]);
+    assert_eq!(idle.rounds, 1);
+    // The queued marker arrives later. The next sync must advance its base from
+    // the feed without replacing the working bytes. The server refuses the downgrade.
+    site.remote
+        .put_doc(&marker, &raised, Expect::Hash(Hash::of(MARKER)))
+        .unwrap();
+    let server = site.server.preview_snapshot().unwrap();
+    let probe = recorded(&site.remote);
+    assert!(
+        matches!(sync(&laptop, &probe, &options()), Err(SyncError::Remote(RemoteError::Rejected {status: 422, code, ..})) if code == "schema_down")
+    );
+    assert!(
+        matches!(&probe.calls.borrow()[..], [Call::Info, Call::Get(p), .., Call::Put(q)] if p == &marker && q == &marker)
+    );
+    assert_eq!(bytes(&laptop, &marker), MARKER);
+    assert_eq!(read_base(&laptop, &marker).unwrap().unwrap(), raised);
+    assert_eq!(site.server.preview_snapshot().unwrap(), server);
+    assert!(!laptop.state_dir().join("sync/inflight.json").exists());
+    assert!(!laptop.state_dir().join("sync/unacknowledged.json").exists());
+}
+
 fn archived_todo() -> DocPath {
     DocPath::parse("items/01M9SY6DNVZS8JAG15ZS5YMNRZ.md").unwrap()
 }
@@ -580,10 +753,15 @@ fn legacy_info_capacity_is_checked_before_transfer_and_rechecked_before_push() {
 #[test]
 fn raised_http_server_admits_every_client_verb_and_refuses_legacy_events() {
     let site = Site::fixture("store-basic");
+    let item = archived_todo();
+    let before = site.server.preview_snapshot().unwrap();
+    assert!(
+        matches!(site.remote.put_doc(&item, &multiline_todo(&site.server).to_bytes(), Expect::Hash(before.docs[&item])), Err(RemoteError::Rejected{status: 422, code, ..}) if code == "needs_schema")
+    );
+    assert_eq!(site.server.preview_snapshot().unwrap(), before);
     raise_with_note(&site.server);
     let remote = &site.remote;
     let marker = DocPath::config();
-    let item = archived_todo();
     let info = remote.info().unwrap();
     assert_eq!((info.schema, info.max_schema), (2, 2));
     remote.changes(0, 1).unwrap();
