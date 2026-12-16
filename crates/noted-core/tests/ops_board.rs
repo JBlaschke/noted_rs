@@ -473,6 +473,32 @@ fn unranked_anchors_mean_after_last_ranked() {
     assert_eq!(rank(&s, a), None);
 }
 
+fn fill_to_doc_limit(item: &mut Item) {
+    item.body = "\nx\n".into();
+    let pad = MAX_DOC_BYTES as usize - item.to_bytes().len();
+    item.body.insert_str(1, &"x".repeat(pad));
+    assert_eq!(item.to_bytes().len(), MAX_DOC_BYTES as usize);
+}
+
+#[test]
+fn finite_prefix_gap_that_exceeds_the_byte_budget_is_invalid_not_no_rank() {
+    let (_dir, store) = fixture("store-v12");
+    edit(&store, id(3), |i| i.todo.as_mut().unwrap().rank = key("A"));
+    edit(&store, id(1), |i| {
+        i.todo.as_mut().unwrap().rank = key("A00")
+    });
+    edit(&store, id(2), |i| {
+        i.tags = vec!["doing".into()];
+        i.todo.as_mut().unwrap().rank = key("U");
+        fill_to_doc_limit(i);
+    });
+    let seen = Seen::new(&store);
+    let error = rejected(&store, || {
+        seen.drop(&store, id(2), Some("doing"), CardSlot::Before(id(1)))
+    });
+    assert!(matches!(error, OpError::Invalid(p) if p[0].key == "rank"));
+}
+
 #[test]
 fn rank_key_budget_uses_short_fitting_key_else_invalid() {
     for n in [2, 5] {
@@ -482,10 +508,7 @@ fn rank_key_budget_uses_short_fitting_key_else_invalid() {
         edit(&s, card, |i| {
             i.tags = vec!["doing".into()];
             i.todo.as_mut().unwrap().rank = key("A");
-            i.body = "\nx\n".into();
-            let pad = MAX_DOC_BYTES as usize - i.to_bytes().len();
-            i.body.insert_str(1, &"x".repeat(pad));
-            assert_eq!(i.to_bytes().len(), MAX_DOC_BYTES as usize);
+            fill_to_doc_limit(i);
         });
         let seen = Seen::new(&s);
         if card > id(3) {
@@ -680,6 +703,36 @@ fn board_init_places_legacy_cards_in_tree_order_with_one_event_and_is_idempotent
     let before = s.preview_snapshot().unwrap();
     assert!(ops::board_init(&s, &h, "test").unwrap().is_empty());
     assert_eq!(before, s.preview_snapshot().unwrap());
+}
+
+#[test]
+fn board_init_places_readable_rows_including_lost_descendants_and_skips_wrong_file_ids() {
+    let (_dir, store) = fixture("store-damaged");
+    let seen = Seen::new(&store);
+    let doing = seen.index.resolve("01M892BPMG").unwrap();
+    let lost = seen.index.resolve("01M7YTFRPJ").unwrap();
+    let done = seen.index.resolve("01M88YXV21").unwrap();
+    let todo = seen.index.resolve("01M7W4N5KC").unwrap();
+    let mut impostor = item(&store, doing);
+    impostor.todo.as_mut().unwrap().state = TodoState::Cancelled;
+    let other = DocPath::item(&ItemId::generate());
+    fs::write(store.dir().join(other.as_str()), impostor.to_bytes()).unwrap();
+    store.reconcile().unwrap();
+    let head = store.plan_head().unwrap();
+    ops::board_init(&store, &seen.config, "test").unwrap();
+    let mut expected = vec![DocPath::config()];
+    for (id, col) in [
+        (todo, "todo"),
+        (done, "done"),
+        (doing, "doing"),
+        (lost, "doing"),
+    ] {
+        assert!(item(&store, id).tags.iter().any(|tag| tag == col));
+        expected.extend([DocPath::item(&id), DocPath::events(&id)]);
+    }
+    writes(&store, head, expected);
+    assert_eq!(rank(&store, doing), key("U"));
+    assert!(rank(&store, lost) > rank(&store, doing));
 }
 
 #[test]
