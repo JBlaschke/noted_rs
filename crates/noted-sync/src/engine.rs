@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use noted_core::config::{self, BlobPolicy, StoreConfig};
+use noted_core::store::{PreviewSnapshot, required_schema};
 use noted_core::{
     BlobMeta, DocKind, DocPath, Expect, Hash, Item, ItemId, Store, StoreError, Workflow, limits,
     merge3, proto,
@@ -115,7 +116,11 @@ pub enum SyncError {
         remote: ItemId,
     },
     /// The server's protocol or schema is newer than this binary supports.
-    #[error("the server uses {what} {found}; this version of noted supports up to {supported}")]
+    #[error("{}", if *what == "server schema" {
+        format!("the local store has schema {found}; the server supports up to {supported}; update the server")
+    } else {
+        format!("the server uses {what} {found}; this version of noted supports up to {supported}")
+    })]
     Unsupported {
         /// `protocol` or `schema`.
         what: &'static str,
@@ -159,16 +164,14 @@ pub fn sync(
     let _lock = state::lock(store)?;
     let info = remote.info()?;
     let snapshot = opts.dry_run.then(|| store.preview_snapshot()).transpose()?;
-    let id = match &snapshot {
-        Some(snapshot) => snapshot.id,
-        None => {
-            store
-                .config()
-                .map_err(|e| doc_error(&DocPath::config(), e))?
-                .id
-        }
-    };
-    check_info(&info, Some(id))?;
+    let marker_path = DocPath::config();
+    let (bytes, _) = read_local(store, snapshot.as_ref(), &marker_path)?
+        .ok_or_else(|| doc_error(&marker_path, "missing store marker"))?;
+    let config = StoreConfig::parse(&bytes).map_err(|e| doc_error(&marker_path, e))?;
+    check_info(&info, Some((config.id, config.schema)))?;
+    if config.schema < config::SCHEMA {
+        check_consistency(store)?;
+    }
     let url = crate::remote::base_url(remote.url())?;
     let mut state = SyncState::load(store)?.unwrap_or_else(|| SyncState {
         schema: 1,
@@ -178,7 +181,7 @@ pub fn sync(
         last_sync: None,
         docs: BTreeMap::new(),
     });
-    check_info(&info, Some(state.store_id))?;
+    check_info(&info, Some((state.store_id, config.schema)))?;
     let marker = store.state_dir().join("sync/rescan");
     let rescan = marker.try_exists()? || state.remote != url || info.seq < state.last_seq;
     if rescan && !opts.dry_run {
@@ -205,6 +208,9 @@ pub fn sync(
         run.invalidate_positions()?;
     }
     run.recover((!rescan).then_some(info.seq))?;
+    if info.schema > run.local_schema()? {
+        run.take_marker()?;
+    }
     for round in 1..=limits::MAX_SYNC_ROUNDS {
         run.report.rounds = round;
         let rebuilding = rescan && round == 1;
@@ -221,7 +227,7 @@ pub fn sync(
             }
         }
         run.report.pending.clear();
-        run.push()?;
+        run.push(info.max_schema)?;
         if run.report.pending.is_empty() {
             break;
         }
@@ -268,7 +274,10 @@ pub fn status(store: &Store) -> Result<SyncStatus, SyncError> {
     })
 }
 
-pub(crate) fn check_info(info: &proto::Info, local: Option<ItemId>) -> Result<(), SyncError> {
+pub(crate) fn check_info(
+    info: &proto::Info,
+    local: Option<(ItemId, u32)>,
+) -> Result<(), SyncError> {
     if info.protocol != proto::PROTOCOL {
         return Err(SyncError::Unsupported {
             what: "protocol",
@@ -283,12 +292,34 @@ pub(crate) fn check_info(info: &proto::Info, local: Option<ItemId>) -> Result<()
             supported: config::SCHEMA,
         });
     }
-    if let Some(local) = local
-        && info.store_id != local
-    {
-        return Err(SyncError::WrongStore {
-            local,
-            remote: info.store_id,
+    if let Some((id, schema)) = local {
+        if info.store_id != id {
+            return Err(SyncError::WrongStore {
+                local: id,
+                remote: info.store_id,
+            });
+        }
+        check_capacity(schema, info.max_schema)?;
+    }
+    Ok(())
+}
+
+fn check_capacity(schema: u32, supported: u32) -> Result<(), SyncError> {
+    if schema > supported {
+        return Err(SyncError::Unsupported {
+            what: "server schema",
+            found: schema,
+            supported,
+        });
+    }
+    Ok(())
+}
+
+fn check_consistency(store: &Store) -> Result<(), SyncError> {
+    if let Some((path, _)) = store.inconsistent_docs()?.into_iter().next() {
+        return Err(SyncError::Inconsistent {
+            path,
+            server: false,
         });
     }
     Ok(())
@@ -300,6 +331,12 @@ fn doc_error(path: &DocPath, reason: impl ToString) -> SyncError {
         reason: reason.to_string(),
     }
     .into()
+}
+
+fn marker_schema(bytes: &[u8]) -> Result<u32, SyncError> {
+    Ok(StoreConfig::parse(bytes)
+        .map_err(|e| doc_error(&DocPath::config(), e))?
+        .schema)
 }
 
 fn transfer_error(path: &DocPath, error: RemoteError) -> SyncError {
@@ -366,6 +403,18 @@ type Doc = Option<(Vec<u8>, Hash)>;
 
 fn hash(doc: &Doc) -> Option<Hash> {
     doc.as_ref().map(|(_, h)| *h)
+}
+
+fn read_local(
+    store: &Store,
+    snapshot: Option<&PreviewSnapshot>,
+    path: &DocPath,
+) -> Result<Doc, SyncError> {
+    let doc = store.read(path).map_err(|e| doc_error(path, e))?;
+    if snapshot.is_some_and(|s| s.docs.get(path).copied() != hash(&doc)) {
+        return Err(doc_error(path, "local file changed during preview; retry"));
+    }
+    Ok(doc)
 }
 
 fn inconsistent(attempts: &mut BTreeMap<DocPath, u32>, p: &DocPath) -> Result<(), SyncError> {
@@ -447,15 +496,15 @@ impl Run<'_> {
         if let Some(doc) = self.projected.get(p) {
             return Ok(doc.clone());
         }
-        let doc = self.store.read(p).map_err(|e| doc_error(p, e))?;
-        if self
-            .snapshot
-            .as_ref()
-            .is_some_and(|s| s.docs.get(p).copied() != hash(&doc))
-        {
-            return Err(doc_error(p, "local file changed during preview; retry"));
-        }
-        Ok(doc)
+        read_local(self.store, self.snapshot.as_ref(), p)
+    }
+
+    fn local_schema(&self) -> Result<u32, SyncError> {
+        let p = DocPath::config();
+        let (bytes, _) = self
+            .local(&p)?
+            .ok_or_else(|| doc_error(&p, "missing store marker"))?;
+        marker_schema(&bytes)
     }
 
     fn base_hash(&self, p: &DocPath) -> Option<Hash> {
@@ -626,16 +675,125 @@ impl Run<'_> {
             return Ok(false);
         }
         let bytes = remote.as_ref().map(|(b, _)| b.as_slice());
+        self.take_revision(p, bytes, r, seq)?;
+        Ok(true)
+    }
+
+    // The prerequisite is a live GET, not a feed acknowledgement. Return the
+    // server's schema even when the table keeps a different working marker.
+    fn take_marker(&mut self) -> Result<u32, SyncError> {
+        let p = DocPath::config();
+        let (bytes, hash) = fetch(self.remote, &p, self.state.store_id)?
+            .ok_or_else(|| doc_error(&p, "server marker is missing"))?;
+        let schema = marker_schema(&bytes)?;
+        if Some(hash) != self.base_hash(&p) {
+            self.take_revision(&p, Some(&bytes), Some(hash), None)?;
+        }
+        Ok(schema)
+    }
+
+    fn take_revision(
+        &mut self,
+        p: &DocPath,
+        bytes: Option<&[u8]>,
+        r: Option<Hash>,
+        seq: Option<u64>,
+    ) -> Result<(), SyncError> {
         if let Some(b) = bytes {
             validate(p, b, self.state.store_id)?;
         } else if p.kind() == DocKind::Config {
             return Err(doc_error(p, "cannot delete store marker"));
         }
+        let first = self.apply_revision(p, bytes, r, seq);
+        let Err(SyncError::Store(StoreError::NeedsSchema { .. })) = first else {
+            return first;
+        };
+        let fetched = bytes.ok_or_else(|| doc_error(p, "schema refusal for a deletion"))?;
+        let (server_schema, refusal) = if p.kind() == DocKind::Config {
+            (marker_schema(fetched)?, first)
+        } else {
+            let schema = self.take_marker()?;
+            (schema, self.apply_revision(p, bytes, r, seq))
+        };
+        if matches!(
+            refusal,
+            Err(SyncError::Store(StoreError::NeedsSchema { .. }))
+        ) {
+            if required_schema(p, fetched) > server_schema {
+                return Err(SyncError::Inconsistent {
+                    path: p.clone(),
+                    server: true,
+                });
+            }
+            self.check_working_consistency()?;
+        }
+        refusal
+    }
+
+    fn check_working_consistency(&self) -> Result<(), SyncError> {
+        if self.projected.is_empty() {
+            return check_consistency(self.store);
+        }
+        let schema = self.local_schema()?;
+        if schema < config::SCHEMA {
+            let mut paths: BTreeSet<_> = self
+                .store
+                .inconsistent_docs()?
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect();
+            for (path, doc) in &self.projected {
+                paths.remove(path);
+                if doc
+                    .as_ref()
+                    .is_some_and(|(b, _)| required_schema(path, b) > schema)
+                {
+                    paths.insert(path.clone());
+                }
+            }
+            if let Some(path) = paths.pop_first() {
+                return Err(SyncError::Inconsistent {
+                    path,
+                    server: false,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn preflight(&self, p: &DocPath, bytes: &[u8]) -> Result<(), SyncError> {
+        let required = required_schema(p, bytes);
+        let schema = if p.kind() == DocKind::Config {
+            let from = self.local_schema()?;
+            let to = marker_schema(bytes)?;
+            if to < from {
+                return Err(StoreError::SchemaDown { from, to }.into());
+            }
+            to
+        } else if required > config::MIN_SCHEMA {
+            self.local_schema()?
+        } else {
+            return Ok(());
+        };
+        if required > schema {
+            return Err(StoreError::NeedsSchema { path: p.clone() }.into());
+        }
+        Ok(())
+    }
+
+    fn apply_revision(
+        &mut self,
+        p: &DocPath,
+        bytes: Option<&[u8]>,
+        r: Option<Hash>,
+        seq: Option<u64>,
+    ) -> Result<(), SyncError> {
+        let base = self.base_hash(p);
         if self.observe_attempt(p, seq, r, bytes)? {
             // The server journal now contains the attempted version. Only move the base:
             // even an exact local reversion to the old base represents a subsequent edit.
             self.commit_base(p, bytes)?;
-            return Ok(true);
+            return Ok(());
         }
         loop {
             // Read after GET; the conditional local write below also protects the remainder of planning.
@@ -658,15 +816,11 @@ impl Run<'_> {
                 }
             }
             if l == r || (r.is_none() && (l != base || attached_log_delete)) {
-                self.commit_base(p, bytes)?;
-                return Ok(true);
-            }
-            if p.kind() == DocKind::Item && l.is_none() && r.is_some() {
-                // The remote edit restores a locally deleted item. Its log may never
-                // appear in this feed: an item-only edit did not revise the remote log.
-                if !self.restore_deleted_history(p)? {
-                    continue;
+                if let Some(b) = bytes {
+                    self.preflight(p, b)?;
                 }
+                self.commit_base(p, bytes)?;
+                return Ok(());
             }
             let mut parked = None;
             let (result, kind) = match (&local, bytes) {
@@ -692,6 +846,16 @@ impl Run<'_> {
             };
             if let Some(b) = &result {
                 validate(p, b, self.state.store_id)?;
+                self.preflight(p, b)?;
+            }
+            // An item-only remote edit can restore a locally deleted item whose log
+            // will never appear in this feed. Restore the log only after preflight.
+            if p.kind() == DocKind::Item
+                && l.is_none()
+                && r.is_some()
+                && !self.restore_deleted_history(p)?
+            {
+                continue;
             }
             if self.at_risk(p, r) && l != result.as_deref().map(Hash::of) {
                 self.preserve(p, local.as_ref().map(|(b, _)| b.as_slice()))?;
@@ -751,7 +915,7 @@ impl Run<'_> {
                 self.report.parked.push(meta);
             }
             self.record(p, kind);
-            return Ok(true);
+            return Ok(());
         }
     }
 
@@ -884,9 +1048,17 @@ impl Run<'_> {
         Ok(local)
     }
 
-    fn push(&mut self) -> Result<(), SyncError> {
+    fn push(&mut self, max_schema: u32) -> Result<(), SyncError> {
         let local = self.local_hashes()?;
-        let mut pending: Vec<_> = differences(&local, Some(&self.state)).into_iter().collect();
+        check_capacity(self.local_schema()?, max_schema)?;
+        let mut pending = differences(&local, Some(&self.state));
+        let marker = DocPath::config();
+        if pending.remove(&marker) && !self.push_path(&marker, local.get(&marker).copied())? {
+            // Both a 412 and a changed working marker end this round. Only the
+            // 412 requests another round; a skipped local edit stays pending.
+            return Ok(());
+        }
+        let mut pending: Vec<_> = pending.into_iter().collect();
         pending.sort_by_key(|p| match p.kind() {
             DocKind::BlobMeta => 0,
             DocKind::Config => 1,
@@ -948,16 +1120,23 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn push_path(&mut self, p: &DocPath, planned: Option<Hash>) -> Result<(), SyncError> {
+    fn push_path(&mut self, p: &DocPath, planned: Option<Hash>) -> Result<bool, SyncError> {
         let local = self.local(p)?;
         let b = self.base_hash(p);
         // A later edit may reference a blob or description outside this round's upload plan.
         if hash(&local) != planned || planned == b {
-            return Ok(());
+            return Ok(false);
         }
         let bytes = local.as_ref().map(|(b, _)| b.as_slice());
         if let Some(bytes) = bytes {
             validate(p, bytes, self.state.store_id)?;
+            let required = required_schema(p, bytes);
+            if required > config::MIN_SCHEMA && required > self.local_schema()? {
+                return Err(SyncError::Inconsistent {
+                    path: p.clone(),
+                    server: false,
+                });
+            }
         } else if p.kind() == DocKind::Config {
             return Err(doc_error(p, "cannot delete store marker"));
         }
@@ -984,7 +1163,7 @@ impl Run<'_> {
                 Err(RemoteError::Stale { .. }) => {
                     Checkpoint::clear(self.store)?;
                     self.report.pending.push(p.clone());
-                    return Ok(());
+                    return Ok(false);
                 }
                 Err(e) => {
                     // V1 rejects these requests before mutating the doc. Only the current
@@ -1021,7 +1200,7 @@ impl Run<'_> {
                 ActionKind::DeletedRemote
             },
         );
-        Ok(())
+        Ok(true)
     }
 
     fn fetch_blobs(&self) -> Result<(), SyncError> {
@@ -1053,7 +1232,7 @@ mod tests {
         };
         for schema in [1, 2] {
             info.schema = schema;
-            assert!(check_info(&info, Some(info.store_id)).is_ok());
+            assert!(check_info(&info, Some((info.store_id, schema))).is_ok());
         }
         for schema in [0, 3] {
             info.schema = schema;
