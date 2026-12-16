@@ -272,7 +272,7 @@ async fn resource_post(
         Ok(page(layout::Tab::Tree, &item.title, &user, dashboard, issue.0, html!{
             p role="alert" { @if added {"link added; "} (issue.1) }
             h2 {"Submitted"} (submitted)
-            h2 {"Current"} (detail(store, index, &item, hash, &user, &item.parent.map(|p| p.to_string()).unwrap_or_default(), None)?)
+            h2 {"Current"} (detail(store, index, &item, hash, &user, None, None)?)
         }))
     }).await
 }
@@ -577,8 +577,8 @@ fn detail(
     item: &Item,
     hash: Hash,
     user: &SignedIn,
-    destination: &str,
     show: Option<&ShowQuery>,
+    label_form: Option<Html>,
 ) -> Result<Html, PageError> {
     let workflows = WorkflowOptions::load(store)?;
     let today = layout::today();
@@ -649,6 +649,7 @@ fn detail(
                     dt { "Tags" } dd { @if item.tags.is_empty() { "None" } @else { (layout::labels(&item.tags, &Default::default())) } }
                     dt { "Created" } dd { (layout::timestamp(item.created)) } dt { "Last change" } dd { (layout::timestamp(item.updated)) }
                 }
+                    @if let Some(form) = label_form { (form) }
                     @if let Some(todo) = &item.todo {
                         form data-state-form method="post" action=(format!("/items/{}/state", item.id)) {
                             (layout::version_fields(user,hash))
@@ -663,7 +664,7 @@ fn detail(
                             @if let Some(todo) = &item.todo { label { "Due date" input type="date" name="due" value=[todo.due]; } }
                             button { "Save attributes" } a.btn.secondary href={"/items/" (item.id)} { "Cancel" }
                         }
-                    } (actions(index,item,hash,user,destination)) }
+                    } (actions(index,item,hash,user,&item.parent.map(|p| p.to_string()).unwrap_or_default())) }
             }
         }
     })
@@ -681,31 +682,37 @@ pub async fn show(
     Path(raw): Path<String>,
     Query(query): Query<ShowQuery>,
 ) -> Result<Response, PageError> {
-    let id = id(&raw)?;
+    render_item(state, user, id(&raw)?, query, StatusCode::OK, None).await
+}
+
+/// Renders the current item, optionally with a caller's submitted label form and refusal.
+pub(super) async fn render_item(
+    state: AppState,
+    user: SignedIn,
+    id: ItemId,
+    query: ShowQuery,
+    status: StatusCode,
+    label_form: Option<Html>,
+) -> Result<Response, PageError> {
     let dashboard = state.dashboard();
     state
         .blocking(move |store, index| {
             let (item, hash) = load(store, id)?;
-            Ok(layout::item_page(
-                &layout::Layout {
-                    // v1.1 adapter: WP-110a replaces this body.
-                    editor: false,
-                    title: &item.title,
-                    tab: Some(layout::Tab::Tree),
-                    user: Some(&user),
-                    store: dashboard,
-                },
-                detail(
-                    store,
-                    index,
-                    &item,
-                    hash,
-                    &user,
-                    &item.parent.map(|p| p.to_string()).unwrap_or_default(),
-                    Some(&query),
-                )?,
+            Ok((
+                status,
+                layout::item_page(
+                    &layout::Layout {
+                        // v1.1 adapter: WP-110a replaces this body.
+                        editor: false,
+                        title: &item.title,
+                        tab: Some(layout::Tab::Tree),
+                        user: Some(&user),
+                        store: dashboard,
+                    },
+                    detail(store, index, &item, hash, &user, Some(&query), label_form)?,
+                ),
             )
-            .into_response())
+                .into_response())
         })
         .await
 }
@@ -1344,6 +1351,83 @@ mod tests {
             ("POST", "/items/id/resources/rid/note", "Resource note"),
         ])
         .await;
+    }
+
+    #[tokio::test]
+    async fn refused_label_form_keeps_the_draft_inside_the_current_item_page() {
+        use super::*;
+        use crate::app::dashboard_forms::{Browser, text};
+        use dom_query::Document;
+        let browser = Browser::new().await;
+        let id = id("01M9SY6DNVZS8JAG15ZS5YMNRZ").unwrap();
+        let ordinary = browser.get(&format!("/items/{id}")).await;
+        let user = SignedIn {
+            actor: "fixture-editor".into(),
+            csrf: ordinary
+                .select("input[name=csrf]")
+                .attr("value")
+                .unwrap()
+                .to_string(),
+        };
+        let submitted = Hash::of(b"observed revision");
+        let current = ordinary.select("input[name=hash]").attr("value").unwrap();
+        assert_ne!(current.as_ref(), submitted.to_string());
+        for (status, reason) in [
+            (StatusCode::CONFLICT, "item changed"),
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid label"),
+        ] {
+            let slot = html! { form method="post" action={"/items/" (id) "/labels"} data-unsaved {
+                p role="alert" { (reason) } (layout::version_fields(&user, submitted))
+                input name="add" value="typed & kept"; input name="remove" value="other";
+            } };
+            let response = render_item(
+                browser.state.clone(),
+                user.clone(),
+                id,
+                ShowQuery::default(),
+                status,
+                Some(slot),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status(), status);
+            let page = Document::from(text(response).await);
+            let draft = page.select("aside form[data-unsaved]");
+            assert_eq!(draft.select("[role=alert]").text().as_ref(), reason);
+            for (key, value) in [
+                ("add", "typed & kept"),
+                ("remove", "other"),
+                ("hash", submitted.to_string().as_str()),
+                ("csrf", &user.csrf),
+            ] {
+                assert_eq!(
+                    draft
+                        .select(&format!("input[name={key}]"))
+                        .attr("value")
+                        .as_deref(),
+                    Some(value)
+                );
+            }
+            assert_eq!(
+                page.select("form[data-state-form] input[name=hash]")
+                    .attr("value")
+                    .as_ref(),
+                Some(&current)
+            );
+            for selector in [
+                "main h1",
+                "[data-item-body]",
+                "#child-items",
+                "[data-item-values]",
+            ] {
+                assert!(ordinary.select(selector).exists());
+                assert_eq!(
+                    page.select(selector).html(),
+                    ordinary.select(selector).html()
+                );
+            }
+            assert!(!ordinary.select("form[data-unsaved]").exists());
+        }
     }
 
     #[tokio::test]
