@@ -552,6 +552,10 @@ fn tree_distinguishes_own_progress_and_subtree_including_cancelled_todos() {
         )
         .unwrap();
         let tree = ok(d, &["tree"]);
+        let icon = if ascii { "[~]" } else { "◐" };
+        for output in [&tree, &ok(d, &["todo", "ls", "--view", "all"])] {
+            assert!(output.contains(&format!("{icon} {} Main paper", parent.trim())));
+        }
         assert!(tree.contains(&format!("Main paper {half} 1/2 (subtree 1/4)")));
         assert!(
             tree.lines()
