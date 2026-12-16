@@ -173,6 +173,27 @@ fn needs_merge_as_sets_even_if_the_union_closes_a_cycle() {
 }
 
 #[test]
+fn merged_item_keeps_self_and_over_limit_needs() {
+    let base = Item::parse(BASE.as_bytes()).unwrap();
+    let mut local = base.clone();
+    stages(&mut local)[0].needs = (0..noted_core::limits::MAX_STAGE_NEEDS)
+        .map(|i| format!("n{i:05}"))
+        .collect();
+    let mut remote = base.clone();
+    stages(&mut remote)[0].needs.push("stage1".into());
+    let mut expected = local.clone();
+    stages(&mut expected)[0].needs.push("stage1".into());
+    assert_item(
+        "over-limit and self need",
+        Some(&base.to_bytes()),
+        &local.to_bytes(),
+        &remote.to_bytes(),
+        expected,
+        &[],
+    );
+}
+
+#[test]
 fn deleting_a_prerequisite_keeps_new_needs_and_keeps_an_edited_stage() {
     let base = Item::parse(BASE.as_bytes()).unwrap();
     let mut remote = base.clone();

@@ -893,3 +893,41 @@ fn raw_shortcuts_retain_even_oversized_non_utf8_input() {
         }
     }
 }
+
+#[test]
+fn canonical_expansion_past_the_byte_limit_parks_the_original_doc() {
+    let base = std::str::from_utf8(ITEM).unwrap();
+    let array = vec!["1"; 256].join(",");
+    let compact = base.replace("[todo]", &format!("extra=[{array}]\n\n[todo]"));
+    let local = format!(
+        "{compact}{}",
+        "x".repeat(MAX_DOC_BYTES as usize - compact.len())
+    );
+    let remote = base.replacen("title = \"", "title = \"R", 1);
+    assert!(Item::parse(local.as_bytes()).unwrap().to_bytes().len() as u64 > MAX_DOC_BYTES);
+    whole_conflict(
+        DocKind::Item,
+        Some(ITEM),
+        local.as_bytes(),
+        remote.as_bytes(),
+    );
+}
+
+#[test]
+fn merged_columns_can_exceed_the_ops_count_bound() {
+    let list: Vec<_> = (0..noted_core::limits::MAX_BOARD_COLUMNS)
+        .map(|i| format!("c{i}"))
+        .collect();
+    let local = config(&format!("[board]\ncolumns={list:?}"));
+    let remote = config("[board]\ncolumns=['extra']");
+    let mut expected = list;
+    expected.insert(0, "extra".into());
+    assert_toml(
+        DocKind::Config,
+        Some(&config("")),
+        &local,
+        &remote,
+        &config(&format!("[board]\ncolumns={expected:?}")),
+        vec![],
+    );
+}
