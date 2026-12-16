@@ -715,8 +715,9 @@ replace the three rules of M8 for every WP of this milestone:
 
 * **Behaviour changes only as the contract says.** M8's "looks change and behaviour does not"
   does not hold here: M9 changes behaviour, but only where `DESIGN.md` says so. §11 "What
-  changes in the present tests" lists every test that changes; any other change to a test is a
-  question for the report. A changed assertion is replaced by one that checks what the
+  changes in the present tests" lists every test that changes, with the WP that changes it and
+  the wave in which it would first fail; each WP makes the changes that name it, so no suite is
+  left failing for a later wave. Any other change to a test is a question for the report. A changed assertion is replaced by one that checks what the
   contract now says, and the report names the old and the new invariant. What v1.1 promised
   stays: a stale save keeps the typed text, every write carries the hash its author saw, focus
   and keys are routed as §9 says, and front ends change the store only through
@@ -802,9 +803,14 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
   `noted_core::limits`; `noted-highlight` depends on no crate of ours, so its callers pass the
   limits in (`HighlightCache::new`, `Budget`). A WP that changes a manifest also runs
   `cargo +1.88 build --workspace --locked`.
-* **Stored data and schema 2** (`DESIGN.md` D37, §4.7). `SCHEMA` is 2 and `MIN_SCHEMA` 1.
-  Every op that writes schema 2 content into a schema 1 store raises `noted.toml` in the same
-  batch (`ops::schema::raise`). Wherever a doc is installed (an op, a server PUT, a pull, a
+* **Stored data and schema 2** (`DESIGN.md` D37, §4.7). From WP-102a on, `SCHEMA` is 2 and
+  `MIN_SCHEMA` 1; in WP-101a, 101b and 101c `SCHEMA` is still 1. A new store is schema 1:
+  `StoreConfig::new` and `Store::init` keep writing the v1.1 bytes, and `noted init` raises the
+  store only because it then sets the default columns through `ops::board_init`. A store is
+  schema 2 exactly when schema 2 content was written into it, so a v1.2 server over a store
+  that `Store::init` made requires no header, and a test of a refusal that only a schema 2
+  store gives raises its store first. Every op that writes schema 2 content into a schema 1
+  store raises `noted.toml` in the same batch (`ops::schema::raise`). Wherever a doc is installed (an op, a server PUT, a pull, a
   restore) the schema never goes down, and no doc that needs schema 2 goes under a schema 1
   `noted.toml`. A blob description stays schema 1; device and sync-state files keep their
   form. Readable damage (§4.2, the three classes) is never a reason to refuse a write or a
@@ -877,7 +883,9 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
     `Prompt::commands`, `Theme::todo`, `RenderCtx::budget`, the `budget` of
     `widgets::markdown::render`, `Layout::editor` (false at every present use) and
     `Info::max_schema` in every struct literal. New config fields are read with their
-    defaults, so every v1.1 file still parses; `config::SCHEMA` stays 1 (WP-102a raises it).
+    defaults, so every v1.1 file still parses; the raw key list of `[ui]` (`UI_KEYS` in
+    `config.rs`) gains `vim`, read into `UiConfig::vim` and not yet used; `config::SCHEMA`
+    stays 1 (WP-102a raises it).
   * `ops::edit_stages` moves from `ops.rs` into `ops/stages.rs` unchanged, re-exported.
   * The compatibility adapters of §3 that are declarations. `noted_highlight::Budget`,
     `render::page_budget` and `Shared::{budget, step_budget}` are written in full as §5
@@ -992,7 +1000,8 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
   colour, `[board]`, `[ui] vim`, `resolve_vim`. §4.6: `EventKind::Labels`. `label.rs` (D27).
   §4.7 and D37: `SCHEMA = 2` and `MIN_SCHEMA` at every use of `SCHEMA` (`store/mod.rs`,
   `store/blobs.rs`, `noted-archive`, `noted-sync/src/engine.rs`), the three `needs_schema_2`,
-  `StoreConfig::new`, `StoreError::Schema` with the message of §4.7 outside the range; the
+  `StoreConfig::new` unchanged (it still writes the schema 1 bytes of v1.1, §4.7),
+  `StoreError::Schema` with the message of §4.7 outside the range; the
   blob description stays schema 1; `check_info` accepts `MIN_SCHEMA ..= SCHEMA` (the rest is
   WP-106b's).
 * Accept: the case "Formats" of §11 in full, and:
@@ -1166,8 +1175,9 @@ WP-107c)
   `workflow stages`, `todo ls`, `show`); `--tag` and the `tags` key of v1.1; `noted doctor`
   on `store-v12` reports exactly the four findings of T3 and `--fix` only raises the schema;
   `board mv` with tied ranks prints the `NoRank` message; `todo needs` names the chain of a
-  cycle; `board init` twice changes nothing the second time; `init` writes the schema 2
-  `noted.toml` of §4.5; `readme_commands.rs` passes and the lines moved to `IMPLEMENTED`.
+  cycle; `board init` twice changes nothing the second time; `init` gives the schema 2
+  `noted.toml` of §4.5 through `ops::board_init` on a store that `Store::init` made schema 1,
+  and a store that `Store::init` makes stays schema 1; `readme_commands.rs` passes and the lines moved to `IMPLEMENTED`.
 
 **WP-110a — Dashboard frame, helpers and activity** · Tier **H** · wave 6 · After: the core
 * Owns: `noted-server/src/pages/{layout,activity}.rs`, `noted-server/assets/css/{base,labels}.css`,
@@ -1215,7 +1225,8 @@ After: the core
   `noted-tui/src/views/{tree,search,sync,help}.rs`,
   `noted-tui/tests/{architecture,tree,search_help,sync}.rs`, `noted-tui/tests/common/`, every
   snapshot under `noted-tui/tests/snapshots/` and `noted-tui/src/snapshots/`; in
-  `views/{todos,item,editor,board,workflows}.rs` only the lines that the frame forces.
+  `views/{todos,item,editor,board,workflows}.rs` only the lines that the frame forces; in
+  `crates/noted/tests/e2e_scenarios.rs` only the texts of a frame that it waits for.
 * Do: §9 (v1.2) "Model", "Frame", "Panels of the views" for Tree, Search, Sync and Help,
   "Rows", "Colour", "Labels" and "Text"; `Theme::{border, border_set, syntax, label}`;
   `widgets::markdown` colours fenced code with `Theme::syntax` while `Shared::budget` lasts.
@@ -1265,7 +1276,9 @@ WP-111b
 **WP-113a — Item page: stages, tracker and stage texts** · Tier **H** · second review · wave 8
 · After: WP-104, WP-110a, WP-110b, WP-110c
 * Owns: `noted-server/src/pages/{stages,graph}.rs`, `noted-server/assets/css/stages.css`,
-  `noted-server/assets/js/item.js`, `noted-server/tests/stages.rs`
+  `noted-server/assets/js/item.js`, `noted-server/tests/stages.rs`; in
+  `crates/noted/tests/e2e_scenarios.rs` only the lines that read the stage form of the item
+  page
 * Do: §10.2 (v1.2) the "Stages" section of "Item page" drawn whole by `stage_controls`, with
   the tracker of `pages::graph::tracker` and the list when `layout` gives `None`; the stage
   routes with the lock's answers; "Stage text and resource note pages" for the stage text,
@@ -1467,7 +1480,7 @@ WP-119, WP-120
 | The rework (M8) breaks behaviour that v1 and its fix wave established | The first M8 rule (tests keep their behavioural assertions); the data path is untouched (no WP of M8 owns a file of `noted-core` or `noted-sync`); WP-84 repeats the browser checks of v1 and WP-88 the stale-save and laptop-and-phone paths. |
 | Several WPs restyle at once and the result is uneven | WP-80 and WP-85 fix the vocabulary first (the third M8 rule); each page WP owns its own stylesheet file, so branches do not collide; WP-88 looks at the whole. |
 | The reading of "stages" or of phone offline use is wrong | Q1 and Q2 in `DESIGN.md` §12; answer Q1 before WP-11 starts, because it changes the item format. |
-| Schema 2 locks a v1.1 binary out of a store (Q10) | Nothing raises the schema on open (§4.7); only an op that writes schema 2 content does, in the same batch, and `doctor --fix` for content written by hand. A v1.2 client refuses a server whose `max_schema` is too low before it transfers anything, a schema 2 server refuses a client that does not state schema 2, and no install lowers the schema or puts schema 2 content under a schema 1 `noted.toml` (WP-102c, WP-106b). WP-106b and WP-119 check both directions with a v1.1 binary built from `8816edc`, the merge that ended M8, because the repository has no tags. The README gives the upgrade rule (WP-122). |
+| Schema 2 locks a v1.1 binary out of a store (Q10) | Nothing raises the schema on open (§4.7), and a new store starts at schema 1 (`Store::init`); only an op that writes schema 2 content does, in the same batch (`noted init` among them, through `ops::board_init`), and `doctor --fix` for content written by hand. A v1.2 client refuses a server whose `max_schema` is too low before it transfers anything, a schema 2 server refuses a client that does not state schema 2, and no install lowers the schema or puts schema 2 content under a schema 1 `noted.toml` (WP-102c, WP-106b). WP-106b and WP-119 check both directions with a v1.1 binary built from `8816edc`, the merge that ended M8, because the repository has no tags. The README gives the upgrade rule (WP-122). |
 | A v1.1 process left running writes into a schema 2 store | Nothing can stop it (v1.1 cannot be changed), so the upgrade rule says to stop every v1.1 process first (Q10, README). What it can do is bounded: it can start a waiting stage or change labels without an event; each result is a diagnostic that `noted doctor` lists and an ordinary op repairs (§4.2), and nothing is lost. WP-119 checks this against §4.7. |
 | The vendored editor bundle changes unseen | `bundle.sha256`, exact versions, `bundled.txt` and the size bound are checked by a Rust test in every `cargo test` (WP-101c); `refresh.sh --check` runs in `web-editor.yml` whenever the bundle or its sources change. |
 | The snapshot churn of M9 hides a regression | WP-111a owns every TUI snapshot and lists all 71 in its report; WP-111b and the view WPs after it own disjoint snapshot prefixes; every v1.1 `Msg` script keeps passing, and a changed assertion names its old and new invariant (the first M9 rule). |

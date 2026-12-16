@@ -50,7 +50,8 @@ from then on the same rule holds.
 | R17 | Workflows are a full graph of stage dependencies, shown by the tracker of R15 | D29, D33 |
 
 Settled with the owner for M9: labels replace tags as one concept; columns are label filters,
-with Unsorted first and Todo, Doing, Blocked and Done in a new store; an existing store gets
+with Unsorted first and Todo, Doing, Blocked and Done in a store that `noted init` makes; an
+existing store gets
 columns only by an explicit command; a stage with unfinished prerequisites is locked; the
 browser editor is a vendored CodeMirror 6 bundle and the page works without JavaScript; the
 board and the stages never drive each other. Not in M9: several boards, assignees, milestones,
@@ -132,7 +133,7 @@ is why this is a new tool and not an integration.
 | D25 | **The TUI edits bodies itself** in a multi-line editor built on `ratatui-textarea` (§9). It saves only the body, through `ops::update_item` with the hash it loaded. `$VISUAL`/`$EDITOR` stays available for the whole file. This answers Q6. **Changed (v1.2):** the editor is our own widget (D34), with highlighting and a vim mode; `ratatui-textarea` is removed. The editor also edits stage texts, resource notes and workflow stage descriptions. The save rules (hash-checked, body only, bytes kept, stale retry, drafts) stay. |
 | D26 | **Touch sizes follow the pointer.** Controls are at least 44 × 44 CSS px where the primary pointer is coarse (`@media (pointer: coarse)`), and at least 24 × 24 CSS px elsewhere, so that the desktop layout can be dense (§10.3). |
 | D27 | **Labels replace tags (v1.2).** An item's labels are its existing `tags` list: the key on disk, the name pattern `^[a-z0-9][a-z0-9_-]{0,31}$` and the set merge stay, so every tag is a label as it stands and no item is rewritten. A label may be defined in `noted.toml` under `[labels.NAME]` with a `color` (`#rrggbb`) and a `description`, both optional (§4.5). A label that an item carries and the config does not define, or defines without a colour, is valid and drawn neutral. A pill always shows the name, so nothing is told by colour alone. Its text is black or white, whichever contrasts more with the label colour (at least 4.5:1 for every colour). A border from the colour tokens keeps a pale or a dark label visible in both themes. The colours reach the page through a generated stylesheet `/label-colors.css`, so the CSP still forbids inline styles. Renaming or deleting a label changes every item that carries it when the op runs (§5.4); an item that another device labels while offline keeps the old name (§7.3). The word shown to users is "label". Rust names that say `tag` today stay; new ones say `label`. Rejected: a new key `labels` on disk (a v1.1 binary would see items without tags, and every item would change on its next save); capitals or spaces in names (they would break the tag pattern that v1.1 checks); a fixed palette of named colours (the owner asked for GitHub-style labels). |
-| D28 | **The board is label columns (v1.2).** `[board] columns` in `noted.toml` lists the column labels in order. The board shows every todo that is not cancelled. A todo is in the column of the first column label it carries, in column order; a todo with none is in a leading *Unsorted* column. A move is `ops::move_card`: one hash-checked write that removes every column label of the todo, adds the target's label and sets the card's rank (D31). Ticking a stage never moves a card, and moving a card never changes a stage or the todo's state. A finished todo keeps its place and is drawn as done. A cancelled todo leaves the board until it is reopened, and the board says how many are hidden. Cards move by drag and drop (`app.js`), by a "Move to" control that works without JavaScript and on a phone, and by keys in the TUI. The message after a move offers Undo. The card's "Done" button is gone. `noted init` writes the columns `todo`, `doing`, `blocked` and `done` with their label definitions. An existing store gets columns, and its todos a place, only from `noted board init` or the board page's matching button (§6, §10.2). Rejected: GitLab's closed list at the end (ticking the last stage would move a card); a column key apart from labels (settled by the owner); several boards, limits per column, assignees, milestones (not in M9). |
+| D28 | **The board is label columns (v1.2).** `[board] columns` in `noted.toml` lists the column labels in order. The board shows every todo that is not cancelled. A todo is in the column of the first column label it carries, in column order; a todo with none is in a leading *Unsorted* column. A move is `ops::move_card`: one hash-checked write that removes every column label of the todo, adds the target's label and sets the card's rank (D31). Ticking a stage never moves a card, and moving a card never changes a stage or the todo's state. A finished todo keeps its place and is drawn as done. A cancelled todo leaves the board until it is reopened, and the board says how many are hidden. Cards move by drag and drop (`app.js`), by a "Move to" control that works without JavaScript and on a phone, and by keys in the TUI. The message after a move offers Undo. The card's "Done" button is gone. `noted init` creates a schema 1 store and then gives it the columns `todo`, `doing`, `blocked` and `done` with their label definitions through `ops::board_init`, which raises it to schema 2 like any first use (§4.7). An existing store gets columns, and its todos a place, only from `noted board init` or the board page's matching button (§6, §10.2). Rejected: GitLab's closed list at the end (ticking the last stage would move a card); a column key apart from labels (settled by the owner); several boards, limits per column, assignees, milestones (not in M9). |
 | D29 | **Stages form a graph (v1.2).** A stage may list, in `needs`, the ids of stages of the same todo that it needs. It is *waiting* while one of them is neither done nor skipped. Waiting is derived and never stored. While a stage waits, `ops` set it only to `not_started`, and the refusal names the stages it waits for. A prerequisite may be reopened under a finished dependent: nothing cascades, and the dependent is shown as done and waiting. `ops` refuse a dependency that would close a cycle. The list order stays the display order and need not follow the graph. Rejected: dependencies by stage name (names are free and change); cascading a reopen (it would silently change other stages); dependencies between todos (the item tree and links cover them). |
 | D30 | **A stage's text is its `note` (v1.2).** The existing key `note` holds the stage's Markdown and may now have several lines. A v1.1 note is one line of valid Markdown, so nothing is migrated. Where v1.1 showed the note on one line, front ends show its first line. Creating a todo copies each template stage's `description` into the stage's `note`. Rejected: a second key `text` beside `note` (two fields for one purpose); the text as a child item (settled by the owner). |
 | D31 | **Card order is an optional rank (v1.2).** `[todo] rank` is a `PosKey` (D5). A column lists ranked cards by rank (ties by id), then unranked cards by id. A move or a drag within a column sets the card's rank between its new neighbours and changes only that item and its event log, never a neighbour. Where two neighbours leave no rank between them (equal or adjacent ranks), the move is refused with a message that names them and says to move one of them first (§5.4). `noted board init` ranks the cards it places in tree order. Rejected: a fixed sort (a drag within a column would not hold); a list of ids per column in `noted.toml` (every move would also change the config and conflict on sync). |
@@ -141,7 +142,7 @@ is why this is a new tool and not an integration.
 | D34 | **The TUI editor is our own widget (v1.2).** A pure core in `noted-tui/src/editor/` (a line buffer that keeps the loaded bytes, a modal layer, a grouped history) and a widget that draws it with highlighting from cached line states. Vim keys are on by default; `[ui] vim = false` turns them off, and the editor then works as in v1.1. The least vim set of §9 is complete, with counts and operators over motions and text objects. Rejected: `edtui` (no counts, no general operator and motion grammar, cannot take our colours, keeps up to 100 copies of the buffer for undo); `ratatui-textarea` (cannot colour tokens). |
 | D35 | **The browser editor is a vendored CodeMirror 6 bundle (v1.2).** One prebuilt `editor.js` with `@replit/codemirror-vim` and 16 languages, committed with its sources, lockfile, refresh script and notices (§3), compiled into the binary. A small hand-written `editor-glue.js` mounts it in a shadow root over a textarea marked `data-editor`, so the CSP stays `default-src 'self'`. The textarea stays the form field; without JavaScript nothing changes. The bundle is loaded only where an editor is switched on and is served precompressed (gzip; brotli where the browser offers it). With a fine pointer the editor, vim keys and the live preview are on. With a coarse pointer the page keeps the plain textarea with vim off, and an "Editor" switch turns the editor on. The browser remembers the three choices. The preview is rendered by the server (`POST /preview`) and highlighted by D32 with the same colour tokens. Rejected: a light-DOM mount with a nonce per response (a weaker policy; it is the fallback if the Safari check, Q13, fails); Monaco or an editor framework (size, web workers); Node in `cargo build`. |
 | D36 | **The TUI is drawn in panels (v1.2).** The main regions of a view are rounded panels with their name in the top border. The panel that has the keys has its border and name in the accent colour; the others are dim. A command section docked at the bottom (`:` or `Ctrl-P`) lists the actions of the current view and filters them as one types. A status line under it shows the store, the view, the sync state and the last message. Below 60 columns only the focused panel is shown. Rejected: D23's frame without chrome for the TUI (the owner asked for distinct panels); a palette floating over the view (it hides what it acts on). |
-| D37 | **Schema 2, protocol 1 (v1.2).** A store is schema 2 once it holds something a v1.1 binary would misread: label definitions or board columns in `noted.toml`, stage dependencies, a stage or resource note of several lines, or workflow stage ids or dependencies. Every op that writes such a thing into a schema 1 store raises `noted.toml` to `schema = 2` in the same batch; `noted doctor --fix` raises a store that got such a thing by hand. Opening, reading or syncing a store rewrites nothing, and a schema 1 store stays schema 1 until then. A v1.2 binary reads schemas 1 and 2. Two rules hold wherever a doc is installed (an op, a server PUT, a pull, a restore): the schema never goes down, and a doc that needs schema 2 is never installed under a schema 1 `noted.toml` (§4.7). A v1.1 binary that opens a schema 2 store stops with its existing message. A v1.1 process that was already running is not stopped by anything, so the **upgrade rule** is that every v1.1 process on a store is stopped before a v1.2 feature is first used in it (§4.7, Q10). The sync API keeps its routes and bodies, so the protocol stays 1: a v1.2 client states the highest schema it reads in a header on every request, a v1.2 server of a schema 2 store refuses a request that does not state 2 (a v1.1 client reports the refusal as a plain error), `Info` gains `max_schema`, and a push sends `noted.toml` before what depends on it (§7.1, §7.2). Rejected: staying at schema 1 (a v1.1 binary would reject the new `noted.toml` keys with an unclear message and could bypass the stage lock); migrating at open (it rewrites files the user did not touch); protocol 2 (v1.1 clients of schema 1 stores would stop working); a fence against a running v1.1 process (it would need a change to v1.1, which cannot be made). |
+| D37 | **Schema 2, protocol 1 (v1.2).** A store is schema 2 once it holds something a v1.1 binary would misread: label definitions or board columns in `noted.toml`, stage dependencies, a stage or resource note of several lines, or workflow stage ids or dependencies. Every op that writes such a thing into a schema 1 store raises `noted.toml` to `schema = 2` in the same batch; `noted doctor --fix` raises a store that got such a thing by hand. Opening, reading or syncing a store rewrites nothing, and a schema 1 store stays schema 1 until then: a store is schema 2 exactly when schema 2 content was written into it. `Store::init` creates a schema 1 store (the v1.1 bytes); `noted init` raises it only because it then sets the default columns through an op. A v1.2 binary reads schemas 1 and 2. Two rules hold wherever a doc is installed (an op, a server PUT, a pull, a restore): the schema never goes down, and a doc that needs schema 2 is never installed under a schema 1 `noted.toml` (§4.7). A v1.1 binary that opens a schema 2 store stops with its existing message. A v1.1 process that was already running is not stopped by anything, so the **upgrade rule** is that every v1.1 process on a store is stopped before a v1.2 feature is first used in it (§4.7, Q10). The sync API keeps its routes and bodies, so the protocol stays 1: a v1.2 client states the highest schema it reads in a header on every request, a v1.2 server of a schema 2 store refuses a request that does not state 2 (a v1.1 client reports the refusal as a plain error), `Info` gains `max_schema`, and a push sends `noted.toml` before what depends on it (§7.1, §7.2). Rejected: staying at schema 1 (a v1.1 binary would reject the new `noted.toml` keys with an unclear message and could bypass the stage lock); migrating at open (it rewrites files the user did not touch); protocol 2 (v1.1 clients of schema 1 stores would stop working); a fence against a running v1.1 process (it would need a change to v1.1, which cannot be made). |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -787,8 +788,10 @@ max_bytes = 52428800
 command   = []          # optional external archiver template; the executing host must approve it (§8)
 ```
 
-**Changed (v1.2):** `noted.toml` of schema 2, as `noted init` writes it (the comments are for
-the reader):
+**Changed (v1.2):** `noted.toml` of schema 2, as it is after `noted init` (the comments are for
+the reader). `StoreConfig::new` and `Store::init` still write the schema 1 file above; `noted
+init` then calls `ops::board_init`, which sets the columns, defines their labels and raises the
+schema in one write (§4.7, §6):
 
 ```toml
 schema = 2
@@ -856,13 +859,14 @@ blobs     = "eager"     # or "lazy": fetch a blob only when it is opened
 
 [ui]
 ascii = false
-vim   = true            # v1.2: vim keys in the TUI editor (D34); default true
 ```
 
 User-wide defaults live in `<config dir>/noted/config.toml` (`default_store`, `[ui]`).
 Precedence: flag > environment (`NOTED_STORE`, `NOTED_CONFIG`) > `.noted/local.toml` > user
-config > built-in default. **Changed (v1.2):** `[ui] vim` follows the same order (there is no
-flag); the browser keeps its own choices (D35). A v1.1 binary refuses `[ui] vim` as an unknown
+config > built-in default. **Changed (v1.2):** `[ui]` gains `vim = true|false`, vim keys in the
+TUI editor (D34), in either file; it follows the same order (there is no flag), the default is
+true, and the browser keeps its own choices (D35). The example above stays the v1.1 file,
+because the v1.1 tests of `config.rs` parse it. A v1.1 binary refuses `[ui] vim` as an unknown
 key in either file, whatever the store's schema; the upgrade note of §4.7 says so. Store discovery: `--store`, `NOTED_STORE`, the
 nearest ancestor of the working directory that holds a `noted.toml`, then `default_store`.
 
@@ -906,7 +910,9 @@ is: `set_labels`, `move_card` between columns, `update_item` or `save_edited_ite
 tags, and `rename_label`/`delete_label`, which append one to each carrier they change. An op
 that leaves the set as it was (a reorder within a column, an edit of other fields, a label
 added that the item already carries) appends none, and creating an item appends only
-`created`. In the `events` model it is `EventKind::Labels { added, removed }` (§5.2).
+`created`. When one save also writes the events of v1.1 (`stage`, `state`, `moved`,
+`archived`), the `labels` event comes after them. In the `events` model it is
+`EventKind::Labels { added, removed }` (§5.2).
 
 Readers skip unknown types and lines that do not parse. An item needs no event log: a missing
 file is an empty log. A v1.1 binary skips `labels` events, so they need no new schema; an
@@ -939,7 +945,11 @@ event log is moved by sync as raw bytes, so a record that one binary does not kn
   also the paths that reach such content indirectly: creating a todo from a workflow with
   `needs` or with a described stage of several lines, `update_item`, and the whole-file saves
   `save_edited_item` and `save_workflow`. They all use one helper (`ops` private, §5.4) that
-  asks `store::required_schema` of every doc the batch writes. `noted init` writes schema 2.
+  asks `store::required_schema` of every doc the batch writes. A new store is schema 1:
+  `StoreConfig::new` and `Store::init` write the v1.1 bytes (no labels, no columns), and
+  `noted init` sets the default columns afterwards through `ops::board_init`, which raises the
+  schema like any first use. So a store is schema 2 exactly when schema 2 content was written
+  into it, and a v1.2 server over a store that `Store::init` made requires no header (below).
   `noted doctor --fix` raises an inconsistent store (a hand edit put the content there); it
   is the only way the schema rises without new content being written.
 * **Install rules.** Wherever a doc is installed into a store, by an op, `Store::write`
@@ -1358,7 +1368,7 @@ pub struct StoreConfig { .., pub board: BoardConfig,
                          pub labels: std::collections::BTreeMap<String, LabelDef> }
 pub struct UiConfig { pub ascii: Option<bool>, pub vim: Option<bool> }
 impl StoreConfig {
-    pub fn new(id: ItemId, name: &str) -> StoreConfig;    // changed: schema 2, the default columns and labels
+    pub fn new(id: ItemId, name: &str) -> StoreConfig;    // unchanged: schema 1, no labels, no columns (§4.7)
     pub fn needs_schema_2(&self) -> bool;                 // holds labels or columns (§4.7)
 }
 pub fn resolve_vim(local: &LocalConfig, user: &UserConfig) -> bool;      // §4.5 order; default true
@@ -3253,7 +3263,10 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   `noted.toml` (§4.7). `--fix` raises such an inconsistent store to schema 2
   (`ops::raise_schema`: one hash-checked write of `noted.toml`) and changes none of the other findings, because which edge or label
   to drop is the user's choice; each is repaired by the ordinary op on that todo.
-* `init` writes the schema 2 `noted.toml` of §4.5, with the four columns and their labels.
+* `init` creates the store with `Store::init` (schema 1, the v1.1 bytes) and then calls
+  `ops::board_init` with the hash of that `noted.toml`; on a store without todos it writes
+  only `noted.toml`, with the four columns, their labels and `schema = 2` (§4.5, §4.7). A
+  crash between the two leaves a valid schema 1 store, which `noted board init` completes.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -5083,9 +5096,12 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     same batch; with a stale `noted.toml` it writes nothing (no item, no event, no config);
     `update_item`, `save_edited_item`, `create_item` from a template and `save_workflow` each
     raise;
-  * the lock in the shared write path: a v1.1 op (`set_stage`, `update_item`,
-    `save_edited_item`) that starts a waiting stage is refused with `Waiting` and writes
-    nothing;
+  * `Store::init` gives a schema 1 store whose `noted.toml` equals the bytes of
+    `StoreConfig::new`, and a v1.2 op that writes no schema 2 content leaves it schema 1;
+  * the lock in the shared write path: `set_stage` and `save_edited_item` that start a waiting
+    stage are refused with `Waiting` and write nothing; `update_item` (which changes no stage)
+    on a todo that already has a started waiting stage (retained damage, §4.2) is not refused,
+    and neither is a label-only edit of it by `update_item` or `save_edited_item`;
   * the labels event in the shared write path: `update_item` and `save_edited_item` that change
     the labels append exactly one `labels` event with the right `added` and `removed`; one that
     changes nothing else appends none; the written paths are exactly the item and its event log;
@@ -5327,39 +5343,88 @@ is accepted only by its owner; a later package may extend it, never weaken it.
 * **What changes in the present tests.** Where M9 changes what a page or a frame shows, the
   assertions about markup, class names and frames change; those about status codes, stored
   bytes, hashes and events stay, except where §10.2 changes a route's answer. Every other
-  change is listed here; no other test changes, no test is `#[ignore]`d to pass, and the
-  fixture files of `store-basic` and `store-damaged` do not change.
-  * `noted-core`, all WP-102a: `config.rs:754–758` (a future schema is refused) checks 3
-    instead of 2; `config.rs:1322–1329` (the fixtures' schema equals `SCHEMA`) checks 1, the
-    schema the fixtures have; `workflow.rs:347–358` (instantiate) expects a described stage's
-    `note` to be its description; `STAGE_KEYS` gains `needs` and `note` keeps its place.
-    `tests/item_format.rs` does not change: it reads the first `~~~markdown` block of §4.2,
-    which stays the v1.1 example. `BoardState` becomes `WorkState` at every use (WP-101a).
-  * `noted-tui`: all 71 snapshots change, since every frame gains panels and the status line
-    (the nine `architecture__frame_*`, the four `architecture__composer_*`, which now open in the
-    command section, `editor__composer_50x20`, `editor__preview_100x30` and
-    `editor__preview_style`, and those of `tree`, `todos`, `item`, `sync`, `search_help` and
-    `app`). A package that changes a snapshot looks at it and says so in its report. The tests
-    `frame_sizes_and_styles`, `palette_replays_view_keys_and_the_editor_owns_input` and
-    `view_hints_are_bound_and_survive_messages` (`tests/architecture.rs`) keep what they check
-    with the command section in place of the palette and the hint row. `tests/editor.rs`
-    keeps every script: `TuiOptions::default()` has vim off, so they run with the keys of the
-    table without vim; the scripts with vim are new tests beside them. One script changes:
-    `composer_and_preview_frames` (lines 339–350) pressed `F2` to show the preview at 100
-    columns; it now checks that the preview is there without `F2` and that `F2` hides it.
-  * `noted-server`: `tests/board.rs` (columns by label, no card button, the moves),
-    `tests/tree_items.rs` (pills, the item page's sections and sidebar), the workflow tests
-    (the form with `stage_id`), `tests/render.rs` (highlighted code), `tests/browser.mjs` (the
-    advance form on `/board`, lines 252–255, 284–301 and 489, moves to "Move to" and `/todos`)
-    and `tests/shots.mjs`. WP-101b splits `tests/todos_workflows.rs` by module, each test
+  change is listed here, with the WP that makes it (the file is in its "Owns") and the wave in
+  which the test would first fail without it; no other test changes, no test is `#[ignore]`d
+  to pass, no suite is left failing for a later wave, and the fixture files of `store-basic`
+  and `store-damaged` do not change. The list comes from a search of `crates/*/src` and
+  `crates/*/tests` for `SCHEMA` and the schema number, the key lists of the config files and
+  the live examples of §4, the bindings per view, the fixture count, `info` and `Store::init`.
+  * *Unchanged, on purpose.* A store made by `Store::init` or `StoreConfig::new` stays schema 1
+    (§4.7), so the test files that make one (about thirty) keep their meaning, among them
+    `config.rs` `store_config_new_round_trips_and_matches_the_fixture_spacing` (still equal to
+    `store-basic/noted.toml`), `noted-server/tests/sync_api.rs` (`info` gives
+    `(1, 1, "fixture")`, requests without the header answer 200),
+    `tests/server_security.rs:58–64,778–782` (an authenticated `info` without the header) and
+    `tests/restart.rs:96–102,118–120` (412 on a stale PUT without the header): a v1.2 server
+    over a schema 1 store requires no header. The new answers (401 first, then 400 without the
+    header on a raised store) are new tests of WP-106b. The live examples that `config.rs`
+    reads (`# noted.toml — synced`, `# .noted/local.toml — this device only`) stay the v1.1
+    files (§4.5), `blink` stays an unknown `[ui]` key, and `tests/item_format.rs` reads the
+    first `~~~markdown` block of §4.2, which stays the v1.1 example. `noted/tests/local.rs`
+    keeps every line: its `show --json` checks read single keys, its `todo tick` ticks todos
+    without needs, and its `noted init` stores (now schema 2) meet only v1.2 binaries and give
+    `doctor --json` `[]`; `e2e_scenarios.rs` and `sync_commands.rs` run v1.2 binaries only.
+  * WP-101a, wave 1: `BoardState`/`board_state` become `WorkState`/`work_state` at every use
+    (`index/todos.rs` `board_state_from_stages` keeps its table under the new name); every
+    struct literal of `proto::Info` gains `max_schema` (`noted-server/src/api.rs`,
+    `noted-sync/tests/transport.rs`, `noted-sync/src/engine/checkpoint.rs`,
+    `noted-server/tests/sync_page.rs`); `config.rs` `UI_KEYS` gains `vim` (no test changes).
+  * WP-101b, wave 2: the split of `noted-server/tests/todos_workflows.rs` by module, each test
     unchanged: the tests of the four stage handlers go to a new `tests/stages.rs`, the workflow
     tests to `tests/workflows.rs`, the todo list tests to `tests/todos.rs`, the board test to
     `tests/board.rs`, and the old file is removed. `cargo test -- --list` shows the same test
-    names and count per crate before and after the split (the binaries differ).
-  * `noted-sync`, WP-102a: `tests/transport.rs:235`
-    (`unsupported_info_stops_before_creating_local_sync_state`) refuses an `Info` of schema 3
-    instead of 2, since 2 is now read. Struct literals of `proto::Info` in any test gain
-    `max_schema` (WP-101a).
+    names and count per crate before and after (the binaries differ). New lines under
+    `NOT_IMPLEMENTED` in `noted/tests/skeleton.rs`.
+  * WP-101c, wave 2: `noted-core/tests/fixtures.rs`
+    `the_fixture_directory_holds_only_the_two_stores` lists `store-v12` too, and the file gains
+    the paths and counts of `store-v12`.
+  * WP-102a, wave 3: `config.rs:754–758`
+    (`store_config_rejects_other_schemas_and_bad_workflow_slugs`) refuses 3 instead of 2;
+    `config.rs:1322–1329` (the fixtures' schema equals `SCHEMA`) checks 1, the schema the
+    fixtures have; `workflow.rs:347–358` (instantiate) expects a described stage's `note` to be
+    its description; the workflow `STAGE_KEYS` gain `id` and `needs`.
+    `noted-sync/tests/transport.rs:235` (`unsupported_info_stops_before_creating_local_sync_state`)
+    refuses an `Info` of schema 3 instead of 2, since 2 is now read.
+  * WP-102c, wave 4 (the `labels` event of the shared write path, §4.6):
+    `noted-core/tests/operations.rs` `editor_preserves_whole_draft_and_appends_semantic_events`
+    (lines 57–120) finds five records instead of four, the fifth a `labels` event with what the
+    save added and removed against the original's tags;
+    `normalizing_metadata_preserves_nested_extensions_and_text` (lines 395–436) finds the
+    `state` event second to last and a `labels` event last. Each keeps every other assertion.
+  * WP-110a, wave 6: in the server's page tests, the lines that the frame (the "Labels" link,
+    `/label-colors.css`) and the changed helpers (`layout::labels` as pills, `state_badge`)
+    force, markup only. WP-110c, wave 6: `tests/shots.mjs` (the v1.2 pages).
+  * WP-111a, wave 6: all 71 TUI snapshots change, since every frame gains panels and the
+    status line (the nine `architecture__frame_*`, the four `architecture__composer_*`,
+    `editor__composer_50x20`, `editor__preview_100x30`, `editor__preview_style`, and those of
+    `tree`, `todos`, `item`, `sync`, `search_help` and `app`). `frame_sizes_and_styles` and
+    `view_hints_are_bound_and_survive_messages` (`tests/architecture.rs`) keep what they check
+    with the status line in place of the hint row. A WP that changes a snapshot afterwards owns
+    its prefix (PLAN.md) and looks at it.
+  * WP-110b, wave 7: `tests/render.rs`, highlighted code in place of plain `<pre>`.
+  * WP-111b, wave 7: `keymap.rs` `lowercase_a_is_scoped_to_tree_and_item` expects
+    `Workflows → AddStage` beside Tree and Item (§9 "Keys (v1.2)") and keeps its release-event
+    and single-binding checks; `no_view_binds_a_key_twice` stays as it is.
+    `palette_replays_view_keys_and_the_editor_owns_input` (`tests/architecture.rs`) keeps what
+    it checks with the command section in place of the palette; the composers open in it.
+  * WP-112, wave 7: `tests/board.rs` (columns by label, no card button, the moves);
+    `tests/todos.rs` where `/todos` gains the advance form. The lines of the opt-in
+    `tests/browser.mjs` that use the advance form on `/board` (252–255, 284–301 and 489) move
+    to "Move to" and `/todos` in WP-118b, wave 11; no default gate runs that file before.
+  * `crates/noted/tests/e2e_scenarios.rs` drives the real binaries through a terminal and reads
+    the phone's HTML. It keeps its key presses (`r`, `u`, `q`, Ctrl-C) and every check of
+    files and logs. Where the frame changes a text it waits for (`empty tree`,
+    `Task laptop ..... 0/1`), WP-111a changes that line in wave 6; where the item page changes
+    the single-stage form it submits (`<button name="status" value="done"`, an action under
+    `/stages/`), WP-113a changes that line in wave 8.
+  * WP-113a, wave 8: `tests/stages.rs`, the stage entries' markup. WP-113b, wave 9:
+    `tests/tree_items.rs`, the item page's sections and sidebar. WP-114, wave 9:
+    `tests/workflows.rs` (the form with `stage_id`) and `tests/search.rs` (pills in hits).
+  * WP-116a, wave 10: `noted-tui/tests/editor.rs` keeps every script: `TuiOptions::default()`
+    has vim off, so they run with the keys of the table without vim; the scripts with vim are
+    new tests beside them. One script changes: `composer_and_preview_frames` (lines 339–350)
+    pressed `F2` to show the preview at 100 columns; it now checks that the preview is there
+    without `F2` and that `F2` hides it.
   * The rest: no change.
 
 ---------------------------------------------------------------------------------------------------
