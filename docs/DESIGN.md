@@ -595,7 +595,8 @@ needs = ["okta", "slurm"]
 * Unlike an item, a workflow is checked strictly: an unknown or repeated id in `needs`, a stage
   that needs itself, a cycle, a repeated `id` or more than 32 needs make `Workflow::parse` fail
   with `FormatError::Field` (key `stages[N].needs` or `stages[N].id`, N from 0). A merge never
-  makes such a file, because `stages` merges as one value (§7.3).
+  makes such a file: a merged workflow that `Workflow::parse` rejects takes the remote bytes
+  and parks the local ones (§7.3).
 * `Workflow::instantiate` gives every stage a fresh `id::short_id`, maps `needs` from template
   ids to the new ids, copies `description` into the stage's `note` (D30) and sets every status
   to `not_started`. The template ids are not stored in the todo.
@@ -756,8 +757,8 @@ file is an empty log. A v1.1 binary skips `labels` events, so they need no new s
   and stops with its existing message once it is 2. A v1.2 server never writes schema 2 on its
   own: only an op does, from a page or from a pushed `noted.toml`.
 * **Fixtures.** The fixtures of v1.1 stay schema 1 and are read unchanged; `tests/fixtures/
-  store-v12` is a schema 2 store with labels, columns, ranks, `needs`, a cycle made by a merge,
-  a dangling need and notes of several lines (§11).
+  store-v12` is a schema 2 store with labels, columns, ranks, `needs`, a cycle as a hand edit
+  leaves it, a dangling need and notes of several lines (§11).
 
 ---------------------------------------------------------------------------------------------------
 
@@ -2714,6 +2715,76 @@ noted server [--config FILE] hash-password | token create NAME | token revoke NA
   with 1. `crates/noted/tests/skeleton.rs` lists every command as implemented or not; the work
   package that implements a command moves its line.
 
+**v1.2 commands (D27–D31).** `cmd/label.rs` holds `label`, `cmd/board.rs` holds `board`; the
+stage and workflow commands join `cmd/todo.rs` and `cmd/workflow.rs`:
+
+```
+noted label ls [--json]                         every label, defined or carried
+noted label add REF LABEL… | remove REF LABEL…  put labels on an item or take them off
+noted label define NAME [--color HEX] [--description TEXT]   create or change a definition
+noted label rename OLD NEW | delete NAME        in noted.toml, the columns and every item
+noted board [--json]                            the board: its columns and their cards
+noted board init                                default columns for this store, todos sorted in
+noted board columns [LABEL…]                    print the columns, or set them in this order
+noted board mv REF (COLUMN | --unsorted) [--top | --before REF | --after REF]
+noted todo needs REF STAGE [NEEDED…]            set the stages that STAGE waits for
+noted todo note REF STAGE [TEXT]                set a stage's text
+noted workflow stages SLUG [--json]             a workflow's stages with their ids and needs
+noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEXT]
+                          | needs N [M…] | mv N TO | rm N
+```
+
+* `add` and `todo ls` take `--label LABEL` for `--tag TAG`; `--tag` stays as an alias, and
+  the JSON key of every listing stays `tags`. `LABEL` is a label name (`is_tag`); a name that is
+  not valid gives a usage error.
+* `label ls` prints one line per label that is defined or carried: name, colour (`-` when not
+  defined), the number of items and of todos that carry it, `column` when it is a board column,
+  and the description. `--json` prints `[{name, color, description, items, todos, column}]`
+  (`color` and `description` null when not defined). Labels are sorted by name.
+* `label add` and `label remove` call `ops::set_labels`. Adding a label that is not defined is
+  allowed (D27) and prints nothing extra.
+* `label define` calls `ops::define_label`. A new definition needs `--color`
+  (`noted: error: a new label needs --color`); for an existing one, a flag that is not given
+  keeps its value. `HEX` is `#` and six hex digits, either case.
+* `label rename` and `label delete` call `ops::rename_label` and `ops::delete_label` and print
+  the number of items changed. `rename` refuses a target that is defined or carried
+  (`noted: error: label done exists`); there is no merge of two labels.
+* `board` prints the columns of `Index::board` in order: a heading `Unsorted (N)`, then
+  `LABEL (N)` per column, each followed by its cards as in `todo ls` (short id, title,
+  progress), and last `N cancelled todos are not shown` when N > 0. `--json` prints `{columns:
+  [{label, cards: [id…]}], cancelled}` (`label` null for Unsorted).
+* `board init` calls `ops::board_init` and prints the number of todos sorted in. On a store that
+  has columns it only sorts todos without a column label; run twice, it changes nothing.
+* `board columns` without labels prints the columns one per line; with labels it calls
+  `ops::set_columns`. Labels that become columns need not be defined. There is no command to
+  clear the columns; `noted.toml` is the place for that.
+* `board mv` calls `ops::move_card`: `COLUMN` is a column label, `--unsorted` the Unsorted
+  column; the card goes to the end of the ranked cards unless `--top`, `--before` or `--after`
+  (a card of that column) says otherwise. It changes no stage (D28).
+* `todo needs` calls `edit_stages(SetNeeds)`: STAGE and every NEEDED are `STAGE` arguments as
+  above; with no NEEDED, STAGE waits for nothing. An unknown stage, the stage itself and a cycle
+  are refused (`noted: error: stage Draft would close a cycle: Draft, Review, Draft`).
+* `todo note` calls `edit_stages(SetNote)`. With `TEXT` that is the note (`""` removes it).
+  Without `TEXT` the editor of `edit` opens on the current note in a temporary file; on exit the
+  file's text is saved against the item's hash captured before, and a stale save keeps the draft
+  as for `edit`.
+* `todo set` and `todo tick` refuse a waiting stage, naming what it waits for (`noted: error:
+  stage Send welcome mail waits for Request Okta PAM OPA and Provision Slurm account`).
+  **Changed (v1.2):** `tick` without `STAGE` finishes `Todo::next_stage` (§4.3), which skips
+  waiting stages; when every unfinished stage waits it refuses as above.
+* `show` lists after each stage what it needs (`needs: Draft, Data`), marks a waiting stage
+  `waiting` and prints a stage note of several lines indented below its stage; its JSON gains
+  `needs` (ids) and `waiting` per stage and `rank`. The stage list is in list order (§4.3).
+* `workflow stages` prints the stages of the workflow in order: number, `id` (or `-`), name and
+  `needs` by id. `workflow stage` calls `ops::edit_workflow`; `N`, `M` and `TO` are 1-based
+  stage numbers, a template `id` or a unique name prefix, turned into the 0-based indexes of
+  `WorkflowEdit`. `describe` without `TEXT` opens the editor like `todo note`. Existing todos
+  do not change (D8).
+* `doctor` also lists dangling `needs`, cycles and started waiting stages (§4.3), and todos
+  with more than one column label (§7.3); `--fix` changes none of them, because which edge or
+  label to drop is the user's choice.
+* `init` writes the schema 2 `noted.toml` of §4.5, with the four columns and their labels.
+
 ---------------------------------------------------------------------------------------------------
 
 ## 7. Sync
@@ -2947,6 +3018,57 @@ TOML NaNs compare alike, including in item extensions: the canonical writer emit
   workflow counts as one value). Unreadable TOML or a merged result rejected by the matching
   `StoreConfig::parse` or `Workflow::parse` uses the `*` fallback.
 * **BlobMeta.** Immutable; if the two differ, the remote bytes, no conflict.
+
+**Changed (v1.2): the new fields (D27–D31).** `merge3` keeps its signature and stays the only
+public item; the rules below live in the private modules `merge/needs.rs` (items) and
+`merge/config.rs` (`noted.toml` and workflows), like `stage_order`. Everything above holds;
+these rules add to it.
+
+* **Labels** are the `tags` set and merge as before: both sides' additions and removals apply.
+* **`todo.rank`** follows the scalar rule.
+* **`needs` of a stage** is a set: within a stage entry that both sides changed, the additions
+  and removals of both apply (as `tags`). An entry changed on one side only takes that side,
+  `needs` included.
+* **`note` of a stage or a resource** merges like the body: equal to the base on one side → the
+  other side; else `diffy::merge` of the three notes (an absent note is empty); a conflict there
+  keeps the remote note and adds a `Conflict` with key `todo.stages[ID].note` or
+  `resources[ID].note`.
+* **A cycle that only the merge creates.** When the merged todo has a cycle (§4.3) and neither
+  the local nor the remote todo has one, every stage that is in the remote takes the remote's
+  `needs`, and a `Conflict` with key `todo.stages.needs` is added, so the local file is parked
+  (D12: the server's graph wins). Nothing else of the merge changes. No cycle is left: a stage
+  that only the local side has can be needed only by stages that only the local side has, so a
+  remaining cycle would be one that the local todo already had. A cycle that a side already had
+  (a hand edit) is merged as it stands and read as §4.3 says.
+* **The final check** (`Item::validate` must be empty, or the `*` fallback) ignores the
+  problems of `needs` (keys `todo.stages[ID].needs`): a dangling id, a stage that needs itself,
+  more than `MAX_STAGE_NEEDS` and a cycle a side already had are readable (§4.3) and stay for
+  `noted doctor` and the next op that edits those needs.
+* **`noted.toml`.** `schema` takes the higher of the two values, never a conflict. Each
+  `[labels.NAME]` is an entry matched by NAME, like a stage: added on one side → kept; added
+  on both → its keys by the scalar rule against an empty base; changed on one side → that side;
+  changed on both → key by key (`color`, `description`); removed on one side and unchanged on the
+  other → removed; removed on one side and changed on the other → kept. `[board] columns` is one
+  value under the scalar rule (key `board.columns`): an order of columns that both sides changed
+  differently cannot be combined without asking. `[todo]` and `[archive]` stay one value each.
+* **Workflow.** When every stage of the base, local and remote workflow has an `id`, `stages`
+  merges by `id` like the stages of an item: `name` by the scalar rule, `description` like a
+  note, `needs` as a set, the order by the SYNC-3 rule. Otherwise `stages` stays one value. A
+  result that `Workflow::parse` rejects (an unknown need, a cycle, a repeated id) takes the `*`
+  fallback, so a merged workflow is always valid.
+
+The five cases that the tests spell out (§11):
+
+| Case | Result |
+|---|---|
+| Two devices each define a label (`work` here, `home` there) | both definitions, no conflict; if both define `work` with different colours, the remote colour and a conflict `labels.work.color` |
+| Both move the same card | to the same column: one column label; to different columns: the todo carries both labels (the set merge), is drawn in the first of them in column order (D28) with both pills, and `noted doctor` lists it; `rank` follows the scalar rule, so different ranks give the remote rank and a conflict `todo.rank` that parks the local file, whose restore is the local move. The next move removes every column label but the target's |
+| One side adds a need on stage A, the other deletes A | A deleted on one side and unchanged on the other is removed; the need on it stays as a dangling id, ignored (§4.3) and removed by the next op on those needs; no conflict. If the deleting side's A was changed on the other side, A is kept and the need holds |
+| Each side adds one edge of a cycle (A needs B here, B needs A there) | the remote's needs for every stage the remote has (B needs A), a conflict `todo.stages.needs`, the local file parked; no cycle |
+| Stage text changed on both sides | `diffy::merge`; changes to different lines combine, an overlapping change keeps the remote text and adds a conflict `todo.stages[ID].note` |
+
+A ticked stage and a moved card touch different keys (`status` against `tags` and `rank`), so
+they always merge without a conflict (D28).
 
 ### 7.4 Parked conflicts
 
