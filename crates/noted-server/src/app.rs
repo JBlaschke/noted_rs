@@ -14,7 +14,9 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::ServerConfig;
-use crate::pages::{blobs, board, item, login, search, sync, todos, tree, workflows};
+use crate::pages::{
+    blobs, board, item, labels, login, preview, search, stages, sync, todos, tree, workflows,
+};
 use crate::{ServeConfig, api, assets, events};
 
 /// The state every handler gets. Cheap to clone.
@@ -71,14 +73,23 @@ impl CachedIndex {
         let head = store.plan_head()?;
         while self.seq < head {
             let page = store.changes_since(self.seq, limits::MAX_CHANGE_PAGE)?;
-            for change in page.changes {
-                if self.needs_item(&change) {
-                    Arc::make_mut(&mut self.index).apply(store, &change)?;
-                }
-                self.seq = change.seq;
-            }
+            self.apply_page(store, page.changes)?;
         }
         Ok(())
+    }
+
+    fn apply_page(&mut self, store: &Store, changes: Vec<Change>) -> Result<(), StoreError> {
+        for change in changes {
+            if self.needs_item(&change) {
+                Arc::make_mut(&mut self.index).apply(store, &change)?;
+            }
+            self.seq = change.seq;
+        }
+        Ok(())
+    }
+    // Applying an older journal page can scan files from a newer write.
+    fn snapshot_at_head(&self, store: &Store) -> Result<Option<(Arc<Index>, u64)>, StoreError> {
+        Ok((self.seq == store.plan_head()?).then(|| (self.index.clone(), self.seq)))
     }
 }
 
@@ -246,12 +257,28 @@ impl AppState {
 
     /// Returns a snapshot including every write accepted before this call.
     pub async fn index(&self) -> Result<Arc<Index>, StoreError> {
+        self.refreshed_index(false).await.map(|(index, _)| index)
+    }
+
+    /// Returns the refreshed cache and the journal watermark of that snapshot.
+    pub async fn index_at_head(&self) -> Result<(Arc<Index>, u64), StoreError> {
+        self.refreshed_index(true).await
+    }
+
+    async fn refreshed_index(&self, exact: bool) -> Result<(Arc<Index>, u64), StoreError> {
         let store = self.store().clone();
         let cache = self.inner.index.clone();
         tokio::task::spawn_blocking(move || {
-            let mut cache = cache.lock().expect("index lock");
-            cache.refresh(&store)?;
-            Ok(cache.index.clone())
+            loop {
+                let mut cache = cache.lock().expect("index lock");
+                cache.refresh(&store)?;
+                if !exact {
+                    return Ok((cache.index.clone(), cache.seq));
+                }
+                if let Some(pair) = cache.snapshot_at_head(&store)? {
+                    return Ok(pair);
+                }
+            }
         })
         .await
         .expect("index worker exited unexpectedly")
@@ -350,7 +377,7 @@ fn page_routes(has_remote: bool) -> Router<AppState> {
         .route("/login", get(login::login_form).post(login::login))
         .route("/logout", post(login::logout))
         .route("/board", get(board::board))
-        .route("/items/{id}/advance", post(todos::advance))
+        .route("/items/{id}/advance", post(stages::advance))
         .route("/tree", get(tree::tree))
         .route("/tree/{id}", get(tree::subtree))
         .route("/items", post(item::create))
@@ -364,9 +391,23 @@ fn page_routes(has_remote: bool) -> Router<AppState> {
             "/items/{id}/resources/{rid}/archive",
             post(item::archive_resource),
         )
-        .route("/items/{id}/stages", post(todos::edit_stages))
-        .route("/items/{id}/stages/{sid}", post(todos::set_stage))
-        .route("/items/{id}/state", post(todos::set_state))
+        .route("/items/{id}/stages", post(stages::edit_stages))
+        .route("/items/{id}/stages/{sid}", post(stages::set_stage))
+        .route("/items/{id}/state", post(stages::set_state))
+        .route("/board/init", post(board::init))
+        .route("/board/columns", post(board::columns))
+        .route("/items/{id}/card", post(board::move_card))
+        .route("/labels", get(labels::list).post(labels::define))
+        .route("/labels/{name}", get(labels::show).post(labels::edit))
+        .route("/label-colors.css", get(labels::colors))
+        .route("/items/{id}/labels", post(labels::set_labels))
+        .route("/items/{id}/stages/{sid}/text", get(stages::text_form))
+        .route(
+            "/items/{id}/resources/{rid}/note",
+            get(item::note_form).post(item::set_note),
+        )
+        .route("/preview", post(preview::preview))
+        .route("/workflows/{slug}/stages", post(workflows::edit_stages))
         .route("/todos", get(todos::list))
         .route("/search", get(search::search))
         .route("/workflows", get(workflows::list))
@@ -426,10 +467,13 @@ fn router_with_api<B: 'static>(state: AppState, api: Router<AppState>) -> Router
     state.start_feed();
     page_routes(state.has_remote())
         .route_layer(from_fn_with_state(state.clone(), refresh_dashboard_index))
-        .merge(api.route_layer(from_fn_with_state(
-            state.clone(),
-            crate::auth::authorize_api::<B>,
-        )))
+        .merge(
+            api.route_layer(from_fn_with_state(state.clone(), api::require_schema))
+                .route_layer(from_fn_with_state(
+                    state.clone(),
+                    crate::auth::authorize_api::<B>,
+                )),
+        )
         .layer(axum::extract::DefaultBodyLimit::max(
             limits::MAX_FORM_BYTES as usize,
         ))
@@ -452,6 +496,75 @@ pub async fn healthz(State(state): State<AppState>) -> Response {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn index_watermark_tracks_the_scan_across_an_intervening_update() {
+        use super::*;
+        use noted_core::{Expect, ops};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "fixture").unwrap();
+        let state = AppState::new(&ServeConfig {
+            store: store.clone(),
+            bind: "127.0.0.1:0".into(),
+            config: Default::default(),
+            allow_hosts: vec![],
+            open_browser: false,
+        })
+        .unwrap();
+        let (empty, seq) = state.index_at_head().await.unwrap();
+        let (id, _) = ops::create_item(
+            &store,
+            &empty,
+            ops::NewItem {
+                title: "First".into(),
+                ..Default::default()
+            },
+            "test",
+        )
+        .unwrap();
+        let page = store.changes_since(seq, limits::MAX_CHANGE_PAGE).unwrap();
+        let (_, hash) = ops::load_item(&store, &id).unwrap();
+        let updated = ops::update_item(
+            &store,
+            &id,
+            ops::ItemPatch {
+                title: Some("Second".into()),
+                ..Default::default()
+            },
+            Expect::Hash(hash),
+            "test",
+        )
+        .unwrap();
+        {
+            // Deliver the page captured before the update, then scan the updated files.
+            let mut cache = state.inner.index.lock().unwrap();
+            cache.apply_page(&store, page.changes).unwrap();
+            assert_eq!(cache.index.get(&id).unwrap().title, "Second");
+            assert!(cache.seq < updated.seq);
+            assert!(cache.snapshot_at_head(&store).unwrap().is_none());
+        }
+        let (snapshot, seq) = state.index_at_head().await.unwrap();
+        assert_eq!(seq, store.plan_head().unwrap());
+        assert_eq!(Some(snapshot.get(&id).unwrap().hash), updated.hash);
+        assert!(Arc::ptr_eq(&snapshot, &state.index().await.unwrap()));
+        assert!(empty.get(&id).is_none());
+        ops::update_item(
+            &store,
+            &id,
+            ops::ItemPatch {
+                title: Some("Third".into()),
+                ..Default::default()
+            },
+            Expect::Hash(snapshot.get(&id).unwrap().hash),
+            "test",
+        )
+        .unwrap();
+        let (next, next_seq) = state.index_at_head().await.unwrap();
+        assert!(next_seq > seq);
+        assert_eq!(next.get(&id).unwrap().title, "Third");
+        assert_eq!(snapshot.get(&id).unwrap().title, "Second");
+    }
+
     #[tokio::test]
     async fn implemented_bearer_route_receives_verified_actor_and_body() {
         use super::*;

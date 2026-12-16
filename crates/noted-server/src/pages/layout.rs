@@ -139,6 +139,41 @@ pub fn csrf_field(user: &SignedIn) -> Html {
     html! { input type="hidden" name="csrf" value=(&user.csrf); }
 }
 
+/// Normalizes browser text to LF.
+pub fn lf(body: &str) -> String {
+    body.replace("\r\n", "\n").replace('\r', "\n")
+}
+/// Escapes NULs and literal backslashes for a form field.
+pub fn escape_nuls(body: &str) -> String {
+    body.replace('\\', r"\\").replace('\0', r"\0")
+}
+/// Reads a form field using its submitted escape mode.
+pub fn submitted_text(text: &str, escaped: bool) -> Result<String, String> {
+    let body = lf(text);
+    if !escaped {
+        return Ok(body);
+    }
+    let mut decoded = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(ch) = chars.next() {
+        decoded.push(if ch == '\\' {
+            match chars.next() {
+                Some('0') => '\0',
+                Some('\\') => '\\',
+                _ => return Err(r"use \0 for NUL and \\ for a backslash".into()),
+            }
+        } else {
+            ch
+        });
+    }
+    Ok(decoded)
+}
+
+/// Hidden session and observed item version fields.
+pub fn version_fields(user: &SignedIn, hash: noted_core::Hash) -> Html {
+    html! {(csrf_field(user)) input type="hidden" name="hash" value=(hash);}
+}
+
 /// A `<progress>` element with the text `done/total` beside it; nothing for an empty
 /// progress.
 pub fn progress(progress: Progress) -> Html {

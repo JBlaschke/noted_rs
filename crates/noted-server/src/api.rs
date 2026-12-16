@@ -21,6 +21,16 @@ use crate::app::AppState;
 
 pub use crate::auth::BearerAuth as Bearer;
 
+/// Schema compatibility middleware for authenticated API requests.
+pub async fn require_schema(
+    State(_state): State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    // v1.1 adapter: WP-106b replaces this body.
+    next.run(request).await
+}
+
 /// An error answer of the API; becomes `{"error":{"code":"…","message":"…"}}` with the
 /// matching status.
 #[derive(Debug, thiserror::Error)]

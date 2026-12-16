@@ -126,3 +126,179 @@ async fn done_column_lists_twenty_newest_and_links_to_full_count() {
             .contains("21")
     );
 }
+
+pub mod dashboard_forms;
+use dashboard_forms::Browser;
+
+#[tokio::test]
+async fn board_columns_metadata_filters_and_options() {
+    let browser = Browser::new().await;
+    let page = browser.get("/board").await;
+    let columns = page.select(".board-column");
+    assert_eq!(columns.length(), 4);
+    for (column, (label, titles)) in columns.iter().zip([
+        ("Not started", vec!["chapter"]),
+        ("In progress", vec!["Lovelace", "Maintenance"]),
+        ("Blocked", vec!["Hopper"]),
+        ("Done", vec!["Johnson"]),
+    ]) {
+        assert!(column.select("summary").text().contains(label));
+        assert_eq!(
+            column
+                .select(".column-count")
+                .text()
+                .parse::<usize>()
+                .unwrap(),
+            titles.len()
+        );
+        let cards = column.select("article h2 a");
+        assert_eq!(cards.length(), titles.len());
+        for (card, title) in cards.iter().zip(titles) {
+            assert!(card.text().contains(title));
+        }
+    }
+    let lovelace = page.select("article[data-item='01M9SY6DNVZS8JAG15ZS5YMNRZ']");
+    assert_eq!(lovelace.select("progress").length(), 1);
+    assert!(!lovelace.select(".badge, .kind").exists());
+    for value in [
+        "Onboarding",
+        "Provision Slurm account",
+        "1/4",
+        "1 child · subtree 1/4",
+        "2026-12-20",
+        "hpc",
+    ] {
+        assert!(lovelace.text().contains(value), "{value}");
+    }
+    for (url, count) in [
+        ("tag=hpc", 2),
+        ("workflow=new-user-account", 3),
+        ("q=hopper", 1),
+        ("parent=01M6DPMPN23TA05G041K85P5Y0", 3),
+        ("tag=hpc&workflow=new-user-account", 1),
+    ] {
+        assert_eq!(
+            browser
+                .get(&format!("/board?{url}"))
+                .await
+                .select("article")
+                .length(),
+            count
+        );
+    }
+    for route in ["/board", "/todos"] {
+        let page = browser.get(route).await;
+        for (name, expected) in [
+            (
+                "tag",
+                vec!["", "hpc", "maintenance", "onboarding", "reading", "slurm"],
+            ),
+            ("workflow", vec!["", "new-user-account", "simple"]),
+        ] {
+            let values = page
+                .select(&format!("select[name={name}] option"))
+                .iter()
+                .map(|o| o.attr("value").unwrap().to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(values, expected);
+        }
+    }
+    let list = browser.get("/todos?q=lovelace").await;
+    assert_eq!(list.select("article").length(), 1);
+    assert_eq!(list.select("article progress").length(), 1);
+    assert!(list.select("article .badge").exists());
+    assert!(
+        list.select("article")
+            .text()
+            .contains("1 child · subtree 1/4")
+    );
+    assert!(!list.select("select[name=status]").exists());
+}
+
+#[tokio::test]
+async fn new_dashboard_routes_use_native_session_and_csrf() {
+    use dashboard_forms::{Form, text};
+
+    let browser = Browser::new().await;
+    let item = browser.chapter_item().await;
+    let csrf = item
+        .select("input[name=csrf]")
+        .attr("value")
+        .unwrap()
+        .to_string();
+    assert_eq!(item.select("[data-child-items]#child-items").length(), 1);
+    for (method, path, heading) in [
+        ("GET", "/labels", "Labels"),
+        ("GET", "/labels/slurm", "Label"),
+        ("GET", "/label-colors.css", "Label colors"),
+        ("GET", "/items/id/stages/sid/text", "Stage text"),
+        ("GET", "/items/id/resources/rid/note", "Resource note"),
+        ("POST", "/items/id/card", "Move card"),
+        ("POST", "/board/init", "Initialize board"),
+        ("POST", "/board/columns", "Board columns"),
+        ("POST", "/labels", "Define label"),
+        ("POST", "/labels/slurm", "Edit label"),
+        ("POST", "/items/id/labels", "Set labels"),
+        ("POST", "/items/id/resources/rid/note", "Resource note"),
+        ("POST", "/preview", "Preview"),
+        ("POST", "/workflows/simple/stages", "Workflow stages"),
+    ] {
+        let request = || {
+            Request::builder()
+                .uri(path)
+                .method(method)
+                .header("host", "localhost")
+        };
+        let anonymous = browser
+            .app
+            .clone()
+            .oneshot(request().body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            anonymous.status(),
+            if method == "GET" { 303 } else { 401 },
+            "{path}"
+        );
+        let response = if method == "GET" {
+            browser
+                .app
+                .clone()
+                .oneshot(
+                    request()
+                        .header("cookie", &browser.cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        } else {
+            let mut form = Form {
+                action: path.into(),
+                fields: vec![],
+            };
+            browser.post(&form, 403, false).await;
+            form.fields.push(("csrf".into(), csrf.clone()));
+            browser.post(&form, 501, false).await
+        };
+        assert_eq!(response.status(), 501, "{path}");
+        let page = Document::from(text(response).await);
+        assert_eq!(page.select("main h1").text().as_ref(), heading);
+        assert!(page.select("main").text().contains("not implemented"));
+        assert!(page.select("form[action='/logout']").exists());
+    }
+    for cookie in [None, Some(&browser.cookie)] {
+        let mut request = Request::get("/api/v1/info").header("host", "localhost");
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
+        }
+        let response = browser
+            .app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 401);
+        assert_eq!(response.headers()["content-type"], "application/json");
+    }
+}
