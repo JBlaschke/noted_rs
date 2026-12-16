@@ -16,7 +16,8 @@ wins and this file is corrected. Changing a public item of §5 means updating th
 same change.
 
 **Changed (v1.2):** M9 (labels, stage graphs and editors) adds D27 to D37 and the items of §5
-marked "v1.2". WP-101 declares them in the code with these signatures, as WP-00 did for v1;
+marked "v1.2". The M9 skeleton (WP-101a … WP-101c) declares them in the code with these
+signatures, as WP-00 did for v1;
 from then on the same rule holds.
 
 ---------------------------------------------------------------------------------------------------
@@ -175,6 +176,8 @@ crates/noted-core/            model, formats, store, index, merge, ops. No netwo
     src/index/board.rs        v1.2: the board and label queries (D28, D31)
     src/merge/needs.rs        v1.2: `needs` sets and cycles that a merge makes (§7.3)
     src/merge/config.rs       v1.2: labels and columns of noted.toml, workflow stages by id (§7.3)
+    src/ops/                  v1.2, private: labels.rs, board.rs, stages.rs, workflow.rs, schema.rs
+                              (§5.4); `ops.rs` declares them and re-exports their ops
 crates/noted-highlight/       v1.2 (D32): lib.rs (TokenKind, Span, `block`, re-exports),
                               lang.rs (the language list, fence resolution), scope.rs (scopes to
                               kinds), line.rs (LineState), doc.rs (DocState: Markdown with
@@ -187,9 +190,10 @@ crates/noted-server/          config.rs, app.rs (state, router), auth.rs, guard.
                               assets.rs, pages/{layout,board,tree,item,todos,workflows,search,sync,login,blobs}.rs,
                               v1.2: pages/{stages,labels,preview,activity,graph}.rs
     assets/                   css/{base,board,item,tree,pages}.css (served as one app.css, §10.3),
-                              app.js, manifest.webmanifest, icon.svg,
+                              manifest.webmanifest, icon.svg,
                               v1.2: css/{labels,editor,syntax}.css, editor-glue.js, editor.js,
-                              editor.js.gz, editor.js.br (D35)
+                              editor.js.gz, editor.js.br (D35), js/{core,board,item}.js (v1.1's
+                              app.js split, served as one /static/app.js, §10.3)
 crates/noted-tui/             app.rs (State, Msg, update), term.rs, keymap.rs, theme.rs, worker.rs,
                               views/{tree,todos,item,editor,search,sync,help}.rs,
                               widgets/{archive,markdown,progress,prompt}.rs,
@@ -208,8 +212,8 @@ julia/Noted.jl/               optional (WP-72)
 **Changed (v1.2):** the stage handlers (`set_stage`, `edit_stages`, `set_state`, `advance`) move
 from `pages/todos.rs` to `pages/stages.rs` unchanged, with their form types, `StageAnswer` and
 `stage_controls`, so that the item page and the board are built by different work packages;
-`version_fields`, which both modules use, moves to `pages/layout.rs`. WP-101 moves them and edits
-the route table. `pages/graph.rs`
+`version_fields`, which both modules use, moves to `pages/layout.rs`. WP-101b moves them and
+edits the route table. `pages/graph.rs`
 draws the stage tracker (SVG), `pages/activity.rs` the timeline, `pages/labels.rs` the label
 pages and the generated `/label-colors.css`, and `pages/preview.rs` answers `POST /preview`.
 
@@ -221,22 +225,25 @@ pages and the generated `/label-colors.css`, and `pages/preview.rs` answers `POS
 | `package-lock.json` | committed; `npm ci` installs from it |
 | `build.mjs` | esbuild: one IIFE, global `NotedEditor`, minified, targets `chrome110`, `firefox110`, `safari16`, `legalComments: "none"`, no source map; writes `crates/noted-server/assets/editor.js`, then `editor.js.gz` (Node `zlib`, gzip level 9) and `editor.js.br` (brotli quality 11), with fixed timestamps so the build is reproducible |
 | `src/editor.js` | the entry: `NotedEditor.mount(textarea, options)` (§10.3), the editor's look and its highlight style; every colour is a `var(--…)` of `base.css` or of the `--tok-*` tokens of `syntax.css` |
-| `src/langs.js` | the languages and their aliases (the list of §5.7) |
+| `src/langs.js` | the languages and their aliases, exactly the list of §5.7 (`markdown` and `md` included, for a fenced block inside the text; the spike lacks them) |
 | `src/vim.js` | the vim extension and its commands `:w`, `:wq`, `:x`, `:q`, `:q!` (§10.3) |
-| `notices.mjs` | writes `THIRD_PARTY_NOTICES` from the licence files of every bundled package, then the two-face syntax and theme licences, which it reads from the paths named in the file |
+| `notices.mjs` | writes `bundled.txt`, one `name@version` line per package that has a file among the inputs of esbuild's metafile (sorted; build tools such as `esbuild` and the `@esbuild/*` platform packages are in the lockfile but not in it), then `THIRD_PARTY_NOTICES` from the licence files of exactly those packages, then the two-face syntax and theme licences from `licenses/two-face/` |
+| `bundled.txt` | committed; the list above |
+| `licenses/two-face/` | the licence files of the syntax and theme data, copied from the `two-face` `.crate` file of the version in `Cargo.lock`, whose checksum `Cargo.lock` holds; `README` names the version and the paths in the crate |
 | `refresh.sh` | `npm ci`, `node build.mjs`, `node notices.mjs`, then writes `bundle.sha256`; `refresh.sh --check` does the same into a temporary directory and fails if anything differs from what is committed |
-| `bundle.sha256` | SHA-256 lines in `sha256sum` form for `editor.js`, `editor.js.gz`, `editor.js.br`, `package.json`, `package-lock.json`, `build.mjs` and each file of `src/` |
+| `bundle.sha256` | SHA-256 lines in `sha256sum` form for `editor.js`, `editor.js.gz`, `editor.js.br`, `package.json`, `package-lock.json`, `build.mjs`, `notices.mjs`, `bundled.txt`, each file of `src/` and of `licenses/two-face/` |
 
 `cargo build` never runs Node. The sources start as those of the web spike (branch
 `spike/m9-web`, `spikes/web-editor/`) without its experiments (`*-none.js`, `harness/`,
-`experiments/`, `sizes.sh`), changed only as this section and §10.3 say; WP-101 needs Node and
+`experiments/`, `sizes.sh`), changed only as this section and §10.3 say; WP-101c needs Node and
 npm to build them. The first bundle has the spike's packages (CodeMirror `@codemirror/view
 6.44.3`, `@codemirror/state 6.7.6`, `@replit/codemirror-vim 6.4.0`, `@codemirror/lang-markdown
 6.5.3`, `@codemirror/legacy-modes 6.5.5`, esbuild 0.28.2; 36 packages, all MIT; 971,123 bytes
 minified). A test in `noted-server` (no Node) checks the hashes of `bundle.sha256` against the
-files, that every version in `package.json` is exact, that `THIRD_PARTY_NOTICES` names every
-package of `package-lock.json` and the two-face data, that `editor.js` is at most 1,100,000
-bytes. That the compressed files hold the same bytes as `editor.js` is shown by `refresh.sh
+files, that every version in `package.json` is exact, that every line of `bundled.txt` names a
+package of `package-lock.json` at that version, that `THIRD_PARTY_NOTICES` names every package
+of `bundled.txt` and the two-face data, and that `editor.js` is at most 1,100,000 bytes. (The
+spike's lockfile has 64 packages, 26 of them `@esbuild/*`; 36 are bundled.) That the compressed files hold the same bytes as `editor.js` is shown by `refresh.sh
 --check`, which compresses again; the Rust test needs no decompressor. CI has a second
 workflow, `.github/workflows/web-editor.yml`, run only when `tools/web-editor/**`, the
 `editor.js*` assets or `THIRD_PARTY_NOTICES` change: it installs the Node version named in
@@ -252,10 +259,21 @@ tests live under `crates/noted-sync/tests/`, never in a `#[cfg(test)]` module of
 Every crate has a `lib.rs` (or `main.rs`) that declares all modules of this layout and
 re-exports the items of §5. These files were written by WP-00; a later work package adds no
 module and so never needs to edit one that it does not own.
+**Changed (v1.2): frozen declarations.** After the M9 skeleton (WP-101a … WP-101c in PLAN.md)
+no work package adds or removes a dependency, a module declaration, a route, a public item of
+§5 or a `data-` hook of §10.3, and none changes a public signature, `Cargo.toml` or
+`Cargo.lock`. Filling in a body, a private helper, a test or the code of a function that a
+`lib.rs`, `mod.rs` or `ops.rs` holds is ordinary work of the package that owns the file. The
+one exception is the package that replaces the TUI editor view: it removes `ratatui-textarea`
+from `noted-tui`, from `[workspace.dependencies]` and from `Cargo.lock`. A package that finds a
+declaration wrong stops and reports it; the orchestrator changes the contract and the
+skeleton.
 **Changed (v1.1):** WP-80 adds `pages/board.rs` and the `assets/css/` files, WP-85 adds
 `views/editor.rs` and `widgets/markdown.rs`, each as a declared stub for the work package that
-fills it in. **Changed (v1.2):** WP-101 adds every file marked v1.2 above as a declared stub
-(the bundle and its tools as real files), with the items of §5 marked v1.2.
+fills it in. **Changed (v1.2):** the skeleton adds every file marked v1.2 above as a declared
+stub, with the items of §5 marked v1.2: WP-101a the crates, modules and signatures, WP-101b the
+routes, commands and TUI plumbing, WP-101c the scripts, stylesheets, the bundle and its tools
+(real files) and the fixture.
 
 ### Dependencies
 
@@ -289,10 +307,10 @@ package to `Cargo.lock` besides itself.
   `[lints] workspace = true`. Do not remove a dependency to silence a warning.
   **Changed (v1.1):** WP-85 adds `ratatui-textarea` to the workspace and to `noted-tui`; that
   is the only change to `Cargo.lock` in M8.
-  **Changed (v1.2):** WP-101 adds `syntect` and `two-face` and the crate `noted-highlight`.
+  **Changed (v1.2):** WP-101a adds `syntect` and `two-face` and the crate `noted-highlight`.
   `ratatui-textarea` stays until the TUI editor view is replaced; the work package that replaces
   it (PLAN.md, M9) removes it from `noted-tui`, from `[workspace.dependencies]` and from
-  `Cargo.lock`, the one lockfile change after WP-101.
+  `Cargo.lock`, the one lockfile change after WP-101a.
 * **Changed (v1.2):** the dev profile (and so `cargo test`) builds the highlighting crates
   optimized, because unoptimized highlighting is unusable (2,000 lines: 9.6 s instead of
   0.86 s). The root `Cargo.toml` has, for each of `syntect`, `two-face`, `fancy-regex`,
@@ -714,7 +732,7 @@ needs = ["okta", "slurm"]
   first sets `needs` in a workflow gives every stage without an id a fresh `id::short_id`;
   after that, a stage added to that workflow gets one too. Other edits leave a workflow
   without ids as it is, so it stays readable by v1.1. The workflow editors address a stage
-  by its id where it has one (§5.4 `StageDescription`).
+  by its id where it has one (`StageKey`, §5.4).
 * Unlike an item, a workflow is checked strictly: an unknown or repeated id in `needs`, a stage
   that needs itself, a cycle, a repeated `id` or more than 32 needs make `Workflow::parse` fail
   with `FormatError::Field` (key `stages[N].needs` or `stages[N].id`, N from 0). Such a file is
@@ -1225,7 +1243,7 @@ pub fn actor(device: &str) -> String;     // "<OS user>@<device>"
 `Item`, `Todo`, `Stage` and `Resource` have no serde derives: `Item::parse` and `Item::to_bytes`
 are the only way in and out, so that the canonical form of §4.2 has one writer.
 
-**v1.2 (WP-101 declares these; D27–D31, D37).** Changed and new items of the model. A field
+**v1.2 (WP-101a declares these; D27–D31, D37).** Changed and new items of the model. A field
 added to a struct is shown with the struct's other fields left out (`..`).
 
 ```rust
@@ -1310,7 +1328,7 @@ pub const DEFAULT_COLUMNS: [&str; 4] = ["todo", "doing", "blocked", "done"];
 pub fn default_labels() -> Vec<(String, LabelDef)>;       // the four definitions of §4.5, by name
 
 // config.rs
-pub const SCHEMA: u32 = 2;                // was 1; WP-101 leaves it at 1, WP-102 raises it
+pub const SCHEMA: u32 = 2;                // was 1; WP-101a leaves it at 1, WP-102a raises it
                                           // together with every use (§4.7, §7.2 step 1)
 pub const MIN_SCHEMA: u32 = 1;            // the oldest schema this binary reads
 pub struct StoreConfig { .., pub board: BoardConfig,
@@ -1784,7 +1802,7 @@ Rules of the ops:
 * `save_workflow` creates or replaces `workflows/<slug>.toml`; existing todos are not changed
   (D8). `list_workflows` leaves out files that do not parse.
 
-**v1.2 (WP-101 declares these; D24, D27–D31, D37).**
+**v1.2 (WP-101a declares these; D24, D27–D31, D37).**
 
 ```rust
 // index/mod.rs
@@ -1797,7 +1815,7 @@ pub struct TodoSummary { .., pub rank: Option<PosKey>,
 // index/todos.rs: renamed, not removed (D24)
 pub enum WorkState { NotStarted, InProgress, Blocked, Done, Cancelled }   // Copy; was BoardState
 pub fn work_state(entry: &Entry) -> Option<WorkState>;                   // was board_state; None for a note
-// `BoardState` and `board_state` are removed; WP-101 renames every use (the crate root
+// `BoardState` and `board_state` are removed; WP-101a renames every use (the crate root
 // re-export, `pages/layout.rs`, `cmd/items.rs`, `theme.rs`, `views/item.rs`).
 
 // index/board.rs (D28, D31)
@@ -2370,12 +2388,13 @@ Rules of the server:
 * Store, sync and archive calls run inside `AppState::blocking` (D19).
 * HTML is written with `maud::Html` (`Markup` is its deprecated name).
 
-**v1.2 (WP-101 declares these; D27, D28, D32, D33, D35).**
+**v1.2 (WP-101a declares these, WP-101c the items of `assets.rs`; D27, D28, D32, D33, D35).**
 
 ```rust
 // assets.rs
 pub struct Asset { .., pub gzip: Option<&'static [u8]>, pub br: Option<&'static [u8]> }   // precompressed forms
 pub const ASSETS: [Asset; 6];             // + editor-glue.js, editor.js (with editor.js.gz and editor.js.br)
+// app.js is `concat!` of `assets/js/{core,board,item}.js`, as app.css is of `assets/css/`.
 // `asset` answers with the `br` form when `Accept-Encoding` allows br, else gzip when it allows
 // gzip, else the plain bytes; `Content-Encoding` accordingly; `Vary: Accept-Encoding` on every
 // asset that has a compressed form; the ETag is the content hash of the bytes sent, so each
@@ -2404,7 +2423,7 @@ pub fn labels(values: &[String], defs: &BTreeMap<String, LabelDef>) -> maud::Htm
                                                          // defs: the page's StoreConfig::labels
 pub struct Layout<'a> { .., pub editor: bool }            // the page has an editor field: the frame
                                                          // links /static/editor-glue.js (§10.3);
-                                                         // WP-101 sets false at every present use
+                                                         // WP-101a sets false at every present use
 pub struct EditorField<'a> {              // a Markdown text area that editor-glue.js may enhance
     pub name: &'a str,                    // the form field: "body", "text"
     pub value: &'a str,
@@ -2455,11 +2474,11 @@ New and moved page handlers (same form as the table above):
 | | `edit` | `POST /labels/{name}` | `Path<String>`, `CsrfForm<LabelEditForm>` (`hash`, `action` = `save`, `rename` or `delete`, `name`, `color`, `description`) |
 | | `colors` | `GET /label-colors.css` | `HeaderMap` |
 | | `set_labels` | `POST /items/{id}/labels` | `Path<String>`, `CsrfForm<LabelsForm>` (`hash`, repeated `add` and `remove`, `next`) |
-| `pages::stages` | `advance`, `set_stage`, `edit_stages`, `set_state` | as before | moved from `pages::todos` unchanged with their form types and `StageAnswer` (now `stages::StageAnswer`); `StagesForm` gains repeated `need` and the action `needs`; `note` takes several lines |
+| `pages::stages` | `advance`, `set_stage`, `edit_stages`, `set_state` | as before | moved from `pages::todos` unchanged with their form types and `StageAnswer` (now `stages::StageAnswer`); `StagesForm` gains repeated `need`, the action `needs` and a default-false `bool` `escaped_text` (as `ItemForm::escaped_body`); `note` takes several lines |
 | | `text_form` | `GET /items/{id}/stages/{sid}/text` | `Path<(String, String)>` |
 | `pages::item` | `show` | `GET /items/{id}` | `Path<String>`, `Query<ShowQuery>` (`stage`: the stage entry to open) |
 | | `note_form` | `GET /items/{id}/resources/{rid}/note` | `Path<(String, String)>` |
-| | `set_note` | `POST /items/{id}/resources/{rid}/note` | `Path<(String, String)>`, `CsrfForm<NoteForm>` (`hash`, `text`) |
+| | `set_note` | `POST /items/{id}/resources/{rid}/note` | `Path<(String, String)>`, `CsrfForm<NoteForm>` (`hash`, `text`, default-false `escaped_text`) |
 | `pages::preview` | `preview` | `POST /preview` | `Query<PreviewQuery>` (`item`), `CsrfForm<PreviewForm>` (`body`, `escaped_body`) |
 | `pages::workflows` | `save` | `POST /workflows/{slug}` | as before; `WorkflowForm` gains repeated `stage_id`, parallel to `stage_name` |
 | | `edit_stages` | `POST /workflows/{slug}/stages` | `Path<String>`, `CsrfForm<WorkflowStagesForm>` (`hash`, `action` = `needs`, `up` or `down`, `stage`, repeated `need`) |
@@ -2713,7 +2732,7 @@ Rules of the TUI:
 * Tests need no terminal: `drive` feeds messages into `update` and carries out the store
   effects with `perform`; `render_to_string` draws into a `ratatui` test backend.
 
-**v1.2 (WP-101 declares these; D25, D27, D28, D32–D34, D36).** Added and changed items; the
+**v1.2 (WP-101a declares these; D25, D27, D28, D32–D34, D36).** Added and changed items; the
 behaviour is in §9.
 
 ```rust
@@ -4469,23 +4488,23 @@ fields do not fit); the table gives the other answers. "Redirect" is 303 to a se
 | Method and path | Fields | Answers |
 |---|---|---|
 | `GET /` | | redirect to `/board`, as in v1.1 |
-| `GET /board` | query `tag`, `workflow`, `q`, `parent`; after a move `moved`, `from`, `was` | 200: the board (below) |
-| `POST /items/{id}/card` | `hash`, `column` (a column label; empty = Unsorted), `slot` (`top`, `end`, `before`, `after`, `rank`), `anchor` (a card id, for `before` and `after`), `rank` (a `PosKey`, empty = none, for `rank`), `next` (a local path, default `/board`) | `ops::move_card`. Redirect to `next` with `moved`, `from` and `was` added; with `Accept: application/json` 200 and `board::CardAnswer` `{hash, column, from, was}` (`column` and `from` null for Unsorted, `was` the old rank or null). 404 unknown item; 409 stale; 422 a note, a cancelled todo, not a column (`NotAColumn`), a bad slot, anchor or rank. 409 and 422 show the board as it is now with the reason (JSON callers get the same page and status) |
+| `GET /board` | query `tag`, `workflow`, `q`, `parent`; after a move `moved`, `hash`, `from`, `was` | 200: the board (below) |
+| `POST /items/{id}/card` | `hash`, `column` (a column label; empty = Unsorted), `slot` (`top`, `end`, `before`, `after`, `rank`), `anchor` (a card id, for `before` and `after`), `rank` (a `PosKey`, empty = none, for `rank`), `next` (a local path, default `/board`) | `ops::move_card`. Redirect to `next` with `moved`, `hash` (the hash the move returned), `from` and `was` added; with `Accept: application/json` 200 and `board::CardAnswer` `{hash, column, from, was}` (`column` and `from` null for Unsorted, `was` the old rank or null). 404 unknown item; 409 stale; 422 a note, a cancelled todo, not a column (`NotAColumn`), a bad slot, anchor or rank. 409 and 422 show the board as it is now with the reason (JSON callers get the same page and status) |
 | `POST /board/init` | none | `ops::board_init`, redirect to `/board`. 409 when the store changed during the call (nothing written) |
 | `POST /board/columns` | `hash` (of `noted.toml`), `action` (`add`, `left`, `right`, `remove`), `column` | `ops::set_columns`: `add` appends the label, `left`/`right` move it one place, `remove` takes it off the board (the label stays on the items). Redirect to `/board`. 409 stale `noted.toml`; 422 a bad name, a repeated column, more than `MAX_BOARD_COLUMNS`, an unknown column |
 | `GET /labels` | | 200: the label list and the New label form |
 | `POST /labels` | `hash` (of `noted.toml`), `name`, `color`, `description` | `ops::define_label` for a name that has no definition yet. Redirect to `/labels/{name}`. 409 stale; 422 a bad name, colour or description, more than `MAX_LABELS`, a name already defined. Both show the form again with the input |
-| `GET /labels/{name}` | | 200 for a defined label or one that an item carries; 404 otherwise, a bad name included |
+| `GET /labels/{name}` | | 200 for a defined label, one that an item carries, or a board column; 404 otherwise, a bad name included |
 | `POST /labels/{name}` | `hash`, `action` (`save`, `rename`, `delete`), `color` and `description` (`save`), `name` (`rename`: the new name) | `save`: `define_label` keeps or creates the definition, redirect to `/labels/{name}`; `rename`: `ops::rename_label`, redirect to `/labels/{new}`; `delete`: `ops::delete_label`, redirect to `/labels`. 409 when `hash` is not the hash of `noted.toml` now, or an item changed during the call; 422 a bad colour or name, `LabelExists`; 404 an unknown label |
 | `GET /label-colors.css` | | 200 `text/css; charset=utf-8`, the body of `labels::label_css`, ETag the content hash, `Cache-Control: no-cache`; 304 when `If-None-Match` matches |
 | `POST /items/{id}/labels` | `hash`, repeated `add`, repeated `remove`, `next` | `ops::set_labels`. Redirect to `next`, default the item. 409 stale, 422 a bad name: the item page with the reason and the input |
 | `GET /items/{id}` | query `stage` (v1.2: a stage id) | 200; the entry of that stage is open (below) |
-| `POST /items/{id}/stages` | v1.2: `action` also `needs` with repeated `need` (stage ids); `text` of `note` may have several lines | as before; the redirect goes to `/items/{id}?stage={sid}#stage-{sid}`. A `needs` that closes a cycle is 422 with the stages of the cycle (`StageCycle`); a `note` form that is stale or invalid comes back as the stage text page |
+| `POST /items/{id}/stages` | v1.2: `action` also `needs` with repeated `need` (stage ids); `text` of `note` may have several lines, with `escaped_text` as `escaped_body` (below) | as before; the redirect goes to `/items/{id}?stage={sid}#stage-{sid}`. A `needs` that closes a cycle is 422 with the stages of the cycle (`StageCycle`); a `note` form that is stale or invalid comes back as the stage text page |
 | `POST /items/{id}/stages/{sid}` | as before | as before; v1.2: a status other than `not_started` for a waiting stage is 422, "waits for A and B" (`Waiting`) |
 | `POST /items/{id}/advance` | as before | as before; 422 also when every unfinished stage waits |
 | `GET /items/{id}/stages/{sid}/text` | | 200: the stage text page; 404 unknown item or stage |
 | `GET /items/{id}/resources/{rid}/note` | | 200: the resource note page; 404 unknown item or resource |
-| `POST /items/{id}/resources/{rid}/note` | `hash`, `text` | `ops::set_resource_note` (empty text removes the note). Redirect to `/items/{id}#resource-{rid}`. 409 stale: the page with the typed text next to the current note; 422 too long |
+| `POST /items/{id}/resources/{rid}/note` | `hash`, `text`, `escaped_text` | `ops::set_resource_note` (empty text removes the note). Redirect to `/items/{id}#resource-{rid}`. 409 stale: the page with the typed text next to the current note; 422 too long |
 | `POST /preview` | query `item` (optional), `body`, `escaped_body` | 200 `text/html; charset=utf-8`, `Cache-Control: no-store`: the fragment `render_markdown` makes of `body` with `page_budget()`, its `noted:` links resolved against the index and, with `item`, that item's archived resources; no page frame. 422 a bad `\0` escape, with the reason as a fragment. An unknown `item` renders as if none was given |
 | `POST /workflows/{slug}` | v1.2: repeated `stage_id`, parallel to `stage_name` | as before. A row keeps the id it carries and with it the stage's `needs`; a row without an id is a new stage (it gets an id when the workflow has ids, §4.4); a stage whose row is gone is removed from every `needs` |
 | `POST /workflows/{slug}/stages` | `hash`, `action` (`needs`, `up`, `down`), `stage` (0-based), repeated `need` (0-based) | `ops::edit_workflow`. Redirect to `/workflows/{slug}#stage-{n}`. 409 stale, 422 a cycle or more than `MAX_STAGE_NEEDS`, with the workflow page and the reason |
@@ -4516,7 +4535,9 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
 * **Board (D28, D31)** (`/board`). The columns of `Index::board` with the `[board] columns` of
   the config: Unsorted first, drawn only when it holds cards, then the columns in order, each
   headed by its label pill and its number of cards. A column draws its first
-  `BOARD_COLUMN_CARDS` cards and then "N more", a link to the label's page.
+  `BOARD_COLUMN_CARDS` cards and then "N more", a link to the label's page; in Unsorted, which
+  has no label, "N more" is plain text. A column's pill links to its label's page, which exists
+  for every column, also one whose label is neither defined nor carried.
   * Above the columns: the filters of v1.1 (Label, Workflow, text, `parent`), "N cancelled
     todos are not shown" with a link to `/todos?view=cancelled` when N > 0, and "Columns", a
     `<details>` with one line per column ("←", "→", "Remove") and "Add column": a label name
@@ -4535,12 +4556,18 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
     `slot=top` to another column, `before` or `after` the neighbour for Up and Down, with the
     card's `hash` and the page as `next`. This is the way without JavaScript and on a phone.
   * **Undo.** After a move the board shows "Moved TITLE to COLUMN" with "Undo", a form that
-    posts the card back: `column` = `from`, `slot=rank`, `rank` = `was`, the card's hash as
-    the page shows it, and `next` without the three move fields. It is shown when `moved` names
-    a card on the board; a stale undo is a 409 like any move. Undo restores the column the
-    card was drawn in and its rank; a second column label that the card carried before the
-    move (D21) is not restored. Without JavaScript the move's redirect carries `moved`, `from`
-    and `was`; with it, `app.js` builds the same message from `CardAnswer` (§10.3).
+    posts the card back: `column` = `from`, `slot=rank`, `rank` = `was`, `hash` = the hash the
+    move returned, and `next` without the four move fields. The hash comes from the redirect
+    (`hash`) or, with JavaScript, from `CardAnswer.hash`, and never from the index: so when
+    anything changed the card after the move (another device moved it again), Undo is a 409 and
+    writes nothing. The message and its form are shown when `moved` names a card on the board
+    whose current hash is `hash`; otherwise the page says "Moved TITLE to COLUMN; it has
+    changed since" without Undo. A reload of the same address does the same. Undo restores the
+    column the card was drawn in and its rank (`Rank(None)` included); a second column label
+    that the card carried before the move (D21) is not restored. Without JavaScript the
+    move's redirect carries `moved`, `hash`, `from` and `was`; with it, `board.js` builds the
+    same message from `CardAnswer` (§10.3), and a live refresh of the board keeps the message
+    and its hash.
   * The order within a column is the rank (D31); the page says nothing else about it. Due dates
     no longer order the columns.
   * From 900 px the columns are side by side, each 272 px wide, in a region that scrolls
@@ -4591,6 +4618,10 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
   item), "Save" and "Cancel" (back to the entry). The resource note page is the same for a
   resource (`hash`, `text`). A 409 shows the typed text in the form and the current text
   beside it, as the body form does; a 422 shows the reason. An empty text removes the note.
+  A note that holds NUL is shown and sent as the body is (§4.2 rule 2, DATA-2): `\0` and `\\`
+  in the field, `escaped_text=true` in the form, decoded by the body's codec
+  (`pages/item.rs`), so a NUL never turns into U+FFFD on a save or a preview. A browser save of
+  a changed note stores LF line breaks, as for the body.
 * **Activity timeline** (`pages::activity::timeline`). The item's events, newest first, under
   day headings ("Today", "Yesterday", "Monday 14 December 2026", in the server's time zone). An
   event is a row on a vertical line: an icon (a glyph, `aria-hidden`), the actor in bold, one
@@ -4733,22 +4764,51 @@ as a form post without JavaScript.
   and every column can also be reached below 900 px, where the columns are stacked.
 * **Precompressed assets.** `/static/editor.js` is sent as brotli or gzip as `Accept-Encoding`
   allows (§5.6); browsers offer brotli only over HTTPS, so a local HTTP dashboard gets gzip.
+* **Scripts.** `/static/app.js` is `assets/js/core.js`, `board.js` and `item.js`, joined in
+  this order, as `app.css` is. The M9 skeleton makes them from v1.1's `app.js` without changing
+  what it does: `refreshItem` and its helpers move to `item.js`, the rest is `core.js`. Each
+  file is one IIFE. `core.js` sets, before anything else, the one shared object
+  `window.noted = {refresh, holdsDraft, reconcile: {}}`: `refresh()` fetches the live regions
+  again (v1.1's `refresh`), `holdsDraft(node)` is v1.1's test, and after it has fetched a page
+  `core.js` calls `noted.reconcile.item(path, page)` for each acknowledged item when
+  `item.js` has set it (v1.1 called `refreshItem` there), and dispatches `noted:refreshed` on
+  `main` after it has replaced any region. `core.js` and that object are frozen after the
+  skeleton like a declaration of §5; `board.js` belongs to the board's package and `item.js`
+  to the item page's (PLAN.md, M9). Both listen on `main` (event delegation), so a replaced
+  region needs no new listeners; `board.js` sets `draggable` on the cards of `data-board` at
+  load and again on `noted:refreshed`. An editor field is always inside a `data-draft` form,
+  which no refresh replaces, so the editor is never mounted twice on one field.
+* **Live stage entries.** `item.js` updates an item whose page holds a draft part by part, as
+  v1.1 did, with the hooks below: the entry (`data-stage-row`, its stage id) is matched by id
+  and kept in place when it holds a draft; inside it the summary (`data-stage-summary`, which
+  holds the quick form `data-stage-form`) is replaced unless it holds a draft; the open
+  controls (`data-stage-controls`, the Options `<details>` with `data-protect-open`) are kept
+  while open or holding a draft, so they still submit the hash they were opened with and get
+  the 409 of that hash, with the typed text kept; the tracker (`data-tracker`) and the
+  timeline (`data-activity-count`, `data-activity-list`) are replaced. Nothing else of v1.1's
+  rule changes.
 * **`data-` attributes (v1.2),** added to those of v1.1 and listed in the module comment of
   `pages/layout.rs`:
 
   | Attribute | On | Used by |
   |---|---|---|
-  | `data-board` | the region of the board's columns (also `data-live`) | `app.js`: drag and drop |
-  | `data-column` | a column's card list; the value is its label, empty for Unsorted | `app.js` |
-  | `data-card`, `data-hash` | a card; the item id and the hash of the version shown | `app.js` |
-  | `data-card-form` | a card's "Move to" form; `app.js` takes `csrf` and `next` from it | `app.js` |
-  | `data-move-message` | the region of the move message and its Undo | `app.js` |
+  | `data-board` | the region of the board's columns (also `data-live`) | `board.js`: drag and drop |
+  | `data-column` | a column's card list; the value is its label, empty for Unsorted | `board.js` |
+  | `data-card`, `data-hash` | a card; the item id and the hash of the version shown | `board.js` |
+  | `data-card-form` | a card's "Move to" form; `board.js` takes `csrf` and `next` from it | `board.js` |
+  | `data-move-message` | the region of the move message and its Undo; it keeps the move's hash across a live refresh | `board.js` |
   | `data-editor` | a `<textarea>` that the editor may enhance | `editor-glue.js` |
   | `data-preview` | the same textarea: the URL of `POST /preview` for it | `editor-glue.js` |
   | `data-editor-preview` | the empty, hidden region where its preview goes | `editor-glue.js` |
   | `data-cancel` | the Cancel link of a form with an editor field | `editor-glue.js` (`:q`) |
+  | `data-unsaved` | a form that the server renders again after a 409 or 422, with typed text that is not stored | `editor-glue.js` (`:q`), `core.js` (a draft) |
+  | `data-stage-row` | a stage entry, the `<details id="stage-{sid}">`; the value is the stage id | `item.js` |
+  | `data-stage-summary` | the entry's `<summary>`: checkbox form, name, badge, waiting line | `item.js` |
+  | `data-stage-form` | the quick form in the summary (v1.1 name) | `core.js` (posted with `fetch`), `item.js` |
+  | `data-stage-controls` | the entry's Options `<details>` (also `data-protect-open`) | `item.js` |
+  | `data-tracker` | the tracker region with its cycle line | `item.js` |
 
-* **Drag and drop (D28).** Where the primary pointer is fine, `app.js` makes the cards of
+* **Drag and drop (D28).** Where the primary pointer is fine, `board.js` makes the cards of
   `data-board` draggable. A drop between two cards posts the card form with `slot=after` the
   card above, at the top of a column (or into an empty one) `slot=top`; a drop on the card's own
   place posts nothing. It posts with `fetch` and `Accept: application/json`, the card marked
@@ -4757,7 +4817,9 @@ as a form post without JavaScript.
   live regions are fetched again. On any other answer the board region is fetched again and
   the message says "The card was not moved", with "it changed elsewhere" for a 409. Undo posts
   its form the same way. Keyboard and touch users move cards with "Move to"; a drag never
-  starts on a link or button inside the card.
+  starts on a link or button inside the card. A drop between two cards whose ranks leave no
+  place (§5.4 `NoRank`) is a 422 and gets "The card was not moved" with the message that names
+  the neighbours. After a reload the card stands where it was dropped, also within a column.
 * **Editor field.** `layout::editor_field` writes a wrapper `editor-field` with the `<label>`,
   the `<textarea>` (the field's `name`, at least `rows` rows, monospace, `data-editor`, and
   `data-preview="/preview"` or `"/preview?item=ID"` when it has a preview) and, with a preview,
@@ -4782,18 +4844,29 @@ as a form post without JavaScript.
     always submits what is shown and `app.js` sees a draft. Turning the editor off calls
     `destroy()`, shows the textarea with the same text and keeps the focus. When the bundle
     cannot be loaded or mounted, the textarea stays and the switch reads "Editor not loaded".
-  * **Look.** Markdown, fenced code in its language (the bundle's 16 languages; others plain),
+  * **Look.** Markdown, fenced code in its language (the bundle's 16 languages and the aliases of
+    §5.7, `md` included; others plain),
     lines wrapped, no line numbers, the textarea's font: monospace 14 px, 16 px where the
     pointer is coarse. At least as high as the textarea's rows, it grows with the text up to
     70 % of the window's height and then scrolls. Every colour is a `var(--…)` of `base.css` or
     a `--tok-*` of `syntax.css`, so the editor, the preview and the saved page share one
-    palette in light and dark (D32).
-  * **Keys.** With vim on: the keys of `@replit/codemirror-vim`, and `:w` saves the form (it
-    submits it with its Save button), `:wq` and `:x` do the same (a save leaves the page),
-    `:q` follows `data-cancel` when the text equals the textarea's first value and otherwise
-    says "unsaved changes · :w saves · :q! discards" in vim's command line, and `:q!` follows
-    `data-cancel`. With vim on, `Esc` stays in the editor and never reaches the page. With vim
-    on or off, `Ctrl-S` and `⌘-S` save the form.
+    palette in light and dark (D32): a keyword, a string, a comment, a number and a heading
+    have the same computed colour in the editor as in the rendered page (§11).
+  * **Keys.** With vim on: the keys of `@replit/codemirror-vim`, and `:w` saves the form
+    (`form.requestSubmit(save)` with its Save button, so the server sees the same submitter as
+    a click), `:wq` and `:x` do the same (a save leaves the page), `:q` follows `data-cancel`
+    when the whole form is clean and otherwise says "unsaved changes · :w saves · :q!
+    discards" in vim's command line, and `:q!` follows `data-cancel`. The form is clean when it
+    has no `data-unsaved` and every field still has its first value (`defaultValue`,
+    `defaultChecked`, `defaultSelected`), this editor's text and every other field of the form
+    alike; so a title typed elsewhere in the form, or a 409 page that shows typed text, makes
+    `:q` refuse. With vim on, `Esc` stays in the editor and never reaches the page. With vim on
+    or off, `Ctrl-S` and `⌘-S` save the form.
+  * **Several editors.** The bundle defines its `:` commands once, when it loads. Each command
+    finds the editor it was typed in from the CodeMirror instance that vim passes to it, and
+    calls that mount's `onSave` or `onQuit`; `destroy()` forgets the mount. So two editor
+    fields on one page (stage descriptions of a workflow) each save and quit their own form,
+    also after one was turned off and on again. The spike's `defineEx` per mount is not used.
   * **Live preview.** With preview on, the glue posts to the textarea's `data-preview` URL
     250 ms after the last change and when the page opens: `csrf` from the form, the text as
     `body`, and `escaped_body` when the form has it set. It aborts the request before it
@@ -4801,7 +4874,9 @@ as a form post without JavaScript.
     the last preview and adds "Preview not updated", muted. From 900 px the text and the
     preview are side by side, each half the width; below, "Write" and "Preview" choose which
     one is shown. The preview follows the text's scroll in proportion. With preview off the
-    region is hidden and nothing is posted.
+    region is hidden and nothing is posted. An answer is shown only when it is the answer to
+    the last request sent and the preview is still on; a late answer to an aborted request or
+    one that arrives after the switch was turned off is dropped.
   * **Bytes.** The textarea is the form field, with the editor or without, so the server sees
     what v1.1 saw. The browser sends line breaks as CR LF; the server's `lf()` turns them into
     LF, and a form whose text after `lf()` equals `lf()` of the stored text leaves that text out
@@ -4867,7 +4942,7 @@ as a form post without JavaScript.
 **Changed (v1.2):** the tests of M9. The rules above hold; this says what is added and what
 changes.
 
-* **Fixture `tests/fixtures/store-v12/`** (WP-101; its README section lists the numbers below,
+* **Fixture `tests/fixtures/store-v12/`** (WP-101c; its README section lists the numbers below,
   `crates/noted-core/tests/fixtures.rs` checks its paths and counts). A schema 2 store, written
   by hand in canonical form, with no blob and no `.noted/`:
   * `noted.toml`: `schema = 2`, name `Cluster board`, default workflow `simple`, `[board]
@@ -4903,86 +4978,274 @@ changes.
     doctor` reports four things, all of T3: the dangling id, the cycle, the started waiting
     stage Reinstall and the two column labels; it reports nothing else.
   * `store-basic` and `store-damaged` stay schema 1 and unchanged; their numbers hold.
-* **Formats** (`noted-core`): `Item::parse(to_bytes(x)) == x` and the canonical bytes of every
-  `store-v12` file; the proptest of §11 generates `needs`, notes of several lines (with `"`,
-  `\`, `'`, `+++` lines and control characters), `rank` and labels; `StoreConfig` and
-  `Workflow` round trips; each rule of §4.4 that makes `Workflow::parse` fail; `instantiate`
-  maps `needs` and copies descriptions; reading never fails on a dangling need, a self need or
-  a cycle, and `validate` reports them (D21).
-* **Schema** (§4.7): opening, reading, indexing and syncing a copy of `store-basic` change no
-  byte of it; the first op that writes schema 2 content raises `schema` in the same batch, and
-  a stale `noted.toml` makes it write nothing; a v1.2 binary opens schemas 1 and 2; a config
-  with `schema = 3` is refused with the message of §4.7.
-* **Graph** (`noted-core`, pure): `layout` on a chain, a diamond, a long edge (its bends), two
-  separate parts, a cycle (the broken edge) and the T3 case; every edge joins neighbouring
-  layers through its bends; every stage is placed once; the result depends only on the input.
-  `effective_needs`, `waiting_for`, `cycles` and `closes_cycle` on the same cases, and
-  `next_stage` skips waiting stages.
-* **Ops**: `Waiting` for each status but `not_started`; `SetNeeds` sorts, dedupes and refuses an
-  unknown id, itself, more than `MAX_STAGE_NEEDS` and a cycle; `Remove` takes the stage out of
-  every `needs`; `set_labels` and `move_card` append one `labels` event, other ops none;
-  `move_card` writes one file, changes no stage and no state, ranks between the neighbours,
-  refuses a note, a cancelled todo and a label that is not a column, and gives `Stale` for an
-  anchor outside the column; `CardSlot::Rank` restores a rank exactly (Undo); `define_label`
-  and `set_columns` refuse more than their limits; `rename_label` and `delete_label` change
-  every carrier and `noted.toml` in one batch and write nothing when one of them is stale;
-  `board_init` on `store-basic` places every open todo by its work state, and a second run
-  writes nothing; `edit_workflow` gives ids on the first `needs` and leaves todos unchanged.
-* **Index**: `board` and `column_of` on `store-v12` give the numbers above; `labels` and
-  `labelled`; ranked cards before unranked ones, ties by id.
-* **Merge** (§7.3): `needs` merge as sets; a stage note merges by lines like a body; two
-  devices that each define a label, or each add a column, merge without a conflict; the same
-  label given two colours is a conflict that keeps the remote one and parks the local file; a
-  merge that makes a cycle is kept and read as §4.3 says; workflow stages merge by id; the
-  merge laws of §11 hold for readable schema 2 versions, and the result parses.
-* **Sync**: the three checks of `check_info` (§7.1): a server whose `max_schema` is below the
-  store's schema is refused before anything is written, with the message of §4.7; an `Info`
-  without `max_schema` counts as 1; when an op raised the schema since the last check, the
-  check runs again before a push.
-* **Highlighting** (`noted-highlight`): the language list and its aliases are pinned; fence
-  info strings resolve as §5.7 says; one sample per language gives the kinds a snapshot pins;
-  tokens from a resumed `LineState` equal those of a run from the start; past the budget and
-  over `HIGHLIGHT_MAX_LINE_BYTES` the text is plain and complete; the scope table maps each row
-  of §5.7. A test reads the workspace `Cargo.toml` and checks the `opt-level = 3` overrides of
-  §3. No test measures time.
-* **Dashboard** (`noted-server`, with `oneshot`): every route of the v1.2 table of §10.2 with
-  each answer it lists (status, redirect target, JSON shape); a stale card move and a stale
-  Undo are 409 and write nothing; `/label-colors.css`, its ETag and 304; `Color::ink` reaches
-  4.5:1 for every colour (proptest); the contrast test of §5.7 for every `--tok-*`; ammonia
-  keeps `syn-code` and the `syn-*` classes and drops any other class; every new page has the
-  CSP header of §10.1, no `style` attribute outside SVG presentation attributes, no `<script>`
-  without `src` and no `src` or stylesheet `href` to another origin; `editor-glue.js` is linked
-  only on pages with an editor field; an asset request with `br`, `gzip`, both, none and `q=0`
-  gets the right bytes, `Content-Encoding`, `Vary` and ETag; the hash-pin test of §3; the
-  tracker of T1 and T3 (nodes, links, the cycle line); the timeline's sentences and folding
-  for a log with each event type; a body save with an unchanged body keeps CR LF, a lone CR
-  and NUL, and a changed body is stored with LF only.
-* **Browser** (opt-in, `#[ignore]` as before; Chrome and Node): besides the checks of WP-84,
-  at 320, 390, 768 and 1280 px in light and dark: no CSP violation is reported on any page,
-  with the editor on and off; text typed into the editor is stored as typed; a title-only save
-  of a body with CR LF and NUL keeps both; a stale save shows the 409 page with the typed text;
-  with JavaScript off the edit page is the plain form; with touch emulation at 390 px the page
-  opens with the plain textarea and vim off; no horizontal scroll at 320 px; a card dragged to
-  another column is there after a reload, and Undo puts it back; "Move to" works with
-  JavaScript off; `:w` saves and `:q` with changes refuses. Safari is not covered (Q13).
-* **TUI**: the editor core is tested without a terminal, table-driven: each row is a start text
-  with the cursor, keys, and the expected text, cursor, mode and register; there are rows for
-  every entry of the vim table of §9 (with counts, operators over motions and text objects,
-  `.`, Visual) and of the table without vim. `Buffer::new(t).text() == t` for arbitrary `t`
-  (proptest, with CR, LF, CR LF, NUL and no final break); undo and redo of groups and the
-  history bounds; a paste turns CR LF and CR into LF; `HighlightCache` after any edit equals a
-  fresh run (proptest). `keymap`: no key has two actions in one view; every action of a view is
-  in its command section; typed words filter as §9 says. Board, Workflows and Item tests drive
-  `update` and check the `OpRequest`s (`MoveCard` with the shown hash, Undo with `Rank`,
-  `EditStages(SetNeeds)`, `EditWorkflow`, `SetCancelled`) and the messages for `Waiting`,
-  `StageCycle` and a stale move. The Board, Workflows and Item views get snapshots on
-  `store-v12` at 120×40, 80×24 and 40×12, coloured, plain and ASCII; the present snapshots keep
-  their stores.
-* **CLI**: each command of §6 for labels, the board, stage needs and texts and workflow stages,
-  with its `--json` form, on a copy of `store-v12` or `store-basic`.
+Each case below names the package that writes it (PLAN.md, M9) and the file it goes in. A case
+is accepted only by its owner; a later package may extend it, never weaken it.
+
+* **Formats** (WP-102a; `noted-core/tests/item_format.rs`, unit tests of `item.rs`,
+  `workflow.rs`, `config.rs`, `label.rs`, `events.rs`):
+  * `Item::parse(to_bytes(x)) == x` by proptest over the domain of §4.2 (sorted `needs` without
+    repeats, canonical labels, whole seconds), with `needs`, `rank`, labels and notes of several
+    lines holding `"`, `\`, `'`, `'''`, `"""`, a `+++` line (also CR LF), control characters, NUL
+    and no final line break;
+  * for any readable file, writing the parsed item is a fixed point, tested apart from model
+    equality: `["b", "b", "a"]` reads as it stands, `validate` says nothing of it (class 2),
+    `graph::diagnose` reports the repeat, and the bytes written are `["a", "b"]`;
+  * the second `~~~markdown` block of §4.2 (the v1.2 item) parses, validates and is canonical;
+    the first (v1.1) block keeps its test in `item_format.rs` unchanged;
+  * byte fixtures for each value form of rule 7, an empty `needs` left out, the key order of
+    rule 4, a lower-case colour, and a schema 1 `noted.toml` written as v1.1 wrote it;
+  * `StoreConfig` and `Workflow` round trips; one failing case per rule of §4.4; workflow
+    `needs` written sorted; `instantiate` maps `needs` to fresh ids and copies `description`
+    into `note`;
+  * `Item::needs_schema_2`, `Workflow::needs_schema_2` and `StoreConfig::needs_schema_2` for
+    each key of §4.7 and for none;
+  * `EventKind::Labels` round trip with its order of keys, and an unknown event type still
+    read and skipped;
+  * `Color` parse and display; `Color::ink` reaches 4.5:1 for every colour (proptest); a
+    `[labels.NAME]` without `color` reads and writes.
+* **Stage semantics** (WP-102b; `noted-core/tests/graph.rs`, todos built in code):
+  `effective_needs`, `waiting_for`, `cycle_groups`, `diagnose` and `check_change` on a chain, a
+  diamond, two separate parts, a dangling need, a self need, a repeat, two cycles that share a
+  stage (one group), two separate cycles (two groups), a duplicated stage id (the first wins)
+  and T3. `check_change`: each refusal of §4.3 "The lock", old damage not refused, the repair
+  steps of T3 each allowed, reset to `not_started` and removing a need always allowed, the
+  witness of a closing need (shortest chain, list order). `next_stage` skips waiting stages and
+  falls back to the first unfinished one. `cycle_groups` on 5,000 stages in a chain finishes
+  (no time is measured).
+* **Schema** (WP-102c; `noted-core/tests/{store,schema}.rs`, `tests/operations.rs` for the
+  op-wide rules):
+  * opening, reading and indexing a copy of `store-basic` change no byte; schemas 1 and 2
+    open; `schema = 3` is refused with the message of §4.7;
+  * `Store::write`, `apply_batch` and `install_pull` give `NeedsSchema` for schema 2 content
+    under a schema 1 `noted.toml` and `SchemaDown` for a `noted.toml` that lowers the schema,
+    and write nothing; hand-made schema 2 content already on disk is read;
+  * `ops::schema::raise`: the first op that writes schema 2 content adds `schema = 2` to the
+    same batch; with a stale `noted.toml` it writes nothing (no item, no event, no config);
+    `update_item`, `save_edited_item`, `create_item` from a template and `save_workflow` each
+    raise;
+  * the lock in the shared write path: a v1.1 op (`set_stage`, `update_item`,
+    `save_edited_item`) that starts a waiting stage is refused with `Waiting` and writes
+    nothing;
+  * the labels event in the shared write path: `update_item` and `save_edited_item` that change
+    the labels append exactly one `labels` event with the right `added` and `removed`; one that
+    changes nothing else appends none; the written paths are exactly the item and its event log;
+  * an archived blob's description says `"schema":1`.
+* **Graph layout** (WP-104; `noted-core/tests/layout.rs`): `layout` on a chain, a diamond, a
+  long edge (its bends), two separate parts, a cycle (the broken edge, no bends), two cycles
+  sharing a stage, a duplicated id and T3 ("Reinstall needs Test"); a chain of N stages with an
+  extra need from the first to each later one gives `None` once the nodes would pass
+  `GRAPH_MAX_NODES`, decided before allocation; `position` of an index that is not a stage is
+  `None`; a proptest: every stage placed once, every unbroken edge joins neighbouring layers
+  through one bend per layer, the broken edges are exactly the later-to-earlier edges inside
+  cycle groups, and two runs give equal results.
+* **Index** (WP-105; `noted-core/tests/index.rs`): `board` and `column_of` on `store-v12` give
+  the numbers above; `labels` and `labelled` the label counts; ranked cards before unranked
+  ones, ties by id; `waits_for` and `current_stage` for each todo; after every step of a series
+  of v1.1 ops and direct writes, `Index::apply` equals `Index::build` in these fields.
+* **Merge** (WP-106a; `noted-core/tests/merge_{docs,items,laws}.rs`): every row of the case
+  table of §7.3 with its exact result bytes, conflict keys and parked bytes; `needs` as sets
+  (A→B→A with a dangling need: the kept cycle); a stage note by lines; `[board] columns` by the
+  list rule (additions on both sides, a removal on either, a one-sided reorder taken, both
+  reordering: the remote order and a conflict); `schema` the higher of two; a `noted.toml`
+  whose raw shortcut gives the lower schema in both directions (the merge returns it; the
+  install refuses it, WP-106b); workflow stages by id and the `*` fallback for a result that
+  `Workflow::parse` rejects; the merge laws of §11 for readable schema 2 versions.
+* **Sync** (WP-106b; `noted-sync/tests/{sync,schema}.rs` with a real server, and the server's
+  API tests in `noted-server/tests/sync_api.rs`):
+  * every request of a v1.2 client carries `Noted-Schema: 2`; a schema 2 server answers a
+    request without it, or with 1, `400 schema_required` with the message of §7.1, and a v1.1
+    client built from `8816edc` (the opt-in version matrix) reports it as a plain error and
+    clears nothing;
+  * `check_info`: a server whose `max_schema` is below the local schema is refused before
+    anything is written; an `Info` without `max_schema` counts as 1; `Inconsistent` for a
+    server at schema 1 that holds schema 2 docs;
+  * push sends `noted.toml` first; a `412` on it ends the round with nothing else sent (the
+    config 412 then an item PUT case); pull installs `noted.toml` before any doc; a PUT of a
+    schema 2 doc under a schema 1 server config is `422 needs_schema`, one that lowers the
+    schema `422 schema_down`, both written nowhere;
+  * `clone_store` of a schema 2 server; an interrupted raise (the process stops between the
+    config and the item) finishes on the next run;
+  * an idle sync of a copy of `store-basic` leaves every synced doc byte for byte as it was
+    ("unchanged" compares synced docs, not `.noted/`);
+  * the opt-in version matrix (`#[ignore]`, needs the v1.1 binary built from `8816edc`): v1.1
+    client and v1.2 server, v1.2 client and v1.1 server, v1.1 opening a schema 2 store.
+* **Ops** (`noted-core/tests/ops_{stages,labels,board}.rs`):
+  * WP-107a: `Waiting` for each status but `not_started`; `set_stage` and `tick` may reset to
+    `not_started`; `advance` refuses when every unfinished stage waits; `SetNeeds` sorts,
+    dedupes and refuses an unknown id, itself, more than `MAX_STAGE_NEEDS` and a cycle (the
+    witness); `Remove` takes the stage out of every `needs`; `SetNote` and
+    `set_resource_note` store the three note forms; `edit_workflow` gives ids on the first
+    `needs`, addresses a stage by `StageKey::Id` (stale when the id is gone) and by
+    `StageKey::Row` (stale when the row's stage changed), and leaves todos unchanged (D8);
+  * WP-107b: `set_labels`, `define_label` (no colour, `--color none`), `rename_label` and
+    `delete_label`: one `labels` event per item whose labels changed; a rename onto a column
+    name or the same name is refused; rename and delete change every carrier present at run
+    time and `noted.toml` in one batch, refuse a stale config hash and write nothing when one
+    carrier changed meanwhile (fresh scan, retry); the offline outcomes of §7.3 (rename against
+    a new carrier, delete against a changed definition); `define_label` and `set_columns` refuse
+    more than their limits;
+  * WP-107c: `move_card` writes the item and, when its labels changed, its event log, and
+    nothing else (exact paths; a reorder in one column writes no event); no stage and no state
+    change; it refuses a note, a cancelled todo and a label that is not a column; `Stale` for a
+    changed card, a changed `noted.toml` (config hash) or an anchor that moved or left the
+    column; the gap rule, including tied ranks `(U, id1)`, `(U, id2)` with an id outside them
+    (`NoRank` naming both) and adjacent keys; `CardSlot::Rank` restores a rank exactly (Undo);
+    `board_init` on `store-basic` places every open todo by its work state, refuses a stale
+    config hash, and a second run writes nothing.
+* **Highlighting** (WP-103; `noted-highlight/tests/`): the language list and its aliases
+  (`md` and `markdown` included) are pinned; fence info strings resolve as §5.7 says; one
+  sample per language gives the kinds a snapshot pins; tokens from a resumed `LineState` equal
+  those of a run from the start (proptest over split points); spans cover each line exactly;
+  past the budget and over `max_line` the text is plain and complete; `DocState` with open,
+  closed, unclosed, tilde, quoted, nested and slow fences; the scope table maps each row of
+  §5.7. `tests/profile.rs` (WP-101a) checks the `opt-level = 3` overrides of §3. No test
+  measures time.
+* **Editor core** (`noted-tui/src/editor/`, module tests; no terminal, store or clock):
+  * WP-108a: `Buffer::new(t).text() == t` (proptest, CR, LF, CR LF, NUL, no final break);
+    history groups of §9 (typed run, deletion run, a movement ends a run, a selection replace
+    is two groups); undo and redo; the bounds `EDITOR_HISTORY_STEPS` and `EDITOR_HISTORY_BYTES`;
+    a paste turns CR LF and CR into LF;
+  * WP-108b: every motion, range and text object of the vim table, with counts, on text with
+    wide characters, tabs and control characters (cursor to cell by display width);
+  * WP-108c: a table-driven test with a row for every entry of both key tables of §9 (start
+    text and cursor, keys, expected text, cursor, mode and register): operators over motions,
+    `.`, Visual, search, the `:` commands, digits as counts and as text; `Editor::key` with a
+    page of 10 and of 30 rows moves by that page;
+  * WP-108d: `HighlightCache` after any edit equals a fresh run (proptest); an edit near the
+    top re-highlights only to the met state (counted in lines, not time); `behind()` after a
+    `None`; a line over `max_line` is plain.
+* **Dashboard** (`noted-server/tests/`, with `oneshot`):
+  * WP-110a (`tests/frame.rs`, `tests/activity.rs`): the navigation with "Labels";
+    `/label-colors.css` linked after `/static/app.css`; `editor-glue.js` only where
+    `Layout::editor` is set; `label_pill` with `l-NAME` only for a defined label with a colour;
+    `sidebar` markup; the timeline's sentences, day headings and folding for a log with each
+    event type, a removed stage, and a stage event beside a state event;
+  * WP-110b (`tests/render.rs`): the fences of N2 (`rust`, `sh`, `julia`, `toml` highlighted,
+    `nosuchlang` plain); past the page budget the rest of a block is plain inside the same
+    `pre.syn-code`, and one budget covers body, stage notes and resource notes; ammonia keeps
+    `syn-code` and the `syn-*` classes and drops any other class; the contrast test of §5.7 for
+    every `--tok-*` in light and dark;
+  * WP-110c (`tests/assets.rs`): an asset request with `br`, `gzip`, both, none and `q=0` gets
+    the right bytes, `Content-Encoding`, `Vary` and ETag, and a 304; `/static/app.css` holds
+    the nine files in order and `/static/app.js` the three; `shots.mjs` runs on a copy of
+    `store-v12` (opt-in);
+  * WP-112 (`tests/{board,todos}.rs`): the board's columns and "N more" (also in Unsorted,
+    plain text); a card's content and no stage button; each "Move to" without JavaScript
+    redirects with `moved`, `hash`, `from`, `was`, writes the item (and its log when the labels
+    changed) and no stage; `CardAnswer` with `Accept: application/json`; Undo with the
+    redirect's hash restores column and rank; move → another device's move → Undo is 409 and
+    writes nothing, and the board then shows the message without Undo; a `NoRank` drop is 422
+    with the neighbours named; the set-up button; the columns form and its 409 and 422s; a
+    column's pill links to a label page that answers 200; `/todos` with "Label", pills, the
+    advance button and "waiting";
+  * WP-113a (`tests/stages.rs`): the stages section of T1 and T3: the tracker (nodes as links
+    to entries, edges, the cycle line, no `style`, marker ids with the item id), no tracker on
+    T5, the list fallback when `layout` is `None`; the entry of `next_stage` open, or the one
+    `stage` names; a waiting stage's checkbox disabled and a post to start it 422 "waits for";
+    `advance` 422 when every open stage waits; a reset to `not_started` allowed; needs saved and
+    a cycle 422 with the witness; the stage text page (200, 404, save, 409 with typed and
+    current text, 413/422 for a long text, empty removes, a note with NUL through
+    `escaped_text`); the moved stage tests;
+  * WP-113b (`tests/tree_items.rs`): the item page's sections in order and the sidebar with the
+    attributes only; resource cards (rendered note, host, archive state, a local
+    `/blobs/{sha256}` link on a copy of `store-basic`, which has the blob; nothing from another
+    origin); the resource note page as the stage text page; a title-only save keeps CR LF, a
+    lone CR and NUL, a changed body is stored with LF only; `/tree` rows with pills; the edit,
+    new and note pages link `editor-glue.js` and no other item page does;
+  * WP-114 (`tests/{labels,workflows,search}.rs`): every label route with each answer of §10.2;
+    rename and delete with counts, a stale form writing nothing, a rename onto a column refused;
+    `/label-colors.css` with `Color::ink`, an ETag and a 304, neutral for a label without a
+    colour; workflow rows by `stage_id`, a new row's id, a removed row leaving every `needs`,
+    an id-less row keeping its draft on 409, needs/up/down with their 409 and 422; todos made
+    from the workflow unchanged; search hits with pills;
+  * WP-118a (`tests/preview.rs`): `POST /preview` 200 with `no-store`; 401 without a session,
+    403 without CSRF or from another site, 415 for another content type, 413 for an encoded
+    body over the limit, 422 for a bad `\0` escape; an unknown `item` renders as none; hostile
+    Markdown is escaped; code is highlighted; a page without JavaScript reaches the preview by
+    its form button;
+  * every new page (each page package for its pages): the CSP header of §10.1, no `style`
+    attribute outside SVG presentation attributes, no `<script>` without `src`, no `src` or
+    stylesheet `href` to another origin, and the `data-` hooks of §10.3 it is said to carry.
+* **Browser** (opt-in, `#[ignore]` as before; Chrome and Node; Firefox where installed). Each
+  page package looks at its own pages with `shots.mjs` (PLAN.md M9 "Look at it"); the browser
+  test itself is WP-118b's and runs once all pages are in (`tests/browser.mjs`):
+  * the v1.1 checks of WP-84, with the advance form on `/board` (gone in v1.2) replaced: the
+    live update, the reconnect, use without JavaScript and the stale form are checked on the
+    card's "Move to" form and on the advance button of `/todos`;
+  * at 320, 390, 768 and 1280 px, light and dark, touch emulation on and off: no CSP violation
+    with the editor on and off; no horizontal scroll at 320 px; sidebar 320 px from 900 and
+    360 px from 1200 with Move, Add label and Delete open, their fields stacked across the
+    width; a 390 px shot with them open;
+  * the editor: text typed is stored as typed; the three switches and their remembered choice;
+    a bundle that fails to load leaves an editable textarea; `:w` through the Save button,
+    `:wq`, `:x`, `:q` refused when the title alone changed, refused on a 409 page, `:q!`
+    leaves; `Esc` does not reach the page; two description fields on a workflow each save their
+    own form, also after one was turned off and on;
+  * the live preview: a request when the page opens, after typing, none with preview off, a
+    late answer dropped, scroll in proportion, the plain Preview button without JavaScript;
+  * token colours: for a keyword, a string, a comment, a number and a heading, the computed
+    colour in the editor equals the one in the rendered preview, in light and dark;
+  * the board: a card dragged to another column, and within its column, is there after a
+    reload; Undo puts it back; "Move to" without JavaScript;
+  * the item page: options of one stage left open with a typed change, another stage ticked
+    elsewhere: the tracker and that stage's summary follow live, the open form keeps its text
+    and, submitted, gets the 409 of its original hash; a tracker node opens its entry without
+    JavaScript;
+  * a resource card with a rendered note and a working local archive link.
+  Safari is not covered (Q13).
+* **TUI** (`noted-tui/tests/`, driving `update`, snapshots with `insta`):
+  * WP-111a: text and styled snapshots of the frame at 120×40, 80×24 and 40×12, with
+    `ui.ascii` and `NO_COLOR`; rounded panels, the focused one in the accent colour; below 60
+    columns only the focused panel, and switching it keeps the selection; the status line; no
+    reversed cell and no background colour; fenced code in a rendered body coloured within the
+    budget and plain after it;
+  * WP-111b: the routing order of §9 "Keys (v1.2)": a confirmation's `n` cancels and replays
+    nothing; Search takes `:cTn34` as text and opens Commands on `Ctrl-P` and Help on `F1`;
+    outside text input `:` opens Commands and `3`/`4` change the view; Help scrolls with
+    `Down`, `Up`, `Home`, `End`, `PgUp`, `PgDn`; the command section lists `app::available`
+    for the focused panel and selection, filters by words ignoring case, an empty filter
+    lists all, `Enter` replays through `handle` (one action each in Tree, Todos and Item), `Esc`
+    and `Backspace` on an empty input close it; a pick list toggles with `Space`; no key has
+    two actions in one view;
+  * WP-111c: `Effect::LoadWorkflow` answered through `perform` and through the event loop's
+    local I/O with the slug and `Some((workflow, hash))` or `None`; the new `OpRequest`s reach
+    their ops in `mutate`; `noted tui` resolves `[ui] vim` local over user over default, and
+    `TuiOptions::default()` has vim off;
+  * WP-115: Item snapshots of T1 and T3 (graph, cycle line, list when the graph does not fit)
+    at the three sizes, coloured, plain and ASCII; `n` saves `SetNeeds` with the hash shown;
+    the messages for `Waiting` and `StageCycle`; `s` may reset to `not_started`; `e` opens the
+    focused text; `T`, `c` and `#`; `Tab`;
+  * WP-116: every script of `tests/editor.rs` passes, `composer_and_preview_frames` changed as
+    below; at 100 columns the editor opens split with the preview, below 100 on the text, `F2`
+    switches the preference or the pane, a resize keeps the rule; a stale save of an `Id`
+    target finds the stage again, of a `Row` target keeps the text and is not retried, of a
+    gone template keeps the text; a reply marks saved only the text it carried; the preview
+    is cached by target, revision and width and never computed in `update`; vim scripts beside
+    the old ones; snapshots at 100×30 and 50×20;
+  * WP-117a: Board `H`, `L`, `J`, `K`, `m` send `MoveCard` with the hash shown; `U` sends
+    `Rank` with the hash the move returned; a stale move and a `NoRank` say so; the column
+    keys; Todos `#` and `c`; snapshots of Board on `store-v12` and without columns;
+  * WP-117b: selecting a template sends `LoadWorkflow`, a reply for another slug is dropped, a
+    gone template says so; `a`, `r`, `n`, `J`, `K`, `d` send `EditWorkflow` with the loaded
+    hash and `StageKey::Id` where the stage has an id; `e` opens `StageDescription`;
+    snapshots of Workflows.
+* **CLI** (WP-109; `crates/noted/tests/v12_commands.rs`): each command of §6 for labels, the
+  board, stage needs and texts and workflow stages, on a copy of `store-v12` or `store-basic`,
+  with `--json` for the listings that advertise it (`label ls`, `board`, `todo ls`, `show`);
+  `--tag` still works as an alias and v1.1 JSON keeps `tags`; `noted doctor` on `store-v12`
+  reports exactly the four findings of T3 and `--fix` only raises the schema; `board mv` with
+  tied ranks prints the `NoRank` message; `todo needs` names the witness of a cycle.
 * **What changes in the present tests.** Where M9 changes what a page or a frame shows, the
   assertions about markup, class names and frames change; those about status codes, stored
-  bytes, hashes and events stay, except where §10.2 changes a route's answer.
+  bytes, hashes and events stay, except where §10.2 changes a route's answer. Every other
+  change is listed here; no other test changes, no test is `#[ignore]`d to pass, and the
+  fixture files of `store-basic` and `store-damaged` do not change.
+  * `noted-core`, all WP-102a: `config.rs:754–758` (a future schema is refused) checks 3
+    instead of 2; `config.rs:1322–1329` (the fixtures' schema equals `SCHEMA`) checks 1, the
+    schema the fixtures have; `workflow.rs:347–358` (instantiate) expects a described stage's
+    `note` to be its description; `STAGE_KEYS` gains `needs` and `note` keeps its place.
+    `tests/item_format.rs` does not change: it reads the first `~~~markdown` block of §4.2,
+    which stays the v1.1 example. `BoardState` becomes `WorkState` at every use (WP-101a).
   * `noted-tui`: all 71 snapshots change, since every frame gains panels and the status line
     (the nine `architecture__frame_*`, the four `architecture__composer_*`, which now open in the
     command section, `editor__composer_50x20`, `editor__preview_100x30` and
@@ -4992,16 +5255,19 @@ changes.
     `view_hints_are_bound_and_survive_messages` (`tests/architecture.rs`) keep what they check
     with the command section in place of the palette and the hint row. `tests/editor.rs`
     keeps every script: `TuiOptions::default()` has vim off, so they run with the keys of the
-    table without vim; the scripts with vim are new tests beside them. Only its three snapshots
-    change.
+    table without vim; the scripts with vim are new tests beside them. One script changes:
+    `composer_and_preview_frames` (lines 339–350) pressed `F2` to show the preview at 100
+    columns; it now checks that the preview is there without `F2` and that `F2` hides it.
   * `noted-server`: `tests/board.rs` (columns by label, no card button, the moves),
     `tests/tree_items.rs` (pills, the item page's sections and sidebar), the workflow tests
-    (the form with `stage_id`), `tests/render.rs` (highlighted code), `tests/browser.mjs` and
-    `tests/shots.mjs`. WP-101 splits `tests/todos_workflows.rs` by module, each test unchanged:
-    the tests of the four stage handlers go to a new `tests/stages.rs`, the workflow tests to
-    `tests/workflows.rs`, the todo list tests to `tests/todos.rs`, the board test to
-    `tests/board.rs`, and the old file is removed.
-  * `noted-core` and the rest: `BoardState` becomes `WorkState` (WP-101), with no other change.
+    (the form with `stage_id`), `tests/render.rs` (highlighted code), `tests/browser.mjs` (the
+    advance form on `/board`, lines 252–255, 284–301 and 489, moves to "Move to" and `/todos`)
+    and `tests/shots.mjs`. WP-101b splits `tests/todos_workflows.rs` by module, each test
+    unchanged: the tests of the four stage handlers go to a new `tests/stages.rs`, the workflow
+    tests to `tests/workflows.rs`, the todo list tests to `tests/todos.rs`, the board test to
+    `tests/board.rs`, and the old file is removed. `cargo test -- --list` shows the same test
+    names and count per crate before and after the split (the binaries differ).
+  * The rest: no change.
 
 ---------------------------------------------------------------------------------------------------
 
