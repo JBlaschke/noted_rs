@@ -246,8 +246,9 @@ minified). A test in `noted-server` (no Node) checks the hashes of `bundle.sha25
 files, that every version in `package.json` is exact, that every line of `bundled.txt` names a
 package of `package-lock.json` at that version, that `THIRD_PARTY_NOTICES` names every package
 of `bundled.txt` and the two-face data, and that `editor.js` is at most 1,100,000 bytes. (The
-spike's lockfile has 64 packages, 26 of them `@esbuild/*`; 36 are bundled.) That the compressed files hold the same bytes as `editor.js` is shown by `refresh.sh
---check`, which compresses again; the Rust test needs no decompressor. CI has a second
+spike's lockfile has 64 packages, 26 of them `@esbuild/*`; 36 are bundled.) That the
+compressed files hold the same bytes as `editor.js` is shown by `refresh.sh --check`, which
+compresses again; the Rust test needs no decompressor. CI has a second
 workflow, `.github/workflows/web-editor.yml`, run only when `tools/web-editor/**`, the
 `editor.js*` assets or `THIRD_PARTY_NOTICES` change: it installs the Node version named in
 `package.json` (`engines`) and runs `refresh.sh --check`.
@@ -286,7 +287,12 @@ it is small), `render::page_budget` and `Shared::{budget, step_budget}` (as §5.
 `Prompt::commands` (the v1.1 bodies under the new names); `widgets::markdown::render` and
 `render_markdown` (the budget passed and unused); `stages::stage_controls` (`open` unused);
 `Effect::LoadWorkflow` (through the v1.1 `ops::load_workflow`, real from the start);
-`api::require_schema` (wired by WP-101b, it passes every request on); a new
+`api::require_schema` (wired by WP-101b, it passes every request on); in the TUI, whose
+`update` calls `handle` of every view on every message and whose tests visit every view of
+`ViewId::ALL`, the views Board and Workflows (`handle` acts on nothing, `draw` draws one panel
+with the view's name and nothing in it, `offers` is false), `offers` of the seven v1.1 views
+(true for every action the view binds, which is what the v1.1 palette listed) and
+`app::available` (the list of v1.1's `keymap::available`, which stays); a new
 field of a v1.1 struct gets its default wherever v1.1 code builds or reads that struct
 (`StoreConfig`, `Info::max_schema`, `TodoSummary`, `Layout::editor` false), and `config::SCHEMA`
 stays 1 until the formats package raises it.
@@ -5025,6 +5031,7 @@ changes.
     doctor` reports four things, all of T3: the dangling id, the cycle, the started waiting
     stage Reinstall and the two column labels; it reports nothing else.
   * `store-basic` and `store-damaged` stay schema 1 and unchanged; their numbers hold.
+
 Each case below names the package that writes it (PLAN.md, M9) and the file it goes in. A case
 is accepted only by its owner; a later package may extend it, never weaken it.
 
