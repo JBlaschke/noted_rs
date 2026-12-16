@@ -20,6 +20,18 @@ use noted_core::limits::{EDITOR_HISTORY_BYTES, EDITOR_HISTORY_STEPS};
 
 use super::buffer::{Buffer, Pos};
 
+#[cfg(test)]
+thread_local! {
+    // bytes that `reverse` has moved on this thread
+    static REVERSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn reverse(text: &str) -> String {
+    #[cfg(test)]
+    REVERSED.with(|n| n.set(n.get() + text.len()));
+    text.chars().rev().collect()
+}
+
 #[derive(Debug, Clone)]
 struct Step {
     from: Pos,
@@ -27,8 +39,19 @@ struct Step {
     end: Pos,
     removed: String,
     inserted: String,
-    // `removed` is held with its characters in reverse order while a Backspace run grows it
-    reversed: bool,
+    // The direction in which deletions have grown `removed`. A step grows one way only, so a
+    // run that alternates Delete and Backspace is a row of steps and no text is moved twice.
+    grow: Grow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Grow {
+    // `removed` is one piece so far
+    Open,
+    // Delete: pieces are appended
+    Forward,
+    // Backspace: `removed` is held with its characters in reverse order until the step is settled
+    Backward,
 }
 
 impl Step {
@@ -38,14 +61,14 @@ impl Step {
             end: from.advance(inserted),
             removed: removed.to_owned(),
             inserted: inserted.to_owned(),
-            reversed: false,
+            grow: Grow::Open,
         }
     }
 
     fn settle(&mut self) {
-        if self.reversed {
-            self.removed = self.removed.chars().rev().collect();
-            self.reversed = false;
+        if self.grow == Grow::Backward {
+            self.removed = reverse(&self.removed);
+            self.grow = Grow::Forward;
         }
     }
 
@@ -59,15 +82,15 @@ impl Step {
         if !inserted.is_empty() || !self.inserted.is_empty() {
             return false;
         }
-        if from == self.from {
-            self.settle();
+        if from == self.from && self.grow != Grow::Backward {
+            self.grow = Grow::Forward;
             self.removed.push_str(removed);
             return true;
         }
-        if from.advance(removed) == self.from {
-            if !self.reversed {
-                self.removed = self.removed.chars().rev().collect();
-                self.reversed = true;
+        if from.advance(removed) == self.from && self.grow != Grow::Forward {
+            if self.grow == Grow::Open {
+                self.removed = reverse(&self.removed);
+                self.grow = Grow::Backward;
             }
             self.removed.extend(removed.chars().rev());
             self.from = from;
@@ -127,20 +150,25 @@ pub struct History {
 
 impl Default for History {
     fn default() -> History {
-        History::with_limits(EDITOR_HISTORY_STEPS, EDITOR_HISTORY_BYTES)
-    }
-}
-
-impl History {
-    /// A history with its own bounds, for tests; [`History::default`] uses the limits of `noted_core`.
-    pub fn with_limits(max_steps: usize, max_bytes: usize) -> History {
         History {
             undo: VecDeque::new(),
             redo: Vec::new(),
             open: None,
             bytes: 0,
+            max_steps: EDITOR_HISTORY_STEPS,
+            max_bytes: EDITOR_HISTORY_BYTES,
+        }
+    }
+}
+
+impl History {
+    /// A history with its own bounds, for tests; production code takes them from `noted_core`.
+    #[cfg(test)]
+    pub(crate) fn with_limits(max_steps: usize, max_bytes: usize) -> History {
+        History {
             max_steps,
             max_bytes,
+            ..History::default()
         }
     }
 
@@ -153,12 +181,25 @@ impl History {
         });
     }
 
-    /// Records that `removed` (LF between lines) at `from` was replaced by `inserted`, after the
-    /// change was made. `from` is a place that [`Buffer::replace`] did not have to clamp. Without
-    /// an open group the change is a group of its own, with `from` as its cursor. Changing
-    /// nothing records nothing, and a recorded change drops the redo side.
+    /// Changes `buffer` as [`Buffer::replace`] does and records the change; returns what `replace`
+    /// returns. The start is clamped and the range ordered first, so what is recorded is what was
+    /// changed. Outside a group the change is a group of its own.
+    pub fn edit(&mut self, buffer: &mut Buffer, from: Pos, to: Pos, text: &str) -> Pos {
+        let (from, to) = (buffer.clamp(from), buffer.clamp(to));
+        let (from, to) = if to < from { (to, from) } else { (from, to) };
+        let removed = buffer.slice(from, to);
+        let end = buffer.replace(from, to, text);
+        self.record(from, &removed, text);
+        end
+    }
+
+    /// Records, after the fact, that `removed` at `from` was replaced by `inserted`, both with LF
+    /// between lines. `from` must be the ordered, clamped start of the change, as [`History::edit`]
+    /// finds it; a wrong one cannot panic but makes the undo meaningless. Outside a group the
+    /// change is a group of its own with `from` as its cursor. A change of no byte records nothing
+    /// and keeps the redo side; any other drops it.
     pub fn record(&mut self, from: Pos, removed: &str, inserted: &str) {
-        if removed.is_empty() && inserted.is_empty() {
+        if removed == inserted {
             return;
         }
         let alone = self.open.is_none();
@@ -295,11 +336,7 @@ mod tests {
         }
 
         fn edit(&mut self, from: Pos, to: Pos, text: &str) -> Pos {
-            let from = self.buf.clamp(from);
-            let removed = self.buf.slice(from, to);
-            let end = self.buf.replace(from, to, text);
-            self.hist.record(from, &removed, text);
-            end
+            self.hist.edit(&mut self.buf, from, to, text)
         }
 
         fn text(&self) -> String {
@@ -540,7 +577,10 @@ mod tests {
         assert_eq!(r.text(), "abcydf");
     }
 
-    /// The grouping of §9 without vim, as the editor will drive the history.
+    /// The grouping of §9 without vim, as the editor will drive the history. The rule itself (a
+    /// movement ends a run, Enter, cut, put and paste are groups of their own) belongs to the
+    /// `Editor` of WP-108c, whose tests repeat these rows with real keys; this driver only shows
+    /// that `begin`, `edit` and `end` can carry it.
     #[derive(Clone, Copy, PartialEq)]
     enum Run {
         Typing,
@@ -650,7 +690,6 @@ mod tests {
         for c in "hello".chars() {
             t.press(Key::Char(c));
         }
-        assert_eq!(t.groups(), 1);
         t.press(Key::Move(pos(0, 2)));
         t.press(Key::Char('X'));
         t.press(Key::Char('Y'));
@@ -660,6 +699,27 @@ mod tests {
         assert_eq!(t.rig.text(), "hello");
         t.rig.hist.undo(&mut t.rig.buf);
         assert_eq!(t.rig.text(), "");
+    }
+
+    #[test]
+    fn a_movement_sent_while_the_run_is_open_is_the_group_boundary() {
+        let mut t = Typist::new("");
+        t.press(Key::Char('a'));
+        t.press(Key::Char('b'));
+        assert!(t.rig.hist.is_open());
+        assert!(t.rig.hist.undo.is_empty());
+        t.press(Key::Move(pos(0, 2)));
+        assert!(!t.rig.hist.is_open());
+        assert_eq!(t.rig.hist.undo.len(), 1);
+        t.press(Key::Char('c'));
+        t.press(Key::Char('d'));
+        assert!(t.rig.hist.is_open());
+        assert_eq!(t.rig.text(), "abcd");
+        assert_eq!(t.rig.hist.undo(&mut t.rig.buf), Some(pos(0, 2)));
+        assert_eq!(t.rig.text(), "ab");
+        assert_eq!(t.rig.hist.undo(&mut t.rig.buf), Some(pos(0, 0)));
+        assert_eq!(t.rig.text(), "");
+        assert_eq!(t.rig.hist.undo(&mut t.rig.buf), None);
     }
 
     #[test]
@@ -977,6 +1037,164 @@ mod tests {
         let rev = r.buf.revision();
         r.hist.undo(&mut r.buf);
         assert_eq!(r.buf.first_changed(rev), Some(1));
+    }
+
+    #[test]
+    fn a_reversed_range_is_recorded_as_it_was_changed() {
+        let mut b = Buffer::new("abc");
+        let mut h = History::default();
+        h.edit(&mut b, pos(0, 2), pos(0, 1), "X");
+        assert_eq!(b.text(), "aXc");
+        h.undo(&mut b);
+        assert_eq!(b.text(), "abc");
+        h.redo(&mut b);
+        assert_eq!(b.text(), "aXc");
+        // across lines
+        let mut b = Buffer::new("ab\ncd");
+        let mut h = History::default();
+        h.edit(&mut b, pos(1, 1), pos(0, 1), "");
+        assert_eq!(b.text(), "ad");
+        h.undo(&mut b);
+        assert_eq!(b.text(), "ab\ncd");
+    }
+
+    #[test]
+    fn a_start_inside_a_character_is_clamped_before_it_is_recorded() {
+        let mut b = Buffer::new("aé");
+        let mut h = History::default();
+        h.edit(&mut b, pos(0, 2), pos(0, 2), "X");
+        assert_eq!(b.text(), "aXé");
+        h.undo(&mut b);
+        assert_eq!(b.text(), "aé");
+        h.redo(&mut b);
+        assert_eq!(b.text(), "aXé");
+        // a place far outside, and the end of a text with a final break
+        let mut b = Buffer::new("a\n");
+        let mut h = History::default();
+        h.edit(&mut b, pos(9, 9), pos(0, 0), "");
+        assert_eq!(b.text(), "");
+        h.undo(&mut b);
+        assert_eq!(b.text(), "a\n");
+    }
+
+    #[test]
+    fn edit_returns_what_replace_returns_and_is_a_group_of_its_own_outside_one() {
+        let mut b = Buffer::new("ab");
+        let mut h = History::default();
+        assert_eq!(h.edit(&mut b, pos(0, 1), pos(0, 1), "x\ny"), pos(1, 1));
+        assert!(!h.is_open());
+        assert_eq!(h.undo(&mut b), Some(pos(0, 1)));
+        assert_eq!(b.text(), "ab");
+    }
+
+    #[test]
+    fn a_change_of_no_byte_is_not_recorded_and_keeps_redo() {
+        let mut r = Rig::new("abc");
+        r.edit(pos(0, 0), pos(0, 0), "X");
+        r.hist.undo(&mut r.buf);
+        assert!(r.hist.can_redo());
+        let rev = r.buf.revision();
+        r.edit(pos(0, 1), pos(0, 2), "b");
+        r.hist.begin(pos(0, 0));
+        r.edit(pos(0, 0), pos(0, 3), "abc");
+        r.hist.end();
+        r.hist.record(pos(0, 0), "q", "q");
+        assert_eq!(r.buf.revision(), rev);
+        assert!(r.hist.can_redo() && !r.hist.can_undo());
+        assert_eq!(r.hist.redo(&mut r.buf), Some(pos(0, 1)));
+        assert_eq!(r.text(), "Xabc");
+    }
+
+    #[test]
+    fn alternating_delete_and_backspace_stays_linear_and_exact() {
+        let n = 10_000;
+        REVERSED.with(|c| c.set(0));
+        let text = "abcdefghij".repeat(n / 10 * 2);
+        let mut r = Rig::new(&text);
+        let mid = text.len() / 2;
+        r.hist.begin(pos(0, mid));
+        let mut left = mid;
+        for i in 0..n {
+            if i % 2 == 0 {
+                r.edit(pos(0, left), pos(0, left + 1), "");
+            } else {
+                left -= 1;
+                r.edit(pos(0, left), pos(0, left + 1), "");
+            }
+        }
+        // every byte is reversed at most twice: when its step turns, and when it is settled
+        assert!(
+            REVERSED.with(|n| n.get()) <= 2 * n,
+            "{} bytes moved",
+            REVERSED.with(|n| n.get())
+        );
+        let open = r.hist.open.as_ref().map(|o| o.group.steps.len());
+        assert!(
+            open.is_some_and(|steps| steps <= n / 2 + 1),
+            "{open:?} steps"
+        );
+        r.hist.end();
+        assert_eq!(r.buf.len(), text.len() - n);
+        assert_eq!(r.hist.undo.back().map(|g| g.bytes), Some(n));
+        r.hist.undo(&mut r.buf);
+        assert_eq!(r.text(), text);
+        r.hist.redo(&mut r.buf);
+        assert_eq!(r.buf.len(), text.len() - n);
+        r.hist.undo(&mut r.buf);
+        assert_eq!(r.text(), text);
+    }
+
+    #[test]
+    fn a_run_in_one_direction_is_one_step_and_a_turn_starts_another() {
+        let mut r = Rig::new("0123456789é");
+        r.hist.begin(pos(0, 5));
+        r.edit(pos(0, 5), pos(0, 6), "");
+        r.edit(pos(0, 5), pos(0, 6), "");
+        r.edit(pos(0, 5), pos(0, 6), "");
+        r.edit(pos(0, 4), pos(0, 5), "");
+        r.edit(pos(0, 3), pos(0, 4), "");
+        r.edit(pos(0, 2), pos(0, 3), "");
+        r.hist.end();
+        assert_eq!(r.text(), "0189é");
+        assert_eq!(r.hist.undo.back().map(|g| g.steps.len()), Some(2));
+        r.hist.undo(&mut r.buf);
+        assert_eq!(r.text(), "0123456789é");
+        r.hist.redo(&mut r.buf);
+        assert_eq!(r.text(), "0189é");
+    }
+
+    #[test]
+    fn the_last_break_is_undone_and_redone_to_the_exact_bytes() {
+        for text in ["a\n", "a\nb\n", "\n", "a\r\nb\r\n", "x\n\n"] {
+            let mut r = Rig::new(text);
+            // delete the final break
+            let end = r.buf.end();
+            let before_break = pos(end.line - 1, r.buf.line(end.line - 1).len());
+            r.edit(before_break, end, "");
+            let without = r.text();
+            assert_eq!(
+                without.len(),
+                text.len() - if text.contains("\r\n") { 2 } else { 1 }
+            );
+            // delete everything
+            let end = r.buf.end();
+            r.edit(pos(0, 0), end, "");
+            assert_eq!(r.text(), "");
+            // type at the end of the terminated text again
+            r.hist.undo(&mut r.buf);
+            r.hist.undo(&mut r.buf);
+            assert_eq!(r.text(), text);
+            let end = r.buf.end();
+            r.edit(end, end, "z");
+            assert!(r.text().starts_with(text) && r.text().ends_with('z'));
+            r.hist.undo(&mut r.buf);
+            assert_eq!(r.text(), text);
+            assert!(r.hist.redo(&mut r.buf).is_some());
+            r.hist.undo(&mut r.buf);
+            assert_eq!(r.undo_all(), 0);
+            assert_eq!(r.redo_all(), 1);
+            assert!(r.text().ends_with('z'), "{text:?}");
+        }
     }
 
     #[test]
