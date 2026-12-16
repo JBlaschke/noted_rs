@@ -147,7 +147,6 @@ impl Stage {
     /// A stage with a fresh id and the given name, not started.
     pub fn new(name: &str) -> Stage {
         Stage {
-            // v1.1 adapter: WP-102b replaces this body.
             needs: vec![],
             id: crate::id::short_id(),
             name: name.into(),
@@ -161,14 +160,13 @@ impl Stage {
 
 impl Todo {
     /// Whether this stage waits for a prerequisite.
-    pub fn is_waiting(&self, _stage: &str) -> bool {
-        todo!()
+    pub fn is_waiting(&self, stage: &str) -> bool {
+        !crate::graph::waiting_for(self, stage).is_empty()
     }
 
     /// A todo with the given stages and the state derived from them.
     pub fn new(workflow: Option<String>, stages: Vec<Stage>) -> Todo {
         let mut todo = Todo {
-            // v1.1 adapter: WP-102b replaces this body.
             rank: None,
             workflow,
             stages,
@@ -200,7 +198,7 @@ impl Todo {
     pub fn derived_state(&self) -> TodoState {
         if self.state == TodoState::Cancelled {
             TodoState::Cancelled
-        } else if self.next_stage().is_none() {
+        } else if self.stages.iter().all(|s| s.status.is_finished()) {
             TodoState::Done
         } else {
             TodoState::Open
@@ -222,9 +220,9 @@ impl Todo {
         self.state != TodoState::Cancelled && progress.blocked != 0 && progress.in_progress == 0
     }
 
-    /// The first stage that is neither done nor skipped: the one `tick` marks.
+    /// The first unfinished stage that can advance, or the first unfinished one if all wait.
     pub fn next_stage(&self) -> Option<&Stage> {
-        self.stages.iter().find(|s| !s.status.is_finished())
+        crate::graph::next_stage(&self.stages)
     }
 
     /// The stage with the given id.
@@ -259,8 +257,6 @@ mod tests {
             statuses
                 .iter()
                 .map(|status| Stage {
-                    // v1.1 adapter: WP-102b replaces this body.
-                    needs: vec![],
                     status: *status,
                     ..Stage::new("step")
                 })
