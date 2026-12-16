@@ -66,6 +66,11 @@ impl Store {
             if expected_head.is_some_and(|seq| seq != journal.head) {
                 return Ok(None);
             }
+            self.check_schema(
+                mutations
+                    .iter()
+                    .filter_map(|(doc, bytes)| bytes.map(|b| (doc.path, b))),
+            )?;
             if let [(doc, bytes)] = mutations.as_slice() {
                 return Ok(Some(vec![doc.apply(self, journal, file, *bytes, actor)?]));
             }
