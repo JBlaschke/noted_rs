@@ -1,6 +1,3 @@
-// Stub of WP-101a: WP-107a implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 use super::*;
 
 /// Adds, renames, annotates, moves or removes a stage.
@@ -14,10 +11,19 @@ pub fn edit_stages(
     change(store, id, expect, actor, |item| {
         let at = item.updated;
         match edit {
-            StagesEdit::SetNeeds { .. } => todo!(),
+            StagesEdit::SetNeeds { stage, mut needs } => {
+                let t = todo(item)?;
+                let i = stage_index(*id, t, &stage)?;
+                let existing: BTreeSet<_> = t.stages.iter().map(|s| &s.id).collect();
+                let previous: BTreeSet<_> = t.stages[i].needs.iter().collect();
+                // Resetting this row repairs inherited dangling edges. Leave new
+                // unknown ids in place for the shared transition check to reject.
+                needs.retain(|id| existing.contains(id) || !previous.contains(id));
+                t.stages[i].needs = needs;
+                t.stages[i].updated = Some(at);
+            }
             StagesEdit::Add { name, after } => {
                 let stage = Stage {
-                    // v1.1 adapter: WP-107a replaces this body.
                     needs: vec![],
                     id: fresh_id(item),
                     name,
@@ -58,6 +64,7 @@ pub fn edit_stages(
                     return Err(OpError::LastStage);
                 }
                 t.stages.remove(i);
+                // The shared write path removes inherited references to this id.
             }
         }
         Ok(None)
@@ -73,5 +80,9 @@ pub fn set_resource_note(
     expect: Expect,
     actor: &str,
 ) -> Result<Change, OpError> {
-    todo!()
+    change(store, id, expect, actor, |item| {
+        let i = resource_index(item, resource)?;
+        item.resources[i].note = note;
+        Ok(None)
+    })
 }
