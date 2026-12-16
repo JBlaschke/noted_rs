@@ -1206,20 +1206,25 @@ WP-101a) · After: WP-100 at `c98f404`
   `noted.toml` does not allow the fetched bytes, else the local store checked again); a dry
   run projects a pulled `noted.toml` and attributes as the real run does. The ops it needs
   for a raise are those of the shared write path (WP-102c), not those of WP-107a … c. It does
-  not change `engine/checkpoint.rs`, `clone.rs` or `conflicts.rs` (WP-106c's); a change it
-  needs there is a question for its report.
+  not change `engine/checkpoint.rs`, `clone.rs` or `conflicts.rs` (WP-106c's), nor the arm
+  of `engine.rs` where `install_pull` refuses after the checkpoint (it leaves v1.1's error
+  return there for WP-106c); a change it needs there is a question for its report.
 * Accept: the part of WP-106b in the case "Sync" of §11 in full, among them the config 412
   followed by an item PUT, a request without the header on a raised store, and an idle sync of
   `store-basic` that leaves every synced doc as it was.
 
 **WP-106c — Sync for schema 2: interrupted pull, restore and clone** · Tier **H** · second
 review · wave 6 · After: WP-106b
-* Owns: `noted-sync/src/{clone,conflicts}.rs`, `noted-sync/src/engine/checkpoint.rs`, in
-  `noted-sync/src/engine.rs` the lines of the recovery (after WP-106b),
-  `noted-sync/tests/schema.rs` (new)
+* Owns: `noted-sync/src/{clone,conflicts}.rs`, `noted-sync/src/engine/checkpoint.rs` (it
+  does not change hands: WP-106b changes no line of it), in `noted-sync/src/engine.rs` the
+  arm where `install_pull` refuses after the checkpoint and the lines of the recovery (after
+  WP-106b), `noted-sync/tests/schema.rs` (new)
 * Do: §4.7 and §7.2 (v1.2) from the install on: the checkpoints, receipts and parks of a
-  raise (a merge refused after its park, a crash before and after the adoption of a pulled or
-  pushed `noted.toml`, a recovery whose install the rules refuse), an interrupted raise that
+  raise (a merge refused by the store after its park, detached as §7.2 "A refused install"
+  says, with its park kept and listed and never removed by `Checkpoint::cancel`, then
+  WP-106b's retry and attribution; the local race of §7.2 "Retry"; a crash before and after
+  the adoption of a pulled or pushed `noted.toml`; a recovery whose install the rules refuse,
+  which decides as a live refusal does), an interrupted raise that
   finishes on the next run, the two checks of `clone_store` with its staged publish, and
   `restore_conflict`, which gives `SchemaDown` for a parked `noted.toml` of a lower schema,
   keeps the copy and leaves no `restore.json` or `restore.before`.

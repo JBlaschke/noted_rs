@@ -3809,11 +3809,18 @@ before the file system is touched.
      checkpoint, no park, and neither that path's base nor the cursor moves. The store still
      enforces both rules under its writer lock.
    * *A refused install.* `install_pull` checks `expect` before the install rules, so a
-     refusal for them means the local file is still the draft the plan read. When it refuses
-     after the checkpoint was written (the local `noted.toml` changed between the preflight
-     and the install), the client retires that step as it does on `Stale`: it removes the
-     stage, the receipt, the checkpoint and the park of this attempt, and moves neither the
-     base nor the cursor.
+     refusal for them means the local file was the draft the plan read at that check; the
+     store's writer lock ends with the call and the sync lock does not exclude ops, so
+     another writer may replace the file before the client acts on the refusal. When the
+     store refuses after the checkpoint was written (the local `noted.toml` changed between
+     the preflight and the install), the client detaches the attempt without adopting it: it
+     removes the stage, the receipt and the checkpoint of this attempt before it takes
+     `noted.toml` for the retry, and moves neither the base nor the cursor. A park that the
+     attempt published is kept under its id (it may be the only copy of the draft) and is
+     listed like any park (`SyncStatus.parked`, `noted sync conflicts`, and
+     `SyncReport.parked` when the sync completes); the `Stale` cleanup, which removes the
+     park, is not used for a schema refusal. A retry that parks the same local bytes again
+     makes a second park; both are listed.
    * *Retry.* On `NeedsSchema` (from the preflight or from the store), for example an item
      that needs schema 2 on an earlier page of the feed than the `noted.toml` that raised the
      server (`info` saw 1), the client takes `noted.toml` at once, the same way and with its
@@ -3835,12 +3842,15 @@ before the file system is touched.
      `SchemaDown` on any install (a lower remote `noted.toml`, also a merge result that the
      raw-byte shortcuts of §7.3 gave) stops the sync with the error; nothing is installed.
    * *Recovery.* A checkpoint of an install that a crash left is recovered as in v1.1: with a
-     confirmed receipt the install happened and is adopted; a recovered `noted.toml` is
-     adopted before any change of the feed is planned. Without a receipt, when the recovery's
-     install (`resume_park`) is refused by the install rules, the step counts as not applied:
-     the checkpoint is cleared, the park is kept (the draft may have been replaced since, so
-     the park can be its only copy), nothing is adopted, and the change is planned again from
-     the saved cursor by this sync's pull, preflight and `noted.toml` first included.
+     confirmed receipt the install happened and is adopted (a receipt is evidence of the
+     install, never of a refusal); a recovered `noted.toml` is adopted before any change of
+     the feed is planned. Without a receipt, when the recovery's install (`resume_park`) is
+     refused by the install rules, or the interrupted run had been refused already, the
+     recovery makes the decision of a live refusal: the step counts as not applied, stage,
+     receipt and checkpoint are cleared, the park is kept and listed (the draft may have been
+     replaced since, so the park can be its only copy), nothing is adopted, and the change is
+     planned again from the saved cursor by this sync's pull, preflight and `noted.toml` first
+     included.
 4. If any push returned 412 and fewer than 5 rounds ran, go to step 2. Otherwise finish and
    report. At completion `pending` includes the current local/base differences (projected in
    a dry run), still-applicable unacknowledged writes and any unresolved last-round stale pushes.
@@ -5625,8 +5635,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   tests in `noted-server/tests/sync_api.rs`: the header, `check_info`, the two inconsistent
   stores as far as a pull goes, the order of push and pull and the PUT's refusals, the first
   case of the checkpoints of a raise (a refused preflight), the dry run of a raise and the
-  idle sync; WP-106c in `noted-sync/tests/schema.rs`: the clone, the interrupted raise, the
-  other checkpoint cases, the recovery, `restore_conflict` and the version matrix):
+  idle sync; WP-106c in `noted-sync/tests/schema.rs`, and in the unit tests of
+  `engine/checkpoint.rs` where a case needs a test point: the clone, the interrupted raise,
+  the other checkpoint cases (a refusal by the store, its retry and its detach), the
+  recovery, `restore_conflict` and the version matrix):
   * every request of a v1.2 client carries `Noted-Schema: 2`; a schema 2 server answers a
     request without it, with 1, with `two`, with an empty value or with the header twice
     `400 schema_required` with the message of §7.1, on every route of `/api/v1` (`events`
@@ -5664,8 +5676,12 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     preflight refuses before any stage, checkpoint or park, `noted.toml` is taken, the item is
     installed and the cursor ends after page 2; a merge whose result needs schema 2, refused
     by the store after its park (a hand edit lowers the local `noted.toml` at the `Park` point
-    of the checkpoint tests): stage, receipt, checkpoint and park are gone and the local file
-    is unchanged; the retry takes the server's `noted.toml` (equal to the base, so the
+    of the checkpoint tests): stage, receipt and checkpoint are gone, the park stays under its
+    id and `status` lists it, and the local file is unchanged; the same refusal with the item
+    replaced by another writer after the refusal and before the detach (a test point of
+    `engine/checkpoint.rs`), then the process stopped and started again: the newer live bytes
+    and the parked draft are both there, with the path's base and the cursor from before the
+    change; the retry takes the server's `noted.toml` (equal to the base, so the
     lowered local one stays) and is refused again, and since the server's marker allows the
     item the sync stops with `Inconsistent { server: false }` naming an unchanged item with a
     note of several lines elsewhere in the local store (without that item: `NeedsSchema` for
