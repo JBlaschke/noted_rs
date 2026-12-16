@@ -1,0 +1,476 @@
+//! Label operations through the same hash-checked entry points used by front ends.
+
+use std::{collections::BTreeSet, fs, path::Path};
+
+use noted_core::{
+    Change, DocPath, Expect, Hash, Index, Item, ItemId, LabelDef, Store, StoreError,
+    config::StoreConfig,
+    events::{self, EventKind},
+    limits::{MAX_BOARD_COLUMNS, MAX_DOC_BYTES, MAX_LABEL_DESCRIPTION_CHARS, MAX_LABELS},
+    merge3,
+    ops::{self, OpError},
+};
+
+const ACTOR: &str = "label-test";
+
+fn copy(src: &Path, dest: &Path) {
+    for entry in fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let out = dest.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            fs::create_dir(&out).unwrap();
+            copy(&entry.path(), &out);
+        } else {
+            fs::copy(entry.path(), out).unwrap();
+        }
+    }
+}
+
+fn fixture(name: &str) -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures")
+            .join(name),
+        dir.path(),
+    );
+    let store = Store::open(dir.path()).unwrap();
+    (dir, store)
+}
+
+fn bytes(store: &Store, path: &DocPath) -> Vec<u8> {
+    store.read(path).unwrap().unwrap().0
+}
+
+fn marker(store: &Store) -> Hash {
+    ops::load_config(store).unwrap().1
+}
+
+fn refused<T>(store: &Store, run: impl FnOnce() -> Result<T, OpError>) -> OpError {
+    let before = store.preview_snapshot().unwrap();
+    let e = run().err().expect("operation must be refused");
+    assert_eq!(store.preview_snapshot().unwrap(), before);
+    e
+}
+
+fn exact_changes(store: &Store, head: u64, expected: &BTreeSet<DocPath>) {
+    let page = store.changes_since(head, expected.len() + 1).unwrap();
+    assert!(!page.more);
+    assert_eq!(store.plan_head().unwrap() - head, expected.len() as u64);
+    let paths: BTreeSet<_> = page
+        .changes
+        .into_iter()
+        .map(|c| {
+            assert_eq!(c.actor, ACTOR);
+            c.path
+        })
+        .collect();
+    assert_eq!(&paths, expected);
+}
+
+fn define(store: &Store, name: &str, def: LabelDef) -> Result<Change, OpError> {
+    ops::define_label(store, name, def, Expect::Hash(marker(store)), ACTOR)
+}
+
+#[test]
+fn first_definition_and_raise_are_one_marker_write() {
+    let (_dir, store) = fixture("store-basic");
+    let path = DocPath::config();
+    let base = String::from_utf8(bytes(&store, &path)).unwrap();
+    assert!(base.starts_with("schema = 1\n"));
+    let mut expected = store.preview_snapshot().unwrap();
+    let change = define(&store, "lab", LabelDef::default()).unwrap();
+    let wanted = base.replacen("schema = 1", "schema = 2", 1) + "\n[labels.lab]\n";
+    assert_eq!(bytes(&store, &path), wanted.as_bytes());
+    exact_changes(&store, expected.head, &[path.clone()].into());
+    expected.head += 1;
+    assert_eq!(change.seq, expected.head);
+    assert_eq!(change.path, path);
+    expected.docs.insert(path, Hash::of(wanted.as_bytes()));
+    assert_eq!(store.preview_snapshot().unwrap(), expected);
+}
+
+#[test]
+fn define_replaces_optional_fields_and_checks_bounds() {
+    let (_dir, store) = fixture("store-basic");
+    let text = "é".repeat(MAX_LABEL_DESCRIPTION_CHARS);
+    let mut def = LabelDef {
+        color: Some("#A1B2C3".parse().unwrap()),
+        description: Some(text.clone()),
+    };
+    for (color, description) in [(true, true), (false, true), (false, false)] {
+        if !color {
+            def.color = None;
+        }
+        if !description {
+            def.description = None;
+        }
+        define(&store, "lab", def.clone()).unwrap();
+        assert_eq!(store.config().unwrap().labels["lab"], def);
+        let mut suffix = "\n[labels.lab]\n".to_string();
+        if color {
+            suffix.push_str("color = \"#a1b2c3\"\n");
+        }
+        if description {
+            suffix.push_str(&format!("description = \"{text}\"\n"));
+        }
+        assert!(bytes(&store, &DocPath::config()).ends_with(suffix.as_bytes()));
+    }
+    for bad in [
+        format!("{text}x"),
+        "new\nline".into(),
+        "carriage\rreturn".into(),
+    ] {
+        let bad_def = LabelDef {
+            description: Some(bad),
+            ..Default::default()
+        };
+        assert!(matches!(
+            refused(&store, || define(&store, "lab", bad_def)),
+            OpError::Invalid(_)
+        ));
+    }
+    assert!(matches!(
+        refused(&store, || define(&store, "Bad", def.clone())),
+        OpError::Invalid(_)
+    ));
+    let (mut config, hash) = ops::load_config(&store).unwrap();
+    for n in 1..MAX_LABELS {
+        config.labels.insert(format!("l{n}"), def.clone());
+    }
+    store
+        .write(
+            &DocPath::config(),
+            &config.to_bytes(),
+            Expect::Hash(hash),
+            "setup",
+        )
+        .unwrap();
+    define(&store, "lab", def.clone()).unwrap();
+    assert!(matches!(
+        refused(&store, || define(&store, "overflow", def.clone())),
+        OpError::Invalid(_)
+    ));
+    config.board.columns = (0..=MAX_BOARD_COLUMNS).map(|n| format!("c{n}")).collect();
+    store
+        .write(&DocPath::config(), &config.to_bytes(), Expect::Any, "setup")
+        .unwrap();
+    assert!(matches!(
+        refused(&store, || define(&store, "lab", def)),
+        OpError::Invalid(_)
+    ));
+}
+
+#[test]
+fn set_labels_validates_then_removes_and_adds_with_one_true_delta() {
+    let (_dir, store) = fixture("store-basic");
+    let (id, _) = ops::create_item(
+        &store,
+        &Index::build(&store).unwrap(),
+        ops::NewItem {
+            title: "Note".into(),
+            tags: vec!["gone".into(), "keep".into(), "also-gone".into()],
+            ..Default::default()
+        },
+        ACTOR,
+    )
+    .unwrap();
+    let log = DocPath::events(&id);
+    let old_log = bytes(&store, &log);
+    let created = events::parse(&old_log);
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].kind, EventKind::Created);
+    let edit = |add: &[&str], remove: &[&str], hash| {
+        ops::set_labels(
+            &store,
+            &id,
+            &add.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            &remove.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            Expect::Hash(hash),
+            ACTOR,
+        )
+    };
+    let hash = ops::load_item(&store, &id).unwrap().1;
+    for (add, remove) in [(&["Bad"][..], &[][..]), (&[][..], &["!"][..])] {
+        assert!(matches!(
+            refused(&store, || edit(add, remove, hash)),
+            OpError::Invalid(_)
+        ));
+    }
+    let head = store.plan_head().unwrap();
+    edit(
+        &["z", "keep", "a", "z"],
+        &["keep", "missing", "gone", "also-gone"],
+        hash,
+    )
+    .unwrap();
+    exact_changes(&store, head, &[DocPath::item(&id), log.clone()].into());
+    let (item, current) = ops::load_item(&store, &id).unwrap();
+    assert_eq!(item.tags, ["a", "keep", "z"]);
+    assert!(
+        String::from_utf8(item.to_bytes())
+            .unwrap()
+            .contains("tags = [\"a\", \"keep\", \"z\"]")
+    );
+    let history = bytes(&store, &log);
+    let delta = events::parse(history.strip_prefix(old_log.as_slice()).unwrap());
+    assert_eq!(delta.len(), 1);
+    assert_eq!(
+        delta[0].kind,
+        EventKind::Labels {
+            added: vec!["a".into(), "z".into()],
+            removed: vec!["also-gone".into(), "gone".into()]
+        }
+    );
+    assert!(refused(&store, || edit(&[], &["z"], hash)).is_stale());
+    edit(&["z", "keep", "a"], &["a", "keep", "z"], current).unwrap();
+    assert_eq!(bytes(&store, &log), history);
+    assert_eq!(store.config().unwrap().schema, 1);
+}
+
+#[test]
+fn bulk_changes_the_definition_column_and_every_carrier_including_a_lost_note() {
+    let (_dir, store) = fixture("store-v12");
+    let ids = [
+        "01M8RQKSEG0000000000000002",
+        "01M8RQKTDR0000000000000003",
+        "01M8RQM0980000000000000009",
+    ]
+    .map(|s| s.parse::<ItemId>().unwrap());
+    let (mut lost, hash) = ops::load_item(&store, &ids[2]).unwrap();
+    lost.parent = Some(ItemId::generate());
+    store
+        .write(
+            &DocPath::item(&lost.id),
+            &lost.to_bytes(),
+            Expect::Hash(hash),
+            "setup",
+        )
+        .unwrap();
+    let log = DocPath::events(&lost.id);
+    let mut history = store.read(&log).unwrap().map_or(Vec::new(), |d| d.0);
+    history.extend_from_slice(br#"{"type":"future","extra":12}"#);
+    store.write(&log, &history, Expect::Any, "setup").unwrap();
+
+    let (mut expected_config, hash) = ops::load_config(&store).unwrap();
+    expected_config.board.columns.insert(1, "hpc".into());
+    store
+        .write(
+            &DocPath::config(),
+            &expected_config.to_bytes(),
+            Expect::Hash(hash),
+            "setup",
+        )
+        .unwrap();
+    let mut paths = BTreeSet::from([DocPath::config()]);
+    for id in &ids {
+        paths.extend([DocPath::item(id), DocPath::events(id)]);
+    }
+    for (from, to) in [("hpc", Some("work")), ("work", None)] {
+        let head = store.plan_head().unwrap();
+        let old = ids.map(|id| {
+            (
+                ops::load_item(&store, &id).unwrap().0,
+                store
+                    .read(&DocPath::events(&id))
+                    .unwrap()
+                    .map_or(Vec::new(), |d| d.0),
+            )
+        });
+        let hash = marker(&store);
+        let def = expected_config.labels.remove(from).unwrap();
+        let changes = if let Some(to) = to {
+            expected_config.labels.insert(to.into(), def);
+            expected_config.board.columns[1] = to.into();
+            ops::rename_label(&store, from, to, &hash, ACTOR)
+        } else {
+            expected_config.board.columns.remove(1);
+            ops::delete_label(&store, from, &hash, ACTOR)
+        }
+        .unwrap();
+        assert_eq!(
+            changes.into_iter().map(|c| c.path).collect::<BTreeSet<_>>(),
+            paths
+        );
+        exact_changes(&store, head, &paths);
+        assert_eq!(
+            bytes(&store, &DocPath::config()),
+            expected_config.to_bytes()
+        );
+        for (mut item, mut prefix) in old {
+            let (after, _) = ops::load_item(&store, &item.id).unwrap();
+            item.tags.retain(|t| t != from);
+            item.tags.extend(to.map(str::to_owned));
+            item.tags.sort();
+            item.updated = after.updated;
+            assert_eq!(item, after);
+            if !prefix.is_empty() && !prefix.ends_with(b"\n") {
+                prefix.push(b'\n');
+            }
+            let history = bytes(&store, &DocPath::events(&item.id));
+            let suffix = history.strip_prefix(prefix.as_slice()).unwrap();
+            assert_eq!(suffix.iter().filter(|b| **b == b'\n').count(), 1);
+            let delta = events::parse(suffix);
+            assert_eq!(delta.len(), 1);
+            assert_eq!(delta[0].actor, ACTOR);
+            assert_eq!(
+                delta[0].kind,
+                EventKind::Labels {
+                    added: to.map(str::to_owned).into_iter().collect(),
+                    removed: vec![from.into()]
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn label_lifetime_is_definition_carrier_or_column() {
+    let (_dir, store) = fixture("store-v12");
+    let (mut config, hash) = ops::load_config(&store).unwrap();
+    config.board.columns.insert(2, "column-only".into());
+    config.labels.insert("defined".into(), LabelDef::default());
+    store
+        .write(
+            &DocPath::config(),
+            &config.to_bytes(),
+            Expect::Hash(hash),
+            "setup",
+        )
+        .unwrap();
+    let hash = marker(&store);
+    let rename = |from, to| ops::rename_label(&store, from, to, &hash, ACTOR);
+    for to in ["column-only", "defined", "reading"] {
+        assert!(
+            matches!(refused(&store, || rename("hpc", to)), OpError::LabelExists(name) if name == to)
+        );
+    }
+    for to in ["hpc", "Not valid"] {
+        assert!(matches!(
+            refused(&store, || rename("hpc", to)),
+            OpError::Invalid(_)
+        ));
+    }
+    assert!(
+        matches!(refused(&store, || rename("missing", "new")), OpError::UnknownLabel(s) if s=="missing")
+    );
+    assert!(
+        matches!(refused(&store, || ops::delete_label(&store,"missing", &hash, ACTOR)), OpError::UnknownLabel(s) if s=="missing")
+    );
+    let head = store.plan_head().unwrap();
+    rename("column-only", "empty").unwrap();
+    exact_changes(&store, head, &[DocPath::config()].into());
+    config.board.columns[2] = "empty".into();
+    assert_eq!(store.config().unwrap(), config);
+    let head = store.plan_head().unwrap();
+    ops::delete_label(&store, "empty", &marker(&store), ACTOR).unwrap();
+    exact_changes(&store, head, &[DocPath::config()].into());
+    config.board.columns.remove(2);
+    assert_eq!(store.config().unwrap(), config);
+
+    let hash = marker(&store);
+    let id = "01M8RQM0980000000000000009".parse().unwrap();
+    let paths = [DocPath::item(&id), DocPath::events(&id)].into();
+    let head = store.plan_head().unwrap();
+    ops::rename_label(&store, "reading", "novel", &hash, ACTOR).unwrap();
+    exact_changes(&store, head, &paths);
+    assert_eq!(
+        ops::load_item(&store, &id).unwrap().0.tags,
+        ["hpc", "novel"]
+    );
+    let head = store.plan_head().unwrap();
+    ops::delete_label(&store, "novel", &hash, ACTOR).unwrap();
+    exact_changes(&store, head, &paths);
+    assert_eq!(ops::load_item(&store, &id).unwrap().0.tags, ["hpc"]);
+}
+
+#[test]
+fn stale_marker_takes_precedence_over_an_unscannable_item() {
+    let (_dir, store) = fixture("store-basic");
+    let old = marker(&store);
+    define(&store, "lab", LabelDef::default()).unwrap();
+    let current = marker(&store);
+    let large = store
+        .dir()
+        .join(DocPath::item(&ItemId::generate()).as_str());
+    fs::File::create(&large)
+        .unwrap()
+        .set_len(MAX_DOC_BYTES + 1)
+        .unwrap();
+    let before = store.list().unwrap();
+    let head = store.plan_head().unwrap();
+    for res in [
+        ops::rename_label(&store, "lab", "work", &old, ACTOR),
+        ops::delete_label(&store, "lab", &old, ACTOR),
+    ] {
+        assert!(
+            matches!(res, Err(OpError::Store(StoreError::Stale { path, current: Some(h) })) if path==DocPath::config() && h==current)
+        );
+    }
+    assert_eq!(store.plan_head().unwrap(), head);
+    assert_eq!(store.list().unwrap(), before);
+}
+
+#[test]
+fn offline_rename_keeps_the_new_carriers_old_label() {
+    let (_a, a) = fixture("store-v12");
+    let (_b, b) = fixture("store-v12");
+    let id = "01M8RQKRF80000000000000001".parse().unwrap();
+    let item = DocPath::item(&id);
+    let base = bytes(&a, &item);
+    let marker_path = DocPath::config();
+    let config = bytes(&a, &marker_path);
+    ops::rename_label(&a, "hpc", "work", &Hash::of(&config), ACTOR).unwrap();
+    ops::set_labels(
+        &b,
+        &id,
+        &["hpc".into()],
+        &[],
+        Expect::Hash(Hash::of(&base)),
+        ACTOR,
+    )
+    .unwrap();
+    for (path, ancestor, wanted) in [
+        (&item, base, bytes(&b, &item)),
+        (&marker_path, config, bytes(&a, &marker_path)),
+    ] {
+        let merged = merge3(
+            path.kind(),
+            Some(&ancestor),
+            &bytes(&a, path),
+            &bytes(&b, path),
+        );
+        assert!(merged.conflicts.is_empty());
+        assert_eq!(merged.bytes, wanted);
+        if path == &item {
+            assert_eq!(Item::parse(&merged.bytes).unwrap().tags, ["hpc"]);
+        } else {
+            let config = StoreConfig::parse(&merged.bytes).unwrap();
+            assert!(!config.labels.contains_key("hpc"));
+            assert!(config.labels.contains_key("work"));
+        }
+    }
+}
+
+#[test]
+fn offline_delete_keeps_a_concurrently_edited_definition() {
+    let (_a, a) = fixture("store-v12");
+    let (_b, b) = fixture("store-v12");
+    let path = DocPath::config();
+    let base = bytes(&a, &path);
+    ops::delete_label(&a, "todo", &Hash::of(&base), ACTOR).unwrap();
+    let def = LabelDef {
+        description: Some("revised".into()),
+        ..Default::default()
+    };
+    define(&b, "todo", def.clone()).unwrap();
+    let deleted = bytes(&a, &path);
+    let edited = bytes(&b, &path);
+    let mut wanted = StoreConfig::parse(&deleted).unwrap();
+    wanted.labels.insert("todo".into(), def);
+    for (local, remote) in [(&deleted, &edited), (&edited, &deleted)] {
+        let merged = merge3(path.kind(), Some(&base), local, remote);
+        assert!(merged.conflicts.is_empty());
+        assert_eq!(StoreConfig::parse(&merged.bytes).unwrap(), wanted);
+    }
+}
