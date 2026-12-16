@@ -136,7 +136,7 @@ is why this is a new tool and not an integration.
 | D28 | **The board is label columns (v1.2).** `[board] columns` in `noted.toml` lists the column labels in order. The board shows every todo that is not cancelled. A todo is in the column of the first column label it carries, in column order; a todo with none is in a leading *Unsorted* column. A move is `ops::move_card`: one hash-checked write that removes every column label of the todo, adds the target's label and sets the card's rank (D31). Ticking a stage never moves a card, and moving a card never changes a stage or the todo's state. A finished todo keeps its place and is drawn as done. A cancelled todo leaves the board until it is reopened, and the board says how many are hidden. Cards move by drag and drop (`app.js`), by a "Move to" control that works without JavaScript and on a phone, and by keys in the TUI. The message after a move offers Undo. The card's "Done" button is gone. `noted init` creates a schema 1 store and then gives it the columns `todo`, `doing`, `blocked` and `done` with their label definitions through `ops::board_init`, which raises it to schema 2 like any first use (§4.7). An existing store gets columns, and its todos a place, only from `noted board init` or the board page's matching button (§6, §10.2). Rejected: GitLab's closed list at the end (ticking the last stage would move a card); a column key apart from labels (settled by the owner); several boards, limits per column, assignees, milestones (not in M9). |
 | D29 | **Stages form a graph (v1.2).** A stage may list, in `needs`, the ids of stages of the same todo that it needs. It is *waiting* while one of them is neither done nor skipped. Waiting is derived and never stored. While a stage waits, `ops` set it only to `not_started`, and the refusal names the stages it waits for. A prerequisite may be reopened under a finished dependent: nothing cascades, and the dependent is shown as done and waiting. `ops` refuse a dependency that would close a cycle. The list order stays the display order and need not follow the graph. Rejected: dependencies by stage name (names are free and change); cascading a reopen (it would silently change other stages); dependencies between todos (the item tree and links cover them). |
 | D30 | **A stage's text is its `note` (v1.2).** The existing key `note` holds the stage's Markdown and may now have several lines. A v1.1 note is one line of valid Markdown, so nothing is migrated. Where v1.1 showed the note on one line, front ends show its first line. Creating a todo copies each template stage's `description` into the stage's `note`. Rejected: a second key `text` beside `note` (two fields for one purpose); the text as a child item (settled by the owner). |
-| D31 | **Card order is an optional rank (v1.2).** `[todo] rank` is a `PosKey` (D5). A column lists ranked cards by rank (ties by id), then unranked cards by id. A move or a drag within a column sets the card's rank between its new neighbours and changes only that item and its event log, never a neighbour. Where two neighbours leave no rank between them (equal or adjacent ranks), the move is refused with a message that names them and says to move one of them first (§5.4). `noted board init` ranks the cards it places in tree order. Rejected: a fixed sort (a drag within a column would not hold); a list of ids per column in `noted.toml` (every move would also change the config and conflict on sync). |
+| D31 | **Card order is an optional rank (v1.2).** `[todo] rank` is a `PosKey` (D5). A column lists ranked cards by rank (ties by id), then unranked cards by id. A move or a drag within a column sets the card's rank between its new neighbours and changes only that item and its event log, never a neighbour. Where the neighbours leave no rank between them (equal or adjacent ranks, or a first card with the smallest key `0` above a drop at the top), the move is refused with a message that names the neighbours that exist and says which card to move further down first (§5.4). `noted board init` ranks the cards it places in tree order. Rejected: a fixed sort (a drag within a column would not hold); a list of ids per column in `noted.toml` (every move would also change the config and conflict on sync). |
 | D32 | **Highlighting is one small crate, `noted-highlight` (v1.2)**, used by the server and the TUI, so that `noted-core` stays free of it. It wraps `syntect` (`default-fancy`: pure Rust regexes, no `onig`) with the syntax set of `two-face`, the engine of syntax-render. It maps scopes to a fixed set of token kinds and returns the tokens of one line from a resumable line state. It resolves a fence's language from the info string and stops at a budget, after which code is drawn plain. Each front end colours the kinds itself. The dashboard writes a class `syn-KIND` per token; the hand-written stylesheet `css/syntax.css` defines the colour tokens `--tok-*`, light and dark, and gives each class one of them; the browser editor's highlight style uses the same tokens (D35), so there is one palette (§5.7, §10.3). The TUI has its own palette of the sixteen named colours. The dev profile builds the highlighting crates with `opt-level = 3` (§3). Rejected: syntect's themes and scope class names (two palettes, a class list that depends on the grammars, and RGB colours in a terminal need a known background); highlighting inside `noted-core`; `tree-sitter` (C, one grammar crate per language). |
 | D33 | **The stage graph has one layout (v1.2)**: a pure function in `noted-core` (`graph::layout`) from stages and dependencies to layers, rows and edges. A long edge passes through placeholder points, so every edge joins neighbouring layers. The dashboard draws it as server-rendered SVG whose nodes are links to the stage entries, with no script and no inline style; the TUI draws it with box characters and falls back to a list where it does not fit. Rejected: a layout in each front end (two answers to one question); a graph library in the browser (a script and a build step for a static picture). |
 | D34 | **The TUI editor is our own widget (v1.2).** A pure core in `noted-tui/src/editor/` (a line buffer that keeps the loaded bytes, a modal layer, a grouped history) and a widget that draws it with highlighting from cached line states. Vim keys are on by default; `[ui] vim = false` turns them off, and the editor then works as in v1.1. The least vim set of §9 is complete, with counts and operators over motions and text objects. Rejected: `edtui` (no counts, no general operator and motion grammar, cannot take our colours, keeps up to 100 copies of the buffer for undo); `ratatui-textarea` (cannot colour tokens). |
@@ -1936,7 +1936,10 @@ pub enum OpError {
     UnknownLabel(String),                 // neither defined, carried nor a column
     LabelExists(String),                  // the target of a rename is defined, carried or a column
     NotAColumn(String),                   // a move to a label that is not a board column
-    NoRank { before: ItemId, after: ItemId },   // no (rank, id) fits between these two cards
+    NoRank { before: Option<ItemId>, after: Option<ItemId> },
+                                          // no (rank, id) fits between the neighbours that exist
+                                          // (None: no card on that side); the message names them
+                                          // and says which card to move further down (§5.4)
 }
 pub fn load_config(store: &Store) -> Result<(StoreConfig, Hash), OpError>;
 pub fn set_labels(store: &Store, id: &ItemId, add: &[String], remove: &[String], expect: Expect,
@@ -2029,12 +2032,20 @@ raise are added there once, for every op that goes through it.
   * *The gap rule.* With neighbours `(l, il)` and `(r, ir)` (either may be missing), the op
     tries, in this order, `PosKey::between(l, r)`, `l` and `r`, and takes the first key `k`
     for which `(l, il) < (k, id) < (r, ir)` holds in the `(rank, id)` order; a missing
-    neighbour imposes nothing. If none fits (tied ranks `(U, id1)`, `(U, id2)` and an id
-    outside `id1 .. id2`; adjacent keys such as `A` and `A0` with ids that do not fit), the op
-    refuses with `NoRank { before, after }`, whose message names both cards and says to move
-    one of them first. Moving either of them to the top or the end of its column gives it a
-    fresh rank, after which the drop fits. If the key that fits makes the item too large, the
-    v1.1 rule for positions applies (a shorter fitting key, else `Invalid`).
+    neighbour imposes nothing. If none fits, the op refuses with `NoRank { before, after }`,
+    each the id of that neighbour or `None` where there is none, and writes nothing. It
+    happens with tied ranks `(U, id1)`, `(U, id2)` and an id outside `id1 .. id2`, with
+    adjacent keys such as `A` and `A0` and ids that do not fit, and at the top of a column
+    whose first card has the smallest key `0` and a smaller id than the moved card (no key
+    sorts below `0`, so `before` is `None`). The message says to move `after` further down
+    first: `no place between B and A; move A further down first`, or `no place above A; move
+    A further down first`. Moving `after` to the end of its column always gives it a fresh
+    rank (a key after the last ranked card always fits, so `after` is never `None` from this
+    rule; the message for it, `no place below B; move B further up first`, exists for
+    completeness); the drop may then meet the next tied card and name it, and fits after at
+    most as many such moves as there are tied cards. The move itself still changes only its
+    own item. If the key that fits makes the item too large, the v1.1 rule for positions
+    applies (a shorter fitting key, else `Invalid`).
   * *Planning and the head.* The first plan uses `index`, which holds every change through
     journal seq `seq` (it may hold later ones). The plan is written in one `apply_batch` with
     `Some(seq)` as the head, in this order: the card with `expect`; `noted.toml` as a `Check`
@@ -3316,8 +3327,8 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   column; the card goes to the end of the ranked cards unless `--top`, `--before` or `--after`
   (a card of that column) says otherwise. It takes `plan_head()`, builds the index, reads the
   card and `noted.toml` (`ops::load_config`) once, and passes the index with that seq and the
-  two hashes (§5.4). It changes no stage (D28) and no other card; when no rank fits it says so
-  (`noted: error: no place between 01J… and 01J…; move one of them to the top or the end
+  two hashes (§5.4). It changes no stage (D28) and no other card; when no rank fits it prints
+  the message of `NoRank` (`noted: error: no place above 01J…; move 01J… further down
   first`).
 * `todo needs` calls `edit_stages(SetNeeds)`: STAGE and every NEEDED are `STAGE` arguments as
   above; with no NEEDED, STAGE waits for nothing. An unknown stage, the stage itself and a cycle
@@ -4987,7 +4998,7 @@ as a form post without JavaScript.
   its form the same way. Keyboard and touch users move cards with "Move to"; a drag never
   starts on a link or button inside the card. A drop between two cards whose ranks leave no
   place (§5.4 `NoRank`) is a 422 and gets "The card was not moved" with the message that names
-  the neighbours. After a reload the card stands where it was dropped, also within a column.
+  the neighbours that exist and the card to move further down first. After a reload the card stands where it was dropped, also within a column.
 * **Editor field.** `layout::editor_field` writes a wrapper `editor-field` with the `<label>`,
   the `<textarea>` (the field's `name`, at least `rows` rows, monospace, `data-editor`, and
   `data-preview="/preview"` or `"/preview?item=ID"` when it has a preview) and, with a preview,
@@ -5287,7 +5298,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     head (a neighbour moved through `ops` meanwhile) plans again and its rank fits the column
     as stored; a module test of the private planning loop gives `Stale` after
     `MAX_PLAN_ATTEMPTS` plans when the head moves on every plan; the gap rule, including tied ranks `(U, id1)`, `(U, id2)` with an id outside them
-    (`NoRank` naming both) and adjacent keys; `CardSlot::Rank` restores a rank exactly (Undo);
+    (`NoRank` naming both) and adjacent keys; a column whose only ranked card is `(0, id1)`
+    and a card `id2 > id1` moved to `Top` and to `Before(id1)`: `NoRank { before: None,
+    after: Some(id1) }`, and neither card nor any event log is written; after `id1` is moved
+    to `End` the same drop fits; `CardSlot::Rank` restores a rank exactly (Undo);
     `set_columns` refuses more than its limits and a stale config hash; `board_init` on
     `store-basic` places every open todo by its work state, refuses a stale config hash, and a
     second run writes nothing.
@@ -5469,8 +5483,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   with `--json` for the listings that advertise it (`label ls`, `board`, `workflow stages`,
   `todo ls`, `show`);
   `--tag` still works as an alias and v1.1 JSON keeps `tags`; `noted doctor` on `store-v12`
-  reports exactly the four findings of T3 and `--fix` only raises the schema; `board mv` with
-  tied ranks prints the `NoRank` message; `todo needs` names the witness of a cycle.
+  reports exactly the four findings of T3 and `--fix` only raises the schema; `board mv --top`
+  over a first card ranked `0` with a smaller id prints `no place above ID; move ID further
+  down first` and exits with 1; `todo needs` names the witness of a cycle.
 * **What changes in the present tests.** Where M9 changes what a page or a frame shows, the
   assertions about markup, class names and frames change; those about status codes, stored
   bytes, hashes and events stay, except where §10.2 changes a route's answer. Every other

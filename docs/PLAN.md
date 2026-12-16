@@ -1137,7 +1137,8 @@ wave 5 · After: WP-102c
   `noted.toml` or an anchor that left the column; `set_columns`; `board_init` by the rules of
   "Bulk ops".
 * Accept: the case WP-107c of §11 "Ops" in full: among others the exact paths written, tied
-  ranks with `NoRank`, an anchor that left the column (stale) and one whose text changed (not
+  ranks with `NoRank`, a drop at the top over a first card ranked `0` (`NoRank` with no
+  `before`, nothing written), an anchor that left the column (stale) and one whose text changed (not
   stale), a move from an index behind the head, and `CardSlot::Rank` restoring a rank
   exactly.
 
@@ -1183,7 +1184,8 @@ WP-107c)
   `store-basic`, with `--json` for the listings that advertise it (`label ls`, `board`,
   `workflow stages`, `todo ls`, `show`); `--tag` and the `tags` key of v1.1; `noted doctor`
   on `store-v12` reports exactly the four findings of T3 and `--fix` only raises the schema;
-  `board mv` with tied ranks prints the `NoRank` message; `todo needs` names the chain of a
+  `board mv --top` over a first card ranked `0` prints the `NoRank` message that names the
+  card to move further down; `todo needs` names the chain of a
   cycle; `board init` twice changes nothing the second time; `init` gives the schema 2
   `noted.toml` of §4.5 through `ops::board_init` on a store that `Store::init` made schema 1,
   and a store that `Store::init` makes stays schema 1; `readme_commands.rs` passes and the lines moved to `IMPLEMENTED`.
