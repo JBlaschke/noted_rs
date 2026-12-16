@@ -1029,7 +1029,8 @@ WP-110
   * a resource card loads nothing from another origin and shows the archive state;
   * a save that changes only the title keeps CR LF, a lone CR and NUL in the body; a changed
     body is stored with LF only;
-  * `editor-glue.js` is linked on the four forms only; `/tree` rows have pills;
+  * of the item pages, only these four (the edit and new forms and the two text pages) link
+    `editor-glue.js`; `/tree` rows have pills;
   * the moved stage tests pass, changed only in the redirect target of §10.2;
   * the checks of §11 for a new page.
 
@@ -1087,16 +1088,16 @@ WP-110
 * Owns: `noted-tui/src/views/{todos,board,workflows}.rs`,
   `noted-tui/tests/{todos,board,workflows}.rs` (the last two new), and the snapshots
   `todos__*`, `tree__view_todos_*`, `board__*` and `workflows__*`
-* Do: §9 "Board (v1.2)", "Workflows (v1.2)", and the Todos panel with its keys (`#`, `T`,
-  `c`).
+* Do: §9 "Board (v1.2)", "Workflows (v1.2)", and the Todos panel with its keys (`#`, `c`).
 * Accept, by driving `update`:
   * Board: `H`, `L`, `J`, `K` and `m` send `MoveCard` with the hash shown; `U` after a move
     sends `Rank`; a stale move says so;
   * the column keys send `SetColumns` and `DefineLabel` with `config_hash`; on Unsorted they
-    say "Unsorted is not a column"; `I` sends `BoardInit`;
+    say "Unsorted is not a column"; `I` sends `BoardInit`; `#` and `c` on a card send
+    `SetLabels` and `SetCancelled`;
   * Workflows: selecting a template sends `LoadWorkflow`; `a`, `r`, `n`, `J`, `K` and `d`
     send `EditWorkflow` with the hash loaded; `e` opens the description (`StageDescription`);
-  * Todos: the label filter, `T` and `c` (`SetCancelled`);
+  * Todos: the label filter (`#`) and `c` (`SetCancelled`);
   * snapshots of Board and Workflows on `store-v12`, and of Board without columns, at 120×40,
     80×24 and 40×12, coloured, plain and ASCII;
   * every v1.1 script of Todos passes.
