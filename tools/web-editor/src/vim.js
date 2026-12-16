@@ -9,13 +9,12 @@ Vim.defineEx('wq', 'wq', save);
 Vim.defineEx('xit', 'x', save);
 Vim.defineEx('quit', 'q', (cm, params) => {
   const force = /^\s*!/.test(params.argString || '');
-  const mount = handlers.get(cm.cm6);
-  if (mount?.onQuit(force) === false) {
-    // Let Vim close its command input and return focus before replacing the dialog.
-    queueMicrotask(() => {
-      if (handlers.get(cm.cm6) === mount) {
-        cm.openNotification(document.createTextNode('unsaved changes · :w saves · :q! discards'));
-      }
-    });
-  }
+  const view = cm.cm6;
+  // Let Vim finish the command and restore focus before the form can unmount the
+  // editor or the notification can replace the command input.
+  queueMicrotask(() => {
+    if (handlers.get(view)?.onQuit(force) === false && handlers.has(view)) {
+      cm.openNotification(document.createTextNode('unsaved changes · :w saves · :q! discards'));
+    }
+  });
 });
