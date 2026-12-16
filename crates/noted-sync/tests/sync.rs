@@ -936,6 +936,53 @@ fn unanswered_marker_with_pending_blob_stops_at_the_put() {
     assert!(laptop.state_dir().join("sync/inflight.json").exists());
 }
 
+#[test]
+fn refused_marker_with_pending_blob_retires_only_the_refused_attempt() {
+    let site = Site::fixture("store-basic");
+    let p = archived_todo();
+    let original = bytes(&site.server, &p);
+    raise_with_note(&site.server);
+    write(&site.server, &p, &original);
+    let laptop = site.clone("laptop");
+    let marker = DocPath::config();
+    let mut config = laptop.config().unwrap();
+    config.name = "queued".into();
+    let queued = config.to_bytes();
+    write(&laptop, &marker, &queued);
+    let delayed = Probe::new(&site.remote, |call, _, after| {
+        if !after && *call == Call::Put(marker.clone()) {
+            return Err(RemoteError::Transport("queued".into()));
+        }
+        Ok(())
+    });
+    assert!(sync(&laptop, &delayed, &options()).is_err());
+    fs::write(laptop.dir().join(marker.as_str()), MARKER).unwrap();
+    let hash = blob(&laptop, b"pending blob");
+    let before = laptop.preview_snapshot().unwrap();
+    let server = site.server.preview_snapshot().unwrap();
+    let state = SyncState::load(&laptop).unwrap();
+    let probe = recorded(&site.remote);
+    let error = sync(&laptop, &probe, &options()).unwrap_err();
+    assert!(
+        matches!(error, SyncError::Remote(RemoteError::Rejected { status: 422, code, .. }) if code == "schema_down")
+    );
+    assert!(
+        matches!(&probe.calls.borrow()[..], [Call::Info, Call::Get(get), Call::Changes(_), Call::Put(put)] if get == &marker && put == &marker)
+    );
+    assert!(!site.server.has_blob(&hash));
+    assert_eq!(site.server.preview_snapshot().unwrap(), server);
+    assert_eq!(laptop.preview_snapshot().unwrap(), before);
+    assert_eq!(SyncState::load(&laptop).unwrap(), state);
+    assert!(!laptop.state_dir().join("sync/inflight.json").exists());
+    let waiting: serde_json::Value = serde_json::from_slice(
+        &fs::read(laptop.state_dir().join("sync/unacknowledged.json")).unwrap(),
+    )
+    .unwrap();
+    let attempts = waiting[marker.as_str()].as_array().unwrap();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0]["target"], Hash::of(&queued).to_string());
+}
+
 fn assert_inconsistent(error: SyncError, path: &DocPath, on_server: bool) {
     assert!(
         matches!(&error, SyncError::Inconsistent { path: p, server } if p == path && *server == on_server),
@@ -1040,6 +1087,40 @@ fn bad_server_item_retries_marker_once_bad_marker_does_not_retry_itself() {
             assert_eq!(tree(laptop.dir()), before);
         }
     }
+}
+
+#[test]
+fn changed_item_is_checked_again_before_pushing_its_blob() {
+    let site = Site::fixture("store-basic");
+    let laptop = site.clone("laptop");
+    let item = multiline_todo(&laptop);
+    let hash = item.resources[0].archive.unwrap();
+    fs::remove_file(
+        site.server
+            .dir()
+            .join(DocPath::blob_meta(&hash).as_str())
+            .with_extension(""),
+    )
+    .unwrap();
+    let p = archived_todo();
+    let base = read_base(&laptop, &p).unwrap();
+    let state = SyncState::load(&laptop).unwrap();
+    let server = site.server.preview_snapshot().unwrap();
+    let probe = Probe::new(&site.remote, |call, _, after| {
+        if after && matches!(call, Call::Changes(_)) {
+            fs::write(laptop.dir().join(p.as_str()), item.to_bytes()).unwrap();
+        }
+        Ok(())
+    });
+    assert_inconsistent(sync(&laptop, &probe, &options()).unwrap_err(), &p, false);
+    assert!(matches!(
+        &probe.calls.borrow()[..],
+        [Call::Info, Call::Changes(_)]
+    ));
+    assert_eq!(read_base(&laptop, &p).unwrap(), base);
+    assert_eq!(SyncState::load(&laptop).unwrap(), state);
+    assert_eq!(site.server.preview_snapshot().unwrap(), server);
+    assert!(!site.server.has_blob(&hash));
 }
 
 #[test]

@@ -115,18 +115,18 @@ pub enum SyncError {
         /// The id the server reported.
         remote: ItemId,
     },
-    /// The server's protocol or schema is newer than this binary supports.
+    /// The peers' protocol or schema versions are incompatible.
     #[error("{}", if *what == "server schema" {
         format!("the local store has schema {found}; the server supports up to {supported}; update the server")
     } else {
         format!("the server uses {what} {found}; this version of noted supports up to {supported}")
     })]
     Unsupported {
-        /// `protocol` or `schema`.
+        /// `protocol`, `schema`, or `server schema` for insufficient server capacity.
         what: &'static str,
-        /// The server's value.
+        /// The incompatible version.
         found: u32,
-        /// The newest value this binary supports.
+        /// The highest value the receiving peer supports.
         supported: u32,
     },
     /// A call to the server failed.
@@ -794,13 +794,12 @@ impl Run<'_> {
     fn preflight(&self, p: &DocPath, local: &Doc, bytes: &[u8]) -> Result<(), SyncError> {
         let required = required_schema(p, bytes);
         let schema = if p.kind() == DocKind::Config {
-            let (prior, _) = local
-                .as_ref()
-                .ok_or_else(|| doc_error(p, "missing store marker"))?;
-            let from = marker_schema(prior)?;
             let to = marker_schema(bytes)?;
-            if to < from {
-                return Err(StoreError::SchemaDown { from, to }.into());
+            if let Some((prior, _)) = local {
+                let from = marker_schema(prior)?;
+                if from > to {
+                    return Err(StoreError::SchemaDown { from, to }.into());
+                }
             }
             to
         } else if required > config::MIN_SCHEMA {
@@ -1096,15 +1095,16 @@ impl Run<'_> {
         let (bytes, _) = working
             .as_ref()
             .ok_or_else(|| doc_error(&marker, "cannot delete store marker"))?;
-        check_capacity(marker_schema(bytes)?, max_schema)?;
+        let schema = marker_schema(bytes)?;
+        check_capacity(schema, max_schema)?;
         let mut pending = differences(local, Some(&self.state));
         if pending.remove(&marker) && !self.push_path(&marker, working)? {
             return Ok(false);
         }
         let mut pending: Vec<_> = pending.into_iter().collect();
         pending.sort_by_key(|p| match p.kind() {
-            DocKind::BlobMeta => 0,
-            DocKind::Config => 1,
+            DocKind::Config => 0,
+            DocKind::BlobMeta => 1,
             DocKind::Workflow => 2,
             DocKind::Item => 3,
             DocKind::Events => 4,
@@ -1120,6 +1120,12 @@ impl Run<'_> {
                 && let Some((bytes, h)) = self.local(p)?
                 && h == *expected
             {
+                if schema < config::SCHEMA && required_schema(p, &bytes) > schema {
+                    return Err(SyncError::Inconsistent {
+                        path: p.clone(),
+                        server: false,
+                    });
+                }
                 for resource in Item::parse(&bytes).map_err(|e| doc_error(p, e))?.resources {
                     if let Some(blob) = resource.archive {
                         blobs.insert(blob, p);
@@ -1295,12 +1301,23 @@ mod tests {
         store
             .write(&marker, &config.to_bytes(), Expect::Hash(base), "test")
             .unwrap();
-        let mut planned = run.local_hashes().unwrap();
         // A blob in the plan would ordinarily need at least a HEAD request.
-        planned.insert(
-            DocPath::blob_meta(&Hash::of(b"blob")),
-            Hash::of(b"description"),
-        );
+        let blob = BlobMeta {
+            schema: 1,
+            sha256: store.put_blob(b"blob").unwrap(),
+            size: 4,
+            media_type: "application/octet-stream".into(),
+            file_name: None,
+        };
+        store
+            .write(
+                &DocPath::blob_meta(&blob.sha256),
+                &blob.to_bytes(),
+                Expect::Absent,
+                "test",
+            )
+            .unwrap();
+        let planned = run.local_hashes().unwrap();
         config.name = "later".into();
         store
             .write(
