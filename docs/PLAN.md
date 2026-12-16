@@ -765,10 +765,18 @@ replace the three rules of M8 for every WP of this milestone:
   first; then the core (WP-102a … WP-107c), with the pure TUI editor core (WP-108a … WP-108d)
   beside it; then the front ends.
 
-A WP marked **second review** touches stored data, the sync protocol, authentication or what a
-signed-in browser runs: a run of another model reviews it, in the form of WP-60, before it is
-merged. WP-119 and WP-120 are the two independent reviews of the whole; WP-121 fixes what they
-find and ends with a closure check by a run that fixed nothing.
+A WP marked **second review** touches stored data, the sync protocol, authentication, what a
+signed-in browser runs, or the mapping of a front end's requests to ops and their
+preconditions: a run of another model reviews it, in the form of WP-60, before it is merged.
+These pre-merge reviews look at one package. WP-119 and WP-120 are the two independent reviews
+of the whole, after every front end is in; they do not replace a pre-merge review. A tier M
+view that sends op requests (WP-115, WP-117a, WP-117b) has no second review but an Accept item
+named **data-path check**: every request it sends carries the version the view showed (the
+item's hash, the `config` hash, the `seq`), never one read when it sends; every destructive
+command asks first and sends nothing on `n`; a stale or failed answer keeps the draft and is
+not sent again by itself; one test per request kind shows it. WP-121 fixes what the two
+reviews find, by the same rule for second reviews, and ends with a closure check by a run that
+fixed nothing.
 
 #### Conventions for agents (M9)
 
@@ -1167,7 +1175,7 @@ wave 5 · After: WP-102c
   clock.
 * Accept: the case WP-108a of §11 "Editor core" in full.
 
-**WP-108b — TUI editor core: motions and text objects** · Tier **H** · wave 7 · After: WP-108a
+**WP-108b — TUI editor core: motions and text objects** · Tier **M** · wave 7 · After: WP-108a
 * Owns: `noted-tui/src/editor/motion.rs`
 * Do: `motion`, `range` and `object` of §5.6 for every motion, range and text object of the
   vim table of §9, with counts, by display width.
@@ -1243,8 +1251,8 @@ After: the core, WP-103
   stage notes and resource notes, ammonia dropping any class but `syn-*`, and the contrast
   test of §5.7 for every `--tok-*` in light and dark.
 
-**WP-110c — Precompressed assets and the shot tool** · Tier **H** · second review · wave 6 ·
-After: the core
+**WP-110c — Precompressed assets and the shot tool** · Tier **M** · second review (of the
+bytes served to a signed-in browser: encodings, `Vary`, ETags) · wave 6 · After: the core
 * Owns: `noted-server/src/assets.rs` (all but the items of `ASSETS`),
   `noted-server/tests/assets.rs` (new), `noted-server/tests/shots.mjs`
 * Do: the encodings of §5.6 `assets.rs` (br, gzip, `Vary`, an ETag per encoding, `q=0`);
@@ -1284,8 +1292,8 @@ WP-111a
 * Accept: the case WP-111b of §11 "TUI" in full; the three tests of `architecture.rs` that §11
   names keep what they check.
 
-**WP-111c — TUI plumbing: configuration, operations and vim** · Tier **H** · wave 8 · After:
-WP-111b
+**WP-111c — TUI plumbing: configuration, operations and vim** · Tier **H** · second review
+(each request mapped to its op and precondition) · wave 8 · After: WP-111b
 * Owns: in `noted-tui/src/app.rs` `Snapshot`, `Shared`, `snapshot` and `mutate`;
   `noted-tui/src/worker.rs`; `crates/noted/src/cmd/tui.rs`; its tests in
   `noted-tui/tests/architecture.rs`; in `views/{todos,item,editor,board,workflows}.rs` only the
@@ -1298,7 +1306,8 @@ WP-111b
   default in `noted tui`, and `TuiOptions::default()` with vim off; every v1.1 `Msg` script
   passes.
 
-**WP-112 — Board and todo list** · Tier **M** · wave 7 · After: WP-110a, WP-110c
+**WP-112 — Board and todo list** · Tier **H** · second review (`board.js` in the signed-in
+origin; move and Undo against other writers) · wave 7 · After: WP-110a, WP-110c
 * Owns: `noted-server/src/pages/{board,todos}.rs`, `noted-server/assets/css/board.css`,
   `noted-server/assets/js/board.js`, `noted-server/tests/{board,todos}.rs`
 * Do: §10.2 (v1.2) "Board" with Move to, Undo, the columns form and the set-up button; the
@@ -1352,7 +1361,9 @@ WP-111b
   a new page. Its shots include the sidebar at 900 and 1200 px with Move, Add label and
   Delete open.
 
-**WP-114 — Label, workflow and search pages** · Tier **M** · wave 9 · After: WP-110a, WP-110c
+**WP-114 — Label, workflow and search pages** · Tier **H** · second review (bulk label
+confirmations, workflow stage targets, the generated `/label-colors.css`) · wave 9 · After:
+WP-110a, WP-110c
 * Owns: `noted-server/src/pages/{labels,workflows,search}.rs`,
   `noted-server/assets/css/pages.css`, `noted-server/tests/{workflows,search}.rs`,
   `noted-server/tests/labels.rs` (new)
@@ -1373,7 +1384,8 @@ WP-111c
   pick list, the stage and resource panels, and the view's `offers`.
 * Accept: the case WP-115 of §11 "TUI" in full: among others T1 Okta's note with its `sh`
   block coloured, and a table over every entry of the command section; every v1.1 script of
-  the view passes.
+  the view passes; the data-path check (M9) for `edit_stages(SetNeeds)`, the stage and
+  resource text requests and the stage status changes.
 
 **WP-116 — TUI editor view** · Tier **H** · second review · wave 10 · After: WP-108c, WP-108d,
 WP-111c
@@ -1400,7 +1412,9 @@ WP-111c
   `tree__view_todos_*`
 * Do: §9 "Board (v1.2)", and the Todos panel with its keys (`#`, `c`); the views' `offers`.
 * Accept: the case WP-117a of §11 "TUI" in full, with snapshots at 120×40, 80×24 and 40×12,
-  coloured, plain and ASCII; every v1.1 script of Todos passes.
+  coloured, plain and ASCII; every v1.1 script of Todos passes; the data-path check (M9) for
+  `MoveCard` (observed index, `seq`, card hash and `config`), its Undo, `BoardInit`,
+  `SetColumns` and `DefineLabel`, and the Todos requests.
 
 **WP-117b — TUI Workflows view** · Tier **M** · wave 10 · After: WP-111c
 * Owns: `noted-tui/src/views/workflows.rs`, `noted-tui/tests/workflows.rs` (new), and the
@@ -1409,7 +1423,9 @@ WP-111c
   reload after a saved edit, and the view's `offers`.
 * Accept: the case WP-117b of §11 "TUI" in full: among others the template loaded again after
   a saved edit and showing the file's stages, and a stale edit of a `Row` stage that keeps the
-  draft and is not retried; snapshots at the three sizes, coloured, plain and ASCII.
+  draft and is not retried; snapshots at the three sizes, coloured, plain and ASCII; the
+  data-path check (M9) for `EditWorkflow` (the workflow hash it showed, each `StageKey` from
+  that version), `Remove` asking first.
 
 **WP-118a — Browser editor and live preview** · Tier **H** · second review · wave 10 · After:
 WP-110b, WP-113a, WP-113b, WP-114
@@ -1486,10 +1502,12 @@ WP-119
 WP-119, WP-120
 * Owns: whatever a finding names. The orchestrator splits the wave by files into WP-121a, …,
   runs the check of §3 on their files, and runs at most four at once.
-* Do: one change per finding with a regression test, as in WP-61. A fix in the data path, in
-  authentication or in what a signed-in browser runs gets a second review. Last, a closure
-  check by a run that fixed nothing, as WP-89e: every finding is closed or deferred, and the
-  three gates pass on the merged result.
+* Do: one change per finding with a regression test, as in WP-61. Each WP-121x gets its tier
+  and its second review by the rule of M9 above (the data path, authentication, what a
+  signed-in browser runs, a request's op and precondition), and its size is estimated again
+  when it is cut. Last, a closure check by a run that authored no fix, as WP-89e, written to
+  `docs/review/m9-closure.md` (a path reserved for it at dispatch): every finding is closed or
+  deferred, and the three gates pass on the merged result.
 * Accept: every finding is closed, or deferred with a reason; the closure check says so.
 
 **WP-122 — README and fixture notes** · Tier **L** · wave 14 · After: WP-121
