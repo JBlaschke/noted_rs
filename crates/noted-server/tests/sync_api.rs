@@ -63,6 +63,161 @@ async fn json<T: DeserializeOwned>(response: Response) -> T {
 }
 
 #[tokio::test]
+async fn schema_header_is_checked_after_auth_on_every_raised_api_route() {
+    let (dir, app) = service(true);
+    let store = Store::open(dir.path()).unwrap();
+    let auth = |method, path: &str| {
+        request(method, path).header("authorization", "Bearer fake-sync-token")
+    };
+    let bad_token =
+        || request("GET", "/api/v1/info").header("authorization", "Bearer fake-other-token");
+    send(&app, bad_token(), "", 401).await;
+    let info: Info = json(send(&app, auth("GET", "/api/v1/info"), "", 200).await).await;
+    assert_eq!((info.schema, info.max_schema), (1, 2));
+    for values in [&["1"][..], &["two"], &["0", "0"]] {
+        let mut req = auth("GET", "/api/v1/info");
+        for value in values {
+            req = req.header("Noted-Schema", *value);
+        }
+        send(&app, req, "", 200).await;
+    }
+    send(&app, bad_token().header("Noted-Schema", "0"), "", 401).await;
+    let denied: ErrorBody = json(
+        send(
+            &app,
+            auth("GET", "/api/v1/info").header("Noted-Schema", "0"),
+            "",
+            400,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(denied.error.code, "schema_required");
+    assert_eq!(
+        denied.error.message,
+        "this store has schema 1; update noted to sync it"
+    );
+    let mut workflow = noted_core::Workflow::simple();
+    workflow.stages[0].id = Some("done".into());
+    noted_core::ops::save_workflow(
+        &store,
+        "raised",
+        &workflow,
+        noted_core::Expect::Absent,
+        "test",
+    )
+    .unwrap();
+    let before = store.preview_snapshot().unwrap();
+    send(&app, bad_token(), "", 401).await;
+    let blob = format!("/api/v1/blobs/{}", Hash::of(b"new"));
+    for (method, path) in [
+        ("GET", "/api/v1/info"),
+        ("GET", "/api/v1/changes"),
+        ("GET", "/api/v1/events"),
+        ("GET", LOG),
+        ("PUT", LOG),
+        ("DELETE", LOG),
+        ("HEAD", &blob),
+        ("GET", &blob),
+        ("PUT", &blob),
+    ] {
+        for values in [
+            &[][..],
+            &["0"],
+            &["1"],
+            &["two"],
+            &[""],
+            &["2", "2"],
+            &["2, 2"],
+            &["+2"],
+            &["4294967296"],
+        ] {
+            let mut req = auth(method, path).header("if-none-match", "*");
+            for v in values {
+                req = req.header("Noted-Schema", *v);
+            }
+            let response = send(&app, req, "new", 400).await;
+            if method != "HEAD" {
+                let body: ErrorBody = json(response).await;
+                assert_eq!(body.error.code, "schema_required");
+                assert_eq!(
+                    body.error.message,
+                    "this store has schema 2; update noted to sync it"
+                );
+            }
+        }
+    }
+    for header in ["2", "3"] {
+        let info: Info = json(
+            send(
+                &app,
+                auth("GET", "/api/v1/info").header("Noted-Schema", header),
+                "",
+                200,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!((info.schema, info.max_schema), (2, 2));
+    }
+    assert_eq!(store.preview_snapshot().unwrap(), before);
+    assert!(!store.has_blob(&Hash::of(b"new")));
+}
+
+#[tokio::test]
+async fn conditional_put_returns_typed_schema_refusals_without_a_write() {
+    let (dir, app) = service(false);
+    let store = Store::open(dir.path()).unwrap();
+    let marker = noted_core::DocPath::config();
+    let original = store.read(&marker).unwrap().unwrap().0;
+    let before = store.preview_snapshot().unwrap();
+    let mut workflow = noted_core::Workflow::simple();
+    workflow.stages[0].id = Some("done".into());
+    let denied: ErrorBody = json(
+        send(
+            &app,
+            request("PUT", "/api/v1/docs/workflows/raised.toml")
+                .header("Noted-Schema", "2")
+                .header("if-none-match", "*"),
+            workflow.to_bytes(),
+            422,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(denied.error.code, "needs_schema");
+    assert_eq!(
+        denied.error.message,
+        "workflows/raised.toml needs schema 2 and noted.toml states 1"
+    );
+    assert_eq!(store.preview_snapshot().unwrap(), before);
+    noted_core::ops::save_workflow(
+        &store,
+        "raised",
+        &workflow,
+        noted_core::Expect::Absent,
+        "test",
+    )
+    .unwrap();
+    let before = store.preview_snapshot().unwrap();
+    let denied: ErrorBody = json(
+        send(
+            &app,
+            request("PUT", "/api/v1/docs/noted.toml")
+                .header("Noted-Schema", "2")
+                .header("if-match", format!("\"{}\"", before.docs[&marker])),
+            original,
+            422,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(denied.error.code, "schema_down");
+    assert_eq!(denied.error.message, "cannot lower schema from 2 to 1");
+    assert_eq!(store.preview_snapshot().unwrap(), before);
+}
+
+#[tokio::test]
 async fn feed_requests_leave_a_torn_journal_for_the_writer() {
     use std::{fs, io::Write, time::Duration};
 

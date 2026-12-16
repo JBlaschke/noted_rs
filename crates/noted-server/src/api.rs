@@ -23,11 +23,40 @@ pub use crate::auth::BearerAuth as Bearer;
 
 /// Schema compatibility middleware for authenticated API requests.
 pub async fn require_schema(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    // v1.1 adapter: WP-106b replaces this body.
+    let mut values = request.headers().get_all(proto::SCHEMA_HEADER).iter();
+    let supported = match (values.next(), values.next()) {
+        (Some(value), None) if value.as_bytes().iter().all(u8::is_ascii_digit) => {
+            value.to_str().ok().and_then(|s| s.parse::<u32>().ok())
+        }
+        _ => None,
+    }
+    .unwrap_or(noted_core::config::MIN_SCHEMA);
+    if supported < noted_core::config::SCHEMA {
+        match state.blocking(|store, _| store.config()).await {
+            Ok(config) if config.schema > supported => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(ErrorBody {
+                        current: None,
+                        error: ErrorDetail {
+                            code: "schema_required".into(),
+                            message: format!(
+                                "this store has schema {}; update noted to sync it",
+                                config.schema
+                            ),
+                        },
+                    }),
+                )
+                    .into_response();
+            }
+            Err(error) => return ApiError::Store(error).into_response(),
+            Ok(_) => (),
+        }
+    }
     next.run(request).await
 }
 
@@ -78,6 +107,12 @@ impl IntoResponse for ApiError {
             Self::Store(StoreError::TooLarge { .. }) => {
                 (StatusCode::PAYLOAD_TOO_LARGE, code::TOO_LARGE)
             }
+            Self::Store(StoreError::NeedsSchema { .. }) => {
+                (StatusCode::UNPROCESSABLE_ENTITY, "needs_schema")
+            }
+            Self::Store(StoreError::SchemaDown { .. }) => {
+                (StatusCode::UNPROCESSABLE_ENTITY, "schema_down")
+            }
             Self::Store(StoreError::Invalid { .. } | StoreError::BlobMismatch { .. }) => {
                 (StatusCode::UNPROCESSABLE_ENTITY, code::INVALID)
             }
@@ -103,7 +138,6 @@ pub async fn info(State(state): State<AppState>, _: Bearer) -> Result<Response, 
         .blocking(|store, _| {
             let (config, seq) = store.feed_info()?;
             Ok(Json(proto::Info {
-                // v1.1 adapter: WP-106b replaces this body.
                 max_schema: noted_core::config::SCHEMA,
                 protocol: proto::PROTOCOL,
                 store_id: config.id,

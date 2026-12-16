@@ -150,11 +150,10 @@ impl HttpRemote {
     }
 
     fn request(&self, method: &str, route: &str) -> ureq::http::request::Builder {
-        let mut req = Request::builder().method(method).uri(format!(
-            "{}{}{route}",
-            self.url,
-            proto::API_PREFIX
-        ));
+        let mut req = Request::builder()
+            .method(method)
+            .uri(format!("{}{}{route}", self.url, proto::API_PREFIX))
+            .header(proto::SCHEMA_HEADER, noted_core::config::SCHEMA);
         if let Some(value) = &self.authorization {
             req = req.header("Authorization", value);
         }
@@ -540,6 +539,15 @@ pub fn fetch_blob(store: &Store, remote: &dyn Remote, hash: &Hash) -> Result<boo
     if store.has_blob(hash) {
         return Ok(true);
     }
+    fetch_missing_blob(store, remote, hash)
+}
+
+/// Streams and verifies a download after the caller has checked local availability.
+pub(crate) fn fetch_missing_blob(
+    store: &Store,
+    remote: &dyn Remote,
+    hash: &Hash,
+) -> Result<bool, SyncError> {
     let mut writer = store.blob_writer()?;
     if !remote.get_blob(hash, &mut writer)? {
         return Ok(false);
