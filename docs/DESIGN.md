@@ -36,6 +36,25 @@ from then on the same rule holds.
 | R9 | Browse items and todos; todos show progress | Tree view and Todos view in both UIs, with a progress bar per todo and a roll-up per subtree. |
 | R10 | Rust and Julia may be used | Rust for everything that ships (D1). Julia is an optional reader/client package (WP-72). |
 
+**Added (v1.2):** the owner's requests for M9, given on 2026-12-16.
+
+| # | Requirement (owner's words, shortened) | Reading used here |
+|---|---|---|
+| R11 | Both text editors highlight syntax fully and show a live Markdown preview, on by default and switchable | D32, D34, D35; §9 "Editor", §10.3 "Editor" |
+| R12 | Both editors have a vim mode; in the browser it can be switched off | D34 (TUI, on by default, `[ui] vim`), D35 (browser, a switch) |
+| R13 | Workflow stages can be edited in the TUI too | the Workflows view (§9) |
+| R14 | The dashboard is less clunky: a wider sidebar that is not cramped when its options open; an activity feed like GitHub's or GitLab's | §10.2 "Item page", "Timeline"; §10.3 "Sidebar" |
+| R15 | A board with drag and drop that is independent of the workflow state: GitHub-style labels, columns as label filters; stages as a section under the description with a clickable graph on top, each stage with Markdown text; richer resources | D27, D28, D30, D33; §10.2 |
+| R16 | A richer TUI with panels and a live-searched command section, closer to the Codex and Claude terminal interfaces | D36; §9 "Panels", "Command section" |
+| R17 | Workflows are a full graph of stage dependencies, shown by the tracker of R15 | D29, D33 |
+
+Settled with the owner for M9: labels replace tags as one concept; columns are label filters,
+with Unsorted first and Todo, Doing, Blocked and Done in a new store; an existing store gets
+columns only by an explicit command; a stage with unfinished prerequisites is locked; the
+browser editor is a vendored CodeMirror 6 bundle and the page works without JavaScript; the
+board and the stages never drive each other. Not in M9: several boards, assignees, milestones,
+limits per column, an offline phone.
+
 Two readings are assumptions, not facts from the request. They are listed again in §12:
 
 * "Stages" are checklist-like steps of one todo, as in the Ticket Tracker's ticket steps, not
@@ -2068,6 +2087,9 @@ pub fn state_words(state: WorkState) -> &'static str;
 pub fn state_badge(state: WorkState) -> maud::Html;
 pub fn label_pill(name: &str, href: Option<&str>) -> maud::Html;   // <a|span class="label l-NAME">NAME</a|span>
 pub fn labels(values: &[String]) -> maud::Html;          // replaces `tags`: pills linking to /labels/NAME
+pub struct Layout<'a> { .., pub editor: bool }            // the page has an editor field: the frame
+                                                         // links /static/editor-glue.js (§10.3);
+                                                         // WP-101 sets false at every present use
 pub struct EditorField<'a> {              // a Markdown text area that editor-glue.js may enhance
     pub name: &'a str,                    // the form field: "body", "text"
     pub value: &'a str,
@@ -2103,7 +2125,6 @@ New and moved page handlers (same form as the table above):
 | Module | Handler | Route | Further extractors |
 |---|---|---|---|
 | `pages::board` | `board` | `GET /board` | `Query<BoardQuery>` (`tag`, `workflow`, `q`, `parent`, and for the Undo message `moved`, `from`, `was`) |
-| `pages::item` | `show` | `GET /items/{id}` | `Path<String>`, `Query<ShowQuery>` (`stage`: the stage entry to open) |
 | | `move_card` | `POST /items/{id}/card` | `Path<String>`, `HeaderMap`, `CsrfForm<CardForm>` (`hash`, `column`, `slot` = `top`, `end`, `before`, `after` or `rank`, `anchor`, `rank`, `next`) |
 | | `init` | `POST /board/init` | `CsrfForm<NoFields>` |
 | | `columns` | `POST /board/columns` | `CsrfForm<ColumnsForm>` (`hash` of `noted.toml`, `action` = `add`, `left`, `right` or `remove`, `column`) |
@@ -2115,7 +2136,8 @@ New and moved page handlers (same form as the table above):
 | | `set_labels` | `POST /items/{id}/labels` | `Path<String>`, `CsrfForm<LabelsForm>` (`hash`, repeated `add` and `remove`, `next`) |
 | `pages::stages` | `advance`, `set_stage`, `edit_stages`, `set_state` | as before | moved from `pages::todos` unchanged with their form types and `StageAnswer` (now `stages::StageAnswer`); `StagesForm` gains repeated `need` and the action `needs`; `note` takes several lines |
 | | `text_form` | `GET /items/{id}/stages/{sid}/text` | `Path<(String, String)>` |
-| `pages::item` | `note_form` | `GET /items/{id}/resources/{rid}/note` | `Path<(String, String)>` |
+| `pages::item` | `show` | `GET /items/{id}` | `Path<String>`, `Query<ShowQuery>` (`stage`: the stage entry to open) |
+| | `note_form` | `GET /items/{id}/resources/{rid}/note` | `Path<(String, String)>` |
 | | `set_note` | `POST /items/{id}/resources/{rid}/note` | `Path<(String, String)>`, `CsrfForm<NoteForm>` (`hash`, `text`) |
 | `pages::preview` | `preview` | `POST /preview` | `Query<PreviewQuery>` (`item`), `CsrfForm<PreviewForm>` (`body`, `escaped_body`) |
 | `pages::workflows` | `save` | `POST /workflows/{slug}` | as before; `WorkflowForm` gains repeated `stage_id`, parallel to `stage_name` |
@@ -4286,8 +4308,8 @@ as a form post without JavaScript.
   an empty `<div data-editor-preview hidden>` styled as rendered Markdown. A form with an editor
   field has `data-draft` and a Cancel link with `data-cancel`. Without JavaScript this is the
   whole field: a textarea in a form.
-* **Editor (D35).** A page with an editor field also loads `/static/editor-glue.js` (`defer`);
-  no other page does. For each `textarea[data-editor]` the glue adds, before the field, three
+* **Editor (D35).** A page with an editor field (`Layout::editor`) also loads
+  `/static/editor-glue.js` (`defer`); no other page does. For each `textarea[data-editor]` the glue adds, before the field, three
   switches, `<button aria-pressed>`: "Editor", "Vim" (shown while the editor is on) and
   "Preview" (when the textarea has `data-preview`).
   * **Defaults.** Where `(pointer: fine)` matches: editor, vim and preview on. Elsewhere: the
@@ -4518,8 +4540,8 @@ changes.
     change.
   * `noted-server`: `tests/board.rs` (columns by label, no card button, the moves),
     `tests/tree_items.rs` (pills, the item page's sections and sidebar),
-    `tests/todos_workflows.rs` (the stage handlers in `pages::stages`, the workflow form with
-    `stage_id`), `tests/render.rs` (highlighted code), `tests/browser.mjs` and
+    `tests/todos_workflows.rs` (the workflow form with `stage_id`; WP-101 moves the tests of the
+    four stage handlers unchanged to a new `tests/stages.rs`, beside their new module), `tests/render.rs` (highlighted code), `tests/browser.mjs` and
     `tests/shots.mjs`.
   * `noted-core` and the rest: `BoardState` becomes `WorkState` (WP-101), with no other change.
 
