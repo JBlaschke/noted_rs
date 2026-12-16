@@ -536,29 +536,40 @@ fn resources(item: &Item, hash: Hash, user: &SignedIn) -> Html {
     }
 }
 fn activity(store: &Store, item: &Item) -> Result<Html, PageError> {
-    use noted_core::events::EventKind;
-    let mut events = store
+    let events = store
         .read(&noted_core::DocPath::events(&item.id))?
         .map(|(b, _)| noted_core::events::parse(&b))
         .unwrap_or_default();
+    Ok(legacy_activity(events, item.todo.as_ref()))
+}
+
+fn legacy_activity(
+    mut events: Vec<noted_core::events::Event>,
+    todo: Option<&noted_core::Todo>,
+) -> Html {
+    use noted_core::events::EventKind;
     events.sort_by_key(|e| std::cmp::Reverse((e.at, e.id)));
-    Ok(html! {
+    let mut rows = Vec::new();
+    for e in events {
+        let description = match e.kind {
+            EventKind::Created => html! { "Created item" },
+            EventKind::Stage { stage, to, .. } => html! {
+                (todo.and_then(|t| t.stage(&stage)).map_or("Stage", |s| s.name.as_str())) ": " (layout::stage_words(to))
+            },
+            EventKind::State { to, .. } => html! { "Changed state to " (to) },
+            EventKind::Moved { .. } => html! { "Moved item" },
+            EventKind::Archived { .. } => html! { "Archived resource" },
+            EventKind::Labels { .. } => continue,
+            EventKind::Comment { text } => html! { (text) },
+        };
+        rows.push(html! { li { strong { (e.actor) } " · " (layout::timestamp(e.at)) p { (description) } } });
+    }
+    html! {
         details.activity.card data-protect-open {
-            summary data-activity-count { "Activity · " (events.len()) }
-            ol data-activity-list { @for e in events { li {
-                strong { (e.actor) } " · " (layout::timestamp(e.at))
-                p { @match e.kind {
-                    EventKind::Created => { "Created item" },
-                    EventKind::Stage {stage,to,..} => { (item.todo.as_ref().and_then(|t|t.stages.iter().find(|s|s.id==stage)).map_or("Stage",|s|s.name.as_str())) ": " (layout::stage_words(to)) },
-                    EventKind::State {to,..} => { "Changed state to " (to) },
-                    EventKind::Moved {..} => { "Moved item" },
-                    EventKind::Archived {..} => { "Archived resource" },
-                    EventKind::Labels {..} => { @let () = todo!(); },
-                    EventKind::Comment {text} => { (text) },
-                } }
-            } } }
+            summary data-activity-count { "Activity · " (rows.len()) }
+            ol data-activity-list { @for row in rows { (row) } }
         }
-    })
+    }
 }
 fn detail(
     store: &Store,
@@ -1238,6 +1249,43 @@ pub async fn delete(
             Ok(page(layout::Tab::Tree,&item.title,&user,dashboard,issue.0,action_error(&issue,&item,html!{},draft)))
         })
         .await
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+    use noted_core::events::{Event, EventKind};
+
+    #[test]
+    fn legacy_activity_skips_typed_labels_before_counting() {
+        let event = |n, kind| Event {
+            id: ItemId::from_parts(0, n),
+            at: jiff::Timestamp::UNIX_EPOCH,
+            actor: "fixture".into(),
+            kind,
+        };
+        let first = event(1, EventKind::Created);
+        let labels = event(
+            2,
+            EventKind::Labels {
+                added: vec!["todo".into()],
+                removed: vec![],
+            },
+        );
+        let last = event(
+            3,
+            EventKind::Comment {
+                text: "finished".into(),
+            },
+        );
+        let old = legacy_activity(vec![first.clone(), last.clone()], None).into_string();
+        assert!(old.contains("Activity · 2"));
+        assert!(old.find("finished").unwrap() < old.find("Created item").unwrap());
+        assert_eq!(
+            legacy_activity(vec![first, labels, last], None).into_string(),
+            old
+        );
+    }
 }
 
 #[cfg(test)]
