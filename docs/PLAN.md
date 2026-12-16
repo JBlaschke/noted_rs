@@ -742,8 +742,13 @@ replace the three rules of M8 for every WP of this milestone:
   each snapshot it changed as rendered, and runs its views in a real terminal at 120×40, 80×24
   and 40×12 with colour, with `NO_COLOR` and with `ui.ascii`. The browser matrix is WP-118b's,
   the look of the whole WP-120's. A step that could not be run (no Chrome, no terminal) is
-  named in the report. Looking is a condition for reporting DONE, not an Accept item: Accept
-  items are tests and commands.
+  named in the report. WP-101a, 101b and 101c, whose binaries still read only schema 1
+  (`SCHEMA` is 1 until WP-102a), look at the pages and frames they change on a copy of
+  `store-basic`, and check `store-v12` by its paths and counts only (WP-101c's `fixtures.rs`);
+  from WP-102a on, `store-v12` is the store to look at. Each of the three runs the gates with
+  `--locked` on its own branch; the orchestrator runs them on the union of WP-101b and 101c
+  before wave 3. Looking is a condition for reporting DONE, not an Accept item: Accept items
+  are tests and commands.
 * **One vocabulary.** A page WP edits only its own stylesheet file and its own script file
   (the conventions below name them), takes components from `css/base.css` and helpers from
   `pages/layout.rs`, gets the index from `AppState`, and marks what a script enhances only
@@ -973,8 +978,10 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
   * the diff of `Cargo.lock` adds no package and changes no version; `cargo tree -i syntect`
     shows only `noted-highlight`, and `cargo tree -i onig` finds no such package;
   * WP-103's and WP-108a's files are unchanged, and their tests and `profile.rs` pass;
-  * every v1.1 test passes, changed only by the renames and the `Info` literals, and
-    `cargo test -- --list` before and after shows the same tests per crate;
+  * every v1.1 test passes and keeps its name and what it checks, changed only by the
+    renames and the `Info` literals; `cargo test -- --list` before and after shows every
+    v1.1 test per crate, and the tests WP-101a adds (adapter tests among them) are listed
+    and counted separately in the report;
   * `ViewId::ALL` has nine views, and every v1.1 TUI test, among them those that visit each
     view, passes with Board and Workflows in it;
   * the report lists every stub file and every adapter with the WP its first line names, and
@@ -1017,8 +1024,9 @@ replaces the bullet "Rework (M8 …)" for the WPs of M9.
 * Accept:
   * the three gates pass with `--locked`, on this branch and on its union with WP-101c (the
     orchestrator merges the two and runs them before wave 3); every v1.1 test passes;
-  * `cargo test -- --list` shows the same test names and count per crate before and after the
-    split (the binaries differ), plus the new tests;
+  * `cargo test -- --list` shows every test of before under the same name after the split,
+    with the same assertions (the binaries differ); the new tests, adapter tests among them,
+    are listed and counted separately in the report;
   * every new route answers the not-implemented page, and every v1.1 route, `/api/v1` with
     and without a session included, answers as before with `require_schema` in place;
   * each new command gives the not-implemented error with exit code 1, `--tag` still parses,

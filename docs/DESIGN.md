@@ -315,7 +315,9 @@ false), `offers` of the seven v1.1 views
 `app::available` (the list of v1.1's `keymap::available`, which stays); a new
 field of a v1.1 struct gets its default wherever v1.1 code builds or reads that struct
 (`StoreConfig`, `Info::max_schema`, `TodoSummary`, `Layout::editor` false), and `config::SCHEMA`
-stays 1 until the formats package raises it.
+stays 1 until the formats package raises it. Every v1.1 test keeps its name and what it
+checks through the skeleton, modulo the renames and moves named here and in §11; a test the
+skeleton adds for an adapter is counted apart from them.
 
 ### Dependencies
 
@@ -6111,9 +6113,11 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * WP-101b, wave 2: the split of `noted-server/tests/todos_workflows.rs` by module, each test
     unchanged: the tests of the four stage handlers go to a new `tests/stages.rs`, the workflow
     tests to `tests/workflows.rs`, the todo list tests to `tests/todos.rs`, the board test to
-    `tests/board.rs`, and the old file is removed. `cargo test -- --list` shows the same test
-    names and count per crate before and after (the binaries differ). New lines under
-    `NOT_IMPLEMENTED` in `noted/tests/skeleton.rs`.
+    `tests/board.rs`, and the old file is removed. `cargo test -- --list` shows every test of
+    before under the same name after, with the same assertions, only the binaries differing;
+    a test the skeleton adds (an adapter test, a new command's not-implemented test) is
+    counted separately, not in place of one. New lines under `NOT_IMPLEMENTED` in
+    `noted/tests/skeleton.rs`.
   * WP-101c, wave 2: `noted-core/tests/fixtures.rs`
     `the_fixture_directory_holds_only_the_two_stores` lists `store-v12` too, and the file gains
     the paths and counts of `store-v12`.
