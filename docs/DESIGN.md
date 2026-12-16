@@ -3149,7 +3149,8 @@ pub fn draw(editor: &Editor, cache: &RefCell<HighlightCache>, theme: &Theme, bud
 
 // editor/: the pure core (D34): no terminal, no store, no clock
 // editor/buffer.rs
-pub struct Pos { pub line: usize, pub col: usize }           // Copy, Ord, Hash, Default, Debug; col is a byte offset at a char boundary
+pub struct Pos { pub line: usize, pub col: usize }           // Debug, Clone, Copy, Eq, Ord, Hash, Default; col is a
+                                                             // byte offset at a char boundary
 impl Pos {
     pub fn advance(self, text: &str) -> Pos;                 // where `text` ("\n" form) inserted at self ends
 }
@@ -3158,7 +3159,7 @@ impl Buffer {
     pub fn new(text: &str) -> Buffer;                        // the text split at its line break (§9 "Bytes kept"); no final-break flag
     pub fn text(&self) -> String;                            // the lines joined with the break; Buffer::new(t).text() == t for every t
     pub fn line_count(&self) -> usize;                       // the number of breaks plus one: "a\n" has 2, "" has 1
-    pub fn line(&self, n: usize) -> &str;
+    pub fn line(&self, n: usize) -> &str;                    // without its break; "" past the last line
     pub fn len(&self) -> usize;                              // bytes of text()
     pub fn is_empty(&self) -> bool;                          // text() is ""
     pub fn end(&self) -> Pos;                                // the end of the last line
@@ -3167,12 +3168,13 @@ impl Buffer {
     pub fn slice(&self, from: Pos, to: Pos) -> String;       // endpoints clamped and ordered; lines joined with "\n"
     pub fn replace(&mut self, from: Pos, to: Pos, text: &str) -> Pos;   // endpoints clamped and ordered; `text` uses
                                                              // "\n"; returns its end
-    pub fn revision(&self) -> u64;                           // rises only when the bytes change: an empty replacement,
-                                                             // or one by identical text, is no change
+    pub fn revision(&self) -> u64;                           // rises by one per `replace` that changes a byte: an empty
+                                                             // replacement, or one by identical text, is no change
     pub fn first_changed(&self, since: u64) -> Option<usize>;   // every line below the answer has the index and text it
-                                                             // had at `since`; None = no line differs; it may be
-                                                             // conservative and may equal line_count(); it holds along
-                                                             // the edits of one buffer
+                                                             // had at `since`; None = no change since; it may be
+                                                             // conservative, and after lines were removed at the end it
+                                                             // may be line_count() or more; it holds along the edits of
+                                                             // one buffer
 }
 pub fn normalize_paste(text: &str) -> std::borrow::Cow<'_, str>;   // CR LF and lone CR become LF
 // editor/motion.rs
@@ -3204,19 +3206,25 @@ impl History {
                                                              // of its own; returns the end of `text`; a change of no
                                                              // bytes records nothing and keeps redo
     pub fn record(&mut self, from: Pos, removed: &str, inserted: &str);   // a change already made: `from` is the
-                                                             // ordered, clamped start; both texts in "\n" form
+                                                             // ordered, clamped start (a wrong one cannot panic but
+                                                             // makes the undo meaningless); both texts in "\n" form;
+                                                             // outside a group a group of its own with `from` as its
+                                                             // cursor; no byte changed: nothing recorded, redo kept;
+                                                             // any other change drops the redo side
     pub fn end(&mut self);                                   // a group without changes is dropped
     pub fn undo(&mut self, buffer: &mut Buffer) -> Option<Pos>;   // closes an open group first; the cursor given to
                                                              // `begin`, clamped
     pub fn redo(&mut self, buffer: &mut Buffer) -> Option<Pos>;   // closes an open group first; the end of the group's
                                                              // last change, clamped
     pub fn is_open(&self) -> bool;
-    pub fn can_undo(&self) -> bool;
+    pub fn can_undo(&self) -> bool;                          // the open group counts when it holds a change
     pub fn can_redo(&self) -> bool;
 }
 // The bounds count the undo groups, the redo groups and the open group, in bytes of removed and
-// inserted text in "\n" form. A group that alone exceeds the byte bound is not kept, and then no
-// older group is kept either: they could not be undone across a change that was not recorded.
+// inserted text in "\n" form, and drop the oldest groups first. A group that alone exceeds the byte
+// bound is not kept: its changes are dropped as they come, so memory stays within the bound, and
+// when it ends no older group is kept either: they could not be undone across a change that was
+// not recorded.
 // editor/vim.rs: the modal grammar; editor/mod.rs:
 pub enum Mode { Normal, Insert, Visual, VisualLine }        // Copy; always Insert when vim is off
 pub enum Command { Save, Quit, SaveQuit, ForceQuit, Draft, Preview, Leave }   // Copy; what the view carries out
