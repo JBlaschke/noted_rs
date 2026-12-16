@@ -30,6 +30,10 @@ impl LineState {
         }
         uniform(line.len(), TokenKind::Plain)
     }
+    pub(crate) fn failed(&self) -> bool {
+        self.parser.is_none()
+    }
+
     fn parse(&mut self, line: &str) -> Option<Vec<Span>> {
         let text = line.strip_suffix('\r').unwrap_or(line);
         let input = format!("{text}\n");

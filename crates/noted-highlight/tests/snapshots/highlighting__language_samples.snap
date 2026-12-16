@@ -1,0 +1,22 @@
+---
+source: crates/noted-highlight/tests/highlighting.rs
+expression: snapshot
+---
+rust: "fn"=keyword " "=plain "square"=function "()"=mark " "=plain "{"=mark " "=plain "42"=number " "=plain "}"=mark
+python: "def"=keyword " "=plain "square"=function "():"=mark " "=plain "return"=keyword " "=plain "42"=number
+c: "int"=keyword " "=plain "square"=function "("=mark "void"=keyword ")"=mark " "=plain "{"=mark " "=plain "return"=keyword " "=plain "42"=number ";"=mark " "=plain "}"=mark
+cpp: "class"=keyword " "=plain "Square"=type " "=plain "{};"=mark
+javascript: "const"=keyword " square "=plain "="=mark " "=plain "42"=number ";"=mark
+typescript: "let"=keyword " square"=plain ":"=mark " "=plain "number"=type " "=plain "="=mark " "=plain "42"=number ";"=mark
+html: "<"=mark "span"=type " "=plain "id"=property "="=mark "\"square\""=string ">"=mark
+css: "a"=type " "=plain "{"=mark " "=plain "color"=property ":"=mark " "=plain "red"=number ";"=mark " "=plain "}"=mark
+json: "{"=mark "\"square\""=string ":"=mark "42"=number "}"=mark
+yaml: "square"=type ":"=mark " "=plain "42"=number
+sql: "SELECT"=keyword " "=plain "42"=number ";"=plain
+julia: "function"=keyword " "=plain "square"=function "("=mark "x"=plain "::"=mark "Int"=type ")"=mark
+shell: "echo"=function " "=plain "\"square\""=string
+toml: "square"=type " "=plain "="=mark " "=plain "42"=number
+diff: "+"=mark "square"=inserted
+markdown: "#"=mark " Square"=heading
+java: "class"=keyword " "=plain "Square"=type " "=plain "{}"=mark
+lua: "local"=keyword " square "=plain "="=mark " "=plain "42"=number

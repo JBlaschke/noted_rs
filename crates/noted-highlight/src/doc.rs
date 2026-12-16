@@ -23,7 +23,14 @@ impl DocState {
     }
     /// Highlight Markdown or the contents of the currently open fence.
     pub fn line(&mut self, line: &str) -> Vec<Span> {
-        if line.len() > self.max_line {
+        if line.len() > self.max_line
+            || self.markdown.failed()
+            || self
+                .fence
+                .as_ref()
+                .and_then(|f| f.code.as_ref())
+                .is_some_and(LineState::failed)
+        {
             return uniform(line.len(), TokenKind::Plain);
         }
         let text = line.strip_suffix('\r').unwrap_or(line);
