@@ -1,9 +1,9 @@
-// Stub of WP-101a: WP-104 implements tracker_links, layout and Layout::position.
-#![allow(unused_variables, dead_code)]
+//! Stage dependencies and the layout of an item's tracker.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::{Entry, Index, ItemId, Stage, StageStatus, Todo, limits::MAX_STAGE_NEEDS};
+use crate::limits::{GRAPH_MAX_CHILDREN, GRAPH_MAX_NODES, MAX_STAGE_NEEDS};
+use crate::{Entry, Index, ItemId, Stage, StageStatus, Todo};
 
 fn stage_ids(stages: &[Stage]) -> HashMap<&str, usize> {
     let mut ids = HashMap::with_capacity(stages.len());
@@ -346,7 +346,25 @@ pub struct TrackerLinks<'a> {
 }
 /// Projects direct neighbours with a todo summary from the supplied index.
 pub fn tracker_links<'a>(index: &'a Index, item: &ItemId) -> TrackerLinks<'a> {
-    todo!()
+    let todo = |id: &ItemId| index.get(id).filter(|entry| entry.todo.is_some());
+    let mut links = TrackerLinks {
+        parent: None,
+        children: Vec::new(),
+        child_count: 0,
+    };
+    let Some(entry) = todo(item) else {
+        return links;
+    };
+    if index.lost().binary_search(item).is_err() {
+        links.parent = entry.parent.as_ref().and_then(todo);
+    }
+    for child in index.children(item).iter().filter_map(todo) {
+        if links.child_count < GRAPH_MAX_CHILDREN {
+            links.children.push(child);
+        }
+        links.child_count += 1;
+    }
+    links
 }
 /// Stage dependencies and item relations arranged in layers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -377,10 +395,185 @@ pub struct Edge {
 impl Layout {
     /// Layer and row occupied by the given stage.
     pub fn position(&self, stage: usize) -> Option<(usize, usize)> {
-        todo!()
+        self.layers.iter().enumerate().find_map(|(layer, nodes)| {
+            nodes
+                .iter()
+                .position(|&node| node == Node::Stage(stage))
+                .map(|row| (layer, row))
+        })
     }
 }
 /// Lays out the stages and direct relations within the total node bound.
 pub fn layout(stages: &[Stage], has_parent: bool, child_count: usize) -> Option<Layout> {
-    todo!()
+    let visible = child_count.min(GRAPH_MAX_CHILDREN);
+    let hidden = child_count - visible;
+    let here = stages.is_empty() && (has_parent || visible > 0);
+    let mut count = stages.len().checked_add(
+        visible + usize::from(hidden > 0) + usize::from(has_parent) + usize::from(here),
+    )?;
+    if count > GRAPH_MAX_NODES {
+        return None;
+    }
+
+    let graph = StageGraph::new(stages);
+    // Edges are in needing-stage order for the cycle list; outgoing lists are
+    // in destination order, giving the initial (from, to) order of bends.
+    let mut edges = Vec::new();
+    let mut outgoing = vec![Vec::new(); stages.len()];
+    let mut pending = vec![0; stages.len()];
+    for (to, needs) in graph.needs.iter().enumerate() {
+        for &from in needs {
+            let broken = from > to
+                && graph.group_of[from].is_some()
+                && graph.group_of[from] == graph.group_of[to];
+            if !broken {
+                outgoing[from].push(edges.len());
+                pending[to] += 1;
+            }
+            edges.push(Edge {
+                from,
+                to,
+                broken,
+                bends: Vec::new(),
+            });
+        }
+    }
+    let depth = longest_layers(&edges, &outgoing, pending);
+    for edge in edges.iter().filter(|e| !e.broken) {
+        count += depth[edge.to] - depth[edge.from] - 1;
+        if count > GRAPH_MAX_NODES {
+            return None;
+        }
+    }
+
+    let mut layers = order_local(&depth, &outgoing, &mut edges, usize::from(visible > 0));
+    if here {
+        layers.push(vec![Node::Here]);
+    }
+    let mut link_edges = Vec::new();
+    // depth is in stage order, so position selects the lowest index even
+    // when a barycentre pass moved a different stage to row zero.
+    let anchor = |layer| {
+        depth
+            .iter()
+            .position(|&d| d == layer)
+            .map_or(Node::Here, Node::Stage)
+    };
+    if has_parent {
+        link_edges.push((anchor(layers.len() - 1), Node::Parent));
+        layers.push(vec![Node::Parent]);
+    }
+    if visible > 0 {
+        let mut children: Vec<_> = (0..visible).map(Node::Child).collect();
+        if hidden > 0 {
+            children.push(Node::MoreChildren(hidden));
+        }
+        let target = anchor(0);
+        link_edges.splice(0..0, children.iter().map(|&child| (child, target)));
+        layers.insert(0, children);
+    }
+    Some(Layout {
+        layers,
+        edges,
+        link_edges,
+    })
+}
+
+fn longest_layers(edges: &[Edge], outgoing: &[Vec<usize>], mut pending: Vec<usize>) -> Vec<usize> {
+    let mut depth = vec![0; pending.len()];
+    let mut ready: Vec<_> = (0..pending.len()).filter(|&i| pending[i] == 0).collect();
+    while let Some(from) = ready.pop() {
+        for &edge in &outgoing[from] {
+            let to = edges[edge].to;
+            depth[to] = depth[to].max(depth[from] + 1);
+            pending[to] -= 1;
+            if pending[to] == 0 {
+                ready.push(to);
+            }
+        }
+    }
+    depth
+}
+
+fn order_local(
+    depth: &[usize],
+    outgoing: &[Vec<usize>],
+    edges: &mut [Edge],
+    offset: usize,
+) -> Vec<Vec<Node>> {
+    // Give each bend its own vertex during ordering: the public Bend names
+    // the edge and can occur in more than one layer.
+    let mut nodes: Vec<_> = (0..depth.len()).map(Node::Stage).collect();
+    let mut layers = vec![Vec::new(); depth.iter().max().map_or(0, |d| d + 1)];
+    let mut before = vec![Vec::new(); nodes.len()];
+    let mut after = vec![Vec::new(); nodes.len()];
+    for (stage, &layer) in depth.iter().enumerate() {
+        layers[layer].push(stage);
+    }
+    for (from, links) in outgoing.iter().enumerate() {
+        for &edge in links {
+            let to = edges[edge].to;
+            let mut prev = from;
+            for layer in &mut layers[depth[from] + 1..depth[to]] {
+                let bend = nodes.len();
+                layer.push(bend);
+                nodes.push(Node::Bend(edge));
+                before.push(vec![prev]);
+                after[prev].push(bend);
+                after.push(Vec::new());
+                prev = bend;
+            }
+            before[to].push(prev);
+            after[prev].push(to);
+        }
+    }
+    let mut rows = vec![0; nodes.len()];
+    sweep(layers.iter_mut(), &before, &mut rows);
+    sweep(layers.iter_mut().rev(), &after, &mut rows);
+    layers
+        .into_iter()
+        .enumerate()
+        .map(|(layer, vertices)| {
+            vertices
+                .into_iter()
+                .enumerate()
+                .map(|(row, vertex)| {
+                    let node = nodes[vertex];
+                    if let Node::Bend(edge) = node {
+                        edges[edge].bends.push((layer + offset, row));
+                    }
+                    node
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn sweep<'a>(
+    layers: impl Iterator<Item = &'a mut Vec<usize>>,
+    neighbours: &[Vec<usize>],
+    rows: &mut [usize],
+) {
+    for layer in layers {
+        let mut linked: Vec<_> = layer
+            .iter()
+            .filter_map(|&v| {
+                let adjacent = &neighbours[v];
+                let sum: usize = adjacent.iter().map(|&n| rows[n]).sum();
+                (!adjacent.is_empty()).then_some((v, sum, adjacent.len()))
+            })
+            .collect();
+        // Exact mean comparison; all factors are bounded by the layout cap.
+        linked.sort_by(|a, b| (a.1 * b.2).cmp(&(b.1 * a.2)));
+        for (slot, (v, _, _)) in layer
+            .iter_mut()
+            .filter(|v| !neighbours[**v].is_empty())
+            .zip(linked)
+        {
+            *slot = v;
+        }
+        for (row, &v) in layer.iter().enumerate() {
+            rows[v] = row;
+        }
+    }
 }
