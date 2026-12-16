@@ -59,6 +59,30 @@ fn assert_item(
 }
 
 #[test]
+fn structural_merge_keeps_the_stored_todo_rank() {
+    let base = edit(&[("[todo]", "[todo]\nrank = 'U'")]);
+    let local = base.replace("rank = 'U'", "rank = 'V'");
+    let remote = base.replace("title = 'base'", "title = 'remote'");
+    let merged = merge3(
+        DocKind::Item,
+        Some(base.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+    );
+    assert!(merged.conflicts.is_empty());
+    let expected = remote.replace("rank = 'U'", "rank = 'V'");
+    assert_eq!(
+        merged.bytes,
+        Item::parse(expected.as_bytes()).unwrap().to_bytes()
+    );
+    assert!(
+        std::str::from_utf8(&merged.bytes)
+            .unwrap()
+            .contains("\nrank = \"V\"\n")
+    );
+}
+
+#[test]
 fn named_item_field_cases() {
     const L: Edits = &[("title = 'base'", "title = 'local'")];
     const R: Edits = &[("title = 'base'", "title = 'remote'")];

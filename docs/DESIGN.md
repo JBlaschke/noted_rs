@@ -319,6 +319,10 @@ stays 1 until the formats package raises it. Every v1.1 test keeps its name and 
 checks through the skeleton, modulo the renames and moves named here and in §11; a test the
 skeleton adds for an adapter is counted apart from them.
 
+`[todo] rank` already survives a structural merge as schema-1 extension data. WP-102a keeps
+the stored-byte regression green when it moves rank to the typed field; WP-106a keeps the
+same optional scalar merge (`todo.rank`) and equality check there.
+
 ### Dependencies
 
 Versions are the newest stable releases on crates.io on 2026-12-14 that build with Rust 1.88.
