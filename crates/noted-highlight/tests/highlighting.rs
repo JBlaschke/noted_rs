@@ -50,6 +50,9 @@ fn language_samples() {
 }
 #[test]
 fn info_and_budget() {
+    let mut exact = Budget::bytes(3);
+    assert!(exact.take(3));
+    assert!(!exact.take(0));
     assert_eq!(Lang::from_info("js,opts"), Lang::by_name("javascript"));
     assert_eq!(Lang::from_info("md title"), Some(Lang::markdown()));
     for info in ["", "   ", "bogus", "{rs}"] {
@@ -101,6 +104,29 @@ fn document_fences() {
     let mut doc = DocState::new(32);
     doc.line("```unknown");
     assert_eq!(doc.line("# unclosed"), plain(10));
+}
+
+#[test]
+fn fence_delimiters_and_markdown_resume() {
+    let mut doc = DocState::new(4096);
+    let mut markdown = LineState::new(Lang::markdown(), 4096);
+    for line in ["```rust`invalid", "A paragraph", ""] {
+        assert_eq!(doc.line(line), markdown.line(line));
+    }
+    assert_eq!(
+        doc.line("   > > ````rs\r").last().unwrap().kind,
+        TokenKind::Plain
+    );
+    for line in ["```", "~~~~", "```` extra"] {
+        doc.line(line);
+    }
+    assert!(
+        doc.line("fn square() {}")
+            .iter()
+            .any(|s| s.kind == TokenKind::Function)
+    );
+    doc.line("   > > `````  ");
+    assert_eq!(doc.line("# heading"), markdown.line("# heading"));
 }
 
 #[test]

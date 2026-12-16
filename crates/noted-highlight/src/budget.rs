@@ -23,6 +23,7 @@ impl Budget {
     pub fn take(&mut self, bytes: usize) -> bool {
         self.left = self
             .left
+            .filter(|left| *left > 0)
             .and_then(|left| left.checked_sub(bytes))
             .filter(|_| self.deadline.is_none_or(|end| Instant::now() < end));
         self.left.is_some()

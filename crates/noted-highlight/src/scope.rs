@@ -61,6 +61,9 @@ mod tests {
     use super::*;
     #[test]
     fn ordered_scopes() {
+        let mut unmatched = ScopeStack::new();
+        unmatched.push(Scope::new("commentary.example").unwrap());
+        assert_eq!(kind(&unmatched), TokenKind::Plain);
         for (row, expected) in ROWS {
             for selector in row.split_whitespace() {
                 let mut stack = ScopeStack::new();
