@@ -109,7 +109,7 @@ fn edit_carriers(
     let path = DocPath::config();
     for _ in 0..MAX_PLAN_ATTEMPTS {
         let head = store.plan_head()?;
-        let (mut config, bytes, hash) = checked_config(store, Expect::Hash(*shown))?;
+        let (config, bytes, hash) = checked_config(store, Expect::Hash(*shown))?;
         if let Some(to) = to {
             valid_name(to)?;
             if to == from {
@@ -117,79 +117,104 @@ fn edit_carriers(
             }
         }
 
-        let mut carriers = Vec::new();
-        let mut collision = to.is_some_and(|name| {
-            config.labels.contains_key(name) || config.board.columns.iter().any(|c| c == name)
-        });
-        store.visit_items(|path, doc| {
-            let (bytes, hash) = doc?;
-            if let Ok(item) = Item::parse(&bytes)
-                && path.item_id() == Some(item.id)
-            {
-                collision = collision || to.is_some_and(|name| item.tags.iter().any(|t| t == name));
-                if item.tags.iter().any(|t| t == from) {
-                    carriers.push((item, hash));
-                }
-            }
-            Ok(())
-        })?;
-        if let Some(to) = to
-            && collision
-        {
-            return Err(OpError::LabelExists(to.into()));
-        }
-
-        let def = config.labels.remove(from);
-        let column = config.board.columns.iter().position(|c| c == from);
-        let config_changed = def.is_some() || column.is_some();
-        if !config_changed && carriers.is_empty() {
-            return Err(OpError::UnknownLabel(from.into()));
-        }
-        if let (Some(to), Some(def)) = (to, def) {
-            config.labels.insert(to.into(), def);
-        }
-        if let Some(i) = column {
-            if let Some(to) = to {
-                config.board.columns[i] = to.into();
-            } else {
-                config.board.columns.remove(i);
-            }
-        }
-        let mut docs = vec![if config_changed {
-            write_doc(path.clone(), Some(hash), config.to_bytes())?
-        } else {
-            dependency(path.clone(), hash)
-        }];
-        for (original, hash) in carriers {
-            let mut item = original.clone();
-            item.tags.retain(|t| t != from);
-            item.tags.extend(to.map(str::to_owned));
-            item.updated = change_time();
-            let before = original.todo.as_ref().map(|t| (t.state, t.derived_state()));
-            let events = state_event(before, &item).into_iter().collect();
-            docs.extend(prepare(
-                store,
-                &mut item,
-                Some((&original, hash)),
-                events,
-                actor,
-                None,
-            )?);
-        }
+        let plan = plan_carriers(store, config, &bytes, hash, from, to, actor);
         #[cfg(test)]
-        tests::before_commit();
-        match commit(store, Some(head), docs, Some(&bytes), actor) {
+        tests::after_plan();
+        let docs = match plan {
+            Ok(docs) => docs,
+            Err(error) => {
+                // Refusals need the same marker precondition as a successful edit, even
+                // for an unjournaled replacement. A check-only batch hashes the live file.
+                store.apply_batch(None, &[dependency(path.clone(), *shown)], actor)?;
+                return Err(error);
+            }
+        };
+        match store.apply_batch(Some(head), &docs, actor) {
             Ok(Some(changes)) => return Ok(changes),
             Ok(None) => continue,
             Err(StoreError::Stale { path: stale, .. }) if stale != path => continue,
             Err(e) => return Err(e.into()),
         }
     }
+    store.apply_batch(None, &[dependency(path.clone(), *shown)], actor)?;
     Err(StoreError::Stale {
-        current: store.read(&path)?.map(|d| d.1),
+        current: Some(*shown),
         path,
     }
     .into())
+}
+
+fn plan_carriers(
+    store: &Store,
+    mut config: StoreConfig,
+    observed: &[u8],
+    hash: Hash,
+    from: &str,
+    to: Option<&str>,
+    actor: &str,
+) -> Result<Vec<BatchDoc>, OpError> {
+    let path = DocPath::config();
+    let mut carriers = Vec::new();
+    let mut collision = to.is_some_and(|name| {
+        config.labels.contains_key(name) || config.board.columns.iter().any(|c| c == name)
+    });
+    store.visit_items(|path, doc| {
+        let (bytes, hash) = doc?;
+        if let Ok(item) = Item::parse(&bytes)
+            && path.item_id() == Some(item.id)
+        {
+            collision = collision || to.is_some_and(|name| item.tags.iter().any(|t| t == name));
+            if item.tags.iter().any(|t| t == from) {
+                carriers.push((item, hash));
+            }
+        }
+        Ok(())
+    })?;
+    if let Some(to) = to
+        && collision
+    {
+        return Err(OpError::LabelExists(to.into()));
+    }
+
+    let def = config.labels.remove(from);
+    let column = config.board.columns.iter().position(|c| c == from);
+    let config_changed = def.is_some() || column.is_some();
+    if !config_changed && carriers.is_empty() {
+        return Err(OpError::UnknownLabel(from.into()));
+    }
+    if let (Some(to), Some(def)) = (to, def) {
+        config.labels.insert(to.into(), def);
+    }
+    if let Some(i) = column {
+        if let Some(to) = to {
+            config.board.columns[i] = to.into();
+        } else {
+            config.board.columns.remove(i);
+        }
+    }
+    let mut docs = vec![if config_changed {
+        write_doc(path, Some(hash), config.to_bytes())?
+    } else {
+        dependency(path, hash)
+    }];
+    for (original, hash) in carriers {
+        let mut item = original.clone();
+        item.tags.retain(|t| t != from);
+        item.tags.extend(to.map(str::to_owned));
+        item.updated = change_time();
+        let before = original.todo.as_ref().map(|t| (t.state, t.derived_state()));
+        let events = state_event(before, &item).into_iter().collect();
+        docs.extend(prepare(
+            store,
+            &mut item,
+            Some((&original, hash)),
+            events,
+            actor,
+            None,
+        )?);
+    }
+    schema::raise(store, &mut docs, Some(observed))?;
+    Ok(docs)
 }
 
 #[cfg(test)]
@@ -199,7 +224,7 @@ mod tests {
 
     thread_local! { static INTERLEAVE: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) }; }
 
-    pub(super) fn before_commit() {
+    pub(super) fn after_plan() {
         if let Some(compete) = INTERLEAVE.take() {
             compete();
         }
@@ -356,6 +381,77 @@ mod tests {
         before.head += 1;
         before.docs.insert(DocPath::config(), current);
         assert_eq!(store.preview_snapshot().unwrap(), before);
+    }
+
+    #[test]
+    fn planning_refusals_check_the_shown_marker_even_without_a_head_move() {
+        for writer in [None, Some("journaled"), Some("hand-edit")] {
+            let (_dir, store, _) = setup();
+            let id = carrier(&store);
+            set_labels(&store, &id, &["reading".into()], &[], Expect::Any, "setup").unwrap();
+            store
+                .write(
+                    &DocPath::events(&id),
+                    &vec![b'x'; MAX_DOC_BYTES as usize - 1],
+                    Expect::Any,
+                    "setup",
+                )
+                .unwrap();
+
+            for (from, to) in [("old", Some("reading")), ("missing", None), ("old", None)] {
+                let (mut config, shown) = load_config(&store).unwrap();
+                let mut expected = store.preview_snapshot().unwrap();
+                config.name.push('x');
+                let bytes = config.to_bytes();
+                let replacement = Hash::of(&bytes);
+                let path = DocPath::config();
+                if let Some(writer) = writer {
+                    let other = store.clone();
+                    expected.docs.insert(path.clone(), replacement);
+                    if writer == "journaled" {
+                        expected.head += 1;
+                        interleave(move || {
+                            other
+                                .write(&DocPath::config(), &bytes, Expect::Hash(shown), "other")
+                                .unwrap();
+                        });
+                    } else {
+                        interleave(move || {
+                            let tmp = other.dir().join("replacement.toml");
+                            std::fs::write(&tmp, bytes).unwrap();
+                            std::fs::rename(tmp, other.dir().join(DocPath::config().as_str()))
+                                .unwrap();
+                        });
+                    }
+                }
+                let error = match to {
+                    Some(to) => rename_label(&store, from, to, &shown, "rename"),
+                    None => delete_label(&store, from, &shown, "delete"),
+                }
+                .unwrap_err();
+                if writer.is_some() {
+                    assert!(
+                        matches!(error, OpError::Store(StoreError::Stale { path: p, current: Some(h) }) if p == path && h == replacement)
+                    );
+                } else {
+                    match (from, to) {
+                        (_, Some(to)) => {
+                            assert!(matches!(error, OpError::LabelExists(s) if s == to))
+                        }
+                        ("missing", _) => {
+                            assert!(matches!(error, OpError::UnknownLabel(s) if s == from))
+                        }
+                        _ => assert!(matches!(
+                            error,
+                            OpError::Store(StoreError::TooLarge {
+                                limit: MAX_DOC_BYTES
+                            })
+                        )),
+                    }
+                }
+                assert_eq!(store.preview_snapshot().unwrap(), expected);
+            }
+        }
     }
 
     #[test]
