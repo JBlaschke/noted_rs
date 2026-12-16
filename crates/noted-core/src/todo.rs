@@ -147,7 +147,7 @@ impl Stage {
     /// A stage with a fresh id and the given name, not started.
     pub fn new(name: &str) -> Stage {
         Stage {
-            // v1.1 adapter: WP-102a replaces this body.
+            // v1.1 adapter: WP-102b replaces this body.
             needs: vec![],
             id: crate::id::short_id(),
             name: name.into(),
@@ -168,7 +168,7 @@ impl Todo {
     /// A todo with the given stages and the state derived from them.
     pub fn new(workflow: Option<String>, stages: Vec<Stage>) -> Todo {
         let mut todo = Todo {
-            // v1.1 adapter: WP-102a replaces this body.
+            // v1.1 adapter: WP-102b replaces this body.
             rank: None,
             workflow,
             stages,
@@ -259,7 +259,7 @@ mod tests {
             statuses
                 .iter()
                 .map(|status| Stage {
-                    // v1.1 adapter: WP-102a replaces this body.
+                    // v1.1 adapter: WP-102b replaces this body.
                     needs: vec![],
                     status: *status,
                     ..Stage::new("step")

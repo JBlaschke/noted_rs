@@ -7,6 +7,8 @@ use ratatui::{Frame, layout::Rect, text::Line};
 pub struct Panel<'a> {
     pub name: &'a str,
     pub count: Option<String>,
+    /// Optional style for the name only; the border and count keep their focus styles.
+    pub title_style: Option<ratatui::style::Style>,
     pub focused: bool,
     pub bottom: Option<Line<'a>>,
 }

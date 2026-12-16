@@ -175,8 +175,8 @@ crates/noted-core/            model, formats, store, index, merge, ops. No netwo
     src/label.rs              v1.2: label definitions, Color and contrast (D27)
     src/graph.rs              v1.2: stage dependencies: waiting, cycles, the graph layout (D29, D33)
     src/index/board.rs        v1.2: the board and label queries (D28, D31)
-    src/merge/needs.rs        v1.2: `needs` sets and cycles that a merge makes (§7.3)
-    src/merge/config.rs       v1.2: labels and columns of noted.toml, workflow stages by id (§7.3)
+    src/merge/needs.rs        v1.2, private: `needs` sets and cycles that a merge makes (§7.3)
+    src/merge/config.rs       v1.2, private: labels and columns of noted.toml, workflow stages by id (§7.3)
     src/ops/                  v1.2, private: labels.rs, board.rs, stages.rs, workflow.rs, schema.rs
                               (§5.4); `ops.rs` declares them and re-exports their ops
 crates/noted-highlight/       v1.2 (D32): lib.rs (TokenKind, Span, `block`, re-exports),
@@ -1138,7 +1138,8 @@ in the code: real signatures, bodies left out. How to read them:
 * The four value types (`ItemId`, `PosKey`, `Hash`, `DocPath`) implement `Display`, `FromStr`,
   `TryFrom<String>` and `From<T> for String`; serde reads and writes the string form.
 * The module that holds an item is named in a comment; the file is `src/<module>.rs` (§3).
-  Every module is public. Each crate root also re-exports its main items (the `pub use` lines
+  The public interfaces below use module paths; implementation modules, including the ops
+  submodules and `merge::{needs,config,stage_order}`, are private. Each crate root also re-exports its main items (the `pub use` lines
   of its `lib.rs`): `noted-core` the types of the value, model, store, index and merge modules
   (`noted_core::Item`, `noted_core::Store`), `noted-sync` everything of §5.5 but the `state`
   module (`noted_sync::sync`), the other crates what a caller outside the crate needs. `ops`,
@@ -2728,7 +2729,7 @@ pub fn submitted_text(text: &str, escaped: bool)          // pages/item.rs by WP
 
 // pages/activity.rs
 pub fn timeline(item: &Item, events: &[Event], index: &Index,
-    labels: &BTreeMap<String, LabelDef>, today: jiff::civil::Date)
+    labels: &BTreeMap<String, LabelDef>, now: &jiff::ZonedDateTime)
     -> maud::Html;                                       // §10.2; `item` is the loaded item whose log this
                                                          // is: its kind, and its stages and resources by id,
                                                          // so an event of a removed stage says "a removed stage";
@@ -3116,6 +3117,7 @@ impl Theme {
 // widgets/panel.rs
 pub struct Panel<'a> {
     pub name: &'a str, pub count: Option<String>,            // "Stages", Some("2/4")
+    pub title_style: Option<ratatui::style::Style>,          // None: ordinary title; Some: style the name only
     pub focused: bool,
     pub bottom: Option<Line<'a>>,                            // right-aligned in the bottom border (the editor's position)
 }
@@ -4531,6 +4533,8 @@ Editor, 100×16, vim on, the preview beside the text:
   card; Help lists `z` from the key table. `j`/`k`, `g`/`G` go through the open cards and, unfolded, on through
   the closed ones; the rule row is not selectable. Folding with a closed card selected selects
   the column's last open card, or none.
+* WP-117a passes `Theme::label` as the panel's `title_style` for a column label. WP-111a's
+  `Panel::draw` keeps focus indication, border and count styles independent of that name.
 * With no columns the view says `No board columns yet · I sets up todo, doing, blocked and
   done`.
 * `h`/`l` and `Left`/`Right` focus the previous or next column; `j`/`k`, `g`/`G` move within
@@ -5192,7 +5196,9 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
   (`layout::submitted_text`, §5.6), so a NUL never turns into U+FFFD on a save or a preview. A
   browser save of a changed note stores LF line breaks, as for the body. Both pages set
   `Layout::editor`.
-* **Activity timeline** (`pages::activity::timeline`). The item's events, newest first, under
+* **Activity timeline** (`pages::activity::timeline`). The caller supplies one `now` in the server zone;
+  the timeline uses its date for headings and its zone for every event's date and clock time.
+  The item's events, newest first, under
   day headings ("Today", "Yesterday", "Monday 14 December 2026", in the server's time zone). An
   event is a row on a vertical line: an icon (a glyph, `aria-hidden`), the actor in bold, one
   sentence, and the time (`<time datetime>`, `10:02`). The sentence names what changed and
@@ -5882,7 +5888,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     event beside a state event; each entry with its actor, a `<time datetime>` and, for a
     stage or resource that still exists, a link to its entry; the same log with a `labels`
     event drawn under two label definitions (one with a colour for the label: the pill has
-    `l-NAME`; one without: the neutral pill);
+    `l-NAME`; one without: the neutral pill). At `now = 2026-12-16T12:00Z`, a `02:00Z` event
+    that day is Today at 02:00 in UTC and Yesterday at 18:00 in America/Los_Angeles.
+    When Item switches to this timeline, replace `legacy_activity_skips_typed_labels_before_counting`:
+    the typed labels row then appears and counts once;
   * WP-110b (`tests/render.rs`): the fences of N2 (`rust`, `sh`, `julia`, `toml` highlighted,
     `nosuchlang` plain); a `{python}` and a `{julia, echo=false}` fence highlighted, and a fence
     inside a list item; past the page budget the rest of a block is plain inside the same
@@ -5988,7 +5997,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * a resource card with a rendered note and a working local archive link.
   Safari is not covered (Q13).
 * **TUI** (`noted-tui/tests/`, driving `update`, snapshots with `insta`):
-  * WP-111a: text and styled snapshots of the frame at 120×40, 80×24 and 40×12, with
+  * WP-111a: verify a styled panel name leaves the focused border and count styles intact,
+    and has no colour with `NO_COLOR`; text and styled snapshots of the frame at 120×40, 80×24 and 40×12, with
     `ui.ascii` and `NO_COLOR`; rounded panels, the focused one in the accent colour; below 60
     columns only the focused panel, and switching it keeps the selection; the status line; no
     reversed cell and no background colour; fenced code in a rendered body coloured within the

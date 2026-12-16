@@ -9,7 +9,7 @@ pub fn timeline(
     events: &[Event],
     index: &Index,
     labels: &BTreeMap<String, LabelDef>,
-    today: jiff::civil::Date,
+    now: &jiff::ZonedDateTime,
 ) -> maud::Html {
     todo!()
 }
