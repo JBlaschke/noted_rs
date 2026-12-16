@@ -285,7 +285,8 @@ it is small), `render::page_budget` and `Shared::{budget, step_budget}` (as §5.
 `layout::labels` (the v1.1 markup of `tags`, `defs` unused); `work_state`, `Theme::todo` and
 `Prompt::commands` (the v1.1 bodies under the new names); `widgets::markdown::render` and
 `render_markdown` (the budget passed and unused); `stages::stage_controls` (`open` unused);
-`Effect::LoadWorkflow` (through the v1.1 `ops::load_workflow`, real from the start); a new
+`Effect::LoadWorkflow` (through the v1.1 `ops::load_workflow`, real from the start);
+`api::require_schema` (wired by WP-101b, it passes every request on); a new
 field of a v1.1 struct gets its default wherever v1.1 code builds or reads that struct
 (`StoreConfig`, `Info::max_schema`, `TodoSummary`, `Layout::editor` false), and `config::SCHEMA`
 stays 1 until the formats package raises it.
@@ -2426,6 +2427,11 @@ pub const ASSETS: [Asset; 6];             // + editor-glue.js, editor.js (with e
 // gzip, else the plain bytes; `Content-Encoding` accordingly; `Vary: Accept-Encoding` on every
 // asset that has a compressed form; the ETag is the content hash of the bytes sent, so each
 // encoding has its own. `Cache-Control: no-cache` as before. A q=0 entry is a refusal.
+
+// api.rs
+pub async fn require_schema(State(state): State<AppState>, request: Request, next: Next) -> Response;
+// the schema check of §7.1 for every route under /api/v1; `app::router` puts it inside
+// `auth::authorize_api`, so it runs after authentication and before the handler
 
 // render.rs
 pub struct RenderCtx<'a> { .., pub budget: &'a std::cell::RefCell<noted_highlight::Budget> }
@@ -5110,7 +5116,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     schema 2 doc under a schema 1 server config is `422 needs_schema`, one that lowers the
     schema `422 schema_down`, both written nowhere;
   * `clone_store` of a schema 2 server; an interrupted raise (the process stops between the
-    config and the item) finishes on the next run;
+    config and the item) finishes on the next run; `restore_conflict` of a parked `noted.toml`
+    of schema 1 into a schema 2 store is `SchemaDown`, writes nothing and keeps the parked copy;
   * an idle sync of a copy of `store-basic` leaves every synced doc byte for byte as it was
     ("unchanged" compares synced docs, not `.noted/`);
   * the opt-in version matrix (`#[ignore]`, needs the v1.1 binary built from `8816edc`): v1.1
