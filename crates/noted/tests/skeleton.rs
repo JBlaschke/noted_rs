@@ -201,3 +201,57 @@ fn label_and_tag_flags_keep_the_same_listing_and_json_keys() {
     assert_eq!(rows[0]["tags"], serde_json::json!(["current", "legacy"]));
     assert!(rows[0].get("labels").is_none());
 }
+
+#[test]
+fn board_globals_do_not_conflict_with_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        "-q board init",
+        "board -q init",
+        "board init -q",
+        "--store example board mv ref --unsorted",
+        "board --store example mv ref --unsorted",
+        "board mv ref --unsorted --store example",
+    ] {
+        noted(dir.path())
+            .args(args.split_whitespace())
+            .assert()
+            .code(1)
+            .stderr("noted: error: not implemented\n");
+    }
+    for args in [
+        "board --json init",
+        "board init --json",
+        "board -q -v init",
+        "board mv ref col --unsorted",
+        "board mv ref --unsorted --before x --top",
+    ] {
+        noted(dir.path())
+            .args(args.split_whitespace())
+            .assert()
+            .code(2);
+    }
+}
+
+#[test]
+fn stage_help_distinguishes_slug_from_action_and_option_value() {
+    let dir = tempfile::tempdir().unwrap();
+    for slug in ["add", "help", "paper"] {
+        for flag in ["-h", "--help"] {
+            let command = ["workflow", "stage", "--store", "add", slug];
+            noted(dir.path())
+                .args(command)
+                .args(["-q", flag])
+                .assert()
+                .success()
+                .stdout(predicate::str::contains("Stage actions:"));
+            noted(dir.path())
+                .args(command)
+                .args(["-q", "add", flag])
+                .assert()
+                .success()
+                .stdout(predicate::str::contains("<NAME>"))
+                .stdout(predicate::str::contains("Stage actions:").not());
+        }
+    }
+}

@@ -29,62 +29,65 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Parses the command line, including workflow slugs that are also stage command names.
+    /// Checks the local board-list option after clap has resolved globals and actions.
+    fn try_parse_from<I, T>(args: I) -> clap::error::Result<Self>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        use clap::CommandFactory;
+        let cli = <Self as Parser>::try_parse_from(args)?;
+        if matches!(&cli.command, Some(Command::Board(board)) if board.json && board.command.is_some())
+        {
+            return Err(Self::command().error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--json cannot be used with a board action",
+            ));
+        }
+        Ok(cli)
+    }
+
+    /// Parses the first operand of `workflow stage` as a slug, even if it names an action.
     pub fn from_args(args: &[std::ffi::OsString]) -> clap::error::Result<Self> {
         use clap::{CommandFactory, FromArgMatches};
-
-        let original = match Self::try_parse_from(args) {
-            Ok(cli) => return Ok(cli),
-            Err(error) => error,
-        };
-        // Clap prefers a named subcommand over a positional. At `workflow stage`,
-        // however, the first word is always the slug. Probe that prefix using the
-        // same global flags; leave the remaining action and its arguments to clap.
-        let prefix = clap::Command::new("stage")
-            .arg(clap::Arg::new("slug").required(true))
+        // An external subcommand consumes the slug and leaves its tail untouched, including
+        // help flags. Clap consumes global options (and their values) before the slug itself.
+        let stage = clap::Command::new("stage")
             .disable_help_subcommand(true)
             .allow_external_subcommands(true);
         let probe = Global::augment_args(clap::Command::new("noted"))
-            .subcommand(clap::Command::new("workflow").subcommand(prefix));
-        let slug = probe.try_get_matches_from(args).ok().and_then(|matches| {
-            let stage = matches
-                .subcommand_matches("workflow")?
-                .subcommand_matches("stage")?;
-            stage.subcommand()?;
-            stage.get_one::<String>("slug").cloned()
-        });
-        let Some(slug) = ["add", "rename", "describe", "needs", "mv", "rm", "help"]
-            .into_iter()
-            .find(|name| Some(*name) == slug.as_deref())
-        else {
-            return Err(original);
+            .subcommand(clap::Command::new("workflow").subcommand(stage));
+        let matches = probe.try_get_matches_from(args).ok();
+        let operand = matches
+            .as_ref()
+            .and_then(|m| m.subcommand_matches("workflow"))
+            .and_then(|m| m.subcommand_matches("stage"))
+            .and_then(|m| m.subcommand());
+        let Some((slug, tail)) = operand else {
+            return Self::try_parse_from(args);
         };
-        // Match the literal slug before offering the regular stage actions. This
-        // keeps global flags in their original positions, including after the action.
-        let named = WorkflowStageCommand::augment_subcommands(clap::Command::new(slug));
+        // Feed the derived grammar an unambiguous positional; the real spelling is
+        // retained below. Only the slug is replaced, never an option value or action.
+        let tail_len = tail
+            .get_many::<std::ffi::OsString>("")
+            .map_or(0, |values| values.len());
+        let mut normalized = args.to_vec();
+        normalized[args.len() - tail_len - 1] = "workflow-slug".into();
         let matches = Self::command()
-            .mut_subcommand("workflow", |workflow| {
-                workflow.mut_subcommand("stage", |_| {
-                    clap::Command::new("stage")
-                        .disable_help_subcommand(true)
-                        .subcommand(named)
+            .mut_subcommand("workflow", |wf| {
+                wf.mut_subcommand("stage", |stage| {
+                    stage.subcommand_help_heading("Stage actions")
                 })
             })
-            .try_get_matches_from(args)?;
-        let action = matches
-            .subcommand_matches("workflow")
-            .and_then(|wf| wf.subcommand_matches("stage"))
-            .and_then(|s| s.subcommand_matches(slug))
-            .ok_or(original)?;
-        Ok(Self {
-            global: Global::from_arg_matches(&matches)?,
-            command: Some(Command::Workflow(WorkflowArgs {
-                command: WorkflowCommand::Stage {
-                    slug: slug.into(),
-                    command: WorkflowStageCommand::from_arg_matches(action)?,
-                },
-            })),
-        })
+            .try_get_matches_from(normalized)?;
+        let mut cli = Self::from_arg_matches(&matches)?;
+        if let Some(Command::Workflow(WorkflowArgs {
+            command: WorkflowCommand::Stage { slug: parsed, .. },
+        })) = &mut cli.command
+        {
+            *parsed = slug.to_owned();
+        }
+        Ok(cli)
     }
 }
 
@@ -562,7 +565,6 @@ pub struct LabelChange {
 
 /// `noted board`
 #[derive(Debug, Args)]
-#[command(args_conflicts_with_subcommands = true)]
 pub struct BoardArgs {
     #[arg(long)]
     pub json: bool,
