@@ -93,6 +93,21 @@ impl CachedIndex {
     }
 }
 
+fn verified_snapshot(
+    mut attempt: impl FnMut() -> Result<Option<(Arc<Index>, u64)>, StoreError>,
+) -> Result<(Arc<Index>, u64), StoreError> {
+    for _ in 0..limits::MAX_PLAN_ATTEMPTS {
+        if let Some(pair) = attempt()? {
+            return Ok(pair);
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::WouldBlock,
+        "store changed while refreshing the index; retry",
+    )
+    .into())
+}
+
 impl AppState {
     /// Checks the configuration (D18: a non-loopback bind needs users), builds the index and
     /// loads the sessions. Subscribes before indexing; no runtime or listener is required.
@@ -257,28 +272,27 @@ impl AppState {
 
     /// Returns a snapshot including every write accepted before this call.
     pub async fn index(&self) -> Result<Arc<Index>, StoreError> {
-        self.refreshed_index(false).await.map(|(index, _)| index)
-    }
-
-    /// Returns the refreshed cache and the journal watermark of that snapshot.
-    pub async fn index_at_head(&self) -> Result<(Arc<Index>, u64), StoreError> {
-        self.refreshed_index(true).await
-    }
-
-    async fn refreshed_index(&self, exact: bool) -> Result<(Arc<Index>, u64), StoreError> {
         let store = self.store().clone();
         let cache = self.inner.index.clone();
         tokio::task::spawn_blocking(move || {
-            loop {
+            let mut cache = cache.lock().expect("index lock");
+            cache.refresh(&store)?;
+            Ok(cache.index.clone())
+        })
+        .await
+        .expect("index worker exited unexpectedly")
+    }
+
+    /// Returns a verified cache snapshot, or `WouldBlock` if the journal keeps advancing.
+    pub async fn index_at_head(&self) -> Result<(Arc<Index>, u64), StoreError> {
+        let store = self.store().clone();
+        let cache = self.inner.index.clone();
+        tokio::task::spawn_blocking(move || {
+            verified_snapshot(|| {
                 let mut cache = cache.lock().expect("index lock");
                 cache.refresh(&store)?;
-                if !exact {
-                    return Ok((cache.index.clone(), cache.seq));
-                }
-                if let Some(pair) = cache.snapshot_at_head(&store)? {
-                    return Ok(pair);
-                }
-            }
+                cache.snapshot_at_head(&store)
+            })
         })
         .await
         .expect("index worker exited unexpectedly")
@@ -607,6 +621,48 @@ mod tests {
         assert!(next_seq > seq);
         assert_eq!(next.get(&id).unwrap().title, "Third");
         assert_eq!(snapshot.get(&id).unwrap().title, "Second");
+    }
+
+    #[test]
+    fn index_snapshot_retry_stops_when_the_journal_keeps_advancing() {
+        use super::*;
+        use noted_core::ops;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "fixture").unwrap();
+        let mut cache = CachedIndex {
+            seq: store.plan_head().unwrap(),
+            index: Arc::new(Index::build(&store).unwrap()),
+        };
+        for writes in [limits::MAX_PLAN_ATTEMPTS - 1, limits::MAX_PLAN_ATTEMPTS] {
+            let mut tries = 0;
+            let result = verified_snapshot(|| {
+                cache.refresh(&store)?;
+                if tries < writes {
+                    ops::create_item(
+                        &store,
+                        &cache.index,
+                        ops::NewItem {
+                            title: format!("write {tries}"),
+                            ..Default::default()
+                        },
+                        "test",
+                    )
+                    .unwrap();
+                }
+                tries += 1;
+                cache.snapshot_at_head(&store)
+            });
+            assert_eq!(tries, limits::MAX_PLAN_ATTEMPTS);
+            if writes < tries {
+                let (snapshot, seq) = result.unwrap();
+                assert!(Arc::ptr_eq(&snapshot, &cache.index));
+                assert_eq!(seq, store.plan_head().unwrap());
+            } else {
+                assert!(
+                    matches!(result, Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock)
+                );
+            }
+        }
     }
 
     #[tokio::test]
