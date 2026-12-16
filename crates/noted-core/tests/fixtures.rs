@@ -166,7 +166,20 @@ fn store_damaged_has_the_files_of_the_readme() {
 }
 
 #[test]
-fn the_fixture_directory_holds_only_the_two_stores() {
+fn store_v12_has_the_files_of_the_readme() {
+    let counts = check_store("store-v12");
+    assert_eq!(
+        counts,
+        BTreeMap::from([("config", 1), ("workflow", 2), ("item", 9), ("events", 2)])
+    );
+    let root = fixtures().join("store-v12");
+    for name in ["onboarding", "simple"] {
+        assert!(root.join(format!("workflows/{name}.toml")).is_file());
+    }
+}
+
+#[test]
+fn the_fixture_directory_holds_only_the_three_stores() {
     let mut names: Vec<String> = fs::read_dir(fixtures())
         .expect("tests/fixtures exists")
         .map(|entry| {
@@ -184,7 +197,8 @@ fn the_fixture_directory_holds_only_the_two_stores() {
             ".gitattributes",
             "README.md",
             "store-basic",
-            "store-damaged"
+            "store-damaged",
+            "store-v12"
         ]
     );
 }

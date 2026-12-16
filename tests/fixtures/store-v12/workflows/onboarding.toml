@@ -1,0 +1,17 @@
+name = "New user account"
+description = "Steps to set up a new cluster user"
+
+[[stages]]
+id = "okta"
+name = "Request Okta PAM OPA"
+description = "Ask in the *okta-requests* channel."
+
+[[stages]]
+id = "slurm"
+name = "Provision Slurm account"
+needs = ["okta"]
+
+[[stages]]
+id = "mail"
+name = "Send welcome mail"
+needs = ["okta", "slurm"]

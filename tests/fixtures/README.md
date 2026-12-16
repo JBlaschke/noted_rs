@@ -1,10 +1,10 @@
 # Fixture stores
 
-Two stores in the format of `docs/DESIGN.md` §4, written by hand. Tests read them where they
+Three stores in the format of `docs/DESIGN.md` §4, written by hand. Tests read them where they
 are and copy them to a temporary directory before they write. Do not change a file here without
 changing this README: tests of several work packages rely on the numbers below.
 
-Rules that hold for both stores:
+Rules that hold for all stores:
 
 * Every item file that parses is in the canonical form of §4.2: `Item::to_bytes(Item::parse(f))`
   is `f`, byte for byte. These files define that form.
@@ -163,3 +163,32 @@ unreadable: 01M86CH475, 01M86FYZEZ, 01M86KCVBV
 * The index has 10 entries. Todo views: open `01M7W4N5KC`, `01M892BPMG`, `01M7YTFRPJ`; active
   `01M7YTFRPJ`; done `01M88YXV21`; blocked and cancelled none.
 * The two halves of the cycle link to each other in their bodies, so each has one backlink.
+
+## `store-v12`
+
+Schema 2, `Cluster board`: 14 docs (1 config, 2 workflows, 9 items, 2 event logs), no blob
+or device state. The workflows are `simple` and `onboarding`. The logs belong to T1 (creation,
+two stage changes and one label change) and T3 (one unknown event).
+
+| Key | Item id | Title | Parent |
+|---|---|---|---|
+| N1 | `01M8RQKRF80000000000000001` | Operations | root |
+| T1 | `01M8RQKSEG0000000000000002` | Onboard new user: A. Lovelace | N1 |
+| T2 | `01M8RQKTDR0000000000000003` | Onboard new user: G. Hopper | N1 |
+| T3 | `01M8RQKVD00000000000000004` | Rebuild the login node | N1 |
+| T4 | `01M8RQKWC80000000000000005` | Order spare disks | root |
+| T5 | `01M8RQKXBG0000000000000006` | Renew the TLS certificate | root |
+| T6 | `01M8RQKYAR0000000000000007` | Retire the old scratch file system | root |
+| T7 | `01M8RQKZA00000000000000008` | Order a replacement PSU | root |
+| N2 | `01M8RQM0980000000000000009` | Runbook: Slurm | root |
+
+* Board: Unsorted T5; `todo` T2 and closed T7 (cancelled); `doing` T1 (`U`), T3 (`k`);
+  `blocked` T4; `done` only closed T6 (done).
+* Label counts: `blocked` 2, `doing` 2, `done` 1, `hardware` 1, `hpc` 3, `reading` 1,
+  `todo` 2. Only `hardware` and `reading` are undefined.
+* Waiting: T1 Mail; T2 Slurm and Mail; T3 Reinstall and Test; T4 Order. T3 has the four
+  diagnostics: dangling `zzzzzz`, cycle (Reinstall needs Test), started waiting Reinstall,
+  and two column labels. It has no other damage.
+* Stage note spellings: T1 Okta has a basic multiline `sh` fence, T2 Slurm a literal
+  multiline path, and T3 Test an escaped `+++` line. T1 has a two-line resource note;
+  N2 has Rust, shell, Julia, TOML and unrecognised fences.
