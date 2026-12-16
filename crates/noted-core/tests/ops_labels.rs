@@ -312,6 +312,8 @@ fn bulk_changes_the_definition_column_and_every_carrier_including_a_lost_note() 
             assert_eq!(suffix.iter().filter(|b| **b == b'\n').count(), 1);
             let delta = events::parse(suffix);
             assert_eq!(delta.len(), 1);
+            assert_eq!(suffix, delta[0].to_line().as_bytes());
+            assert_eq!(delta[0].at, after.updated);
             assert_eq!(delta[0].actor, ACTOR);
             assert_eq!(
                 delta[0].kind,
