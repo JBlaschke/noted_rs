@@ -1746,8 +1746,10 @@ Rules of the ops:
 ```rust
 // index/mod.rs
 pub struct TodoSummary { .., pub rank: Option<PosKey>,
-                         pub waiting: u32 }               // stages that wait (§4.3)
-// `current_stage` is now the name of `Todo::next_stage`.
+                         pub waits_for: Vec<String> }     // names of what `current_stage` waits for,
+                                                          // list order; empty when it is ready (§4.3)
+// `current_stage` is now the name of `Todo::next_stage`; it waits only when every unfinished
+// stage waits, so a non-empty `waits_for` is the card's "waiting for A, B" (§10.2).
 
 // index/todos.rs: renamed, not removed (D24)
 pub enum WorkState { NotStarted, InProgress, Blocked, Done, Cancelled }   // Copy; was BoardState
@@ -1784,80 +1786,141 @@ pub enum CardSlot {                       // where a card goes in its target col
     Before(ItemId), After(ItemId),        // next to a card of that column
     Rank(Option<PosKey>),                 // exactly this rank (Undo, §10.2)
 }
-pub enum WorkflowEdit {                   // stages addressed by 0-based index; `expect` guards the file
-    Add { name: String, after: Option<usize> },           // None = at the end
-    Rename { stage: usize, name: String },
-    Describe { stage: usize, description: Option<String> },
-    SetNeeds { stage: usize, needs: Vec<usize> },
-    Move { stage: usize, to: usize },
-    Remove { stage: usize },              // refused for the only stage; removed from every needs
+pub enum StageKey { Id(String), Row(usize) }   // a workflow stage: its id, or its 0-based row when
+                                               // the workflow has no ids (§4.4)
+pub enum WorkflowEdit {                   // `expect` guards the file
+    Add { name: String, after: Option<StageKey> },        // None = at the end
+    Rename { stage: StageKey, name: String },
+    Describe { stage: StageKey, description: Option<String> },
+    SetNeeds { stage: StageKey, needs: Vec<StageKey> },
+    Move { stage: StageKey, to: usize },
+    Remove { stage: StageKey },           // refused for the only stage; removed from every needs
 }
 pub enum OpError {
     ..,                                   // the variants above stay
     Waiting { stage: String, waits_for: Vec<String> },   // names; "stage X waits for A and B"
-    StageCycle { stages: Vec<String> },   // names along the cycle the edit would close
-    UnknownLabel(String),                 // neither defined nor carried by any item
-    LabelExists(String),                  // the target of a rename is defined or carried
+    StageCycle { stages: Vec<String> },   // names along the witness cycle (§5.2 check_change)
+    UnknownLabel(String),                 // neither defined, carried nor a column
+    LabelExists(String),                  // the target of a rename is defined, carried or a column
     NotAColumn(String),                   // a move to a label that is not a board column
+    NoRank { before: ItemId, after: ItemId },   // no (rank, id) fits between these two cards
 }
 pub fn load_config(store: &Store) -> Result<(StoreConfig, Hash), OpError>;
 pub fn set_labels(store: &Store, id: &ItemId, add: &[String], remove: &[String], expect: Expect,
                   actor: &str) -> Result<Change, OpError>;
 pub fn move_card(store: &Store, index: &Index, id: &ItemId, column: Option<&str>, slot: CardSlot,
-                 expect: Expect, actor: &str) -> Result<Change, OpError>;
+                 expect: Expect, config: &Hash, actor: &str) -> Result<Change, OpError>;
+                                                          // config: the noted.toml the caller showed
 pub fn define_label(store: &Store, name: &str, def: LabelDef, expect: Expect, actor: &str)
     -> Result<Change, OpError>;                           // create or change a definition
-pub fn rename_label(store: &Store, index: &Index, from: &str, to: &str, actor: &str)
-    -> Result<Vec<Change>, OpError>;
-pub fn delete_label(store: &Store, index: &Index, name: &str, actor: &str)
+pub fn rename_label(store: &Store, from: &str, to: &str, config: &Hash, actor: &str)
+    -> Result<Vec<Change>, OpError>;                      // fresh scan inside (rules below)
+pub fn delete_label(store: &Store, name: &str, config: &Hash, actor: &str)
     -> Result<Vec<Change>, OpError>;
 pub fn set_columns(store: &Store, columns: &[String], expect: Expect, actor: &str)
     -> Result<Change, OpError>;
-pub fn board_init(store: &Store, index: &Index, actor: &str) -> Result<Vec<Change>, OpError>;
+pub fn board_init(store: &Store, config: &Hash, actor: &str) -> Result<Vec<Change>, OpError>;
 pub fn edit_workflow(store: &Store, slug: &str, edit: WorkflowEdit, expect: Expect, actor: &str)
     -> Result<Change, OpError>;
 
 // proto.rs
-pub struct Info { .., #[serde(default = "one")] pub max_schema: u32 }    // §4.7
+pub struct Info { .., #[serde(default = "one")] pub max_schema: u32 }    // §4.7; `schema` stays the
+                                                          // actual schema of the server's noted.toml
+pub const SCHEMA_HEADER: &str = "Noted-Schema";           // sent by a v1.2 client on every request (§4.7)
 ```
 
 Rules of the v1.2 ops:
 
-* **Schema.** An op whose result needs schema 2 (§4.7) and finds `noted.toml` at schema 1
-  writes the item or workflow and `noted.toml` with `schema = 2` in one `apply_batch`, both
-  hash-checked; a stale `noted.toml` gives `Stale` and changes nothing. The returned `Change`
-  is the one of the item or workflow file (the Vec ops return every change).
-* `set_stage` refuses a waiting stage any status but `not_started` (`Waiting`); `advance` (the
-  page and CLI action that finishes `next_stage`) refuses when every unfinished stage waits.
-* `edit_stages(SetNeeds)` sorts and dedupes the list and refuses an unknown id or the stage
-  itself (`Invalid`), more than `MAX_STAGE_NEEDS` (`Invalid`) and a cycle (`StageCycle`).
-  `SetNote` stores the note as §4.2 rule 7 says.
-* `set_labels` applies `remove`, then `add`, checks each name with `is_tag` and appends a
-  `labels` event when the set changed. `update_item` with `tags` appends the same event. A
-  label that is not defined is allowed (D27).
-* `move_card` refuses a note or a cancelled todo (`NotATodo`, `Invalid`) and a column that is
-  not in `[board] columns` (`NotAColumn`). It removes every column label from the todo, adds
-  `column` (none for Unsorted), sets `rank` from `slot` between the ranked neighbours in the
-  caller's index, and appends a `labels` event when the labels changed. A place among unranked
-  cards puts the card after the last ranked card: the nearest place that changes only its own
-  file (D31). `Before`/`After` of a card that is not in that column gives `Stale` for it. It
-  changes no stage and no state (D28).
+The ops live in `ops.rs` and, from v1.2, in the private modules that the skeleton declares
+under `ops/` (`ops/labels.rs`, `ops/board.rs`, `ops/stages.rs`, `ops/workflow.rs`,
+`ops/schema.rs`); `ops.rs` re-exports them, so the paths above stay `noted_core::ops::…`.
+
+* **Schema.** Every op builds its batch and then calls the private helper `ops::schema::raise`,
+  which asks `store::required_schema` of every doc the batch writes. When one needs schema 2
+  and `noted.toml` states 1, the helper adds `noted.toml` with `schema = 2`, hash-checked
+  against the bytes the op read (or read now when the op did not read it), to the same
+  `apply_batch`. A stale `noted.toml` gives `Stale` and changes nothing. This covers every
+  path of §4.7, `create_item` from a template, `update_item`, `save_edited_item` and
+  `save_workflow` included. The returned `Change` is the one of the item or workflow file (the
+  Vec ops return every change).
+* **The lock** (§4.3). Every op that writes a todo calls `graph::check_change(old, new)` on
+  the todo it read and the one it will write, and maps a refusal to `Waiting`, `Invalid` (key
+  `todo.stages[ID].needs`) or `StageCycle`; `create_item` passes `None` as old.
+  `save_edited_item` is held to the same rule. `advance` (the page and CLI action that
+  finishes `next_stage`) refuses with `Waiting` when every unfinished stage waits. None of
+  them refuses a todo for a diagnostic it already had (§4.2).
+* `edit_stages(SetNeeds)` sorts and dedupes the list, then the lock applies; old entries that
+  dangle are dropped by it (§4.3). `SetNote` stores the note as §4.2 rule 7 says.
+* **Labels events** (§4.6): every op that changes the label set of an existing item appends
+  one `labels` event with what it added and removed, in the same batch as the item; one that
+  does not, appends none. `set_labels` applies `remove`, then `add`, and checks each name with
+  `is_tag`. A label that is not defined is allowed (D27).
+* **`move_card`** refuses a note or a cancelled todo (`NotATodo`, `Invalid`) and a column that
+  is not in `[board] columns` (`NotAColumn`). It removes every column label from the todo, adds
+  `column` (none for Unsorted) and sets `rank` from `slot`. It writes the todo and, when the
+  labels changed, its event log, and nothing else: no neighbour, no stage, no state (D28).
+  * *Neighbours.* The column's cards in the caller's index, ordered by `(rank, id)` with the
+    moved card left out. `Top` is before the first ranked card, `End` after the last ranked
+    card, `Before(a)`/`After(a)` next to `a`. A slot among unranked cards (below the last
+    ranked card, or `Before` an unranked card) means after the last ranked card: the nearest
+    place that changes only this item (D31). `Rank(r)` sets exactly `r` (Undo).
+  * *The gap rule.* With neighbours `(l, il)` and `(r, ir)` (either may be missing), the op
+    tries, in this order, `PosKey::between(l, r)`, `l` and `r`, and takes the first key `k`
+    for which `(l, il) < (k, id) < (r, ir)` holds in the `(rank, id)` order; a missing
+    neighbour imposes nothing. If none fits (tied ranks `(U, id1)`, `(U, id2)` and an id
+    outside `id1 .. id2`; adjacent keys such as `A` and `A0` with ids that do not fit), the op
+    refuses with `NoRank { before, after }`, whose message names both cards and says to move
+    one of them first. Moving either of them to the top or the end of its column gives it a
+    fresh rank, after which the drop fits. If the key that fits makes the item too large, the
+    v1.1 rule for positions applies (a shorter fitting key, else `Invalid`).
+  * *Preconditions*, all in one `apply_batch`: the card with `expect`; `noted.toml` as a
+    `Check` with `config`, the hash of the `noted.toml` whose columns the caller showed; and
+    each neighbour that the rank was computed from as a `Check` with its hash in the caller's
+    index. `Before`/`After` of a card that is not in that column in the caller's index gives
+    `Stale` for it. So a move is stale when the card, its anchor, a neighbour or the columns
+    changed, and is never applied from an index that no longer matches what was shown.
 * `define_label` and `set_columns` change only `noted.toml`; they refuse more than
   `MAX_LABELS` definitions or `MAX_BOARD_COLUMNS` columns, a bad name and a repeated column
-  (`Invalid`).
-* `rename_label` and `delete_label` write `noted.toml` (definition and columns) and every item
-  that carries the label in one `apply_batch`, each with the hash of the caller's index, so a
-  change since then gives `Stale` and nothing is written. They write no events. `delete_label`
-  of a label that is only carried, or only defined, is allowed; one that is neither gives
-  `UnknownLabel`.
-* `board_init` (§6 `noted board init`): when `[board] columns` is empty it sets
-  `DEFAULT_COLUMNS` and defines those of them that are not defined (`default_labels`). Then
-  every todo that is not cancelled and carries no column label gets the label of its
-  `WorkState` (`todo`, `doing`, `blocked`, `done`) when that label is a column, and a rank
-  after the column's last rank, in tree order. One batch; run twice, the second run writes
-  nothing.
-* `edit_workflow` loads, changes, checks (§4.4) and saves the workflow; existing todos do not
-  change (D8). `save_workflow` stays for whole files (the CLI and tests).
+  (`Invalid`). `define_label` with `color: None` keeps or makes a definition without a colour.
+* **Bulk ops** (`rename_label`, `delete_label`, `board_init`). `config` is the hash of the
+  `noted.toml` the caller showed (the label page's or the board's form carries it; the TUI
+  takes it from its snapshot). The op:
+  1. takes `plan_head()`, reads `noted.toml` and refuses with `Stale` for it, writing
+     nothing, when its hash is not `config`: the user decided on a definition and a column
+     list that changed;
+  2. finds its carriers by a fresh scan of every item (`visit_items`), not from an index;
+  3. checks collisions on that scan and refuses before writing anything (below);
+  4. writes `noted.toml`, every carrier and each carrier's event log in one `apply_batch` with
+     `Some(head)`, each item with the hash its scan read and `noted.toml` with `config`.
+
+  A head mismatch (`Ok(None)`: some noted writer changed the store meanwhile) starts again at
+  step 1, as the tree ops of v1.1 do (`tree_commit`), so a carrier added meanwhile is found
+  and a changed `noted.toml` is caught by step 1; a hash mismatch in the batch gives `Stale`.
+  Either way a refused attempt writes nothing: items, `noted.toml` and logs keep their bytes. The guarantee
+  covers the carriers that exist when the op runs; an item that another device labels offline
+  keeps the old name (§7.3). The number of items shown for confirmation ("Renames it in 12
+  items") is information, not a precondition.
+  * `rename_label(from, to)`: refuses `to == from` (`Invalid`), a bad `to` (`Invalid`), a `to`
+    that is defined, carried by an item of the scan or a column (`LabelExists`), and a `from`
+    that is none of these (`UnknownLabel`). It moves the definition to `to`, replaces `from` by
+    `to` in the columns at the same place, and on each carrier replaces the label (one
+    `labels` event each: added `to`, removed `from`). A column-only label is renamed in the
+    columns alone.
+  * `delete_label(name)`: refuses a name that is none of the three (`UnknownLabel`). It
+    removes the definition and the column, and takes the label off each carrier (one `labels`
+    event each). Its cards go to Unsorted.
+  * `board_init`: when `[board] columns` is empty it sets `DEFAULT_COLUMNS` and defines those
+    of them that are not defined (`default_labels`). Then every todo of the scan that is not
+    cancelled and carries no column label gets the label of its `WorkState` (`todo`, `doing`,
+    `blocked`, `done`) when that label is a column, and a rank after the column's last rank,
+    in tree order (one `labels` event each). Run twice, the second run writes nothing.
+* `edit_workflow` loads the workflow, resolves each `StageKey` in it (an `Id` that is not
+  there, or a `Row` out of range, gives `Stale` for the workflow), changes, checks (§4.4) and
+  saves it under `expect`; existing todos do not change (D8). `SetNeeds` first gives every
+  stage without an id a fresh one, so `Row` keys of the same edit resolve to those ids. A
+  caller that gets `Stale` may resolve `Id` keys again in the fresh file and retry; it never
+  retries an edit with a `Row` key by itself, because a row may now be another stage.
+  `save_workflow` stays for whole files (the CLI and tests).
 
 ### 5.5 `noted-sync`
 
@@ -1917,6 +1980,8 @@ pub enum SyncError {                      // not Clone
     Unsupported { what: &'static str, found: u32, supported: u32 },   // what: "protocol" or "schema";
                                           // v1.2 adds "server schema": the local store's schema is
                                           // above the server's `max_schema` (§4.7, §7.2 step 1)
+    Inconsistent { path: DocPath },       // v1.2: a doc to push needs schema 2 and the local
+                                          // noted.toml states 1; "run `noted doctor --fix`" (§4.7)
     Remote(RemoteError),                  // #[from]
     Store(StoreError),                    // #[from]
     State { path: PathBuf, reason: String },   // a file under .noted/ that sync owns cannot be understood
@@ -1993,6 +2058,18 @@ Rules:
   the token; the caller does that with `save_token`.
 * Tests that need a server use `noted_server::start` with port 0 and live under
   `crates/noted-sync/tests/` (§3).
+* **Changed (v1.2, §4.7):** `HttpRemote` sends `proto::SCHEMA_HEADER: 2` on every request.
+  The private `check_info` becomes `check_info(info, local: Option<(ItemId, u32)>)`: the local
+  store's id and schema for `sync` (read from the same snapshot as a dry run's), `None` for
+  `clone_store`, which has no local store; the wrong-store check stays. Before the first
+  transfer of a round, the engine's own `validate` (which a doc passes before it is pushed)
+  asks `store::required_schema` of every doc it would push and stops with `Inconsistent` for
+  the first, in push order, that needs more than the local `noted.toml` states. It does not
+  look at the `needs` diagnostics: a dangling need or a cycle is pushed and pulled like any
+  valid item (§4.2). `restore_conflict` goes through `Store::write`, so restoring a parked
+  `noted.toml` of a lower schema is refused with `SchemaDown`, and the parked copy stays.
+  `clone_store` installs `noted.toml` first and, as in v1.1, publishes the staged clone by
+  rename only when every doc is installed; a failed or racing clone leaves no store at `dir`.
 
 ### 5.6 `noted-archive`, `noted-server`, `noted-tui`
 
@@ -3046,6 +3123,21 @@ blob functions. `If-None-Match: *` is `Expect::Absent`. A doc that was deleted c
 A missing or unknown token is a 401. A path that `DocPath::parse` rejects is a 404, answered
 before the file system is touched.
 
+**Changed (v1.2, §4.7):** the schema. The routes and bodies above stay; three answers are new.
+
+* Every request may carry `Noted-Schema: N`, the highest schema the client reads; without it
+  the client counts as 1. When the server's `noted.toml` states 2, every route under
+  `/api/v1` answers a request with a lower or missing value, after authentication and before
+  the handler touches the store, with
+  `400 {"error":{"code":"schema_required","message":"this store has schema 2; update noted to sync it"}}`.
+  It is a 400 so that a v1.1 client reports it as a plain error and retires a refused write's
+  checkpoint (v1.1 does that for 400, 401, 403, 404, 412, 413, 422 and 428).
+* A PUT of a doc that needs schema 2 while the server's `noted.toml` states 1 is `422
+  needs_schema`; a PUT of a `noted.toml` that lowers the schema is `422 schema_down`
+  (`StoreError::NeedsSchema`, `SchemaDown`). Neither changes anything.
+* `info` sends `schema` (what the server's `noted.toml` states) and `max_schema` (what its
+  binary reads, 2).
+
 ### 7.2 Client algorithm
 
 `sync(store, remote)`; base = the entry in `state.json` plus the copy under `sync/base/`.
@@ -3056,8 +3148,12 @@ before the file system is touched.
    `MIN_SCHEMA ..= SCHEMA`; and the local store's schema must not exceed the remote's
    `max_schema` (1 when the server does not send it), else `Unsupported { what: "server
    schema" }`, whose message says to update the server. `check_info` was an exact equality and
-   becomes these three checks; `clone_store` makes the first two. The checks run again before
-   the push of step 3 when a pull or an op raised the local schema.
+   becomes these three checks; `clone_store` makes the first two. The local schema is read
+   again before the push of step 3, and the third check repeated, when a pull or an op raised
+   it. After `info` and before the pull, the engine checks the docs whose local hash differs
+   from the base (§5.5): one that needs schema 2 under a local schema 1 `noted.toml` stops the
+   sync with `Inconsistent` before any transfer. The per-doc `validate` of step 3 repeats the
+   check, for a hand edit made during the sync.
    If the URL changed for the same store, or `info.seq < last_seq`, the saved cursor no longer
    identifies the remote timeline. Keep the bases but scan from zero; for each base path missing
    from the complete feed, confirm that the document is absent and apply the same rows below.
@@ -3174,6 +3270,21 @@ before the file system is touched.
    even when their descriptions are already agreed. A confirmed invalid or oversized stored
    blob (`422 invalid` or `413 too_large`) can be repaired with the ordinary verified PUT from
    a verified local copy. Confirm the diagnostic without downloading the damaged blob.
+
+   **Changed (v1.2, §4.7): `noted.toml` first, both ways.**
+   * *Push.* When `noted.toml` is among the docs to push and its push does not succeed (412,
+     another refusal, a transport error), the round pushes nothing after it: no workflow, item
+     or log. With 412 it goes to step 4, so the next round pulls and merges `noted.toml` before
+     any doc that depends on it is sent; otherwise the sync stops with the error. So the
+     server never receives a doc that needs schema 2 before the `noted.toml` that allows it.
+   * *Pull.* When `info.schema` is above the local schema, step 2 begins by taking
+     `noted.toml` (GET, the rows of the table above, install) before it reads the feed, so a
+     raise and the docs that need it may lie on different pages or arrive after a restart. A
+     change that the local store refuses with `NeedsSchema` (the server's schema rose after
+     `info`) makes the client take `noted.toml` the same way at once and try that change
+     again; a second refusal stops the sync with the error and leaves the cursor before it.
+     `SchemaDown` on any install (a lower remote `noted.toml`, also a merge result that the
+     raw-byte shortcuts of §7.3 gave) stops the sync with the error; nothing is installed.
 4. If any push returned 412 and fewer than 5 rounds ran, go to step 2. Otherwise finish and
    report. At completion `pending` includes the current local/base differences (projected in
    a dry run), still-applicable unacknowledged writes and any unresolved last-round stale pushes.
@@ -3257,39 +3368,55 @@ these rules add to it.
   other side; else `diffy::merge` of the three notes (an absent note is empty); a conflict there
   keeps the remote note and adds a `Conflict` with key `todo.stages[ID].note` or
   `resources[ID].note`.
-* **A cycle that only the merge creates.** When the merged todo has a cycle (§4.3) and neither
-  the local nor the remote todo has one, every stage that is in the remote takes the remote's
-  `needs`, and a `Conflict` with key `todo.stages.needs` is added, so the local file is parked
-  (D12: the server's graph wins). Nothing else of the merge changes. No cycle is left: a stage
-  that only the local side has can be needed only by stages that only the local side has, so a
-  remaining cycle would be one that the local todo already had. A cycle that a side already had
-  (a hand edit) is merged as it stands and read as §4.3 says.
-* **The final check** (`Item::validate` must be empty, or the `*` fallback) ignores the
-  problems of `needs` (keys `todo.stages[ID].needs`): a dangling id, a stage that needs itself,
-  more than `MAX_STAGE_NEEDS` and a cycle a side already had are readable (§4.3) and stay for
-  `noted doctor` and the next op that edits those needs.
-* **`noted.toml`.** `schema` takes the higher of the two values, never a conflict. Each
-  `[labels.NAME]` is an entry matched by NAME, like a stage: added on one side → kept; added
-  on both → its keys by the scalar rule against an empty base; changed on one side → that side;
-  changed on both → key by key (`color`, `description`); removed on one side and unchanged on the
-  other → removed; removed on one side and changed on the other → kept. `[board] columns` is one
-  value under the scalar rule (key `board.columns`): an order of columns that both sides changed
-  differently cannot be combined without asking. `[todo]` and `[archive]` stay one value each.
+* **A cycle in the merged todo is kept**, whether a side had it or only the merge made it: no
+  conflict, nothing parked. It is a diagnostic (§4.2): its stages wait, the graph sets one edge
+  aside and lists it, `noted doctor` reports it, and removing a need, which every op allows,
+  breaks it. Example: the remote A has a dangling need on B (B is not in the remote todo),
+  the local side added B needing A; neither input has an effective cycle, the merge has A↔B,
+  and that is the result.
+* **The final check** (`Item::validate` must be empty, or the `*` fallback) is unchanged. It
+  no longer reports the `needs` diagnostics (§4.2), so a dangling id, a self need, a repeat,
+  more than `MAX_STAGE_NEEDS` and a cycle stay in the result for `noted doctor` and the user.
+* **`noted.toml`.** `schema` takes the higher of the two values, never a conflict. The raw-byte
+  shortcuts above come first and stay, so a side that equals the base can give a lower
+  `noted.toml`; the install refuses it (§4.7), not the merge. Each `[labels.NAME]` is an
+  entry matched by NAME, like a stage: added on one side → kept; added on both → its keys by
+  the scalar rule against an empty base; changed on one side → that side; changed on both →
+  key by key (`color`, `description`); removed on one side and unchanged on the other →
+  removed; removed on one side and changed on the other → kept. `[todo]` and `[archive]` stay
+  one value each.
+* **`[board] columns`** is a list that merges by name:
+  1. The *shared order* of a version is its list restricted to the names that all three
+     versions hold. The *lead* is the local list when only the local side changed the shared
+     order, else the remote list. When both sides changed it, and differently, the lead is the
+     remote list and a `Conflict` with key `board.columns` is added.
+  2. The result is the lead list without every name that the other side removed (in the base,
+     not in that side), followed by the names that the other side added (not in the base, not
+     yet in the result) in that side's order.
+
+  So `[todo]` with `lab` appended here and `ops` there gives `[todo, ops, lab]`, no conflict;
+  a removal on either side applies; a reorder on one side is taken. The result has no
+  repeats; it may hold more than `MAX_BOARD_COLUMNS` columns, which ops check only when they
+  write (§4.5).
 * **Workflow.** When every stage of the base, local and remote workflow has an `id`, `stages`
   merges by `id` like the stages of an item: `name` by the scalar rule, `description` like a
   note, `needs` as a set, the order by the SYNC-3 rule. Otherwise `stages` stays one value. A
   result that `Workflow::parse` rejects (an unknown need, a cycle, a repeated id) takes the `*`
   fallback, so a merged workflow is always valid.
 
-The five cases that the tests spell out (§11):
+The cases that the tests spell out (§11), each with its exact result bytes, its conflict keys
+and, where there is a conflict, the exact parked local bytes:
 
 | Case | Result |
 |---|---|
 | Two devices each define a label (`work` here, `home` there) | both definitions, no conflict; if both define `work` with different colours, the remote colour and a conflict `labels.work.color` |
 | Both move the same card | to the same column: one column label; to different columns: the todo carries both labels (the set merge), is drawn in the first of them in column order (D28) with both pills, and `noted doctor` lists it; `rank` follows the scalar rule, so different ranks give the remote rank and a conflict `todo.rank` that parks the local file, whose restore is the local move. The next move removes every column label but the target's |
-| One side adds a need on stage A, the other deletes A | A deleted on one side and unchanged on the other is removed; the need on it stays as a dangling id, ignored (§4.3) and removed by the next op on those needs; no conflict. If the deleting side's A was changed on the other side, A is kept and the need holds |
-| Each side adds one edge of a cycle (A needs B here, B needs A there) | the remote's needs for every stage the remote has (B needs A), a conflict `todo.stages.needs`, the local file parked; no cycle |
+| Stage B gains a need on A here; A is deleted there | A is removed (deleted on one side, unchanged on the other); B keeps the need on A as a dangling id, ignored (§4.3), listed by doctor and dropped when B's needs are next set; no conflict. When A was also changed here, A is kept (removed there, changed here) and the need holds |
+| Each side adds one edge of a cycle (A needs B here, B needs A there) | both needs (set merge); the cycle is kept, no conflict, nothing parked; A and B wait, the graph lists "Cycle: B needs A", doctor reports it |
 | Stage text changed on both sides | `diffy::merge`; changes to different lines combine, an overlapping change keeps the remote text and adds a conflict `todo.stages[ID].note` |
+| Each side adds a column (`lab` here, `ops` there) | `[todo, ops, lab]`, no conflict; both sides reorder the shared columns differently: the remote order with both sides' additions and removals, a conflict `board.columns`, the local `noted.toml` parked |
+| A renames `lab` to `work` offline; B adds `lab` to another item | A's rename covers its own carriers; B's item keeps `lab`, now a valid label without a definition (drawn neutral, listed on `/labels`); no conflict. A delete against a concurrent change of the definition keeps the changed definition (removed on one side, changed on the other) |
+| `noted.toml`: the base and the local side at schema 2, the remote at 1 | the raw shortcut gives the remote bytes; the pull's install refuses them with `SchemaDown` and stops (§7.2); nothing is installed. Both shortcut directions are tested |
 
 A ticked stage and a moved card touch different keys (`status` against `tags` and `rank`), so
 they always merge without a conflict (D28).
