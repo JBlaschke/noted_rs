@@ -260,6 +260,17 @@ mod tests {
     }
 
     #[test]
+    fn labels_line_without_a_payload_keeps_the_rest_of_the_log_readable() {
+        let invalid = CREATED.replace("\"created\"", "\"labels\"");
+        let log = format!("{CREATED}\n{invalid}\n{COMMENT}\n");
+        let events = parse(log.as_bytes());
+        assert_eq!(
+            events.iter().map(type_name).collect::<Vec<_>>(),
+            ["created", "comment"]
+        );
+    }
+
+    #[test]
     fn skips_broken_and_unknown_lines() {
         let renamed = r#"{"id":"01M7W57FJZ4NAJV2GPGBHZNKZE","at":"2026-11-20T09:40:00Z","actor":"jo@laptop","type":"renamed","title":"x"}"#;
         let log = format!("{CREATED}\nthis is not JSON\n{renamed}\n{COMMENT}\n");

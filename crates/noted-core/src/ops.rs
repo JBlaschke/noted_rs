@@ -163,7 +163,7 @@ pub enum OpError {
     LabelExists(String),
     #[error("{0} is not a column")]
     NotAColumn(String),
-    #[error("no place between {before:?} and {after:?}")]
+    #[error("{}", no_rank_message(.before.as_ref(), .after.as_ref()))]
     NoRank {
         before: Option<ItemId>,
         after: Option<ItemId>,
@@ -216,6 +216,15 @@ pub enum OpError {
     /// Removing the only stage of a todo (D6).
     #[error("a todo needs at least one stage")]
     LastStage,
+}
+
+fn no_rank_message(before: Option<&ItemId>, after: Option<&ItemId>) -> String {
+    match (before, after) {
+        (Some(b), Some(a)) => format!("no place between {b} and {a}; move {a} further down first"),
+        (None, Some(a)) => format!("no place above {a}; move {a} further down first"),
+        (Some(b), None) => format!("no place below {b}; move {b} further up first"),
+        (None, None) => "no place for the card".to_owned(),
+    }
 }
 
 impl OpError {
@@ -1248,6 +1257,31 @@ mod tests {
     use super::*;
 
     thread_local! { pub(super) static NEXT_CHANGE_TIME: std::cell::Cell<Option<jiff::Timestamp>> = const { std::cell::Cell::new(None) }; }
+
+    #[test]
+    fn no_rank_names_the_neighbours_and_the_recovery_move() {
+        let b = ItemId::from_parts(0, 1);
+        let a = ItemId::from_parts(0, 2);
+        for (before, after, message) in [
+            (
+                Some(b),
+                Some(a),
+                format!("no place between {b} and {a}; move {a} further down first"),
+            ),
+            (
+                None,
+                Some(a),
+                format!("no place above {a}; move {a} further down first"),
+            ),
+            (
+                Some(b),
+                None,
+                format!("no place below {b}; move {b} further up first"),
+            ),
+        ] {
+            assert_eq!(OpError::NoRank { before, after }.to_string(), message);
+        }
+    }
 
     #[test]
     fn same_second_archive_retry_is_silent_and_later_refresh_is_logged() {
