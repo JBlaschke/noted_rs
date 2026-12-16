@@ -5233,10 +5233,12 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     lists all, `Enter` replays through `handle` (one action each in Tree, Todos and Item), `Esc`
     and `Backspace` on an empty input close it; a pick list toggles with `Space`; no key has
     two actions in one view;
-  * WP-111c: `Effect::LoadWorkflow` answered through `perform` and through the event loop's
-    local I/O with the slug and `Some((workflow, hash))` or `None`; the new `OpRequest`s reach
-    their ops in `mutate`; `noted tui` resolves `[ui] vim` local over user over default, and
-    `TuiOptions::default()` has vim off;
+  * WP-101b: `Effect::LoadWorkflow` answered through `perform` and through the event loop's
+    local I/O with the slug and `Some((workflow, hash))` or `None` (it calls the v1.1
+    `ops::load_workflow`, so the skeleton wires it for real);
+  * WP-111c: `Snapshot` and `Shared` carry `noted.toml` and its hash after a refresh; the new
+    `OpRequest`s reach their ops in `mutate`; `noted tui` resolves `[ui] vim` local over user
+    over default, and `TuiOptions::default()` has vim off;
   * WP-115: Item snapshots of T1 and T3 (graph, cycle line, list when the graph does not fit)
     at the three sizes, coloured, plain and ASCII; `n` saves `SetNeeds` with the hash shown;
     the messages for `Waiting` and `StageCycle`; `s` may reset to `not_started`; `e` opens the
@@ -5293,6 +5295,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     tests to `tests/workflows.rs`, the todo list tests to `tests/todos.rs`, the board test to
     `tests/board.rs`, and the old file is removed. `cargo test -- --list` shows the same test
     names and count per crate before and after the split (the binaries differ).
+  * `noted-sync`, WP-102a: `tests/transport.rs:235`
+    (`unsupported_info_stops_before_creating_local_sync_state`) refuses an `Info` of schema 3
+    instead of 2, since 2 is now read. Struct literals of `proto::Info` in any test gain
+    `max_schema` (WP-101a).
   * The rest: no change.
 
 ---------------------------------------------------------------------------------------------------
