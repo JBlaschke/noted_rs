@@ -377,6 +377,78 @@ fn replan_uses_current_anchor_text_membership_and_both_gap_endpoints() {
 }
 
 #[test]
+fn impossible_displayed_gap_checks_its_endpoint_even_without_head_movement() {
+    for oversized in [false, true] {
+        let (_dir, store) = fixture("store-v12");
+        let anchor = id(2);
+        let card = id(5);
+        edit(&store, anchor, |i| i.todo.as_mut().unwrap().rank = key("0"));
+        let shown = Seen::new(&store);
+        let path = DocPath::item(&anchor);
+        let mut edited = item(&store, anchor);
+        edited.todo.as_mut().unwrap().rank = key("U");
+        let replacement = if oversized {
+            vec![b'x'; MAX_DOC_BYTES as usize + 1]
+        } else {
+            edited.to_bytes()
+        };
+        fs::write(store.dir().join(path.as_str()), &replacement).unwrap();
+        assert_eq!(store.plan_head().unwrap(), shown.seq);
+        let drop = || shown.drop(&store, card, Some("todo"), CardSlot::Before(anchor));
+        if oversized {
+            let error = rejected(&store, drop);
+            assert!(
+                matches!(error,OpError::Store(StoreError::Stale{path:p,current:Some(h)}) if p==path && h==Hash::of(&replacement))
+            );
+        } else {
+            let log = bytes(&store, &DocPath::events(&card));
+            drop().unwrap();
+            assert!(rank(&store, card).unwrap() < rank(&store, anchor).unwrap());
+            assert_labels(&store, card, &log, &["todo"], &[]);
+            writes(
+                &store,
+                shown.seq,
+                vec![DocPath::item(&card), DocPath::events(&card)],
+            );
+        }
+    }
+}
+
+#[test]
+fn absent_unreadable_or_out_of_column_anchor_can_become_eligible_without_a_new_head() {
+    for initial in ["absent", "unreadable", "another column"] {
+        let (_dir, store) = fixture("store-v12");
+        let anchor = id(2);
+        let card = id(5);
+        let path = DocPath::item(&anchor);
+        let file = store.dir().join(path.as_str());
+        let mut eligible = item(&store, anchor);
+        eligible.todo.as_mut().unwrap().rank = key("U");
+        match initial {
+            "absent" => fs::remove_file(&file).unwrap(),
+            "unreadable" => fs::write(&file, b"not an item").unwrap(),
+            _ => {
+                let mut moved = eligible.clone();
+                moved.tags = vec!["doing".into()];
+                fs::write(&file, moved.to_bytes()).unwrap();
+            }
+        }
+        let shown = Seen::new(&store);
+        let drop = || shown.drop(&store, card, Some("todo"), CardSlot::Before(anchor));
+        assert_stale(&store, rejected(&store, drop), path);
+        fs::write(&file, eligible.to_bytes()).unwrap();
+        assert_eq!(store.plan_head().unwrap(), shown.seq);
+        drop().unwrap();
+        assert!(rank(&store, card).unwrap() < rank(&store, anchor).unwrap());
+        writes(
+            &store,
+            shown.seq,
+            vec![DocPath::item(&card), DocPath::events(&card)],
+        );
+    }
+}
+
+#[test]
 fn minimum_key_refuses_until_old_impossible_gap_now_fits() {
     let (_dir, s) = fixture("store-v12");
     let a = id(2);
@@ -497,6 +569,18 @@ fn finite_prefix_gap_that_exceeds_the_byte_budget_is_invalid_not_no_rank() {
         seen.drop(&store, id(2), Some("doing"), CardSlot::Before(id(1)))
     });
     assert!(matches!(error, OpError::Invalid(p) if p[0].key == "rank"));
+    let mut right = item(&store, id(1));
+    right.todo.as_mut().unwrap().rank = key("D");
+    fs::write(
+        store.dir().join(DocPath::item(&id(1)).as_str()),
+        right.to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(store.plan_head().unwrap(), seen.seq);
+    seen.drop(&store, id(2), Some("doing"), CardSlot::Before(id(1)))
+        .unwrap();
+    assert_eq!(rank(&store, id(2)), key("B"));
+    writes(&store, seen.seq, vec![DocPath::item(&id(2))]);
 }
 
 #[test]

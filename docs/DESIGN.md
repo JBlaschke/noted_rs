@@ -2233,9 +2233,11 @@ raise are added there once, for every op that goes through it.
     `config` (`Stale` at once when either changed), the index built at that head
     (`Index::build`, as `tree_commit` does) and a new plan; after `MAX_PLAN_ATTEMPTS` plans in
     all it gives `Stale` for the card with its current hash. A refused plan writes nothing.
-    An answer that depends on the index (`Stale` for the anchor, `NoRank`) is checked against
-    the head as a commit is: before returning it the op takes `plan_head()`, and when the head
-    is past `seq` (or past the head of the index it built) it plans again in the same way,
+    An answer that depends on the index (`Stale` for the anchor, `NoRank`, or no rank within
+    the item's size limit) uses a check-only batch at the plan's head. It checks `config`, the
+    card, the anchor and the rank endpoints, each path once. A missing anchor is checked for
+    absence; an unreadable anchor is observed at its path and a now-readable one is replanned.
+    A changed card or config is stale; if the head or other evidence changed the op plans again,
     with the original `expect`, `config` and anchor id, so an anchor or a gap that the store
     has made possible since is used; these plans count toward `MAX_PLAN_ATTEMPTS`. An open
     card whose `Before` or `After` names the card itself is refused with `Invalid` (key
@@ -5986,7 +5988,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     head (a neighbour moved through `ops` meanwhile) plans again and its rank fits the column
     as stored; a move to `Top` given an index from before `id1`, the column's only ranked card
     at `(0, id1)`, was moved to `End`: the stale index has no gap, the head is checked before
-    `NoRank` is returned, and the new plan fits and writes; `Before(a)` with `a` also the right
+    `NoRank` is returned, and the new plan fits and writes. With the head unchanged, a hand
+    edit of that endpoint to `U` also makes the move fit; an oversized replacement of the
+    anchor gives `Stale` at its path with its live hash and no writes. `Before(a)` with `a` also the right
     neighbour puts `a` in the batch once; an open card `Before` or `After` itself is `Invalid`
     and writes nothing; a module test of the private planning loop gives `Stale` after
     `MAX_PLAN_ATTEMPTS` plans when the head moves on every plan; the gap rule, including tied ranks `(U, id1)`, `(U, id2)` with an id outside them

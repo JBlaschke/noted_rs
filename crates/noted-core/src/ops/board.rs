@@ -176,32 +176,37 @@ struct MoveIntent<'a> {
     config: Hash,
 }
 
-impl MoveIntent<'_> {
-    fn place(
-        &self,
-        store: &Store,
-        index: &Index,
-        columns: &[String],
-        item: &mut Item,
-        anchor: Option<ItemId>,
-    ) -> Result<Vec<BatchDoc>, OpError> {
-        let Some(window) = card_window(index, columns, self.column, self.id, &self.slot) else {
-            let id = anchor.ok_or_else(|| invalid("column", "missing target column"))?;
-            return Err(stale(store, DocPath::item(&id))?);
-        };
-        assign_rank(item, &window)?;
-        let ids: BTreeSet<_> = anchor
-            .into_iter()
-            .chain(window.left.map(|s| s.1))
-            .chain(window.right.map(|s| s.1))
-            .collect();
-        Ok(ids
-            .into_iter()
-            .filter_map(|i| index.get(&i))
-            .map(|e| dependency(DocPath::item(&e.id), e.hash))
-            .collect())
-    }
+// An unreadable index row has no hash. Observe just that path; if it is readable
+// now, its column and neighbours must come from a new plan.
+fn ineligible_anchor(
+    store: &Store,
+    index: &Index,
+    id: ItemId,
+) -> Result<Option<BatchDoc>, OpError> {
+    let path = DocPath::item(&id);
+    let expected = if let Some(e) = index.get(&id) {
+        Some(e.hash)
+    } else if index.unreadable().iter().any(|row| row.path == path) {
+        let live = store.live_hash(&path)?;
+        match checked_doc(store, &path, live.map_or(Expect::Absent, Expect::Hash)) {
+            Ok(Some((bytes, _))) if Item::parse(&bytes).is_ok_and(|item| item.id == id) => {
+                return Ok(None);
+            }
+            Err(e) if e.is_stale() => return Ok(None),
+            Ok(_) | Err(OpError::Store(StoreError::TooLarge { .. })) => live,
+            Err(e) => return Err(e),
+        }
+    } else {
+        None
+    };
+    Ok(Some(BatchDoc {
+        path,
+        expected,
+        action: BatchAction::Check,
+    }))
+}
 
+impl MoveIntent<'_> {
     fn attempt(
         &self,
         store: &Store,
@@ -223,6 +228,7 @@ impl MoveIntent<'_> {
         item.tags.extend(self.column.map(str::to_owned));
         item.updated = change_time();
         let mut checks = vec![dependency(DocPath::config(), self.config)];
+        let mut refusal = None;
         if open {
             if let CardSlot::Rank(rank) = &self.slot {
                 todo(&mut item)?.rank = rank.clone();
@@ -241,28 +247,57 @@ impl MoveIntent<'_> {
                     fresh = Index::build(store)?;
                     &fresh
                 };
-                match self.place(store, index, columns, &mut item, anchor) {
-                    Ok(deps) => checks.extend(deps),
-                    // A refusal about this gap is meaningful only at its plan's head.
-                    Err(
-                        OpError::NoRank { .. }
-                        | OpError::Store(StoreError::Stale { .. })
-                        | OpError::Invalid(_),
-                    ) if store.plan_head()? != head => return Ok(None),
-                    Err(e) => return Err(e),
+                if let Some(window) = card_window(index, columns, self.column, self.id, &self.slot)
+                {
+                    let ids: BTreeSet<_> = anchor
+                        .into_iter()
+                        .chain(window.left.as_ref().map(|s| s.1))
+                        .chain(window.right.as_ref().map(|s| s.1))
+                        .collect();
+                    checks.extend(
+                        ids.into_iter()
+                            .filter_map(|id| index.get(&id))
+                            .map(|e| dependency(DocPath::item(&e.id), e.hash)),
+                    );
+                    refusal = assign_rank(&mut item, &window).err();
+                } else {
+                    let id = anchor.ok_or_else(|| invalid("column", "missing target column"))?;
+                    let Some(check) = ineligible_anchor(store, index, id)? else {
+                        return Ok(None);
+                    };
+                    refusal = Some(
+                        StoreError::Stale {
+                            path: check.path.clone(),
+                            current: check.expected,
+                        }
+                        .into(),
+                    );
+                    checks.push(check);
                 }
             }
         }
-        let mut docs = prepare(store, &mut item, Some((&old, hash)), vec![], actor, None)?;
-        docs.splice(1..1, checks);
-        check_promotion(&cfg, &docs)?;
+        let docs = if refusal.is_some() {
+            // The same observed versions fence both answers; a negative batch writes nothing.
+            checks.insert(1, dependency(DocPath::item(&self.id), hash));
+            checks
+        } else {
+            let mut docs = prepare(store, &mut item, Some((&old, hash)), vec![], actor, None)?;
+            docs.splice(1..1, checks);
+            check_promotion(&cfg, &docs)?;
+            docs
+        };
         match commit(store, Some(head), docs, Some(&marker), actor) {
-            Ok(Some(changes)) => Ok(Some(
-                changes
-                    .into_iter()
-                    .next()
-                    .ok_or(OpError::NotFound(self.id))?,
-            )),
+            Ok(Some(changes)) => {
+                if let Some(error) = refusal {
+                    return Err(error);
+                }
+                Ok(Some(
+                    changes
+                        .into_iter()
+                        .next()
+                        .ok_or(OpError::NotFound(self.id))?,
+                ))
+            }
             Err(StoreError::Stale { path, .. })
                 if path != DocPath::config() && path != DocPath::item(&self.id) =>
             {
