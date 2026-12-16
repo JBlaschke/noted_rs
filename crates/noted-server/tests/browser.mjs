@@ -301,6 +301,15 @@ try {
   await phone.js(`const f=document.querySelector('[data-draft]'); f.elements.title.value='Keep title'; f.elements.body.value='Keep body'; f.elements.kind.value='todo'; f.elements.kind.dispatchEvent(new Event('change',{bubbles:true}))`);
   await phone.until(`document.querySelector('[name=workflow]') && document.querySelector('button[value=configure]')?.hidden`);
   assert.ok(await phone.js(`document.querySelector('[name=title]').value==='Keep title' && document.querySelector('[name=body]').value==='Keep body'`));
+  for (const width of [320, 390]) {
+    await phone.send('Emulation.setDeviceMetricsOverride', {width, height: 844, deviceScaleFactor: 1, mobile: true});
+    await phone.send('Emulation.setTouchEmulationEnabled', {enabled: true});
+    assert.ok(await phone.js(`(() => {
+      const preview = document.querySelector('button[value=preview]');
+      return preview.getBoundingClientRect().top === preview.nextElementSibling.getBoundingClientRect().top &&
+        document.documentElement.scrollWidth === innerWidth;
+    })()`), `new form buttons at ${width}px`);
+  }
   await phone.send('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: true});
   await phone.go(item);
   const timeOrigin = await phone.js('performance.timeOrigin');
