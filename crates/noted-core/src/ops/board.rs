@@ -307,21 +307,27 @@ struct InitScan {
 
 impl InitScan {
     fn collect(store: &Store, columns: &[String]) -> Result<Self, StoreError> {
-        let mut scan = Self::default();
+        let mut observed = Vec::new();
         store.visit_items(|path, doc| {
+            observed.push((path, doc));
+            Ok(())
+        })?;
+
+        let mut scan = Self::default();
+        for (path, doc) in observed {
             let (bytes, hash) = match doc {
                 Ok(doc) => doc,
-                Err(StoreError::TooLarge { .. }) => return Ok(()),
+                Err(StoreError::TooLarge { .. }) => continue,
                 Err(e) => return Err(e),
             };
             let Ok(item) = Item::parse(&bytes) else {
-                return Ok(());
+                continue;
             };
             if path.item_id() != Some(item.id) || item.kind != Kind::Todo {
-                return Ok(());
+                continue;
             }
             let Some(todo) = &item.todo else {
-                return Ok(());
+                continue;
             };
             if let Some(column) = columns.iter().find(|c| item.tags.contains(c)) {
                 if let Some(rank) = &todo.rank {
@@ -333,8 +339,7 @@ impl InitScan {
             } else if todo.derived_state() != TodoState::Cancelled {
                 scan.unplaced.insert(item.id, (item, hash));
             }
-            Ok(())
-        })?;
+        }
         Ok(scan)
     }
 }
