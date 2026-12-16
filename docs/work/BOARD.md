@@ -13,17 +13,12 @@ each one, in which order, and where it stands. Only the orchestrator edits this 
 | **L** | `sllm/codex/gpt-6.2-sol#medium` | Tier-L WPs: small parsers, plumbing, documentation |
 | **R** | `sllm/codex/gpt-6.2-sol#high` | Reviews (WP-60) and the second look at H+ WPs: a different model from the one that wrote the code |
 
-**From M9 on** (the owner asked on 2026-12-16 for models of both vendors): the tiers keep their
-meaning, and each WP names its model. The author and the reviewer of a WP are never of the same
-vendor.
-
-| Tier | OpenAI | Anthropic | Leaning |
-|---|---|---|---|
-| **H+** | `sllm/codex/gpt-6.2-astra#xhigh` | `sllm/claude/claude-opus-5-5#xhigh` | formats, merge and sync: OpenAI writes, Anthropic reviews; the design: Anthropic writes, OpenAI reviews |
-| **H** | `sllm/codex/gpt-6.2-astra#high` | `sllm/claude/claude-opus-5-5#high` | architecture of a front end, the editors |
-| **M** | `sllm/codex/gpt-6.2-astra#medium` | `sllm/claude/claude-sonnet-5-5#high` | pages and views: the look to Anthropic, ops and commands to OpenAI |
-| **L** | `sllm/codex/gpt-6.2-sol#medium` | `sllm/claude/claude-haiku-5-5#high` | documentation, fixtures |
-| **R** | `sllm/codex/gpt-6.2-sol#high` | `sllm/claude/claude-opus-5-5#medium` | the other vendor than the author |
+**Current M9 assignments (2026-12-16):** the owner switched all remaining work to OpenAI
+through sLLM after Claude returned a rate limit. Use the models above for every new or
+resumed job, including reviews and any delegated work. Resume an interrupted Claude job in
+an OpenAI session on the existing branch, preserving committed and uncommitted work.
+For a second review use a different model in a separate session: Sol reviews Astra's work;
+Astra reviews Sol's. Earlier cross-vendor assignments in the decision log are historical.
 
 Escalation: a WP that comes back PARTIAL or BLOCKED for a reason other than a missing
 dependency or a contract question is sent again one tier higher, with the first report attached.
@@ -41,8 +36,8 @@ For each WP whose dependencies are merged:
    tier-R reviewer on the branch before merging.
 4. **Merge** with `git merge --no-ff wp/NN` into `main`, run the gates on `main`, update this
    board, remove the worktree (the branch stays).
-5. **Send back** instead of merging when a gate fails or an "Accept" item is not shown: same
-   session, with the exact failure.
+5. **Send back** instead of merging when a gate fails or an "Accept" item is not shown: give
+   the original session (or its OpenAI replacement) the exact failure.
 
 At most four WPs run at once (each worktree has its own `target/`). Nothing is pushed.
 
@@ -115,35 +110,37 @@ Notes for M8 dispatch prompts:
 
 ### M9 waves (v1.2)
 
-The waves are those of `PLAN.md` §3 (40 packages in 14 waves; WP-103 and WP-108a ran ahead and
-are merged). A wave starts when the one before it is merged and the gates pass on `main`. The
-author and the reviewer of a package are of different vendors; ² marks a second review before
-the merge (tier R of the other vendor unless a model is named). Models: A = `gpt-6.2-astra`,
-S = `gpt-6.2-sol`, O = `claude-opus-5-5`, N = `claude-sonnet-5-5`, K = `claude-haiku-5-5`.
+The waves are those of `PLAN.md` §3. WP-108b took the early-start option, so three packages
+ran ahead and 39 are assigned to the 14 numbered waves. A wave starts when the one before
+it is merged and the gates pass on `main`.
+² marks a second review before merge. A = `sllm/codex/gpt-6.2-astra`; S = `sllm/codex/gpt-6.2-sol`.
 
 | Wave | Packages: author (reviewer) |
 |---|---|
-| ahead | WP-103 A#medium (N#high) · WP-108a N#high (S#high) · WP-108b A#medium (N#high) |
-| 1 | WP-101a² A#high (O#medium) |
-| 2 | WP-101b² A#high (O#medium) · WP-101c² O#high (S#high) |
-| 3 | WP-102a² A#high (O#medium) · WP-102b² A#high (O#medium) · WP-108d O#high |
-| 4 | WP-102c² A#high (O#medium) · WP-104 O#high · WP-105 A#medium · WP-106a² A#xhigh (O#medium) |
-| 5 | WP-106b² A#xhigh (O#medium) · WP-107a² A#high (O#medium) · WP-107b² A#high (O#medium) · WP-107c² A#high (O#medium) |
-| 6 | WP-106c² A#xhigh (O#medium) · WP-110a O#high · WP-110c² N#high (S#high) · WP-111a O#high |
-| 7 | WP-109a A#medium · WP-110b² A#high (O#medium) · WP-111b O#high · WP-112² O#high (S#high) |
-| 8 | WP-108c A#high · WP-111c² A#high (O#medium) · WP-113a² O#high (S#high) · WP-114² O#high (S#high) |
-| 9 | WP-109b² A#high (O#medium) · WP-113b² O#high (S#high) · WP-115 N#high · WP-117a N#high |
-| 10 | WP-116a² O#high (S#high) · WP-117b N#high · WP-118a² O#high (S#high) |
-| 11 | WP-116b² A#high (O#medium) · WP-118b A#high |
-| 12 | WP-119 O#high (the data path, written mostly by A) · WP-120 A#high (the front ends, written mostly by O) |
-| 13 | WP-121: M, or H for a finding on the data path; the other vendor than the code's author; closure check by a run that fixed nothing |
-| 14 | WP-122 K#high |
+| ahead | WP-103 A#medium (Sonnet#high, merged) · WP-108a Sonnet#high (S#high, merged) · WP-108b A#medium (initial review Sonnet#high; closure S#high, merged) |
+| 1 | WP-101a² A#high (S#high) |
+| 2 | WP-101b² A#high (S#high) · WP-101c² A#high (S#high) |
+| 3 | WP-102a² A#high (S#high) · WP-102b² A#high (S#high) · WP-108d A#high |
+| 4 | WP-102c² A#high (S#high) · WP-104 A#high · WP-105 A#medium · WP-106a² A#xhigh (S#high) |
+| 5 | WP-106b² A#xhigh (S#high) · WP-107a² A#high (S#high) · WP-107b² A#high (S#high) · WP-107c² A#high (S#high) |
+| 6 | WP-106c² A#xhigh (S#high) · WP-110a A#high · WP-110c² A#medium (S#high) · WP-111a A#high |
+| 7 | WP-109a A#medium · WP-110b² A#high (S#high) · WP-111b A#high · WP-112² A#high (S#high) |
+| 8 | WP-108c A#high · WP-111c² A#high (S#high) · WP-113a² A#high (S#high) · WP-114² A#high (S#high) |
+| 9 | WP-109b² A#high (S#high) · WP-113b² A#high (S#high) · WP-115 A#medium · WP-117a A#medium |
+| 10 | WP-116a² A#high (S#high) · WP-117b A#medium · WP-118a² A#high (S#high) |
+| 11 | WP-116b² A#high (S#high) · WP-118b A#high |
+| 12 | WP-119 S#high (data path) · WP-120 S#high (front ends), in independent review sessions |
+| 13 | WP-121: M, or H for a finding on the data path; independent second reviews as above and a closure check by a run that fixed nothing |
+| 14 | WP-122 S#medium |
 
 Notes for M9 dispatch prompts:
 
 * Every prompt names the M9 rules of `PLAN.md` §4 and the conventions in `AGENTS.md`, the
   gates with `--locked`, and the package's row of "Final dispatch notes" in
   [`../review/m9-contract.md`](../review/m9-contract.md) ("Final check"), copied in.
+  For a tracker package, include its G-1…G-5 notes from the WP-100b section of that review:
+  todo eligibility on the projected tree, the node cap, native links and refresh, TUI
+  selection by id, and the T5-under-T1 fixture copy and progress assertions.
 * A package that reports a wrong declaration is not sent back to work around it: the
   orchestrator changes the contract and the skeleton, then the package continues.
 * The reviewer of a ² package gets the branch read-only, the contract sections and the
@@ -260,6 +257,11 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | Date | Decision |
 |---|---|
+| 2026-12-16 | **Merged locally:** WP-100b (`2b5a830`; independent D38 review on `main` at `6d2581d`) and WP-108b (`ccf2426`). At motion head `3556f0b`, Sol closed both remaining findings: 168 public-API cases, including 164 comparisons with Neovim and regression failures on the old code. Orchestrator: branch fmt/clippy/test/rustdoc passed (664 passed, 4 ignored); merged workspace fmt/clippy/test/rustdoc and pinned Rust 1.88 build passed (682 passed, 0 failed, 4 ignored). Clean worktrees removed; branches kept. WP-101a has the approved D38 declarations for core and both renderers in addition to its review fixes; WP-101b owns caller wiring and the children fragment. The graph and editor interfaces are not yet wired into the app. |
+| 2026-12-16 | WP-101a second review of `2c75bb8` (Sol#high): fix before merge. The skeleton author has S-1/S-2 (keep the v1.1 `ls --json` shape and prevent a valid labels event from panicking the old item page), S-3/S-4 (pass the label title style to the TUI panel and a zoned reference time to the activity timeline), and S-5 (adapter owners and private merge modules). For S-6 the skeleton adapter will carry the optional scalar rank and compare it for equality; WP-102a must retain the concurrent-edit regression when it enables typed ranks, and WP-106a must retain the scalar semantics. **Dispatch note for WP-111a and WP-115 (S-7):** keep selection rebuilding clock-free during `update`; do timed syntax highlighting in `draw` even when frame width stays the same. |
+| 2026-12-16 | WP-100b added D38 on `wp/100b`: `378b57f` is with an independent Sol reviewer on `review/100b`. The design shows at most eight child todos and an overflow link; zero local stages can still show parent/child navigation. Its motion-only follow-up `09814de` pins three Neovim examples. Sol's WP-108b closure at `f488fb2` verified register line identities, CRLF edits and the earlier word/column fixes, but found two failures: a counted `w` at the final empty line and `aw` on trailing blanks with no next word. Both are back with the Astra author. |
+| 2026-12-16 | Further checks on the merged WP-100/103/108a code on `main`: the locked workspace built with verified `rustc 1.88.0`, all seven `e2e_scenarios` passed, and the opt-in Chromium dashboard test passed at all six widths in light and dark, including the stale-draft and multi-tab checks. These results cover the merged baseline; WP-100b, WP-101a and WP-108b are still on their branches. |
+| 2026-12-16 | The owner requested OpenAI for all agents after two Claude runs returned 429. WP-100b resumed on Astra#high on `wp/100b` from `572dbfa`, including the in-progress `docs/DESIGN.md` edits. Sol#high took over the independent WP-101a review at `2c75bb8`. A separate Sol#high session is rechecking the WP-108b fixes at `f488fb2` (the author reports 662 tests passed, 4 ignored, and flags delete-specific `de` for the grammar). All three retain their original worktrees. |
 | 2026-12-14 | The owner asked for implementation without answering Q1–Q8 of `DESIGN.md` §12, so the defaults stated there are used. Q1 (stages are checklist steps) is the costly one to change later. |
 | 2026-12-14 | Q7: the Ticket Tracker's `AGENTS.md` is in a private repository and was not copied. `AGENTS.md` here was written for this project by the orchestrator, so WP-00 does not own it. |
 | 2026-12-15 | At the owner's request, use the OpenAI models above for resumed and future WPs and reviews. WP-00, WP-10 and WP-15 had already merged under the previous assignments. |
@@ -271,6 +273,8 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | 2026-12-15 | WP-85 owned the TUI snapshots but not the test sources that assert the frame, so its test gate could not pass. It was given `noted-tui/tests/{item,search_help,sync,todos,tree}.rs` and the PTY decoder of `noted/tests/e2e_scenarios.rs` for frame assertions and the `e` to `E` key only; behavioural assertions stay. |
 | 2026-12-15 | WP-87 stopped before writing anything: `architecture.rs::frame_sizes_and_styles` (WP-85) snapshots a whole Tree view, so the Tree redesign of §9 cannot pass it. WP-87 may regenerate the nine `architecture__frame_*.snap` files; the test source stays, and only the view body may differ in them, not the header, message or hint row. |
 | 2026-12-15 | WP-87 asked twice more and was given: the two Tree-row literals that `e2e_scenarios.rs` waits for, and one pure function in `noted-core`, `title_match_positions`, because `SearchHit` does not say which characters the fuzzy matcher chose and `nucleo-matcher` is a dependency of the core only. `search`, `SearchHit` and the ranking are unchanged; the atom is built by one function for both. |
+| 2026-12-16 | Three things at once. **(1) The owner confirmed the parent/child link idea** (asked with the question tool: "Mine: add it now"): a todo's stage graph links to its parent and child todos as link nodes, display and navigation only; the reading is §10 of [`m9-brief.md`](m9-brief.md). The contract's author (same session) writes it as D38 with Q14 on `wp/100b` (`.worktrees/wp-100b`, from `main` at `2b6ddfc`), together with the §5.6/§9 text after the motions review, and reports the skeleton delta. **(2) WP-108b reviewed** (`claude-sonnet-5-5#high`, against nvim 0.13 over about 27,600 cases, with mutations): no panic, clamps hold, cost linear, linewise deletions equal vim's in 304 cases; **merge after fixes** `M-1` … `M-11`: vim's exclusive rule at column 0, `dw` on a line's last word, empty lines as stops for `w`/`b`, objects on blanks, and thin tests (eleven mutations survived, one hung). Choices in brief §10; `Range.linewise: bool` becomes `lines: Option<(usize, usize)>`. Back with its builder (same session). **(3) WP-101a reported DONE** at `2c75bb8` (ten commits, 84 files, +1540 −167). Checked by the orchestrator: worktree clean; fmt, clippy, rustdoc ok; 684 passed, 0 failed, 4 ignored (677 on its base); `Cargo.lock` gains two dependency edges and nothing else; WP-103's and WP-108a/b's files unchanged; the one contract edit is `Theme::border_set(&self) -> Set<'_>`; 26 stub files, 57 adapter lines, 73 `todo!()`. As reported and not re-checked: the 1.88 build, the test-identity comparison (676 → 683 names), 72 page shots and the terminal frames. Its second review runs (`claude-opus-5-5#medium`, read-only, session `ses_d7fcc1646ffewYyr3pycMd215f`): completeness and exactness against §3 and §5, whether each body can be written from its signature, adapters and v1.1 bytes, test identity. Not merged. |
+| 2026-12-16 | **WP-101a** (skeleton: crates, modules and declarations) dispatched: `gpt-6.2-astra#high`, worktree `.worktrees/wp-101a`, branch `wp/101a`, session `ses_d7fefb42bffepwnVbfV0XTkFvH`; second review by `claude-opus-5-5#medium` before the merge. Its base is `main` (`587fbbd`) with `wp/108b` at `9fabbb3` merged into the branch (`8343830`), so that the skeleton finds `editor/motion.rs` in place as the plan wants; WP-108b is still with its reviewer, so `wp/108b` (with its fixes) is merged to `main` before `wp/101a` is, and WP-101a may not edit `motion.rs`. The prompt carries the reviewer's final notes for WP-101a, the test-identity comparison (669 before on `main`), the 1.88 build recipe, and the rule that §5 is changed only where an item cannot be declared as written. Risk taken: if the review of WP-108b changes a signature that a stub of the skeleton uses, the stub is adjusted at the merge. |
 | 2026-12-16 | Final check of the contract at `0a5b290` (same reviewer, static; `258b930` on `review/100`, copied to `main` as `144a04e`): **merge with the listed prompt notes**; `M9C-38` … `M9C-41` closed, no declaration or wave broken. **Merged** with `--no-ff`: WP-100 (`c5ef1b5`, `docs/DESIGN.md` 6,205 lines, `docs/PLAN.md` 1,760), WP-103 (`b0efeef`), WP-108a (`057ff63`). Gates on the union on `main`: fmt ok, clippy ok, rustdoc ok, 669 passed, 0 failed, 4 ignored; `Cargo.lock` as WP-103 left it. Not run on the union: the 1.88 build, the browser test, the end-to-end scenarios (WP-101a's Accept runs the 1.88 build). `AGENTS.md` now has the M9 conventions of `PLAN.md` in place of the M8 bullet; the M9 waves with a model per package are above. Worktrees `wp-100`, `wp-100-review`, `wp-103`, `wp-108a` removed, branches kept. The "Final dispatch notes" table of the review is the source of the per-package prompt notes. |
 | 2026-12-16 | WP-100 third, narrow round reported DONE on `wp/100` at `0a5b290` (14 commits after `a33427b`, +351 −163 over the two files; worktree clean; nothing built). As reported: `M9C-38` … `M9C-49` all fixed; for `M9C-40` the park is always kept and listed after a refused install; for `M9C-41` `noted init` is `Store::init` then `ops::board_init`, with one exact-byte check; `M9C-47` fixed differently (the notice reads the schema through the handle the command opened; `sync --dry-run` is not observed; WP-109a splits `cmd/init.rs` into `create` and `finish`); a self-anchored card is `Invalid` with key `rank`; §5.6 buffer and history aligned with `wp/108a`; waves unchanged by the author's script (40 packages, 14 waves, 48 pairs, no shared path). Orchestrator's check so far: only the two files changed; `set_columns` no longer appears as what `init` calls. `review/100` merged up to it (`44f2c3a`); the reviewer makes the final check of `M9C-38` … `M9C-41` and of the declarations this round touched. |
 | 2026-12-16 | Second closure check of the contract at `a33427b` (same reviewer, static; `9fecb94` on `review/100`, copied to `main`): no blocker. `M9C-24` … `M9C-37`: 9 closed, 5 partly closed; the twelve earlier remainders: 10 closed, 2 partly. New `M9C-38` … `M9C-49`: four major on the data path that must be fixed before WP-101a (a repeated `needs` has two required serializations; a second refused pull blames the server when the local marker was lowered; the cleanup after a refused install can delete the last copy of a parked draft; `noted init` is specified with two different results, `set_columns` in the brief and `board_init` in the contract), one major off the data path and seven minor that may go to package prompts. The reviewer's own wave audit holds (48 same-wave pairs, no shared path). The orchestrator confirmed `M9C-41` in the text. Choices are §9 of [`m9-brief.md`](m9-brief.md): 38, 39, 40 as proposed; for 41 `noted init` is `Store::init` plus `ops::board_init` with the defaults (changes §7: a new store looks like an upgraded one, label colours included); 42 … 49 are written into the contract where they are plain text. WP-100 went back to its author for these twelve only; after that the reviewer looks at the four data-path fixes and the contract is merged. |

@@ -450,3 +450,65 @@ The orchestrator's choices:
   packages named in the review.
 * **End.** After this round the reviewer looks at the four data-path fixes only. If they
   hold, the contract is merged; no further full check.
+
+## 10. Parent and child links in the stage graph; the motions review (2026-12-16)
+
+**The owner's idea, confirmed on 2026-12-16 ("Mine: add it now"):** "the todo DAG should link
+to parent/child tasks. I.e. if I'm the child of a parent, then there should be an arrow on
+both's DAGs pointing to said parent/child (don't duplicate the DAG). So this way we get a DAG
+of a DAG (so a DAG)..."
+
+The orchestrator's reading, for the contract (D38); the author settles the details and lists
+what stays open as Q14 with a default:
+
+* **Display and navigation only.** The links are derived from the tree, as the index has it.
+  Nothing is stored; no format, schema, merge, sync, op or lock changes; a link never makes a
+  stage wait.
+* **Which items.** The todo's direct parent, when that is a todo, and its direct children
+  that are todos. A linked todo is one **link node**: its title (cut to fit), its work state
+  and its progress; never its stages (no copy of the other graph).
+* **One edge, drawn in both graphs, in one direction:** from the child to the parent (the
+  child is a piece of the parent's work). In the child's graph the parent is a node after the
+  last layer; in the parent's graph the children are nodes before the first layer. The number
+  of drawn edges is bounded by the links, not by links times stages.
+* **Bounds.** Link nodes count towards `GRAPH_MAX_NODES`; at most a fixed number of children
+  are drawn (a new limit), then one "+N more" node that leads to the item's children.
+* **Pure layout.** `graph::layout` stays a pure function without store or index: it is given
+  what it needs about the links (whether there is a parent, how many children), and the front
+  ends put titles and states on the nodes from the index they already hold.
+* **When the graph shows.** Today the tracker is drawn when a stage has an effective need.
+  Default for Q14: it is also drawn when the todo has a link.
+* **Following a link.** Dashboard: the node is a plain link inside the `<svg>`, working
+  without JavaScript. TUI: the node can be selected in the graph and Enter goes to the item.
+  Both name the relation in text, not by position or colour alone.
+
+**The review of WP-108b** (motions, `9fabbb3`, compared with nvim 0.13 over about 27,600
+cases): no panic, no broken clamp, cost linear; "merge after the listed fixes" (M-1 … M-11).
+Choices:
+
+* M-1, M-2, M-3: fixed in `motion.rs` as vim does it (an exclusive motion that ends at column
+  0; `dw` on the last word of a line does not join lines; an empty line is a stop for `w` and
+  `b`).
+  At the `t` in `head\ntail\n`, `dw` takes `tail` characterwise; `d2w` and `y2w`
+  reach the final empty line and select the line `tail` linewise.
+* M-4: `cw` is the grammar's (WP-108c). On a non-blank the current word's end counts as
+  the first end even if the cursor is already on it. At `a` in `a b cc dd`, `cwX<Esc>`
+  leaves `X b cc dd`, while `c2wX<Esc>` and `ceX<Esc>` leave `X cc dd` (Neovim 0.13).
+  On a blank, use the ordinary counted `w` operator range.
+* M-5: `iw` on blanks is the run of blanks; `aw` on blanks is the blanks and the next word;
+  `aw` from blanks stops at an intervening empty line; without a next word or an empty-line
+  stop it leaves both text and register unchanged. `aw` on a last word without following
+  blanks takes the blanks before it; on an empty line both objects are `None`, which is a
+  no-op. `ip` on a blank line is the run of blank lines. A blank
+  line is an empty or whitespace-only line, as Markdown has it: a recorded difference from
+  vim, which takes only empty lines.
+* M-8: counts clamp (recorded). An operator with `j` or `k` that cannot move (`dj` on the
+  last line, `dk` on the first) does nothing: the grammar's rule (WP-108c).
+* M-7, M-9, M-10, M-11: kept and recorded (no forward search for `i(`; overlapping search
+  matches count; the cell chosen inside a tab; `display_col` is linear in the line).
+* A linewise range names its lines: `Range { from, to, lines: Option<(usize, usize)> }`
+  replaces `linewise: bool` (with `Range::linewise()`), because the two byte forms of a
+  linewise deletion at the end of the text cannot be told apart, and the register needs the
+  lines.
+* Widths are per character (`unicode-width` of each `char`), in `motion.rs` and in the editor
+  widget alike (WP-116a), so that the wanted column does not drift.

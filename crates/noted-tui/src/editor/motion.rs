@@ -40,8 +40,15 @@ pub struct Range {
     pub from: Pos,
     /// First position after the edit.
     pub to: Pos,
+    /// First and last selected logical lines, inclusive, for a linewise operator.
+    pub lines: Option<(usize, usize)>,
+}
+
+impl Range {
     /// Whether the operator addresses complete logical lines.
-    pub linewise: bool,
+    pub fn linewise(&self) -> bool {
+        self.lines.is_some()
+    }
 }
 
 fn pos(line: usize, col: usize) -> Pos {
@@ -141,7 +148,16 @@ fn skip(b: &Buffer, mut p: Pos, step: Step, kind: Class) -> Pos {
 fn word(b: &Buffer, at: Pos, m: Motion) -> Pos {
     match m {
         Motion::WordBack => {
-            let p = skip(b, at, backward, Class::Blank);
+            let mut p = at;
+            while let Some((c, prev)) = backward(b, p) {
+                if !c.is_whitespace() {
+                    break;
+                }
+                p = prev;
+                if b.line(p.line).is_empty() {
+                    return p;
+                }
+            }
             backward(b, p).map_or(p, |(c, _)| skip(b, p, backward, class(c)))
         }
         Motion::WordEnd => {
@@ -154,8 +170,22 @@ fn word(b: &Buffer, at: Pos, m: Motion) -> Pos {
                 .map_or(p, |(_, end)| end)
         }
         _ => {
-            let p = forward(b, at).map_or(at, |(c, _)| skip(b, at, forward, class(c)));
-            skip(b, p, forward, Class::Blank)
+            let Some((c, mut p)) = forward(b, at) else {
+                return at;
+            };
+            if class(c) != Class::Blank {
+                p = skip(b, p, forward, class(c));
+            }
+            while !b.line(p.line).is_empty() {
+                let Some((c, next)) = forward(b, p) else {
+                    break;
+                };
+                if !c.is_whitespace() {
+                    break;
+                }
+                p = next;
+            }
+            p
         }
     }
 }
@@ -301,7 +331,7 @@ fn lines(b: &Buffer, first: usize, last: usize) -> Range {
     Range {
         from,
         to,
-        linewise: true,
+        lines: Some((first, last)),
     }
 }
 
@@ -314,22 +344,53 @@ pub fn range(
     search: Option<&str>,
 ) -> Range {
     let at = buffer.clamp(at);
-    let dest = self::motion(buffer, at, motion, count, search);
+    let dest = if motion == Motion::WordNext {
+        let mut start = at;
+        let mut end = at;
+        for _ in 0..count.max(1) {
+            start = end;
+            let next = word(buffer, end, motion);
+            if next == end {
+                break;
+            }
+            end = next;
+        }
+        if end.line > start.line {
+            if buffer.line(start.line).is_empty() {
+                pos(start.line + 1, 0)
+            } else {
+                pos(start.line, buffer.line(start.line).len())
+            }
+        } else {
+            end
+        }
+    } else {
+        self::motion(buffer, at, motion, count, search)
+    };
     let from = at.min(dest);
     let mut to = at.max(dest);
     match motion {
         Motion::Up | Motion::Down | Motion::FirstLine | Motion::LastLine | Motion::Line(_) => {
             return lines(buffer, from.line, to.line);
         }
-        Motion::WordEnd if to.col < buffer.line(to.line).len() => {
-            to = forward(buffer, to).map_or(to, |(_, p)| p);
+        Motion::WordEnd | Motion::LineEnd => {
+            if motion == Motion::WordEnd && to.col < buffer.line(to.line).len() {
+                to = forward(buffer, to).map_or(to, |(_, p)| p);
+            }
+        }
+        _ if from.line < to.line && to.col == 0 => {
+            let last = to.line - 1;
+            if buffer.line(from.line)[..from.col].trim().is_empty() {
+                return lines(buffer, from.line, last);
+            }
+            to = pos(last, buffer.line(last).len());
         }
         _ => {}
     }
     Range {
         from,
         to,
-        linewise: false,
+        lines: None,
     }
 }
 
@@ -337,20 +398,29 @@ fn paren(b: &Buffer, at: Pos) -> Option<(Pos, Pos)> {
     let mut p = at;
     let mut depth = 0usize;
     if !matches!(forward(b, p), Some(('(', _))) {
-        loop {
+        let mut found = false;
+        for _ in 0..b.len() {
             let (c, prev) = backward(b, p)?;
             p = prev;
             match c {
-                '(' if depth == 0 => break,
+                '(' if depth == 0 => {
+                    found = true;
+                    break;
+                }
                 '(' => depth -= 1,
                 ')' => depth += 1,
                 _ => {}
             }
         }
+        if !found {
+            return None;
+        }
     }
-    let (_, from) = forward(b, p)?;
+    let ('(', from) = forward(b, p)? else {
+        return None;
+    };
     p = from;
-    loop {
+    for _ in 0..b.len() {
         let (c, next) = forward(b, p)?;
         match c {
             ')' if depth == 0 => return Some((from, p)),
@@ -360,6 +430,7 @@ fn paren(b: &Buffer, at: Pos) -> Option<(Pos, Pos)> {
         }
         p = next;
     }
+    None
 }
 
 fn quote(text: &str, col: usize, delimiter: char) -> Option<(usize, usize)> {
@@ -390,15 +461,24 @@ pub fn object(buffer: &Buffer, at: Pos, object: TextObject) -> Option<Range> {
     let (from, to) = match object {
         TextObject::InnerWord | TextObject::AWord => {
             let kind = class(text[at.col..].chars().next()?);
-            if kind == Class::Blank {
-                return None;
-            }
-            let from = skip(buffer, at, backward, kind);
-            let mut to = skip(buffer, at, forward, kind);
+            let mut left = text[..at.col].trim_end_matches(|c| class(c) == kind).len();
+            let rest = text[at.col..].trim_start_matches(|c| class(c) == kind);
+            let mut end = pos(at.line, text.len() - rest.len());
             if object == TextObject::AWord {
-                to.col += text[to.col..].len() - text[to.col..].trim_start().len();
+                if kind == Class::Blank {
+                    end = word(buffer, at, Motion::WordNext);
+                    if let Some(c) = buffer.line(end.line)[end.col..].chars().next() {
+                        end = skip(buffer, end, forward, class(c));
+                    } else if !buffer.line(end.line).is_empty() {
+                        return None;
+                    }
+                } else if rest.starts_with(char::is_whitespace) {
+                    end.col = text.len() - rest.trim_start().len();
+                } else {
+                    left = text[..left].trim_end().len();
+                }
             }
-            (from, to)
+            (pos(at.line, left), end)
         }
         TextObject::InnerQuote(c) => {
             let (left, right) = quote(text, at.col, c)?;
@@ -406,15 +486,14 @@ pub fn object(buffer: &Buffer, at: Pos, object: TextObject) -> Option<Range> {
         }
         TextObject::InnerParen => paren(buffer, at)?,
         TextObject::InnerParagraph => {
-            if text.trim().is_empty() {
-                return None;
-            }
+            let blank = text.trim().is_empty();
             let mut first = at.line;
             let mut last = at.line;
-            while first > 0 && !buffer.line(first - 1).trim().is_empty() {
+            while first > 0 && buffer.line(first - 1).trim().is_empty() == blank {
                 first -= 1;
             }
-            while last + 1 < buffer.line_count() && !buffer.line(last + 1).trim().is_empty() {
+            while last + 1 < buffer.line_count() && buffer.line(last + 1).trim().is_empty() == blank
+            {
                 last += 1;
             }
             return Some(lines(buffer, first, last));
@@ -423,7 +502,7 @@ pub fn object(buffer: &Buffer, at: Pos, object: TextObject) -> Option<Range> {
     Some(Range {
         from,
         to,
-        linewise: false,
+        lines: None,
     })
 }
 #[cfg(test)]
@@ -432,6 +511,51 @@ mod tests {
     use super::Motion::*;
     use super::TextObject::*;
     use super::*;
+
+    #[test]
+    fn a_word_needs_a_word_or_empty_line_stop() {
+        for (text, expected) in [
+            ("a  ", None),
+            ("a  \n  ", None),
+            ("a  \n", Some("  \n")),
+            ("a  \n  b c", Some("  \n  b")),
+        ] {
+            let b = Buffer::new(text);
+            let selected = object(&b, pos(0, 1), AWord).map(|r| {
+                assert_eq!(r.lines, None);
+                b.slice(r.from, r.to)
+            });
+            assert_eq!(selected.as_deref(), expected);
+            let blanks = object(&b, pos(0, 1), InnerWord).unwrap();
+            assert_eq!(b.slice(blanks.from, blanks.to), "  ");
+            let word = object(&b, pos(0, 0), AWord).unwrap();
+            assert_eq!(b.slice(word.from, word.to), "a  ");
+        }
+    }
+
+    #[test]
+    fn counted_word_at_final_empty_line() {
+        for sep in ["\n", "\r\n"] {
+            for (col, count, selected, remaining) in [
+                (2, 1, None, vec!["head", "  ", ""]),
+                (2, 2, Some((1, 1)), vec!["head", ""]),
+                (2, 1000, Some((1, 1)), vec!["head", ""]),
+                (3, usize::MAX, None, vec!["head", "  t", ""]),
+            ] {
+                let mut b = Buffer::new(&["head", "  tail", ""].join(sep));
+                let r = range(&b, pos(1, col), WordNext, count, None);
+                assert_eq!(r.lines, selected);
+                if let Some((first, last)) = r.lines {
+                    assert_eq!(
+                        (first..=last).map(|i| b.line(i)).collect::<Vec<_>>(),
+                        ["  tail"]
+                    );
+                }
+                b.replace(r.from, r.to, "");
+                assert_eq!(b.text(), remaining.join(sep));
+            }
+        }
+    }
 
     #[test]
     fn motion_table() {
@@ -457,6 +581,102 @@ mod tests {
         ] {
             assert_eq!(motion(&b, p, m, count, Some("x")), end, "{m:?}");
         }
+    }
+
+    #[test]
+    fn motion_boundaries() {
+        for (text, p, m, n, want) in [
+            ("abc\nx", pos(0, 2), Up, 5, pos(0, 2)),
+            ("x\nabc", pos(1, 2), Down, 5, pos(1, 2)),
+            ("abc\nx", pos(0, 0), LineEnd, 100, pos(1, 1)),
+            ("界🙂z", pos(0, 0), Right, 2, pos(0, 7)),
+            ("\tX\n界界Y", pos(0, 1), Down, 1, pos(1, 6)),
+            ("\tX\n界界Y", pos(1, 3), Up, 1, pos(0, 0)),
+            ("foo\nbar", pos(1, 0), WordBack, 1, pos(0, 0)),
+            ("foo\n\nbar", pos(2, 0), WordBack, 1, pos(1, 0)),
+            ("foo\n\nbar", pos(0, 0), WordNext, 1, pos(1, 0)),
+            ("foo\n\nbar", pos(0, 0), WordNext, 2, pos(2, 0)),
+            ("foo\n\nbar", pos(0, 2), WordEnd, 1, pos(2, 2)),
+            ("foo", pos(0, 0), WordBack, 100, pos(0, 0)),
+            ("z x\ny", pos(0, 0), SearchNext, 1, pos(0, 0)),
+        ] {
+            assert_eq!(
+                motion(&Buffer::new(text), p, m, n, Some("x\ny")),
+                want,
+                "{m:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn word_and_search_operator_edges() {
+        for (text, p, m, n, removed, selected) in [
+            ("foo bar\nbaz qux\n", pos(0, 4), WordNext, 1, "bar", None),
+            (
+                "foo bar\nbaz qux\n",
+                pos(0, 0),
+                WordNext,
+                2,
+                "foo bar",
+                None,
+            ),
+            ("a\n", pos(0, 0), WordNext, 1, "a", None),
+            ("a\n\n  b", pos(1, 0), WordNext, 1, "\n", Some((1, 1))),
+            ("a  b", pos(0, 1), WordNext, 1, "  ", None),
+            ("a  \nb", pos(0, 1), WordNext, 1, "  ", None),
+            ("a\nb\n", pos(1, 0), WordBack, 1, "a\n", Some((0, 0))),
+            ("a\nb\n", pos(1, 0), WordEnd, 1, "b\n", None),
+            ("ab\nc d", pos(0, 1), WordEnd, 1, "b\nc", None),
+            ("a界", pos(0, 0), WordEnd, 1, "a界", None),
+            ("a\nbc", pos(0, 1), WordEnd, 1, "\nbc", None),
+            ("a", pos(0, 1), WordEnd, 1, "", None),
+            (" abc\nx", pos(0, 2), SearchNext, 1, "bc", None),
+            (" abc\nx", pos(0, 1), SearchNext, 1, " abc\n", Some((0, 0))),
+            (" ax\ny", pos(1, 0), SearchPrev, 1, "x", None),
+        ] {
+            let b = Buffer::new(text);
+            let r = range(&b, p, m, n, Some("x"));
+            assert_eq!(
+                (b.slice(r.from, r.to), r.lines),
+                (removed.to_owned(), selected),
+                "{text:?} {m:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn linewise_bounds_name_the_deleted_lines() {
+        for sep in ["\n", "\r\n"] {
+            for n in [1, 2, 5] {
+                for final_break in [false, true] {
+                    let mut contents = vec!["x"; n];
+                    if final_break {
+                        *contents.last_mut().unwrap() = "";
+                    }
+                    let text = contents.join(sep);
+                    for at in 0..n {
+                        for (m, first, last) in [
+                            (FirstLine, 0, at),
+                            (LastLine, at, n - 1),
+                            (Line(at + 1), at, at),
+                        ] {
+                            let mut b = Buffer::new(&text);
+                            let r = range(&b, pos(at, 0), m, 1, None);
+                            assert_eq!(r.lines, Some((first, last)));
+                            let mut expected = contents.clone();
+                            expected.drain(first..=last);
+                            b.replace(r.from, r.to, "");
+                            assert_eq!(b.text(), expected.join(sep));
+                        }
+                    }
+                }
+            }
+        }
+        let b = Buffer::new("\na");
+        let all = range(&b, pos(0, 0), LastLine, 1, None);
+        let last = range(&b, pos(1, 0), LastLine, 1, None);
+        assert_eq!((all.from, all.to), (last.from, last.to));
+        assert_ne!(all.lines, last.lines);
     }
 
     #[test]
@@ -495,16 +715,16 @@ mod tests {
             (Left, pos(0, 3), 2, "é ", false),
             (Right, pos(0, 0), 2, "é ", false),
             (LineEnd, pos(0, 3), 2, "ab c\nd", false),
-            (SearchNext, pos(0, 0), 1, "é ab c\n", false),
-            (SearchPrev, pos(2, 0), 1, "d\n", false),
+            (SearchNext, pos(0, 0), 1, "é ab c\n", true),
+            (SearchPrev, pos(2, 0), 1, "d\n", true),
             (Line(2), pos(0, 3), 1, "é ab c\nd\n", true),
             (Up, pos(2, 0), 1, "d\ne\n", true),
             (Down, pos(1, 0), 1, "d\ne\n", true),
-            (WordNext, pos(0, 0), 1000, "é ab c\nd\ne\n", false),
+            (WordNext, pos(0, 0), 1000, "é ab c\nd\ne\n", true),
         ] {
             let r = range(&b, p, m, n, Some("d"));
             assert_eq!(
-                (b.slice(r.from, r.to), r.linewise),
+                (b.slice(r.from, r.to), r.linewise()),
                 (text.to_owned(), linewise),
                 "{m:?}"
             );
@@ -524,7 +744,10 @@ mod tests {
         ] {
             let mut b = Buffer::new(text);
             let r = range(&b, pos(first, 0), Line(first + count), 1, None);
-            assert!(r.linewise);
+            assert_eq!(
+                r.lines,
+                Some((first, (first + count - 1).min(b.end().line)))
+            );
             assert_eq!(b.slice(r.from, r.to), removed);
             b.replace(r.from, r.to, "");
             assert_eq!(b.text(), left);
@@ -566,7 +789,25 @@ mod tests {
         for (text, p, o, expected) in [
             (" é_4!!  b", pos(0, 2), InnerWord, Some("é_4")),
             ("é!!  b", pos(0, 3), AWord, Some("!!  ")),
-            ("a b", pos(0, 1), InnerWord, None),
+            ("a b", pos(0, 1), InnerWord, Some(" ")),
+            ("a  b", pos(0, 2), InnerWord, Some("  ")),
+            ("a  b", pos(0, 2), AWord, Some("  b")),
+            ("a  \n  b c", pos(0, 1), AWord, Some("  \n  b")),
+            ("a  \n\nb", pos(0, 1), AWord, Some("  \n")),
+            ("foo bar", pos(0, 4), AWord, Some(" bar")),
+            ("", pos(0, 0), InnerWord, None),
+            ("xax", pos(0, 1), InnerQuote('x'), None),
+            (r#""\\""#, pos(0, 2), InnerQuote('"'), Some(r"\\")),
+            (")(", pos(0, 0), InnerParen, None),
+            (")(", pos(0, 1), InnerParen, None),
+            ("())", pos(0, 2), InnerParen, None),
+            ("x (a)", pos(0, 0), InnerParen, None),
+            (
+                "a\n  \n\t\n\nb",
+                pos(3, 0),
+                InnerParagraph,
+                Some("  \n\t\n\n"),
+            ),
             ("a\n", pos(1, 0), AWord, None),
             ("\"a\\\"b\"", pos(0, 2), InnerQuote('"'), Some("a\\\"b")),
             ("''", pos(0, 1), InnerQuote('\''), Some("")),
@@ -576,7 +817,7 @@ mod tests {
             ("(a(é)\nb)", pos(1, 0), InnerParen, Some("a(é)\nb")),
             ("(a", pos(0, 1), InnerParen, None),
             ("\na\nb\n\t", pos(2, 0), InnerParagraph, Some("a\nb\n")),
-            ("a\n \n", pos(1, 0), InnerParagraph, None),
+            ("a\n \n", pos(1, 0), InnerParagraph, Some("\n \n")),
         ] {
             let b = Buffer::new(text);
             let result = object(&b, p, o);
@@ -586,7 +827,7 @@ mod tests {
                 "{text:?} {o:?}"
             );
             if let Some(r) = result {
-                assert_eq!(r.linewise, o == InnerParagraph);
+                assert_eq!(r.linewise(), o == InnerParagraph);
             }
         }
     }
