@@ -24,13 +24,7 @@ impl DocState {
     }
     /// Highlight Markdown or the contents of the currently open fence.
     pub fn line(&mut self, line: &str) -> Vec<Span> {
-        if self.markdown.failed()
-            || self
-                .fence
-                .as_ref()
-                .and_then(|f| f.code.as_ref())
-                .is_some_and(LineState::failed)
-        {
+        if self.markdown.failed() {
             return uniform(line.len(), TokenKind::Plain);
         }
         let text = line.strip_suffix('\r').unwrap_or(line);
@@ -123,5 +117,33 @@ fn skip_list_marker(content: &str) -> &str {
         rest.trim_start_matches(' ')
     } else {
         content
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grammar_failure_is_local_to_its_fence() {
+        let mut doc = DocState::new(32);
+        doc.line("```rust");
+        doc.fence
+            .as_mut()
+            .unwrap()
+            .code
+            .as_mut()
+            .unwrap()
+            .simulate_failure();
+        assert_eq!(doc.line("fn x() {}"), uniform(9, TokenKind::Plain));
+        assert_eq!(doc.line("```"), uniform(3, TokenKind::Mark));
+        assert!(
+            doc.line("# heading")
+                .iter()
+                .any(|s| s.kind == TokenKind::Heading)
+        );
+        doc.markdown.simulate_failure();
+        assert_eq!(doc.line("```rust"), uniform(7, TokenKind::Plain));
+        assert!(doc.fence.is_none());
     }
 }

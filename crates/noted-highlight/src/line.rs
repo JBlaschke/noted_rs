@@ -30,6 +30,11 @@ impl LineState {
         }
         uniform(line.len(), TokenKind::Plain)
     }
+    #[cfg(test)]
+    pub(crate) fn simulate_failure(&mut self) {
+        self.parser = None;
+    }
+
     pub(crate) fn failed(&self) -> bool {
         self.parser.is_none()
     }
