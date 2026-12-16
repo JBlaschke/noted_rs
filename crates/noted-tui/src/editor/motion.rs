@@ -348,11 +348,11 @@ pub fn range(
         let mut start = at;
         let mut end = at;
         for _ in 0..count.max(1) {
+            start = end;
             let next = word(buffer, end, motion);
             if next == end {
                 break;
             }
-            start = end;
             end = next;
         }
         if end.line > start.line {
@@ -509,6 +509,30 @@ mod tests {
     use super::Motion::*;
     use super::TextObject::*;
     use super::*;
+
+    #[test]
+    fn counted_word_at_final_empty_line() {
+        for sep in ["\n", "\r\n"] {
+            for (col, count, selected, remaining) in [
+                (2, 1, None, vec!["head", "  ", ""]),
+                (2, 2, Some((1, 1)), vec!["head", ""]),
+                (2, 1000, Some((1, 1)), vec!["head", ""]),
+                (3, usize::MAX, None, vec!["head", "  t", ""]),
+            ] {
+                let mut b = Buffer::new(&["head", "  tail", ""].join(sep));
+                let r = range(&b, pos(1, col), WordNext, count, None);
+                assert_eq!(r.lines, selected);
+                if let Some((first, last)) = r.lines {
+                    assert_eq!(
+                        (first..=last).map(|i| b.line(i)).collect::<Vec<_>>(),
+                        ["  tail"]
+                    );
+                }
+                b.replace(r.from, r.to, "");
+                assert_eq!(b.text(), remaining.join(sep));
+            }
+        }
+    }
 
     #[test]
     fn motion_table() {
@@ -673,7 +697,7 @@ mod tests {
             (Line(2), pos(0, 3), 1, "é ab c\nd\n", true),
             (Up, pos(2, 0), 1, "d\ne\n", true),
             (Down, pos(1, 0), 1, "d\ne\n", true),
-            (WordNext, pos(0, 0), 1000, "é ab c\nd\ne", false),
+            (WordNext, pos(0, 0), 1000, "é ab c\nd\ne\n", true),
         ] {
             let r = range(&b, p, m, n, Some("d"));
             assert_eq!(
