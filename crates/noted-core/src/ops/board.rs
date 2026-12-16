@@ -321,13 +321,14 @@ impl InitScan {
                 Err(StoreError::TooLarge { .. }) => continue,
                 Err(e) => return Err(e),
             };
+            let file_id = path.item_id();
+            scan.versions.insert(path, hash);
             let Ok(item) = Item::parse(&bytes) else {
                 continue;
             };
-            if path.item_id() != Some(item.id) {
+            if file_id != Some(item.id) {
                 continue;
             }
-            scan.versions.insert(path, hash);
             if item.kind == Kind::Todo
                 && let Some(todo) = &item.todo
             {
@@ -597,6 +598,81 @@ mod tests {
             matches!(commit(&store,Some(head),docs,Some(&marker),"board"), Err(StoreError::Stale{path:p,current:Some(h)}) if p==path && h==Hash::of(&bytes))
         );
         assert_eq!(store.preview_snapshot().unwrap(), before);
+    }
+
+    #[test]
+    fn repair_of_an_unprojected_parent_replans_lost_child_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "test").unwrap();
+        let (parent, _) = create_item(
+            &store,
+            &Index::default(),
+            NewItem {
+                title: "parent".into(),
+                ..Default::default()
+            },
+            "setup",
+        )
+        .unwrap();
+        let (child, _) = create_item(
+            &store,
+            &Index::build(&store).unwrap(),
+            NewItem {
+                kind: Kind::Todo,
+                title: "child".into(),
+                place: Placement::Last(Some(parent)),
+                ..Default::default()
+            },
+            "setup",
+        )
+        .unwrap();
+        let other = card(&store, "other root");
+        let path = DocPath::item(&parent);
+        let file = store.dir().join(path.as_str());
+        let (valid, parent_hash) = store.read(&path).unwrap().unwrap();
+        let (cfg, marker, hash) = checked_config(&store, Expect::Any).unwrap();
+        let head = store.plan_head().unwrap();
+        for bad in [
+            b"broken".to_vec(),
+            load_item(&store, &other).unwrap().0.to_bytes(),
+        ] {
+            std::fs::write(&file, bad).unwrap();
+            let docs = plan_init(&store, cfg.clone(), hash, "board").unwrap();
+            let order: Vec<_> = docs
+                .iter()
+                .filter(|d| matches!(d.action, BatchAction::Write(_)))
+                .filter_map(|d| d.path.item_id().filter(|id| d.path == DocPath::item(id)))
+                .collect();
+            assert_eq!(order, [other, child]);
+            std::fs::write(&file, &valid).unwrap();
+            let before = store.preview_snapshot().unwrap();
+            assert_eq!(before.head, head);
+            assert!(
+                matches!(commit(&store,Some(head),docs,Some(&marker),"board"),Err(StoreError::Stale{path:p,current:Some(h)}) if p==path && h==parent_hash)
+            );
+            assert_eq!(store.preview_snapshot().unwrap(), before);
+        }
+        let changes = board_init(&store, &hash, "board").unwrap();
+        assert_eq!(
+            changes.into_iter().map(|c| c.path).collect::<Vec<_>>(),
+            [
+                DocPath::config(),
+                DocPath::item(&child),
+                DocPath::events(&child),
+                DocPath::item(&other),
+                DocPath::events(&other)
+            ]
+        );
+        let rank = |id| {
+            load_item(&store, &id)
+                .unwrap()
+                .0
+                .todo
+                .unwrap()
+                .rank
+                .unwrap()
+        };
+        assert!(rank(child) < rank(other));
     }
 
     #[test]

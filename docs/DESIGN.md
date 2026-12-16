@@ -2282,7 +2282,9 @@ raise are added there once, for every op that goes through it.
     cancelled and carries no column label gets the label of its `WorkState` (`todo`, `doing`,
     `blocked`, `done`) when that label is a column, and a rank after the last rank of any card
     in that column, open or closed, in tree order (one `labels` event each). A cancelled todo has no such state: it stays in
-    Unsorted, in its closed half. Run twice, the second run writes nothing.
+    Unsorted, in its closed half. The batch checks every item path whose hash the scan read,
+    even if its bytes did not parse or its id did not match the filename: a repair can
+    change the tree order. Run twice, the second run writes nothing.
 * `edit_workflow` loads the workflow, resolves each `StageKey` in it (an `Id` that is not
   there, or a `Row` out of range, gives `Stale` for the workflow), changes, checks (§4.4) and
   saves it under `expect`; existing todos do not change (D8). `SetNeeds` first gives every
