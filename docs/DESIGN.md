@@ -235,9 +235,10 @@ minified). A test in `noted-server` (no Node) checks the hashes of `bundle.sha25
 files, that every version in `package.json` is exact, that `THIRD_PARTY_NOTICES` names every
 package of `package-lock.json` and the two-face data, that `editor.js` is at most 1,100,000
 bytes. That the compressed files hold the same bytes as `editor.js` is shown by `refresh.sh
---check`, which compresses again; the Rust test needs no decompressor. CI has a second workflow, `.github/workflows/web-editor.yml`, run only when
-`tools/web-editor/**`, the `editor.js*` assets or `THIRD_PARTY_NOTICES` change: it installs the
-Node version named in `package.json` (`engines`) and runs `refresh.sh --check`.
+--check`, which compresses again; the Rust test needs no decompressor. CI has a second
+workflow, `.github/workflows/web-editor.yml`, run only when `tools/web-editor/**`, the
+`editor.js*` assets or `THIRD_PARTY_NOTICES` change: it installs the Node version named in
+`package.json` (`engines`) and runs `refresh.sh --check`.
 
 Dependency direction: `noted-core` ← `noted-sync`, `noted-archive` ← `noted-server`, `noted-tui` ←
 `noted`. Nothing depends on a crate to its right. **Changed (v1.2):** `noted-highlight` depends
@@ -708,8 +709,8 @@ vim   = true            # v1.2: vim keys in the TUI editor (D34); default true
 User-wide defaults live in `<config dir>/noted/config.toml` (`default_store`, `[ui]`).
 Precedence: flag > environment (`NOTED_STORE`, `NOTED_CONFIG`) > `.noted/local.toml` > user
 config > built-in default. **Changed (v1.2):** `[ui] vim` follows the same order (there is no
-flag); the browser keeps its own choices (D35). Store discovery: `--store`, `NOTED_STORE`, the nearest ancestor of
-the working directory that holds a `noted.toml`, then `default_store`.
+flag); the browser keeps its own choices (D35). Store discovery: `--store`, `NOTED_STORE`, the
+nearest ancestor of the working directory that holds a `noted.toml`, then `default_store`.
 
 ### 4.6 JSON files
 
@@ -753,7 +754,10 @@ file is an empty log. A v1.1 binary skips `labels` events, so they need no new s
 * **Versions.** `config::SCHEMA` becomes 2; a v1.2 binary reads stores of schema 1 and 2
   (`config::MIN_SCHEMA = 1`). The sync protocol stays 1 (`proto::PROTOCOL`) and `/api/v1` does
   not change. `proto::Info` gains `max_schema`, the highest schema the server's binary reads
-  (`#[serde(default)]`, read as 1 when absent).
+  (`#[serde(default)]`, read as 1 when absent). `config::SCHEMA` is the schema of
+  `noted.toml` alone: a blob description keeps `"schema":1` (§4.6) and the files under
+  `.noted/` keep theirs, so the archiver writes 1 and `BlobMeta::parse` accepts 1 where v1.1
+  used `config::SCHEMA` for both; no byte changes.
 * **Nothing is rewritten on open.** Opening, reconcile, indexing, reading, `doctor` without a
   fix, rendering a page and syncing never change a file to raise the schema or to add the new
   keys. A file changes only when an op changes it, and then it is written in the schema 2
@@ -1092,7 +1096,8 @@ pub const DEFAULT_COLUMNS: [&str; 4] = ["todo", "doing", "blocked", "done"];
 pub fn default_labels() -> Vec<(String, LabelDef)>;       // the four definitions of §4.5, by name
 
 // config.rs
-pub const SCHEMA: u32 = 2;                // was 1
+pub const SCHEMA: u32 = 2;                // was 1; WP-101 leaves it at 1, WP-102 raises it
+                                          // together with every use (§4.7, §7.2 step 1)
 pub const MIN_SCHEMA: u32 = 1;            // the oldest schema this binary reads
 pub struct StoreConfig { .., pub board: BoardConfig,
                          pub labels: std::collections::BTreeMap<String, LabelDef> }
@@ -4081,10 +4086,10 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
   * **Undo.** After a move the board shows "Moved TITLE to COLUMN" with "Undo", a form that
     posts the card back: `column` = `from`, `slot=rank`, `rank` = `was`, the card's hash as
     the page shows it, and `next` without the three move fields. It is shown when `moved` names
-    a card on the board; a stale undo is a 409 like any move. Undo restores the column the card was drawn in
-    and its rank; a second column label that the card carried before the move (D21) is not
-    restored. Without JavaScript the move's redirect carries `moved`, `from` and `was`; with it,
-    `app.js` builds the same message from `CardAnswer` (§10.3).
+    a card on the board; a stale undo is a 409 like any move. Undo restores the column the
+    card was drawn in and its rank; a second column label that the card carried before the
+    move (D21) is not restored. Without JavaScript the move's redirect carries `moved`, `from`
+    and `was`; with it, `app.js` builds the same message from `CardAnswer` (§10.3).
   * The order within a column is the rank (D31); the page says nothing else about it. Due dates
     no longer order the columns.
   * From 900 px the columns are side by side, each 272 px wide, in a region that scrolls
@@ -4541,8 +4546,8 @@ changes.
   * `noted-server`: `tests/board.rs` (columns by label, no card button, the moves),
     `tests/tree_items.rs` (pills, the item page's sections and sidebar),
     `tests/todos_workflows.rs` (the workflow form with `stage_id`; WP-101 moves the tests of the
-    four stage handlers unchanged to a new `tests/stages.rs`, beside their new module), `tests/render.rs` (highlighted code), `tests/browser.mjs` and
-    `tests/shots.mjs`.
+    four stage handlers unchanged to a new `tests/stages.rs`, beside their new module),
+    `tests/render.rs` (highlighted code), `tests/browser.mjs` and `tests/shots.mjs`.
   * `noted-core` and the rest: `BoardState` becomes `WorkState` (WP-101), with no other change.
 
 ---------------------------------------------------------------------------------------------------
