@@ -774,8 +774,8 @@ replace the three rules of M8 for every WP of this milestone:
   header names what it builds on; the wave there is when it runs. WP-103 and WP-108a were
   started ahead of the skeleton from the contract at `c98f404` and are merged before WP-101a
   (WP-108b may join them, see its entry). Then the skeleton runs; then the core (WP-102a …
-  WP-107c), with the rest of the pure TUI editor core (WP-108b … WP-108d) beside it; then the
-  front ends.
+  WP-107c but WP-106c), with the rest of the pure TUI editor core (WP-108b … WP-108d) beside
+  it; then the front ends, with WP-106c, which no front end needs, beside the first of them.
 
 A WP marked **second review** touches stored data, the sync protocol, authentication, what a
 signed-in browser runs, or the mapping of a front end's requests to ops and their
@@ -1328,8 +1328,9 @@ core (WP-102a … WP-107c but WP-106c)
   `NoRank` message that names the card to move further down; `board init` twice changes
   nothing the second time; `init` gives the schema 2 `noted.toml` of §4.5 through
   `ops::board_init` on a store that `Store::init` made schema 1, and a store that
-  `Store::init` makes stays schema 1; `readme_commands.rs` passes and its lines moved to
-  `IMPLEMENTED`.
+  `Store::init` makes stays schema 1; each command that calls an op passes the hashes (and for
+  `board mv` the `seq`) it read once, one test per op; `readme_commands.rs` passes and its
+  lines moved to `IMPLEMENTED`.
 
 **WP-109b — Command line for v1.2: stages, workflows and doctor** · Tier **H** · second
 review · wave 9 · After: WP-109a
