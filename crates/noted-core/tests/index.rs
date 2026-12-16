@@ -161,6 +161,9 @@ fn refresh_tracks_rank_closure_and_updated_ties() {
             if id == t6 || id == t7 {
                 item.updated = "2099-01-01T00:00:00Z".parse().unwrap();
             }
+            if id == t7 {
+                item.todo.as_mut().unwrap().rank = Some("0".parse().unwrap());
+            }
         });
     }
     assert_eq!(i.board(&columns).columns[2].open, [t1, t5, t3, t2]);
@@ -209,13 +212,23 @@ fn refresh_tracks_rank_closure_and_updated_ties() {
 
 #[test]
 fn refresh_tracks_wait_names_and_lost_label_carriers() {
-    let (_dir, store, mut i) = fixture("store-v12");
+    let (dir, store, mut i) = fixture("store-v12");
     let id = i.resolve("01M8RQKT").unwrap();
     write_item(&mut i, &store, id, |item| {
         item.parent = Some("00000000000000000000000000".parse().unwrap());
-        item.tags.push("hpc".into());
         item.todo.as_mut().unwrap().stages[0].needs = vec!["s30003".into(), "s30002".into()];
     });
+    // The canonical writer removes duplicates, so install the hand-edited bytes.
+    let path = noted_core::DocPath::item(&id);
+    let file = dir.path().join(path.as_str());
+    let text = fs::read_to_string(&file)
+        .unwrap()
+        .replace("[\"hpc\", \"todo\"]", "[\"hpc\", \"todo\", \"hpc\"]");
+    fs::write(file, text).unwrap();
+    for change in store.reconcile().unwrap() {
+        apply_and_compare(&mut i, &store, &change);
+    }
+    assert_eq!(i.get(&id).unwrap().tags, ["hpc", "hpc", "todo"]);
     assert_eq!(i.labelled("hpc"), ids(&i, "01M8RQKS 01M8RQM0 01M8RQKT"));
     let usage = i.labels().into_iter().find(|l| l.name == "hpc").unwrap();
     assert_eq!((usage.items, usage.todos), (3, 2));
