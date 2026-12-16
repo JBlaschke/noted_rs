@@ -479,7 +479,7 @@ M9  WP-89 → WP-100 → WP-101a → WP-101b | WP-101c
 
 | WP | Tier | What | After |
 |---|---|---|---|
-| WP-70 | M | Syntax highlighting of code blocks in the web UI (`syntect` + `two-face`, as in the reference projects). **Done in M9** (D32): WP-103 and WP-110, and the TUI too | WP-31 |
+| WP-70 | M | Syntax highlighting of code blocks in the web UI (`syntect` + `two-face`, as in the reference projects). **Done in M9** (D32): WP-103 and WP-110b, and the TUI too (WP-108d, WP-111a, WP-116) | WP-31 |
 | WP-71 | L | `noted export DIR`: a read-only directory tree that mirrors the item tree, and a single-file HTML export | WP-13 |
 | WP-72 | M | `julia/Noted.jl`: read a store (TOML and JSON from the standard library and JSON.jl), query todos and events, talk to the sync API; a conformance test compares its summary of the fixture store with `noted tree --json` | WP-17 |
 | WP-73 | H | Offline use in the phone browser: a service worker that caches pages and queues stage changes, replayed with hash preconditions | WP-41 |
@@ -1182,7 +1182,7 @@ WP-107c)
   * `activity::timeline` (§10.2 "Activity timeline").
 * Accept: the case WP-110a of §11 "Dashboard" in full: among others the timeline's actor,
   `<time datetime>` and entry link, a removed stage, and a stage event beside a state event;
-  the v1.1 server tests pass under the first rule.
+  the v1.1 server tests pass under the first M9 rule.
 
 **WP-110b — Highlighted Markdown on the server** · Tier **H** · second review · wave 7 ·
 After: the core, WP-103
@@ -1304,7 +1304,7 @@ WP-111b
   column label that nothing carries, rename and delete with their counts and a stale form
   that writes nothing, a rename onto a column refused, a neutral rule for a label without a
   colour, an id-less workflow row that keeps its draft on a 409; the checks of §11 for a new
-  page; the v1.1 tests pass under the first rule.
+  page; the v1.1 tests pass under the first M9 rule.
 
 **WP-115 — TUI Item view: graph, needs and texts** · Tier **M** · wave 9 · After: WP-104,
 WP-111c
@@ -1465,9 +1465,11 @@ WP-119, WP-120
 | The rework (M8) breaks behaviour that v1 and its fix wave established | The first M8 rule (tests keep their behavioural assertions); the data path is untouched (no WP of M8 owns a file of `noted-core` or `noted-sync`); WP-84 repeats the browser checks of v1 and WP-88 the stale-save and laptop-and-phone paths. |
 | Several WPs restyle at once and the result is uneven | WP-80 and WP-85 fix the vocabulary first (the third M8 rule); each page WP owns its own stylesheet file, so branches do not collide; WP-88 looks at the whole. |
 | The reading of "stages" or of phone offline use is wrong | Q1 and Q2 in `DESIGN.md` §12; answer Q1 before WP-11 starts, because it changes the item format. |
-| Schema 2 locks a v1.1 binary out of a store (Q10) | Nothing raises the schema on open (§4.7); only an op that writes schema 2 content does, in the same batch. A v1.2 client refuses a server whose `max_schema` is too low before it transfers anything (WP-106). WP-119 checks both directions with a v1.1 binary built from `8816edc`, the merge that ended M8, because the repository has no tags. The README gives the order of the upgrade (WP-122). |
-| The vendored editor bundle changes unseen | `bundle.sha256`, exact versions and the size bound are checked by a Rust test in every `cargo test` (WP-101); `refresh.sh --check` runs in `web-editor.yml` whenever the bundle or its sources change. |
-| The snapshot churn of M9 hides a regression | WP-111 owns every TUI snapshot and lists all 71 in its report; the view WPs after it own disjoint snapshot prefixes; every v1.1 `Msg` script keeps passing (the first M8 rule). |
-| Highlighting is too slow in the dev profile | The `opt-level = 3` overrides of §3 (WP-101, with a test that finds them); every caller passes a `Budget`, and past it text is plain and complete (WP-103). |
-| Parallel waves collide in shared files | WP-101 makes every change to the manifests, the lockfile, the module lists and the routes, and moves the stage handlers out of `pages/todos.rs`; the WPs of a wave own disjoint files (§3). |
+| Schema 2 locks a v1.1 binary out of a store (Q10) | Nothing raises the schema on open (§4.7); only an op that writes schema 2 content does, in the same batch, and `doctor --fix` for content written by hand. A v1.2 client refuses a server whose `max_schema` is too low before it transfers anything, a schema 2 server refuses a client that does not state schema 2, and no install lowers the schema or puts schema 2 content under a schema 1 `noted.toml` (WP-102c, WP-106b). WP-106b and WP-119 check both directions with a v1.1 binary built from `8816edc`, the merge that ended M8, because the repository has no tags. The README gives the upgrade rule (WP-122). |
+| A v1.1 process left running writes into a schema 2 store | Nothing can stop it (v1.1 cannot be changed), so the upgrade rule says to stop every v1.1 process first (Q10, README). What it can do is bounded: it can start a waiting stage or change labels without an event; each result is a diagnostic that `noted doctor` lists and an ordinary op repairs (§4.2), and nothing is lost. WP-119 checks this against §4.7. |
+| The vendored editor bundle changes unseen | `bundle.sha256`, exact versions, `bundled.txt` and the size bound are checked by a Rust test in every `cargo test` (WP-101c); `refresh.sh --check` runs in `web-editor.yml` whenever the bundle or its sources change. |
+| The snapshot churn of M9 hides a regression | WP-111a owns every TUI snapshot and lists all 71 in its report; WP-111b and the view WPs after it own disjoint snapshot prefixes; every v1.1 `Msg` script keeps passing, and a changed assertion names its old and new invariant (the first M9 rule). |
+| Highlighting is too slow in the dev profile | The `opt-level = 3` overrides of §3 (WP-101a, with a test that finds them); every caller passes a `Budget` and `max_line`, and past them text is plain and complete (WP-103, WP-108d, WP-110b). |
+| The skeleton breaks v1.1 behaviour, or a later WP needs a declaration it lacks | Compatibility adapters keep every v1.1 path working, and every v1.1 test passes after each WP of the skeleton (§3); declarations are frozen after it, and a WP that finds one wrong stops and reports instead of editing it (the M9 rules). |
+| Parallel waves collide in shared files | The skeleton (WP-101a … WP-101c) makes every change to the manifests, the lockfile, the module declarations, the routes and the hooks, and moves the stage handlers out of `pages/todos.rs`; the WPs of a wave own disjoint files, checked mechanically (§3). |
 | The editor misbehaves in Safari or on an iPhone, where no agent can test (Q13) | Touch screens get the plain textarea by default (§10.3); the owner checks Safari and an iPhone before the release, and the README states the result (WP-122). |
