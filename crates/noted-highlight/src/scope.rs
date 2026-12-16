@@ -60,18 +60,56 @@ pub(crate) fn kind(stack: &ScopeStack) -> TokenKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn classify(scopes: &[&str]) -> TokenKind {
+        let mut stack = ScopeStack::new();
+        for scope in scopes {
+            stack.push(Scope::new(scope).unwrap());
+        }
+        kind(&stack)
+    }
     #[test]
     fn ordered_scopes() {
-        let mut unmatched = ScopeStack::new();
-        unmatched.push(Scope::new("commentary.example").unwrap());
-        assert_eq!(kind(&unmatched), TokenKind::Plain);
-        for (row, expected) in ROWS {
-            for selector in row.split_whitespace() {
-                let mut stack = ScopeStack::new();
-                stack.push(Scope::new("string").unwrap());
-                stack.push(Scope::new(&format!("{selector}.suffix")).unwrap());
-                assert_eq!(kind(&stack), *expected);
+        use TokenKind::*;
+        for (selectors, expected) in [
+            ("comment punctuation.definition.comment", Comment),
+            ("markup.inserted", Inserted),
+            ("markup.deleted", Deleted),
+            ("markup.heading entity.name.section", Heading),
+            ("markup.underline.link string.other.link meta.link", Link),
+            ("markup.bold", Strong),
+            ("markup.italic", Emphasis),
+            ("markup.quote", Quote),
+            ("markup.raw", Code),
+            ("string punctuation.definition.string", String),
+            (
+                "constant.numeric constant.language constant.character constant.other support.constant",
+                Number,
+            ),
+            ("keyword.operator", Mark),
+            ("keyword storage", Keyword),
+            (
+                "entity.name.function support.function variable.function",
+                Function,
+            ),
+            (
+                "entity.other.attribute-name support.type.property-name variable.other.member variable.other.property",
+                Property,
+            ),
+            (
+                "entity.name.type entity.name.class entity.name.struct entity.name.enum entity.name.trait entity.name.namespace entity.name.tag entity.other.inherited-class support.type support.class",
+                Type,
+            ),
+            ("meta.paragraph.list", Plain),
+            ("punctuation markup.list", Mark),
+        ] {
+            for selector in selectors.split_whitespace() {
+                for scope in [selector.to_owned(), format!("{selector}.example")] {
+                    assert_eq!(classify(&["markup.bold", &scope]), expected, "{scope}");
+                    assert_eq!(classify(&[&scope]), expected, "{scope}");
+                }
             }
         }
+        assert_eq!(classify(&["commentary.example"]), Plain);
+        assert_eq!(classify(&["string.quoted", "meta.x"]), String);
     }
 }
