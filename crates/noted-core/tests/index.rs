@@ -4,6 +4,315 @@ use noted_core::{
 };
 use std::{fs, path::Path};
 
+fn file_contents(root: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(file_contents(&path));
+        } else {
+            files.insert(path.clone(), fs::read(path).unwrap());
+        }
+    }
+    files
+}
+
+#[test]
+fn legacy_summaries_round_trip_without_board_fields() {
+    let (_dir, _store, index) = fixture("store-basic");
+    for todo in index.entries().into_iter().filter_map(|e| e.todo.as_ref()) {
+        let json = serde_json::to_value(todo).unwrap();
+        assert!(json.get("rank").is_none() && json.get("waits_for").is_none());
+        assert_eq!(
+            &serde_json::from_value::<noted_core::index::TodoSummary>(json).unwrap(),
+            todo
+        );
+    }
+}
+
+#[test]
+fn fixture_board_labels_and_waiting_are_read_only() {
+    let (dir, store, _) = fixture("store-v12");
+    let before = file_contents(dir.path());
+    let head = store.head_seq();
+    let i = Index::build(&store).unwrap();
+    let columns = store.config().unwrap().board.columns;
+    let board = i.board(&columns);
+    let expected = [
+        (None, "01M8RQKX", ""),
+        (Some("todo"), "01M8RQKT", "01M8RQKZ"),
+        (Some("doing"), "01M8RQKS 01M8RQKV", ""),
+        (Some("blocked"), "01M8RQKW", ""),
+        (Some("done"), "", "01M8RQKY"),
+    ];
+    assert_eq!(board.columns.len(), expected.len());
+    for (column, (label, open, closed)) in board.columns.iter().zip(expected) {
+        assert_eq!(column.label.as_deref(), label);
+        assert_eq!(column.open, ids(&i, open));
+        assert_eq!(column.closed, ids(&i, closed));
+        for id in column.open.iter().chain(&column.closed) {
+            assert_eq!(i.column_of(id, &columns), Some(column.label.clone()));
+        }
+    }
+    assert_eq!(
+        i.column_of(&i.resolve("@operations").unwrap(), &columns),
+        None
+    );
+    assert_eq!(
+        i.column_of(&"00000000000000000000000000".parse().unwrap(), &columns),
+        None
+    );
+    let expected = [
+        ("blocked", 2, "01M8RQKV 01M8RQKW"),
+        ("doing", 2, "01M8RQKS 01M8RQKV"),
+        ("done", 1, "01M8RQKY"),
+        ("hardware", 1, "01M8RQKW"),
+        ("hpc", 2, "01M8RQKS 01M8RQKT 01M8RQM0"),
+        ("reading", 0, "01M8RQM0"),
+        ("todo", 2, "01M8RQKT 01M8RQKZ"),
+    ];
+    let labels = i.labels();
+    assert_eq!(labels.len(), expected.len());
+    for (usage, (name, todos, carriers)) in labels.iter().zip(expected) {
+        let carriers = ids(&i, carriers);
+        assert_eq!(
+            (usage.name.as_str(), usage.items, usage.todos),
+            (name, carriers.len(), todos)
+        );
+        assert_eq!(i.labelled(name), carriers);
+    }
+    for (prefix, current, waits, rank) in [
+        (
+            "01M8RQKS",
+            Some("Provision Slurm account"),
+            &[][..],
+            Some("U"),
+        ),
+        ("01M8RQKT", Some("Request Okta PAM OPA"), &[], None),
+        ("01M8RQKV", Some("Reinstall"), &["Test"], Some("k")),
+        ("01M8RQKW", Some("Quote"), &[], None),
+        ("01M8RQKX", Some("Done"), &[], None),
+        ("01M8RQKY", None, &[], None),
+        ("01M8RQKZ", Some("Done"), &[], None),
+    ] {
+        let todo = i
+            .get(&i.resolve(prefix).unwrap())
+            .unwrap()
+            .todo
+            .as_ref()
+            .unwrap();
+        assert_eq!(todo.current_stage.as_deref(), current);
+        assert_eq!(todo.waits_for, waits);
+        assert_eq!(todo.rank.as_ref().map(|r| r.as_str()), rank);
+    }
+    assert_eq!(store.head_seq(), head);
+    assert_eq!(file_contents(dir.path()), before);
+}
+
+fn apply_and_compare(i: &mut Index, store: &Store, change: &noted_core::Change) {
+    i.apply(store, change).unwrap();
+    let fresh = Index::build(store).unwrap();
+    let columns = store.config().unwrap().board.columns;
+    assert_eq!(i.entries(), fresh.entries());
+    assert_eq!(i.board(&columns), fresh.board(&columns));
+    assert_eq!(i.labels(), fresh.labels());
+    for label in fresh.labels() {
+        assert_eq!(i.labelled(&label.name), fresh.labelled(&label.name));
+    }
+    for entry in fresh.entries() {
+        assert_eq!(
+            i.column_of(&entry.id, &columns),
+            fresh.column_of(&entry.id, &columns)
+        );
+    }
+}
+
+fn write_item(i: &mut Index, store: &Store, id: ItemId, edit: impl FnOnce(&mut noted_core::Item)) {
+    let path = noted_core::DocPath::item(&id);
+    let (bytes, hash) = store.read(&path).unwrap().unwrap();
+    let mut item = noted_core::Item::parse(&bytes).unwrap();
+    edit(&mut item);
+    let change = store
+        .write(
+            &path,
+            &item.to_bytes(),
+            noted_core::Expect::Hash(hash),
+            "test",
+        )
+        .unwrap();
+    apply_and_compare(i, store, &change);
+}
+
+#[test]
+fn refresh_tracks_rank_closure_and_updated_ties() {
+    use noted_core::{Expect, StageStatus, TodoState, ops};
+    let (_dir, store, mut i) = fixture("store-v12");
+    let columns = store.config().unwrap().board.columns;
+    let [t1, t2, t3, t5, t6, t7]: [ItemId; 6] =
+        ids(&i, "01M8RQKS 01M8RQKT 01M8RQKV 01M8RQKX 01M8RQKY 01M8RQKZ")
+            .try_into()
+            .unwrap();
+    for id in [t2, t5, t6, t7] {
+        write_item(&mut i, &store, id, |item| {
+            item.tags = vec!["doing".into()];
+            if id == t5 {
+                item.todo.as_mut().unwrap().rank = Some("U".parse().unwrap());
+            }
+            if id == t6 || id == t7 {
+                item.updated = "2099-01-01T00:00:00Z".parse().unwrap();
+            }
+            if id == t7 {
+                item.todo.as_mut().unwrap().rank = Some("0".parse().unwrap());
+            }
+        });
+    }
+    assert_eq!(i.board(&columns).columns[2].open, [t1, t5, t3, t2]);
+    for (status, closed) in [(StageStatus::Done, true), (StageStatus::NotStarted, false)] {
+        let change = ops::set_stage(
+            &store,
+            &t5,
+            "s60001",
+            status,
+            Expect::Hash(i.get(&t5).unwrap().hash),
+            "test",
+        )
+        .unwrap();
+        apply_and_compare(&mut i, &store, &change);
+        let col = &i.board(&columns).columns[2];
+        if closed {
+            assert_eq!(col.closed, [t6, t7, t5]);
+            assert_eq!(col.open, [t1, t3, t2]);
+        } else {
+            assert_eq!(col.open, [t1, t5, t3, t2]);
+        }
+    }
+    for (id, cancelled, state) in [
+        (t5, true, TodoState::Cancelled),
+        (t5, false, TodoState::Open),
+        (t6, true, TodoState::Cancelled),
+        (t6, false, TodoState::Done),
+    ] {
+        let change = ops::set_cancelled(
+            &store,
+            &id,
+            cancelled,
+            Expect::Hash(i.get(&id).unwrap().hash),
+            "test",
+        )
+        .unwrap();
+        apply_and_compare(&mut i, &store, &change);
+        assert_eq!(i.get(&id).unwrap().todo.as_ref().unwrap().state, state);
+        let col = &i.board(&columns).columns[2];
+        assert_eq!(col.closed.contains(&id), state != TodoState::Open);
+        if state == TodoState::Open {
+            assert_eq!(col.open, [t1, t5, t3, t2]);
+        }
+    }
+}
+
+#[test]
+fn refresh_tracks_wait_names_and_lost_label_carriers() {
+    let (dir, store, mut i) = fixture("store-v12");
+    let id = i.resolve("01M8RQKT").unwrap();
+    write_item(&mut i, &store, id, |item| {
+        item.parent = Some("00000000000000000000000000".parse().unwrap());
+        item.todo.as_mut().unwrap().stages[0].needs = vec!["s30003".into(), "s30002".into()];
+    });
+    // The canonical writer removes duplicates, so install the hand-edited bytes.
+    let path = noted_core::DocPath::item(&id);
+    let file = dir.path().join(path.as_str());
+    let text = fs::read_to_string(&file)
+        .unwrap()
+        .replace("[\"hpc\", \"todo\"]", "[\"hpc\", \"todo\", \"hpc\"]");
+    fs::write(file, text).unwrap();
+    for change in store.reconcile().unwrap() {
+        apply_and_compare(&mut i, &store, &change);
+    }
+    assert_eq!(i.get(&id).unwrap().tags, ["hpc", "hpc", "todo"]);
+    assert_eq!(i.labelled("hpc"), ids(&i, "01M8RQKS 01M8RQM0 01M8RQKT"));
+    let usage = i.labels().into_iter().find(|l| l.name == "hpc").unwrap();
+    assert_eq!((usage.items, usage.todos), (3, 2));
+    let summary = i.get(&id).unwrap().todo.as_ref().unwrap();
+    assert_eq!(
+        summary.current_stage.as_deref(),
+        Some("Request Okta PAM OPA")
+    );
+    assert_eq!(
+        summary.waits_for,
+        ["Provision Slurm account", "Send welcome mail"]
+    );
+    write_item(&mut i, &store, id, |item| {
+        item.todo.as_mut().unwrap().stages[1].needs.clear()
+    });
+    let summary = i.get(&id).unwrap().todo.as_ref().unwrap();
+    assert_eq!(
+        summary.current_stage.as_deref(),
+        Some("Provision Slurm account")
+    );
+    assert!(summary.waits_for.is_empty());
+}
+
+#[test]
+fn duplicate_stage_ids_keep_the_selected_rows_waits_after_hand_edits() {
+    use noted_core::{
+        DocPath, Item, Stage,
+        StageStatus::{Done, NotStarted},
+    };
+
+    let (dir, store, mut index) = fixture("store-v12");
+    let id = index.resolve("01M8RQKT").unwrap();
+    let file = dir.path().join(DocPath::item(&id).as_str());
+    let mut item = Item::parse(&fs::read(&file).unwrap()).unwrap();
+    for (rows, named_waits, selected_waits) in [
+        (
+            [
+                ("shared", "first", Done, Some("gate01")),
+                ("shared", "second", NotStarted, Some("done01")),
+                ("gate01", "gate", NotStarted, None),
+                ("done01", "done", Done, None),
+            ],
+            &["gate"][..],
+            &[][..],
+        ),
+        (
+            [
+                ("shared", "first", Done, None),
+                ("shared", "second", NotStarted, Some("gate01")),
+                ("gate01", "gate", NotStarted, Some("other1")),
+                ("other1", "other", NotStarted, Some("gate01")),
+            ],
+            &[],
+            &["gate"],
+        ),
+    ] {
+        let todo = item.todo.as_mut().unwrap();
+        todo.stages = rows
+            .into_iter()
+            .map(|(id, name, status, need)| {
+                let mut stage = Stage::new(name);
+                stage.id = id.into();
+                stage.status = status;
+                stage.needs = need.into_iter().map(String::from).collect();
+                stage
+            })
+            .collect();
+        assert_eq!(
+            noted_core::graph::waiting_for(todo, "shared")
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            named_waits
+        );
+        fs::write(&file, item.to_bytes()).unwrap();
+        for change in store.reconcile().unwrap() {
+            apply_and_compare(&mut index, &store, &change);
+        }
+        let summary = index.get(&id).unwrap().todo.as_ref().unwrap();
+        assert_eq!(summary.current_stage.as_deref(), Some("second"));
+        assert_eq!(summary.waits_for, selected_waits);
+    }
+}
+
 fn copy_tree(src: &Path, dst: &Path) {
     for entry in fs::read_dir(src).unwrap() {
         let e = entry.unwrap();

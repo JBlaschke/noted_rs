@@ -222,7 +222,7 @@ impl Todo {
 
     /// The first unfinished stage that can advance, or the first unfinished one if all wait.
     pub fn next_stage(&self) -> Option<&Stage> {
-        crate::graph::next_stage(&self.stages)
+        crate::graph::next_stage(&self.stages, None)
     }
 
     /// The stage with the given id.

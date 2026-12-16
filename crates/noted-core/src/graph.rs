@@ -165,19 +165,76 @@ pub fn cycle_groups(todo: &Todo) -> Vec<Vec<usize>> {
     StageGraph::new(&todo.stages).groups
 }
 
-pub(super) fn next_stage(stages: &[Stage]) -> Option<&Stage> {
-    let first = stages.iter().find(|s| !s.status.is_finished())?;
+/// Selects the next physical row and, if requested, reports its fallback waits.
+pub(super) fn next_stage<'a>(
+    stages: &'a [Stage],
+    mut waits: Option<&mut Vec<&'a Stage>>,
+) -> Option<&'a Stage> {
+    if let Some(out) = waits.as_mut() {
+        out.clear();
+    }
+    let (first_index, first) = stages
+        .iter()
+        .enumerate()
+        .find(|(_, s)| !s.status.is_finished())?;
     if first.needs.is_empty() {
         return Some(first);
     }
     let graph = StageGraph::new(stages);
-    stages
+    if let Some((_, ready)) = stages
         .iter()
         .enumerate()
+        .skip(first_index)
         .find(|(i, s)| !s.status.is_finished() && !graph.is_waiting(*i))
-        .map(|(_, s)| s)
-        .or(Some(first))
+    {
+        return Some(ready);
+    }
+    if let Some(out) = waits {
+        *out = graph.waits_for(first_index);
+    }
+    Some(first)
 }
+
+#[test]
+fn next_stage_waits_belong_to_the_selected_row_even_with_duplicate_ids() {
+    use StageStatus::{Done, NotStarted};
+
+    let stage = |id: &str, status, needs: &[&str]| Stage {
+        id: id.into(),
+        status,
+        needs: needs.iter().map(|&id| id.into()).collect(),
+        ..Stage::new(id)
+    };
+    let ready = vec![
+        stage("shared", Done, &["gate"]),
+        stage("shared", NotStarted, &["done01"]),
+        stage("gate", NotStarted, &[]),
+        stage("done01", Done, &[]),
+    ];
+    let fallback = vec![
+        stage("shared", Done, &[]),
+        stage("shared", NotStarted, &["gate"]),
+        stage("gate", NotStarted, &["other"]),
+        stage("other", NotStarted, &["gate"]),
+    ];
+    for (stages, all_wait) in [(ready, false), (fallback, true)] {
+        let todo = Todo::new(None, stages);
+        let mut waits = vec![&todo.stages[0]];
+        let selected = next_stage(&todo.stages, Some(&mut waits));
+        assert_eq!(selected, Some(&todo.stages[1]));
+        assert_eq!(selected, todo.next_stage());
+        let gate = vec![&todo.stages[2]];
+        let named = waiting_for(&todo, "shared");
+        if all_wait {
+            assert_eq!(waits, gate);
+            assert!(named.is_empty());
+        } else {
+            assert!(waits.is_empty());
+            assert_eq!(named, gate);
+        }
+    }
+}
+
 /// A readable problem in a stored dependency graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Diagnostic {
