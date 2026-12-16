@@ -469,6 +469,8 @@ pub fn object(buffer: &Buffer, at: Pos, object: TextObject) -> Option<Range> {
                     end = word(buffer, at, Motion::WordNext);
                     if let Some(c) = buffer.line(end.line)[end.col..].chars().next() {
                         end = skip(buffer, end, forward, class(c));
+                    } else if !buffer.line(end.line).is_empty() {
+                        return None;
                     }
                 } else if rest.starts_with(char::is_whitespace) {
                     end.col = text.len() - rest.trim_start().len();
@@ -509,6 +511,27 @@ mod tests {
     use super::Motion::*;
     use super::TextObject::*;
     use super::*;
+
+    #[test]
+    fn a_word_needs_a_word_or_empty_line_stop() {
+        for (text, expected) in [
+            ("a  ", None),
+            ("a  \n  ", None),
+            ("a  \n", Some("  \n")),
+            ("a  \n  b c", Some("  \n  b")),
+        ] {
+            let b = Buffer::new(text);
+            let selected = object(&b, pos(0, 1), AWord).map(|r| {
+                assert_eq!(r.lines, None);
+                b.slice(r.from, r.to)
+            });
+            assert_eq!(selected.as_deref(), expected);
+            let blanks = object(&b, pos(0, 1), InnerWord).unwrap();
+            assert_eq!(b.slice(blanks.from, blanks.to), "  ");
+            let word = object(&b, pos(0, 0), AWord).unwrap();
+            assert_eq!(b.slice(word.from, word.to), "a  ");
+        }
+    }
 
     #[test]
     fn counted_word_at_final_empty_line() {
