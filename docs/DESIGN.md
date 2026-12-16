@@ -713,10 +713,12 @@ graph: an edge runs from each needed stage to the stage that needs it.
   that stage's needs are set again (the pickers of the front ends and `noted todo needs` offer
   only existing stages, so such a save drops it). `graph::diagnose` and `noted doctor` list
   dangling, self and repeated needs, more than `MAX_STAGE_NEEDS`, each cycle group and each
-  started waiting stage. A repeated entry survives what copies bytes or leaves a stage's
-  `needs` alone (a transfer, a merge shortcut, a side's entry taken whole, an op on another
-  field); it disappears where `needs` is normalized: an op that sets a stage's needs sorts
-  and dedupes them, and a merge that combines both sides' `needs` writes each entry once.
+  started waiting stage. A repeated entry survives only where bytes are copied: a raw
+  transfer, a save that writes nothing (a byte-identical draft, §5.4) and the raw-byte
+  shortcuts of `merge3` keep the file's bytes and with them the diagnostic. Every canonical
+  writing of an item (an op, whatever field it changes, and a structural merge, one that takes
+  a stage entry whole from a side included) writes each `needs` sorted and without repeats
+  (§4.2 rule 6), and the diagnostic is gone. A repeated need is never a reason to refuse.
 * The graph layout (§5.2 `graph::layout`, D33) is deterministic and bounded:
   1. In each cycle group, the edges from a later stage in list order to an earlier one are set
      aside, which leaves no cycle. They are returned marked `broken`, are not drawn as lines,
@@ -1368,7 +1370,8 @@ added to a struct is shown with the struct's other fields left out (`..`).
 ```rust
 // todo.rs
 pub struct Stage { .., pub needs: Vec<String>, .. }       // after `status`; as read (order and repeats
-                                                          // kept for diagnose), written sorted (§4.2)
+                                                          // kept for diagnose), written sorted and
+                                                          // without repeats (§4.2)
 pub struct Todo  { .., pub rank: Option<PosKey>, .. }     // after `due` (D31)
 impl Todo {
     pub fn next_stage(&self) -> Option<&Stage>;           // changed: skips waiting stages (§4.3)
@@ -3909,9 +3912,10 @@ these rules add to it.
   and that is the result.
 * **The final check** (`Item::validate` must be empty, or the `*` fallback) is unchanged. It
   no longer reports the `needs` diagnostics (§4.2), so a dangling id, a self need, more than
-  `MAX_STAGE_NEEDS` and a cycle stay in the result for `noted doctor` and the user; a repeated
-  entry stays where the result takes a side's `needs` as it is, and is written once where
-  both sides' `needs` were combined as a set (§4.3).
+  `MAX_STAGE_NEEDS` and a cycle stay in the result for `noted doctor` and the user. A repeated
+  entry stays only in the result of a raw-byte shortcut, which is a side's bytes; a structural
+  result is written by `normalize` and `to_bytes`, so each `needs` in it is sorted and without
+  repeats, a stage entry taken whole from one side included (§4.3).
 * **`noted.toml`.** `schema` takes the higher of the two values, never a conflict. The raw-byte
   shortcuts above come first and stay, so a side that equals the base can give a lower
   `noted.toml`; the install refuses it (§4.7), not the merge. Each `[labels.NAME]` is an
@@ -5501,7 +5505,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     an unknown array `[0,0,…]` whose written form does not fit: `update_item` with an empty
     patch is `TooLarge` and the file keeps its bytes; `["b", "b", "a"]` reads as it stands, `validate` says nothing of it (class 2;
     `graph::diagnose` reports the repeat, a case of WP-102b), and the bytes written are
-    `["a", "b"]`;
+    `["a", "b"]`, also by `update_item` of the title alone; a byte-identical
+    `save_edited_item` of that file writes nothing and keeps the repeat;
   * the second `~~~markdown` block of §4.2 (the v1.2 item) parses, validates and is canonical;
     the first (v1.1) block keeps its test in `item_format.rs` unchanged;
   * byte fixtures for each value form of rule 7, an empty `needs` left out, the key order of
@@ -5583,8 +5588,11 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   of v1.1 ops and direct writes, `Index::apply` equals `Index::build` in these fields.
 * **Merge** (WP-106a; `noted-core/tests/merge_{docs,items,laws}.rs`): every row of the case
   table of §7.3 with its exact result bytes, conflict keys and parked bytes; `needs` as sets
-  (A→B→A with a dangling need: the kept cycle; `["b", "b"]` on a side changed alone stays as
-  it is, and written once where both sides changed that stage's `needs`); a stage note by lines; `[board] columns` by the
+  (A→B→A with a dangling need: the kept cycle); a repeated need in two separate tests: local
+  `needs = ["b", "b"]` on stage A and a remote equal to the base gives the local bytes by the
+  raw shortcut, repeat and diagnostic kept, while the same local with a remote that changed
+  only the title gives a structural result whose A has `needs = ["b"]`, also when the remote
+  renamed A as well; a stage note by lines; `[board] columns` by the
   list rule (additions on both sides, a removal on either, a one-sided reorder taken, both
   reordering to the same order: that order and no conflict, both reordering differently: the
   remote order and a conflict); `schema` the higher of two; a `noted.toml`
