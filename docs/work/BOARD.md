@@ -113,6 +113,45 @@ Notes for M8 dispatch prompts:
   what to take from it (§10.3 has the tokens and the components) and gives no path to it.
 * A WP that reports DONE without having named its screenshots or snapshots is sent back.
 
+### M9 waves (v1.2)
+
+The waves are those of `PLAN.md` §3 (40 packages in 14 waves; WP-103 and WP-108a ran ahead and
+are merged). A wave starts when the one before it is merged and the gates pass on `main`. The
+author and the reviewer of a package are of different vendors; ² marks a second review before
+the merge (tier R of the other vendor unless a model is named). Models: A = `gpt-6.2-astra`,
+S = `gpt-6.2-sol`, O = `claude-opus-5-5`, N = `claude-sonnet-5-5`, K = `claude-haiku-5-5`.
+
+| Wave | Packages: author (reviewer) |
+|---|---|
+| ahead | WP-103 A#medium (N#high) · WP-108a N#high (S#high) · WP-108b A#medium (N#high) |
+| 1 | WP-101a² A#high (O#medium) |
+| 2 | WP-101b² A#high (O#medium) · WP-101c² O#high (S#high) |
+| 3 | WP-102a² A#high (O#medium) · WP-102b² A#high (O#medium) · WP-108d O#high |
+| 4 | WP-102c² A#high (O#medium) · WP-104 O#high · WP-105 A#medium · WP-106a² A#xhigh (O#medium) |
+| 5 | WP-106b² A#xhigh (O#medium) · WP-107a² A#high (O#medium) · WP-107b² A#high (O#medium) · WP-107c² A#high (O#medium) |
+| 6 | WP-106c² A#xhigh (O#medium) · WP-110a O#high · WP-110c² N#high (S#high) · WP-111a O#high |
+| 7 | WP-109a A#medium · WP-110b² A#high (O#medium) · WP-111b O#high · WP-112² O#high (S#high) |
+| 8 | WP-108c A#high · WP-111c² A#high (O#medium) · WP-113a² O#high (S#high) · WP-114² O#high (S#high) |
+| 9 | WP-109b² A#high (O#medium) · WP-113b² O#high (S#high) · WP-115 N#high · WP-117a N#high |
+| 10 | WP-116a² O#high (S#high) · WP-117b N#high · WP-118a² O#high (S#high) |
+| 11 | WP-116b² A#high (O#medium) · WP-118b A#high |
+| 12 | WP-119 O#high (the data path, written mostly by A) · WP-120 A#high (the front ends, written mostly by O) |
+| 13 | WP-121: M, or H for a finding on the data path; the other vendor than the code's author; closure check by a run that fixed nothing |
+| 14 | WP-122 K#high |
+
+Notes for M9 dispatch prompts:
+
+* Every prompt names the M9 rules of `PLAN.md` §4 and the conventions in `AGENTS.md`, the
+  gates with `--locked`, and the package's row of "Final dispatch notes" in
+  [`../review/m9-contract.md`](../review/m9-contract.md) ("Final check"), copied in.
+* A package that reports a wrong declaration is not sent back to work around it: the
+  orchestrator changes the contract and the skeleton, then the package continues.
+* The reviewer of a ² package gets the branch read-only, the contract sections and the
+  questions a gate does not answer; its findings go back to the author's session, and the
+  reviewer closes them before the merge.
+* Disk: about 30 GB free. A worktree's `target/` is removed when its package is merged; no
+  `--release` build outside WP-119.
+
 ## Status
 
 All 34 scheduled work packages are merged locally. Of the 33 findings from the final review,
@@ -232,6 +271,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 | 2026-12-15 | WP-85 owned the TUI snapshots but not the test sources that assert the frame, so its test gate could not pass. It was given `noted-tui/tests/{item,search_help,sync,todos,tree}.rs` and the PTY decoder of `noted/tests/e2e_scenarios.rs` for frame assertions and the `e` to `E` key only; behavioural assertions stay. |
 | 2026-12-15 | WP-87 stopped before writing anything: `architecture.rs::frame_sizes_and_styles` (WP-85) snapshots a whole Tree view, so the Tree redesign of §9 cannot pass it. WP-87 may regenerate the nine `architecture__frame_*.snap` files; the test source stays, and only the view body may differ in them, not the header, message or hint row. |
 | 2026-12-15 | WP-87 asked twice more and was given: the two Tree-row literals that `e2e_scenarios.rs` waits for, and one pure function in `noted-core`, `title_match_positions`, because `SearchHit` does not say which characters the fuzzy matcher chose and `nucleo-matcher` is a dependency of the core only. `search`, `SearchHit` and the ranking are unchanged; the atom is built by one function for both. |
+| 2026-12-16 | Final check of the contract at `0a5b290` (same reviewer, static; `258b930` on `review/100`, copied to `main` as `144a04e`): **merge with the listed prompt notes**; `M9C-38` … `M9C-41` closed, no declaration or wave broken. **Merged** with `--no-ff`: WP-100 (`c5ef1b5`, `docs/DESIGN.md` 6,205 lines, `docs/PLAN.md` 1,760), WP-103 (`b0efeef`), WP-108a (`057ff63`). Gates on the union on `main`: fmt ok, clippy ok, rustdoc ok, 669 passed, 0 failed, 4 ignored; `Cargo.lock` as WP-103 left it. Not run on the union: the 1.88 build, the browser test, the end-to-end scenarios (WP-101a's Accept runs the 1.88 build). `AGENTS.md` now has the M9 conventions of `PLAN.md` in place of the M8 bullet; the M9 waves with a model per package are above. Worktrees `wp-100`, `wp-100-review`, `wp-103`, `wp-108a` removed, branches kept. The \"Final dispatch notes\" table of the review is the source of the per-package prompt notes. |
 | 2026-12-16 | WP-100 third, narrow round reported DONE on `wp/100` at `0a5b290` (14 commits after `a33427b`, +351 −163 over the two files; worktree clean; nothing built). As reported: `M9C-38` … `M9C-49` all fixed; for `M9C-40` the park is always kept and listed after a refused install; for `M9C-41` `noted init` is `Store::init` then `ops::board_init`, with one exact-byte check; `M9C-47` fixed differently (the notice reads the schema through the handle the command opened; `sync --dry-run` is not observed; WP-109a splits `cmd/init.rs` into `create` and `finish`); a self-anchored card is `Invalid` with key `rank`; §5.6 buffer and history aligned with `wp/108a`; waves unchanged by the author's script (40 packages, 14 waves, 48 pairs, no shared path). Orchestrator's check so far: only the two files changed; `set_columns` no longer appears as what `init` calls. `review/100` merged up to it (`44f2c3a`); the reviewer makes the final check of `M9C-38` … `M9C-41` and of the declarations this round touched. |
 | 2026-12-16 | Second closure check of the contract at `a33427b` (same reviewer, static; `9fecb94` on `review/100`, copied to `main`): no blocker. `M9C-24` … `M9C-37`: 9 closed, 5 partly closed; the twelve earlier remainders: 10 closed, 2 partly. New `M9C-38` … `M9C-49`: four major on the data path that must be fixed before WP-101a (a repeated `needs` has two required serializations; a second refused pull blames the server when the local marker was lowered; the cleanup after a refused install can delete the last copy of a parked draft; `noted init` is specified with two different results, `set_columns` in the brief and `board_init` in the contract), one major off the data path and seven minor that may go to package prompts. The reviewer's own wave audit holds (48 same-wave pairs, no shared path). The orchestrator confirmed `M9C-41` in the text. Choices are §9 of [`m9-brief.md`](m9-brief.md): 38, 39, 40 as proposed; for 41 `noted init` is `Store::init` plus `ops::board_init` with the defaults (changes §7: a new store looks like an upgraded one, label colours included); 42 … 49 are written into the contract where they are plain text. WP-100 went back to its author for these twelve only; after that the reviewer looks at the four data-path fixes and the contract is merged. |
 | 2026-12-16 | WP-108b reported DONE on `wp/108b` (`9fabbb3`, 3 commits, `editor/motion.rs` 648 lines and one `pub mod` line; worktree clean). Checked by the orchestrator: fmt ok, clippy ok, rustdoc ok, workspace tests 659 passed, 0 failed, 4 ignored (eight new); no production `unwrap`/`expect`. It added `display_col`, `at_display_col` and `normal_pos` beyond §5.6 and proposes contract text for its choices (motions return insertion positions; a linewise range takes the break after its last line, or before its first at the end of the text; the exclusive-at-column-0 rule of vim is not applied; `iw` on blanks is `None`). Not checked: the semantics against vim, and the test cover, which is about 220 lines for 15 motions and five text objects. With the reviewer (`claude-sonnet-5-5#high`, read-only, same worktree, contract text of `a33427b`). Not merged. |

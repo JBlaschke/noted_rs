@@ -95,14 +95,137 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
 * **rustdoc.** Text such as `<store>` in a doc comment or in clap help is read as an HTML tag
   and fails `cargo doc -D warnings`; write `STORE` or use backticks. A link to the type `Hash`
   is ``[`struct@Hash`]``.
-* **Rework (M8, WP-80 … WP-89).** `docs/PLAN.md` §4 "M8" has three more rules: looks change
-  and behaviour does not; look at what you built before you report; use the shared vocabulary.
-  WP-80 and WP-85 add the modules and stylesheet files of the rework as stubs. On the server
-  each page WP edits only its own file under `assets/css/`, takes components from `base.css`
-  and helpers from `pages/layout.rs`, gets the index from `AppState` (no `Index::build` in a
-  page) and marks what `app.js` enhances with the `data-` attributes of `DESIGN.md` §10.3. In
-  the TUI, region headings, rows, colours and wrapped text come from `theme.rs` and
-  `widgets/`; a view draws no border and no reversed row (`DESIGN.md` §9 "Model").
+* **M9 (WP-101a … WP-122).** `docs/PLAN.md` §4 "M9" has the milestone's rules. Behaviour
+  changes only where `DESIGN.md` says so, and §11 "What changes in the present tests" lists
+  every test that changes; M8's "looks change and behaviour does not" does not hold in M9.
+  What stays: a stale save keeps the typed text; every write carries the version its author
+  saw (an item's hash; for a create, that the path is absent; for a bulk op, the `config` hash
+  and the read set of its scan; for a card move, the observed index, `seq` and `config` hash);
+  keys and focus are routed as §9 says; and front ends change the store only through
+  `noted_core::ops`. The look wanted is §9 and §10.3, not the screenshots of M8. When you
+  change a test, report the old and the new invariant.
+* **Frozen declarations.** After WP-101a … WP-101c, do not add or remove a dependency, a module
+  declaration, a route, a public item of `DESIGN.md` §5 or a `data-` hook of §10.3, and do not
+  change a public signature, a `Cargo.toml` or `Cargo.lock`. Filling in bodies, private
+  helpers and tests is your work, also in a `lib.rs`, `mod.rs` or `ops.rs` that you own. The
+  one exception is WP-116b: it removes `ratatui-textarea` from `noted-tui`,
+  `[workspace.dependencies]` and `Cargo.lock`. A body gets its inputs through its signature:
+  a missing input is a wrong declaration, not a reason for a global, a thread-local or a
+  second read of what the caller showed. If a declaration is wrong, stop and report it. For
+  WP-101a … WP-101c, and for WP-103, WP-108a and WP-108b ahead of them, the conventions
+  "Dependencies are complete" and "Module lists are complete" above do not hold in the files
+  they own: they make the declarations that this bullet then freezes.
+* **Stubs and adapters.** A stub's first line names the WP that implements it: in Rust as
+  before (`// Stub of WP-101a: WP-NN implements this file …`), in CSS and JavaScript
+  `/* Stub of WP-101c: WP-NN fills in this file. */`. A file with two implementers names both
+  and the items of each; the first leaves the attribute and makes the line name only the
+  second. A working v1.1 body on a new item starts with `// v1.1 adapter: WP-NN replaces this
+  body.` (`DESIGN.md` §3 "Compatibility adapters"): if NN is your WP, replace the body and
+  remove the line; otherwise leave it. An adapter names its WP even when its body will not
+  change. In JavaScript only `board.js` and `editor-glue.js` are stubs: `core.js` is real and
+  frozen from WP-101c, and `item.js` is the working v1.1 code, which WP-113a extends. The
+  names and meanings of the `data-` hooks of §10.3 are frozen from WP-101c; the markup that
+  carries them is written by each page's WP.
+* **Dependencies and builds.** The features are those of §3: `syntect` with `default-fancy`,
+  `two-face` with `syntect-fancy`, no `onig`. The root `Cargo.toml` has the eight
+  `opt-level = 3` overrides of §3, checked by `noted-highlight/tests/profile.rs`; keep them.
+  No Node in a Cargo build or in the default gates: no build script runs it, and no test that
+  runs without `--ignored` does. Node runs in four places only: `tools/web-editor/refresh.sh`
+  (the only one that runs npm; WP-101c, and WP-118a when the bundle must change), the opt-in
+  browser test (`noted-server/tests/browser.rs` starts `browser.mjs`, `#[ignore]`), the shot
+  tool `shots.mjs`, and `node --check` of a script file where an Accept names it. A WP whose
+  Accept names `node --check` or the browser test needs Node but not npm; when Node or Chrome
+  is missing, its report says which item could not be shown. After any change under
+  `tools/web-editor/`, `refresh.sh --check` and `noted-server/tests/editor_bundle.rs` pass.
+  The only browser any package runs is Chromium (Google Chrome, or another Chromium that
+  `CHROME_BIN` names); Firefox and Safari are the owner's check before the release (Q13),
+  and every report that looks at a page says so. `bundled.txt`, made from esbuild's
+  metafile, lists the bundled packages; their licence texts come from those packages, and
+  two-face's from `licenses/two-face/` of its locked `.crate`. Every bound comes from
+  `noted_core::limits`; `noted-highlight` depends on no crate of ours, so its callers pass the
+  limits in: `max_line` to `block`, `LineState::new` and `DocState::new`, and the `Budget`.
+  `HighlightCache` is the TUI's (`editor/highlight.rs`) and takes `max_line` in its `new`. A WP that changes a manifest also runs
+  `cargo +1.88 build --workspace --locked`.
+* **Stored data and schema 2** (`DESIGN.md` D37, §4.7). From WP-102a on, `SCHEMA` is 2 and
+  `MIN_SCHEMA` 1; in WP-101a, 101b and 101c `SCHEMA` is still 1. A new store is schema 1:
+  `StoreConfig::new` and `Store::init` keep writing the v1.1 bytes, and `noted init` raises the
+  store only because it then calls `ops::board_init` (not `ops::set_columns`), which sets the
+  four default columns and defines their four labels (the bytes are in `DESIGN.md` §4.5). A
+  store is schema 2 exactly when schema 2 content was written into it, so a v1.2 server over
+  a store that `Store::init` made requires no header, and a test of a refusal that only a
+  schema 2 store gives raises its store first. Every op that writes schema 2 content into a schema 1
+  store raises `noted.toml` in the same batch (`ops::schema::raise`). Wherever a doc is
+  installed (an op, a server PUT, a pull, a restore) the schema never goes down, and no doc
+  that needs schema 2 goes under a schema 1 `noted.toml`. A blob description stays schema 1;
+  device and sync-state files keep their form. Sync (WP-106b, WP-106c): every `/api/v1`
+  request carries `Noted-Schema`; `noted.toml` goes before every other doc and blob, and a 412
+  or a missing answer for it stops the round; sync refuses an inconsistent store (§4.7
+  "Consistent") until `noted doctor --fix` raises it (WP-109b). Readable damage (§4.2, the
+  three classes) is never a reason to refuse a write or a transfer: a diagnostic that v1.1
+  gave stays a diagnostic, a new one is not a refusal, and what v1.1 refused (the first
+  class) it still refuses. A forbidden transition is refused by the op that makes it (§4.3
+  "The lock"). The lock and the one `labels` event per existing item whose label set changed
+  (none for a reorder that keeps the set, none on a create) live in the shared write path of
+  `ops.rs`, so whole-file edits get them too. Owners: the event format WP-102a, the shared
+  write path WP-102c, the server's PUT WP-106b and `restore_conflict` WP-106c. The old binary of the
+  compatibility tests is v1.1 built from `8816edc`. The upgrade rule is that every v1.1
+  process on a store is stopped before a v1.2 feature is first used in it (Q10), written as
+  the README's procedure "Upgrading from v1.1" (WP-122); nothing fences it, and a v1.1 process left running can overwrite schema 2 files with valid v1.1
+  bytes (§4.7). A test that says nothing is written, or one item and its log, checks the exact
+  paths written.
+* **Fixtures.** `tests/fixtures/store-basic/` and `store-damaged/` never change, in bytes or in
+  the numbers of their README. `store-v12/` is the schema 2 fixture (14 docs, no blob; its
+  numbers are in `tests/fixtures/README.md` and `DESIGN.md` §11). Copy a store before opening
+  it. A test that needs schema 2 copies `store-v12` or raises a copy of `store-basic` through
+  an op; a test that needs a blob uses `store-basic`. A copy of `store-basic` and a store that
+  `Store::init` makes are schema 1 and serve the v1.1 binary; `noted init` raises its store.
+  Only WP-102a may change bytes of `store-v12` (to their canonical form), and it reports each
+  change. A fixture you think wrong is a question for your report.
+* **Server pages.** Each page WP owns the stylesheet files and at most the one script file
+  listed here:
+  `base.css` and `labels.css` WP-110a, `syntax.css` WP-110b, `board.css` and `js/board.js`
+  WP-112, `stages.css` and `js/item.js` WP-113a, `item.css` and `tree.css` WP-113b, `pages.css`
+  WP-114, `editor.css` and `editor-glue.js` WP-118a. `js/core.js` and its `window.noted` are
+  frozen. A script finds markup only by the `data-` hooks of §10.3 and names no class of the
+  stylesheets. Components come from `base.css`; helpers from `pages/layout.rs`, among them
+  `version_fields`, `editor_field` and the body codec `lf`/`escape_nuls`/`submitted_text`; the
+  index from `AppState`; and each page renders all its Markdown within one
+  `render::page_budget()`: `stages::stage_controls` takes the page's `RenderCtx`, and the
+  timeline the page's label definitions. A form that can be stale carries the hash it showed;
+  a 409 or 422 renders it again with the typed text and `data-unsaved`. A form decides as a
+  whole whether it is dirty and how its fields are escaped (`escaped_body` or `escaped_text`;
+  the preview gets `escaped_body`), whatever number of editors it holds. `window.noted`
+  (`refresh`, `holdsDraft`, `reconcile.item(path, page, saved)`) is frozen. A region that
+  `item.js` or `board.js` keeps across a live refresh keeps its hooks (§10.3 "Live stage
+  entries"). The browser editor's defaults are those of §10.3 "Defaults"; its look is
+  WP-118a's. A helper that one WP may change for its callers (WP-110a's `pages/layout.rs`)
+  does not let it write the body of another WP's page.
+* **TUI views.** Draw panels with `widgets::panel::Panel`, never your own border. Your view's
+  `offers` says which of its actions act now, and `app::available` lists them in the command
+  section. Keys are routed in the order of §9 "Keys (v1.2)": the open prompt or command
+  section, then the editor, then the view, then the global keys. "A view touches only its own
+  file" holds, except for the lines that the frame, routing, worker, graph and editor WPs
+  (WP-111a, 111b, 111c, 115, 116a, 116b) list in their Owns. A request carries every version
+  its op checks, as the view drew it (for a card move: the observed index, `seq`, the card's
+  hash and `config`); the worker never reads one again. Geometry given to the editor's keys
+  (the page height last drawn) is not a store effect. Rows, colours, labels and
+  wrapped text come from `theme.rs` and `widgets/`; no cell is reversed and none has a
+  background colour. Store work goes through an `Effect` and the worker (`perform`, `mutate`),
+  never inside `update`. Vim follows `Shared::vim`: `noted tui` resolves `[ui] vim` (default
+  on), and `TuiOptions::default()`, which the tests use, has it off. You own only the
+  snapshot names your WP lists.
+* **Look at it (M9).** A WP that changes a page or a frame, before it reports DONE, looks at
+  what it built on a copy of `store-v12`: pages with `noted-server/tests/shots.mjs` at 320,
+  390 and 1280 px, light and dark, with their controls open, in Chromium; frames as rendered
+  snapshots and in a real terminal at 120×40, 80×24 and 40×12, with colour, `NO_COLOR` and
+  `ui.ascii`. Name the files, and name what you could not run. Looking does not replace a
+  test, and a picture is not an Accept item; a shot of a page that answers "not implemented"
+  shows only that the tool runs. The integrated run of the native and enhanced pages in a
+  browser is WP-118b's. A WP that changes neither looks at nothing.
+* **Report (M9).** In addition to the usual form: every changed test and snapshot with the
+  reason and the invariant that now holds; every environment you skipped; measured times
+  beside the spike's where your WP asks for a time; and, for a page, that Safari and Firefox
+  were not run (Q13 is the owner's check).
 * **Server.** Fill in handler bodies in your page module. Form structs do not declare `csrf`
   (`CsrfForm<T>` checks it). A stale save (409) or invalid input (422) renders the form again
   and is not a `PageError`. Store, sync and archive calls go inside `AppState::blocking`. Use
