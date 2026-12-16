@@ -142,7 +142,7 @@ is why this is a new tool and not an integration.
 | D34 | **The TUI editor is our own widget (v1.2).** A pure core in `noted-tui/src/editor/` (a line buffer that keeps the loaded bytes, a modal layer, a grouped history) and a widget that draws it with highlighting from cached line states. Vim keys are on by default; `[ui] vim = false` turns them off, and the editor then works as in v1.1. The least vim set of §9 is complete, with counts and operators over motions and text objects. Rejected: `edtui` (no counts, no general operator and motion grammar, cannot take our colours, keeps up to 100 copies of the buffer for undo); `ratatui-textarea` (cannot colour tokens). |
 | D35 | **The browser editor is a vendored CodeMirror 6 bundle (v1.2).** One prebuilt `editor.js` with `@replit/codemirror-vim` and 16 languages, committed with its sources, lockfile, refresh script and notices (§3), compiled into the binary. A small hand-written `editor-glue.js` mounts it in a shadow root over a textarea marked `data-editor`, so the CSP stays `default-src 'self'`. The textarea stays the form field; without JavaScript nothing changes. The bundle is loaded only where an editor is switched on and is served precompressed (gzip; brotli where the browser offers it). With a fine pointer the editor, vim keys and the live preview are on. With a coarse pointer the page keeps the plain textarea with vim off, and an "Editor" switch turns the editor on. The browser remembers the three choices. The preview is rendered by the server (`POST /preview`) and highlighted by D32 with the same colour tokens. Rejected: a light-DOM mount with a nonce per response (a weaker policy; it is the fallback if the Safari check, Q13, fails); Monaco or an editor framework (size, web workers); Node in `cargo build`. |
 | D36 | **The TUI is drawn in panels (v1.2).** The main regions of a view are rounded panels with their name in the top border. The panel that has the keys has its border and name in the accent colour; the others are dim. A command section docked at the bottom (`:` or `Ctrl-P`) lists the actions of the current view and filters them as one types. A status line under it shows the store, the view, the sync state and the last message. Below 60 columns only the focused panel is shown. Rejected: D23's frame without chrome for the TUI (the owner asked for distinct panels); a palette floating over the view (it hides what it acts on). |
-| D37 | **Schema 2, protocol 1 (v1.2).** A store is schema 2 once it holds something a v1.1 binary would misread: label definitions or board columns in `noted.toml`, stage dependencies, a stage or resource note of several lines, or workflow stage ids or dependencies. Every op that writes such a thing into a schema 1 store raises `noted.toml` to `schema = 2` in the same batch; `noted doctor --fix` raises a store that got such a thing by hand. Opening, reading or syncing a store rewrites nothing, and a schema 1 store stays schema 1 until then: a store is schema 2 exactly when schema 2 content was written into it. `Store::init` creates a schema 1 store (the v1.1 bytes); `noted init` raises it only because it then sets the default columns through an op. A v1.2 binary reads schemas 1 and 2. Two rules hold wherever a doc is installed (an op, a server PUT, a pull, a restore): the schema never goes down, and a doc that needs schema 2 is never installed under a schema 1 `noted.toml` (§4.7). A v1.1 binary that opens a schema 2 store stops with its existing message. A v1.1 process that was already running is not stopped by anything, so the **upgrade rule** is that every v1.1 process on a store is stopped before a v1.2 feature is first used in it (§4.7, Q10). The sync API keeps its routes and bodies, so the protocol stays 1: a v1.2 client states the highest schema it reads in a header on every request, a v1.2 server of a schema 2 store refuses a request that does not state 2 (a v1.1 client reports the refusal as a plain error), `Info` gains `max_schema`, and a push sends `noted.toml` before what depends on it (§7.1, §7.2). Rejected: staying at schema 1 (a v1.1 binary would reject the new `noted.toml` keys with an unclear message and could bypass the stage lock); migrating at open (it rewrites files the user did not touch); protocol 2 (v1.1 clients of schema 1 stores would stop working); a fence against a running v1.1 process (it would need a change to v1.1, which cannot be made). |
+| D37 | **Schema 2, protocol 1 (v1.2).** A store is schema 2 once it holds something a v1.1 binary would misread: label definitions or board columns in `noted.toml`, stage dependencies, a stage or resource note of several lines, or workflow stage ids or dependencies. Every op that writes such a thing into a schema 1 store raises `noted.toml` to `schema = 2` in the same batch; `noted doctor --fix` raises a store that got such a thing by hand. Opening, reading or syncing a store rewrites nothing, and a schema 1 store stays schema 1 until then: a store is schema 2 exactly when schema 2 content was written into it. `Store::init` creates a schema 1 store (the v1.1 bytes); `noted init` raises it only because it then sets the default columns through an op. A v1.2 binary reads schemas 1 and 2. Two rules hold wherever a doc is installed (an op, a server PUT, a pull, a clone, a restore): the schema never goes down, and a doc that needs schema 2 is never installed under a schema 1 `noted.toml` (§4.7). A v1.1 binary that opens a schema 2 store stops with its existing message. A v1.1 process that was already running is not stopped by anything, so the **upgrade rule** is that every v1.1 process on a store is stopped before a v1.2 feature is first used in it (§4.7, Q10). The sync API keeps its routes and bodies, so the protocol stays 1: a v1.2 client states the highest schema it reads in a header on every request, a v1.2 server of a schema 2 store refuses a request that does not state 2 (a v1.1 client reports the refusal as a plain error), `Info` gains `max_schema`, and a push sends `noted.toml` before what depends on it (§7.1, §7.2). Rejected: staying at schema 1 (a v1.1 binary would reject the new `noted.toml` keys with an unclear message and could bypass the stage lock); migrating at open (it rewrites files the user did not touch); protocol 2 (v1.1 clients of schema 1 stores would stop working); a fence against a running v1.1 process (it would need a change to v1.1, which cannot be made). |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -749,7 +749,8 @@ needs = ["okta", "slurm"]
 ```
 
 * The keys of a template stage, in written order: `id`, `name`, `needs`, `description`.
-  `needs` is written sorted bytewise and without repeats, as in an item.
+  `needs` is written sorted bytewise and without repeats, as in an item; an empty `needs` is
+  left out.
 * `id` is a slug (§4.1) of at most 32 characters, unique in the file. It is optional; a stage
   that another stage needs must have one. `needs` lists ids of the same file. The op that
   first sets `needs` in a workflow gives every stage without an id a fresh `id::short_id`;
@@ -932,8 +933,23 @@ event log is moved by sync as raw bytes, so a record that one binary does not kn
   `noted.toml` with a label definition or board columns, an item with a stage whose `needs`
   is not empty or a stage or resource note with a line break, or a workflow with a stage `id`
   or `needs`. Labels on items, `rank` and `labels` events do not: a v1.1 binary reads them as
-  tags, an unknown key it keeps and an unknown event it skips. A store is *consistent* when
-  no doc needs a schema above the one its `noted.toml` states.
+  tags, an unknown key it keeps and an unknown event it skips. In `noted.toml` and in a
+  workflow a v1.2 key or table counts when it is present, also empty (`[board]` without
+  columns, `[labels]`, `needs = []` or `id` on a workflow stage), because v1.1 refuses these
+  files by the presence of the key; in an item a stage's `needs` counts only when it is not
+  empty, because v1.1 keeps it as an unknown key. The writer never writes an empty `[board]`,
+  an empty `needs` or an empty `[labels]` (§4.2, §4.4, §4.5).
+* **Consistent.** A store is *consistent* when no doc it stores needs a schema above the one
+  its `noted.toml` states: every item, workflow and `noted.toml` itself, changed since the
+  last sync or not (a label table that a hand edit put into a schema 1 `noted.toml` makes the
+  store inconsistent by itself). There is one check, `Store::inconsistent_docs` (§5.3), and
+  `doctor`, `raise_schema` and sync all use it, so "inconsistent" means the same everywhere.
+  It reads every doc of the store once, as the reconcile of `Store::open` does, and parses
+  only an item whose front matter contains `needs`, `"""`, `'''` or a backslash (no other
+  item can hold a need or a note of several lines), and every workflow and `noted.toml`. On
+  the 10,000 items of `noted-core/tests/index_benchmark.rs` that is one read of each file and
+  almost no parse, less than the one `Index::build` measured there; it runs only while
+  `noted.toml` states 1 (a schema 2 store is consistent by definition, `SCHEMA` being 2).
 * **Nothing is rewritten on open.** Opening, reconcile, indexing, reading, `doctor` without
   `--fix`, rendering a page and syncing never change a file to raise the schema or to add the
   new keys. A file changes only when an op changes it, and then it is written in the schema 2
@@ -963,10 +979,21 @@ event log is moved by sync as raw bytes, so a record that one binary does not kn
   `merge3` keeps its raw-byte shortcuts (§7.3), so a merge may produce a lower `noted.toml`;
   the install refuses it. A file that is already on disk is never refused for these rules:
   reconcile records a hand edit as it is.
+
+  A pulled doc that is still refused with `NeedsSchema` after the client took the server's
+  `noted.toml` (§7.2 step 3 "Pull") needs schema 2 while the server's own `noted.toml` states
+  1: the server's store is inconsistent. Sync stops with `SyncError::Inconsistent { path,
+  server: true }`, whose message names the doc and says to run `noted doctor --fix` on the
+  server's store. A clone
+  checks the fetched `noted.toml` by the same rule before it writes it into the staging
+  directory (`required_schema` of the marker above the schema it states is the same refusal),
+  and then installs every other doc through `install_pull` as a pull does; a refused clone
+  leaves no store at its destination.
 * **A v1.2 binary with a schema 1 store** reads it as it is, shows no columns on the board
   (one Unsorted column, with the button of §10.2) and leaves it schema 1 until such an op.
   With an inconsistent store it reads and shows everything; `noted doctor` reports "PATH needs
-  schema 2 and noted.toml says 1", and sync stops before any transfer until `doctor --fix`.
+  schema 2 and noted.toml says 1" for each doc of `Store::inconsistent_docs`, and sync stops
+  before any transfer until `doctor --fix`.
 * **A v1.1 binary that opens a schema 2 store** stops at open with its own message
   (`StoreError::Schema`, "the store has schema 2; this version of noted supports schema 1").
 * **A v1.1 process that was already open** (a TUI, a server, a long command) when the store
@@ -1001,9 +1028,15 @@ event log is moved by sync as raw bytes, so a record that one binary does not kn
   * The client refuses, before any transfer, a remote whose `protocol` is not 1 or whose
     `schema` lies outside `MIN_SCHEMA ..= SCHEMA`, and a local store whose schema is above the
     remote's `max_schema` (`SyncError::Unsupported`; the message says to update the server).
-    It also refuses, before any transfer, when a doc it would push (local hash differs from the
-    base) needs schema 2 while the local `noted.toml` states 1 (`SyncError::Inconsistent`,
-    whose message says to run `noted doctor --fix`).
+    It also refuses, before any transfer, a local store that is inconsistent: while the local
+    `noted.toml` states 1 it calls `Store::inconsistent_docs`, over every doc and not only those
+    it would push, and stops with `SyncError::Inconsistent { path, server: false }` for the
+    first, whose message says to run `noted doctor --fix`. Nothing is fetched, pushed or
+    pulled, and the base and cursor do not change.
+  * The other side is held by the install rules: a pulled or cloned doc that needs schema 2
+    under a `noted.toml` that states 1 is refused (above), with the message that names the
+    server's store. The client's `check_info` checks only what `Info` states (protocol, schema,
+    `max_schema`, store id); it cannot see a doc. A server does not scan its store per request.
   * A push sends `noted.toml` before every workflow, item and log, and a stale `noted.toml`
     push ends the round; a pull installs `noted.toml` before anything that needs it (§7.2).
   * A v1.2 server never raises the schema on its own: only an op does, from a page, or a
@@ -1426,6 +1459,10 @@ impl Store {
     pub fn apply_batch(&self, expected_head: Option<u64>, docs: &[BatchDoc], actor: &str)
         -> Result<Option<Vec<Change>>, StoreError>;
     pub fn list(&self) -> Result<Vec<(DocPath, Hash)>, StoreError>;         // ordered by path
+    pub fn inconsistent_docs(&self) -> Result<Vec<(DocPath, Hash)>, StoreError>;
+                                                // v1.2: every doc, noted.toml included, that needs a schema
+                                                // above the one noted.toml states, with the hash read; by
+                                                // path; empty for a schema 2 store (§4.7 "Consistent")
     pub fn head_seq(&self) -> u64;                                          // 0 for an empty journal
     pub fn changes_since(&self, seq: u64, limit: usize) -> Result<ChangePage, StoreError>;
     pub fn feed_info(&self) -> Result<(StoreConfig, u64), StoreError>;
@@ -1920,8 +1957,8 @@ pub fn board_init(store: &Store, config: &Hash, actor: &str) -> Result<Vec<Chang
 pub fn edit_workflow(store: &Store, slug: &str, edit: WorkflowEdit, expect: Expect, actor: &str)
     -> Result<Change, OpError>;
 pub fn raise_schema(store: &Store, actor: &str) -> Result<Option<Change>, OpError>;
-                                                          // `doctor --fix` (§6): None when no doc needs
-                                                          // a higher schema; in ops/schema.rs
+                                                          // `doctor --fix` (§6): None when
+                                                          // Store::inconsistent_docs is empty; in ops/schema.rs
 
 // proto.rs
 pub struct Info { .., #[serde(default = "one")] pub max_schema: u32 }    // §4.7; `schema` stays the
@@ -1949,7 +1986,7 @@ raise are added there once, for every op that goes through it.
   path of §4.7, `create_item` from a template, `update_item`, `save_edited_item` and
   `save_workflow` included. The returned `Change` is the one of the item or workflow file (the
   Vec ops return every change). `raise_schema` is the same check over every doc of the store
-  (`visit_items` and the workflows): when one needs schema 2 and `noted.toml` states 1, it
+  (`Store::inconsistent_docs`, `noted.toml` included): when one needs schema 2 and `noted.toml` states 1, it
   writes `noted.toml` with `schema = 2` and nothing else, hash-checked against the bytes it
   read (`Stale` when they changed); otherwise it writes nothing and returns `None`.
 * **The lock** (§4.3). Every op that writes a todo calls `graph::check_change(old, new)` on
@@ -2110,8 +2147,10 @@ pub enum SyncError {                      // not Clone
     Unsupported { what: &'static str, found: u32, supported: u32 },   // what: "protocol" or "schema";
                                           // v1.2 adds "server schema": the local store's schema is
                                           // above the server's `max_schema` (§4.7, §7.2 step 1)
-    Inconsistent { path: DocPath },       // v1.2: a doc to push needs schema 2 and the local
-                                          // noted.toml states 1; "run `noted doctor --fix`" (§4.7)
+    Inconsistent { path: DocPath, server: bool },   // v1.2: PATH needs schema 2 under a noted.toml
+                                          // that states 1; server false: the local store (checked
+                                          // before any transfer), true: a pulled or cloned doc;
+                                          // "run `noted doctor --fix`" (on the server's store) (§4.7)
     Remote(RemoteError),                  // #[from]
     Store(StoreError),                    // #[from]
     State { path: PathBuf, reason: String },   // a file under .noted/ that sync owns cannot be understood
@@ -2191,15 +2230,20 @@ Rules:
 * **Changed (v1.2, §4.7):** `HttpRemote` sends `proto::SCHEMA_HEADER: 2` on every request.
   The private `check_info` becomes `check_info(info, local: Option<(ItemId, u32)>)`: the local
   store's id and schema for `sync` (read from the same snapshot as a dry run's), `None` for
-  `clone_store`, which has no local store; the wrong-store check stays. Before the first
-  transfer of a round, the engine's own `validate` (which a doc passes before it is pushed)
-  asks `store::required_schema` of every doc it would push and stops with `Inconsistent` for
-  the first, in push order, that needs more than the local `noted.toml` states. It does not
-  look at the `needs` diagnostics: a dangling need or a cycle is pushed and pulled like any
-  valid item (§4.2). `restore_conflict` goes through `Store::write`, so restoring a parked
+  `clone_store`, which has no local store; the wrong-store check stays; it reads no doc.
+  Before the first transfer of a sync, while the local `noted.toml` states 1, the engine calls
+  `Store::inconsistent_docs` and stops with `Inconsistent { path, server: false }` for the
+  first; the per-doc `validate` of a push asks `required_schema` again, so a doc changed
+  after that check is still refused. A pulled doc still refused with `NeedsSchema` after the
+  server's `noted.toml` was taken stops the sync with `Inconsistent { path, server: true }`
+  (§7.2). Neither check looks at the `needs` diagnostics: a dangling need or a cycle is pushed
+  and pulled like any valid item (§4.2). `restore_conflict` goes through `Store::write`, so restoring a parked
   `noted.toml` of a lower schema is refused with `SchemaDown`, and the parked copy stays.
-  `clone_store` installs `noted.toml` first and, as in v1.1, publishes the staged clone by
-  rename only when every doc is installed; a failed or racing clone leaves no store at `dir`.
+  `clone_store` checks the fetched `noted.toml` before it writes it into the staging
+  directory (its `required_schema` above the schema it states is `Inconsistent { path,
+  server: true }`), installs every other doc through the pull and its install rules, and, as
+  in v1.1, publishes the staged clone by rename only when every doc is installed; a failed,
+  refused or racing clone leaves no store at `dir`.
 
 ### 5.6 `noted-archive`, `noted-server`, `noted-tui`
 
@@ -3290,8 +3334,8 @@ noted workflow stage SLUG add NAME [--after N] | rename N NAME | describe N [TEX
   `TEXT` opens the editor like `todo note`. Existing todos do not change (D8).
 * `doctor` also lists, per todo, the diagnostics of `graph::diagnose` (§4.2: dangling,
   self and repeated needs, too many needs, cycle groups, started waiting stages), todos with
-  more than one column label (§7.3) and every doc that needs schema 2 under a schema 1
-  `noted.toml` (§4.7). `--fix` raises such an inconsistent store to schema 2
+  more than one column label (§7.3) and every doc of `Store::inconsistent_docs`, `noted.toml`
+  itself included (§4.7). `--fix` raises such an inconsistent store to schema 2
   (`ops::raise_schema`: one hash-checked write of `noted.toml`) and changes none of the other findings, because which edge or label
   to drop is the user's choice; each is repaired by the ordinary op on that todo.
 * `init` creates the store with `Store::init` (schema 1, the v1.1 bytes) and then calls
@@ -3363,10 +3407,13 @@ before the file system is touched.
    schema" }`, whose message says to update the server. `check_info` was an exact equality and
    becomes these three checks; `clone_store` makes the first two. The local schema is read
    again before the push of step 3, and the third check repeated, when a pull or an op raised
-   it. After `info` and before the pull, the engine checks the docs whose local hash differs
-   from the base (§5.5): one that needs schema 2 under a local schema 1 `noted.toml` stops the
-   sync with `Inconsistent` before any transfer. The per-doc `validate` of step 3 repeats the
-   check, for a hand edit made during the sync.
+   it. After `info` and before the pull, while the local `noted.toml` states 1, the engine
+   calls `Store::inconsistent_docs` (§4.7 "Consistent"): every doc, also one equal to its
+   base, so a hand edit that lowered only `noted.toml` under an unchanged item with a note of
+   several lines is found. The first such doc stops the sync with `Inconsistent { path,
+   server: false }` before any transfer; no checkpoint is written, and the base and cursor do
+   not change. The per-doc `validate` of step 3 repeats the check, for a hand edit made
+   during the sync. A store whose `noted.toml` states 2 skips the scan.
    If the URL changed for the same store, or `info.seq < last_seq`, the saved cursor no longer
    identifies the remote timeline. Keep the bases but scan from zero; for each base path missing
    from the complete feed, confirm that the document is absent and apply the same rows below.
@@ -3495,7 +3542,8 @@ before the file system is touched.
      raise and the docs that need it may lie on different pages or arrive after a restart. A
      change that the local store refuses with `NeedsSchema` (the server's schema rose after
      `info`) makes the client take `noted.toml` the same way at once and try that change
-     again; a second refusal stops the sync with the error and leaves the cursor before it.
+     again; a second refusal means that the server's store is inconsistent: the sync stops
+     with `Inconsistent { path, server: true }` (§4.7) and leaves the cursor before it.
      `SchemaDown` on any install (a lower remote `noted.toml`, also a merge result that the
      raw-byte shortcuts of §7.3 gave) stops the sync with the error; nothing is installed.
 4. If any push returned 412 and fewer than 5 rounds ran, go to step 2. Otherwise finish and
@@ -5127,6 +5175,12 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * `Store::write`, `apply_batch` and `install_pull` give `NeedsSchema` for schema 2 content
     under a schema 1 `noted.toml` and `SchemaDown` for a `noted.toml` that lowers the schema,
     and write nothing; hand-made schema 2 content already on disk is read;
+  * `Store::inconsistent_docs` on a schema 1 copy of `store-basic` with one hand edit each:
+    a `[labels.x]` table, an empty `[board]` and an empty `[labels]` in `noted.toml` name
+    `noted.toml`; a workflow stage with `needs = []` or an `id` names the workflow; an item
+    stage with `needs = []` names nothing, one with a need or a note of several lines names
+    the item; a store synced at schema 2 whose `noted.toml` alone was lowered to 1 by hand
+    names the unchanged item with a note of several lines; a schema 2 store gives nothing;
   * `ops::raise_schema` on a copy of `store-basic` with a stage `needs` written by hand: one
     write of `noted.toml` with `schema = 2`, no other byte changes; on a consistent store it
     writes nothing; with `noted.toml` changed after its read it gives `Stale`;
@@ -5173,8 +5227,16 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     client built from `8816edc` (the opt-in version matrix) reports it as a plain error and
     clears nothing;
   * `check_info`: a server whose `max_schema` is below the local schema is refused before
-    anything is written; an `Info` without `max_schema` counts as 1; `Inconsistent` for a
-    server at schema 1 that holds schema 2 docs;
+    anything is written; an `Info` without `max_schema` counts as 1; it reads no doc;
+  * a local inconsistent store, each case of "Schema" above (also the one where only the
+    marker changed): `Inconsistent { server: false }` naming the doc, after `info` and
+    before any other request; no checkpoint, base, cursor or synced byte changes;
+  * a server's inconsistent store (a schema 1 server store with a hand-edited item that needs
+    schema 2, and one with a hand-added label table in its `noted.toml`): the pull takes
+    `noted.toml`, is refused again and stops with `Inconsistent { server: true }`, whose
+    message names the server's store and `noted doctor --fix`; nothing is installed, and
+    base and cursor stay before the change; `clone_store` of either leaves no store at its
+    destination;
   * push sends `noted.toml` first; a `412` on it ends the round with nothing else sent (the
     config 412 then an item PUT case); pull installs `noted.toml` before any doc; a PUT of a
     schema 2 doc under a schema 1 server config is `422 needs_schema`, one that lowers the

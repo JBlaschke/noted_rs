@@ -1030,7 +1030,9 @@ wave 4 · After: WP-102a, WP-102b
 * Owns: `noted-core/src/store/{mod,batch}.rs` (the install rules), `noted-core/src/ops.rs` (the
   shared write path), `noted-core/src/ops/schema.rs`, `noted-core/tests/{store,operations}.rs`,
   `noted-core/tests/schema.rs` (new)
-* Do: §4.7 in the store: `store::required_schema`; `Store::write`, `apply_batch` and
+* Do: §4.7 in the store: `store::required_schema`; `Store::inconsistent_docs`, the one
+  definition of an inconsistent store (§4.7 "Consistent"), which doctor, `raise_schema` and
+  sync call; `Store::write`, `apply_batch` and
   `install_pull` refuse with `NeedsSchema` and `SchemaDown` (§5.3) before writing and keep
   refusing the first class as before; readable damage never refuses. `ops/schema.rs`:
   `load_config`, `raise_schema` and the helper `raise`. In `ops.rs`, once for every op that
@@ -1091,10 +1093,11 @@ WP-106a
 * Do: §4.7, §7.1 and §7.2 (v1.2). The client sends `SCHEMA_HEADER` with every request;
   `api::require_schema` (the adapter's replacement) answers `400 schema_required`; the info
   route gives `max_schema`. The server's PUT refuses with `422 needs_schema` and
-  `422 schema_down` and writes nothing. `check_info` with its three checks
-  (`SyncError::Inconsistent` among them), the two checks of `clone_store`; a push sends
-  `noted.toml` first and a 412 on it ends the round; a pull installs `noted.toml` first; sync
-  refuses an inconsistent local store until `doctor --fix`; `restore_conflict` gives
+  `422 schema_down` and writes nothing. `check_info` with its three checks of `Info`, the two
+  checks of `clone_store`; a push sends `noted.toml` first and a 412 on it ends the round; a
+  pull installs `noted.toml` first; sync refuses an inconsistent local store
+  (`Store::inconsistent_docs` before any transfer) until `doctor --fix`, and a pulled or cloned
+  doc that the server's own `noted.toml` does not allow with `Inconsistent { server: true }`; `restore_conflict` gives
   `SchemaDown` for a parked `noted.toml` of a lower schema and keeps the copy. The ops it
   needs for a raise are those of the shared write path (WP-102c), not those of WP-107a … c.
 * Accept: the case "Sync" of §11 in full, among them the interrupted raise, the config 412
