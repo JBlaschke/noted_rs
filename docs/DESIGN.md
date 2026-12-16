@@ -5726,8 +5726,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     marker changed): `Inconsistent { server: false }` naming the doc, after `info` and
     before any other request; no checkpoint, base, cursor or synced byte changes;
   * a server's inconsistent store (a schema 1 server store with a hand-edited item that needs
-    schema 2, and one with a hand-added label table in its `noted.toml`): the pull takes
-    `noted.toml`, is refused again and stops with `Inconsistent { server: true }`, whose
+    schema 2, and one with a hand-added label table in its `noted.toml`): for the item the
+    pull takes `noted.toml` once, is refused again, and finds that the server's marker does
+    not allow the item; the marker itself is refused at once and not retried; both stop
+    with `Inconsistent { server: true }`, whose
     message names the server's store and `noted doctor --fix`; nothing is installed, and
     base and cursor stay before the change; a dry run of the same sync stops with the same
     error and writes nothing; `clone_store` of either leaves no store at its destination;
