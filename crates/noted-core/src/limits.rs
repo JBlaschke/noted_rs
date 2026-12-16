@@ -66,3 +66,8 @@ pub const LOGIN_MAX_CONCURRENT: usize = 2;
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(8);
 /// Interval of the keep-alive comment on SSE streams.
 pub const SSE_KEEP_ALIVE: Duration = Duration::from_secs(15);
+
+/// Most undo groups the TUI editor keeps; the oldest go first.
+pub const EDITOR_HISTORY_STEPS: usize = 1000;
+/// Most bytes of removed and inserted text the TUI editor keeps for undo: 4 MiB.
+pub const EDITOR_HISTORY_BYTES: usize = 4 * 1024 * 1024;
