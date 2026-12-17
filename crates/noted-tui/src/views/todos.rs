@@ -404,15 +404,17 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         ),
     ));
     let pos = selected(&rows, table.selected);
-    let details = if compact && area.height >= 6 {
+    let details = if compact && area.height >= 4 {
         rows.get(pos).and_then(|id| state.shared.index.get(id))
     } else {
         None
     };
-    let count = usize::from(
-        area.height
-            .saturating_sub(if details.is_some() { 5 } else { 2 }),
-    );
+    let height = usize::from(area.height);
+    if details.is_some() {
+        // Keep the selected todo and its three metadata rows before spending space on headings.
+        lines.truncate(height.saturating_sub(4));
+    }
+    let count = height.saturating_sub(lines.len() + if details.is_some() { 3 } else { 0 });
     if rows.is_empty() {
         let hint = if state
             .shared
