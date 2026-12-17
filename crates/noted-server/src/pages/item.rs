@@ -282,7 +282,6 @@ async fn resource_post(
 fn resource_form(user: &SignedIn, id: ItemId, hash: Hash, draft: Option<&ResourceForm>) -> Html {
     html! {
         form data-unsaved[draft.is_some()] method="post" action={"/items/" (id) "/resources"} {
-            (history_key(&hash.to_string()))
             (layout::version_fields(user, hash))
             (resource_inputs(draft.unwrap_or(&ResourceForm::default())))
             button { "Add link" }
@@ -502,7 +501,6 @@ fn move_controls(index: &Index, item: &Item, hash: Hash, user: &SignedIn) -> Htm
                 }
             }
             form data-protect-focus method="post" action={(path) "/move"} {
-                (history_key(&hash.to_string()))
                 (layout::version_fields(user, hash))
                 label { "New parent" (parent_select(index, &destination, Some(item.id))) }
                 button name="action" value="to" { "Move" }
@@ -615,7 +613,6 @@ fn label_controls(
             button.secondary.small name="remove" value=(name) aria-label={"Remove " (name)} { "Remove" }
         } }
         details data-protect-open { summary { "Add label" } form method="post" action=(path) {
-            (history_key(&hash.to_string()))
             (layout::version_fields(user, hash))
             label { "Label" input required name="add" list="label-names"; }
             datalist id="label-names" { @for name in names { option value=(name) {} } }
@@ -828,12 +825,6 @@ fn field_text(value: &str, escaped: bool) -> (String, bool) {
     }
 }
 
-// Chromium restores edited controls by form action and leading control names on Back.
-// Give each revision a distinct form signature so an old draft cannot acquire a new hash.
-fn history_key(version: &str) -> Html {
-    html! { input hidden readonly type="text" name={"revision-" (version)} value=""; }
-}
-
 struct WorkflowOptions {
     templates: Vec<(String, noted_core::Workflow)>,
     config: noted_core::config::StoreConfig,
@@ -892,7 +883,7 @@ fn editor(
         }
         form.item-editor.card data-draft data-unsaved[issue.is_some() || !form.intent.is_empty()] action=(target) method="post" {
             (layout::csrf_field(user))
-            @if let Some(version) = version { (history_key(&version)) input type="hidden" name="hash" value=(version); }
+            @if let Some(version) = version { (layout::version_field(&version, None)) }
             @else {
                 label { "Kind" select name="kind" {
                     @for (value,label) in [("note", "Note"), ("todo", "Todo")] { option selected[kind == value] value=(value) { (label) } }
@@ -983,7 +974,7 @@ fn parse_due(raw: &str) -> Result<jiff::civil::Date, Issue> {
 fn due_form(user: &SignedIn, id: ItemId, version: &str, due: &str, issue: Option<&Issue>) -> Html {
     html! {
         form method="post" action={"/items/" (id)} data-unsaved[issue.is_some()] {
-            (history_key(version)) (layout::csrf_field(user)) input type="hidden" name="hash" value=(version);
+            (layout::csrf_field(user)) (layout::version_field(version, None))
             input type="hidden" name="intent" value="due";
             label { "Due date" input type="date" name="due" value=(due); }
             @if !due.is_empty() && parse_due(due).is_err() { p.errors { "Submitted date: " (due) } }
@@ -1277,7 +1268,6 @@ fn save_move(
     let (item, hash) = load(s, id)?;
     let current = html! { dt { "Parent" } dd { (parent_title(index, &item.parent.map(|p| p.to_string()).unwrap_or_default())) } };
     let draft = html! { form.card data-unsaved method="post" action={"/items/" (id) "/move"} {
-        (history_key(&hash.to_string()))
         (layout::version_fields(user, hash)) p { "Submitted move: " (&form.action) @if !form.neighbour.is_empty() { " " (parent_title(index,&form.neighbour)) } }
         input type="hidden" name="neighbour" value=(&form.neighbour);
         label { "Destination parent" (parent_select(index, &form.parent, Some(id))) }
@@ -1505,7 +1495,7 @@ fn note_page(
                 @if let Some((_, issue)) = rejected { p.errors role="alert" { (&issue.1) } }
                 form.item-editor data-draft data-unsaved[rejected.is_some()] method="post" action={"/items/" (id) "/resources/" (rid) "/note"} {
                     (layout::csrf_field(user))
-                    @if let Some(version) = version { (history_key(&version)) input type="hidden" name="hash" value=(version); }
+                    @if let Some(version) = version { (layout::version_field(&version, None)) }
                     @if escaped { input type="hidden" name="escaped_text" value="true"; span { (r"Use \0 for NUL and \\ for a backslash.") } }
                     (layout::editor_field(&layout::EditorField {name:"text", value:&text, label:"Resource note", preview:true, item:Some(&id), rows:8}))
                     div.editor-buttons { button disabled[resource.is_none()] { @if status == StatusCode::CONFLICT { "Apply to current version" } @else { "Save" } }

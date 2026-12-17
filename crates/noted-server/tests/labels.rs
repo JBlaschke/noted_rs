@@ -449,28 +449,15 @@ async fn deleted_item_preserves_the_repeated_add_and_remove_fields_on_conflict()
     let id: ItemId = "01M9FFQXW3BXVFA0N05TY65W3N".parse().unwrap();
     let item_path = format!("/items/{id}");
     let page = b.get(&item_path).await;
-    let hash = page
-        .select("input[name=hash]")
-        .attr("value")
-        .unwrap()
-        .to_string();
-    let csrf = page
-        .select("input[name=csrf]")
-        .attr("value")
-        .unwrap()
-        .to_string();
-    let item_form = Form {
-        action: format!("{item_path}/labels"),
-        fields: vec![
-            ("hash".into(), hash),
-            ("csrf".into(), csrf),
-            ("next".into(), "/todos?view=all".into()),
-            ("add".into(), "first".into()),
-            ("add".into(), "second".into()),
-            ("remove".into(), "reading".into()),
-            ("remove".into(), "slurm".into()),
-        ],
-    };
+    let mut item_form = Form::read(page.select("aside details:has(input[name=add])"), "button");
+    assert_eq!(item_form.action, format!("{item_path}/labels"));
+    item_form.set("add", 0, "first");
+    item_form.fields.extend([
+        ("next".into(), "/todos?view=all".into()),
+        ("add".into(), "second".into()),
+        ("remove".into(), "reading".into()),
+        ("remove".into(), "slurm".into()),
+    ]);
     ops::delete_item(
         &b.store,
         &b.state.index().await.unwrap(),

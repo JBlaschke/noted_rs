@@ -1,4 +1,5 @@
-use dom_query::Document;
+use dashboard_forms::{Browser, Form, text};
+use dom_query::{Document, Selection};
 use maud::html;
 use noted_core::{ItemId, WorkState, label::LabelDef};
 use noted_server::{
@@ -6,6 +7,173 @@ use noted_server::{
     pages::layout::{self, EditorField, Layout, Tab},
 };
 pub mod dashboard_forms;
+
+fn history_version(form: &Selection<'_>) -> String {
+    let action = form.attr("action").unwrap();
+    let hash = form.select("[name=hash]");
+    assert_eq!(hash.length(), 1, "{action}");
+    let version = if hash.is("select[hidden]") {
+        hash.select("option[selected]").attr("value").unwrap()
+    } else {
+        assert!(hash.is("input[type=hidden]"), "{action}");
+        hash.attr("value").unwrap()
+    };
+    assert_eq!(form.select("[name^='revision-']").length(), 1, "{action}");
+    let first = form
+        .select("input:not([type=hidden]), textarea, select")
+        .first();
+    assert!(first.is("input[type=text][hidden][readonly]"), "{action}");
+    assert_eq!(
+        first.attr("name").unwrap().as_ref(),
+        format!("revision-{version}"),
+        "{action}"
+    );
+    version.to_string()
+}
+
+// Check the rendered forms, including a retry beside other forms with a different version.
+fn check_page_forms(doc: &Document) {
+    let forms = doc.select("main form[method=post]:not([action='/items'])");
+    assert!(forms.exists());
+    for form in forms.iter() {
+        history_version(&form);
+        if let Some(owner) = form.attr("id")
+            && doc
+                .select(&format!("input[form='{owner}'][name=need]"))
+                .exists()
+        {
+            // These checkboxes belong to this row's stage-action form, not the enclosing editor.
+            let controls = doc.select(&format!(
+                "form#{owner} input[name^='revision-'], input[form='{owner}'][name=need]"
+            ));
+            assert!(controls.first().is("input[name^='revision-']"));
+            let hash = form.select(&format!("select[hidden][name=hash][form='{owner}']"));
+            assert!(
+                hash.select("option:first-child[value='']:not([selected]) + option[selected]")
+                    .exists()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_forms_key_history_to_the_version_they_submit() {
+    let b = Browser::new().await;
+    let item = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ";
+    let stale = noted_core::Hash::of(b"older version").to_string();
+    for path in ["/board", "/todos?view=all"] {
+        check_page_forms(&b.get(path).await);
+    }
+    for (path, submitter, keep_stale) in [
+        (item.to_owned(), "button[name=remove]", true),
+        (
+            format!("{item}/edit"),
+            "button[type=submit]:not([name])",
+            false,
+        ),
+        (format!("{item}/resources/r8c1dn/note"), "button", false),
+        (format!("{item}/stages/p7m2xa/text"), "button", false),
+        (
+            "/workflows/new-user-account".into(),
+            "button[type=submit]",
+            true,
+        ),
+        ("/labels".into(), "button", true),
+        ("/labels/hpc".into(), "button[value=rename]", true),
+    ] {
+        let page = b.get(&path).await;
+        check_page_forms(&page);
+        let mut held = Form::read(page.select("main"), submitter);
+        let original = held
+            .fields
+            .iter()
+            .find(|(k, _)| k == "hash")
+            .unwrap()
+            .1
+            .clone();
+        held.set("hash", 0, &stale);
+        let retry = Document::from(text(b.post(&held, 409, false).await).await);
+        check_page_forms(&retry);
+        let expected = if keep_stale { &stale } else { &original };
+        assert_eq!(
+            history_version(&retry.select("form[data-unsaved]")),
+            *expected,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stage_rename_history_cannot_follow_a_reordered_or_removed_row() {
+    use noted_core::{
+        Expect,
+        ops::{self, StagesEdit},
+    };
+    let b = Browser::new().await;
+    let id: ItemId = "01M9SY6DNVZS8JAG15ZS5YMNRZ".parse().unwrap();
+    let path = format!("/items/{id}");
+    let page = b.get(&path).await;
+    let row = page.select("[data-stage-row=p7m2xa]");
+    let mut held = Form::read(row, "button[value=rename]");
+    held.set("text", 0, "Phone draft");
+    let renames = "form:has(button[value=rename])";
+    let original = history_version(&page.select(renames).iter().nth(1).unwrap());
+    for (edit, second_row) in [
+        (
+            StagesEdit::Rename {
+                stage: "k3f9qz".into(),
+                name: "Changed sibling".into(),
+            },
+            "p7m2xa",
+        ),
+        (
+            StagesEdit::Move {
+                stage: "p7m2xa".into(),
+                to: 0,
+            },
+            "k3f9qz",
+        ),
+        (
+            StagesEdit::Remove {
+                stage: "p7m2xa".into(),
+            },
+            "w4h8bn",
+        ),
+    ] {
+        let (_, before) = ops::load_item(&b.store, &id).unwrap();
+        ops::edit_stages(&b.store, &id, edit, Expect::Hash(before), "fixture").unwrap();
+        let page = b.get(&path).await;
+        let forms = page.select(renames);
+        assert_eq!(
+            forms
+                .iter()
+                .nth(1)
+                .unwrap()
+                .select("[name=stage]")
+                .attr("value")
+                .as_deref(),
+            Some(second_row)
+        );
+        let (_, current) = ops::load_item(&b.store, &id).unwrap();
+        assert_ne!(current.to_string(), original);
+        for form in forms.iter() {
+            assert_eq!(history_version(&form), current.to_string());
+        }
+        let head = b.store.head_seq();
+        let comparison = Document::from(text(b.post(&held, 409, false).await).await);
+        let retry = comparison.select("form[data-unsaved]");
+        assert_eq!(history_version(&retry), current.to_string());
+        assert_eq!(
+            retry.select("[name=stage]").attr("value").as_deref(),
+            Some("p7m2xa")
+        );
+        assert_eq!(
+            retry.select("[name=text]").attr("value").as_deref(),
+            Some("Phone draft")
+        );
+        assert_eq!(b.store.head_seq(), head);
+    }
+}
 
 #[tokio::test]
 async fn signed_in_frame_has_labels_and_orders_stylesheets() {

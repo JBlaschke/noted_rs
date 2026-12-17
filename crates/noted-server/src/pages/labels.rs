@@ -157,7 +157,7 @@ fn quantity(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 fn hidden(user: &SignedIn, hash: &str) -> Html {
-    html! {(layout::csrf_field(user)) input type="hidden" name="hash" value=(hash);}
+    html! { (layout::csrf_field(user)) (layout::version_field(hash, None)) }
 }
 async fn list_page(
     state: &AppState,

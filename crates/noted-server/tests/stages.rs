@@ -915,13 +915,13 @@ async fn stage_edits_state_and_errors() {
             let invalid = Document::from(text(b.post(&malformed, 422, json).await).await);
             let draft = invalid.select("form[data-draft]");
             assert!(draft.select("input[type=hidden][name=action]").exists());
-            assert!(!draft.select("input:not([type=hidden])").exists());
+            assert!(!draft.select("input:not([type=hidden], [hidden])").exists());
             assert!(!invalid.select("main").text().contains("Current version"));
             b.post(&form, 303, json).await;
             let conflict = Document::from(text(b.post(&form, 409, json).await).await);
             let retry = conflict.select("form[data-draft]");
             assert!(retry.select("input[type=hidden][name=action]").exists());
-            assert!(!retry.select("input:not([type=hidden])").exists());
+            assert!(!retry.select("input:not([type=hidden], [hidden])").exists());
             let description = match action {
                 "add" => "You added stage",
                 "rename" => "You renamed",

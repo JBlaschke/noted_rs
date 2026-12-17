@@ -181,7 +181,24 @@ pub fn submitted_text(text: &str, escaped: bool) -> Result<String, String> {
 
 /// Hidden session and observed item version fields.
 pub fn version_fields(user: &SignedIn, hash: noted_core::Hash) -> Html {
-    html! {(csrf_field(user)) input type="hidden" name="hash" value=(hash);}
+    html! { (csrf_field(user)) (version_field(&hash.to_string(), None)) }
+}
+
+// Chromium identifies forms on Back by their action and leading restorable control names.
+// A hidden input is not restorable; put a hidden text control before any editable controls.
+pub(super) fn version_field(version: &str, external_controls_owner: Option<&str>) -> Html {
+    html! {
+        input hidden readonly type="text" name={"revision-" (version)} value="";
+        @if let Some(owner) = external_controls_owner {
+            // Chromium restores controls with an explicit form= separately from their owner.
+            // Restore the hash with them: if its old option is gone, submit no usable version.
+            select hidden name="hash" form=(owner) {
+                option value="" {} option value=(version) selected {}
+            }
+        } @else {
+            input type="hidden" name="hash" value=(version);
+        }
+    }
 }
 
 /// A `<progress>` element with the text `done/total` beside it; nothing for an empty
