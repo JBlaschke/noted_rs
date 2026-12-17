@@ -1031,3 +1031,76 @@ fn commands_replay_only_a_visible_selection_across_live_resizes() {
         assert!(shown.quit && shown.prompt.is_none());
     }
 }
+
+#[test]
+fn sync_offers_only_pages_that_can_scroll_and_replays_the_same_distance() {
+    use noted_tui::{
+        app::{available, render_to_string},
+        keymap::Action,
+    };
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    let frame = |s: &State| render_to_string(s, 40, 12);
+    let offers = |s: &State, action| available(s).iter().any(|b| b.action == action);
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Resize {
+                width: 40,
+                height: 12,
+            },
+            Msg::Go(ViewId::Sync),
+        ],
+    );
+    assert!(!offers(&state, Action::PageUp) && !offers(&state, Action::PageDown));
+    let empty = frame(&state);
+    drive(
+        &mut state,
+        &store,
+        [key(KeyCode::PageDown), key(KeyCode::PageUp)],
+    );
+    assert_eq!(frame(&state), empty);
+    drive(
+        &mut state,
+        &store,
+        [
+            key(KeyCode::Char(':')),
+            Msg::Paste("page".into()),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert!(frame(&state).contains("no command matches"));
+    drive(&mut state, &store, [key(KeyCode::Esc)]);
+
+    let mut status = noted_sync::status(&store).unwrap();
+    status.remote = Some("https://notes.example".into());
+    status.pending = (0..18)
+        .map(|i| noted_core::DocPath::workflow(&format!("flow-{i}")).unwrap())
+        .collect();
+    drive(&mut state, &store, [Msg::SyncStatus(Box::new(Ok(status)))]);
+    assert!(!offers(&state, Action::PageUp) && offers(&state, Action::PageDown));
+    for (name, code) in [
+        ("next page", KeyCode::PageDown),
+        ("previous page", KeyCode::PageUp),
+    ] {
+        let before = frame(&state);
+        let mut direct = state.clone();
+        drive(&mut direct, &store, [key(code)]);
+        drive(
+            &mut state,
+            &store,
+            [
+                key(KeyCode::Char(':')),
+                Msg::Paste(name.into()),
+                key(KeyCode::Enter),
+            ],
+        );
+        assert!(state.prompt.is_none());
+        assert_eq!(frame(&state), frame(&direct));
+        assert_ne!(frame(&state), before);
+    }
+    for _ in 0..5 {
+        drive(&mut state, &store, [key(KeyCode::PageDown)]);
+    }
+    assert!(offers(&state, Action::PageUp) && !offers(&state, Action::PageDown));
+}
