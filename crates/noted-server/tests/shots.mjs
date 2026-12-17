@@ -10,7 +10,8 @@ import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 
 const [origin, out, ...specs] = process.argv.slice(2);
 const t1 = '/items/01M8RQKSEG0000000000000002';
-if (specs.length === 1 && specs[0] === '--v12') {
+const fixtureMatrix = specs.length === 1 && specs[0] === '--v12';
+if (fixtureMatrix) {
   specs.pop();
   for (const [name, path] of Object.entries({board: '/board', labels: '/labels', label: '/labels/hpc',
     t1, t3: '/items/01M8RQKVD00000000000000004', stage: `${t1}/stages/s20001/text`, workflow: '/workflows/onboarding'})) {
@@ -110,7 +111,9 @@ try {
       return {url: location.href, status: performance.getEntriesByType('navigation')[0].responseStatus, opened};
     })()`});
     if (exceptionDetails) throw Error(`${url}: ${exceptionDetails.exception?.description || exceptionDetails.text}`);
-    if (result.value.url !== url) throw Error(`${url}: redirected to ${result.value.url}`);
+    const requested = new URL(url), landed = new URL(result.value.url);
+    if (landed.origin !== requested.origin || (landed.pathname === '/login' && requested.pathname !== '/login') ||
+        (fixtureMatrix && landed.href !== requested.href)) throw Error(`${url}: redirected to ${landed.href}`);
     console.log(`${name}: HTTP ${result.value.status}, opened ${JSON.stringify(result.value.opened)}`);
     if (width === 320) {
       const {result} = await send('Runtime.evaluate', {expression: `document.documentElement.scrollWidth === 320 &&

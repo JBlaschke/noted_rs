@@ -124,6 +124,35 @@ async fn editor_get_head_and_conditionals_select_the_same_representation() {
 }
 
 #[tokio::test]
+async fn identity_only_asset_varies_even_on_revalidation_or_refusal() {
+    let (_dir, app) = app();
+    let bytes = file("icon.svg");
+    let tag = format!("\"{}\"", Hash::of(&bytes));
+    for method in [Method::GET, Method::HEAD] {
+        for (offer, validator, expected) in [
+            ("gzip", None, 200),
+            ("identity", Some(tag.as_str()), 304),
+            ("gzip, identity;q=0", Some(tag.as_str()), 406),
+        ] {
+            let (status, headers, body) =
+                request(&app, method.clone(), "icon.svg", Some(offer), validator).await;
+            assert_eq!(status, expected);
+            assert_eq!(headers[header::VARY], "Accept-Encoding");
+            assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+            assert!(!headers.contains_key(header::CONTENT_ENCODING));
+            if expected != 406 {
+                assert_eq!(headers[header::ETAG], tag);
+            }
+            if expected == 200 && method == Method::GET {
+                assert_eq!(body, bytes);
+            } else {
+                assert!(body.is_empty());
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn plain_assets_serve_their_source_files_in_order() {
     let (_dir, app) = app();
     for (name, sources) in [

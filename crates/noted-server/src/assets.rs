@@ -162,12 +162,10 @@ pub async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Response {
             axum::http::HeaderValue::from_static(encoding),
         );
     }
-    if asset.br.is_some() || asset.gzip.is_some() {
-        res.headers_mut().insert(
-            header::VARY,
-            axum::http::HeaderValue::from_static("Accept-Encoding"),
-        );
-    }
+    res.headers_mut().insert(
+        header::VARY,
+        axum::http::HeaderValue::from_static("Accept-Encoding"),
+    );
     res.headers_mut()
         .insert(header::ETAG, etag.parse().expect("quoted hex"));
     res.headers_mut().insert(
