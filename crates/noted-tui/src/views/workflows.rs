@@ -1,23 +1,426 @@
-// Stub of WP-101a: WP-117b implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
+//! Workflow templates and their versioned stage edits.
+use std::collections::BTreeMap;
 
-use crate::{Effect, Msg, State, keymap::Action};
-use ratatui::{Frame, layout::Rect};
-/// State of the Workflows view.
+use noted_core::{
+    Expect, Hash, Workflow,
+    ops::{StageKey, WorkflowEdit},
+};
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Rect},
+    text::{Line, Span},
+    widgets::Paragraph,
+};
+
+use crate::{
+    Effect, Msg, State, ViewId,
+    app::{Message, OpRequest, TextTarget},
+    keymap::{self, Action},
+    widgets::{
+        panel::{NARROW, Panel},
+        prompt::{Answer, Prompt, PromptKind},
+    },
+};
+
+const VIEW: ViewId = ViewId::Workflows;
+
+#[derive(Clone, Debug)]
+struct Draft {
+    slug: String,
+    hash: Hash,
+    stage: StageKey,
+    candidates: Vec<StageKey>,
+    prompt: Prompt,
+}
+
+/// Template and stage selection, loaded revision and outstanding edits.
 #[derive(Clone, Debug, Default)]
-pub struct WorkflowsState {}
-/// Handles messages delivered to the Workflows view.
-pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
-    // v1.1 adapter: WP-117b replaces this body.
-    None
+pub struct WorkflowsState {
+    slug: Option<String>,
+    stage: usize,
+    focused: bool,
+    // The editor can take the text from the same revision as OpenText.
+    pub(crate) loaded: Option<(Workflow, Hash)>,
+    notice: Option<String>,
+    // A second demand for a slug supersedes its in-flight read. Its answer
+    // starts the replacement read instead of installing the old revision.
+    loading: BTreeMap<String, bool>,
+    pending: Option<Draft>,
+    submitted: Vec<(OpRequest, Option<Draft>)>,
+    refused: Vec<Draft>,
 }
-/// Draws Workflows in the current frame.
-pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
-    // v1.1 adapter: WP-117b replaces this body.
-    frame.render_widget(state.shared.theme.heading("Workflows", None, true), area);
+
+impl WorkflowsState {
+    fn load(&mut self) -> Vec<Effect> {
+        self.loaded = None;
+        self.notice = None;
+        let Some(slug) = &self.slug else {
+            return vec![];
+        };
+        if let Some(again) = self.loading.get_mut(slug) {
+            *again = true;
+            vec![]
+        } else {
+            self.loading.insert(slug.clone(), false);
+            vec![Effect::LoadWorkflow(slug.clone())]
+        }
+    }
+
+    fn select(&mut self, slug: Option<String>) -> Vec<Effect> {
+        if self.slug != slug {
+            self.slug = slug;
+            self.stage = 0;
+            self.focused = false;
+        }
+        self.load()
+    }
+
+    fn send(
+        &mut self,
+        slug: String,
+        hash: Hash,
+        edit: WorkflowEdit,
+        draft: Option<Draft>,
+    ) -> Vec<Effect> {
+        let request = OpRequest::EditWorkflow {
+            slug,
+            edit,
+            expect: Expect::Hash(hash),
+        };
+        self.submitted.push((request.clone(), draft));
+        vec![Effect::Op {
+            owner: VIEW,
+            request: Box::new(request),
+        }]
+    }
 }
-/// Whether the view offers this action.
+
+fn template_row(state: &State) -> usize {
+    state
+        .shared
+        .workflows
+        .iter()
+        .position(|(slug, _)| Some(slug) == state.workflows.slug.as_ref())
+        .unwrap_or(0)
+}
+
+/// Whether the current panel can execute this action.
 pub fn offers(state: &State, action: Action) -> bool {
-    // v1.1 adapter: WP-117b replaces this body.
-    false
+    use Action::*;
+    let w = &state.workflows;
+    let stages = w.loaded.as_ref().map_or(0, |(wf, _)| wf.stages.len());
+    let (row, count) = if w.focused {
+        (w.stage, stages)
+    } else {
+        (template_row(state), state.shared.workflows.len())
+    };
+    match action {
+        First | Up => row > 0 && count > 0,
+        Last | Down => row + 1 < count,
+        NextTab | PrevTab => w.focused || stages > 0,
+        Open => !w.focused && stages > 0,
+        AddStage | Rename | Edit | EditNeeds => w.focused && row < stages,
+        Delete => w.focused && stages > 1,
+        ReorderDown => w.focused && row + 1 < stages,
+        ReorderUp => w.focused && row > 0 && row < stages,
+        _ => false,
+    }
+}
+
+fn stage_key(wf: &Workflow, i: usize) -> StageKey {
+    wf.stages[i]
+        .id
+        .clone()
+        .map_or(StageKey::Row(i), StageKey::Id)
+}
+
+fn key(state: &mut State, action: Action) -> Vec<Effect> {
+    use Action::*;
+    let list_row = template_row(state);
+    let w = &mut state.workflows;
+    if matches!(action, Open | NextTab | PrevTab) {
+        w.focused = !w.focused;
+        return vec![];
+    }
+    if matches!(action, Up | Down | First | Last) {
+        let (row, count) = if w.focused {
+            (
+                w.stage,
+                w.loaded.as_ref().map_or(0, |(wf, _)| wf.stages.len()),
+            )
+        } else {
+            (list_row, state.shared.workflows.len())
+        };
+        let next = match action {
+            Up => row.saturating_sub(1),
+            Down => row + 1,
+            First => 0,
+            _ => count.saturating_sub(1),
+        };
+        if !w.focused {
+            return w.select(
+                state
+                    .shared
+                    .workflows
+                    .get(next)
+                    .map(|(slug, _)| slug.clone()),
+            );
+        }
+        w.stage = next;
+        return vec![];
+    }
+    let (Some(slug), Some((wf, hash))) = (w.slug.clone(), &w.loaded) else {
+        return vec![];
+    };
+    let hash = *hash;
+    let i = w.stage;
+    let stage = stage_key(wf, i);
+    let def = &wf.stages[i];
+    let mut candidates = vec![];
+    let prompt = match action {
+        AddStage => Prompt::line(VIEW, "add", "new stage name", ""),
+        Rename => Prompt::line(VIEW, "rename", "rename stage", &def.name),
+        Delete => Prompt::confirm(VIEW, "remove", &format!("remove {}?", def.name)),
+        EditNeeds => {
+            let mut names = vec![];
+            let mut picked = vec![];
+            for (j, other) in wf.stages.iter().enumerate().filter(|(j, _)| *j != i) {
+                names.push(other.name.clone());
+                candidates.push(stage_key(wf, j));
+                picked.push(other.id.as_ref().is_some_and(|id| def.needs.contains(id)));
+            }
+            Prompt::pick(VIEW, "needs", "stage needs", names, picked)
+        }
+        ReorderUp | ReorderDown => {
+            let to = if action == ReorderUp { i - 1 } else { i + 1 };
+            return w.send(slug, hash, WorkflowEdit::Move { stage, to }, None);
+        }
+        Edit => {
+            return vec![Effect::Msg(Box::new(Msg::OpenText {
+                target: Box::new(TextTarget::StageDescription { slug, stage }),
+                hash,
+            }))];
+        }
+        _ => return vec![],
+    };
+    w.pending = Some(Draft {
+        slug,
+        hash,
+        stage,
+        candidates,
+        prompt: prompt.clone(),
+    });
+    state.prompt = Some(prompt);
+    vec![]
+}
+
+fn submit(w: &mut WorkflowsState, tag: &str, answer: &Answer) -> Vec<Effect> {
+    if w.pending.as_ref().is_none_or(|d| d.prompt.tag != tag) {
+        return vec![];
+    }
+    let Some(mut d) = w.pending.take() else {
+        return vec![];
+    };
+    let stage = d.stage.clone();
+    let edit = match (tag, answer) {
+        ("rename" | "add", Answer::Text(name)) => {
+            d.prompt = Prompt::line(VIEW, d.prompt.tag, &d.prompt.title, name);
+            if tag == "add" {
+                WorkflowEdit::Add {
+                    name: name.clone(),
+                    after: Some(stage),
+                }
+            } else {
+                WorkflowEdit::Rename {
+                    stage,
+                    name: name.clone(),
+                }
+            }
+        }
+        ("needs", Answer::Picked(rows)) => {
+            let Some(needs) = rows.iter().map(|&i| d.candidates.get(i).cloned()).collect() else {
+                return vec![];
+            };
+            if let PromptKind::Pick { picked, .. } = &mut d.prompt.kind {
+                picked.fill(false);
+                for &i in rows {
+                    picked[i] = true;
+                }
+            }
+            WorkflowEdit::SetNeeds { stage, needs }
+        }
+        ("remove", Answer::Yes) => WorkflowEdit::Remove { stage },
+        _ => return vec![],
+    };
+    w.send(d.slug.clone(), d.hash, edit, Some(d))
+}
+
+/// Handles navigation, versioned prompt answers and worker replies.
+pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
+    let active = state.view == VIEW;
+    let w = &mut state.workflows;
+    let effects = match msg {
+        Msg::Go(VIEW) | Msg::Back | Msg::Reloaded(_) if active => {
+            let slug = w
+                .slug
+                .clone()
+                .filter(|s| state.shared.workflows.iter().any(|(slug, _)| slug == s))
+                .or_else(|| state.shared.workflows.first().map(|(s, _)| s.clone()));
+            Some(w.select(slug))
+        }
+        Msg::WorkflowLoaded(reply) => {
+            let again = w.loading.remove(&reply.slug)?;
+            if w.slug.as_ref() != Some(&reply.slug) {
+                return None;
+            }
+            if again {
+                Some(w.load())
+            } else {
+                match &reply.result {
+                    Ok(Some((wf, hash))) => {
+                        w.stage = w.stage.min(wf.stages.len().saturating_sub(1));
+                        w.loaded = Some((wf.clone(), *hash));
+                    }
+                    other => {
+                        let message = other
+                            .as_ref()
+                            .err()
+                            .cloned()
+                            .unwrap_or_else(|| format!("template {} is gone", reply.slug));
+                        w.notice = Some(message.clone());
+                        if active {
+                            state.shared.message = Some(Message::error(message));
+                        }
+                    }
+                }
+                None
+            }
+        }
+        Msg::Key(k) if active => {
+            let action = keymap::action(VIEW, *k)?;
+            if !offers(state, action) {
+                return None;
+            }
+            Some(key(state, action))
+        }
+        Msg::PromptDone {
+            owner: VIEW,
+            tag,
+            answer,
+        } => Some(submit(w, tag, answer)),
+        Msg::OpDone(done) if done.owner == VIEW => {
+            let i = w
+                .submitted
+                .iter()
+                .position(|(req, _)| req == &done.request)?;
+            let (OpRequest::EditWorkflow { slug, .. }, draft) = w.submitted.remove(i) else {
+                return None;
+            };
+            if done.result.is_err()
+                && let Some(mut d) = draft
+            {
+                d.prompt.title = format!("draft retained: {} ({slug})", d.prompt.tag);
+                w.refused.push(d);
+            }
+            (w.slug.as_ref() == Some(&slug)).then(|| w.load())
+        }
+        _ => None,
+    };
+    let w = &mut state.workflows;
+    if active
+        && state.prompt.is_none()
+        && let Some(i) = w
+            .refused
+            .iter()
+            .position(|d| Some(&d.slug) == w.slug.as_ref())
+    {
+        let draft = w.refused.remove(i);
+        state.prompt = Some(draft.prompt.clone());
+        w.pending = Some(draft);
+    }
+    effects
+}
+
+/// Draws the template list and the selected template's stage definitions.
+pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
+    let w = &state.workflows;
+    let theme = &state.shared.theme;
+    let narrow = area.width < NARROW;
+    let [left, right] = if narrow {
+        [area, area]
+    } else {
+        Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(area)
+    };
+    let row = template_row(state);
+    if !narrow || !w.focused {
+        let list = &state.shared.workflows;
+        let inner = Panel::new("Workflows", Some(list.len().to_string()), !w.focused)
+            .draw(theme, frame, left);
+        let first = (row + 1).saturating_sub(usize::from(inner.height));
+        let rows = list
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(inner.height.into())
+            .map(|(i, (slug, wf))| {
+                let mut line = Line::from(wf.name.as_str());
+                line.push_span(Span::styled(
+                    format!("  {slug}  ({})", wf.stages.len()),
+                    theme.dim(),
+                ));
+                theme.row(i == row, line)
+            })
+            .collect::<Vec<_>>();
+        frame.render_widget(Paragraph::new(rows), inner);
+    }
+    if narrow && !w.focused {
+        return;
+    }
+    let title = w
+        .loaded
+        .as_ref()
+        .map(|(wf, _)| wf.name.as_str())
+        .unwrap_or("Stages");
+    let inner = Panel::new(title, None, w.focused).draw(theme, frame, right);
+    let Some((wf, _)) = &w.loaded else {
+        theme.empty(
+            frame,
+            inner,
+            w.notice.as_deref().unwrap_or(if w.slug.is_some() {
+                "loading template"
+            } else {
+                "no templates"
+            }),
+        );
+        return;
+    };
+    let mut lines = vec![];
+    let mut selected = 0;
+    for (i, stage) in wf.stages.iter().enumerate() {
+        if i == w.stage {
+            selected = lines.len();
+        }
+        let mut line = Line::from(format!("{}. {}", i + 1, stage.name));
+        if !stage.needs.is_empty() {
+            let needs = stage
+                .needs
+                .iter()
+                .map(|id| {
+                    wf.stages
+                        .iter()
+                        .find(|s| s.id.as_ref() == Some(id))
+                        .map_or(id.as_str(), |s| s.name.as_str())
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let arrow = if theme.ascii { "<-" } else { "←" };
+            line.push_span(Span::styled(format!(" {arrow} {needs}"), theme.dim()));
+        }
+        lines.push(theme.row(w.focused && i == w.stage, line));
+        if let Some(text) = stage.description.as_ref().and_then(|s| s.lines().next()) {
+            lines.push(theme.detail(Span::styled(text, theme.dim())));
+        }
+    }
+    let first = (selected + 1).saturating_sub(usize::from(inner.height));
+    frame.render_widget(Paragraph::new(lines.split_off(first)), inner);
 }
