@@ -5682,17 +5682,31 @@ as a form post without JavaScript.
     high as the textarea's own (its rows plus padding and border), the replaced textarea and
     the editor's host take no part in scroll anchoring (`overflow-anchor: none`, so that the
     browser does not keep a node in place that is about to leave the layout), and the glue
-    never writes a scroll position. The one legitimate difference is a text longer than the
+    never writes the page's scroll position (it only aligns the scroll of the Preview region to
+    the editor's). The one legitimate difference is a text longer than the
     rows: the editor then grows to its text (up to the limit of "Look") where the textarea
     would scroll, and only what lies below it moves, by that growth. The same holds when the
     "Editor" switch turns the editor off and on. The controls that the glue itself adds
     (the switch row, and on a narrow screen the Write/Preview tabs) are new content above the
     field and push it down by their height; the topmost content in view stays.
-    Text typed, pasted or deleted over a selection that spans lines (a cancelable `beforeinput`
-    outside a composition) is made by the editor as the same change of the document, because
-    the browser's own edit joins the lines and writes a `style` attribute that the page's
-    policy refuses and reports; a composition is left to the browser and is neither cancelled nor
-    repeated.
+    Text typed, pasted or yanked (macOS `Ctrl-Y`), a line break, or a deletion over a selection
+    that spans lines (a cancelable `beforeinput` outside a composition) is made by the editor as
+    the same change of the document, because the browser's own edit joins the lines and writes
+    a `style` attribute that the page's policy refuses and reports. It changes who writes the
+    DOM and never what an input means: the text (empty for a deletion, a line feed for a line
+    break) first goes, as CodeMirror's own reader of the DOM offers it, to every input handler
+    of the editor, and the editor changes the selection itself only when none takes it. Vim
+    reads the commands of a soft keyboard in such a handler, so `>` over a Visual selection
+    indents it and a soft keyboard's Enter, read by vim as text, changes nothing in Normal and
+    Visual mode; otherwise a line break is made as `Enter` makes it and a deletion removes the
+    selection. macOS `Ctrl-W` ("delete to mark", which sends no cancelable event) removes a
+    selection as `Backspace` does, without the system's kill ring, as `Ctrl-K` of CodeMirror's
+    macOS keymap already does. What is left to the browser over a selection that spans lines,
+    and what each does: a composition (neither cancelled nor repeated; Chromium removes the
+    selection by itself before its first composition event, and no report was seen);
+    `insertTab` and `insertBacktab` and `deleteToMark` as editing commands that no key of
+    Chromium sends to a page (the browser edits the text and the policy's report follows); and
+    a drag of the selection (CodeMirror's own handler, which gave no report).
   * **Look.** Markdown, fenced code in its language (the bundle's 18 languages and the aliases of
     §5.7, `md` included, CUDA as C++, the language taken from the info string by the rule of
     `Lang::from_info`, so `{python}` is Python as on the rendered page; others plain), the text
@@ -5714,6 +5728,29 @@ as a form post without JavaScript.
     alike; so a title typed elsewhere in the form, or a 409 page that shows typed text, makes
     `:q` refuse. With vim on, `Esc` stays in the editor and never reaches the page. With vim on
     or off, `Ctrl-S` and `⌘-S` save the form.
+    * **Vim outside Insert mode.** A composition (an IME, or a soft keyboard that composes) that
+      starts with vim on and outside Insert mode puts the editor in Insert mode first and then
+      runs as in Insert mode: over a Visual selection as `c` does (as `R` does over whole lines
+      in line-wise Visual mode), elsewhere at the caret as `i` does. When the browser has already
+      removed a selection that spans lines, vim only leaves Visual mode at the caret. A
+      composition that is cancelled leaves no composed text, the removed selection stays
+      removed as after `c`, and the editor stays in Insert mode. The undo steps are those of `c`
+      and typed text: in Visual mode two `u` (after `Esc`) bring the text back, in Normal mode
+      one. A command that waits for its next key keeps its own handling (`r`, and in Visual mode
+      any pending key); any other pending key is cancelled first. A paste over a Visual
+      selection (not block) replaces the selected text (the whole lines in line-wise Visual
+      mode, where one line break that ends the pasted text is dropped), leaves Visual mode with
+      the caret on the last pasted character, and is one undo step; a cut removes the selection,
+      leaves the clipboard as the browser fills it, leaves Visual mode and is one undo step.
+      In Normal mode a paste is the package's own: it inserts after the caret and the editor is
+      then in Insert mode; Visual-block mode keeps the package's paste and cut. `S` in every
+      Visual mode changes the selected lines as `R` does. A soft keyboard's `:` opens vim's
+      command line and keeps the focus in it (the package ends a composition with a focus call
+      that would take it back), and an Enter that the keyboard sends as a line break of text,
+      which a one-line field drops, is given to the field as the Enter key; so `:w`, `:wq`,
+      `:x`, `:q` and `:q!` followed by the keyboard's Enter act as with a hardware keyboard and
+      no command key reaches the text. A soft keyboard's Enter in Normal or Visual mode changes
+      nothing (vim reads it as text, not as the key that moves the caret down).
   * **Several editors.** The bundle defines its `:` commands once, when it loads. Each command
     finds the editor it was typed in from the CodeMirror instance that vim passes to it, and
     calls that mount's `onSave` or `onQuit`; `destroy()` forgets the mount. The spike's

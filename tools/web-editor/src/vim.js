@@ -10,10 +10,11 @@ Vim.noremap('S', 'R', 'visual');
 // A text composition (an IME, or a soft keyboard that composes) outside Insert mode would be read by
 // Vim as commands while the browser has already put its steps into the text. It starts Insert mode
 // first, as `c` does over a Visual selection (`R` over whole lines: the package's `c` there joins
-// the line that follows) and as `i` does otherwise, and then runs as it does in Insert mode. A command
-// that waits for its next key (`r`, `d`) keeps its own handling. Over a selection that spans lines
-// the browser has removed the text before this event, so the selection is already empty while Vim
-// still holds its Visual one: Visual mode is left at the caret and nothing is changed again.
+// the line that follows) and as `i` does otherwise, and then runs as it does in Insert mode. `r` and,
+// in Visual mode, any pending key keep their own handling; another pending key is cancelled first.
+// Over a selection that spans lines the browser has removed the text before this event, so the
+// selection is already empty while Vim still holds its Visual one: Visual mode is left at the caret
+// and nothing is changed again.
 const composeInInsert = EditorView.domEventHandlers({
   compositionstart(event, view) {
     const cm = getCM(view), state = cm?.state.vim;
@@ -78,15 +79,29 @@ const visualClipboard = ViewPlugin.define(view => {
 // A command key from a soft keyboard (`:`) reaches Vim as text, and after handling it the package
 // ends the composition by calling `view.focus()`, which pulls the focus back from the command line
 // that the key has just opened and closes it. While the focus is in a field of the editor's own
-// panel (the command line, the search field), `focus()` leaves it there.
+// panel (the command line, the search field), `focus()` leaves it there. A soft keyboard's Enter
+// can arrive in that field as a line break of text, which a one-line field drops; the field reads
+// only a key, so it is given the key.
 const keepPrompt = ViewPlugin.define(view => {
   const focus = view.focus;
+  const inPrompt = target => target && target !== view.contentDOM && target.tagName === 'INPUT' && view.dom.contains(target);
   view.focus = () => {
-    const active = view.root.activeElement;
-    if (active && active !== view.contentDOM && active.tagName === 'INPUT' && view.dom.contains(active)) return;
+    if (inPrompt(view.root.activeElement)) return;
     focus.call(view);
   };
-  return {destroy() { delete view.focus; }};
+  const enter = event => {
+    const {target} = event;
+    const lineBreak = event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph'
+      || (event.inputType === 'insertText' && /[\r\n]/.test(event.data ?? ''));
+    if (!inPrompt(target) || !lineBreak) return;
+    event.preventDefault();
+    target.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true}));
+  };
+  view.dom.addEventListener('beforeinput', enter, true);
+  return {destroy() {
+    delete view.focus;
+    view.dom.removeEventListener('beforeinput', enter, true);
+  }};
 });
 
 export function vimExtension() { return [visualClipboard, composeInInsert, keepPrompt, vim({status: true})]; }
