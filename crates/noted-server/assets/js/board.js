@@ -153,11 +153,16 @@
   });
 
   async function refreshBoard(next) {
-    // The shared refresher leaves a page with a draft alone. A completed board
-    // request still needs its new counts, adjacent buttons and closed cards.
-    if (location.pathname === '/board' && !window.noted.holdsDraft(main) && !main.querySelector('[role=alert]')) {
-      await window.noted.refresh();
-      return;
+    if (location.pathname === '/board') {
+      if (!window.noted.holdsDraft(main) && !main.querySelector('[role=alert]')) return window.noted.refresh();
+
+      // Supersede any live GET that started before the POST. If protection
+      // declines the refresh synchronously, keep the existing status: this
+      // request is for our own move, not a notification from another writer.
+      const status = document.querySelector('[data-message]');
+      const previous = status?.textContent;
+      void window.noted.refresh();
+      if (status && status.textContent !== previous) status.textContent = previous;
     }
     const url = new URL(next, location.origin);
     if (url.origin !== location.origin || url.pathname !== '/board') return;
