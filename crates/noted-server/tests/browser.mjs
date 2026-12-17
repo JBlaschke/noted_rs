@@ -709,10 +709,19 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
     assert.ok(ok, `no element for ${expression.slice(0, 120)}`);
     await t.frames();
   };
-  t.point = async expression => {
+  // `free`: the point is one inside the element that no link, button or field covers (a summary that holds a form).
+  t.point = async (expression, free = false) => {
     const p = await t.js(`(() => { const el = ${expression};
-      const r = el.getBoundingClientRect(); const x = r.x + Math.min(r.width / 2, 60), y = r.y + Math.min(r.height / 2, 14);
-      let hit = document.elementFromPoint(x, y); while (hit?.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(x, y); if (!inner || inner === hit) break; hit = inner; }
+      const r = el.getBoundingClientRect();
+      const interactive = h => !!h?.closest?.('a, button, input, select, textarea, label');
+      const at = (x, y) => { let hit = document.elementFromPoint(x, y); while (hit?.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(x, y); if (!inner || inner === hit) break; hit = inner; } return hit; };
+      let x = r.x + Math.min(r.width / 2, 60), y = r.y + Math.min(r.height / 2, 14), hit = at(x, y);
+      if (${free} && interactive(hit)) {
+        search: for (const fy of [0.5, 0.25, 0.75, 0.1, 0.9]) for (let fx = r.width - 4; fx > 0; fx -= 6) {
+          const h = at(r.x + fx, r.y + r.height * fy);
+          if (h && !interactive(h) && (el === h || el.contains(h))) { x = r.x + fx; y = r.y + r.height * fy; hit = h; break search; }
+        }
+      }
       return {x, y, rect: [r.x, r.y, r.width, r.height].map(Math.round).join(','), ok: !!hit && (el === hit || el.contains(hit) || hit.contains(el) || el.getRootNode().host === hit),
         hit: hit && (hit.tagName + ' ' + (hit.getAttribute('aria-label') || hit.textContent.trim().slice(0, 30)))}; })()`);
     return p;
@@ -720,12 +729,12 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
 
   // ---- pointer and touch
   t.mouseTo = async (x, y) => send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y});
-  t.click = async (expression, {reveal = true, double = false} = {}) => {
+  t.click = async (expression, {reveal = true, double = false, left = false} = {}) => {
     // The target is brought into view and must be what the pointer hits; a layout that is still settling gets a bounded number of frames.
     let p;
     for (let attempt = 0; attempt < 8; ++attempt) {
       if (reveal) await t.reveal(expression);
-      p = await t.point(expression);
+      p = await t.point(expression, left);
       if (p.ok) break;
       await t.frames();
     }
@@ -1015,8 +1024,8 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').catch(() => 0)
       const idx = await t.js(`(() => { const s = ${qa('main details:not([open]) > summary')}.filter(el => el.checkVisibility());
         return s.length ? ${qa('main summary')}.indexOf(s[0]) : -1; })()`);
       if (idx < 0) return;
-      await t.click(`${qa('main summary')}[${idx}]`);
-      await t.until(`${qa('main summary')}[${idx}].parentElement.open`, 'a disclosure opened by click');
+      await t.click(`((s => s.querySelector(':scope > strong') ?? s)(${qa('main summary')}[${idx}]))`, {left: true});
+      await t.until(`${qa('main summary')}[${idx}].parentElement.open`, `a disclosure opened by click (${await t.page()}: ${await t.js(`${qa('main summary')}[${idx}].textContent.trim().slice(0, 40) + ' at ' + JSON.stringify(${qa('main summary')}[${idx}].getBoundingClientRect())`)})`);
     }
   }
   for (const scheme of SCHEMES) for (const touch of [false, true]) for (const editor of ['off', 'on']) {
