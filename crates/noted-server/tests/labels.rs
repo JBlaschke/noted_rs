@@ -366,3 +366,39 @@ async fn item_labels_redirect_or_keep_the_full_sidebar_form_at_its_observed_vers
         );
     }
 }
+
+#[tokio::test]
+async fn session_and_csrf_are_required_on_all_transferred_routes() {
+    let b = Browser::new().await;
+    for (method, path) in [
+        ("GET", "/labels"),
+        ("GET", "/labels/slurm"),
+        ("GET", "/label-colors.css"),
+        ("POST", "/labels"),
+        ("POST", "/labels/slurm"),
+        ("POST", "/items/id/labels"),
+        ("POST", "/workflows/simple/stages"),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "localhost")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            b.app.clone().oneshot(request).await.unwrap().status(),
+            if method == "GET" { 303 } else { 401 }
+        );
+        if method == "POST" {
+            b.post(
+                &Form {
+                    action: path.into(),
+                    fields: vec![],
+                },
+                403,
+                false,
+            )
+            .await;
+        }
+    }
+}

@@ -178,3 +178,202 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
             .contains("workflow does not exist")
     );
 }
+
+fn installed(b: &Browser, slug: &str) -> (noted_core::Workflow, Hash) {
+    ops::load_workflow(&b.store, slug).unwrap().unwrap()
+}
+fn draft_form(page: &Document) -> Form {
+    Form::read(page.select("main"), "button[type=submit]")
+}
+fn field_values<'a>(form: &'a Form, name: &str) -> Vec<&'a str> {
+    form.fields
+        .iter()
+        .filter(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn all_descriptions_share_one_escape_mode_and_unchanged_line_endings_survive() {
+    let b = Browser::new().await;
+    let (mut workflow, hash) = installed(&b, "simple");
+    workflow.description = Some("Summary \\0".into());
+    workflow.stages[0].description = Some("first\0\r\nsecond\rthird".into());
+    workflow.stages.push(noted_core::StageDef {
+        id: None,
+        name: "Review".into(),
+        needs: vec![],
+        description: Some(r"literal \0".into()),
+    });
+    ops::save_workflow(&b.store, "simple", &workflow, Expect::Hash(hash), "fixture").unwrap();
+    let url = "/workflows/simple";
+    let page = b.get(url).await;
+    assert_eq!(
+        page.select("form[data-draft] textarea[data-editor][rows='8']")
+            .length(),
+        3
+    );
+    assert!(!page.select("[data-preview],[data-editor-preview]").exists());
+    assert!(page.select("form[data-draft] a[data-cancel]").exists());
+    let mut form = draft_form(&page);
+    assert_eq!(field_values(&form, "escaped_text"), ["true"]);
+    assert_eq!(field_values(&form, "description"), [r"Summary \\0"]);
+    assert_eq!(field_values(&form, "stage_description")[1], r"literal \\0");
+    form.set("stage_description", 0, "first\\0\r\nsecond\r\nthird");
+    form.set("stage_description", 1, "changed \\\\0\r\nnext");
+    b.post(&form, 303, false).await;
+    let (updated, _) = installed(&b, "simple");
+    assert_eq!(
+        updated.stages[0].description,
+        workflow.stages[0].description
+    );
+    assert_eq!(updated.description, workflow.description);
+    assert_eq!(
+        updated.stages[1].description.as_deref(),
+        Some("changed \\0\nnext")
+    );
+    let mut bad = draft_form(&b.get(url).await);
+    bad.set("description", 0, r"summary \0");
+    bad.set("stage_description", 0, r"typed \0");
+    bad.set("stage_description", 1, r"invalid \q");
+    let before = (b.store.list().unwrap(), b.store.head_seq());
+    let page = Document::from(text(b.post(&bad, 422, false).await).await);
+    assert_eq!(before, (b.store.list().unwrap(), b.store.head_seq()));
+    assert!(page.select("form[data-unsaved]").exists());
+    let draft = draft_form(&page);
+    for key in ["hash", "description", "escaped_text"] {
+        assert_eq!(field_values(&draft, key), field_values(&bad, key));
+    }
+    assert_eq!(
+        &field_values(&draft, "stage_description")[..2],
+        [r"typed \0", r"invalid \q"]
+    );
+    let mut legacy = bad;
+    legacy
+        .fields
+        .retain(|(k, _)| k != "escaped_text" && k != "stage_id");
+    legacy.set("description", 0, r"summary \0");
+    legacy.set("stage_description", 0, r"literal \0");
+    legacy.set("stage_description", 1, r"literal \q");
+    b.post(&legacy, 303, false).await;
+    let (saved, _) = installed(&b, "simple");
+    assert_eq!(saved.description.as_deref(), Some(r"summary \0"));
+    assert_eq!(saved.stages[0].description.as_deref(), Some(r"literal \0"));
+    assert_eq!(saved.stages[1].description.as_deref(), Some(r"literal \q"));
+    assert!(!b.get(url).await.select("input[name=escaped_text]").exists());
+}
+
+// The controls are underneath the row, but their native HTML form owner is the stage-action form.
+fn stage_form(page: &Document, row: usize, action: &str, needs: &[usize]) -> Form {
+    let owner = format!("stage-options-{row}");
+    let form = page.select(&format!("form#{owner}"));
+    let button = page.select(&format!(
+        "button[form={owner}][value={action}]:not([disabled])"
+    ));
+    assert!(button.exists());
+    let mut fields: Vec<_> = form
+        .select("input")
+        .iter()
+        .map(|f| {
+            (
+                f.attr("name").unwrap().to_string(),
+                f.attr("value").unwrap().to_string(),
+            )
+        })
+        .collect();
+    fields.push(("action".into(), action.into()));
+    for need in needs {
+        let checkbox = page.select(&format!("input[form={owner}][name=need][value='{need}']"));
+        assert!(checkbox.exists());
+        fields.push(("need".into(), need.to_string()));
+    }
+    Form {
+        action: form.attr("action").unwrap().to_string(),
+        fields,
+    }
+}
+
+#[tokio::test]
+async fn workflow_graph_actions_and_template_rows_keep_ids_needs_and_observed_versions() {
+    let b = Browser::new().await;
+    let slug = "new-user-account";
+    let path = format!("/workflows/{slug}");
+    let before_items = b.store.list().unwrap();
+    let needs = stage_form(&b.get(&path).await, 1, "needs", &[0]);
+    assert_eq!(
+        field_values(&needs, "hash"),
+        [installed(&b, slug).1.to_string()]
+    );
+    assert_eq!(
+        b.post(&needs, 303, false).await.headers()[header::LOCATION],
+        format!("{path}#stage-1")
+    );
+    let (w, _) = installed(&b, slug);
+    let ids: Vec<_> = w.stages.iter().map(|s| s.id.clone().unwrap()).collect();
+    assert_eq!(w.stages[1].needs, [ids[0].clone()]);
+    assert!(
+        b.get("/workflows")
+            .await
+            .select(".workflow-list")
+            .text()
+            .contains("← Request Okta PAM OPA")
+    );
+    let page = b.get(&path).await;
+    let snapshot = || (b.store.list().unwrap(), b.store.head_seq());
+    let before = snapshot();
+    let cycle = stage_form(&page, 0, "needs", &[1]);
+    let bad = Document::from(text(b.post(&cycle, 422, false).await).await);
+    assert!(bad.select("main [role=alert]").text().contains("cycle"));
+    assert!(
+        bad.select("form[data-unsaved] input[name=need][value='1']")
+            .exists()
+    );
+    assert_eq!(snapshot(), before);
+    let up = stage_form(&page, 1, "up", &[]);
+    assert_eq!(
+        b.post(&up, 303, false).await.headers()[header::LOCATION],
+        format!("{path}#stage-0")
+    );
+    assert_eq!(installed(&b, slug).0.stages[0].id.as_ref(), Some(&ids[1]));
+    let before = snapshot();
+    for held in [up, needs, stage_form(&page, 0, "down", &[])] {
+        let stale = Document::from(text(b.post(&held, 409, false).await).await);
+        assert_eq!(
+            stale
+                .select("form[data-unsaved] input[name=hash]")
+                .attr("value")
+                .as_deref(),
+            Some(field_values(&held, "hash")[0])
+        );
+        assert_eq!(snapshot(), before);
+    }
+    let down = stage_form(&b.get(&path).await, 0, "down", &[]);
+    b.post(&down, 303, false).await;
+    assert_eq!(installed(&b, slug).0, w);
+    let mut add = draft_form(&b.get(&path).await);
+    assert_eq!(&field_values(&add, "stage_id")[..ids.len()], ids);
+    add.set("stage_name", ids.len(), "New step");
+    add.set("stage_name", 1, "Renamed");
+    b.post(&add, 303, false).await;
+    let (added, _) = installed(&b, slug);
+    assert_eq!(added.stages[1].id, Some(ids[1].clone()));
+    assert_eq!(added.stages[1].needs, [ids[0].clone()]);
+    let new_id = added.stages.last().unwrap().id.as_ref().unwrap();
+    assert!(!ids.contains(new_id));
+    let mut remove = draft_form(&b.get(&path).await);
+    remove.set("stage_name", 0, "");
+    b.post(&remove, 303, false).await;
+    let (removed, _) = installed(&b, slug);
+    assert!(
+        removed
+            .stages
+            .iter()
+            .all(|s| s.id.as_ref() != Some(&ids[0]) && !s.needs.contains(&ids[0]))
+    );
+    let items = |docs: Vec<(DocPath, Hash)>| {
+        docs.into_iter()
+            .filter(|(p, _)| p.as_str().starts_with("items/"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(items(b.store.list().unwrap()), items(before_items));
+}
