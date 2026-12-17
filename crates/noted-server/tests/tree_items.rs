@@ -870,7 +870,7 @@ async fn item_reference_and_badges_share_the_board_vocabulary() {
         Document::from(layout::labels(&["a&b / c".into()], &Default::default()).into_string());
     assert_eq!(
         tags.select("a").attr("href").unwrap().as_ref(),
-        "/todos?tag=a%26b+%2F+c"
+        "/labels/a%26b%20%2F%20c"
     );
     let now = jiff::Timestamp::now();
     assert_eq!(layout::today(), noted_core::todo::local_date(now));
@@ -950,7 +950,7 @@ async fn issue_relationships_child_creation_tree_rows_and_activity() {
         .iter()
         .find(|row| row.select(&format!("a[href='{path}']")).exists())
         .unwrap();
-    for component in [".kind", ".badge", ".due", ".tags a", ".progress"] {
+    for component in [".kind", ".badge", ".due", ".tags a.label", ".progress"] {
         assert!(row.select(component).exists());
     }
     for doc in [page, tree, b.get("/items/new?kind=todo").await] {

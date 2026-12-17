@@ -319,7 +319,6 @@ fn page(
         status,
         layout::page(
             &layout::Layout {
-                // v1.1 adapter: WP-110a replaces this body.
                 editor: false,
                 title,
                 user: Some(user),
@@ -702,7 +701,6 @@ pub(super) async fn render_item(
                 status,
                 layout::item_page(
                     &layout::Layout {
-                        // v1.1 adapter: WP-110a replaces this body.
                         editor: false,
                         title: &item.title,
                         tab: Some(layout::Tab::Tree),

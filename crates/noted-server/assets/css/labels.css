@@ -1,1 +1,9 @@
-/* Stub of WP-101c: WP-110a fills in this file. */
+:root { --label-edge: rgb(0 0 0 / 0.2); }
+@media (prefers-color-scheme: dark) {
+  :root { --label-edge: rgb(255 255 255 / 0.25); }
+}
+.label { display: inline-block; max-width: 100%; padding: .12rem .65rem; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--card); color: var(--fg); font-size: .85rem;
+  font-weight: 600; text-align: center; text-decoration: none; overflow-wrap: anywhere; }
+.label[class*=" l-"] { border-color: var(--label-edge); }
+a.label:hover { text-decoration: underline; }

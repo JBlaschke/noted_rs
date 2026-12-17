@@ -370,7 +370,6 @@ fn submit_change(
         };
         let (url, fields) = form.fields(id);
         let frame = Layout {
-            // v1.1 adapter: WP-110a replaces this body.
             editor: false,
             title: current.map_or("Todo", |(item, _)| &item.title),
             user: Some(user),

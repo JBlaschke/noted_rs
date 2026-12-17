@@ -66,7 +66,6 @@ async fn page(
     }
     Ok(layout::page(
         &Layout {
-            // v1.1 adapter: WP-110a replaces this body.
             editor: false,
             title: "Tree",
             tab: Some(Tab::Tree),

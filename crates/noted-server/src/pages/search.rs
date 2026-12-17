@@ -31,7 +31,6 @@ pub async fn search(
     };
 
     let layout = Layout {
-        // v1.1 adapter: WP-110a replaces this body.
         editor: false,
         title: "Search",
         tab: Some(Tab::Search),
