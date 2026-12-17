@@ -1461,7 +1461,6 @@ fn edit_draft(
 impl Default for Shared {
     fn default() -> Self {
         Self {
-            // v1.1 adapter: WP-111c replaces this body.
             config: StoreConfig::new(ItemId::from_parts(0, 0), ""),
             config_hash: Hash::of(&[]),
             vim: false,
@@ -1556,14 +1555,14 @@ impl Shared {
 /// Reads a [`Snapshot`] from the store.
 pub fn snapshot(store: &Store) -> anyhow::Result<Snapshot> {
     // Read the watermark first: a notification racing the build must cause another reload.
-    let seq = store.head_seq();
+    let seq = store.plan_head()?;
     let (config, config_hash) = ops::load_config(store)?;
     Ok(Snapshot {
-        config: config.clone(),
+        store_name: config.name.clone(),
+        default_workflow: config.todo.default_workflow.clone(),
+        config,
         config_hash,
         seq,
-        store_name: config.name,
-        default_workflow: config.todo.default_workflow,
         workflows: ops::list_workflows(store)?,
         index: Arc::new(Index::build(store)?),
     })
@@ -1620,13 +1619,50 @@ pub fn perform(store: &Store, actor: &str, effect: &Effect) -> Option<Msg> {
 fn mutate(store: &Store, actor: &str, request: &OpRequest) -> Result<OpOk, OpError> {
     let mut ok = OpOk::default();
     let change = match request {
-        OpRequest::SetLabels { .. }
-        | OpRequest::MoveCard { .. }
-        | OpRequest::SetColumns { .. }
-        | OpRequest::DefineLabel { .. }
-        | OpRequest::BoardInit { .. }
-        | OpRequest::SetResourceNote { .. }
-        | OpRequest::EditWorkflow { .. } => todo!(),
+        OpRequest::SetLabels {
+            id,
+            add,
+            remove,
+            expect,
+        } => ops::set_labels(store, id, add, remove, *expect, actor)?,
+        OpRequest::MoveCard {
+            observed,
+            seq,
+            id,
+            column,
+            slot,
+            expect,
+            config,
+        } => ops::move_card(
+            store,
+            &observed.0,
+            *seq,
+            id,
+            column.as_deref(),
+            slot.clone(),
+            *expect,
+            config,
+            actor,
+        )?,
+        OpRequest::SetColumns { columns, expect } => {
+            ops::set_columns(store, columns, *expect, actor)?
+        }
+        OpRequest::DefineLabel { name, def, expect } => {
+            ops::define_label(store, name, def.clone(), *expect, actor)?
+        }
+        OpRequest::BoardInit { config } => {
+            ok.changes = ops::board_init(store, config, actor)?;
+            return Ok(ok);
+        }
+        OpRequest::SetResourceNote {
+            id,
+            resource,
+            note,
+            expect,
+        } => ops::set_resource_note(store, id, resource, note.clone(), *expect, actor)?,
+        OpRequest::EditWorkflow { slug, edit, expect } => {
+            ops::edit_workflow(store, slug, edit.clone(), *expect, actor)?
+        }
         OpRequest::Create(observed, new) => {
             let (id, change) = ops::create_item(store, &observed.0, new.clone(), actor)?;
             ok.created = Some(id);
