@@ -31,7 +31,19 @@ pub fn workflow(ctx: &Context, args: &cli::WorkflowArgs) -> anyhow::Result<()> {
             let store = ctx.store()?;
             let (workflow, _) = ops::load_workflow(&store, slug)?.context("workflow not found")?;
             if *json {
-                let rows: Vec<_> = workflow.stages.iter().enumerate().map(|(i,s)| serde_json::json!({"number": i+1, "id": s.id, "name": s.name, "needs": s.needs, "description": s.description})).collect();
+                let rows: Vec<_> = workflow
+                    .stages
+                    .iter()
+                    .enumerate()
+                    .map(|(i, stage)| {
+                        serde_json::json!({
+                            "number": i + 1,
+                            "id": stage.id,
+                            "name": stage.name,
+                            "needs": stage.needs,
+                        })
+                    })
+                    .collect();
                 return crate::json(&rows);
             }
             for (i, s) in workflow.stages.iter().enumerate() {

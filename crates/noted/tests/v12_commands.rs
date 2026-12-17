@@ -163,7 +163,10 @@ fn workflow_edits_resolve_rows_then_ids_without_changing_existing_todos() {
             .0
             .starts_with("1  -  Request Okta PAM OPA")
     );
-    assert!(stages()[0]["id"].is_null());
+    assert_eq!(
+        stages()[0],
+        json!({"number": 1, "id": null, "name": "Request Okta PAM OPA", "needs": []})
+    );
     let edit = |args: &[&str], raises: bool| {
         let start = head(&store);
         let mut cmd = vec!["workflow", "stage", slug];
@@ -179,7 +182,16 @@ fn workflow_edits_resolve_rows_then_ids_without_changing_existing_todos() {
     assert_eq!(stages()[1]["name"], "Review");
     edit(&["rename", "2", "Check"], false);
     edit(&["describe", "Che", "Instructions"], false);
-    assert_eq!(stages()[1]["description"], "Instructions");
+    assert_eq!(
+        noted_core::ops::load_workflow(&store, slug)
+            .unwrap()
+            .unwrap()
+            .0
+            .stages[1]
+            .description
+            .as_deref(),
+        Some("Instructions")
+    );
     edit(&["needs", "Che", "Req"], true);
     let rows = stages();
     let id = rows[1]["id"].as_str().unwrap();
@@ -318,7 +330,10 @@ fn editors_receive_only_the_field_and_keep_exact_stale_drafts() {
         );
         let field = || {
             if workflow {
-                list(d, &["workflow", "stages", slug, "--json"])[0]["description"].clone()
+                let (template, _) = noted_core::ops::load_workflow(&store, slug)
+                    .unwrap()
+                    .unwrap();
+                json!(template.stages[0].description)
             } else {
                 list(d, &["show", BASIC, "--json"])["todo"]["stages"][1]["note"].clone()
             }
@@ -361,10 +376,12 @@ fn editors_receive_only_the_field_and_keep_exact_stale_drafts() {
         );
         if workflow {
             assert_eq!(paths(&store, start), [format!("workflows/{slug}.toml")]);
-            let rows = list(d, &["workflow", "stages", slug, "--json"]);
-            assert!(rows[1]["id"].is_null());
-            assert_eq!(rows[1]["description"], saved);
-            assert_ne!(rows[0]["description"], saved);
+            let (template, _) = noted_core::ops::load_workflow(&store, slug)
+                .unwrap()
+                .unwrap();
+            assert!(template.stages[1].id.is_none());
+            assert_eq!(template.stages[1].description.as_deref(), Some(saved));
+            assert_ne!(template.stages[0].description.as_deref(), Some(saved));
         } else {
             assert_eq!(paths(&store, start), [format!("items/{BASIC}.md")]);
             assert_eq!(field(), "winner");
