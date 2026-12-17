@@ -667,6 +667,46 @@ fn set_columns_checks_names_count_uniqueness_and_shown_hash() {
 }
 
 #[test]
+fn identical_bounded_columns_return_the_existing_change_with_excess_label_definitions() {
+    let (_dir, store) = fixture("store-v12");
+    let path = DocPath::config();
+    let (mut cfg, _) = ops::load_config(&store).unwrap();
+    cfg.labels = (0..=MAX_LABELS)
+        .map(|i| (format!("label{i}"), Default::default()))
+        .collect();
+    cfg.board.columns = (0..MAX_BOARD_COLUMNS).map(|i| format!("c{i}")).collect();
+    let canonical = cfg.to_bytes();
+    fs::write(store.dir().join(path.as_str()), &canonical).unwrap();
+    let existing = store
+        .reconcile()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.path == path)
+        .unwrap();
+    let (shown, hash) = ops::load_config(&store).unwrap();
+    assert_eq!(shown, cfg);
+    assert_eq!(shown.schema, 2);
+    assert_eq!(existing.hash, Some(hash));
+    let journal = store.state_dir().join("changes.jsonl");
+    let before = store.preview_snapshot().unwrap();
+    let prior_journal = fs::read(&journal).unwrap();
+
+    let mut reordered = shown.board.columns.clone();
+    reordered.swap(0, 1);
+    let err = ops::set_columns(&store, &reordered, Expect::Hash(hash), "test").unwrap_err();
+    assert!(matches!(err, OpError::Invalid(p) if p.iter().any(|p| p.key == "labels")));
+    assert_eq!(store.preview_snapshot().unwrap(), before);
+    assert_eq!(fs::read(&journal).unwrap(), prior_journal);
+
+    let change =
+        ops::set_columns(&store, &shown.board.columns, Expect::Hash(hash), "test").unwrap();
+    assert_eq!(change, existing);
+    assert_eq!(bytes(&store, &path), canonical);
+    assert_eq!(store.preview_snapshot().unwrap(), before);
+    assert_eq!(fs::read(&journal).unwrap(), prior_journal);
+}
+
+#[test]
 fn count_limits_apply_to_the_result_of_marker_writes_but_not_checks() {
     let (_dir, s) = fixture("store-v12");
     let path = DocPath::config();

@@ -2,37 +2,13 @@ use super::*;
 use crate::config::StoreConfig;
 use crate::index::{TodoFilter, TodoSort, TodoView, WorkState, work_state};
 use crate::label::{DEFAULT_COLUMNS, default_labels};
-use crate::limits::{MAX_BOARD_COLUMNS, MAX_LABELS, MAX_PLAN_ATTEMPTS};
+use crate::limits::{MAX_BOARD_COLUMNS, MAX_PLAN_ATTEMPTS};
 
 fn checked_config(store: &Store, expect: Expect) -> Result<(StoreConfig, Vec<u8>, Hash), OpError> {
     let path = DocPath::config();
     let (bytes, hash) = checked_doc(store, &path, expect)?
         .ok_or_else(|| StoreError::NotAStore(store.dir().into()))?;
     Ok((crate::store::parse_config(&bytes)?, bytes, hash))
-}
-
-fn config_bounds(cfg: &StoreConfig) -> Result<(), OpError> {
-    if cfg.labels.len() > MAX_LABELS {
-        return Err(invalid("labels", "too many label definitions"));
-    }
-    if cfg.board.columns.len() > MAX_BOARD_COLUMNS {
-        return Err(invalid("board.columns", "too many board columns"));
-    }
-    Ok(())
-}
-
-fn config_write(cfg: &StoreConfig, hash: Hash) -> Result<BatchDoc, OpError> {
-    config_bounds(cfg)?;
-    write_doc(DocPath::config(), Some(hash), cfg.to_bytes())
-}
-
-fn check_promotion(cfg: &StoreConfig, docs: &[BatchDoc]) -> Result<(), OpError> {
-    // Count limits govern writes, including promotion of a Check. Only an over-limit
-    // marker at the old schema needs to inspect the batch before the shared raise.
-    if cfg.schema < crate::config::SCHEMA && let Err(error) = config_bounds(cfg)
-        && docs.iter().any(|d| matches!(&d.action, BatchAction::Write(bytes) if crate::store::required_schema(&d.path, bytes) > cfg.schema))
-    { return Err(error); }
-    Ok(())
 }
 
 fn initial_columns(cfg: &mut StoreConfig, hash: Hash) -> Result<BatchDoc, OpError> {
@@ -43,7 +19,7 @@ fn initial_columns(cfg: &mut StoreConfig, hash: Hash) -> Result<BatchDoc, OpErro
     for (name, definition) in default_labels() {
         cfg.labels.entry(name).or_insert(definition);
     }
-    config_write(cfg, hash)
+    write_doc(DocPath::config(), Some(hash), cfg.to_bytes())
 }
 
 fn stale(store: &Store, path: DocPath) -> Result<OpError, StoreError> {
@@ -283,7 +259,6 @@ impl MoveIntent<'_> {
         } else {
             let mut docs = prepare(store, &mut item, Some((&old, hash)), vec![], actor, None)?;
             docs.splice(1..1, checks);
-            check_promotion(&cfg, &docs)?;
             docs
         };
         match commit(store, Some(head), docs, Some(&marker), actor) {
@@ -298,13 +273,13 @@ impl MoveIntent<'_> {
                         .ok_or(OpError::NotFound(self.id))?,
                 ))
             }
-            Err(StoreError::Stale { path, .. })
+            Err(OpError::Store(StoreError::Stale { path, .. }))
                 if path != DocPath::config() && path != DocPath::item(&self.id) =>
             {
                 Ok(None)
             }
             Ok(None) => Ok(None),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(e),
         }
     }
 }
@@ -328,7 +303,7 @@ pub fn set_columns(
         ));
     }
     config.board.columns = columns.to_vec();
-    let doc = config_write(&config, hash)?;
+    let doc = write_doc(DocPath::config(), Some(hash), config.to_bytes())?;
     apply(store, vec![doc], actor)?
         .pop()
         .ok_or_else(|| invalid("board.columns", "missing configuration change"))
@@ -438,7 +413,6 @@ fn plan_init(
         )?);
     }
     docs.extend(scan.versions.into_iter().map(|(p, h)| dependency(p, h)));
-    check_promotion(&cfg, &docs)?;
     Ok(docs)
 }
 
@@ -448,8 +422,10 @@ pub fn board_init(store: &Store, config: &Hash, actor: &str) -> Result<Vec<Chang
         let (cfg, marker, _) = checked_config(store, Expect::Hash(*config))?;
         let docs = plan_init(store, cfg, *config, actor)?;
         match commit(store, Some(head), docs, Some(&marker), actor) {
-            Err(StoreError::Stale { path, .. }) if path != DocPath::config() => Ok(None),
-            result => Ok(result?),
+            Err(OpError::Store(StoreError::Stale { path, .. })) if path != DocPath::config() => {
+                Ok(None)
+            }
+            result => result,
         }
     })
 }
@@ -630,7 +606,7 @@ mod tests {
         let before = store.preview_snapshot().unwrap();
         assert_eq!(before.head, head);
         assert!(
-            matches!(commit(&store,Some(head),docs,Some(&marker),"board"), Err(StoreError::Stale{path:p,current:Some(h)}) if p==path && h==Hash::of(&bytes))
+            matches!(commit(&store,Some(head),docs,Some(&marker),"board"), Err(OpError::Store(StoreError::Stale{path:p,current:Some(h)})) if p==path && h==Hash::of(&bytes))
         );
         assert_eq!(store.preview_snapshot().unwrap(), before);
     }
@@ -683,7 +659,7 @@ mod tests {
             let before = store.preview_snapshot().unwrap();
             assert_eq!(before.head, head);
             assert!(
-                matches!(commit(&store,Some(head),docs,Some(&marker),"board"),Err(StoreError::Stale{path:p,current:Some(h)}) if p==path && h==parent_hash)
+                matches!(commit(&store,Some(head),docs,Some(&marker),"board"),Err(OpError::Store(StoreError::Stale{path:p,current:Some(h)})) if p==path && h==parent_hash)
             );
             assert_eq!(store.preview_snapshot().unwrap(), before);
         }
@@ -711,6 +687,54 @@ mod tests {
     }
 
     #[test]
+    fn board_init_checks_the_shown_marker_and_carrier_before_refusing_promotion() {
+        for repair_marker in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::init(dir.path(), "test").unwrap();
+            let id = card(&store, "unplaced");
+            let (mut cfg, _) = load_config(&store).unwrap();
+            cfg.board.columns.push("todo".into());
+            cfg.labels = (0..=crate::limits::MAX_LABELS)
+                .map(|i| (format!("label{i}"), Default::default()))
+                .collect();
+            let marker = DocPath::config();
+            let item_path = DocPath::item(&id);
+            let (mut item, _) = load_item(&store, &id).unwrap();
+            item.todo.as_mut().unwrap().stages[0]
+                .needs
+                .push("absent".into());
+            std::fs::write(dir.path().join(marker.as_str()), cfg.to_bytes()).unwrap();
+            std::fs::write(dir.path().join(item_path.as_str()), item.to_bytes()).unwrap();
+            store.reconcile().unwrap();
+            let (_, shown) = load_config(&store).unwrap();
+            let mut expected = store.preview_snapshot().unwrap();
+
+            let (path, bytes) = if repair_marker {
+                cfg.labels.clear();
+                (marker.clone(), cfg.to_bytes())
+            } else {
+                item.tags.push("todo".into());
+                item.todo.as_mut().unwrap().stages[0].needs.clear();
+                (item_path, item.to_bytes())
+            };
+            let repaired = Hash::of(&bytes);
+            expected.docs.insert(path.clone(), repaired);
+            let file = dir.path().join(path.as_str());
+            super::super::tests::interleave(move || std::fs::write(file, bytes).unwrap());
+            let result = board_init(&store, &shown, "board");
+            if repair_marker {
+                assert!(
+                    matches!(result, Err(OpError::Store(StoreError::Stale { path, current: Some(hash) })) if path == marker && hash == repaired)
+                );
+            } else {
+                // The fresh scan finds the card already placed; the marker stays a Check.
+                assert!(result.unwrap().is_empty());
+            }
+            assert_eq!(store.preview_snapshot().unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn bulk_plan_rejects_changed_carrier_or_log_and_recollects_new_cards() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path(), "test").unwrap();
@@ -726,7 +750,7 @@ mod tests {
                 .unwrap();
             let before = store.preview_snapshot().unwrap();
             assert!(
-                matches!(commit(&store,Some(head),docs,Some(&marker),"board"), Err(StoreError::Stale {path:p,..}) if p==path)
+                matches!(commit(&store,Some(head),docs,Some(&marker),"board"), Err(OpError::Store(StoreError::Stale {path:p,..})) if p==path)
             );
             assert_eq!(store.preview_snapshot().unwrap(), before);
         }
