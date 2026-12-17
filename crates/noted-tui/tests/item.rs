@@ -452,6 +452,63 @@ fn item_mutations_carry_the_displayed_revision_through_refusal() {
     }
 }
 
+#[test]
+fn tracker_counts_the_bend_and_child_against_the_cap_and_shows_zero_progress() {
+    use noted_core::{Stage, limits::GRAPH_MAX_NODES};
+    let (mut state, store, dir) = common::fixture("store-v12");
+    let parent = open(&mut state, &store, T1);
+    let child = state.shared.index.resolve(T5).unwrap();
+    move_to(
+        &mut state,
+        &store,
+        child,
+        ops::Placement::Last(Some(parent)),
+    );
+    let (mut host, hash) = ops::load_item(&store, &parent).unwrap();
+    let stages = &mut host.todo.as_mut().unwrap().stages;
+    // T1 has one long prerequisite edge. That bend alone fills its final local slot.
+    for i in stages.len()..GRAPH_MAX_NODES - 1 {
+        let mut stage = Stage::new("independent");
+        stage.id = format!("z{i:05}");
+        stages.push(stage);
+    }
+    assert!(noted_core::graph::layout(stages, false, 0).is_some());
+    ops::save_edited_item(&store, &parent, &host.to_bytes(), hash, "sample").unwrap();
+    let (mut stageless, _) = ops::load_item(&store, &child).unwrap();
+    stageless.todo.as_mut().unwrap().stages.clear();
+    std::fs::write(
+        dir.path().join(DocPath::item(&child).as_str()),
+        stageless.to_bytes(),
+    )
+    .unwrap();
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    drive(&mut state, &store, [reload(&store)]);
+    let before = (documents(&store), journal(&dir));
+    let frame = render_to_string(&state, 120, 40);
+    assert!(
+        frame.contains("Too many dependencies to draw; the list shows them all.")
+            && frame
+                .lines()
+                .any(|l| l.contains("Child: Renew the TLS") && l.contains("0/0")),
+        "{frame}"
+    );
+    keys(&mut state, &store, "k\n");
+    let frame = render_to_string(&state, 120, 40);
+    assert!(
+        frame
+            .lines()
+            .any(|l| l.contains("› Parent:") && l.contains(&format!("1/{}", GRAPH_MAX_NODES - 1))),
+        "{frame}"
+    );
+    keys(&mut state, &store, "\n");
+    assert_eq!(
+        keys(&mut state, &store, "y"),
+        [Effect::Copy(format!("noted:{parent}"))]
+    );
+    assert_eq!((documents(&store), journal(&dir)), before);
+}
+
 fn requested_blob(effects: Vec<Effect>) -> (u64, noted_core::Hash) {
     let [Effect::Job(noted_tui::worker::Job::OpenBlob { request, hash })] = effects.as_slice()
     else {

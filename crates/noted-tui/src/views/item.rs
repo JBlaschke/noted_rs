@@ -82,6 +82,9 @@ pub struct ItemState {
     detail: Option<ItemDetail>,
     error: Option<String>,
     rows: Vec<Row>,
+    // Effective needs and cycle membership depend only on the displayed todo.
+    needs_key: Option<(Hash, bool)>,
+    needs: Vec<Option<Span<'static>>>,
     cursor: usize,
     return_to: Option<(&'static str, Target)>,
     pending: Option<Pending>,
@@ -656,6 +659,22 @@ fn rebuild(state: &mut State) {
     let Some(detail) = &state.item.detail else {
         return;
     };
+    let theme = &state.shared.theme;
+    let needs_key = Some((detail.hash, theme.ascii));
+    if state.item.needs_key != needs_key {
+        state.item.needs = detail
+            .item
+            .todo
+            .as_ref()
+            .filter(|t| t.stages.iter().any(|s| !s.needs.is_empty()))
+            .map(|todo| {
+                (0..todo.stages.len())
+                    .map(|i| crate::widgets::graph::needs_suffix(todo, i, theme))
+                    .collect()
+            })
+            .unwrap_or_default();
+        state.item.needs_key = needs_key;
+    }
     let width = if state.shared.size.0 == 0 {
         80
     } else {
@@ -800,7 +819,7 @@ fn rows(
     }
     push("header", None, line.style(theme.dim()));
     if let Some(todo) = &item.todo {
-        use crate::widgets::graph::{draw_graph, needs_suffix, relation};
+        use crate::widgets::graph::{draw_graph, relation};
         use noted_core::graph::{self, Node};
         let links = graph::tracker_links(index, &item.id);
         let selected = state.item.target();
@@ -912,7 +931,12 @@ fn rows(
                 ),
                 theme.status(stage.status),
             );
-            if let Some(suffix) = needs_suffix(todo, i, theme) {
+            let suffix = if state.item.needs_key == Some((detail.hash, theme.ascii)) {
+                state.item.needs.get(i).cloned().flatten()
+            } else {
+                crate::widgets::graph::needs_suffix(todo, i, theme)
+            };
+            if let Some(suffix) = suffix {
                 line.push_span(suffix);
             }
             let target = Target::Stage(stage.id.clone());
@@ -1165,13 +1189,24 @@ pub fn offers(state: &State, action: Action) -> bool {
     match action {
         Action::Edit => !matches!(target, Some(Target::Relation(_) | Target::Overflow)),
         Action::AddStage | Action::CancelReopen => detail.item.todo.is_some(),
-        Action::EditNeeds
-        | Action::Rename
-        | Action::Delete
-        | Action::SetStatus
-        | Action::Tick
-        | Action::ReorderUp
-        | Action::ReorderDown => matches!(target, Some(Target::Stage(_))),
+        Action::EditNeeds | Action::Rename | Action::Delete | Action::SetStatus | Action::Tick => {
+            matches!(target, Some(Target::Stage(_)))
+        }
+        Action::ReorderUp | Action::ReorderDown => {
+            let (Some(Target::Stage(id)), Some(todo)) = (target, &detail.item.todo) else {
+                return false;
+            };
+            todo.stages
+                .iter()
+                .position(|s| &s.id == id)
+                .is_some_and(|i| {
+                    if action == Action::ReorderUp {
+                        i > 0
+                    } else {
+                        i + 1 < todo.stages.len()
+                    }
+                })
+        }
         Action::Archive => matches!(target, Some(Target::Resource(_) | Target::Copy(..))),
         Action::Open | Action::OpenLink => match target {
             Some(Target::Resource(_) | Target::Copy(..) | Target::Url(_)) => true,
