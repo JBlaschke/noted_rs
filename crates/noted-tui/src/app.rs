@@ -914,7 +914,7 @@ pub(crate) struct FrameParts<'a> {
 }
 
 fn content_area(mut area: Rect) -> Rect {
-    if area.width >= 60 {
+    if area.width >= crate::widgets::panel::NARROW {
         area.x += 1;
         area.width -= 2;
     }
@@ -937,6 +937,10 @@ pub fn body_area(state: &State) -> Rect {
 pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
     let area = content_area(area);
     let theme = &state.shared.theme;
+    let prompt_height = open_prompt(state)
+        .map_or(0, Prompt::height)
+        .min((area.height / 2).max(3))
+        .min(area.height);
     let mut inline = None;
     let mut footer = vec![];
     let mut details = vec![];
@@ -962,7 +966,7 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
             left.width() + line.width() + right.width() + if right.width() > 0 { 4 } else { 2 }
                 <= usize::from(area.width);
         if fits
-            && area.height >= 6 + open_prompt(state).map_or(0, Prompt::height)
+            && area.height.saturating_sub(prompt_height) >= 6
             && !state.preview.as_ref().is_some_and(|p| p.reading_details())
         {
             inline = Some(line);
@@ -983,10 +987,6 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
             }];
         }
     }
-    let prompt_height = open_prompt(state)
-        .map_or(0, Prompt::height)
-        .min((area.height / 2).max(3))
-        .min(area.height);
     let message_height = u16::try_from(footer.len())
         .unwrap_or(u16::MAX)
         .min(area.height - prompt_height);
@@ -1124,7 +1124,7 @@ fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
     priority
         .iter()
         .copied()
-        .chain([(ViewHelp, "help")])
+        .chain([(Palette, "commands"), (ViewHelp, "help")])
         .filter(|(action, _)| state.view != ViewId::Item || state.item.shows_binding(*action))
         .filter_map(|(action, label)| {
             let (_, key) = available.iter().find(|(b, _)| b.action == action)?;
@@ -1132,7 +1132,6 @@ fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
                 "Space" => "space",
                 "Enter" => "enter",
                 "Esc" => "esc",
-                "Ctrl-P" => "ctrl-p",
                 "Tab" => "tab",
                 "Down" => "down",
                 key => key,
@@ -1144,32 +1143,28 @@ fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
 
 fn hint_line(state: &State, width: u16) -> Line<'static> {
     let theme = &state.shared.theme;
-    let mut entries = hint_entries(state);
-    let last = entries.pop();
-    let mut line = Line::default();
-    let sep = theme.separator();
-    let reserved = last.map_or(0, |(k, v)| k.len() + 1 + v.len() + 3);
-    for (key, label) in entries {
-        let size = line.width()
-            + usize::from(!line.spans.is_empty()) * 3
-            + key.len()
-            + 1
-            + label.len()
-            + reserved;
-        if size > usize::from(width) {
-            break;
-        }
-        if !line.spans.is_empty() {
-            line.push_span(Span::styled(sep, theme.dim()));
-        }
-        line.push_span(key);
-        line.push_span(Span::styled(format!(" {label}"), theme.dim()));
+    let entries = hint_entries(state);
+    let mut suffix = entries.len().saturating_sub(1);
+    if suffix > 0 && entries[suffix - 1].1 == "commands" {
+        suffix -= 1;
     }
-    if let Some((key, label)) = last
-        && key.len() + label.len() < usize::from(width)
-    {
+    let size = |(key, label): &(&str, &str)| key.len() + 1 + label.len();
+    let width = usize::from(width);
+    let mut tail = &entries[suffix..];
+    let mut reserved = tail.iter().map(|e| size(e) + 3).sum::<usize>();
+    while !tail.is_empty() && reserved.saturating_sub(3) > width {
+        reserved -= size(&tail[0]) + 3;
+        tail = &tail[1..];
+    }
+    let mut used = 0;
+    let prefix = entries[..suffix].iter().take_while(|e| {
+        used += size(e) + 3;
+        used + reserved <= width + 3
+    });
+    let mut line = Line::default();
+    for &(key, label) in prefix.chain(tail) {
         if !line.spans.is_empty() {
-            line.push_span(Span::styled(sep, theme.dim()));
+            line.push_span(Span::styled(theme.separator(), theme.dim()));
         }
         line.push_span(key);
         line.push_span(Span::styled(format!(" {label}"), theme.dim()));

@@ -32,5 +32,5 @@ expression: "render_to_string(&state, 80, 32)"
  ╰────────────────────────────────────────────────────────────────────────────╯
 
 
- e edit · space tick · tab region · o open · esc back · ? help
+ e edit · space tick · tab region · o open · Ctrl-P commands · ? help
  noted  Cluster notes  Item · Onboard new user: A. Lovelace

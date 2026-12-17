@@ -12,5 +12,5 @@ expression: "render_to_string(&s, 112, 12)"
  │                                                                                                            │
  │                                                                                                            │
  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- e edit · space tick · tab next tab · z sort · # filter · ? help
+ e edit · space tick · tab next tab · z sort · # filter · Ctrl-P commands · ? help
  noted  Cluster notes  Todos · Open

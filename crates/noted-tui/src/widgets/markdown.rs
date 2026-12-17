@@ -47,7 +47,7 @@ impl StyleSheet for Theme {
         self.selected()
     }
     fn table_border(&self) -> Style {
-        self.dim()
+        self.dim().remove_modifier(Modifier::BOLD)
     }
     fn list_marker(&self) -> Style {
         self.dim()
@@ -168,6 +168,27 @@ pub fn render(
     text.lines
         .into_iter()
         .flat_map(|mut line| {
+            if theme.ascii {
+                for border in line
+                    .spans
+                    .iter_mut()
+                    .filter(|s| s.style == theme.table_border())
+                {
+                    border.content = border
+                        .content
+                        .chars()
+                        .map(|c| match c {
+                            '│' => '|',
+                            '─' => '-',
+                            '┌' | '┐' | '└' | '┘' | '├' | '┤' | '┬' | '┴' | '┼' => {
+                                '+'
+                            }
+                            c => c,
+                        })
+                        .collect::<String>()
+                        .into();
+                }
+            }
             if line.style == theme.code()
                 && let Some(Some(tokens)) = code_rows.pop_front()
                 && let Some(source) = line.spans.pop()
@@ -176,13 +197,18 @@ pub fn render(
                 for prefix in &mut line.spans {
                     prefix.style = theme.dim();
                 }
+                let plain =
+                    tokens.len() == 1 && tokens[0].kind == noted_highlight::TokenKind::Plain;
                 for token in tokens {
-                    let style = if token.kind == noted_highlight::TokenKind::Plain {
+                    let style = if plain {
                         theme.dim()
                     } else {
                         theme.syntax(token.kind)
                     };
-                    if let Some(text) = source.content.get(token.start..token.end) {
+                    if let Some(text) = source
+                        .content
+                        .get(token.start..token.end.min(source.content.len()))
+                    {
                         line.push_span(Span::styled(text.to_owned(), style));
                     }
                 }

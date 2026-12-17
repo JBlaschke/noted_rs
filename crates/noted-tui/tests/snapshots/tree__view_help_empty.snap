@@ -20,7 +20,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 │   Space: tick the stage, or the next open      │
 │   stage                                        │
 ╰────────────────────────────────────────────────╯
-down scroll · esc back · ? help
+down scroll · esc back · Ctrl-P commands · ? help
 noted  Empty  Help
 
 0:0..2 Cyan/Reset NONE "╭"
@@ -111,9 +111,11 @@ noted  Empty  Help
 18:4..14 Reset/Reset DIM " scroll ·"
 18:14..17 Reset/Reset NONE "esc"
 18:17..25 Reset/Reset DIM " back ·"
-18:25..26 Reset/Reset NONE "?"
-18:26..31 Reset/Reset DIM " help"
-18:31..50 Reset/Reset NONE ""
+18:25..31 Reset/Reset NONE "Ctrl-P"
+18:31..43 Reset/Reset DIM " commands ·"
+18:43..44 Reset/Reset NONE "?"
+18:44..49 Reset/Reset DIM " help"
+18:49..50 Reset/Reset NONE ""
 19:0..5 Cyan/Reset BOLD "noted"
 19:5..12 Reset/Reset DIM "  Empty"
 19:12..50 Reset/Reset NONE "  Help"

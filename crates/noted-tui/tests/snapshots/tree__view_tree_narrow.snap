@@ -20,7 +20,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 │                                                │
 │                                                │
 ╰────────────────────────────────────────────────╯
-a add · t todo · e edit · space tick · ? help
+a add · t todo · e edit · Ctrl-P commands · ? help
 noted  Cluster notes  Tree
 
 0:0..2 Cyan/Reset NONE "╭"
@@ -135,11 +135,10 @@ noted  Cluster notes  Tree
 18:9..17 Reset/Reset DIM " todo ·"
 18:17..18 Reset/Reset NONE "e"
 18:18..26 Reset/Reset DIM " edit ·"
-18:26..31 Reset/Reset NONE "space"
-18:31..39 Reset/Reset DIM " tick ·"
-18:39..40 Reset/Reset NONE "?"
-18:40..45 Reset/Reset DIM " help"
-18:45..50 Reset/Reset NONE ""
+18:26..32 Reset/Reset NONE "Ctrl-P"
+18:32..44 Reset/Reset DIM " commands ·"
+18:44..45 Reset/Reset NONE "?"
+18:45..50 Reset/Reset DIM " help"
 19:0..5 Cyan/Reset BOLD "noted"
 19:5..20 Reset/Reset DIM "  Cluster notes"
 19:20..50 Reset/Reset NONE "  Tree"

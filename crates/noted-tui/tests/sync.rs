@@ -188,7 +188,7 @@ fn sync_hints_follow_the_selected_row() {
         assert_eq!(help.contains("Enter: open"), can_open);
         assert_eq!(help.contains("R: restore the parked version"), can_open);
     };
-    assert_eq!(hints(&state), "esc back · ? help");
+    assert_eq!(hints(&state), "esc back · Ctrl-P commands · ? help");
     check_help(&state, false);
     fake.status.remote = Some("https://notes.example".into());
     state.shared.sync = SyncIndicator::Unknown;
@@ -196,7 +196,7 @@ fn sync_hints_follow_the_selected_row() {
     fake.send(&mut state, Msg::Go(ViewId::Sync));
     assert_eq!(
         hints(&state),
-        "u sync · enter show · R restore · esc back · ? help"
+        "u sync · enter show · R restore · esc back · Ctrl-P commands · ? help"
     );
     check_help(&state, true);
     fake.result = Ok(SyncReport {
@@ -205,7 +205,10 @@ fn sync_hints_follow_the_selected_row() {
     });
     fake.send(&mut state, ch('u'));
     fake.send(&mut state, key(KeyCode::Down));
-    assert_eq!(hints(&state), "u sync · esc back · ? help");
+    assert_eq!(
+        hints(&state),
+        "u sync · esc back · Ctrl-P commands · ? help"
+    );
     check_help(&state, false);
 }
 
@@ -250,17 +253,20 @@ fn other_view_hint_rows_are_unchanged() {
     for (msg, expected) in [
         (
             Msg::Go(ViewId::Tree),
-            " a add · t todo · e edit · space tick · / search · ? help",
+            " a add · t todo · e edit · space tick · / search · Ctrl-P commands · ? help",
         ),
         (
             Msg::Go(ViewId::Todos),
-            " e edit · space tick · tab next tab · z sort · # filter · ? help",
+            " e edit · space tick · tab next tab · z sort · # filter · Ctrl-P commands · ? help",
         ),
         (
             Msg::OpenItem(root),
-            " e edit · tab region · o open · esc back · ? help",
+            " e edit · tab region · o open · esc back · Ctrl-P commands · ? help",
         ),
-        (Msg::Go(ViewId::Search), " enter open · esc back · F1 help"),
+        (
+            Msg::Go(ViewId::Search),
+            " enter open · esc back · Ctrl-P commands · F1 help",
+        ),
     ] {
         drive(&mut state, &store, [msg]);
         assert_eq!(

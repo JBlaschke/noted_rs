@@ -30,7 +30,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
  │                                                                                                │
  │                                                                                                │
  ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
- e edit · space tick · tab next tab · z sort · # filter · ? help
+ e edit · space tick · tab next tab · z sort · # filter · Ctrl-P commands · ? help
  noted  Cluster notes  Todos · Open
 
 0:0..1 Reset/Reset NONE ""
@@ -239,9 +239,11 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 28:39..47 Reset/Reset DIM " sort ·"
 28:47..48 Reset/Reset NONE "#"
 28:48..58 Reset/Reset DIM " filter ·"
-28:58..59 Reset/Reset NONE "?"
-28:59..64 Reset/Reset DIM " help"
-28:64..100 Reset/Reset NONE ""
+28:58..64 Reset/Reset NONE "Ctrl-P"
+28:64..76 Reset/Reset DIM " commands ·"
+28:76..77 Reset/Reset NONE "?"
+28:77..82 Reset/Reset DIM " help"
+28:82..100 Reset/Reset NONE ""
 29:0..1 Reset/Reset NONE ""
 29:1..6 Cyan/Reset BOLD "noted"
 29:6..21 Reset/Reset DIM "  Cluster notes"

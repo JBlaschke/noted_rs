@@ -338,9 +338,9 @@ fn view_hints_are_bound_and_survive_messages() {
         let hint = frame.lines().nth_back(1).unwrap().trim();
         if view != ViewId::Editor {
             assert!(hint.ends_with(if view == ViewId::Search {
-                "F1 help"
+                "Ctrl-P commands · F1 help"
             } else {
-                "? help"
+                "Ctrl-P commands · ? help"
             }));
             for entry in hint.split(" · ") {
                 let (shown, _) = entry.split_once(' ').unwrap();
@@ -605,4 +605,90 @@ fn narrow_item_draws_only_the_focused_panel_and_preserves_the_selected_stage_on_
     drive(&mut state, &store, [key(KeyCode::Tab)]);
     let body = render_to_string(&state, 40, 24);
     assert!(body.contains("╭ Body") && !body.contains("╭ Stages"));
+}
+
+#[test]
+fn label_palette_uses_xterm_distances_and_neutral_fallbacks() {
+    use noted_core::label::LabelDef;
+    use noted_tui::theme::Theme;
+    use ratatui::style::{Color, Modifier};
+    let mut theme = Theme {
+        ascii: false,
+        no_color: false,
+    };
+    for (rgb, expected) in [
+        ("#00cdcd", Color::Cyan),
+        ("#5c5cff", Color::LightBlue),
+        ("#e60000", Color::Red),
+    ] {
+        let label = LabelDef {
+            color: Some(rgb.parse().unwrap()),
+            description: None,
+        };
+        assert_eq!(theme.label(Some(&label)).fg, Some(expected));
+        theme.no_color = true;
+        assert_eq!(theme.label(Some(&label)), theme.dim());
+        theme.no_color = false;
+    }
+    for def in [None, Some(&LabelDef::default())] {
+        let style = theme.label(def);
+        assert_eq!(style.fg, None);
+        assert_eq!(style.add_modifier, Modifier::DIM);
+    }
+}
+
+#[test]
+fn ascii_table_preserves_cell_text_and_noted_links() {
+    use noted_tui::widgets::markdown::render;
+    let (state, _, _dir) = common::fixture("store-basic");
+    let mut theme = state.shared.theme;
+    theme.ascii = true;
+    let id = state.shared.index.roots()[0];
+    let text = format!("| Ref | Name |\n|---|---|\n| [old](noted:{id}) | 界│ |\n");
+    let rendered = render(
+        &text,
+        &state.shared.index,
+        &theme,
+        60,
+        &mut state.shared.budget(),
+    );
+    assert!(rendered[0].to_string().starts_with("+-"));
+    let row = rendered
+        .iter()
+        .find(|r| r.to_string().contains("-> Cluster operations"))
+        .unwrap()
+        .to_string();
+    assert!(
+        row.starts_with('|') && row.ends_with('|') && row.contains("界│"),
+        "{row}"
+    );
+}
+
+#[test]
+fn narrow_editor_switch_keeps_the_insertion_point() {
+    use noted_tui::{app::render_to_string, views::editor::unsaved_text};
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Resize {
+                width: 40,
+                height: 12,
+            },
+            key(KeyCode::Char('e')),
+            Msg::Paste("abcd".into()),
+            key(KeyCode::Left),
+            key(KeyCode::Left),
+        ],
+    );
+    let text = render_to_string(&state, 40, 12);
+    drive(&mut state, &store, [key(KeyCode::F(2))]);
+    let preview = render_to_string(&state, 40, 12);
+    assert_eq!(preview.matches('╭').count(), 1);
+    assert!(preview.contains("╭ Preview"));
+    drive(&mut state, &store, [key(KeyCode::F(2))]);
+    assert_eq!(render_to_string(&state, 40, 12), text);
+    drive(&mut state, &store, [key(KeyCode::Char('!'))]);
+    assert!(unsaved_text(&state.editor).unwrap().starts_with("ab!cd"));
 }

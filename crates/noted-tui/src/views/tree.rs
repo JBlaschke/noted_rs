@@ -395,8 +395,12 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let theme = &shared.theme;
     let visible = rows(&shared.index, &state.tree.expanded);
     let tree_area = if frame.area().width >= 70 && !visible.is_empty() {
+        // At the split threshold leave room for the ASCII stage glyph and its name.
+        // On a large screen give the extra space to the wrapped Markdown preview.
+        let tree_width = (u32::from(area.width) * 56 / 100) as u16;
+        let tree_width = tree_width.min(50).min(area.width.saturating_sub(32));
         let [tree, preview] =
-            Layout::horizontal([Constraint::Percentage(56), Constraint::Fill(1)]).areas(area);
+            Layout::horizontal([Constraint::Length(tree_width), Constraint::Fill(1)]).areas(area);
         let title = state
             .tree
             .detail

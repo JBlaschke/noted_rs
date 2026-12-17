@@ -20,5 +20,5 @@ expression: narrow
 |                                                |
 |                                                |
 +------------------------------------------------+
-a add | t todo | e edit | space tick | ? help
+a add | t todo | e edit | Ctrl-P commands | ? help
 noted  Cluster notes  Tree

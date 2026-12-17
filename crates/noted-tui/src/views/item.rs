@@ -472,8 +472,9 @@ fn rebuild(state: &mut State) {
     } else {
         Panel::inner(crate::app::body_area(state)).width
     };
-    // Rebuilding selection in update must not consult a clock.
-    let mut budget = noted_highlight::Budget::bytes(noted_core::limits::HIGHLIGHT_MAX_BYTES);
+    // Navigation needs the physical rows, not their syntax. Only the draw spends the
+    // page budget, with a deadline in the live terminal.
+    let mut budget = noted_highlight::Budget::bytes(0);
     let rows = rows(state, detail, width, &mut budget);
     let cursor = selected_row(&state.item, &rows);
     state.item.return_to = None;
@@ -751,12 +752,11 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         return;
     };
     let width = Panel::inner(area).width.max(1);
-    let resized;
-    let (rows, cursor) = if item.width == width {
-        (&item.rows, item.cursor)
+    let rows = rows(state, detail, width, &mut state.shared.budget());
+    let cursor = if item.width == width {
+        item.cursor
     } else {
-        resized = rows(state, detail, width, &mut state.shared.budget());
-        (&resized, selected_row(item, &resized))
+        selected_row(item, &rows)
     };
     let theme = &state.shared.theme;
     let header = rows.partition_point(|r| r.section == "header");

@@ -20,7 +20,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 │                                                │
 │                                                │
 ╰────────────────────────────────────────────────╯
-enter open · esc back · F1 help
+enter open · esc back · Ctrl-P commands · F1 help
 noted  Cluster notes  Search
 
 0:0..2 Cyan/Reset NONE "╭"
@@ -97,9 +97,11 @@ noted  Cluster notes  Search
 18:5..13 Reset/Reset DIM " open ·"
 18:13..16 Reset/Reset NONE "esc"
 18:16..24 Reset/Reset DIM " back ·"
-18:24..26 Reset/Reset NONE "F1"
-18:26..31 Reset/Reset DIM " help"
-18:31..50 Reset/Reset NONE ""
+18:24..30 Reset/Reset NONE "Ctrl-P"
+18:30..42 Reset/Reset DIM " commands ·"
+18:42..44 Reset/Reset NONE "F1"
+18:44..49 Reset/Reset DIM " help"
+18:49..50 Reset/Reset NONE ""
 19:0..5 Cyan/Reset BOLD "noted"
 19:5..20 Reset/Reset DIM "  Cluster notes"
 19:20..50 Reset/Reset NONE "  Search"

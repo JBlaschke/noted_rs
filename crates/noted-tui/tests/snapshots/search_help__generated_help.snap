@@ -48,7 +48,7 @@ expression: "frames.join(\"\\n\\n\")"
  │                                                                  │
  │                                                                  │
  ╰──────────────────────────────────────────────────────────────────╯
- down scroll · esc back · ? help
+ down scroll · esc back · Ctrl-P commands · ? help
  noted  Cluster notes  Help                                  ✓ synced
 
  ╭ Help: Todos ─────────────────────────────────────────────────────╮
@@ -97,7 +97,7 @@ expression: "frames.join(\"\\n\\n\")"
  │                                                                  │
  │                                                                  │
  ╰──────────────────────────────────────────────────────────────────╯
- down scroll · esc back · ? help
+ down scroll · esc back · Ctrl-P commands · ? help
  noted  Cluster notes  Help                                  ✓ synced
 
  ╭ Help: Item ──────────────────────────────────────────────────────╮
@@ -146,7 +146,7 @@ expression: "frames.join(\"\\n\\n\")"
  │   q: quit                                                        │
  │                                                                  │
  ╰──────────────────────────────────────────────────────────────────╯
- down scroll · esc back · ? help
+ down scroll · esc back · Ctrl-P commands · ? help
  noted  Cluster notes  Help                                  ✓ synced
 
  ╭ Help: Sync ──────────────────────────────────────────────────────╮
@@ -195,7 +195,7 @@ expression: "frames.join(\"\\n\\n\")"
  │                                                                  │
  │                                                                  │
  ╰──────────────────────────────────────────────────────────────────╯
- down scroll · esc back · ? help
+ down scroll · esc back · Ctrl-P commands · ? help
  noted  Cluster notes  Help                              ! 1 conflict
 
  ╭ Help: Search ────────────────────────────────────────────────────╮
@@ -244,5 +244,5 @@ expression: "frames.join(\"\\n\\n\")"
  │                                                                  │
  │                                                                  │
  ╰──────────────────────────────────────────────────────────────────╯
- down scroll · esc back · ? help
+ down scroll · esc back · Ctrl-P commands · ? help
  noted  Cluster notes  Help                                  ✓ synced
