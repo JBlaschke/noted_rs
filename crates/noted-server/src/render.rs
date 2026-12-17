@@ -22,42 +22,64 @@ pub struct RenderCtx<'a> {
 /// `noted:` links rewritten to `/items/{id}` (class `broken` when unknown); the result
 /// passed through `ammonia`.
 pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_FOOTNOTES;
-    let mut archives = HashMap::new();
-    for resource in ctx.resources {
-        if let Some(hash) = resource.archive
-            && let Some((scheme, _)) = resource.url.split_once("://")
-            && (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
-        {
-            archives.entry(resource.url.as_str()).or_insert(hash);
+    MarkdownPage::new(*ctx).render(body, None)
+}
+
+/// Shared lookup, sanitizer and highlighting budget for the texts of one page.
+pub(crate) struct MarkdownPage<'a> {
+    ctx: RenderCtx<'a>,
+    archives: HashMap<&'a str, Hash>,
+    sanitizer: ammonia::Builder<'static>,
+}
+
+impl<'a> MarkdownPage<'a> {
+    pub(crate) fn new(ctx: RenderCtx<'a>) -> Self {
+        let mut archives = HashMap::new();
+        for resource in ctx.resources {
+            if let Some(hash) = resource.archive
+                && let Some((scheme, _)) = resource.url.split_once("://")
+                && (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+            {
+                archives.entry(resource.url.as_str()).or_insert(hash);
+            }
+        }
+        Self {
+            ctx,
+            archives,
+            sanitizer: sanitizer(),
         }
     }
-    let mut companion = None;
-    let mut autolink_label = None;
-    let mut image_depth = 0;
-    let mut parser = Parser::new_ext(body, options);
-    let highlighted = std::iter::from_fn(|| {
-        let event = parser.next()?;
-        if let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = &event
-            && let Some(lang) = Lang::from_info(info)
-        {
-            let mut source = String::new();
-            for part in parser.by_ref() {
-                match part {
-                    Event::End(TagEnd::CodeBlock) => break,
-                    Event::Text(text) => source.push_str(&text),
-                    _ => {}
+
+    /// The body retains its legacy footnote targets; other regions supply a unique page-local key.
+    pub(crate) fn render(&self, body: &str, region: Option<&str>) -> String {
+        let ctx = &self.ctx;
+        let options = Options::ENABLE_TABLES
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_FOOTNOTES;
+        let mut companion = None;
+        let mut autolink_label = None;
+        let mut image_depth = 0;
+        let mut parser = Parser::new_ext(body, options);
+        let highlighted = std::iter::from_fn(|| {
+            let event = parser.next()?;
+            if let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = &event
+                && let Some(lang) = Lang::from_info(info)
+            {
+                let mut source = String::new();
+                for part in parser.by_ref() {
+                    match part {
+                        Event::End(TagEnd::CodeBlock) => break,
+                        Event::Text(text) => source.push_str(&text),
+                        _ => {}
+                    }
                 }
+                Some(Event::Html(highlight_fence(lang, &source, ctx).into()))
+            } else {
+                Some(event)
             }
-            Some(Event::Html(highlight_fence(lang, &source, ctx).into()))
-        } else {
-            Some(event)
-        }
-    });
-    let events = highlighted.flat_map(|mut event| {
+        });
+        let events = highlighted.flat_map(|mut event| {
         let mut before = None;
         let mut after = None;
         match &mut event {
@@ -71,7 +93,7 @@ pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
             Event::Start(Tag::Link {
                 dest_url, title, link_type, ..
             }) => {
-                companion = archives.get(dest_url.as_ref()).copied();
+                companion = self.archives.get(dest_url.as_ref()).copied();
                 if let Some(id) = dest_url
                     .strip_prefix("noted:")
                     .and_then(|s| s.parse::<ItemId>().ok())
@@ -105,18 +127,33 @@ pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
                 }
             }
             Event::Start(Tag::FootnoteDefinition(name)) | Event::FootnoteReference(name) => {
-                *name = format!("noted-fn-{}", Hash::of(name.as_bytes())).into();
+                let hash = match region {
+                    None => Hash::of(name.as_bytes()),
+                    // No UTF-8 body label begins with 0xff. Length-prefix the region so
+                    // punctuation in a label or region cannot alias another pair.
+                    Some(key) => Hash::of(&[&[0xff][..], &(key.len() as u64).to_be_bytes(), key.as_bytes(), name.as_bytes()].concat()),
+                };
+                *name = format!("noted-fn-{hash}").into();
             }
             _ => {}
         }
         before.into_iter().chain(std::iter::once(event)).chain(after)
     });
-    let mut rendered = String::new();
-    html::push_html(&mut rendered, events);
-    let span_classes = TokenKind::ALL.map(TokenKind::class);
-    ammonia::Builder::default()
+        let mut rendered = String::new();
+        html::push_html(&mut rendered, events);
+        self.sanitizer.clean(&rendered).to_string()
+    }
+}
+
+fn sanitizer() -> ammonia::Builder<'static> {
+    let span_classes = TokenKind::ALL
+        .into_iter()
+        .map(TokenKind::class)
+        .filter(|class| !class.is_empty());
+    let mut builder = ammonia::Builder::default();
+    builder
         .add_allowed_classes("pre", &["syn-code"])
-        .add_allowed_classes("span", &span_classes[1..]) // Plain has no class.
+        .add_allowed_classes("span", span_classes)
         .add_allowed_classes("a", &["broken"])
         .add_allowed_classes("p", &["table-hint"])
         .add_allowed_classes("div", &["table-scroll"])
@@ -136,9 +173,8 @@ pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
             } else {
                 Some(value.into())
             }
-        })
-        .clean(&rendered)
-        .to_string()
+        });
+    builder
 }
 
 fn highlight_fence(lang: Lang, source: &str, ctx: &RenderCtx<'_>) -> String {
