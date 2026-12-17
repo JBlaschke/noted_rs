@@ -27,7 +27,14 @@ pub async fn search(
     let index = if query.trim().is_empty() {
         None
     } else {
-        Some(state.index().await?)
+        Some((
+            state.index().await?,
+            state
+                .blocking(|s, _| noted_core::ops::load_config(s))
+                .await?
+                .0
+                .labels,
+        ))
     };
 
     let layout = Layout {
@@ -44,7 +51,7 @@ pub async fn search(
             }
             button.btn type="submit" { "Search" }
         }
-        @if let Some(index) = index {
+        @if let Some((index, definitions)) = index {
             @let results = index.search(&query, usize::MAX);
             @if results.is_empty() {
                 p.msgbox { "No matching items" }
@@ -53,6 +60,7 @@ pub async fn search(
                     @for (entry, snippet) in results.into_iter().filter_map(|hit| Some((index.get(&hit.id)?, hit.snippet))) {
                         li {
                             (item_ref(&index, entry))
+                            (super::layout::labels(&entry.tags, &definitions))
                             @if let Some(snippet) = snippet { p.page-muted { (snippet) } }
                         }
                     }

@@ -136,8 +136,14 @@ async fn signed_in_search_ranks_hits_and_links_to_items() {
         Some(" quartz ")
     );
 
+    assert_eq!(
+        doc.select("main ol li:nth-child(2) a.label[href='/labels/quartz']")
+            .text()
+            .as_ref(),
+        "quartz"
+    );
     let links: Vec<_> = doc
-        .select("main ol li a")
+        .select("main ol li .item-ref a")
         .iter()
         .map(|link| {
             (
