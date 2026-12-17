@@ -13,12 +13,12 @@ each one, in which order, and where it stands. Only the orchestrator edits this 
 | **L** | `sllm/codex/gpt-6.2-sol#medium` | Tier-L WPs: small parsers, plumbing, documentation |
 | **R** | `sllm/codex/gpt-6.2-sol#high` | Reviews (WP-60) and the second look at H+ WPs: a different model from the one that wrote the code |
 
-**Current M9 assignments (2026-12-16):** the owner switched all remaining work to OpenAI
-through sLLM after Claude returned a rate limit. Use the models above for every new or
-resumed job, including reviews and any delegated work. Resume an interrupted Claude job in
-an OpenAI session on the existing branch, preserving committed and uncommitted work.
-For a second review use a different model in a separate session: Sol reviews Astra's work;
-Astra reviews Sol's. Earlier cross-vendor assignments in the decision log are historical.
+**M9 model assignments (2026-12-17):** use Claude through sLLM for the next two subagent
+assignments to spread usage between providers. The next reviews are the corrected TUI command
+search (WP-111b) and dashboard board (WP-112); assign each to `sllm/claude/sonnet#high` when
+its candidate arrives, with the original findings and reproduction cases. Jobs already running
+keep their models. After these two assignments, return to the OpenAI defaults above. Each
+independent review uses a different model and session from the author.
 
 Escalation: a WP that comes back PARTIAL or BLOCKED for a reason other than a missing
 dependency or a contract question is sent again one tier higher, with the first report attached.
