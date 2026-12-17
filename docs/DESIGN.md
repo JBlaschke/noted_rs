@@ -6444,6 +6444,12 @@ is accepted only by its owner; a later package may extend it, never weaken it.
   * WP-113a, wave 8: `tests/stages.rs`, the stage entries' markup. WP-113b, wave 9:
     `tests/tree_items.rs`, the item page's sections and sidebar. WP-114, wave 8:
     `tests/workflows.rs` (the form with `stage_id`) and `tests/search.rs` (pills in hits).
+  * WP-117a (wave 9) and WP-117b (wave 10): each replaces its own placeholder check in
+    `skeleton_views_offer_their_bound_actions_and_draw_without_effects` (`tests/architecture.rs`).
+    Board on `store-basic` shows the no-columns setup message; moving the selection writes
+    nothing. Workflows shows the fixture templates; selecting another template may request its
+    load but does not mutate the store. Both keep the per-view key-binding and availability
+    checks. A line containing only the placeholder view name is no longer required.
   * WP-116a, wave 10: `noted-tui/tests/editor.rs` keeps every script: `TuiOptions::default()`
     has vim off, so they run with the keys of the table without vim; the scripts with vim are
     new tests beside them. One script changes: `composer_and_preview_frames` (lines 339–350)
