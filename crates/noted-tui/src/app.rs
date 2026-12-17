@@ -808,6 +808,9 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
     }
     let mut work = vec![];
     for effect in effects {
+        state
+            .board
+            .observe_effect(&effect, &mut state.shared.message);
         match effect {
             Effect::Msg(msg) => work.extend(update(state, *msg)),
             Effect::Job(Job::Archive { .. }) => {
