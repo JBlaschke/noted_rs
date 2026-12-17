@@ -423,7 +423,7 @@ pub enum TodoCommand {
         /// The todo
         #[arg(value_name = "REF")]
         item: String,
-        /// The stage [default: the first stage that is not done or skipped]
+        /// The stage [default: the first unfinished stage that is not waiting]
         #[arg(value_name = "STAGE")]
         stage: Option<String>,
     },
