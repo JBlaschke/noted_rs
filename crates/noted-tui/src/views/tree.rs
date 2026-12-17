@@ -573,10 +573,8 @@ pub fn offers(state: &State, action: Action) -> bool {
     let entry = selection(state).and_then(|id| state.shared.index.get(&id));
     let index = &state.shared.index;
     match action {
-        Action::AddSibling => true,
-        Action::AddChild => entry.is_some(),
-        Action::AddTodo => !state.shared.workflows.is_empty(),
-        Action::AddChildTodo => entry.is_some() && !state.shared.workflows.is_empty(),
+        Action::AddSibling | Action::AddChild => true,
+        Action::AddTodo | Action::AddChildTodo => !state.shared.workflows.is_empty(),
         Action::CancelReopen => entry.is_some_and(|e| e.todo.is_some()),
         Action::Tick => entry
             .and_then(|e| e.todo.as_ref())

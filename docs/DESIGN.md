@@ -6396,8 +6396,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     `Workflows → AddStage` beside Tree and Item (§9 "Keys (v1.2)") and keeps its release-event
     and single-binding checks; `no_view_binds_a_key_twice` stays as it is.
     `palette_replays_view_keys_and_the_editor_owns_input` (`tests/architecture.rs`) keeps what
-    it checks with the command section in place of the palette; the composers open in it. Outside WP-111b’s own snapshot prefixes, it updates only the
-    closed hint row (and that row’s styled cells) of the existing empty, Tree, Item, Todos,
+    it checks with the command section in place of the palette; the composers open in it.
+    Outside WP-111b’s own snapshot prefixes, it updates only the closed hint row (and that row’s styled cells) of the existing empty, Tree, Item, Todos,
     Sync and Search frames when the contextual entries or width require it. Outside Search
     the suffix uses `:`; Search retains `Ctrl-P commands · F1 help`. Snapshot names, view
     bodies, status rows and scripted store checks stay the same.

@@ -199,8 +199,8 @@ fn palette_replays_view_keys_and_the_editor_owns_input() {
     let id = state.shared.index.roots()[0];
     for (view, filter, direct) in [
         (ViewId::Tree, "rename", 'r'),
-        (ViewId::Todos, "filter by tag", '#'),
-        (ViewId::Item, "edit item tags", '#'),
+        (ViewId::Todos, "filter by label", '#'),
+        (ViewId::Item, "edit labels", '#'),
     ] {
         let dest = if view == ViewId::Item {
             Msg::OpenItem(id)
@@ -210,10 +210,14 @@ fn palette_replays_view_keys_and_the_editor_owns_input() {
         drive(&mut state, &store, [dest]);
         let mut expected = state.clone();
         drive(&mut expected, &store, [key(KeyCode::Char(direct))]);
-        let actions: Vec<_> = keymap::available(&state)
+        let actions: Vec<_> = noted_tui::app::available(&state)
             .into_iter()
-            .map(|(b, k)| {
-                assert!(keymap::press(k).is_some());
+            .map(|b| {
+                assert!(
+                    b.keys
+                        .split_whitespace()
+                        .all(|k| keymap::press(k).is_some())
+                );
                 b.help
             })
             .collect();
@@ -245,6 +249,7 @@ fn palette_replays_view_keys_and_the_editor_owns_input() {
         assert_eq!(state.view, ViewId::Editor);
         for msg in [
             key(KeyCode::Char('q')),
+            key(KeyCode::Char(':')),
             key(KeyCode::Char('/')),
             key(KeyCode::Char('1')),
             Msg::Key(keymap::press("Ctrl-P").unwrap()),
@@ -437,7 +442,7 @@ fn view_hints_are_bound_and_survive_messages() {
             assert!(hint.ends_with(if view == ViewId::Search {
                 "Ctrl-P commands · F1 help"
             } else {
-                "Ctrl-P commands · ? help"
+                ": commands · ? help"
             }));
             for entry in hint.split(" · ") {
                 let (shown, _) = entry.split_once(' ').unwrap();
@@ -511,10 +516,19 @@ fn skeleton_views_offer_their_bound_actions_and_draw_without_effects() {
             let bound = keymap::bindings_for(view)
                 .iter()
                 .any(|b| b.action == action && matches!(b.scope, Scope::Views(_)));
-            assert_eq!(offers(&state, action), bound, "{view:?}: {action:?}");
+            let offered = offers(&state, action);
+            assert!(!offered || bound, "{view:?}: {action:?}");
+            assert_eq!(
+                app::available(&state)
+                    .iter()
+                    .any(|b| matches!(b.scope, Scope::Views(_)) && b.action == action),
+                offered,
+                "{view:?}: {action:?}"
+            );
         }
         let legacy: Vec<_> = keymap::available(&state)
             .into_iter()
+            .filter(|(b, _)| b.action != Action::Palette)
             .map(|(binding, _)| binding)
             .collect();
         assert_eq!(app::available(&state), legacy);
@@ -788,4 +802,91 @@ fn narrow_editor_switch_keeps_the_insertion_point() {
     assert_eq!(render_to_string(&state, 40, 12), text);
     drive(&mut state, &store, [key(KeyCode::Char('!'))]);
     assert!(unsaved_text(&state.editor).unwrap().starts_with("ab!cd"));
+}
+
+#[test]
+fn command_filter_chooses_the_first_match_and_keeps_the_row_on_screen() {
+    use noted_tui::app::{available, render_to_string};
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    let all = available(&state);
+    let count = all.len();
+    let last = all.last().unwrap();
+    drive(
+        &mut state,
+        &store,
+        [key(KeyCode::Char(':')), key(KeyCode::End)],
+    );
+    let frame = render_to_string(&state, 80, 24);
+    assert!(frame.lines().next().unwrap().contains("Tree"));
+    assert!(frame.lines().last().unwrap().contains("noted"));
+    assert!(
+        frame.contains(&format!("Commands {count} of {count}"))
+            && frame.contains(&format!("› {}", last.help))
+    );
+    drive(&mut state, &store, [Msg::Paste("rOw   hOmE".into())]);
+    let frame = render_to_string(&state, 80, 24);
+    assert!(frame.contains(&format!("Commands 1 of {count}")) && frame.contains("› first row"));
+    drive(&mut state, &store, [key(KeyCode::Char('!'))]);
+    assert!(render_to_string(&state, 80, 24).contains("no command matches"));
+    drive(
+        &mut state,
+        &store,
+        [
+            key(KeyCode::Esc),
+            key(KeyCode::Char(':')),
+            key(KeyCode::Backspace),
+        ],
+    );
+    assert!(state.prompt.is_none());
+    for (code, dest) in [('3', ViewId::Board), ('4', ViewId::Workflows)] {
+        drive(&mut state, &store, [key(KeyCode::Char(code))]);
+        assert_eq!(state.view, dest);
+    }
+}
+
+#[test]
+fn child_todo_and_cancel_use_the_observed_tree_selection() {
+    use noted_tui::{app::available, keymap::Action, update};
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    let root = state.shared.index.roots()[0];
+    assert!(
+        !available(&state)
+            .iter()
+            .any(|b| b.action == Action::CancelReopen)
+    );
+    drive(
+        &mut state,
+        &store,
+        [
+            key(KeyCode::Char('T')),
+            key(KeyCode::Enter),
+            Msg::Paste("Child todo".into()),
+            key(KeyCode::Enter),
+        ],
+    );
+    let child = state
+        .shared
+        .index
+        .entries()
+        .into_iter()
+        .find(|e| e.title == "Child todo")
+        .unwrap();
+    assert_eq!(child.parent, Some(root));
+    assert!(child.todo.is_some());
+    let (id, hash) = (child.id, child.hash);
+    assert!(
+        available(&state)
+            .iter()
+            .any(|b| b.action == Action::CancelReopen)
+    );
+    let seq = store.head_seq();
+    assert!(update(&mut state, key(KeyCode::Char('c'))).is_empty());
+    assert!(update(&mut state, key(KeyCode::Char('n'))).is_empty());
+    assert!(state.prompt.is_none());
+    assert_eq!(store.head_seq(), seq);
+    assert!(update(&mut state, key(KeyCode::Char('c'))).is_empty());
+    let effects = update(&mut state, key(KeyCode::Char('y')));
+    assert!(
+        matches!(effects.as_slice(), [Effect::Op { owner: ViewId::Tree, request }] if **request == OpRequest::SetCancelled { id, expect: Expect::Hash(hash), cancelled: true })
+    );
 }

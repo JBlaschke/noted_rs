@@ -474,4 +474,26 @@ mod tests {
             Some(Answer::Text("二".into()))
         );
     }
+
+    #[test]
+    fn pick_retains_filtered_selections_in_original_order() {
+        let mut prompt = Prompt::pick(
+            ViewId::Item,
+            "needs",
+            "needs",
+            vec!["Alpha".into(), "Beta".into(), "Kappa".into()],
+            vec![false, true],
+        );
+        key(&mut prompt, KeyCode::Char('k'));
+        key(&mut prompt, KeyCode::Char(' '));
+        key(&mut prompt, KeyCode::Backspace);
+        prompt.paste("ALP");
+        key(&mut prompt, KeyCode::Char(' '));
+        prompt.paste("missing");
+        key(&mut prompt, KeyCode::Char(' '));
+        assert_eq!(
+            key(&mut prompt, KeyCode::Enter),
+            Some(Answer::Picked(vec![0, 1, 2]))
+        );
+    }
 }
