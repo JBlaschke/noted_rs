@@ -1,6 +1,6 @@
 //! Edit the body of the loaded revision. Only the store worker writes the item or a draft.
 
-use crate::editor::{Command, Editor, Outcome, highlight::HighlightCache};
+use crate::editor::{Command, Editor, Mode, Outcome, highlight::HighlightCache};
 use crate::widgets::panel::Panel;
 use noted_core::limits::HIGHLIGHT_MAX_LINE_BYTES;
 use noted_core::{Expect, Hash, ItemId, ops::ItemPatch};
@@ -25,8 +25,15 @@ const LEAVE: &str = "leave-editor";
 
 #[derive(Debug, Clone)]
 enum Save {
-    Writing { leave: bool, retry: bool },
-    Checking { leave: bool, submitted: String },
+    Writing {
+        request: Box<OpRequest>,
+        leave: bool,
+        retry: bool,
+    },
+    Checking {
+        leave: bool,
+        submitted: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -121,17 +128,22 @@ impl EditorState {
     }
 
     fn write(&mut self, id: ItemId, hash: Hash, body: String, leave: bool, retry: bool) -> Effect {
-        self.save = Some(Save::Writing { leave, retry });
+        let request = Box::new(OpRequest::Update {
+            id,
+            patch: ItemPatch {
+                body: Some(body),
+                ..Default::default()
+            },
+            expect: Expect::Hash(hash),
+        });
+        self.save = Some(Save::Writing {
+            request: request.clone(),
+            leave,
+            retry,
+        });
         Effect::Op {
             owner: OWNER,
-            request: Box::new(OpRequest::Update {
-                id,
-                patch: ItemPatch {
-                    body: Some(body),
-                    ..Default::default()
-                },
-                expect: Expect::Hash(hash),
-            }),
+            request,
         }
     }
 
@@ -194,9 +206,20 @@ fn saved(state: &mut State, reply: &OpDone) -> Vec<Effect> {
     let OpRequest::Update { id, patch, .. } = &reply.request else {
         return vec![];
     };
-    let Some(Save::Writing { leave, retry }) = ed.save.take() else {
+    let Some(Save::Writing {
+        request,
+        leave,
+        retry,
+    }) = &ed.save
+    else {
         return vec![];
     };
+    // :q! can dismiss this editor before the worker replies. Match the actual write.
+    if **request != reply.request {
+        return vec![];
+    }
+    let (leave, retry) = (*leave, *retry);
+    ed.save = None;
     let Some(body) = &patch.body else {
         return vec![];
     };
@@ -235,8 +258,10 @@ fn outcome(state: &mut State, outcome: Outcome) -> Vec<Effect> {
         Outcome::Command(Command::Save) => return ed.submit(false),
         Outcome::Command(Command::SaveQuit) => return ed.submit(true),
         Outcome::Command(Command::Draft) => {
-            return unsaved_text(ed)
-                .map(Effect::WriteDraft)
+            return ed
+                .input
+                .as_ref()
+                .map(|input| Effect::WriteDraft(input.editor.buffer().text()))
                 .into_iter()
                 .collect();
         }
@@ -437,13 +462,31 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
 
 /// Editor-specific hint entries, in priority order.
 pub fn hints(state: &State) -> Vec<(&'static str, &'static str)> {
-    if state.shared.vim {
-        return vec![
-            ("ctrl-s", "save"),
-            ("F2", "preview"),
-            ("ctrl-o", "draft"),
-            (":q", "back"),
-        ];
+    if state.shared.vim
+        && let Some(source) = &state.editor.input
+    {
+        return match source.editor.mode() {
+            Mode::Normal => vec![
+                (":w", "save"),
+                (":q", "leave"),
+                ("i", "insert"),
+                ("F2", "preview"),
+                ("ctrl-o", "draft"),
+                ("u", "undo"),
+            ],
+            Mode::Insert => vec![
+                ("ctrl-s", "save"),
+                ("F2", "preview"),
+                ("ctrl-o", "draft"),
+                ("esc", "normal"),
+            ],
+            Mode::Visual | Mode::VisualLine => vec![
+                ("d", "delete"),
+                ("c", "change"),
+                ("y", "yank"),
+                ("esc", "normal"),
+            ],
+        };
     }
     vec![
         ("ctrl-s", "save"),
@@ -464,4 +507,75 @@ pub fn unsaved_text(state: &EditorState) -> Option<String> {
 /// Whether this view binds the action.
 pub fn offers(_state: &State, _action: crate::keymap::Action) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::KeyCode;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn preview_work_waits_for_draw_and_reuses_a_matching_key() {
+        let mut s = State::default();
+        crate::update(
+            &mut s,
+            Msg::Resize {
+                width: 100,
+                height: 10,
+            },
+        );
+        crate::update(
+            &mut s,
+            Msg::OpenEditor(ItemId::generate(), Hash::of(b"sample")),
+        );
+        s.editor.input = Some(Source::new(Editor::new("word", false)));
+        let draw_at = |s: &State, width| {
+            let mut term = Terminal::new(TestBackend::new(width, 10)).unwrap();
+            term.draw(|f| draw(s, f, f.area())).unwrap();
+        };
+        draw_at(&s, 100);
+        let revision = s.editor.rendered.borrow().as_ref().unwrap().revision;
+        // A cache hit keeps these exact rows, independent of cursor or available height.
+        s.editor
+            .rendered
+            .borrow_mut()
+            .as_mut()
+            .unwrap()
+            .lines
+            .clear();
+        handle(&mut s, &Msg::Key(KeyCode::Right.into()));
+        draw_at(&s, 100);
+        assert!(
+            s.editor
+                .rendered
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .lines
+                .is_empty()
+        );
+        draw_at(&s, 120);
+        assert!(
+            !s.editor
+                .rendered
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .lines
+                .is_empty()
+        );
+        handle(&mut s, &Msg::Paste("x".into()));
+        draw_at(&s, 120);
+        handle(&mut s, &Msg::RefreshEditorPreview);
+        assert_eq!(
+            s.editor.rendered.borrow().as_ref().unwrap().revision,
+            revision
+        );
+        draw_at(&s, 120);
+        assert_ne!(
+            s.editor.rendered.borrow().as_ref().unwrap().revision,
+            revision
+        );
+    }
 }

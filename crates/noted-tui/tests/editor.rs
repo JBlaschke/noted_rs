@@ -505,12 +505,8 @@ fn preview_follows_the_preference_and_refreshes_after_idle() {
         assert!(pending.contains("x# original"));
         assert_eq!(pending.matches("original").count(), 1);
         s.send([Msg::RefreshEditorPreview]);
-        assert_eq!(
-            row_text(&body_frame(&mut s, 100, 10), 1)
-                .matches("original")
-                .count(),
-            2
-        );
+        let refreshed = row_text(&body_frame(&mut s, 100, 10), 1);
+        assert_eq!(refreshed.matches("x# original").count(), 2);
         s.send([key(KeyCode::F(2))]);
         assert!(!row_text(&body_frame(&mut s, 100, 10), 0).contains("Preview"));
         assert!(!row_text(&body_frame(&mut s, 99, 10), 0).contains("Preview"));
@@ -556,7 +552,7 @@ fn preview_resolves_an_unchanged_link_in_a_new_index() {
     let resolved = row_text(&body_frame(&mut s, 100, 10), 1);
     assert!(resolved.contains("→ New destination"));
     s.ui.shared.theme.ascii = true;
-    assert!(row_text(&body_frame(&mut s, 110, 10), 1).contains("-> New destination"));
+    assert!(row_text(&body_frame(&mut s, 100, 10), 1).contains("-> New destination"));
     let hash = s.ui.shared.index.get(&id).unwrap().hash;
     s.send(
         ":q!"
@@ -677,4 +673,29 @@ fn wrapped_cursor_uses_logical_cells_and_keeps_combining_marks() {
         assert!(cache.borrow().behind());
         editor.key(KeyCode::Right.into(), 1);
     }
+}
+
+#[test]
+fn dismissed_save_reply_does_not_complete_a_new_write() {
+    let mut s = vim("old");
+    s.send("iX".chars().map(typed));
+    let old = update(&mut s.ui, ctrl('s'));
+    let answer = perform(&s.store, "fixture", &old[0]).unwrap();
+    s.send([key(KeyCode::Esc)]);
+    s.send(":q!".chars().map(typed).chain([key(KeyCode::Enter)]));
+    let (item, hash) = ops::load_item(&s.store, &s.id).unwrap();
+    s.send([
+        Msg::OpenEditor(s.id, hash),
+        typed('i'),
+        typed('Y'),
+        key(KeyCode::Esc),
+    ]);
+    let current = update(&mut s.ui, ctrl('s'));
+    s.send([answer]);
+    let new = format!("Y{}", item.body);
+    assert_eq!(unsaved_text(&s.ui.editor).as_deref(), Some(new.as_str()));
+    assert!(update(&mut s.ui, ctrl('s')).is_empty());
+    s.send([perform(&s.store, "fixture", &current[0]).unwrap()]);
+    assert!(unsaved_text(&s.ui.editor).is_none());
+    assert_eq!(s.body(), new);
 }
