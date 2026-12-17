@@ -15,6 +15,9 @@
       const parts = ['[data-item-heading]', '[data-item-values]', '[data-activity-count]', '[data-activity-list]',
         '[data-item-body]', '[data-child-items]', '[data-linked-items]', '[data-resource-list]', '[data-state-form]', '[data-stages] > p'];
       if (saved) parts.push('[data-item-actions]');
+      const tracker = article.querySelector('[data-tracker]');
+      const nextTracker = fresh.querySelector('[data-tracker]');
+      if (tracker && nextTracker) tracker.replaceChildren(...nextTracker.childNodes);
       for (const part of parts) {
         const old = article.querySelector(part);
         const replacement = fresh.querySelector(part);
@@ -25,16 +28,23 @@
       for (const current of [...fresh.querySelectorAll('[data-stage-row]')].reverse()) {
         const row = rows.get(current.dataset.stageRow);
         rows.delete(current.dataset.stageRow);
-        if (!row || (saved && !holdsDraft(row))) {
+        if (!row) {
           anchor.before(current);
-          row?.remove();
           anchor = current;
         } else {
-          // A kept options form must still submit its observed version. The heading
-          // and quick checkbox are independent of it and follow the current stage.
-          row.querySelector('h3').replaceWith(current.querySelector('h3'));
-          const quick = row.querySelector(':scope > [data-stage-form]');
-          if (!holdsDraft(quick)) quick.replaceWith(current.querySelector(':scope > [data-stage-form]'));
+          // Keep the entry's open state and never detach a protected form or its focus.
+          const summary = row.querySelector('[data-stage-summary]');
+          const controls = row.querySelector('[data-stage-controls]');
+          const nextSummary = current.querySelector('[data-stage-summary]');
+          const nextControls = current.querySelector('[data-stage-controls]');
+          for (const child of [...row.children]) {
+            if (child !== summary && child !== controls) child.remove();
+          }
+          for (const child of [...current.children]) {
+            if (child !== nextSummary && child !== nextControls) controls.before(child);
+          }
+          if (!holdsDraft(summary)) summary.replaceWith(nextSummary);
+          if (saved && !holdsDraft(controls)) controls.replaceWith(nextControls);
           if (!holdsDraft(row) && row.nextElementSibling !== anchor) anchor.before(row);
           anchor = row;
         }
