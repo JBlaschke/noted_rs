@@ -652,6 +652,7 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
   };
   t.until = (expression, what, ms) => eventually(() => t.js(expression), what ?? expression, ms);
   t.noScript = !script;
+  t.send = send;
   t.frames = () => t.noScript ? Promise.resolve() : t.js('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
   t.status = () => t.js(`performance.getEntriesByType('navigation')[0]?.responseStatus`);
   t.page = () => t.js('location.pathname + location.search');
@@ -2525,6 +2526,130 @@ await check('item.sibling-draft.after-a-second-writer-and-apply.keeps-its-hash-a
   await a.submitted(() => a.click(buttonIn(optionsOf('s20003'), 'action', 'rename')), 'Save name of the sibling', 409);
   bad.eq(await a.status(), 409, 'the sibling draft submitted after the Apply gets the 409 of its original hash');
   bad.ok((await a.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`)).endsWith('sib-three'), 'the 409 page shows the typed text of the sibling draft');
+  bad.done();
+});
+
+// ================================================================ round 2: the list of "Own" (editor and preview)
+// ---- Vim by keyboard alone: after the page opened no mouse event is sent
+await check('vim.q.keyboard-only-refused-then-q!-leaves', async () => {
+  const id = take('editor');
+  const t = await openTab({origin: origins.editor, width: 1280, label: ':q keyboard'});
+  await vimEditPage(t, 'editor', id);
+  const mouseBefore = t.requests.length;
+  await t.tabTo(titleInput);
+  await t.type(' by keys');
+  const reached = await t.tabTo(cmContent(0));
+  const bad = collect();
+  bad.ok(reached > 0, `Tab moved the focus from the title to the editor (${reached} presses)`);
+  await ex(t, ':q');
+  await t.until(`${vimPanel()}.includes('unsaved changes')`, 'vim says "unsaved changes"').catch(() => {});
+  const panel = await t.js(vimPanel());
+  bad.ok(/unsaved changes/.test(panel) && /:q! discards/.test(panel), `:q is refused with the three hints; the panel says ${j(panel)}`);
+  bad.eq(await t.page(), `/items/${id}/edit`, 'still on the edit page after :q');
+  const stored = await readFileOf('editor', `items/${id}.md`);
+  await t.submitted(() => ex(t, ':q!'), ':q!', 200);
+  bad.eq(await t.page(), `/items/${id}`, ':q! leaves for the cancel link');
+  bad.eq(await readFileOf('editor', `items/${id}.md`), stored, ':q! leaves the stored item as it was');
+  bad.done();
+});
+
+// ---- a fenced code block of the rendered preview, selected with a real mouse drag
+const fenceSource = 'fn main() {\n    let answer = 42;\n    println!("{answer}");\n}';
+await check('preview.fenced-code-is-selectable-by-a-mouse-drag-and-equals-its-source.1280px.mouse', async () => {
+  const t = await openTab({origin: origins.preview, width: 1280, label: 'fence select'});
+  await previewPage(t, {rich: 'on', vim: 'off', preview: 'on'});
+  await focusEditor(t); await t.selectAll();
+  await t.insert(`Before the fence\n\n\x60\x60\x60rust\n${fenceSource}\n\x60\x60\x60\n\nAfter the fence\n`);
+  await t.until(`${previewBox}.textContent.includes('let answer = 42')`, 'the preview shows the fenced block');
+  await t.frames();
+  const pre = `${previewBox}.querySelector('pre')`;
+  const box = await t.rect(pre);
+  const bad = collect();
+  bad.ok(!!box && box.w > 20 && box.h > 20, `the block has a box: ${j(box)}`);
+  // A real press at the start of the block, a drag, a release at its end.
+  const from = {x: box.x + 2, y: box.y + 2}, to = {x: box.x + box.w - 2, y: box.y + box.h - 2};
+  await t.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: from.x, y: from.y});
+  await t.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1});
+  for (let i = 1; i <= 10; ++i) await t.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: from.x + (to.x - from.x) * i / 10, y: from.y + (to.y - from.y) * i / 10, button: 'left', buttons: 1});
+  await t.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: to.x, y: to.y, button: 'left', buttons: 0, clickCount: 1});
+  const selected = await t.js(`getSelection().toString()`);
+  bad.eq(selected.replace(/\n$/, ''), fenceSource, 'the dragged selection equals the source of the fence');
+  bad.ok(await t.js(`${pre}.contains(getSelection().anchorNode)`), 'the selection starts inside the block');
+  bad.done();
+});
+
+// ---- Preview at 390 px with touch: position and focus after a delayed mount
+await check('preview.390px.touch.position-and-focus-after-a-delayed-mount', async () => {
+  const t = await openTab({origin: origins.preview, width: 390, touch: true, label: 'preview delayed mount'});
+  await t.go('/board');
+  await setPrefs(t, {rich: 'on', vim: 'off', preview: 'on'});
+  const rule = await t.hold('/static/editor.js');
+  await t.go(`/items/${N2}/edit`, 0);
+  const held = await t.next('/static/editor.js');
+  await t.until(`${switchesOf()} != null`, 'the glue waits for the bundle');
+  await t.click(textareaOf()); await t.selectAll(); await t.insert(longText);
+  await t.until(`${previewBox}.textContent.includes('Line 400')`, 'previewed');
+  const box = await t.rect(textareaOf());
+  const range = await t.js(`${textareaOf()}.scrollHeight - ${textareaOf()}.clientHeight`);
+  await t.scroll(box.x + box.w / 2, box.y + Math.min(box.h / 2, 120), Math.round(range * 0.6));
+  await t.click(paneBtn('Preview'));
+  await t.until(`${previewBox}.checkVisibility()`, 'the Preview pane opens');
+  await t.frames();
+  const active = `(() => { let a = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; return a ? a.tagName + ':' + (a.textContent ?? '').trim().slice(0, 20) : null; })()`;
+  const fractionOf = `(() => { const e = ${previewBox}; return e.scrollTop / Math.max(1, e.scrollHeight - e.clientHeight); })()`;
+  const before = await t.js(fractionOf), focusBefore = await t.js(active), pageBefore = await t.js(`document.querySelector('main').scrollTop`);
+  await t.pass(held); await t.unhold(rule);
+  await t.until(mounted(), 'the editor mounted');
+  await t.frames();
+  const bad = collect();
+  bad.ok(before > 0.1, `the preview was scrolled before the mount (${before.toFixed(3)})`);
+  bad.ok(await t.js(`${previewBox}.checkVisibility()`), 'the Preview pane is still the one shown');
+  bad.ok(Math.abs((await t.js(fractionOf)) - before) <= 0.02, `the preview stays at ${before.toFixed(3)}; it is at ${(await t.js(fractionOf)).toFixed(3)}`);
+  bad.eq(await t.js(active), focusBefore, 'the focus stays where it was (the editor does not take it)');
+  bad.ok(Math.abs((await t.js(`document.querySelector('main').scrollTop`)) - pageBefore) <= 1, 'the page stays where it was');
+  bad.done();
+});
+
+// ---- the plain Preview button: Back returns to the form (DESIGN.md §10.3 "Kept forms retain their original versions")
+async function plainPreviewThenBack({otherWriter}) {
+  const id = take('editor');
+  const a = await openTab({origin: origins.editor, width: 390, touch: true, script: false, label: 'plain preview back'});
+  await a.go(`/items/${id}/edit`);
+  const hash = await a.js(`${q('form[data-draft] input[name=hash]')}.value`);
+  const stored0 = await readFileOf('editor', `items/${id}.md`);
+  const draft = 'A draft typed before Preview';
+  await a.click(textareaOf()); await a.selectAll(); await a.type(draft);
+  await a.submitted(() => a.click(`${qa('form[data-draft] button')}.find(x => x.value === 'preview')`), 'the Preview button', 200);
+  if (otherWriter) {
+    const b = await openTab({origin: origins.editor, width: 1280, label: 'plain preview back B'});
+    await b.go('/board'); await setPrefs(b, {rich: 'off'});
+    await b.go(`/items/${id}/edit`);
+    await b.click(titleInput); await b.selectAll(); await b.type('Changed by the other writer');
+    await b.submitted(() => b.click(saveOf(itemForm)), 'B saves', 200);
+  }
+  const stored = await readFileOf('editor', `items/${id}.md`);
+  await a.back();
+  await a.until(`location.pathname === ${j(`/items/${id}/edit`)} && document.readyState === 'complete'`, 'Back to the form');
+  return {a, id, hash, draft, stored0, stored};
+}
+await check('preview.plain-button-without-javascript.back-with-no-other-writer-keeps-the-draft-and-the-version-it-showed', async () => {
+  const {a, id, hash, draft, stored0} = await plainPreviewThenBack({otherWriter: false});
+  const bad = collect();
+  bad.eq(await a.js(`${textareaOf()}.value`), draft, 'Back returns to the form with the draft');
+  bad.eq(await a.js(`${q('form[data-draft] input[name=hash]')}.value`), hash, 'the form still carries the version it showed');
+  bad.eq(await readFileOf('editor', `items/${id}.md`), stored0, 'Preview and Back stored nothing');
+  bad.done();
+});
+await check('preview.plain-button-without-javascript.back-after-another-writers-change-shows-fresh-fields-or-refuses-the-save', async () => {
+  const {a, id, hash, draft, stored} = await plainPreviewThenBack({otherWriter: true});
+  const bad = collect();
+  const shown = await a.js(`${textareaOf()}.value`), shownHash = await a.js(`${q('form[data-draft] input[name=hash]')}.value`);
+  const fresh = shownHash !== hash && shown !== draft, kept = shownHash === hash && shown === draft;
+  bad.ok(fresh || kept, `after Back the form shows fresh fields with the new version, or the draft with the version it showed; it shows ${j(shown)} with ${shownHash === hash ? 'the old' : 'a new'} version`);
+  await a.submitted(() => a.click(saveOf(itemForm)), 'Save after Back');
+  const status = await a.status(), now = await readFileOf('editor', `items/${id}.md`);
+  bad.ok(now.includes('Changed by the other writer'), "the other writer's title is still stored");
+  bad.ok(kept ? status === 409 && now === stored : !now.includes(draft), `a save of the draft against the changed version is refused, not applied (status ${status})`);
   bad.done();
 });
 
