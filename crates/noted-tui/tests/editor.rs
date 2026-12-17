@@ -914,3 +914,93 @@ fn identical_pending_writes_belong_to_their_own_openings() {
     );
     assert_eq!(unsaved_text(&s.ui.editor).as_deref(), Some("Xbase"));
 }
+
+fn store_state(s: &Session) -> (Vec<u8>, Vec<u8>) {
+    let journal = fs::read(s.store.dir().join(".noted/changes.jsonl")).unwrap();
+    (s.bytes(), journal)
+}
+
+#[test]
+fn refused_write_of_a_dismissed_opening_is_reported_after_discarding() {
+    let mut s = vim("base");
+    s.send([typed('i'), typed('X'), key(KeyCode::Esc)]);
+    let write = ex(&mut s, ":w");
+    replace_body(&s.store, s.id, "peer");
+    let reply = perform(&s.store, "fixture", &write[0]).unwrap();
+    assert!(matches!(&reply, Msg::OpDone(d) if d.result.as_ref().is_err_and(|e| e.stale)));
+    assert!(ex(&mut s, ":q!").is_empty());
+    assert_eq!(s.ui.view, ViewId::Tree);
+    assert!(s.ui.shared.message.is_none());
+    let before = store_state(&s);
+    let docs = s.store.preview_snapshot().unwrap();
+    let effects = update(&mut s.ui, reply);
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(s.ui.view, ViewId::Tree);
+    let message = s.ui.shared.message.as_ref().unwrap();
+    assert!(message.error);
+    assert!(message.text.starts_with("earlier body save failed: "));
+    assert!(!message.text.ends_with('.'));
+    assert!(
+        s.frame().contains("earlier body save failed"),
+        "{}",
+        s.frame()
+    );
+    assert!(unsaved_text(&s.ui.editor).is_none());
+    assert_eq!(store_state(&s), before);
+    assert_eq!(s.store.preview_snapshot().unwrap(), docs);
+    assert_eq!(s.body(), "peer");
+}
+
+#[test]
+fn refused_write_of_a_dismissed_opening_leaves_the_new_opening_alone() {
+    for in_flight in [false, true] {
+        let mut s = vim("base");
+        s.send([typed('i'), typed('X'), key(KeyCode::Esc)]);
+        let old = ex(&mut s, ":w");
+        assert!(ex(&mut s, ":q!").is_empty());
+        replace_body(&s.store, s.id, "peer");
+        let old = perform(&s.store, "fixture", &old[0]).unwrap();
+        let hash = ops::load_item(&s.store, &s.id).unwrap().1;
+        s.send([
+            Msg::OpenEditor(s.id, hash),
+            typed('i'),
+            typed('Y'),
+            key(KeyCode::Esc),
+        ]);
+        let mut fresh = None;
+        if in_flight {
+            let write = ex(&mut s, ":w");
+            assert_eq!(write.len(), 1);
+            assert!(ex(&mut s, ":x").is_empty());
+            fresh = Some(perform(&s.store, "fixture", &write[0]).unwrap());
+        }
+        let before = store_state(&s);
+        assert!(s.frame().contains('●'));
+        let effects = update(&mut s.ui, old);
+        assert!(effects.is_empty(), "{effects:?}");
+        assert_eq!(s.ui.view, ViewId::Editor);
+        assert!(
+            s.ui.shared
+                .message
+                .as_ref()
+                .is_some_and(|m| m.error && m.text.starts_with("earlier body save failed: "))
+        );
+        assert_eq!(unsaved_text(&s.ui.editor).as_deref(), Some("Ypeer"));
+        assert_eq!(store_state(&s), before);
+        assert!(s.frame().contains('●'));
+        match fresh {
+            Some(reply) => {
+                s.send([reply]);
+                assert_eq!(s.body(), "Ypeer");
+                assert_eq!(s.ui.view, ViewId::Tree);
+            }
+            None => {
+                let write = ex(&mut s, ":wq");
+                assert_eq!(write.len(), 1);
+                s.send([perform(&s.store, "fixture", &write[0]).unwrap()]);
+                assert_eq!(s.body(), "Ypeer");
+                assert_eq!(s.ui.view, ViewId::Tree);
+            }
+        }
+    }
+}

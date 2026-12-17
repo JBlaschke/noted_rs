@@ -378,6 +378,13 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             if ed.writes.pop_front() == Some(ed.opening) && state.view == OWNER {
                 saved(state, reply)
             } else {
+                // The opening that wrote is gone: only the refusal is worth a word.
+                if let Err(err) = &reply.result {
+                    state.shared.message = Some(Message::error(format!(
+                        "earlier body save failed: {}",
+                        err.message
+                    )));
+                }
                 vec![]
             }
         }
