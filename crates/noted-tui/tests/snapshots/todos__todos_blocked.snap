@@ -4,7 +4,7 @@ expression: "render_to_string(&s, 112, 12)"
 ---
  ╭ Todos 1 ───────────────────────────────────────────────────────────────────────────────────────────────────╮
  │ Active · Blocked · Open · Done · All  sort: due                                                            │
- │     Title                              Progress      Stage             Due        Tags                     │
+ │     Title                              Progress      Stage             Due        Labels                   │
  │ › ⊘ Onboard new user: G. Hopper        ▰▰▱▱▱ 2/4     Set storage quota            onboarding               │
  │                                                                                                            │
  │                                                                                                            │

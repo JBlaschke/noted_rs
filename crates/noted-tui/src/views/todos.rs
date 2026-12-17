@@ -1,7 +1,7 @@
 //! Filtered todo table and actions on the observed row.
 
 use crate::widgets::panel::Panel;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::app::{Effect, ItemLoaded, Message, Msg, ObservedIndex, OpRequest, State, ViewId};
 use crate::keymap::{self, Action};
@@ -32,6 +32,7 @@ const TABS: [TodoView; 5] = [
 
 #[derive(Clone, Debug)]
 enum Pending {
+    Cancel(ItemId, Hash, bool),
     Rename(ItemId, Hash),
     Delete(ItemId, ObservedIndex),
     Stage(ItemId, Hash, String),
@@ -51,6 +52,7 @@ pub struct TodosState {
     ticks: BTreeMap<ItemId, Tick>,
     status_lookup: Option<(ItemId, Hash)>,
     pending: Option<Pending>,
+    failed: VecDeque<super::board::Draft<Pending>>,
 }
 impl TodosState {
     pub(crate) fn tab(&self) -> TodoView {
@@ -80,6 +82,17 @@ fn stage_op(id: ItemId, hash: Hash, stage: String, status: StageStatus) -> Effec
 
 /// Handles table keys, guarded stage loads and prompt answers.
 pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
+    let effects = handle_message(state, msg);
+    if state.view == VIEW
+        && state.prompt.is_none()
+        && let Some(draft) = state.todos.failed.pop_front()
+    {
+        state.todos.pending = Some(draft.pending);
+        state.prompt = Some(draft.prompt);
+    }
+    effects
+}
+fn handle_message(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     match msg {
         Msg::Key(key) => act(state, keymap::action(VIEW, *key)?),
         Msg::Reloaded(_) => {
@@ -101,6 +114,18 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         }
         Msg::ItemLoaded(reply) => stage_loaded(state, reply),
         Msg::OpDone(done) if done.owner == VIEW && done.result.is_err() => {
+            if let OpRequest::Update {
+                id,
+                expect: Expect::Hash(hash),
+                patch,
+            } = &done.request
+                && let Some(text) = &patch.title
+            {
+                state.todos.failed.push_back(super::board::Draft {
+                    pending: Pending::Rename(*id, *hash),
+                    prompt: Prompt::line(VIEW, "rename", "rename todo", text),
+                });
+            }
             if let OpRequest::SetStage {
                 id,
                 expect: Expect::Hash(hash),
@@ -131,6 +156,13 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         }
         Msg::PromptDone { answer, .. } => {
             let effect = match (state.todos.pending.take()?, answer) {
+                (Pending::Cancel(id, hash, cancelled), Answer::Yes) => {
+                    op(OpRequest::SetCancelled {
+                        id,
+                        expect: Expect::Hash(hash),
+                        cancelled,
+                    })
+                }
                 (Pending::Rename(id, hash), Answer::Text(title)) => op(OpRequest::Update {
                     id,
                     expect: Expect::Hash(hash),
@@ -227,6 +259,9 @@ fn stage_loaded(state: &mut State, reply: &ItemLoaded) -> Option<Vec<Effect>> {
 }
 
 fn act(state: &mut State, action: Action) -> Option<Vec<Effect>> {
+    if matches!(action, Action::Tick | Action::SetStatus) && !offers(state, action) {
+        return Some(vec![]);
+    }
     let table = &mut state.todos;
     table.status_lookup = None;
     let rows = state.shared.index.todos(&table.filter);
@@ -256,7 +291,7 @@ fn act(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             state.prompt = Some(Prompt::line(
                 VIEW,
                 "tag",
-                "filter by tag",
+                "filter by label",
                 table.filter.tag.as_deref().unwrap_or(""),
             ))
         }
@@ -297,6 +332,19 @@ fn act(state: &mut State, action: Action) -> Option<Vec<Effect>> {
                 Action::SetStatus => {
                     table.status_lookup = Some((id, entry.hash));
                     return Some(vec![Effect::LoadItem(id)]);
+                }
+                Action::CancelReopen => {
+                    let cancelled = entry.todo.as_ref()?.state != TodoState::Cancelled;
+                    table.pending = Some(Pending::Cancel(id, entry.hash, cancelled));
+                    state.prompt = Some(Prompt::confirm(
+                        VIEW,
+                        "cancel",
+                        if cancelled {
+                            "cancel todo?"
+                        } else {
+                            "reopen todo?"
+                        },
+                    ));
                 }
                 Action::Rename => {
                     table.pending = Some(Pending::Rename(id, entry.hash));
@@ -398,7 +446,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     lines.push(theme.row(
         false,
         format_row(
-            ["", "Title", "Progress", "", "Stage", "Due", "Tags"],
+            ["", "Title", "Progress", "", "Stage", "Due", "Labels"],
             [theme.dim(); 7],
             headings,
         ),
@@ -475,7 +523,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
                 "Due: {}",
                 todo.due.map_or_else(|| "-".into(), |d| d.to_string())
             ),
-            format!("Tags: {}", entry.tags.join(", ")),
+            format!("Labels: {}", entry.tags.join(", ")),
         ] {
             let overdue =
                 field.starts_with("Due:") && todo.due.is_some_and(|d| d < state.shared.today());
@@ -488,8 +536,33 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     frame.render_widget(ratatui::widgets::Paragraph::new(lines), area);
 }
 
-/// Whether this view binds the action.
-pub fn offers(_state: &State, action: crate::keymap::Action) -> bool {
-    // v1.1 adapter: WP-117a replaces this body.
-    crate::keymap::BINDINGS.iter().any(|binding| binding.action == action && matches!(binding.scope, crate::keymap::Scope::Views(views) if views.contains(&ViewId::Todos)))
+/// Whether the current query and selected row support an action.
+pub fn offers(state: &State, action: Action) -> bool {
+    use Action::*;
+    let rows = state.shared.index.todos(&state.todos.filter);
+    let row = selected(&rows, state.todos.selected);
+    match action {
+        NextTab | PrevTab | Sort | FilterTag => true,
+        Up | First => row > 0,
+        Down | Last => row + 1 < rows.len(),
+        Tick => rows.get(row).is_some_and(|id| {
+            !state.todos.ticks.contains_key(id)
+                && state
+                    .shared
+                    .index
+                    .get(id)
+                    .and_then(|e| e.todo.as_ref())
+                    .is_some_and(|t| {
+                        t.state == TodoState::Open
+                            && t.current_stage.is_some()
+                            && t.waits_for.is_empty()
+                    })
+        }),
+        SetStatus => rows
+            .get(row)
+            .and_then(|id| state.shared.index.get(id))
+            .is_some_and(|e| e.progress.total > 0),
+        Open | Rename | Edit | ExternalEdit | CopyLink | Delete | CancelReopen => !rows.is_empty(),
+        _ => false,
+    }
 }

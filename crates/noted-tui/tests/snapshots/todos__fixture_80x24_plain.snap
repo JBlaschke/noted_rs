@@ -1,0 +1,120 @@
+---
+source: crates/noted-tui/tests/todos.rs
+expression: "format!(\"{text}\\n\\n{styles}\")"
+---
+ ╭ Todos 5 ───────────────────────────────────────────────────────────────────╮
+ │ Active · Blocked · Open · Done · All  sort: due                            │
+ │     Title                    Progress      Stage        Due        Labels  │
+ │ › ◐ Onboard new user: A. Lo… ▰▱▱▱▱ 1/3     Provision S…            doing,… │
+ │   ○ Onboard new user: G. Ho… ▱▱▱▱▱ 0/3     Request Okt…            hpc, t… │
+ │   ◐ Rebuild the login node   ▰▱▱▱▱ 1/3     Reinstall               blocke… │
+ │   ⊘ Order spare disks        ▱▱▱▱▱ 0/2     Quote                   blocke… │
+ │   ○ Renew the TLS certifica… ▱▱▱▱▱ 0/1     Done                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ e edit · space tick · tab next tab · z sort · # filter · : commands · ? help
+ noted  Cluster board  Todos · Open
+
+0:0..3 Reset/Reset NONE " ╭"
+0:3..8 Reset/Reset BOLD "Todos"
+0:8..10 Reset/Reset DIM " 5"
+0:10..80 Reset/Reset NONE " ───────────────────────────────────────────────────────────────────╮"
+1:0..3 Reset/Reset NONE " │"
+1:3..22 Reset/Reset DIM "Active · Blocked ·"
+1:22..26 Reset/Reset BOLD "Open"
+1:26..50 Reset/Reset DIM " · Done · All  sort: due"
+1:50..80 Reset/Reset NONE "                            │"
+2:0..7 Reset/Reset NONE " │"
+2:7..12 Reset/Reset DIM "Title"
+2:12..32 Reset/Reset NONE ""
+2:32..40 Reset/Reset DIM "Progress"
+2:40..46 Reset/Reset NONE ""
+2:46..51 Reset/Reset DIM "Stage"
+2:51..59 Reset/Reset NONE ""
+2:59..62 Reset/Reset DIM "Due"
+2:62..70 Reset/Reset NONE ""
+2:70..76 Reset/Reset DIM "Labels"
+2:76..80 Reset/Reset NONE "  │"
+3:0..3 Reset/Reset NONE " │"
+3:3..32 Reset/Reset BOLD "› ◐ Onboard new user: A. Lo…"
+3:32..37 Reset/Reset BOLD | DIM "▰▱▱▱▱"
+3:37..38 Reset/Reset BOLD ""
+3:38..41 Reset/Reset BOLD | DIM "1/3"
+3:41..70 Reset/Reset BOLD "     Provision S…"
+3:70..77 Reset/Reset BOLD | DIM "doing,…"
+3:77..80 Reset/Reset NONE " │"
+4:0..5 Reset/Reset NONE " │"
+4:5..6 Reset/Reset DIM "○"
+4:6..32 Reset/Reset NONE " Onboard new user: G. Ho…"
+4:32..37 Reset/Reset DIM "▱▱▱▱▱"
+4:37..38 Reset/Reset NONE ""
+4:38..41 Reset/Reset DIM "0/3"
+4:41..70 Reset/Reset NONE "     Request Okt…"
+4:70..77 Reset/Reset DIM "hpc, t…"
+4:77..80 Reset/Reset NONE " │"
+5:0..32 Reset/Reset NONE " │   ◐ Rebuild the login node"
+5:32..37 Reset/Reset DIM "▰▱▱▱▱"
+5:37..38 Reset/Reset NONE ""
+5:38..41 Reset/Reset DIM "1/3"
+5:41..70 Reset/Reset NONE "     Reinstall"
+5:70..77 Reset/Reset DIM "blocke…"
+5:77..80 Reset/Reset NONE " │"
+6:0..32 Reset/Reset NONE " │   ⊘ Order spare disks"
+6:32..37 Reset/Reset DIM "▱▱▱▱▱"
+6:37..38 Reset/Reset NONE ""
+6:38..41 Reset/Reset DIM "0/2"
+6:41..70 Reset/Reset NONE "     Quote"
+6:70..77 Reset/Reset DIM "blocke…"
+6:77..80 Reset/Reset NONE " │"
+7:0..5 Reset/Reset NONE " │"
+7:5..6 Reset/Reset DIM "○"
+7:6..32 Reset/Reset NONE " Renew the TLS certifica…"
+7:32..37 Reset/Reset DIM "▱▱▱▱▱"
+7:37..38 Reset/Reset NONE ""
+7:38..41 Reset/Reset DIM "0/1"
+7:41..80 Reset/Reset NONE "     Done                            │"
+8:0..80 Reset/Reset NONE " │                                                                            │"
+9:0..80 Reset/Reset NONE " │                                                                            │"
+10:0..80 Reset/Reset NONE " │                                                                            │"
+11:0..80 Reset/Reset NONE " │                                                                            │"
+12:0..80 Reset/Reset NONE " │                                                                            │"
+13:0..80 Reset/Reset NONE " │                                                                            │"
+14:0..80 Reset/Reset NONE " │                                                                            │"
+15:0..80 Reset/Reset NONE " │                                                                            │"
+16:0..80 Reset/Reset NONE " │                                                                            │"
+17:0..80 Reset/Reset NONE " │                                                                            │"
+18:0..80 Reset/Reset NONE " │                                                                            │"
+19:0..80 Reset/Reset NONE " │                                                                            │"
+20:0..80 Reset/Reset NONE " │                                                                            │"
+21:0..80 Reset/Reset NONE " ╰────────────────────────────────────────────────────────────────────────────╯"
+22:0..2 Reset/Reset NONE " e"
+22:2..10 Reset/Reset DIM " edit ·"
+22:10..15 Reset/Reset NONE "space"
+22:15..23 Reset/Reset DIM " tick ·"
+22:23..26 Reset/Reset NONE "tab"
+22:26..38 Reset/Reset DIM " next tab ·"
+22:38..39 Reset/Reset NONE "z"
+22:39..47 Reset/Reset DIM " sort ·"
+22:47..48 Reset/Reset NONE "#"
+22:48..58 Reset/Reset DIM " filter ·"
+22:58..59 Reset/Reset NONE ":"
+22:59..71 Reset/Reset DIM " commands ·"
+22:71..72 Reset/Reset NONE "?"
+22:72..77 Reset/Reset DIM " help"
+22:77..80 Reset/Reset NONE ""
+23:0..1 Reset/Reset NONE ""
+23:1..6 Reset/Reset BOLD "noted"
+23:6..21 Reset/Reset DIM "  Cluster board"
+23:21..80 Reset/Reset NONE "  Todos · Open"

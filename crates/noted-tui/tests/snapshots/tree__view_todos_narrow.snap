@@ -11,7 +11,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 │   ○ Read the "Slurm accounting"… ▱▱▱▱▱ 0/1     │
 │   └ Stage: Provision Slurm account             │
 │   └ Due: 2026-12-20                            │
-│   └ Tags: hpc, onboarding                      │
+│   └ Labels: hpc, onboarding                    │
 │                                                │
 │                                                │
 │                                                │
@@ -97,8 +97,8 @@ noted  Cluster notes  Todos · Open
 8:49..50 Cyan/Reset NONE "│"
 9:0..1 Cyan/Reset NONE "│"
 9:1..2 Reset/Reset NONE ""
-9:2..27 Reset/Reset DIM "  └ Tags: hpc, onboarding"
-9:27..49 Reset/Reset NONE ""
+9:2..29 Reset/Reset DIM "  └ Labels: hpc, onboarding"
+9:29..49 Reset/Reset NONE ""
 9:49..50 Cyan/Reset NONE "│"
 10:0..1 Cyan/Reset NONE "│"
 10:1..49 Reset/Reset NONE ""

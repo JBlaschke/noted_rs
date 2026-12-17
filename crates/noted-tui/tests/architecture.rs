@@ -540,7 +540,11 @@ fn skeleton_views_offer_their_bound_actions_and_draw_without_effects() {
             .map(|(binding, _)| binding)
             .collect();
         assert_eq!(app::available(&state), legacy);
-        if matches!(view, Board | Workflows) {
+        if view == Board {
+            assert!(noted_tui::update(&mut state, key(KeyCode::Char('j'))).is_empty());
+            assert!(app::render_to_string(&state, 80, 24).contains("No board columns yet"));
+        }
+        if view == Workflows {
             assert!(noted_tui::update(&mut state, key(KeyCode::Char('j'))).is_empty());
             assert!(
                 app::render_to_string(&state, 80, 24)
@@ -1126,6 +1130,201 @@ fn command_filter_chooses_the_first_match_and_keeps_the_row_on_screen() {
         drive(&mut state, &store, [key(KeyCode::Char(code))]);
         assert_eq!(state.view, dest);
     }
+}
+
+fn command_frame(state: &State, matches: usize) -> String {
+    let bindings = noted_tui::app::available(state);
+    let prompt = state.prompt.as_ref().unwrap();
+    assert_eq!(prompt.owner, state.view);
+    let PromptKind::Choice { options, .. } = &prompt.kind else {
+        panic!("expected Commands");
+    };
+    assert_eq!(
+        *options,
+        bindings.iter().map(|b| b.help).collect::<Vec<_>>()
+    );
+    let (width, height) = state.shared.size;
+    let frame = noted_tui::app::render_to_string(state, width, height);
+    assert!(
+        frame.contains(&format!("Commands {matches} of {}", bindings.len())),
+        "{frame}"
+    );
+    frame
+}
+
+#[test]
+fn live_commands_drop_the_board_reorder_when_the_neighbour_closes() {
+    use noted_tui::update;
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Resize {
+                width: 80,
+                height: 24,
+            },
+            key(KeyCode::Char('3')),
+            key(KeyCode::Char('l')),
+            key(KeyCode::Char('l')),
+            key(KeyCode::Char(':')),
+            key(KeyCode::Char('J')),
+            key(KeyCode::Down),
+        ],
+    );
+    // Case-insensitive J matches both j (navigate) and J (reorder) in doing.
+    assert!(command_frame(&state, 2).contains("› move the card down"));
+    let neighbour = state.shared.index.resolve("01M8RQKVD0").unwrap();
+    let hash = state.shared.index.get(&neighbour).unwrap().hash;
+    let other = noted_core::Store::open(store.dir()).unwrap();
+    ops::set_cancelled(&other, &neighbour, true, Expect::Hash(hash), "other").unwrap();
+    let after_cancel = store.preview_snapshot().unwrap();
+    update(
+        &mut state,
+        Msg::Reloaded(Box::new(snapshot(&store).unwrap())),
+    );
+
+    let frame = command_frame(&state, 0);
+    assert!(frame.contains("no command matches") && frame.contains(": J"));
+    assert!(update(&mut state, key(KeyCode::Enter)).is_empty());
+    assert_eq!(command_frame(&state, 0), frame);
+    assert_eq!(store.preview_snapshot().unwrap(), after_cancel);
+}
+
+#[test]
+fn live_commands_keep_the_binding_when_a_sync_reply_inserts_a_match() {
+    use noted_tui::update;
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    let before = store.preview_snapshot().unwrap();
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Resize {
+                width: 80,
+                height: 24,
+            },
+            key(KeyCode::Char(':')),
+            Msg::Paste("sync".into()),
+        ],
+    );
+    assert!(command_frame(&state, 1).contains("› sync"));
+    let mut status = noted_sync::status(&store).unwrap();
+    status.remote = Some("https://notes.example".into());
+    assert!(update(&mut state, Msg::SyncStatus(Box::new(Ok(status)))).is_empty());
+    let frame = command_frame(&state, 2);
+    assert!(
+        frame.contains("sync now") && !frame.contains("› sync now") && frame.contains(": sync")
+    );
+
+    let mut direct = state.clone();
+    direct.prompt = None;
+    assert_eq!(
+        update(&mut state, key(KeyCode::Enter)),
+        update(&mut direct, key(KeyCode::Char('S')))
+    );
+    assert_eq!(state.view, ViewId::Sync);
+    assert!(state.prompt.is_none());
+    assert_eq!(store.preview_snapshot().unwrap(), before);
+}
+
+#[test]
+fn live_commands_offer_undo_on_the_move_receipt_before_reload() {
+    use noted_tui::update;
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Resize {
+                width: 80,
+                height: 24,
+            },
+            key(KeyCode::Char('3')),
+        ],
+    );
+    let effects = update(&mut state, key(KeyCode::Char('L')));
+    let [move_card] = effects.as_slice() else {
+        panic!("expected one card move")
+    };
+    drive(
+        &mut state,
+        &store,
+        [key(KeyCode::Char(':')), Msg::Paste("undo".into())],
+    );
+    assert!(command_frame(&state, 0).contains("no command matches"));
+    let receipt = perform(&store, "fixture", move_card).unwrap();
+    update(&mut state, receipt);
+    assert!(command_frame(&state, 1).contains("› undo the last move"));
+    let mut direct = state.clone();
+    direct.prompt = None;
+    assert_eq!(
+        update(&mut state, key(KeyCode::Enter)),
+        update(&mut direct, key(KeyCode::Char('U')))
+    );
+}
+
+#[test]
+fn item_reply_updates_commands_and_reload_preserves_the_resulting_link_choice() {
+    use noted_tui::update;
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let source = state.shared.index.roots()[0];
+    let destination = state.shared.index.resolve("01M8S1XAQ5").unwrap();
+    let load = Effect::LoadItem(source);
+    assert!(
+        update(
+            &mut state,
+            Msg::Reloaded(Box::new(snapshot(&store).unwrap()))
+        )
+        .contains(&load)
+    );
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Resize {
+                width: 80,
+                height: 24,
+            },
+            key(KeyCode::Char(':')),
+            Msg::Paste("resource link".into()),
+        ],
+    );
+    assert!(command_frame(&state, 0).contains("no command matches"));
+    update(&mut state, perform(&store, "fixture", &load).unwrap());
+    assert!(command_frame(&state, 1).contains("› open a resource or link"));
+    drive(
+        &mut state,
+        &store,
+        [key(KeyCode::Enter), Msg::Paste(destination.to_string())],
+    );
+    let choice = state.prompt.clone();
+    assert_eq!(choice.as_ref().unwrap().tag, "link");
+
+    // The real link picker keeps the links it showed even after the source loses them.
+    ops::update_item(
+        &store,
+        &source,
+        ops::ItemPatch {
+            body: Some(String::new()),
+            ..Default::default()
+        },
+        Expect::Hash(state.shared.index.get(&source).unwrap().hash),
+        "other",
+    )
+    .unwrap();
+    let after_edit = store.preview_snapshot().unwrap();
+    drive(
+        &mut state,
+        &store,
+        [Msg::Reloaded(Box::new(snapshot(&store).unwrap()))],
+    );
+    assert_eq!(state.prompt, choice);
+    assert_eq!(
+        update(&mut state, key(KeyCode::Enter)),
+        [Effect::LoadItem(destination)]
+    );
+    assert_eq!(store.preview_snapshot().unwrap(), after_edit);
 }
 
 #[test]

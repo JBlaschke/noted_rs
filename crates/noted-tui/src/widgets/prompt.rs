@@ -9,6 +9,7 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::ViewId;
+use crate::keymap::{self, Binding};
 use crate::theme::Theme;
 
 /// An open prompt. While `State::prompt` holds one, it gets every key.
@@ -23,7 +24,7 @@ pub struct Prompt {
     /// What is asked.
     pub kind: PromptKind,
     filter: String,
-    keys: Vec<&'static str>,
+    bindings: Vec<&'static Binding>,
 }
 
 /// The kinds of prompt.
@@ -88,36 +89,49 @@ impl Prompt {
                 selected: 0,
             },
             filter: String::new(),
-            keys: vec![],
+            bindings: vec![],
         }
     }
 
     /// A choice composer whose right column shows the keys each action accepts.
     pub fn commands(state: &crate::State) -> Self {
-        let actions = crate::app::available(state);
-        let mut prompt = Self::choice(
-            state.view,
-            "palette",
-            "Commands",
-            actions.iter().map(|b| b.help.to_owned()).collect(),
-            0,
-        );
-        prompt.keys = actions
-            .iter()
-            .filter_map(|b| crate::keymap::usable_keys(state.view, b))
-            .collect();
+        let mut prompt = Self::choice(state.view, "palette", "Commands", vec![], 0);
+        prompt.refresh_commands(state);
         prompt
     }
 
-    pub(crate) fn chosen_key(&self, answer: &Answer) -> Option<KeyEvent> {
-        if let Answer::Choice(index) = answer {
-            self.keys
-                .get(*index)
-                .and_then(|k| k.split_whitespace().next())
-                .and_then(crate::keymap::press)
-        } else {
-            None
+    /// Refresh the command rows, keeping the filter and any still-matching selected binding.
+    pub(crate) fn refresh_commands(&mut self, state: &crate::State) {
+        let bindings = crate::app::available(state);
+        if self.owner == state.view && self.bindings == bindings {
+            return;
         }
+        let PromptKind::Choice { options, selected } = &mut self.kind else {
+            return;
+        };
+        // `selected` is a row in the filtered list; a reply can insert or remove earlier rows.
+        let chosen = matching(options, &self.filter, self.owner, &self.bindings)
+            .get(*selected)
+            .and_then(|&i| self.bindings.get(i))
+            .copied();
+        *options = bindings.iter().map(|b| b.help.to_owned()).collect();
+        *selected = chosen
+            .and_then(|binding| {
+                matching(options, &self.filter, state.view, &bindings)
+                    .into_iter()
+                    .position(|i| bindings[i] == binding)
+            })
+            .unwrap_or(0);
+        self.owner = state.view;
+        self.bindings = bindings;
+    }
+
+    pub(crate) fn chosen_key(&self, answer: &Answer) -> Option<KeyEvent> {
+        let Answer::Choice(index) = answer else {
+            return None;
+        };
+        let keys = command_keys(self.owner, &self.bindings, *index)?;
+        keymap::press(keys.split_whitespace().next()?)
     }
 
     /// Insert a paste atomically; line breaks become spaces in single-line fields.
@@ -147,7 +161,7 @@ impl Prompt {
     pub(crate) fn height(&self) -> u16 {
         let choices = match &self.kind {
             PromptKind::Choice { options, .. } | PromptKind::Pick { options, .. } => {
-                matching(options, &self.filter, &self.keys)
+                matching(options, &self.filter, self.owner, &self.bindings)
                     .len()
                     .max(if self.tag == "palette" { 3 } else { 1 })
             }
@@ -160,7 +174,7 @@ impl Prompt {
     pub fn line(owner: ViewId, tag: &'static str, title: &str, initial: &str) -> Prompt {
         Prompt {
             filter: String::new(),
-            keys: vec![],
+            bindings: vec![],
             owner,
             tag,
             title: title.to_string(),
@@ -175,7 +189,7 @@ impl Prompt {
     pub fn confirm(owner: ViewId, tag: &'static str, title: &str) -> Prompt {
         Prompt {
             filter: String::new(),
-            keys: vec![],
+            bindings: vec![],
             owner,
             tag,
             title: title.to_string(),
@@ -194,7 +208,7 @@ impl Prompt {
         let selected = selected.min(options.len().saturating_sub(1));
         Prompt {
             filter: String::new(),
-            keys: vec![],
+            bindings: vec![],
             owner,
             tag,
             title: title.to_string(),
@@ -263,7 +277,7 @@ pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
             selected,
             picked,
         } if key.code == KeyCode::Char(' ') => {
-            let visible = matching(options, &prompt.filter, &prompt.keys);
+            let visible = matching(options, &prompt.filter, prompt.owner, &prompt.bindings);
             let index = *visible.get(*selected)?;
             let mark = picked.get_mut(index)?;
             *mark = !*mark;
@@ -272,7 +286,7 @@ pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
         | PromptKind::Pick {
             options, selected, ..
         } => {
-            let visible = matching(options, &prompt.filter, &prompt.keys);
+            let visible = matching(options, &prompt.filter, prompt.owner, &prompt.bindings);
             let last = visible.len().saturating_sub(1);
             match key.code {
                 KeyCode::Char('k')
@@ -310,22 +324,25 @@ pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
     None
 }
 
-fn matching(options: &[String], filter: &str, keys: &[&str]) -> Vec<usize> {
+fn command_keys(view: ViewId, bindings: &[&Binding], index: usize) -> Option<&'static str> {
+    keymap::usable_keys(view, bindings.get(index)?)
+}
+
+fn matching(options: &[String], filter: &str, view: ViewId, bindings: &[&Binding]) -> Vec<usize> {
     let needle = filter.to_lowercase();
     options
         .iter()
         .enumerate()
         .filter(|(i, option)| {
             let text = option.to_lowercase();
-            if keys.is_empty() {
+            let Some(keys) = command_keys(view, bindings, *i) else {
                 return text.contains(&needle);
-            }
+            };
             needle.split_whitespace().all(|word| {
                 text.contains(word)
-                    || keys.get(*i).is_some_and(|keys| {
-                        keys.split_whitespace()
-                            .any(|key| key.eq_ignore_ascii_case(word))
-                    })
+                    || keys
+                        .split_whitespace()
+                        .any(|key| key.eq_ignore_ascii_case(word))
             })
         })
         .map(|(i, _)| i)
@@ -355,11 +372,11 @@ pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
     let commands = prompt.tag == "palette";
     let visible = match &prompt.kind {
         PromptKind::Choice { options, .. } | PromptKind::Pick { options, .. } => {
-            matching(options, &prompt.filter, &prompt.keys)
+            matching(options, &prompt.filter, prompt.owner, &prompt.bindings)
         }
         _ => vec![],
     };
-    let count = commands.then(|| format!("{} of {}", visible.len(), prompt.keys.len()));
+    let count = commands.then(|| format!("{} of {}", visible.len(), prompt.bindings.len()));
 
     let keys = if commands {
         if theme.ascii {
@@ -416,10 +433,7 @@ pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
             for (y, &i) in visible.iter().skip(start).take(count).enumerate() {
                 let row = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
                 // On narrow screens keep space for the mark and the action name before aliases.
-                let key = prompt
-                    .keys
-                    .get(i)
-                    .copied()
+                let key = command_keys(prompt.owner, &prompt.bindings, i)
                     .filter(|key| {
                         usize::from(row.width) >= 3 + options[i].width().min(8) + key.width()
                     })

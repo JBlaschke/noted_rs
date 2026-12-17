@@ -1,0 +1,98 @@
+---
+source: crates/noted-tui/tests/board.rs
+expression: "format!(\"{text}\\n\\n{styles}\")"
+---
+ ╭ Board ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                           No board columns yet · I sets up todo, doing, blocked and done                           │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ │                                                                                                                    │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ I set up · : commands · ? help
+ noted  Cluster notes  Board
+
+0:0..3 Reset/Reset NONE " ╭"
+0:3..8 Reset/Reset BOLD "Board"
+0:8..120 Reset/Reset NONE " ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮"
+1:0..120 Reset/Reset NONE " │                                                                                                                    │"
+2:0..120 Reset/Reset NONE " │                                                                                                                    │"
+3:0..120 Reset/Reset NONE " │                                                                                                                    │"
+4:0..120 Reset/Reset NONE " │                                                                                                                    │"
+5:0..120 Reset/Reset NONE " │                                                                                                                    │"
+6:0..120 Reset/Reset NONE " │                                                                                                                    │"
+7:0..120 Reset/Reset NONE " │                                                                                                                    │"
+8:0..120 Reset/Reset NONE " │                                                                                                                    │"
+9:0..120 Reset/Reset NONE " │                                                                                                                    │"
+10:0..120 Reset/Reset NONE " │                                                                                                                    │"
+11:0..120 Reset/Reset NONE " │                                                                                                                    │"
+12:0..120 Reset/Reset NONE " │                                                                                                                    │"
+13:0..120 Reset/Reset NONE " │                                                                                                                    │"
+14:0..120 Reset/Reset NONE " │                                                                                                                    │"
+15:0..120 Reset/Reset NONE " │                                                                                                                    │"
+16:0..120 Reset/Reset NONE " │                                                                                                                    │"
+17:0..120 Reset/Reset NONE " │                                                                                                                    │"
+18:0..120 Reset/Reset NONE " │                                                                                                                    │"
+19:0..29 Reset/Reset NONE " │"
+19:29..91 Reset/Reset DIM "No board columns yet · I sets up todo, doing, blocked and done"
+19:91..120 Reset/Reset NONE "                           │"
+20:0..120 Reset/Reset NONE " │                                                                                                                    │"
+21:0..120 Reset/Reset NONE " │                                                                                                                    │"
+22:0..120 Reset/Reset NONE " │                                                                                                                    │"
+23:0..120 Reset/Reset NONE " │                                                                                                                    │"
+24:0..120 Reset/Reset NONE " │                                                                                                                    │"
+25:0..120 Reset/Reset NONE " │                                                                                                                    │"
+26:0..120 Reset/Reset NONE " │                                                                                                                    │"
+27:0..120 Reset/Reset NONE " │                                                                                                                    │"
+28:0..120 Reset/Reset NONE " │                                                                                                                    │"
+29:0..120 Reset/Reset NONE " │                                                                                                                    │"
+30:0..120 Reset/Reset NONE " │                                                                                                                    │"
+31:0..120 Reset/Reset NONE " │                                                                                                                    │"
+32:0..120 Reset/Reset NONE " │                                                                                                                    │"
+33:0..120 Reset/Reset NONE " │                                                                                                                    │"
+34:0..120 Reset/Reset NONE " │                                                                                                                    │"
+35:0..120 Reset/Reset NONE " │                                                                                                                    │"
+36:0..120 Reset/Reset NONE " │                                                                                                                    │"
+37:0..120 Reset/Reset NONE " ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
+38:0..2 Reset/Reset NONE " I"
+38:2..12 Reset/Reset DIM " set up ·"
+38:12..13 Reset/Reset NONE ":"
+38:13..25 Reset/Reset DIM " commands ·"
+38:25..26 Reset/Reset NONE "?"
+38:26..31 Reset/Reset DIM " help"
+38:31..120 Reset/Reset NONE ""
+39:0..1 Reset/Reset NONE ""
+39:1..6 Reset/Reset BOLD "noted"
+39:6..21 Reset/Reset DIM "  Cluster notes"
+39:21..120 Reset/Reset NONE "  Board"

@@ -124,10 +124,10 @@ fn narrow_todos_show_metadata_for_the_selected_row() {
     keys(&mut s, &store, "2");
     let frame = render_to_string(&s, 40, 24);
     assert!(frame.contains("Stage: Provision Slurm account"));
-    assert!(frame.contains("Due: 2026-12-20") && frame.contains("Tags: hpc, onboarding"));
+    assert!(frame.contains("Due: 2026-12-20") && frame.contains("Labels: hpc, onboarding"));
     keys(&mut s, &store, "j");
     let frame = render_to_string(&s, 40, 8);
-    assert!(frame.contains("Due: 2027-01-12") && frame.contains("Tags: hpc, maintenance"));
+    assert!(frame.contains("Due: 2027-01-12") && frame.contains("Labels: hpc, maintenance"));
     assert!(!frame.contains("2026-12-20"));
 }
 
@@ -415,4 +415,96 @@ fn overdue_depends_on_the_display_zone_at_the_same_tick() {
     state.shared.zone = jiff::tz::TimeZone::get("America/Los_Angeles").unwrap();
     assert_eq!(due, state.shared.today());
     assert!(due_style(&state).contains("Reset/Reset"));
+}
+
+#[test]
+fn label_filter_and_cancel_use_the_shown_row() {
+    use noted_core::DocPath;
+    use noted_tui::{app::OpRequest, keymap};
+    for stale in [false, true] {
+        let (mut state, store, _dir) = common::fixture("store-v12");
+        let start = store.preview_snapshot().unwrap();
+        keys(&mut state, &store, "2#hardware\n");
+        let id = selected(&mut state, &store);
+        let hash = state.shared.index.get(&id).unwrap().hash;
+        assert!(render_to_string(&state, 100, 24).contains("Order spare disks"));
+        keys(&mut state, &store, "c");
+        assert_eq!(start, store.preview_snapshot().unwrap());
+        if stale {
+            ops::update_item(
+                &store,
+                &id,
+                ItemPatch {
+                    title: Some("outside".into()),
+                    ..Default::default()
+                },
+                Expect::Hash(hash),
+                "outside",
+            )
+            .unwrap();
+            reload(&mut state, &store);
+        }
+        let before = store.preview_snapshot().unwrap();
+        let effects = update(&mut state, Msg::Key(keymap::press("y").unwrap()));
+        let [effect @ Effect::Op { request, .. }] = effects.as_slice() else {
+            panic!()
+        };
+        assert_eq!(
+            **request,
+            OpRequest::SetCancelled {
+                id,
+                cancelled: true,
+                expect: Expect::Hash(hash)
+            }
+        );
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+        let done = perform(&store, "fixture", effect).unwrap();
+        update(&mut state, done);
+        let after = store.preview_snapshot().unwrap();
+        if stale {
+            assert!(state.shared.message.unwrap().error);
+            assert_eq!(before, after);
+        } else {
+            let mut expected = before.docs;
+            let changes = store.changes_since(before.head, 2).unwrap().changes;
+            assert_eq!(after.head, before.head + 2);
+            let mut paths = vec![];
+            for c in changes {
+                assert_ne!(expected.insert(c.path.clone(), c.hash.unwrap()), c.hash);
+                paths.push(c.path)
+            }
+            paths.sort();
+            let mut wanted = [DocPath::events(&id), DocPath::item(&id)];
+            wanted.sort();
+            assert_eq!(paths, wanted);
+            assert_eq!(expected, after.docs);
+            assert_eq!(
+                ops::load_item(&store, &id)
+                    .unwrap()
+                    .0
+                    .todo
+                    .unwrap()
+                    .derived_state(),
+                TodoState::Cancelled
+            );
+        }
+    }
+}
+
+#[test]
+fn fixture_panel_at_terminal_sizes() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    keys(&mut s, &store, "2");
+    for (w, h) in [(120, 40), (80, 24), (40, 12)] {
+        for mode in ["colour", "plain", "ascii"] {
+            s.shared.theme.no_color = mode == "plain";
+            s.shared.theme.ascii = mode == "ascii";
+            let text = render_to_string(&s, w, h);
+            let styles = noted_tui::app::render_styled(&s, w, h);
+            insta::assert_snapshot!(
+                format!("fixture_{w}x{h}_{mode}"),
+                format!("{text}\n\n{styles}")
+            );
+        }
+    }
 }

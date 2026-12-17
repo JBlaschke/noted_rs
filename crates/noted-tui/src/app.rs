@@ -615,6 +615,17 @@ pub enum Effect {
 /// Changes the state for one message and says what has to be done. Pure: it reads no clock,
 /// no file and no terminal.
 pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
+    let refresh_commands = !matches!(msg, Msg::Tick(_) | Msg::Key(_) | Msg::Paste(_));
+    let effects = route_message(state, msg);
+    if refresh_commands && let Some(mut commands) = state.prompt.take_if(|p| p.tag == "palette") {
+        // Use the same view geometry the key will have once Commands closes (e.g. for PgDn).
+        commands.refresh_commands(state);
+        state.prompt = (state.view != ViewId::Editor).then_some(commands);
+    }
+    effects
+}
+
+fn route_message(state: &mut State, msg: Msg) -> Vec<Effect> {
     let mut effects = Vec::new();
     // Abandon only the presentation. A worker already verifying or repairing the cache
     // still finishes. A new OpenBlob effect below can establish a fresh intent.
@@ -808,6 +819,9 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
     }
     let mut work = vec![];
     for effect in effects {
+        state
+            .board
+            .observe_effect(&effect, &mut state.shared.message);
         match effect {
             Effect::Msg(msg) => work.extend(update(state, *msg)),
             Effect::Job(Job::Archive { .. }) => {
@@ -1079,6 +1093,8 @@ fn status_parts(state: &State, width: u16) -> (Line<'static>, Line<'static>) {
     left.push_span("  ");
     let location = match state.view {
         ViewId::Todos => format!("Todos{}{:?}", theme.separator(), state.todos.tab()),
+        ViewId::Board => views::board::focused_column(state)
+            .map_or(name, |column| format!("Board{}{column}", theme.separator())),
         ViewId::Item => state.item.title().map_or_else(
             || "Item".to_string(),
             |t| format!("Item{}{t}", theme.separator()),
