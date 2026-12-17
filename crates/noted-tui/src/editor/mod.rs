@@ -824,6 +824,53 @@ mod tests {
     }
 
     #[test]
+    fn visual_repeat_clips_forward_at_eof() {
+        table(
+            true,
+            &[
+                ("|abcd\n1234\nwxyzabcd", "vjxG5l.", "234\nwxyz|a", N, "bcd"),
+                (
+                    "|abcd\n1234\nwxyzαβγ",
+                    "vjcX<Esc>G5l.",
+                    "X234\nwxyzα|X",
+                    N,
+                    "βγ",
+                ),
+                ("|abcd\n1234\n", "vjxG.", "234\n|", N, "abcd\n1"),
+                ("|abcd\n1234\nαβ\nγδ", "vjx2G.", "234\n|δ", N, "αβ\nγ"),
+            ],
+        );
+    }
+
+    #[test]
+    fn insert_repeat_records_only_effective_keys() {
+        table(
+            true,
+            &[
+                ("|abcde", "i<BS>X<Esc>3l.", "Xab|Xcde", N, ""),
+                ("|abc", "2i<BS>X<Esc>", "X|Xabc", N, ""),
+                ("|abc", "2i<BS>X<Esc>u", "|abc", N, ""),
+                ("|a\n", "Gi<Del>X<Esc>gg.", "|Xa\nX", N, ""),
+                ("|abcdef", "i<Right><Del>X<Esc>3l.", "aXcde|X", N, ""),
+                ("|abcdef", "i<Right><Del>X<Esc>3l.u", "aXcd|ef", N, ""),
+            ],
+        );
+    }
+
+    #[test]
+    fn visual_yank_resets_wanted_cell_and_empty_change_keeps_register() {
+        table(
+            true,
+            &[
+                ("|abcd\nwxyz", "v$jyj", "abcd\n|wxyz", N, "abcd\nwxyz"),
+                ("|abc", "yyiZ<Esc>uc0<Esc>p", "abc\n|abc", N, "=abc"),
+                ("|abc", "yyiZ<Esc>uc0<Esc><C-r>", "Z|abc", N, "=abc"),
+                ("|abc", "yyiZ<Esc>uc0<Esc>l.", "a|Zbc", N, "=abc"),
+            ],
+        );
+    }
+
+    #[test]
     fn nonmodal_aliases_reach_their_destinations() {
         for (start, aliases, end) in [
             ("a|bc", &["<C-a>", "<C-A-b>", "<Home>"][..], "|abc"),

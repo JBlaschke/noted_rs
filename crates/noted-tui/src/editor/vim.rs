@@ -265,23 +265,23 @@ impl Editor {
             (KeyModifiers::NONE, KeyCode::Enter) => Some("\n"),
             _ => plain_char(key).map(|c| &*c.encode_utf8(&mut utf8)),
         };
-        if let Some((recipe, _)) = &mut self.modal.inserting {
-            if let Some(text) = inserted {
+        if let Some(text) = inserted {
+            self.replace(chars(self.cursor, self.cursor), text);
+            if let Some((recipe, _)) = &mut self.modal.inserting {
                 if let Some(Input::Text(s)) = recipe.insert.last_mut() {
                     s.push_str(text);
                 } else {
                     recipe.insert.push(Input::Text(text.to_owned()));
                 }
-            } else if movement(key, page, false).is_some()
-                || matches!(key.code, KeyCode::Backspace | KeyCode::Delete)
+            }
+        } else {
+            let before = (self.cursor, self.buffer.revision());
+            self.insert_key(key, page);
+            if (self.cursor, self.buffer.revision()) != before
+                && let Some((recipe, _)) = &mut self.modal.inserting
             {
                 recipe.insert.push(Input::Key(key, page));
             }
-        }
-        if let Some(text) = inserted {
-            self.replace(chars(self.cursor, self.cursor), text);
-        } else {
-            self.insert_key(key, page);
         }
     }
     fn prompt_key(&mut self, key: KeyEvent) -> Outcome {
@@ -374,10 +374,10 @@ impl Editor {
                 motion(b, at, Motion::Right, n.saturating_mul(width), None),
             ),
             Target::Visual(Shape::Multi { rows, end_chars }) => {
-                let line = at
-                    .line
-                    .saturating_add(rows.saturating_mul(n))
-                    .min(b.end().line);
+                let line = at.line.saturating_add(rows.saturating_mul(n));
+                if line > b.end().line {
+                    return Some(chars(at, b.end()));
+                }
                 let end = b
                     .line(line)
                     .char_indices()
@@ -514,20 +514,23 @@ impl Editor {
         } else {
             r.from
         };
-        self.register = Register {
-            text: if let Some((first, last)) = r.lines {
-                self.buffer
-                    .slice(pos(first, 0), pos(last, self.buffer.line(last).len()))
-            } else {
-                self.buffer.slice(r.from, r.to)
-            },
-            linewise: r.linewise(),
-        };
+        if r.linewise() || r.from != r.to {
+            self.register = Register {
+                text: if let Some((first, last)) = r.lines {
+                    self.buffer
+                        .slice(pos(first, 0), pos(last, self.buffer.line(last).len()))
+                } else {
+                    self.buffer.slice(r.from, r.to)
+                },
+                linewise: r.linewise(),
+            };
+        }
         let visual = self.anchor.take().is_some();
         self.mode = Mode::Normal;
         if op == 'y' {
             if visual {
                 self.cursor = normal_pos(&self.buffer, start);
+                self.wanted = None;
             }
             return;
         }
