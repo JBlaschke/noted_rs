@@ -6455,7 +6455,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     suffix changes from `Ctrl-P commands · ? help` to `: commands · ? help`.
     `other_view_hint_rows_are_unchanged` still checks the four complete rows: the same new
     suffix outside Search, contextual entries instead of unconditional ones, and the existing
-    `Ctrl-P commands · F1 help` in Search. `other_view_palettes_keep_their_executable_entries`
+    `Ctrl-P commands · F1 help` in Search. With WP-115, the fixture root's Body panel omits
+    `o open`: the panel has no selected link or resource to open.
+    `other_view_palettes_keep_their_executable_entries`
     checks the opened Commands list against `app::available` in keymap order instead of every
     scoped binding; executable examples remain, and `Palette` and unavailable actions are absent.
   * WP-112, wave 7: `tests/board.rs` (columns by label, no card button, the moves);
