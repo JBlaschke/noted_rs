@@ -442,6 +442,17 @@ async fn refusal(
     .await
 }
 
+fn snapshot_failure(error: StoreError) -> Result<Response, PageError> {
+    match error {
+        StoreError::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "board kept changing; retry the move",
+        )
+            .into_response()),
+        other => Err(other.into()),
+    }
+}
+
 /// Move card page.
 pub async fn move_card(
     State(state): State<AppState>,
@@ -475,14 +486,8 @@ pub async fn move_card(
         query.was = Some(form.rank.clone());
     }
     let (index, seq) = match state.index_at_head().await {
-        Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
-            return Ok((
-                StatusCode::SERVICE_UNAVAILABLE,
-                "board kept changing; retry the move",
-            )
-                .into_response());
-        }
-        result => result?,
+        Ok(snapshot) => snapshot,
+        Err(error) => return snapshot_failure(error),
     };
     let actor = user.actor.clone();
     let answer = match state
@@ -601,5 +606,21 @@ pub async fn columns(
             )
             .await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn changing_head_asks_for_a_retry_without_claiming_a_stale_card() {
+        let response =
+            snapshot_failure(StoreError::Io(std::io::ErrorKind::WouldBlock.into())).unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"board kept changing; retry the move");
     }
 }

@@ -39,8 +39,16 @@
       const form = card.querySelector('[data-card-form]');
       showReceipt(form.action, {csrf: form.elements.csrf.value, config: form.elements.config.value,
         next: form.elements.next.value, hash: saved.hash, column: saved.from, rank: saved.was, slot: 'rank'}, saved.text);
-    } else {
+    } else if (card) {
       message.textContent = `${saved.text}; it has changed since`;
+    } else {
+      // A filter or a column's display limit can hide a perfectly current
+      // receipt. Let the normal board GET check it against the full index.
+      const url = new URL(location.href);
+      for (const [name, value] of Object.entries({moved: saved.id, hash: saved.hash, from: saved.from, was: saved.was})) {
+        url.searchParams.set(name, value);
+      }
+      if (url.pathname === '/board' && url.href !== location.href) { location.replace(url); return; }
     }
   }
 
@@ -133,6 +141,33 @@
     void submit(form.action, new URLSearchParams(new FormData(form)), card);
   });
 
+  async function refreshBoard(id, next) {
+    // The shared refresher leaves a page with a draft alone. A completed board
+    // request still needs its new counts, adjacent buttons and closed cards.
+    if (location.pathname === '/board' && !window.noted.holdsDraft(main) && !main.querySelector('[role=alert]')) {
+      await window.noted.refresh();
+      return;
+    }
+    const url = new URL(next, location.origin);
+    if (url.origin !== location.origin || url.pathname !== '/board') return;
+    const response = await fetch(url, {cache: 'no-store'});
+    if (!response.ok || response.redirected) return;
+    const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+    const fresh = page.querySelector('[data-board]');
+    if (!fresh) return;
+    const current = main.querySelector('[data-board]');
+    for (const controls of current.querySelectorAll('[data-protect-open][open]')) {
+      const card = controls.closest('[data-card]');
+      const replacement = fresh.querySelector(`[data-card="${CSS.escape(card.dataset.card)}"] [data-protect-open]`);
+      if (replacement) {
+        if (card.dataset.card === id) replacement.open = true;
+        else replacement.replaceWith(controls);
+      }
+    }
+    current.replaceWith(fresh);
+    main.dispatchEvent(new Event('noted:refreshed'));
+  }
+
   async function submit(action, body, card, place) {
     busy = true;
     card?.setAttribute('aria-busy', 'true');
@@ -157,9 +192,12 @@
     } catch {
       message.textContent = 'The card was not moved — reload to check its position';
     } finally {
-      await window.noted.refresh();
-      card?.removeAttribute('aria-busy');
-      busy = false;
+      try { await refreshBoard(id, body.get('next')); }
+      catch { message.append(' — reload to see the current board'); }
+      finally {
+        card?.removeAttribute('aria-busy');
+        busy = false;
+      }
     }
   }
 })();
