@@ -884,6 +884,12 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
 // ---------------------------------------------------------------- the named checks
 const results = [];
 const failedNames = [];
+// Cells that were not run on purpose: each prints a SKIP line, and a BROWSER_ONLY filter that matches only these is not a typo.
+const skipped = [];
+function skipLine(label, probe, reason) {
+  console.log(`SKIP ${label}: ${reason}`);
+  if (!only || only.test(probe)) skipped.push(label);
+}
 async function check(name, run, {timeout = 120000} = {}) {
   if (only && !only.test(name)) return;
   const started = Date.now();
@@ -997,7 +1003,7 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').catch(() => 0)
   const take = (server) => {
     const title = `Pool note ${String(nextPool[server]++).padStart(2, '0')}`;
     const id = pools[server].get(title);
-    assert.ok(id, `no pool note ${title} on ${server}`);
+    assert.ok(id, `the pool of ${pools[server].size} notes on ${server} is used up (${title} is the next one): raise the note count of that server in browser.rs (CSP_NOTES for csp)`);
     return id;
   };
 
@@ -1035,7 +1041,8 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').catch(() => 0)
       await input('insertText-multiline', () => t.insert('\nx\ny\nz'));
       await input('select-all-insertText-multiline', async () => { await t.selectAll(); await t.insert('AAA\nBBB\nCCC\nDDD\nEEE'); });
       await input('backspace-lines', async () => { await t.key('Backspace', {repeat: 12}); });
-      if (rich && await t.js(`!!${cmRoot()}?.querySelector('.cm-vim-panel') || true`)) {
+      if (rich) {
+        await t.until(`!!${cmRoot()}?.querySelector('.cm-vim-panel')`, 'the mounted editor shows its Vim panel (Vim is on by default)');
         await input('vim-normal-keys', async () => { await t.key('Escape'); await t.type('ggdGu'); });
       }
       cspKinds.set(`${width}/${scheme}/${variant(touch)}/editor-${editor}`, kinds.filter(([, n]) => n).map(([k, n]) => `${k}×${n}`));
@@ -1107,7 +1114,7 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').catch(() => 0)
       const want = expectedSidebar(width);
       if (want) bad.ok(Math.abs(m.width - want) <= 1, `the sidebar is ${m.width}px wide at ${width}px, expected ${want}px`);
       else bad.ok(m.width > width * 0.6, `below 900px the attributes are stacked under the body; the box is ${m.width}px at ${width}px`);
-      bad.ok(m.fields.length >= 2, `expected the parent select and the label input among the fields, saw ${j(m.fields.map(f => f.name))}`);
+      bad.eq(m.fields.map(f => f.name), ['parent', 'add'], 'the visible fields with Move, Add label and Delete open: the parent select and the label input, in the page order');
       for (const f of m.fields) {
         bad.ok(f.w >= m.inner - 8, `field ${f.name} is ${Math.round(f.w)}px wide in a sidebar with ${Math.round(m.inner)}px of room (not stacked across the width)`);
         bad.ok(f.x >= m.left - 1 && f.right <= m.right + 1, `field ${f.name} leaves the sidebar (${Math.round(f.x)}..${Math.round(f.right)} in ${Math.round(m.left)}..${Math.round(m.right)})`);
@@ -1382,8 +1389,8 @@ await check('vim.esc-stays-in-the-editor-and-does-not-reach-the-page', async () 
 });
 
 // ---------------------------------------------------------------- several editors of one form
-const wfSave = `[...document.querySelectorAll('form.workflow-editor button')].find(b => b.textContent.trim().startsWith('Save') && !b.hasAttribute('form') && !b.name)`;
-const wfForm = q('form.workflow-editor');
+const wfSave = `[...document.querySelectorAll('form[data-draft][action="/workflows/onboarding"] button')].find(b => b.textContent.trim().startsWith('Save') && !b.hasAttribute('form') && !b.name)`;
+const wfForm = q('form[data-draft][action="/workflows/onboarding"]');
 for (const again of [false, true]) {
   await check(`workflow.two-description-fields.share-q-and-w${again ? '.after-off-and-on' : ''}`, async () => {
     const t = await openTab({origin: origins.editor, width: 1280, label: 'workflow'});
@@ -1416,7 +1423,7 @@ for (const again of [false, true]) {
     const descriptions = form.getAll('stage_description');
     bad.eq([descriptions[0]?.replace(` ${word}1`, ''), descriptions[1]?.replace(`${word}2`, '')], [first0, second0], `the POST carries both texts, each as it was with only the typed words added: ${j(descriptions)}`);
     const toml = await readFileOf('editor', 'workflows/onboarding.toml');
-    bad.ok(toml.includes(`${word}1`) && toml.includes(`${word}2`), 'the stored workflow holds both texts');
+    bad.eq(toml.split('\n').filter(l => l.startsWith('description = ')), [form.get('description'), ...descriptions].filter(d => d).map(d => `description = ${j(d)}`), `the stored workflow has exactly the description lines of the POST (the workflow's and the stages'): ${j(form.get('description'))} and ${j(descriptions)}`);
     bad.done();
   });
 }
@@ -1547,7 +1554,8 @@ await check('preview.none-with-the-preview-off', async () => {
   await previewPage(t, {preview: 'off'});
   await focusEditor(t); await t.selectAll();
   await t.type('Plain nothing-should-be-posted');
-  // Absence needs a bound: the debounce is 250 ms, so 1 s is four times that.
+  // Absence needs a bound: the debounce is 250 ms, so 1 s is four times that. Nothing happens when the preview is off, so there is
+  // no event to wait on instead.
   await delay(1000);
   const bad = collect();
   bad.eq(previewPosts(t).length, 0, 'preview requests with the preview off');
@@ -2044,7 +2052,7 @@ for (const keyboard of [true, false]) {
     await typeDraft(a, 's20002', ' sibling');
     const sibling = await revisionOf(a, optionsOf('s20002'));
     await tick(b, 's20001');
-      const before = await ticked(a, 's20001');
+    const before = await ticked(a, 's20001');
     await tick(a, 's20001', {keyboard});
     const bad = collect();
     await a.until(`!!${comparison}`, 'the stale tick is refused with a comparison');
@@ -2053,6 +2061,8 @@ for (const keyboard of [true, false]) {
     await a.until(`/stage saved/.test(${q('[data-message]')}.textContent)`, 'the status says the stage was saved').catch(() => {});
     const active = await a.js(`(() => { const e = document.activeElement; return {box: e === ${quickBox('s20001')}, tag: e.tagName, label: e.getAttribute('aria-label'), message: e === ${q('[data-message]')}}; })()`);
     bad.ok(active.box, `after Apply the focus is on the replaced quick checkbox (the focus is on ${j(active)})`);
+    const after = await ticked(a, 's20001');
+    bad.ok(after !== before, `the displayed value of the quick checkbox changed (aria-checked was ${j(before)} before the tick, is ${j(after)} after Apply)`);
     bad.eq(await revisionOf(a, optionsOf('s20002')), sibling, 'the sibling draft keeps its original hash');
     bad.eq(await a.js(`${renameField('s20002')}.value`), draftOf(a, 's20002'), 'the sibling draft keeps its text');
     bad.done();
@@ -2073,12 +2083,13 @@ await check('item.stage-node-opens-its-entry-without-javascript', async () => {
 });
 
 // ---------------------------------------------------------------- links in the tracker
+const moveItem = `${qa('details[data-protect-open]')}.find(d => d.querySelector(':scope > summary')?.textContent.trim() === 'Move')`;
 async function chooseParent(t, id, label) {
   await t.go(itemUrl(id));
-  await t.click(`${q('#move-item > summary')}`);
-  await t.until(`${q('#move-item')}.open`, 'Move opened');
-  await choose(t, `${q('#move-item select[name=parent]')}`, label);
-  await t.submitted(() => t.click(`${q('#move-item')}.querySelector('button[name=action][value=to]')`), 'Move', 200);
+  await t.click(`${moveItem}.querySelector(':scope > summary')`);
+  await t.until(`${moveItem}.open`, 'Move opened');
+  await choose(t, `${moveItem}.querySelector('select[name=parent]')`, label);
+  await t.submitted(() => t.click(`${moveItem}.querySelector('button[name=action][value=to]')`), 'Move', 200);
 }
 await check('item.tracker-links.add-follow-remove-elsewhere', async () => {
   const {a, b} = await itemTabs('links');
@@ -2093,9 +2104,9 @@ await check('item.tracker-links.add-follow-remove-elsewhere', async () => {
   // Add the only link: another tab makes T4 a child of T5.
   await chooseParent(b, T4, 'Renew the TLS certificate');
   await a.until(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.length > 0`, 'the tracker gains the child link').catch(() => {});
-  bad.ok(await a.js(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.length > 0`), 'the tracker appears with the added link');
+  bad.eq(await a.js(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.length`), 2, 'the tracker shows two links to the added child: its node in the graph and its entry in the link list');
   bad.ok(await a.js(`window.__tracker === ${q('[data-tracker]')}`), 'the data-tracker hook survives (the same element)');
-  bad.ok(await a.js(`!!${q('#child-items')}`), 'the children anchor survives');
+  bad.ok(await a.js(`!!${q('#child-items[data-child-items]')}`), 'the children anchor (#child-items on data-child-items) is in the page; the live refresh replaces the element itself, so presence is what is asserted');
   // The linked child's title changes elsewhere: graph and link list follow.
   await b.go(`/items/${T4}/edit`);
   await b.click(q('form[data-draft] input[name=title]'));
@@ -2103,7 +2114,8 @@ await check('item.tracker-links.add-follow-remove-elsewhere', async () => {
   await b.submitted(() => b.click(`${qa('form[data-draft] button')}.find(x => x.textContent.trim() === 'Save')`), 'Save title', 200);
   await a.until(`${qa('[data-tracker] a[href]')}.some(x => /renamed/.test(x.getAttribute('aria-label') ?? '') || /renamed/.test(x.textContent))`, 'the link names follow the new title').catch(() => {});
   const names = await a.js(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.map(x => (x.getAttribute('aria-label') ?? '') + '|' + x.textContent.trim())`);
-  bad.ok(names.length >= 2 && names.every(n => /renamed/.test(n)), `the graph node and the link list follow the title: ${j(names)}`);
+  const linkName = 'Child: Order spare disks (renamed) — Blocked 0/2';
+  bad.eq(names, [`${linkName}|${linkName}Child: Order spare disk…Blocked 0/2`, `|${linkName}`], 'the graph node (aria-label, then its title, caption and detail) and the link list entry (no aria-label, then its name) follow the new title');
   bad.eq(await a.js(`${renameField('s60001')}.value`), draftOf(a, 's60001'), 'the draft survives');
   bad.eq(await revisionOf(a, optionsOf('s60001')), hash, 'the original hash survives');
   // Remove the only link: T4 goes back to the root.
@@ -2111,7 +2123,7 @@ await check('item.tracker-links.add-follow-remove-elsewhere', async () => {
   await a.until(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.length === 0`, 'the link disappears').catch(() => {});
   bad.eq(await a.js(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.length`), 0, 'the tracker has no link after the removal');
   bad.ok(await a.js(`window.__tracker === ${q('[data-tracker]')}`), 'the data-tracker hook survives the removal');
-  bad.ok(await a.js(`window.__anchor === ${q('#child-items')} || !!${q('#child-items')}`), 'the children anchor survives the removal');
+  bad.ok(await a.js(`!!${q('#child-items[data-child-items]')}`), 'the children anchor (#child-items on data-child-items) is in the page after the removal; the live refresh replaces the element itself, so presence is what is asserted');
   bad.eq(await a.js(`${renameField('s60001')}.value`), draftOf(a, 's60001'), 'the draft survives the removal');
   // The title goes back.
   await b.go(`/items/${T4}/edit`);
@@ -2307,6 +2319,7 @@ await check('board.record-scroll-left-on-peer-change.1280px', async () => {
 // of the card's "Move to" form and of the advance button of /todos, each on its own check.
 const flowTodo = n => `Flow todo ${String(n).padStart(2, '0')}`;
 let nextFlowTodo = 1;
+const STALE_ADVANCE_MESSAGE = 'stage changed — compare versions below';
 const todoRow = title => `${qa('[data-live=todos] [data-item]')}.find(r => r.querySelector('h2 a')?.textContent.trim() === ${j(title)})`;
 const todoProgress = (t, title) => t.js(`${todoRow(title)}?.querySelector('progress')?.value ?? null`);
 const advanceButton = title => `${todoRow(title)}.querySelector('[data-advance-form] button')`;
@@ -2375,14 +2388,17 @@ await check('flow.move-to.live-update-on-the-board', async () => {
 await check('flow.advance.reconnect-after-the-tab-was-hidden', async () => {
   const title = flowTodo(nextFlowTodo++);
   const b = await flowTab('advance reconnect B'), a = await flowTab('advance reconnect A', {newWindow: false});
-  await todosTab(a, title); await todosTab(b, title);
+  const witness = await flowTab('advance reconnect witness');
+  await todosTab(a, title); await todosTab(b, title); await todosTab(witness, title);
   await eventually(() => streams(a) >= 1, 'the first tab opened its event stream');
   await a.js(`window.__same = 'kept'`);
   const before = await todoProgress(a, title), opened = streams(a);
   await hideTab(a);
   await b.click(advanceButton(title));
   await eventually(async () => (await todoProgress(b, title)) === before + 1, 'the second tab shows its own advance');
-  await delay(1200);
+  // A third, visible tab proves that the change reached the server and the event stream; a connected tab would have it now.
+  await eventually(async () => (await todoProgress(witness, title)) === before + 1, 'a visible third tab received the change through its stream');
+  await delay(300);
   const bad = collect();
   bad.eq(await todoProgress(a, title), before, 'the hidden tab shows what it showed (its stream is closed)');
   bad.eq(streams(a), opened, 'a hidden tab opens no stream');
@@ -2395,7 +2411,8 @@ await check('flow.advance.reconnect-after-the-tab-was-hidden', async () => {
 });
 await check('flow.move-to.reconnect-after-the-tab-was-hidden', async () => {
   const b = await flowTab('move reconnect B'), a = await flowTab('move reconnect A', {newWindow: false});
-  await boardTab(a); await boardTab(b);
+  const witness = await flowTab('move reconnect witness');
+  await boardTab(a); await boardTab(b); await boardTab(witness);
   await eventually(() => streams(a) >= 1, 'the first tab opened its event stream');
   await a.js(`window.__same = 'kept'`);
   const home = await columnOf(a, T3), away = home === 'done' ? 'blocked' : 'done';
@@ -2403,7 +2420,9 @@ await check('flow.move-to.reconnect-after-the-tab-was-hidden', async () => {
   await hideTab(a);
   await moveTo(b, T3, away);
   await eventually(async () => (await columnOf(b, T3)) === away, 'the second tab shows its own move');
-  await delay(1200);
+  // A third, visible tab proves that the change reached the server and the event stream; a connected tab would have it now.
+  await eventually(async () => (await columnOf(witness, T3)) === away, 'a visible third tab received the change through its stream');
+  await delay(300);
   const bad = collect();
   bad.eq(await columnOf(a, T3), home, 'the hidden tab shows what it showed (its stream is closed)');
   bad.eq(streams(a), opened, 'a hidden tab opens no stream');
@@ -2446,12 +2465,46 @@ await check('flow.advance.stale-form-with-javascript', async () => {
   const bad = collect();
   await a.until(`!!${comparison}`, 'the stale advance is refused with a comparison').catch(() => {});
   bad.ok(await a.js(`!!${comparison}`), 'the stale advance shows the comparison of both versions');
-  bad.ok(/changed|compare/i.test(await messageText(a)), `the status says the stage changed: ${j(await messageText(a))}`);
+  bad.eq(await messageText(a), STALE_ADVANCE_MESSAGE, 'the status says the stage changed');
   await a.pass(refresh).catch(() => {}); await release(a, rule);
   await todosTab(b, title);
   bad.eq(await todoProgress(b, title), before + 1, 'one advance was applied, not two');
   bad.done();
 });
+// §11: after successful Apply, focus follows the replaced advance button even when its label or progress changes.
+// The advance button is on /todos (the item page has none): a stale advance from A, the comparison, Apply.
+for (const keyboard of [true, false]) {
+  await check(`item.apply.focus-follows-the-advance-button.${keyboard ? 'keyboard' : 'mouse'}`, async () => {
+    const title = flowTodo(nextFlowTodo++);
+    const a = await flowTab('advance apply A'), b = await flowTab('advance apply B');
+    await todosTab(a, title); await todosTab(b, title);
+    const progress0 = await todoProgress(b, title);
+    const rule = await a.hold('/todos?view=open');
+    await b.click(advanceButton(title));
+    await eventually(async () => (await todoProgress(b, title)) === progress0 + 1, 'the second tab advanced');
+    const refresh = await a.next('/todos?view=open');
+    await a.js(`window.__same = 'kept'`);
+    const shownBefore = () => a.js(`(() => { const r = ${todoRow(title)}; return {label: r?.querySelector('[data-advance-form] button')?.textContent.trim() ?? null, progress: r?.querySelector('progress')?.value ?? null}; })()`);
+    const before = await shownBefore();
+    if (keyboard) { await a.tabTo(advanceButton(title)); await a.key('Enter'); } else await a.click(advanceButton(title));
+    await a.until(`!!${comparison}`, 'the stale advance is refused with a comparison');
+    await release(a, rule);
+    const apply = `${comparison}.querySelector('form[data-unsaved] button')`;
+    if (keyboard) { await a.tabTo(apply); await a.key('Enter'); } else await a.click(apply);
+    await a.until(`!${comparison}`, 'Apply succeeded and the comparison closed');
+    await a.until(`(${todoRow(title)}?.querySelector('progress')?.value ?? null) !== ${j(before.progress)}`, 'the row of tab A shows the advance made by Apply');
+    await a.frames();
+    const bad = collect();
+    const after = await shownBefore();
+    const active = await a.js(`(() => { const e = document.activeElement, b = ${advanceButton(title)}; return {isButton: !!b && e === b, connected: !!e?.isConnected, tag: e?.tagName, label: e?.textContent?.trim().slice(0, 40)}; })()`);
+    bad.ok(active.isButton, `after Apply the focus is on the advance button now in the row (the focus is on ${j(active)})`);
+    bad.ok(after.label !== before.label || after.progress !== before.progress, `the label or the progress changed (before ${j(before)}, after ${j(after)})`);
+    bad.eq(after.progress, progress0 + 2, 'two advances were applied (B\'s and the one Apply made)');
+    bad.eq(await a.js('window.__same'), 'kept', 'the tab was not reloaded');
+    bad.done();
+  });
+}
+
 await check('flow.advance.stale-form-without-javascript', async () => {
   const title = flowTodo(nextFlowTodo++);
   const a = await flowTab('advance stale no JS A', {script: false}), b = await flowTab('advance stale no JS B');
@@ -2874,6 +2927,9 @@ async function scrollCase(t, path, focus, {fieldCount, toEnd = false, mid = fals
 }
 const textareaTop = i => `(() => { const t = ${textareaOf(i)}; const h = t.nextElementSibling; return (getComputedStyle(t).display === 'none' && h ? h : t).getBoundingClientRect().top; })()`;
 const scrollVariants = [[1280, false], [390, true]];
+// What a mid-page case needs: a range of at least MID_MIN_RANGE, and above the middle of it room for the largest shift it must detect
+// (the shift of the field when the editor mounts: 13 px with a mouse, 18 px with touch, as measured on the unrepaired editor).
+const MID_MIN_RANGE = 60, MID_SHIFT = 18;
 for (const [width, touch] of scrollVariants) {
   for (const focus of ['title', 0, null]) {
     await check(`mount.page-scroll-is-kept-when-editors-mount.item-edit-page.focus-${focus === null ? 'nowhere' : focus === 'title' ? 'title' : 'editor'}.${width}px.${variant(touch)}`, async () => {
@@ -2894,7 +2950,7 @@ for (const [width, touch] of scrollVariants) {
       const t = await openTab({origin: origins.editor, width, touch, label: 'scroll item edit mid'});
       const {range, before, after, rangeAfter} = await scrollCase(t, `/items/${T1}/edit`, focus, {fieldCount: 1, mid: true});
       const bad = collect();
-      bad.ok(range >= 60, `the page scrolls far enough for a mid-page position (range ${range})`);
+      bad.ok(range >= MID_MIN_RANGE, `the page scrolls far enough for a mid-page position (range ${range})`);
       bad.ok(before.page >= 20 && range - before.page >= 20, `the gesture left the page in the middle of its range (at ${before.page} of ${range})`);
       bad.ok(Math.abs(after.page - before.page) <= 1, `the page was scrolled to ${before.page} (range ${range}) and is at ${after.page} after the editor mounted (range ${rangeAfter})`);
       bad.ok(Math.abs(after.top - before.top) <= 1, `the field was ${before.top} px from the top of the viewport and is ${after.top} px after the mount`);
@@ -2945,6 +3001,10 @@ for (const [width, touch] of [[1280, false], [390, true], [320, true]]) {
     const t = await openTab({origin: origins.editor, width, touch, label: 'scroll range'});
     const {range, rangeAfter} = await scrollCase(t, `/items/${T1}/edit`, null, {fieldCount: 1, mid: true});
     console.log(`NOTE item edit page at ${width}x${t.height}: scroll range ${range} px before the editor mounts, ${rangeAfter} px after`);
+    const bad = collect();
+    if (width < 900) bad.ok(range >= MID_MIN_RANGE && range - Math.floor(range / 2) >= MID_SHIFT, `the range ${range} px (${rangeAfter} px after the mount) allows a mid-page case: at least ${MID_MIN_RANGE} px, and at least ${MID_SHIFT} px of it below the middle, where a shift of the field can show`);
+    else bad.ok(range < MID_MIN_RANGE, `the range ${range} px (${rangeAfter} px after the mount) is too small for a mid-page case (under ${MID_MIN_RANGE} px), which is why there is none at ${width}px`);
+    bad.done();
   });
 }
 
@@ -3062,9 +3122,9 @@ for (const [width, touch] of cspVariants) {
     let tab = null;
     try {
       for (const c of cells) {
-        if (c.skip) continue;
         const name = `csp-input.${c.name}.${c.selection}.vim-${vim}.${suffix}`;
         if (only && !only.test(name)) continue;
+        if (c.skip) { console.log(`SKIP ${name}: ${c.skip}`); skipped.push(name); continue; }
         // The tab is kept for the cells of one group; every cell loads a fresh note in it.
         tab ??= await cspTab(width, touch, vim);
         await check(name, () => cspCell(tab, {selection: c.selection, ranges: c.ranges, vim, input: c.spec.run, clipboard: c.spec.clipboard, mode: c.mode, expectOf: c.spec.expect}));
@@ -3290,8 +3350,7 @@ for (const [width, touch] of vimVariants) {
         const shown = await formText(t), panel = await panelOf(t), dirty = await noise(t, {base});
         const stored = await saveNote(t, id);
         const bad = collect();
-        if (commit === 'cancelled' && mode === 'normal-caret-in-a-word') bad.eq(shown, CSP_BASE, 'a cancelled composition at a Normal-mode caret leaves the text as it was');
-        else if (commit === 'cancelled') bad.ok(!/[にほん]/.test(shown), `a cancelled composition leaves no composed character (whether the selection is replaced when the composition starts is not decided, so no exact text); the form shows ${j(shown)}`);
+        if (commit === 'cancelled') bad.eq(shown, CSP_BASE.slice(0, range[0]) + CSP_BASE.slice(range[1]), 'a cancelled composition removes the selection and leaves no composed text');
         else {
           bad.eq(shown, CSP_BASE.slice(0, range[0]) + 'にほん' + CSP_BASE.slice(range[1]), 'the form: にほん exactly once, in place of the selection or at the caret');
           bad.eq(shown.split('にほん').length - 1, 1, 'にほん appears exactly once');
@@ -3454,7 +3513,7 @@ const S_EXPECT = {
 // ---- 6. Ctrl-Y (yank from the kill ring) over a selection, on macOS
 // The kill ring is the browser's, filled by Ctrl-K in a native field: probing showed that Ctrl-K inside the editor
 // deletes the text but leaves the ring empty (CodeMirror takes the deletion), so the ring is filled in the title field.
-if (process.platform !== 'darwin') console.log('SKIP csp-input.ctrl-y-yank.*: the kill ring is a macOS editing command (Ctrl-K, Ctrl-Y); this run is on ' + process.platform);
+if (process.platform !== 'darwin') skipLine('csp-input.ctrl-y-yank.*', 'csp-input.ctrl-y-yank.', 'the kill ring is a macOS editing command (Ctrl-K, Ctrl-Y); this run is on ' + process.platform);
 else {
   let tab = null;
   try {
@@ -3663,18 +3722,23 @@ for (const [width, touch] of vimVariants) {
 }
 
 // ---- 3. a cut followed by a key at once gives what `d` followed by the same key gives
+// The base is "one two three\nfour five six\nseven eight nine". `w` goes to "two" (offset 4).
+//   wvj: v selects from "t" and j extends to the same column of line 2 (offset 18, the space after "four"); the cut removes
+//        offsets 4..18, the caret stands at 4 on "f"; x removes that "f".
+//   wvl: the selection is "tw" (offsets 4..5); the cut leaves "one o three", the caret on "o"; x removes it.
+//   V:   the cut removes line 1 with its line break; the caret is on "f" of "four"; i, a and Esc type one "a" before it.
 const AT_ONCE = {
-  wvj: {keys: 'wvj', then: 'x'},
-  wvl: {keys: 'wvl', then: 'x'},
-  V: {keys: 'V', then: 'ia', esc: true},
+  wvj: {keys: 'wvj', then: 'x', want: 'one ive six\nseven eight nine'},
+  wvl: {keys: 'wvl', then: 'x', want: 'one  three\nfour five six\nseven eight nine'},
+  V: {keys: 'V', then: 'ia', esc: true, want: 'afour five six\nseven eight nine'},
 };
-async function atOnce(t, how, spec) {
+async function atOnce(t, spec) {
   const {id, base} = await openNote(t);
   await writeClipboard(t, 'SENTINEL');
   await focusEditor(t, 0, {insert: false});
   await t.key('Escape'); await t.type('gg0'); await t.type(spec.keys);
   await t.frames();
-  if (how === 'cut') await cutOp(t); else await t.type('d');
+  await cutOp(t);
   await t.type(spec.then);
   if (spec.esc) await t.key('Escape');
   await t.frames();
@@ -3691,16 +3755,12 @@ for (const [width, touch] of vimVariants) {
       tab ??= await vimTab(width, touch);
       await check(name, async () => {
         const t = tab;
-        const viaD = await atOnce(t, 'd', spec);
-        const viaCut = await atOnce(t, 'cut', spec);
+        const viaCut = await atOnce(t, spec);
         const bad = collect();
-        bad.ok(viaD.stored !== CSP_BASE, 'oracle: d and the key changed the text, so that the comparison is not between two untouched texts');
-        bad.eq(viaCut.shown, viaD.shown, `the form after a cut and "${spec.then}" at once, against d and "${spec.then}" (d gave ${j(viaD.shown)})`);
-        bad.eq(viaCut.stored, viaD.stored, 'the stored text, cut against d');
-        bad.eq(viaCut.mode, viaD.mode, 'the mode shown afterwards, cut against d');
-        bad.eq(viaCut.stored, viaCut.shown, 'the stored text equals the form');
-        bad.eq(viaCut.dirty, [], 'cut: security policy violations and console errors');
-        bad.eq(viaD.dirty, [], 'd: security policy violations and console errors');
+        bad.eq(viaCut.shown, spec.want, `the form after a cut and "${spec.then}" at once`);
+        bad.eq(viaCut.stored, spec.want, 'the stored text');
+        bad.eq(viaCut.mode, '--NORMAL--', 'the mode shown afterwards');
+        bad.eq(viaCut.dirty, [], 'security policy violations and console errors');
         bad.done();
       });
     }
@@ -3747,7 +3807,7 @@ for (const [width, touch] of vimVariants) {
   } finally { await tab?.close(); }
 }
 // macOS only: Ctrl-D and Ctrl-O are editing keys of the system there (delete forward; open a line)
-if (process.platform !== 'darwin') console.log('SKIP vim-normal-keys.mac.*: Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' + process.platform);
+if (process.platform !== 'darwin') skipLine('vim-normal-keys.mac.*', 'vim-normal-keys.mac.', 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' + process.platform);
 else {
   const MAC_CELLS = [
     {name: 'mac.ctrl-d', run: t => t.chord('d', 2, ['deleteForward'])},
@@ -3774,10 +3834,16 @@ else {
     console.log('CSP table: real inputs that produced a violation (size/scheme/pointer/editor)');
     for (const [k, v] of cspKinds) if (v.length) console.log(`  ${k}: ${v.join(', ')}`);
   }
+  console.log(`NOTE pool notes used: editor ${nextPool.editor - 1} of ${pools.editor.size}, nojs ${nextPool.nojs - 1} of ${pools.nojs.size}, csp ${nextPool.csp - 1} of ${pools.csp.size}`);
   const passed = results.filter(r => r.ok).length;
   console.log(`${passed} of ${results.length} checks passed; ${failedNames.length} failed`);
   for (const n of failedNames) console.log(`  FAILED ${n}`);
-  process.exit(failedNames.length ? 1 : 0);
+  let noCheckRan = false;
+  if (results.length === 0) {
+    if (skipped.length) console.log(`no check ran for BROWSER_ONLY ${only}: the ${skipped.length} cell(s) that match it are skipped on this system (see the SKIP lines)`);
+    else { noCheckRan = true; console.log(`FAILED: no check ran${only ? `: BROWSER_ONLY ${only} matches no check` : ''}`); }
+  }
+  process.exit(failedNames.length || noCheckRan ? 1 : 0);
 
 }
 
