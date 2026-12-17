@@ -56,6 +56,13 @@ pub async fn preview(
                 },
                 None => Vec::new(),
             };
+            // HTML parsing drops literal NUL. Display it as a replacement character;
+            // the textarea and the store retain the lossless form representation.
+            let body = if body.contains('\0') {
+                body.replace('\0', "�")
+            } else {
+                body
+            };
             let ctx = RenderCtx {
                 index,
                 resources: &resources,

@@ -113,7 +113,7 @@
     text.addEventListener('input', schedule);
     wide.addEventListener('change', display);
     display();
-    schedule();
+    if (on) void update();
     return follow;
   }
 
