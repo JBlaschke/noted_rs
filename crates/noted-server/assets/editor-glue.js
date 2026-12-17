@@ -58,6 +58,8 @@
     const region = label.parentElement.querySelector('[data-editor-preview]');
     let on = preference('preview', true);
     let reading = false;
+    let writeScroller = text;
+    let writeFraction = 0;
     let timer, request;
     const toggle = button(controls, 'Preview', () => {
       on = remember('preview', !on);
@@ -75,8 +77,10 @@
 
     function display() {
       tabs.hidden = !on || wide.matches;
+      if (!tabs.hidden && reading) rememberPosition(); // Before hiding Write.
       label.hidden = !tabs.hidden && reading;
       region.hidden = !on || (!tabs.hidden && !reading);
+      alignPreview();
       pressed(toggle, on);
       pressed(write, !reading);
       pressed(read, reading);
@@ -100,21 +104,38 @@
         const html = await response.text();
         if (controller.signal.aborted) return;
         region.innerHTML = html;
+        alignPreview();
         status.textContent = '';
       } catch {
         if (!controller.signal.aborted) status.textContent = 'Preview not updated';
       }
     }
+    function rememberPosition() {
+      if (label.hidden || !writeScroller?.clientHeight) return;
+      const range = writeScroller.scrollHeight - writeScroller.clientHeight;
+      writeFraction = range > 0 ? writeScroller.scrollTop / range : 0;
+    }
+    function alignPreview() {
+      if (region.hidden) return;
+      rememberPosition();
+      region.scrollTop = writeFraction * (region.scrollHeight - region.clientHeight);
+    }
     function follow({target}) {
-      const range = target.scrollHeight - target.clientHeight;
-      if (on && range > 0) region.scrollTop = target.scrollTop / range * (region.scrollHeight - region.clientHeight);
+      if (!target.clientHeight) return;
+      writeScroller = target;
+      alignPreview();
     }
     text.addEventListener('scroll', follow);
     text.addEventListener('input', schedule);
     wide.addEventListener('change', display);
     display();
     if (on) void update();
-    return follow;
+    return root => {
+      // A new rich editor starts at the top until its scroller reports a position.
+      writeScroller = root ? null : text;
+      if (!label.hidden) writeFraction = 0;
+      root?.addEventListener('scroll', follow, true);
+    };
   }
 
   function enhance(text) {
@@ -135,7 +156,7 @@
       mount?.setVim(vim);
       pressed(keys, vim);
     });
-    const follow = text.hasAttribute('data-preview') && previewField(text, label, controls);
+    const trackEditor = text.hasAttribute('data-preview') ? previewField(text, label, controls) : null;
     function onSave() {
       // The form's primary submitter precedes its optional preview/configure actions.
       const save = Array.from(form.elements).find(el => el.type === 'submit');
@@ -151,7 +172,7 @@
         onSave();
       }
     });
-    async function configure(focus) {
+    async function configure(fromSwitch) {
       const current = ++generation;
       pressed(editor, rich);
       pressed(keys, vim);
@@ -159,13 +180,15 @@
       if (!rich) {
         mount?.destroy();
         mount = null;
+        trackEditor?.(null);
         return;
       }
       try {
         const api = await loadEditor();
         if (current !== generation || !text.isConnected) return;
+        const focus = document.activeElement === text || (fromSwitch && document.activeElement === editor);
         mount = api.mount(text, {vim, onSave, onQuit});
-        if (follow) text.nextElementSibling.shadowRoot.addEventListener('scroll', follow, true);
+        trackEditor?.(text.nextElementSibling.shadowRoot);
         if (focus) mount.focus();
       } catch {
         if (current !== generation) return;
