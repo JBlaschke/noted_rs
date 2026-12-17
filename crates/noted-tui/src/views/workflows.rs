@@ -38,6 +38,7 @@ struct Draft {
 pub struct WorkflowsState {
     slug: Option<String>,
     stage: usize,
+    stage_id: Option<String>,
     focused: bool,
     // The editor can take the text from the same revision as OpenText.
     pub(crate) loaded: Option<(Workflow, Hash)>,
@@ -52,7 +53,9 @@ pub struct WorkflowsState {
 
 impl WorkflowsState {
     fn load(&mut self) -> Vec<Effect> {
-        self.loaded = None;
+        if let Some((workflow, _)) = self.loaded.take() {
+            self.stage_id = workflow.stages.get(self.stage).and_then(|s| s.id.clone());
+        }
         self.notice = None;
         let Some(slug) = &self.slug else {
             return vec![];
@@ -68,6 +71,8 @@ impl WorkflowsState {
 
     fn select(&mut self, slug: Option<String>) -> Vec<Effect> {
         if self.slug != slug {
+            self.loaded = None;
+            self.stage_id = None;
             self.slug = slug;
             self.stage = 0;
             self.focused = false;
@@ -278,7 +283,11 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             } else {
                 match &reply.result {
                     Ok(Some((wf, hash))) => {
-                        w.stage = w.stage.min(wf.stages.len().saturating_sub(1));
+                        w.stage = w
+                            .stage_id
+                            .as_ref()
+                            .and_then(|id| wf.stages.iter().position(|s| s.id.as_ref() == Some(id)))
+                            .unwrap_or_else(|| w.stage.min(wf.stages.len().saturating_sub(1)));
                         w.loaded = Some((wf.clone(), *hash));
                     }
                     other => {
@@ -329,10 +338,10 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     let w = &mut state.workflows;
     if active
         && state.prompt.is_none()
-        && let Some(i) = w
-            .refused
-            .iter()
-            .position(|d| Some(&d.slug) == w.slug.as_ref())
+        && let Some(i) = w.refused.iter().position(|d| {
+            Some(&d.slug) == w.slug.as_ref()
+                || !state.shared.workflows.iter().any(|(s, _)| s == &d.slug)
+        })
     {
         let draft = w.refused.remove(i);
         state.prompt = Some(draft.prompt.clone());
@@ -349,7 +358,11 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let [left, right] = if narrow {
         [area, area]
     } else {
-        Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(area)
+        Layout::horizontal([
+            Constraint::Length((area.width / 2).min(46)),
+            Constraint::Fill(1),
+        ])
+        .areas(area)
     };
     let row = template_row(state);
     if !narrow || !w.focused {
@@ -363,6 +376,11 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             .skip(first)
             .take(inner.height.into())
             .map(|(i, (slug, wf))| {
+                let wf = w
+                    .loaded
+                    .as_ref()
+                    .filter(|_| w.slug.as_ref() == Some(slug))
+                    .map_or(wf, |(loaded, _)| loaded);
                 let mut line = Line::from(wf.name.as_str());
                 line.push_span(Span::styled(
                     format!("  {slug}  ({})", wf.stages.len()),
@@ -416,9 +434,17 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             let arrow = if theme.ascii { "<-" } else { "←" };
             line.push_span(Span::styled(format!(" {arrow} {needs}"), theme.dim()));
         }
-        lines.push(theme.row(w.focused && i == w.stage, line));
+        lines.extend(crate::theme::wrap_indented(
+            &theme.row(w.focused && i == w.stage, line),
+            inner.width,
+            4,
+        ));
         if let Some(text) = stage.description.as_ref().and_then(|s| s.lines().next()) {
-            lines.push(theme.detail(Span::styled(text, theme.dim())));
+            lines.extend(crate::theme::wrap_indented(
+                &theme.detail(Span::styled(text, theme.dim())),
+                inner.width,
+                4,
+            ));
         }
     }
     let first = (selected + 1).saturating_sub(usize::from(inner.height));
