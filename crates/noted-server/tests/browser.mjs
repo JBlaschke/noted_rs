@@ -1640,6 +1640,70 @@ for (const scheme of SCHEMES) {
   });
 }
 
+// ================================================================ the board
+const card = id => q(`[data-card="${id}"]`);
+const body = column => q(`[data-column="${column}"]`);
+const closedHalf = column => q(`details[data-closed="${column}"]`);
+const columnOf = (t, id) => t.js(`${card(id)}?.closest('[data-column]')?.dataset.column ?? (${card(id)}?.closest('details[data-closed]')?.dataset.closed ?? null)`);
+const closedColumnOf = (t, id) => t.js(`${card(id)}?.closest('details[data-closed]')?.dataset.closed ?? null`);
+const order = (t, column) => t.js(`${qa(`[data-column="${column}"] > [data-card]`)}.map(c => c.dataset.card)`);
+const cardPoint = async (t, id, fy = 0) => {
+  await t.reveal(card(id));
+  return t.js(`(() => { const r = ${card(id)}.getBoundingClientRect(); return {x: r.x + 8, y: r.y + 8 + ${fy} * r.height}; })()`);
+};
+async function boardTab(t) {
+  await t.go('/board');
+  await t.until(`${q('[data-live=board]')} != null && ${qa('[data-card]')}.length > 0`, 'the board');
+}
+const cardPosts = t => t.requests.filter(r => r.method === 'POST' && /^\/items\/[^/]+\/card$/.test(r.path));
+const undoButton = `${qa('[data-move-message] button')}.find(b => /undo/i.test(b.textContent))`;
+
+const endOf = (t, column) => t.js(`(() => { const cards = ${qa(`[data-column="${column}"] > [data-card]`)}; const last = cards.at(-1).getBoundingClientRect(); return {x: last.x + last.width / 2, y: last.bottom - 6}; })()`);
+const topOf = (t, id) => t.js(`(() => { const r = ${card(id)}.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + 6}; })()`);
+const settle = (t, fn, what) => eventually(fn, what, 6000).catch(() => false);
+
+for (const width of [1280, 768]) {
+  await check(`board.drag-across-columns-and-within-a-column.${width}px`, async () => {
+    const t = await openTab({origin: origins.board, width, label: 'drag'});
+    await boardTab(t);
+    const bad = collect();
+    const start = await order(t, 'doing');
+    bad.ok(start.includes(T3) && start.includes(T1), `the fixture has T1 and T3 in "doing": ${j(start)}`);
+    const home = await columnOf(t, T2);
+    const away = home === 'doing' ? 'blocked' : 'doing';
+    // Across columns: T2 to the end of another column; Undo puts it back; then the drop again.
+    await t.reveal(body(away));
+    await t.drag(await cardPoint(t, T2), await endOf(t, away));
+    await settle(t, async () => (await columnOf(t, T2)) === away, `T2 in ${away}`);
+    bad.eq(await columnOf(t, T2), away, 'T2 after the drop');
+    bad.eq(cardPosts(t).at(-1)?.path, `/items/${T2}/card`, 'the drop posts to the card form action');
+    await settle(t, () => t.js(`!!${undoButton}`), 'an Undo button in the message');
+    bad.ok(await t.js(`!!${undoButton}`), 'the message offers Undo');
+    if (await t.js(`!!${undoButton}`)) {
+      await t.click(undoButton);
+      await settle(t, async () => (await columnOf(t, T2)) === home, `T2 back in ${home}`);
+    }
+    bad.eq(await columnOf(t, T2), home, 'T2 after Undo');
+    await boardTab(t);
+    bad.eq(await columnOf(t, T2), home, 'T2 after Undo and a reload');
+    await t.reveal(body(away));
+    await t.drag(await cardPoint(t, T2), await endOf(t, away));
+    await settle(t, async () => (await columnOf(t, T2)) === away, `T2 in ${away} again`);
+    await boardTab(t);
+    bad.eq(await columnOf(t, T2), away, 'T2 after the second drop and a reload');
+    // Within a column: the last card of "doing" to the top.
+    const o = await order(t, 'doing');
+    const mover = o.at(-1);
+    await t.reveal(card(o[0]));
+    await t.drag(await cardPoint(t, mover), await topOf(t, o[0]));
+    await settle(t, async () => (await order(t, 'doing'))[0] === mover, 'the card is first');
+    bad.eq((await order(t, 'doing'))[0], mover, `the card dragged to the top of its column (before: ${j(o)})`);
+    await boardTab(t);
+    bad.eq(await order(t, 'doing'), [mover, ...o.slice(0, -1)], 'the order after a reload');
+    bad.done();
+  });
+}
+
   // ------------------------------------------------------------ summary and teardown
   clearTimeout(watchdog);
   for (const t of [...allTabs]) await t.close();
