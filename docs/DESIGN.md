@@ -5648,7 +5648,7 @@ as a form post without JavaScript.
     kept choice wins over the default. Without `localStorage` the defaults hold and the
     switches act on the page only.
   * **Mount.** With the editor on, the glue loads `/static/editor.js` once (a `<script src>` it
-    adds) and calls `NotedEditor.mount(textarea, {vim, onSave, onQuit})`. The bundle hides the
+    adds) and calls `NotedEditor.mount(textarea, {vim, insert, onSave, onQuit})`. The bundle hides the
     textarea, puts a host element after it, attaches an open shadow root and mounts CodeMirror
     in it with its styles as an adopted `CSSStyleSheet`, so that no `<style>` element and no
     style attribute needs the CSP to allow it. It returns `{setVim(on), destroy(), focus()}`.
@@ -5656,6 +5656,20 @@ as a form post without JavaScript.
     always submits what is shown and `app.js` sees a draft. Turning the editor off calls
     `destroy()`, shows the textarea with the same text and keeps the focus. When the bundle
     cannot be loaded or mounted, the textarea stays and the switch reads "Editor not loaded".
+    The mount takes over the textarea's text and its selection, and the focus when the textarea
+    or the "Editor" switch that asked for it holds it (never from another field or button).
+    `insert` (default `false`, used only with `vim`) starts the editor in vim Insert mode with
+    the carried selection kept, so that the first key typed replaces a selection and every key
+    continues at the caret as text; `Esc` then gives Normal mode as usual. The glue passes
+    `insert: true` exactly when the user typed into this textarea (a trusted `input` event)
+    since the current `configure` began waiting for the bundle and the textarea still holds the
+    focus at the mount: the text typed while the bundle loaded is thus never run as vim
+    commands. Without such typing (a textarea only focused or clicked, a mount asked for by the
+    "Editor" switch with the focus on that button, vim turned on later by the "Vim" switch) the
+    editor starts in Normal mode, the default of a vim editor; with vim off, `insert` has no
+    effect. The editor's undo history starts at the mount, so `u` never removes text typed
+    before it. A composition in progress at the mount is committed as typed by the focus move,
+    not lost or repeated.
   * **Look.** Markdown, fenced code in its language (the bundle's 18 languages and the aliases of
     §5.7, `md` included, CUDA as C++, the language taken from the info string by the rule of
     `Lang::from_info`, so `{python}` is Python as on the rendered page; others plain), the text

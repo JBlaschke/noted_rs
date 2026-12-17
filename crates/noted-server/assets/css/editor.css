@@ -1,1 +1,20 @@
-/* Stub of WP-101c: WP-118a fills in this file. */
+.editor-field { display: grid; gap: .5rem; min-width: 0; width: 100%; }
+.editor-field [hidden] { display: none; }
+.editor-field > label { align-content: start; }
+.editor-field textarea { width: 100%; max-height: 70vh; font: 14px/1.5 ui-monospace, monospace; }
+.editor-field textarea + div { min-width: 0; font-weight: normal; letter-spacing: normal; }
+.editor-field > [role=group]:not([hidden]) { display: flex; gap: .35rem; flex-wrap: wrap; }
+.editor-field button[aria-pressed=false] { background: var(--card); color: var(--fg); border-color: var(--line); }
+.editor-field button[aria-pressed=true] { text-decoration: underline; text-underline-offset: .2em; }
+.editor-field [data-editor-preview] { overflow: auto; max-height: 70vh; border: 1px solid var(--line);
+  border-radius: 6px; padding: .65rem; min-width: 0; }
+.editor-field [data-editor-preview] > :first-child { margin-top: 0; }
+.markdown :is(h1, h2, h3, h4, h5, h6) { color: var(--tok-heading); }
+.editor-field small { color: var(--muted); }
+.editor-field small:empty { display: none; }
+@media (pointer: coarse) { .editor-field textarea { font-size: 16px; } }
+@media (min-width: 900px) {
+  .item-editor:has([data-editor-preview]:not([hidden])) { max-width: none; }
+  .editor-field:has([data-editor-preview]:not([hidden])) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .editor-field > :is([role=group], small) { grid-column: 1 / -1; }
+}

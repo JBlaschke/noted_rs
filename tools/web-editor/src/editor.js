@@ -6,7 +6,7 @@ import {searchKeymap, highlightSelectionMatches} from '@codemirror/search';
 import {syntaxHighlighting, HighlightStyle} from '@codemirror/language';
 import {tags as t} from '@lezer/highlight';
 import {editorMarkdown} from './langs.js';
-import {handlers, vimExtension} from './vim.js';
+import {handlers, startInsert, vimExtension} from './vim.js';
 
 // Colours come from custom properties that the page stylesheet defines for light and dark.
 const highlight = HighlightStyle.define([
@@ -57,7 +57,7 @@ const theme = EditorView.theme({
 });
 
 /** Enhance one textarea. Its form stays the source of truth for submission and drafts. */
-export function mount(textarea, {vim, onSave, onQuit}) {
+export function mount(textarea, {vim, insert = false, onSave, onQuit}) {
   const host = document.createElement('div');
   const root = host.attachShadow({mode: 'open'});
   root.adoptedStyleSheets = [fieldSize];
@@ -95,6 +95,7 @@ export function mount(textarea, {vim, onSave, onQuit}) {
   }
   textarea.hidden = true;
   handlers.set(view, {onSave, onQuit});
+  if (vim && insert) startInsert(view);
   view.dom.addEventListener('keydown', event => {
     if (vim && event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); }
   });

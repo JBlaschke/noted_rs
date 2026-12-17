@@ -1,12 +1,15 @@
-// Stub of WP-101a: WP-118a implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
-
 use crate::{
     AppState,
     auth::{CsrfForm, SignedIn},
     pages::layout::{self, PageError},
+    render::{RenderCtx, page_budget, render_markdown},
 };
-use axum::{extract::State, response::Response};
+use axum::{
+    extract::{Query, State},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use noted_core::ops::{self, OpError};
 use serde::Deserialize;
 
 /// Submitted fields for preview.
@@ -28,20 +31,48 @@ pub struct PreviewForm {
 pub async fn preview(
     State(state): State<AppState>,
     _user: SignedIn,
-    _query: axum::extract::Query<PreviewQuery>,
-    _form: CsrfForm<PreviewForm>,
+    Query(query): Query<PreviewQuery>,
+    CsrfForm(form): CsrfForm<PreviewForm>,
 ) -> Result<Response, PageError> {
-    Ok(layout::not_implemented(
-        "Preview",
-        layout::Tab::Tree,
-        state.dashboard(),
-    ))
-}
-
-#[cfg(test)]
-mod tests {
-    #[tokio::test]
-    async fn preview_placeholders_use_native_session_and_csrf() {
-        crate::app::dashboard_forms::assert_placeholders(&[("POST", "/preview", "Preview")]).await;
-    }
+    let headers = [(header::CACHE_CONTROL, "no-store")];
+    let body = match layout::submitted_text(&form.body, form.escaped_body) {
+        Ok(body) => body,
+        Err(error) => {
+            return Ok((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                headers,
+                maud::html! { p { (error) } },
+            )
+                .into_response());
+        }
+    };
+    state
+        .blocking(move |store, index| {
+            let resources = match query.item.and_then(|id| id.parse().ok()) {
+                Some(id) => match ops::load_item(store, &id) {
+                    Ok((item, _)) => item.resources,
+                    Err(OpError::NotFound(_)) => Vec::new(),
+                    Err(error) => return Err(error.into()),
+                },
+                None => Vec::new(),
+            };
+            // HTML parsing drops literal NUL. Display it as a replacement character;
+            // the textarea and the store retain the lossless form representation.
+            let body = if body.contains('\0') {
+                body.replace('\0', "�")
+            } else {
+                body
+            };
+            let ctx = RenderCtx {
+                index,
+                resources: &resources,
+                budget: &page_budget().into(),
+            };
+            Ok((
+                headers,
+                maud::Html::from_already_escaped(render_markdown(&body, &ctx)),
+            )
+                .into_response())
+        })
+        .await
 }
