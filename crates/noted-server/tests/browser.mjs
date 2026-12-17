@@ -651,7 +651,8 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
     return result.value;
   };
   t.until = (expression, what, ms) => eventually(() => t.js(expression), what ?? expression, ms);
-  t.frames = () => t.js('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+  t.noScript = !script;
+  t.frames = () => t.noScript ? Promise.resolve() : t.js('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
   t.status = () => t.js(`performance.getEntriesByType('navigation')[0]?.responseStatus`);
   t.page = () => t.js('location.pathname + location.search');
   t.enableScript = async on => send('Emulation.setScriptExecutionDisabled', {value: !on});
@@ -1443,6 +1444,198 @@ for (const [width, touch] of [[1280, false], [390, true]]) {
     bad.ok((await t.js(`${textareaOf()}.value`)).includes('Before\\0after'), 'the editor shows the NUL as \\0');
     const post = t.requests.filter(r => r.method === 'POST' && r.path.startsWith('/preview')).at(-1);
     bad.ok(new URLSearchParams(post?.body ?? '').get('escaped_body') === 'true', `the preview request carries escaped_body=true: ${post?.body?.slice(0, 80)}`);
+    bad.done();
+  });
+}
+
+// ================================================================ the live preview
+const previewPosts = t => t.requests.filter(r => r.method === 'POST' && r.path.startsWith('/preview'));
+const previewBox = q('[data-editor-preview]');
+const previewText = t => t.js(`${previewBox}?.textContent ?? ''`);
+async function previewPage(t, {rich = 'on', vim = 'off', preview = 'on', path = `/items/${N2}/edit`} = {}) {
+  await t.go('/board');
+  await setPrefs(t, {rich, vim, preview});
+  await t.go(path);
+  await t.until(`${switchesOf()} != null`, 'the glue added the switches');
+  if (rich === 'on') await t.until(mounted(), 'the editor mounted');
+  await t.frames();
+}
+const writeSurface = i => `(${mounted(i)} ? ${cmScroller(i)} : ${textareaOf(i)})`;
+
+for (const [width, touch] of [[1280, false], [390, true]]) {
+  await check(`preview.request-on-open-and-after-typing.${width}px.${variant(touch)}`, async () => {
+    const t = await openTab({origin: origins.preview, width, touch, label: 'preview requests'});
+    await previewPage(t);
+    await eventually(() => previewPosts(t).length >= 1, 'a preview request when the page opens');
+    const opened = previewPosts(t).length;
+    const first = previewPosts(t)[0];
+    const bad = collect();
+    bad.eq(first.path, `/preview?item=${N2}`, 'the preview URL is the textarea\'s data-preview');
+    bad.ok(new URLSearchParams(first.body ?? '').has('csrf') && new URLSearchParams(first.body ?? '').has('body'), `the request carries csrf and body: ${first.body?.slice(0, 60)}`);
+    bad.ok(!new URLSearchParams(first.body ?? '').has('escaped_body'), 'no escaped_body for an item body');
+    await focusEditor(t); await t.selectAll();
+    await t.type('Plain typed-marker-word');
+    await eventually(() => previewPosts(t).slice(opened).some(r => new URLSearchParams(r.body ?? '').get('body')?.includes('typed-marker-word')), 'a request after typing');
+    if (width < 900) await t.click(paneBtn('Preview'));
+    await t.until(`${previewBox}.textContent.includes('typed-marker-word')`, 'the answer shows in the preview').catch(async e => { throw Error(`${e.message}: posts ${j(previewPosts(t).map(r => r.body?.slice(0, 200)))}; preview ${j((await previewText(t)).slice(0, 200))}; hidden ${await t.js(`${previewBox}.hidden`)}; problems ${j(t.problems)}`); });
+    bad.ok(!(await t.js(`${previewBox}.hidden`)), 'the preview region is shown');
+    bad.done();
+  });
+}
+await check('preview.none-with-the-preview-off', async () => {
+  const t = await openTab({origin: origins.preview, width: 1280, label: 'preview off'});
+  await previewPage(t, {preview: 'off'});
+  await focusEditor(t); await t.selectAll();
+  await t.type('Plain nothing-should-be-posted');
+  // Absence needs a bound: the debounce is 250 ms, so 1 s is four times that.
+  await delay(1000);
+  const bad = collect();
+  bad.eq(previewPosts(t).length, 0, 'preview requests with the preview off');
+  bad.ok(await t.js(`${previewBox}.hidden`), 'the preview region is hidden');
+  // Turning it on posts the current text, once.
+  await t.click(switchBtn('Preview'));
+  await eventually(() => previewPosts(t).length >= 1, 'a request when the preview is turned on');
+  await t.until(`${previewBox}.textContent.includes('nothing-should-be-posted')`);
+  bad.done();
+});
+await check('preview.late-answer-is-dropped', async () => {
+  const t = await openTab({origin: origins.preview, width: 1280, label: 'late answer'});
+  await previewPage(t);
+  await eventually(() => previewPosts(t).length >= 1, 'the first request');
+  const rule = await t.hold('/preview*', 'Response');
+  await focusEditor(t); await t.selectAll();
+  await t.type('Plain first-version');
+  const one = await t.next('/preview');
+  await t.type(' second-version');
+  const two = await t.next('/preview');
+  await t.pass(two).catch(() => {});
+  await t.until(`${previewBox}.textContent.includes('second-version')`, 'the answer to the last request shows');
+  await t.pass(one).catch(() => {});
+  await t.unhold(rule);
+  await t.frames();
+  const bad = collect();
+  const text = await previewText(t);
+  bad.ok(text.includes('second-version'), 'the preview still shows the last version');
+  bad.ok(!(text.includes('first-version') && !text.includes('second-version')), 'the late answer replaced the preview');
+  // A request answered after the switch is turned off is dropped too.
+  const rule2 = await t.hold('/preview*', 'Response');
+  await t.type(' third-version');
+  const three = await t.next('/preview');
+  await t.click(switchBtn('Preview'));
+  await t.until(`${switchBtn('Preview')}.getAttribute('aria-pressed') === 'false'`);
+  await t.pass(three).catch(() => {});
+  await t.unhold(rule2);
+  await t.frames();
+  bad.ok(await t.js(`${previewBox}.hidden`), 'the region is hidden with the preview off');
+  bad.ok(!(await previewText(t)).includes('third-version'), 'an answer that came after the switch was turned off shows');
+  bad.done();
+});
+await check('preview.failed-request-keeps-the-last-and-says-so', async () => {
+  const t = await openTab({origin: origins.preview, width: 1280, label: 'failed preview'});
+  await previewPage(t);
+  await t.until(`${previewBox}.textContent.trim().length > 0`, 'the first preview');
+  const before = await previewText(t);
+  const rule = await t.hold('/preview*');
+  await focusEditor(t); await t.selectAll();
+  await t.type('Plain will-fail');
+  await t.failRequest(await t.next('/preview'));
+  await t.unhold(rule);
+  await t.until(`(${previewBox}.parentElement.querySelector('[role=status]')?.textContent ?? '').includes('Preview not updated')`, 'the status "Preview not updated"');
+  assert.equal(await previewText(t), before, 'the last preview stays');
+});
+
+// scroll in proportion
+const longText = Array.from({length: 400}, (_, i) => `Line ${i + 1} of the long text`).join('\n\n');
+const fraction = el => `(() => { const e = ${el}; return e.scrollTop / Math.max(1, e.scrollHeight - e.clientHeight); })()`;
+async function fill(t) {
+  await focusEditor(t); await t.selectAll(); await t.insert(longText);
+  await t.until(`${previewBox}.textContent.includes('Line 400')`, 'the long text is previewed');
+  await t.frames();
+}
+for (const scheme of SCHEMES) {
+  await check(`preview.scroll-in-proportion.desktop.${scheme}`, async () => {
+    const t = await openTab({origin: origins.preview, width: 1280, scheme, label: 'scroll desktop'});
+    await previewPage(t);
+    await fill(t);
+    await t.key('ArrowUp', {mods: COMMAND, commands: ['moveToBeginningOfDocument']});
+    await t.until(`${fraction(writeSurface(0))} < 0.01`, 'the text is at its top');
+    const box = await t.rect(writeSurface(0));
+    assert.ok(await t.js(`${writeSurface(0)}.scrollHeight > ${writeSurface(0)}.clientHeight + 50`), 'the text scrolls in the editor');
+    const bad = collect();
+    for (const dy of [900, 700, -500]) {
+      await t.scroll(box.x + box.w / 2, box.y + box.h / 2, dy);
+      await t.frames();
+      const w = await t.js(fraction(writeSurface(0))), p = await t.js(fraction(previewBox));
+      bad.ok(Math.abs(w - p) <= 0.02, `after a wheel of ${dy}: the text is at ${w.toFixed(3)}, the preview at ${p.toFixed(3)}`);
+    }
+    bad.done();
+  });
+}
+for (const [rich, touch] of [['off', true], ['on', true], ['off', false]]) {
+  await check(`preview.scroll-opens-at-the-same-proportion.320px.${variant(touch)}.editor-${rich}`, async () => {
+    const t = await openTab({origin: origins.preview, width: 320, touch, label: 'scroll phone'});
+    await previewPage(t, {rich});
+    await focusEditor(t); await t.selectAll(); await t.insert(longText);
+    await t.until(`${previewBox}.textContent.includes('Line 400')`, 'previewed');
+    await t.key('ArrowUp', {mods: COMMAND, commands: ['moveToBeginningOfDocument']});
+    await t.until(`${fraction(writeSurface(0))} < 0.01`, 'the text is at its top');
+    const box = await t.rect(writeSurface(0));
+    const range = await t.js(`${writeSurface(0)}.scrollHeight - ${writeSurface(0)}.clientHeight`);
+    await t.scroll(box.x + box.w / 2, box.y + Math.min(box.h / 2, 200), Math.round(range * 0.72));
+    const w = await t.js(fraction(writeSurface(0)));
+    const bad = collect();
+    bad.ok(w > 0.2 && w < 0.98, `the gesture scrolled the text to a useful position (${w.toFixed(3)})`);
+    await t.click(paneBtn('Preview'));
+    await t.until(`${previewBox}.checkVisibility()`, 'the Preview pane opens');
+    await t.frames();
+    const p = await t.js(fraction(previewBox));
+    bad.ok(Math.abs(w - p) <= 0.02, `the text was at ${w.toFixed(3)}; the preview opened at ${p.toFixed(3)}`);
+    bad.done();
+  });
+}
+
+// the plain Preview button without JavaScript
+await check('preview.plain-button-without-javascript', async () => {
+  const t = await openTab({origin: origins.preview, width: 390, touch: true, script: false, label: 'plain preview'});
+  await t.go(`/items/${N2}/edit`);
+  assert.equal(await t.js(`${q('form[data-draft]')}.querySelectorAll('[role=group]').length`), 0, 'no glue ran');
+  const hashBefore = await t.js(`${q('form[data-draft] input[name=hash]')}.value`);
+  await t.click(textareaOf()); await t.selectAll(); await t.type('**Bold** and <script>alert(1)</script> *draft*');
+  await t.submitted(() => t.click(`${qa('form[data-draft] button')}.find(b => b.value === 'preview')`), 'the Preview button', 200);
+  const bad = collect();
+  const html = await t.js(`document.querySelector('main').innerHTML`);
+  bad.ok(/<strong>Bold<\/strong>/.test(html), 'the preview renders the Markdown');
+  bad.ok(await t.js(`!document.querySelector('main script')`), 'raw HTML in the text is not live markup in the preview');
+  bad.eq(await t.js(`${textareaOf()}.value`), '**Bold** and <script>alert(1)</script> *draft*', 'the typed text is in the textarea again');
+  bad.eq(await t.js(`${q('form[data-draft] input[name=hash]')}.value`), hashBefore, 'the form keeps the version it showed');
+  bad.ok(await t.js(`!!${qa('form[data-draft] button')}.find(b => b.textContent.trim() === 'Save')`), 'Save is still there');
+  bad.done();
+});
+
+// ================================================================ token colours, editor against preview
+const tokenDoc = '# Heading\n\n```rust\n// a comment\nfn main() {\n    let s = "text";\n    let n = 42;\n}\n```\n';
+for (const scheme of SCHEMES) {
+  await check(`tokens.editor-equals-preview.${scheme}`, async () => {
+    const t = await openTab({origin: origins.preview, width: 1280, scheme, label: 'tokens'});
+    await previewPage(t);
+    await focusEditor(t); await t.selectAll(); await t.insert(tokenDoc);
+    await t.until(`${previewBox}.querySelector('pre code') && ${previewBox}.textContent.includes('fn')`, 'the fence is previewed');
+    await t.frames();
+    const colours = await t.js(`(() => {
+      const root = ${cmRoot()}, box = ${previewBox};
+      const inEditor = text => { const s = [...root.querySelectorAll('.cm-line span, .cm-line')].filter(e => (e.textContent === text || (text === 'Heading' && e.textContent.endsWith('Heading'))) && !e.querySelector('span')).pop(); return s && getComputedStyle(s).color; };
+      const inPreview = (sel, text) => { const s = [...box.querySelectorAll(sel)].find(e => e.textContent === text && !e.querySelector('span')) ; return s && getComputedStyle(s).color; };
+      return {keyword: [inEditor('fn'), inPreview('pre code span', 'fn')],
+        string: [inEditor('"text"'), inPreview('pre code span', '"text"')],
+        comment: [inEditor('// a comment'), inPreview('pre code span', '// a comment')],
+        number: [inEditor('42'), inPreview('pre code span', '42')],
+        heading: [inEditor('Heading'), inPreview('h1', 'Heading')]};
+    })()`);
+    const bad = collect();
+    for (const [kind, [e, p]] of Object.entries(colours)) {
+      bad.ok(e && p && e === p, `${kind}: the editor has ${e}, the preview ${p}`);
+    }
+    await t.shot(`tokens-${scheme}`);
     bad.done();
   });
 }
