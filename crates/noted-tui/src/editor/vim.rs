@@ -282,9 +282,10 @@ impl Editor {
                 }
             }
         } else {
-            let before = (self.cursor, self.buffer.revision());
+            // Home and End can change where the next vertical move lands without moving a byte.
+            let before = (self.cursor, self.wanted, self.buffer.revision());
             self.insert_key(key, page);
-            if (self.cursor, self.buffer.revision()) != before
+            if (self.cursor, self.wanted, self.buffer.revision()) != before
                 && let Some((recipe, _)) = &mut self.modal.inserting
             {
                 recipe.insert.push(Input::Key(key));

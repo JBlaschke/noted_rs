@@ -848,6 +848,29 @@ mod tests {
     }
 
     #[test]
+    fn dot_keeps_insert_moves_that_only_change_the_wanted_column() {
+        table(
+            true,
+            &[
+                (
+                    "|abcde\n\nABCDE",
+                    "3li<Down><Home><Down>X<Esc>u.",
+                    "abcde\n\n|XABCDE",
+                    N,
+                    "",
+                ),
+                (
+                    "|abcd\nx\nABCDE",
+                    "2li<Down><End><Down>X<Esc>u.",
+                    "abcd\nx\nABCDE|X",
+                    N,
+                    "",
+                ),
+            ],
+        );
+    }
+
+    #[test]
     fn insert_repeat_records_only_effective_keys() {
         table(
             true,
