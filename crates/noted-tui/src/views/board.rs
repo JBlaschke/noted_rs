@@ -16,7 +16,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
+    widgets::Paragraph,
 };
 const VIEW: ViewId = ViewId::Board;
 #[derive(Clone, Debug)]
@@ -27,6 +27,28 @@ enum Pending {
     Labels(ItemId, Expect, Vec<String>),
     Move(OpRequest, Vec<Option<String>>, Origin),
 }
+/// A submitted text prompt retains the observation it was editing on failure.
+#[derive(Clone, Debug)]
+pub(super) struct Draft<T> {
+    pub(super) pending: T,
+    pub(super) prompt: Prompt,
+}
+
+impl Pending {
+    fn draft(&self, text: &str) -> Option<Draft<Self>> {
+        let (tag, title) = match self {
+            Self::Color(..) => ("color", "label colour"),
+            Self::Add(..) => ("column", "column label"),
+            Self::Labels(..) => ("labels", "labels"),
+            _ => return None,
+        };
+        Some(Draft {
+            pending: self.clone(),
+            prompt: Prompt::line(VIEW, tag, title, text),
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Origin {
     column: Option<String>,
@@ -47,6 +69,8 @@ pub struct BoardState {
     selected: Option<ItemId>,
     unfolded: bool,
     pending: Option<Pending>,
+    submitted: Vec<(OpRequest, Draft<Pending>)>,
+    failed: Option<Draft<Pending>>,
     moving: Option<Origin>,
     undo: Option<Receipt>,
     tick: Option<(ItemId, Hash)>,
@@ -154,10 +178,15 @@ pub fn offers(s: &State, a: Action) -> bool {
 }
 /// Handles board navigation, prompt answers and versioned operation receipts.
 pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
-    match msg {
+    let effects = match msg {
         Msg::Key(key) => act(s, keymap::action(VIEW, *key)?),
         Msg::PromptDone { owner, answer, .. } if *owner == VIEW => {
-            let req = match (s.board.pending.take()?, answer) {
+            let pending = s.board.pending.take()?;
+            let draft = match answer {
+                Answer::Text(text) => pending.draft(text),
+                _ => None,
+            };
+            let req = match (pending, answer) {
                 (Pending::Confirm(req), Answer::Yes) => req,
                 (Pending::Move(mut req, choices, origin), Answer::Choice(i)) => {
                     if let OpRequest::MoveCard { column, .. } = &mut req {
@@ -179,6 +208,10 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                             Ok(color) => Some(color),
                             Err(e) => {
                                 s.shared.message = Some(Message::error(format!("{e}")));
+                                if let Some(draft) = draft {
+                                    s.board.pending = Some(draft.pending);
+                                    s.prompt = Some(draft.prompt);
+                                }
                                 return Some(vec![]);
                             }
                         }
@@ -196,6 +229,9 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 }
                 _ => return None,
             };
+            if let Some(draft) = draft {
+                s.board.submitted.push((req.clone(), draft));
+            }
             Some(vec![op(req)])
         }
         Msg::ItemLoaded(reply) if s.board.tick.is_some_and(|(id, _)| id == reply.id) => {
@@ -218,10 +254,28 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         }
         Msg::OpDone(done) => {
             s.board.undo = None;
-            if let OpRequest::MoveCard { id, column, .. } = &done.request
+            if done.owner == VIEW
+                && let Some(i) = s
+                    .board
+                    .submitted
+                    .iter()
+                    .position(|(req, _)| req == &done.request)
+            {
+                let (_, draft) = s.board.submitted.remove(i);
+                if done.result.is_err() {
+                    s.board.failed = Some(draft);
+                }
+            }
+            if let OpRequest::MoveCard {
+                id, column, slot, ..
+            } = &done.request
                 && done.owner == VIEW
             {
-                let origin = s.board.moving.take();
+                let origin = if matches!(slot, CardSlot::Rank(_)) {
+                    None
+                } else {
+                    s.board.moving.take()
+                };
                 if let Ok(ok) = &done.result {
                     s.board.column = column.clone();
                     s.board.selected = Some(*id);
@@ -248,7 +302,15 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             None
         }
         _ => None,
+    };
+    if s.view == VIEW
+        && s.prompt.is_none()
+        && let Some(draft) = s.board.failed.take()
+    {
+        s.board.pending = Some(draft.pending);
+        s.prompt = Some(draft.prompt);
     }
+    effects
 }
 fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
     use Action::*;
@@ -436,14 +498,13 @@ pub fn draw(s: &State, f: &mut Frame, area: Rect) {
     let cols = columns(s);
     if cols.is_empty() {
         let inner = Panel::new("Board", None, true).draw(theme, f, area);
-        f.render_widget(
-            Paragraph::new(format!(
+        theme.empty(
+            f,
+            inner,
+            &format!(
                 "No board columns yet{}I sets up todo, doing, blocked and done",
                 theme.separator()
-            ))
-            .style(theme.dim())
-            .wrap(Wrap { trim: true }),
-            inner,
+            ),
         );
         return;
     }

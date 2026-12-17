@@ -52,6 +52,7 @@ pub struct TodosState {
     ticks: BTreeMap<ItemId, Tick>,
     status_lookup: Option<(ItemId, Hash)>,
     pending: Option<Pending>,
+    failed: Option<super::board::Draft<Pending>>,
 }
 impl TodosState {
     pub(crate) fn tab(&self) -> TodoView {
@@ -81,7 +82,7 @@ fn stage_op(id: ItemId, hash: Hash, stage: String, status: StageStatus) -> Effec
 
 /// Handles table keys, guarded stage loads and prompt answers.
 pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
-    match msg {
+    let effects = match msg {
         Msg::Key(key) => act(state, keymap::action(VIEW, *key)?),
         Msg::Reloaded(_) => {
             let rows = state.shared.index.todos(&state.todos.filter);
@@ -102,6 +103,18 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         }
         Msg::ItemLoaded(reply) => stage_loaded(state, reply),
         Msg::OpDone(done) if done.owner == VIEW && done.result.is_err() => {
+            if let OpRequest::Update {
+                id,
+                expect: Expect::Hash(hash),
+                patch,
+            } = &done.request
+                && let Some(text) = &patch.title
+            {
+                state.todos.failed = Some(super::board::Draft {
+                    pending: Pending::Rename(*id, *hash),
+                    prompt: Prompt::line(VIEW, "rename", "rename todo", text),
+                });
+            }
             if let OpRequest::SetStage {
                 id,
                 expect: Expect::Hash(hash),
@@ -160,7 +173,15 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             Some(vec![effect])
         }
         _ => None,
+    };
+    if state.view == VIEW
+        && state.prompt.is_none()
+        && let Some(draft) = state.todos.failed.take()
+    {
+        state.todos.pending = Some(draft.pending);
+        state.prompt = Some(draft.prompt);
     }
+    effects
 }
 
 fn stage_loaded(state: &mut State, reply: &ItemLoaded) -> Option<Vec<Effect>> {

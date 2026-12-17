@@ -390,3 +390,183 @@ fn no_rank_surfaces_the_actual_neighbour_and_does_not_write() {
         Some(&format!("no place above {anchor}")),
     );
 }
+
+#[test]
+fn item_operations_in_both_views_use_only_the_observation_and_keep_text() {
+    let id = "01M8RQKSEG0000000000000002".parse().unwrap();
+    for (view, actions) in [
+        (ViewId::Board, &["#", "Space", "c"][..]),
+        (ViewId::Todos, &["r", "d", "s", "Space"][..]),
+    ] {
+        for &action in actions {
+            for stale in [false, true] {
+                let (mut s, store, _d) = common::fixture("store-v12");
+                if view == ViewId::Board {
+                    board(&mut s, &["l", "l"])
+                } else {
+                    app::update(&mut s, Msg::Go(view));
+                    key(&mut s, "#");
+                    reply(&mut s, Answer::Text("hpc".into()));
+                }
+                // Both views select the same observed row; exercise a stale reply after the prompt opened.
+                let copied = key(&mut s, "y");
+                assert_eq!(copied, [Effect::Copy(format!("noted:{id}"))]);
+                let observed = s.shared.index.clone();
+                let hash = observed.get(&id).unwrap().hash;
+                let before = store.preview_snapshot().unwrap();
+                let mut effects = key(&mut s, action);
+                if matches!(action, "s" | "Space") {
+                    assert_eq!(effects, [Effect::LoadItem(id)]);
+                    let detail = app::perform(&store, "fixture", &effects[0]).unwrap();
+                    effects = app::update(&mut s, detail);
+                }
+                assert_eq!(store.preview_snapshot().unwrap(), before);
+                if stale {
+                    ops::update_item(
+                        &store,
+                        &id,
+                        ops::ItemPatch {
+                            title: Some("outside".into()),
+                            ..Default::default()
+                        },
+                        Expect::Hash(hash),
+                        "outside",
+                    )
+                    .unwrap();
+                    app::update(
+                        &mut s,
+                        Msg::Reloaded(Box::new(app::snapshot(&store).unwrap())),
+                    );
+                }
+                let version = store.preview_snapshot().unwrap();
+                let answer = match action {
+                    "#" => Some(Answer::Text("doing research".into())),
+                    "r" => Some(Answer::Text("revised".into())),
+                    "d" | "c" => Some(Answer::Yes),
+                    "s" => Some(Answer::Choice(
+                        noted_core::StageStatus::ALL
+                            .iter()
+                            .position(|v| *v == noted_core::StageStatus::Done)
+                            .unwrap(),
+                    )),
+                    _ => None,
+                };
+                if let Some(a) = answer {
+                    effects = reply(&mut s, a)
+                }
+                match request(&effects) {
+                    OpRequest::Update {
+                        id: target,
+                        expect,
+                        patch,
+                    } => {
+                        assert_eq!(patch.title.as_deref(), Some("revised"));
+                        assert_eq!((*target, *expect), (id, Expect::Hash(hash)))
+                    }
+                    OpRequest::SetLabels {
+                        id: target,
+                        expect,
+                        add,
+                        remove,
+                    } => {
+                        assert_eq!(add, &["research"]);
+                        assert_eq!(remove, &["hpc"]);
+                        assert_eq!((*target, *expect), (id, Expect::Hash(hash)))
+                    }
+                    OpRequest::Delete {
+                        id: target,
+                        observed: seen,
+                        ..
+                    } => {
+                        assert!(Arc::ptr_eq(&observed, &seen.0));
+                        assert_eq!(target, &id)
+                    }
+                    OpRequest::SetCancelled {
+                        id: target,
+                        expect,
+                        cancelled,
+                    } => {
+                        assert!(*cancelled);
+                        assert_eq!((*target, *expect), (id, Expect::Hash(hash)))
+                    }
+                    OpRequest::SetStage {
+                        id: target,
+                        expect,
+                        status,
+                        ..
+                    } => {
+                        assert_eq!(*status, noted_core::StageStatus::Done);
+                        assert_eq!((*target, *expect), (id, Expect::Hash(hash)))
+                    }
+                    req => panic!("unexpected {req:?}"),
+                }
+                assert_eq!(version, store.preview_snapshot().unwrap());
+                let mut paths = vec![DocPath::item(&id)];
+                if action != "r" {
+                    paths.push(DocPath::events(&id))
+                }
+                if stale {
+                    paths.clear()
+                }
+                apply(&mut s, &store, &effects, &paths, stale.then_some("changed"));
+                if stale && matches!(action, "r" | "#") {
+                    let PromptKind::Line { text, .. } = &s.prompt.as_ref().unwrap().kind else {
+                        panic!()
+                    };
+                    assert_eq!(
+                        text,
+                        if action == "r" {
+                            "revised"
+                        } else {
+                            "doing research"
+                        }
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn confirmations_cancel_without_mutation_and_empty_board_init_sets_default_columns() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    let before = store.preview_snapshot().unwrap();
+    board(&mut s, &["l"]);
+    for a in ["I", "D", "c"] {
+        assert!(key(&mut s, a).is_empty());
+        assert!(s.prompt.is_some());
+        assert!(key(&mut s, "n").is_empty());
+        assert!(s.prompt.is_none());
+    }
+    app::update(&mut s, Msg::Go(ViewId::Todos));
+    for a in ["c", "d"] {
+        key(&mut s, a);
+        assert!(s.prompt.is_some());
+        assert!(key(&mut s, "n").is_empty());
+    }
+    assert_eq!(before, store.preview_snapshot().unwrap());
+    let (mut s, store, _d) = common::fixture("store-basic");
+    board(&mut s, &["I"]);
+    let e = key(&mut s, "y");
+    assert_eq!(
+        request(&e),
+        &OpRequest::BoardInit {
+            config: s.shared.config_hash
+        }
+    );
+    let mut paths = vec![DocPath::config()];
+    for entry in s.shared.index.entries() {
+        if entry
+            .todo
+            .as_ref()
+            .is_some_and(|t| t.state != noted_core::TodoState::Cancelled)
+        {
+            paths.extend([DocPath::item(&entry.id), DocPath::events(&entry.id)])
+        }
+    }
+    apply(&mut s, &store, &e, &paths, None);
+    assert_eq!(
+        s.shared.config.board.columns,
+        ["todo", "doing", "blocked", "done"]
+    );
+}
