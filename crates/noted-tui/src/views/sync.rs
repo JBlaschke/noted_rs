@@ -354,8 +354,13 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             .lines()
             .count()
             .saturating_sub(usize::from(area.height));
-        let scroll = u16::try_from(sync.scroll.min(last)).unwrap_or(u16::MAX);
-        frame.render_widget(Paragraph::new(text).scroll((scroll, sync.column)), area);
+        let rows: Vec<_> = text
+            .lines()
+            .skip(sync.scroll.min(last))
+            .take(usize::from(area.height))
+            .map(Line::raw)
+            .collect();
+        frame.render_widget(Paragraph::new(rows).scroll((0, sync.column)), area);
     } else {
         if empty_overview(sync, state.shared.sync) {
             theme.empty(frame, area, "No remote configured - Esc goes back");
@@ -541,5 +546,39 @@ pub fn offers(state: &State, action: Action) -> bool {
             sync.status.as_ref().is_some_and(|s| !s.parked.is_empty()) || !sync.recovery.is_empty()
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use noted_core::{DocPath, Hash};
+
+    #[test]
+    fn paging_a_long_parked_version_reaches_its_last_line() {
+        let mut state = State::default();
+        crate::update(&mut state, Msg::Go(ViewId::Sync));
+        state.shared.size = (40, 12);
+        let local = b"line\n".repeat(usize::from(u16::MAX));
+        let remote = b"last conflict line".to_vec();
+        state.sync.detail = Some(Box::new(ParkedContent {
+            meta: noted_sync::Parked {
+                id: "conflict".into(),
+                path: DocPath::config(),
+                at: Timestamp::UNIX_EPOCH,
+                base: None,
+                local: Hash::of(&local),
+                remote: Hash::of(&remote),
+                conflicts: vec![],
+            },
+            local,
+            remote,
+        }));
+        state.sync.scroll = usize::from(u16::MAX);
+        assert!(offers(&state, Action::PageDown));
+        assert!(!crate::app::render_to_string(&state, 40, 12).contains("last conflict line"));
+        handle_key(&mut state, keymap::press("PgDn").unwrap());
+        assert!(crate::app::render_to_string(&state, 40, 12).contains("last conflict line"));
+        assert!(!offers(&state, Action::PageDown));
     }
 }
