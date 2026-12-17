@@ -1,0 +1,64 @@
+---
+source: crates/noted-tui/tests/workflows.rs
+expression: "format!(\"{text}\\n\\n{styles}\")"
+---
+╭ Workflows 2 ─────────────────────────╮
+│ › New user account  onboarding  (3)  │
+│   Simple  simple  (1)                │
+│                                      │
+│                                      │
+│                                      │
+│                                      │
+│                                      │
+│                                      │
+╰──────────────────────────────────────╯
+enter stages · : commands · ? help
+noted  Cluster board  Workflows
+
+0:0..2 Cyan/Reset NONE "╭"
+0:2..11 Cyan/Reset BOLD "Workflows"
+0:11..13 Reset/Reset DIM " 2"
+0:13..40 Cyan/Reset NONE " ─────────────────────────╮"
+1:0..1 Cyan/Reset NONE "│"
+1:1..2 Reset/Reset NONE ""
+1:2..4 Cyan/Reset BOLD "›"
+1:4..20 Reset/Reset BOLD "New user account"
+1:20..37 Reset/Reset BOLD | DIM "  onboarding  (3)"
+1:37..39 Reset/Reset NONE ""
+1:39..40 Cyan/Reset NONE "│"
+2:0..1 Cyan/Reset NONE "│"
+2:1..2 Reset/Reset NONE ""
+2:2..4 Cyan/Reset NONE ""
+2:4..10 Reset/Reset NONE "Simple"
+2:10..23 Reset/Reset DIM "  simple  (1)"
+2:23..39 Reset/Reset NONE ""
+2:39..40 Cyan/Reset NONE "│"
+3:0..1 Cyan/Reset NONE "│"
+3:1..39 Reset/Reset NONE ""
+3:39..40 Cyan/Reset NONE "│"
+4:0..1 Cyan/Reset NONE "│"
+4:1..39 Reset/Reset NONE ""
+4:39..40 Cyan/Reset NONE "│"
+5:0..1 Cyan/Reset NONE "│"
+5:1..39 Reset/Reset NONE ""
+5:39..40 Cyan/Reset NONE "│"
+6:0..1 Cyan/Reset NONE "│"
+6:1..39 Reset/Reset NONE ""
+6:39..40 Cyan/Reset NONE "│"
+7:0..1 Cyan/Reset NONE "│"
+7:1..39 Reset/Reset NONE ""
+7:39..40 Cyan/Reset NONE "│"
+8:0..1 Cyan/Reset NONE "│"
+8:1..39 Reset/Reset NONE ""
+8:39..40 Cyan/Reset NONE "│"
+9:0..40 Cyan/Reset NONE "╰──────────────────────────────────────╯"
+10:0..5 Reset/Reset NONE "enter"
+10:5..15 Reset/Reset DIM " stages ·"
+10:15..16 Reset/Reset NONE ":"
+10:16..28 Reset/Reset DIM " commands ·"
+10:28..29 Reset/Reset NONE "?"
+10:29..34 Reset/Reset DIM " help"
+10:34..40 Reset/Reset NONE ""
+11:0..5 Cyan/Reset BOLD "noted"
+11:5..20 Reset/Reset DIM "  Cluster board"
+11:20..40 Reset/Reset NONE "  Workflows"

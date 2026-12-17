@@ -1,0 +1,57 @@
+---
+source: crates/noted-tui/tests/workflows.rs
+expression: "format!(\"{text}\\n\\n{styles}\")"
+---
+╭ New user account ────────────────────╮
+│ › 1. Request Okta PAM OPA            │
+│   └ Ask in the *okta-requests*       │
+│     channel.                         │
+│   2. Provision Slurm account ←       │
+│     Request Okta PAM OPA             │
+│   3. Send welcome mail ← Request     │
+│     Okta PAM OPA, Provision Slurm    │
+│     account                          │
+╰──────────────────────────────────────╯
+a add · r rename · : commands · ? help
+noted  Cluster board  Workflows
+
+0:0..2 Reset/Reset NONE "╭"
+0:2..18 Reset/Reset BOLD "New user account"
+0:18..40 Reset/Reset NONE " ────────────────────╮"
+1:0..2 Reset/Reset NONE "│"
+1:2..27 Reset/Reset BOLD "› 1. Request Okta PAM OPA"
+1:27..40 Reset/Reset NONE "            │"
+2:0..2 Reset/Reset NONE "│"
+2:2..32 Reset/Reset DIM "  └ Ask in the *okta-requests*"
+2:32..40 Reset/Reset NONE "       │"
+3:0..6 Reset/Reset NONE "│"
+3:6..14 Reset/Reset DIM "channel."
+3:14..40 Reset/Reset NONE "                         │"
+4:0..30 Reset/Reset NONE "│   2. Provision Slurm account"
+4:30..32 Reset/Reset DIM " ←"
+4:32..40 Reset/Reset NONE "       │"
+5:0..6 Reset/Reset NONE "│"
+5:6..26 Reset/Reset DIM "Request Okta PAM OPA"
+5:26..40 Reset/Reset NONE "             │"
+6:0..24 Reset/Reset NONE "│   3. Send welcome mail"
+6:24..34 Reset/Reset DIM " ← Request"
+6:34..40 Reset/Reset NONE "     │"
+7:0..6 Reset/Reset NONE "│"
+7:6..35 Reset/Reset DIM "Okta PAM OPA, Provision Slurm"
+7:35..40 Reset/Reset NONE "    │"
+8:0..6 Reset/Reset NONE "│"
+8:6..13 Reset/Reset DIM "account"
+8:13..40 Reset/Reset NONE "                          │"
+9:0..40 Reset/Reset NONE "╰──────────────────────────────────────╯"
+10:0..1 Reset/Reset NONE "a"
+10:1..8 Reset/Reset DIM " add ·"
+10:8..9 Reset/Reset NONE "r"
+10:9..19 Reset/Reset DIM " rename ·"
+10:19..20 Reset/Reset NONE ":"
+10:20..32 Reset/Reset DIM " commands ·"
+10:32..33 Reset/Reset NONE "?"
+10:33..38 Reset/Reset DIM " help"
+10:38..40 Reset/Reset NONE ""
+11:0..5 Reset/Reset BOLD "noted"
+11:5..20 Reset/Reset DIM "  Cluster board"
+11:20..40 Reset/Reset NONE "  Workflows"
