@@ -859,7 +859,7 @@ fn rows(
         }
         if links.parent.is_some()
             || links.child_count > 0
-            || todo.stages.iter().any(|s| !s.needs.is_empty())
+            || state.item.needs.iter().any(Option::is_some)
         {
             if let Some(layout) =
                 graph::layout(&todo.stages, links.parent.is_some(), links.child_count)

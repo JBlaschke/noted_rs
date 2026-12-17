@@ -42,7 +42,7 @@ pub fn draw_graph(
                 Node::Child(i) => relation("Child", links.children.get(i)?),
                 Node::Parent => relation("Parent", links.parent?),
                 Node::MoreChildren(n) => format!("+{n} more children"),
-                Node::Here => "Here".into(),
+                Node::Here => "This todo".into(),
                 Node::Bend(_) => if theme.ascii { "-" } else { "─" }.into(),
             };
             column.push(if matches!(node, Node::Bend(_)) {
