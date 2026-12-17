@@ -5,7 +5,7 @@
 
 use crate::pages::{
     layout::{escape_nuls, lf},
-    stages,
+    activity, stages,
 };
 use crate::render::{MarkdownPage, RenderCtx, render_markdown};
 use axum::http::StatusCode;
@@ -19,6 +19,7 @@ use noted_core::{
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::app::AppState;
 use crate::auth::{CsrfForm, SignedIn};
@@ -469,18 +470,10 @@ fn parent_select(index: &Index, selected: &str, exclude: Option<ItemId>) -> Html
     }
 }
 
-fn actions(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination: &str) -> Html {
+fn move_controls(index: &Index, item: &Item, hash: Hash, user: &SignedIn) -> Html {
     let path = format!("/items/{}", item.id);
-    let confirmations = [
-        ("subtree", DeleteMode::Subtree, "Delete subtree"),
-        (
-            "reparent",
-            DeleteMode::Reparent,
-            "Delete and reparent children",
-        ),
-    ];
+    let destination = item.parent.map(|id| id.to_string()).unwrap_or_default();
     html! {
-        section.item-actions data-item-actions {
             details data-protect-open { summary { "Move" }
             a href={"/tree/" (item.id)} { "Browse subtree" }
             @for (action, peer) in ["up", "down"].into_iter().zip(peers(index, item)) {
@@ -495,81 +488,80 @@ fn actions(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination:
             }
             form data-protect-focus method="post" action={(path) "/move"} {
                 (layout::version_fields(user, hash))
-                label { "New parent" (parent_select(index, destination, Some(item.id))) }
+                label { "New parent" (parent_select(index, &destination, Some(item.id))) }
                 button name="action" value="to" { "Move" }
             }
             }
-            @for (name, mode, caption) in confirmations {
+    }
+}
+
+fn delete_controls(index: &Index, item: &Item, hash: Hash, user: &SignedIn) -> Html {
+    html! {
+        section.item-actions data-item-actions { details data-protect-open { summary { "Delete" }
+            @for (name, mode, caption) in [("subtree", DeleteMode::Subtree, "Delete subtree"), ("reparent", DeleteMode::Reparent, "Delete and reparent children")] {
                 @let ids = affected(index, item.id, mode);
-                details data-protect-open {
-                    summary { (caption) }
+                section { h3 { (caption) }
                     p { "Affected items:" } (links(index, &ids))
-                    form method="post" action={(path) "/delete"} {
+                    form method="post" action={"/items/" (item.id) "/delete"} {
                         (layout::version_fields(user, hash))
                         input type="hidden" name="versions" value=(digest(index, &ids));
                         button.danger name="mode" value=(name) { "Confirm: " (caption) }
                     }
                 }
             }
-        }
+        } }
     }
 }
-fn resources(item: &Item, hash: Hash, user: &SignedIn, markdown: &MarkdownPage<'_>) -> Html {
-    html! {
+fn resources(store: &Store, item: &Item, hash: Hash, user: &SignedIn, markdown: &MarkdownPage<'_>) -> Result<Html, PageError> {
+    Ok(html! {
         section.card {
             h2 { "Resources" }
             ul.resources data-resource-list { @for (i, r) in item.resources.iter().enumerate() {
-                li {
+                li.card id={"resource-" (&r.id)} {
                     @if let Ok(url) = url::Url::parse(&r.url) && matches!(url.scheme(), "http" | "https") {
                         a href=(url.as_str()) { (r.title.as_deref().unwrap_or(&r.url)) }
+                        p.resource-meta { (url.host_str().unwrap_or_default()) }
                     } @else { (&r.url) }
                     @if let Some(note) = &r.note { div.markdown {
                         (Html::from_already_escaped(markdown.render(note, Some(&format!("resource:{i}")))))
                     } }
-                    @if let Some(archive) = r.archive { " " a href={"/blobs/" (archive)} { "archived copy" } }
-                    @else { form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/archive"} {
-                        (layout::version_fields(user, hash)) button.btn.secondary.small { "Archive link" }
+                    @if let Some(archive) = r.archive { p {
+                        a href={"/blobs/" (archive)} { "Archived copy" }
+                        @if let Some(at) = r.archived_at { " · " (layout::timestamp(at)) }
+                        @if let Some(meta) = store.blob_meta(&archive)? { " · " (meta.size) " bytes · " (meta.media_type) }
                     } }
+                    @else { p.resource-meta { "Not archived" } form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/archive"} {
+                        (layout::version_fields(user, hash)) button.btn.secondary.small { "Archive" }
+                    } }
+                    a href={"/items/" (item.id) "/resources/" (&r.id) "/note"} { "Edit note" }
                 }
             } }
-            details data-protect-open { summary { "Add resource" } (resource_form(user,item.id,hash,&ResourceForm::default())) }
+            details data-protect-open { summary { "Add link" } (resource_form(user,item.id,hash,&ResourceForm::default())) }
         }
-    }
+    })
 }
-fn activity(store: &Store, item: &Item) -> Result<Html, PageError> {
+fn activity(store: &Store, item: &Item, index: &Index, defs: &BTreeMap<String, noted_core::LabelDef>) -> Result<Html, PageError> {
     let events = store
         .read(&noted_core::DocPath::events(&item.id))?
         .map(|(b, _)| noted_core::events::parse(&b))
         .unwrap_or_default();
-    Ok(legacy_activity(events, item.todo.as_ref()))
+    Ok(activity::timeline(item, &events, index, defs, &jiff::ZonedDateTime::now()))
 }
 
-fn legacy_activity(
-    mut events: Vec<noted_core::events::Event>,
-    todo: Option<&noted_core::Todo>,
-) -> Html {
-    use noted_core::events::EventKind;
-    events.sort_by_key(|e| std::cmp::Reverse((e.at, e.id)));
-    let mut rows = Vec::new();
-    for e in events {
-        let description = match e.kind {
-            EventKind::Created => html! { "Created item" },
-            EventKind::Stage { stage, to, .. } => html! {
-                (todo.and_then(|t| t.stage(&stage)).map_or("Stage", |s| s.name.as_str())) ": " (layout::stage_words(to))
-            },
-            EventKind::State { to, .. } => html! { "Changed state to " (to) },
-            EventKind::Moved { .. } => html! { "Moved item" },
-            EventKind::Archived { .. } => html! { "Archived resource" },
-            EventKind::Labels { .. } => continue,
-            EventKind::Comment { text } => html! { (text) },
-        };
-        rows.push(html! { li { strong { (e.actor) } " · " (layout::timestamp(e.at)) p { (description) } } });
-    }
+fn label_controls(index: &Index, item: &Item, hash: Hash, user: &SignedIn, defs: &BTreeMap<String, noted_core::LabelDef>) -> Html {
+    let names: BTreeSet<_> = index.labels().into_iter().map(|label| label.name).chain(defs.keys().cloned()).collect();
+    let path = format!("/items/{}/labels", item.id);
     html! {
-        details.activity.card data-protect-open {
-            summary data-activity-count { "Activity · " (rows.len()) }
-            ol data-activity-list { @for row in rows { (row) } }
-        }
+        @for name in &item.tags { form method="post" action=(&path) {
+            (layout::version_fields(user, hash)) (layout::linked_label(name, defs.get(name)))
+            button.secondary.small name="remove" value=(name) aria-label={"Remove " (name)} { "Remove" }
+        } }
+        details data-protect-open { summary { "Add label" } form method="post" action=(path) {
+            (layout::version_fields(user, hash))
+            label { "Label" input required name="add" list="label-names"; }
+            datalist id="label-names" { @for name in names { option value=(name) {} } }
+            button.secondary { "Add label" }
+        } }
     }
 }
 fn detail(
@@ -582,6 +574,7 @@ fn detail(
     label_form: Option<Html>,
 ) -> Result<Html, PageError> {
     let workflows = WorkflowOptions::load(store)?;
+    let defs = &store.config()?.labels;
     let today = layout::today();
     let ctx = RenderCtx {
         budget: &std::cell::RefCell::new(crate::render::page_budget()),
@@ -610,13 +603,15 @@ fn detail(
                 div.item-toolbar {
                     (layout::kind_glyph(item.kind))
                     @if let Some(state) = index.get(&item.id).and_then(layout::work_state) { (layout::state_badge(state)) }
-                    a.btn.secondary href={"/items/" (item.id) "/edit"} { "Edit" }
+                    (layout::labels(&item.tags, defs))
                 }
             }
             div.item-columns {
-                @if item.todo.is_some() { div.item-stages.card { (stages::stage_controls(user,item,hash,show.and_then(|q| q.stage.as_deref()), &ctx)) } }
                 div.item-main {
-                    section.markdown.card data-item-body aria-label="Description" { @if markdown.trim().is_empty() { p { "No description yet" } } (Html::from_already_escaped(markdown)) }
+                    section.markdown.card data-item-body aria-label="Description" { @if markdown.trim().is_empty() { p { "No description yet" } } (Html::from_already_escaped(markdown))
+                        a.btn.secondary href={"/items/" (item.id) "/edit"} { "Edit" }
+                    }
+                    @if item.todo.is_some() { div.item-stages.card { (stages::stage_controls(user,item,hash,show.and_then(|q| q.stage.as_deref()), &ctx)) } }
                     section.children.card { div id="child-items" data-child-items { h2 { "Child items · " (children.len()) }
                         @let subtree = index.rollup(&item.id);
                         @if subtree.total != 0 { label.progress-label.subtree-progress data-subtree-progress { "This subtree: " (layout::progress(subtree)) } }
@@ -640,33 +635,33 @@ fn detail(
                     section.card data-linked-items { h2 { "Linked items" } h3 { "Links from this item" } (links(index,index.links(&item.id)))
                         div.backlinks { h3 { "Backlinks" } (links(index,index.backlinks(&item.id))) }
                     }
-                    (resources(item,hash,user,&page))
-                    (activity(store,item)?)
+                    (resources(store,item,hash,user,&page)?)
+                    (activity(store,item,index,defs)?)
                 }
                 aside.attributes.card { h2 { "Attributes" } dl.values data-item-values {
-                    @if let Some(state) = index.get(&item.id).and_then(layout::work_state) { dt { "State" } dd { (layout::state_badge(state)) } }
-                    dt { "Parent" } dd { @if let Some(p) = item.parent.and_then(|p| index.get(&p)) { (layout::item_ref(index,p)) } @else { "Root" } }
-                    @if let Some(todo) = &item.todo { dt { "Due date" } dd { @if todo.due.is_some() { (layout::due_date(todo.due,today)) } @else { "None" } }
-                        dt { "Workflow" } dd { (workflow_name) } }
-                    dt { "Tags" } dd { @if item.tags.is_empty() { "None" } @else { (layout::labels(&item.tags, &Default::default())) } }
-                    dt { "Created" } dd { (layout::timestamp(item.created)) } dt { "Last change" } dd { (layout::timestamp(item.updated)) }
-                }
-                    @if let Some(form) = label_form { (form) }
-                    @if let Some(todo) = &item.todo {
+                    @if let Some(todo) = &item.todo { dt { "State" } dd {
+                        @if let Some(state) = index.get(&item.id).and_then(layout::work_state) { (layout::state_badge(state)) }
                         form data-state-form method="post" action=(format!("/items/{}/state", item.id)) {
                             (layout::version_fields(user,hash))
                             @if todo.state == noted_core::TodoState::Cancelled { button.btn.secondary name="action" value="reopen" { "Reopen" } }
                             @else { button.btn.secondary name="action" value="cancel" { "Cancel todo" } }
                         }
-                    }
-                    details data-protect-open { summary { "Edit attributes" }
+                    } }
+                    dt { "Labels" } dd { (label_controls(index,item,hash,user,defs)) }
+                    @if let Some(todo) = &item.todo { dt { "Due date" } dd {
+                        @if todo.due.is_some() { (layout::due_date(todo.due,today)) } @else { "None" }
+                    details data-protect-open { summary { "Edit due date" }
                         form method="post" action={"/items/" (item.id)} {
-                            (layout::version_fields(user,hash)) input type="hidden" name="intent" value="attributes";
-                            label { "Tags" input name="tags" value=(item.tags.join(", ")); }
-                            @if let Some(todo) = &item.todo { label { "Due date" input type="date" name="due" value=[todo.due]; } }
-                            button { "Save attributes" } a.btn.secondary href={"/items/" (item.id)} { "Cancel" }
+                            (layout::version_fields(user,hash)) input type="hidden" name="intent" value="due";
+                            label { "Due date" input type="date" name="due" value=[todo.due]; }
+                            button { "Save" } a.btn.secondary href={"/items/" (item.id)} { "Cancel" }
                         }
-                    } (actions(index,item,hash,user,&item.parent.map(|p| p.to_string()).unwrap_or_default())) }
+                    } } dt { "Workflow" } dd { (workflow_name) } }
+                    dt { "Parent" } dd { @if let Some(p) = item.parent.and_then(|p| index.get(&p)) { (layout::item_ref(index,p)) } @else { "Root" } (move_controls(index,item,hash,user)) }
+                    dt { "Created" } dd { (layout::timestamp(item.created)) } dt { "Last change" } dd { (layout::timestamp(item.updated)) }
+                }
+                    @if let Some(form) = label_form { (form) }
+                    (delete_controls(index,item,hash,user)) }
             }
         }
     })
@@ -1013,9 +1008,9 @@ fn save_edit(
         ));
     }
     let attribute_draft;
-    let form = if form.intent == "attributes" {
+    let form = if matches!(form.intent.as_str(), "attributes" | "due") {
         attribute_draft = ItemForm {
-            tags: form.tags.clone(),
+            tags: if form.intent == "due" { item.tags.join(", ") } else { form.tags.clone() },
             due: form.due.clone(),
             hash: form.hash.clone(),
             ..edit_values(&item, hash)
@@ -1244,37 +1239,15 @@ pub async fn delete(
 #[cfg(test)]
 mod activity_tests {
     use super::*;
-    use noted_core::events::{Event, EventKind};
 
-    #[test]
-    fn legacy_activity_skips_typed_labels_before_counting() {
-        let event = |n, kind| Event {
-            id: ItemId::from_parts(0, n),
-            at: jiff::Timestamp::UNIX_EPOCH,
-            actor: "fixture".into(),
-            kind,
-        };
-        let first = event(1, EventKind::Created);
-        let labels = event(
-            2,
-            EventKind::Labels {
-                added: vec!["todo".into()],
-                removed: vec![],
-            },
-        );
-        let last = event(
-            3,
-            EventKind::Comment {
-                text: "finished".into(),
-            },
-        );
-        let old = legacy_activity(vec![first.clone(), last.clone()], None).into_string();
-        assert!(old.contains("Activity · 2"));
-        assert!(old.find("finished").unwrap() < old.find("Created item").unwrap());
-        assert_eq!(
-            legacy_activity(vec![first, labels, last], None).into_string(),
-            old
-        );
+    #[tokio::test]
+    async fn item_timeline_counts_label_events() {
+        let browser = crate::app::dashboard_forms::Browser::new().await;
+        let id = id("01M9SY6DNVZS8JAG15ZS5YMNRZ").unwrap();
+        ops::set_labels(&browser.store, &id, &["tested".into()], &[], Expect::Any, "fixture").unwrap();
+        let doc = browser.get(&format!("/items/{id}")).await;
+        assert_eq!(doc.select("[data-activity-count]").text().as_ref(), "Activity · 5");
+        assert!(doc.select("[data-activity-list] li").first().select("a[href='/labels/tested']").exists());
     }
 }
 

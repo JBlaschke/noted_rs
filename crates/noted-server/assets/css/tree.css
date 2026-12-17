@@ -31,5 +31,6 @@
 @media (min-width: 768px) {
   .tree-row { display: flex; align-items: center; }
   .tree-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .tree-meta { flex: 0 1 auto; }
+  .tree-meta { flex: 0 1 auto; min-width: 0; }
+  .tree-meta .tags { display: inline-flex; flex-wrap: wrap; gap: .2rem; }
 }

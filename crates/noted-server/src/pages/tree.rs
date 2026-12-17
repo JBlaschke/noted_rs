@@ -5,11 +5,12 @@ use crate::pages::layout::{self, Layout, PageError, Tab};
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use maud::{Html, html};
-use noted_core::{Index, ItemId};
+use noted_core::{Index, ItemId, LabelDef};
+use std::collections::BTreeMap;
 
 // An explicit stack also works for a deeply nested user-created tree. Only fixed
 // structural tags bypass Maud; every item-derived fragment goes through html!.
-fn branches(index: &Index, roots: &[ItemId]) -> Html {
+fn branches(index: &Index, roots: &[ItemId], defs: &BTreeMap<String, LabelDef>) -> Html {
     let today = layout::today();
     let mut out = String::from("<ul>");
     let mut stack: Vec<_> = roots.iter().rev().map(Some).collect();
@@ -26,7 +27,7 @@ fn branches(index: &Index, roots: &[ItemId]) -> Html {
                 @if let Some(state) = layout::work_state(entry) { (layout::state_badge(state)) }
                 (layout::progress(index.rollup(id)))
                 (layout::due_date(entry.todo.as_ref().and_then(|t| t.due), today))
-                (layout::labels(&entry.tags, &Default::default()))
+                (layout::labels(&entry.tags, defs))
             }
         } };
 
@@ -47,10 +48,10 @@ fn branches(index: &Index, roots: &[ItemId]) -> Html {
     Html::from_already_escaped(out)
 }
 
-pub(super) fn browser(index: &Index, root: Option<ItemId>) -> Html {
+fn browser(index: &Index, root: Option<ItemId>, defs: &BTreeMap<String, LabelDef>) -> Html {
     html! { nav.tree-browser.card aria-label="Item tree" {
-        (branches(index, root.as_ref().map(std::slice::from_ref).unwrap_or(index.roots())))
-        @if root.is_none() && !index.lost().is_empty() { h2 {"Lost and found"} (branches(index,index.lost())) }
+        (branches(index, root.as_ref().map(std::slice::from_ref).unwrap_or(index.roots()), defs))
+        @if root.is_none() && !index.lost().is_empty() { h2 {"Lost and found"} (branches(index,index.lost(),defs)) }
         @if root.is_none() && !index.unreadable().is_empty() { h2 {"Unreadable items"} ul { @for bad in index.unreadable() { li title=(bad.path) { (bad.error) } } } }
     } }
 }
@@ -60,10 +61,10 @@ async fn page(
     user: SignedIn,
     root: Option<ItemId>,
 ) -> Result<Response, PageError> {
-    let index = state.index().await?;
-    if root.is_some_and(|id| index.get(&id).is_none()) {
-        return Err(PageError::NotFound);
-    }
+    let tree = state.blocking(move |store, index| {
+        if root.is_some_and(|id| index.get(&id).is_none()) { return Err(PageError::NotFound); }
+        Ok(browser(index, root, &store.config()?.labels))
+    }).await?;
     Ok(layout::page(
         &Layout {
             editor: false,
@@ -77,7 +78,7 @@ async fn page(
                 a.btn.secondary href="/items/new?kind=note" { "New note" }
                 a.btn.secondary href="/items/new?kind=todo" { "New todo" }
             }
-            (browser(&index, root))
+            (tree)
         },
     )
     .into_response())
