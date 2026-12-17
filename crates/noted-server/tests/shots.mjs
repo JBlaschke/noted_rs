@@ -77,6 +77,7 @@ try {
   const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true});
   const send = (method, params) => call(method, params, sessionId);
   await send('Page.enable');
+  const overflow = [];
   for (const {name, url, width, height, dark, touch, open} of shots) {
     await send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: touch});
     await send('Emulation.setTouchEmulationEnabled', {enabled: touch});
@@ -113,13 +114,14 @@ try {
     if (width === 320 && result.value.status === 200) {
       const {result} = await send('Runtime.evaluate', {expression: `document.documentElement.scrollWidth === 320 &&
         document.querySelector('main').scrollWidth === document.querySelector('main').clientWidth`});
-      if (!result.value) throw Error(`horizontal scroll at 320px: ${url}`);
+      if (!result.value) overflow.push(name);
     }
     const {data} = await send('Page.captureScreenshot', {format: 'png'});
     const file = join(out, `${name}.png`);
     await writeFile(file, Buffer.from(data, 'base64'));
     console.log(file);
   }
+  if (overflow.length) throw Error(`horizontal scroll at 320px: ${overflow.join(', ')}`);
 } finally {
   chrome.kill();
   await closed;
