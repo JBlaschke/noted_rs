@@ -713,6 +713,20 @@ async fn fixture_item_links_resources_and_progress() {
             .text()
             .contains("Onboarding")
     );
+    let hash = archive.trim_start_matches("/blobs/").parse().unwrap();
+    let meta = noted_core::DocPath::blob_meta(&hash);
+    fs::write(b.store.dir().join(meta.as_str()), b"invalid description").unwrap();
+    b.store.reconcile().unwrap();
+    let before = (b.store.list().unwrap(), b.store.head_seq());
+    let damaged = b.get(&link.attr("href").unwrap()).await;
+    assert!(
+        damaged
+            .select("#resource-r8c1dn")
+            .text()
+            .contains("archive description unavailable")
+    );
+    assert!(damaged.select("#resource-r8c1dn a[href$='/note']").exists());
+    assert_eq!((b.store.list().unwrap(), b.store.head_seq()), before);
 }
 
 #[tokio::test]
@@ -865,6 +879,61 @@ async fn main_sections_sidebar_forms_and_editor_assets() {
             .select("aside button[name=remove][value=hpc]")
             .exists()
     );
+    due.set("due", "");
+    let rejected = document(b.submit(&due, 409).await).await;
+    assert!(
+        !rejected
+            .select("main [name=body], main [name=tags], main [name=title]")
+            .exists()
+    );
+    let retry = Form::read(&rejected, "form[data-unsaved] button");
+    assert_eq!(retry.values["due"], "");
+    b.submit(&retry, 303).await;
+    let item = ops::load_item(&b.store, &id.parse().unwrap()).unwrap().0;
+    assert_eq!(item.tags, ["doing", "hpc"]);
+    assert_eq!(item.todo.unwrap().due, None);
+}
+
+#[tokio::test]
+async fn stage_and_resource_notes_draw_on_one_budget_in_reading_order() {
+    let b = Browser::new("store-v12", false).await;
+    let id: ItemId = "01M8RQKSEG0000000000000002".parse().unwrap();
+    let path = format!("/items/{id}");
+    let code = "printf 'one page'\n";
+    let note = format!("```sh\n{code}```");
+    ops::set_resource_note(
+        &b.store,
+        &id,
+        "ref001",
+        Some(note),
+        noted_core::Expect::Any,
+        "fixture",
+    )
+    .unwrap();
+    assert!(
+        b.get(&path)
+            .await
+            .select("#resource-ref001 code span")
+            .exists()
+    );
+    let line = "x".repeat(limits::HIGHLIGHT_MAX_LINE_BYTES + 1) + "\n";
+    let source = line.repeat(limits::HIGHLIGHT_MAX_BYTES.div_ceil(line.len()) + 1);
+    ops::edit_stages(
+        &b.store,
+        &id,
+        ops::StagesEdit::SetNote {
+            stage: "s20001".into(),
+            note: Some(format!("```sh\n{source}```")),
+        },
+        noted_core::Expect::Any,
+        "fixture",
+    )
+    .unwrap();
+    let page = b.get(&path).await;
+    assert_eq!(page.select("#stage-s20001 code").text().as_ref(), source);
+    let plain = page.select("#resource-ref001 pre.syn-code code");
+    assert_eq!(plain.text().as_ref(), code);
+    assert!(!plain.select("span").exists());
 }
 
 #[tokio::test]

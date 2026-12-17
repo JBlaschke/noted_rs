@@ -535,6 +535,19 @@ fn resources(
     user: &SignedIn,
     markdown: &MarkdownPage<'_>,
 ) -> Result<Html, PageError> {
+    let mut descriptions = BTreeMap::new();
+    for hash in item.resources.iter().filter_map(|r| r.archive) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = descriptions.entry(hash) {
+            let description = match store.blob_meta(&hash) {
+                Err(
+                    noted_core::StoreError::Invalid { .. }
+                    | noted_core::StoreError::TooLarge { .. },
+                ) => None,
+                result => result?,
+            };
+            entry.insert(description);
+        }
+    }
     Ok(html! {
         section.card {
             h2 { "Resources" }
@@ -550,7 +563,8 @@ fn resources(
                     @if let Some(archive) = r.archive { p {
                         a href={"/blobs/" (archive)} { "Archived copy" }
                         @if let Some(at) = r.archived_at { " · " (layout::timestamp(at)) }
-                        @if let Some(meta) = store.blob_meta(&archive)? { " · " (meta.size) " bytes · " (meta.media_type) }
+                        @if let Some(Some(meta)) = descriptions.get(&archive) { " · " (meta.size) " bytes · " (&meta.media_type) }
+                        @else { " · archive description unavailable" }
                     } }
                     @else { p.resource-meta { "Not archived" } form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/archive"} {
                         (layout::version_fields(user, hash)) button.btn.secondary.small { "Archive" }
@@ -695,14 +709,10 @@ fn detail(
                     dt { "Labels" } dd { (label_controls(index,item,hash,user,defs)) }
                     @if let Some(todo) = &item.todo { dt { "Due date" } dd {
                         @if todo.due.is_some() { (layout::due_date(todo.due,today)) } @else { "None" }
-                    details data-protect-open { summary { "Edit due date" }
-                        form method="post" action={"/items/" (item.id)} {
-                            (history_key(&hash.to_string()))
-                            (layout::version_fields(user,hash)) input type="hidden" name="intent" value="due";
-                            label { "Due date" input type="date" name="due" value=[todo.due]; }
-                            button { "Save" } a.btn.secondary href={"/items/" (item.id)} { "Cancel" }
+                        details data-protect-open { summary { "Edit due date" }
+                            (due_form(user, item.id, &hash.to_string(), &todo.due.map(|d|d.to_string()).unwrap_or_default(), None))
                         }
-                    } } dt { "Workflow" } dd { (workflow_name) } }
+                    } dt { "Workflow" } dd { (workflow_name) } }
                     dt { "Parent" } dd { @if let Some(p) = item.parent.and_then(|p| index.get(&p)) { (layout::item_ref(index,p)) } @else { "Root" } (move_controls(index,item,hash,user)) }
                     dt { "Created" } dd { (layout::timestamp(item.created)) } dt { "Last change" } dd { (layout::timestamp(item.updated)) }
                 }
@@ -969,6 +979,19 @@ fn parse_due(raw: &str) -> Result<jiff::civil::Date, Issue> {
     raw.parse()
         .map_err(|_| Issue::invalid(format!("due date: {raw} is not a date (use YYYY-MM-DD)")))
 }
+
+fn due_form(user: &SignedIn, id: ItemId, version: &str, due: &str, issue: Option<&Issue>) -> Html {
+    html! {
+        form method="post" action={"/items/" (id)} data-unsaved[issue.is_some()] {
+            (history_key(version)) (layout::csrf_field(user)) input type="hidden" name="hash" value=(version);
+            input type="hidden" name="intent" value="due";
+            label { "Due date" input type="date" name="due" value=(due); }
+            @if !due.is_empty() && parse_due(due).is_err() { p.errors { "Submitted date: " (due) } }
+            button { @if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) { "Apply to current version" } @else { "Save" } }
+            a.btn.secondary href={"/items/" (id)} { "Cancel" }
+        }
+    }
+}
 fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
     if form.kind.as_deref().unwrap_or("note") == "note"
         && (!form.due.is_empty() || form.workflow.as_deref().is_some_and(|s| !s.is_empty()))
@@ -1057,6 +1080,20 @@ pub async fn create(
         .await
 }
 fn patch(form: &ItemForm, item: &Item) -> Result<ops::ItemPatch, Issue> {
+    if form.intent == "due" {
+        if item.todo.is_none() {
+            return Err(Issue::invalid("only a todo has a due date"));
+        }
+        let date = if form.due.is_empty() {
+            None
+        } else {
+            Some(parse_due(&form.due)?)
+        };
+        return Ok(ops::ItemPatch {
+            due: Some(date),
+            ..Default::default()
+        });
+    }
     let body = submitted_body(form)?;
     Ok(ops::ItemPatch {
         title: Some(form.title.clone()),
@@ -1091,13 +1128,9 @@ fn save_edit(
         ));
     }
     let attribute_draft;
-    let form = if matches!(form.intent.as_str(), "attributes" | "due") {
+    let form = if form.intent == "attributes" {
         attribute_draft = ItemForm {
-            tags: if form.intent == "due" {
-                item.tags.join(", ")
-            } else {
-                form.tags.clone()
-            },
+            tags: form.tags.clone(),
             due: form.due.clone(),
             hash: form.hash.clone(),
             ..edit_values(&item, hash)
@@ -1116,6 +1149,26 @@ fn save_edit(
         Err(e) => e,
     };
     let (item, hash) = load(s, id)?;
+    if form.intent == "due" {
+        let version = if issue.0 == StatusCode::CONFLICT {
+            hash.to_string()
+        } else {
+            form.hash.clone().unwrap_or_default()
+        };
+        return Ok(page(
+            false,
+            layout::Tab::Tree,
+            &item.title,
+            user,
+            dashboard,
+            issue.0,
+            html! {
+                p.errors role="alert" { (&issue.1) }
+                @if issue.0 == StatusCode::CONFLICT { (current_version(&item, html! {})) }
+                (due_form(user,id,&version,&form.due,Some(&issue)))
+            },
+        ));
+    }
     Ok(page(
         true,
         layout::Tab::Tree,
