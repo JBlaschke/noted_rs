@@ -931,6 +931,10 @@ const paneBtn = name => `[...${q('[role=group][aria-label="Editor pane"]')}.quer
 const mounted = (i = 0) => `${cmContent(i)} != null`;
 // The editor shows its mode in a panel ("--NORMAL--", "--INSERT--"): wait until a mode is shown and two frames have drawn
 // (the cursor layer is measured on a frame), then read the cursor. The wait resolves on either mode.
+// A scroll gesture can still be running (touch flings, smooth scrolling) when its promise resolves: read the page
+// position only once it has not moved for five frames in a row.
+const scrollRest = t => t.js(`new Promise(done => { const m = document.querySelector('main'); let last = null, same = 0;
+  const step = () => { same = m.scrollTop === last ? same + 1 : 0; last = m.scrollTop; same >= 5 ? done(last) : requestAnimationFrame(step); }; step(); })`);
 const modeShown = (i = 0) => `/^--[A-Z -]+--$/.test(${vimPanel(i)})`;
 const modeKnown = async (t, i = 0) => { await t.until(modeShown(i), `the mode of editor ${i} is shown`); await t.frames(); };
 
@@ -2186,10 +2190,12 @@ for (const [width, touch] of [[1280, false], [390, true]]) await check(`mount.pa
   const point = await t.js(`(() => { const r = document.querySelector('main').getBoundingClientRect(); return {x: r.x + 20, y: r.y + 120}; })()`);
   await t.scroll(point.x, point.y, Math.min(range, 600));
   await t.until(`document.querySelector('main').scrollTop > 100`, 'the page scrolled');
+  await scrollRest(t);
   const before = await t.js(`document.querySelector('main').scrollTop`);
   await t.pass(held); await t.unhold(rule);
   await waitForEditor(t, 0); await waitForEditor(t, 1);
   await t.frames();
+  await scrollRest(t);
   const after = await t.js(`document.querySelector('main').scrollTop`);
   assert.ok(Math.abs(after - before) <= 2, `the page was scrolled to ${before} and is at ${after} after the editors mounted`);
 });
@@ -2787,7 +2793,7 @@ await check('mount.409-page-rendered-again-mounts-normal-and-takes-no-focus', as
 
 // ---- the page keeps its place when the editors mount (item edit page and workflow form)
 const topOfField = i => `(() => { const t = ${textareaOf(i)}; const e = t.nextElementSibling && t.hidden !== false && getComputedStyle(t).display === 'none' ? t.nextElementSibling : t; return e.getBoundingClientRect().top; })()`;
-async function scrollCase(t, path, focus, {fieldCount}) {
+async function scrollCase(t, path, focus, {fieldCount, toEnd = false}) {
   await t.go('/board');
   await setPrefs(t, {rich: 'on', vim: 'off', preview: 'off'});
   const rule = await t.hold('/static/editor.js');
@@ -2800,11 +2806,22 @@ async function scrollCase(t, path, focus, {fieldCount}) {
   const point = await t.js(`(() => { const r = document.querySelector('main').getBoundingClientRect(); return {x: r.x + 6, y: r.y + 120}; })()`);
   await t.scroll(point.x, point.y, Math.min(range, 400));
   await t.frames();
+  await scrollRest(t);
+  // A touch gesture does not end at a fixed place: a short page is scrolled until it is at its end, which is where
+  // it is every time.
+  for (let tries = 0; toEnd && tries < 6; ++tries) {
+    const left = await t.js(`(() => { const m = document.querySelector('main'); return m.scrollHeight - m.clientHeight - m.scrollTop; })()`);
+    if (left <= 1) break;
+    await t.scroll(point.x, point.y, Math.ceil(left) + 60);
+    await scrollRest(t);
+  }
+  if (toEnd) assert.ok(await t.js(`(() => { const m = document.querySelector('main'); return m.scrollHeight - m.clientHeight - m.scrollTop <= 1; })()`), 'the page was scrolled to its end');
   const field = typeof focus === 'number' ? focus : 0;
   const before = {page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(focus === 'title' ? `${titleInput}.getBoundingClientRect().top` : textareaTop(field))};
   await t.pass(held); await t.unhold(rule);
   for (let i = 0; i < fieldCount; ++i) await waitForEditor(t, i);
   await t.frames();
+  await scrollRest(t);
   const after = {page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(focus === 'title' ? `${titleInput}.getBoundingClientRect().top` : textareaTop(field))};
   return {range, before, after};
 }
@@ -2814,7 +2831,7 @@ for (const [width, touch] of scrollVariants) {
   for (const focus of ['title', 0, null]) {
     await check(`mount.page-scroll-is-kept-when-editors-mount.item-edit-page.focus-${focus === null ? 'nowhere' : focus === 'title' ? 'title' : 'editor'}.${width}px.${variant(touch)}`, async () => {
       const t = await openTab({origin: origins.editor, width, touch, label: 'scroll item edit'});
-      const {range, before, after} = await scrollCase(t, `/items/${T1}/edit`, focus, {fieldCount: 1});
+      const {range, before, after} = await scrollCase(t, `/items/${T1}/edit`, focus, {fieldCount: 1, toEnd: true});
       const bad = collect();
       bad.ok(range > 10, `the page scrolls (range ${range})`);
       bad.ok(Math.abs(after.page - before.page) <= 1, `the page was scrolled to ${before.page} and is at ${after.page} after the editor mounted`);
@@ -2844,7 +2861,7 @@ for (const [width, touch] of scrollVariants) {
     await t.scroll(point.x, point.y, Math.min(range, 500));
     await t.reveal(switchBtn('Editor', 1));
     await t.frames();
-    const read = async () => ({page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(textareaTop(1))});
+    const read = async () => (await scrollRest(t), {page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(textareaTop(1))});
     const start = await read();
     const bad = collect();
     bad.ok(range > 200, `the page scrolls (range ${range})`);
