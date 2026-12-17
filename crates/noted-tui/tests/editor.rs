@@ -1974,3 +1974,51 @@ fn a_description_check_dismissed_by_leaving_says_the_template_changed_elsewhere(
         ))
     );
 }
+
+#[test]
+fn okta_note_saved_in_the_editor_is_drawn_coloured_in_the_item() {
+    let mut s = v12(false);
+    let target = stage_note(&s, "s20001");
+    let before = stored_text(&s, &target).unwrap();
+    assert!(before.contains("```sh\nprintf approved\n```"), "{before}");
+    let seq = s.store.head_seq();
+    begin(&mut s, &target);
+    let hash = item_hash(&s);
+    s.send([typed('Y'), typed('e'), typed('s'), typed(' ')]);
+    let write = update(&mut s.ui, ctrl('s'));
+    let new = format!("Yes {before}");
+    assert_eq!(
+        the_write(&write),
+        request_of(&target, hash, Some(new.clone()))
+    );
+    assert_eq!(s.store.head_seq(), seq);
+    s.send([perform(&s.store, "fixture", &write[0]).unwrap()]);
+    assert_eq!(stored_text(&s, &target), Some(new));
+    assert_eq!(journal_paths(&s, seq), [DocPath::item(&s.id)]);
+    assert_eq!(s.store.head_seq(), seq + 1);
+    let change = s.store.changes_since(seq, 10).unwrap().changes;
+    assert_eq!(change.len(), 1);
+    assert_eq!(shown(&s), Some(("note saved".into(), false)));
+    drive(
+        &mut s.ui,
+        &s.store,
+        [
+            Msg::Resize {
+                width: 120,
+                height: 40,
+            },
+            Msg::Reloaded(Box::new(snapshot(&s.store).unwrap())),
+            Msg::OpenItem(s.id),
+        ],
+    );
+    assert_eq!(s.ui.view, ViewId::Item);
+    let plain = render_to_string(&s.ui, 120, 40);
+    assert!(plain.contains("Yes Confirm the request."), "{plain}");
+    assert!(plain.contains("printf approved"), "{plain}");
+    let styled = render_styled(&s.ui, 120, 40);
+    let line = styled
+        .lines()
+        .find(|l| l.contains("\"printf\""))
+        .unwrap_or_else(|| panic!("printf is a token of its own:\n{styled}"));
+    assert!(line.contains("Blue/Reset"), "{line}");
+}
