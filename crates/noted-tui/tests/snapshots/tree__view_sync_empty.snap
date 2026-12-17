@@ -2,50 +2,88 @@
 source: crates/noted-tui/tests/tree.rs
 expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
+╭ Sync ──────────────────────────────────────────╮
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│      No remote configured - Esc goes back      │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+╰────────────────────────────────────────────────╯
+esc back · Ctrl-P commands · ? help
 noted  Empty  Sync
 
-
-
-
-
-
-
-
-
-       No remote configured - Esc goes back
-
-
-
-
-
-
-
-
-esc back · ? help
-
-0:0..5 Cyan/Reset BOLD "noted"
-0:5..12 Reset/Reset DIM "  Empty"
-0:12..50 Reset/Reset NONE "  Sync"
-1:0..50 Reset/Reset NONE ""
-2:0..50 Reset/Reset NONE ""
-3:0..50 Reset/Reset NONE ""
-4:0..50 Reset/Reset NONE ""
-5:0..50 Reset/Reset NONE ""
-6:0..50 Reset/Reset NONE ""
-7:0..50 Reset/Reset NONE ""
-8:0..50 Reset/Reset NONE ""
-9:0..50 Reset/Reset NONE ""
-10:0..50 Reset/Reset DIM "       No remote configured - Esc goes back"
-11:0..50 Reset/Reset NONE ""
-12:0..50 Reset/Reset NONE ""
-13:0..50 Reset/Reset NONE ""
-14:0..50 Reset/Reset NONE ""
-15:0..50 Reset/Reset NONE ""
-16:0..50 Reset/Reset NONE ""
-17:0..50 Reset/Reset NONE ""
-18:0..50 Reset/Reset NONE ""
-19:0..3 Reset/Reset NONE "esc"
-19:3..11 Reset/Reset DIM " back ·"
-19:11..12 Reset/Reset NONE "?"
-19:12..17 Reset/Reset DIM " help"
-19:17..50 Reset/Reset NONE ""
+0:0..2 Cyan/Reset NONE "╭"
+0:2..6 Cyan/Reset BOLD "Sync"
+0:6..50 Cyan/Reset NONE " ──────────────────────────────────────────╮"
+1:0..1 Cyan/Reset NONE "│"
+1:1..49 Reset/Reset NONE ""
+1:49..50 Cyan/Reset NONE "│"
+2:0..1 Cyan/Reset NONE "│"
+2:1..49 Reset/Reset NONE ""
+2:49..50 Cyan/Reset NONE "│"
+3:0..1 Cyan/Reset NONE "│"
+3:1..49 Reset/Reset NONE ""
+3:49..50 Cyan/Reset NONE "│"
+4:0..1 Cyan/Reset NONE "│"
+4:1..49 Reset/Reset NONE ""
+4:49..50 Cyan/Reset NONE "│"
+5:0..1 Cyan/Reset NONE "│"
+5:1..49 Reset/Reset NONE ""
+5:49..50 Cyan/Reset NONE "│"
+6:0..1 Cyan/Reset NONE "│"
+6:1..49 Reset/Reset NONE ""
+6:49..50 Cyan/Reset NONE "│"
+7:0..1 Cyan/Reset NONE "│"
+7:1..49 Reset/Reset NONE ""
+7:49..50 Cyan/Reset NONE "│"
+8:0..1 Cyan/Reset NONE "│"
+8:1..49 Reset/Reset NONE ""
+8:49..50 Cyan/Reset NONE "│"
+9:0..1 Cyan/Reset NONE "│"
+9:1..7 Reset/Reset NONE ""
+9:7..43 Reset/Reset DIM "No remote configured - Esc goes back"
+9:43..49 Reset/Reset NONE ""
+9:49..50 Cyan/Reset NONE "│"
+10:0..1 Cyan/Reset NONE "│"
+10:1..49 Reset/Reset NONE ""
+10:49..50 Cyan/Reset NONE "│"
+11:0..1 Cyan/Reset NONE "│"
+11:1..49 Reset/Reset NONE ""
+11:49..50 Cyan/Reset NONE "│"
+12:0..1 Cyan/Reset NONE "│"
+12:1..49 Reset/Reset NONE ""
+12:49..50 Cyan/Reset NONE "│"
+13:0..1 Cyan/Reset NONE "│"
+13:1..49 Reset/Reset NONE ""
+13:49..50 Cyan/Reset NONE "│"
+14:0..1 Cyan/Reset NONE "│"
+14:1..49 Reset/Reset NONE ""
+14:49..50 Cyan/Reset NONE "│"
+15:0..1 Cyan/Reset NONE "│"
+15:1..49 Reset/Reset NONE ""
+15:49..50 Cyan/Reset NONE "│"
+16:0..1 Cyan/Reset NONE "│"
+16:1..49 Reset/Reset NONE ""
+16:49..50 Cyan/Reset NONE "│"
+17:0..50 Cyan/Reset NONE "╰────────────────────────────────────────────────╯"
+18:0..3 Reset/Reset NONE "esc"
+18:3..11 Reset/Reset DIM " back ·"
+18:11..17 Reset/Reset NONE "Ctrl-P"
+18:17..29 Reset/Reset DIM " commands ·"
+18:29..30 Reset/Reset NONE "?"
+18:30..35 Reset/Reset DIM " help"
+18:35..50 Reset/Reset NONE ""
+19:0..5 Cyan/Reset BOLD "noted"
+19:5..12 Reset/Reset DIM "  Empty"
+19:12..50 Reset/Reset NONE "  Sync"

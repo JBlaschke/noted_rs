@@ -2,62 +2,101 @@
 source: crates/noted-tui/tests/tree.rs
 expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
+╭ Todos 0 ───────────────────────────────────────╮
+│ Active · Blocked · Open · Done · All  sort: du │
+│     Title                        Progress      │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│        No todos yet - t in Tree adds one       │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+╰────────────────────────────────────────────────╯
+e edit · space tick · Ctrl-P commands · ? help
 noted  Empty  Todos · Open
-Active · Blocked · Open · Done · All  sort: due
-    Title                            Progress
 
-
-
-
-
-
-
-        No todos yet - t in Tree adds one
-
-
-
-
-
-
-
-
-e edit · space tick · tab next tab · ? help
-
-0:0..5 Cyan/Reset BOLD "noted"
-0:5..12 Reset/Reset DIM "  Empty"
-0:12..50 Reset/Reset NONE "  Todos · Open"
-1:0..19 Reset/Reset DIM "Active · Blocked ·"
-1:19..23 Cyan/Reset BOLD "Open"
-1:23..47 Reset/Reset DIM " · Done · All  sort: due"
-1:47..50 Reset/Reset NONE ""
-2:0..2 Cyan/Reset NONE ""
-2:2..4 Reset/Reset NONE ""
-2:4..9 Reset/Reset DIM "Title"
-2:9..37 Reset/Reset NONE ""
-2:37..45 Reset/Reset DIM "Progress"
-2:45..50 Reset/Reset NONE ""
-3:0..50 Reset/Reset NONE ""
-4:0..50 Reset/Reset NONE ""
-5:0..50 Reset/Reset NONE ""
-6:0..50 Reset/Reset NONE ""
-7:0..50 Reset/Reset NONE ""
-8:0..50 Reset/Reset NONE ""
-9:0..50 Reset/Reset NONE ""
-10:0..50 Reset/Reset DIM "        No todos yet - t in Tree adds one"
-11:0..50 Reset/Reset NONE ""
-12:0..50 Reset/Reset NONE ""
-13:0..50 Reset/Reset NONE ""
-14:0..50 Reset/Reset NONE ""
-15:0..50 Reset/Reset NONE ""
-16:0..50 Reset/Reset NONE ""
-17:0..50 Reset/Reset NONE ""
-18:0..50 Reset/Reset NONE ""
-19:0..1 Reset/Reset NONE "e"
-19:1..9 Reset/Reset DIM " edit ·"
-19:9..14 Reset/Reset NONE "space"
-19:14..22 Reset/Reset DIM " tick ·"
-19:22..25 Reset/Reset NONE "tab"
-19:25..37 Reset/Reset DIM " next tab ·"
-19:37..38 Reset/Reset NONE "?"
-19:38..43 Reset/Reset DIM " help"
-19:43..50 Reset/Reset NONE ""
+0:0..2 Cyan/Reset NONE "╭"
+0:2..7 Cyan/Reset BOLD "Todos"
+0:7..9 Reset/Reset DIM " 0"
+0:9..50 Cyan/Reset NONE " ───────────────────────────────────────╮"
+1:0..1 Cyan/Reset NONE "│"
+1:1..2 Reset/Reset NONE ""
+1:2..21 Reset/Reset DIM "Active · Blocked ·"
+1:21..25 Cyan/Reset BOLD "Open"
+1:25..48 Reset/Reset DIM " · Done · All  sort: du"
+1:48..49 Reset/Reset NONE ""
+1:49..50 Cyan/Reset NONE "│"
+2:0..1 Cyan/Reset NONE "│"
+2:1..2 Reset/Reset NONE ""
+2:2..4 Cyan/Reset NONE ""
+2:4..6 Reset/Reset NONE ""
+2:6..11 Reset/Reset DIM "Title"
+2:11..35 Reset/Reset NONE ""
+2:35..43 Reset/Reset DIM "Progress"
+2:43..49 Reset/Reset NONE ""
+2:49..50 Cyan/Reset NONE "│"
+3:0..1 Cyan/Reset NONE "│"
+3:1..49 Reset/Reset NONE ""
+3:49..50 Cyan/Reset NONE "│"
+4:0..1 Cyan/Reset NONE "│"
+4:1..49 Reset/Reset NONE ""
+4:49..50 Cyan/Reset NONE "│"
+5:0..1 Cyan/Reset NONE "│"
+5:1..49 Reset/Reset NONE ""
+5:49..50 Cyan/Reset NONE "│"
+6:0..1 Cyan/Reset NONE "│"
+6:1..49 Reset/Reset NONE ""
+6:49..50 Cyan/Reset NONE "│"
+7:0..1 Cyan/Reset NONE "│"
+7:1..49 Reset/Reset NONE ""
+7:49..50 Cyan/Reset NONE "│"
+8:0..1 Cyan/Reset NONE "│"
+8:1..49 Reset/Reset NONE ""
+8:49..50 Cyan/Reset NONE "│"
+9:0..1 Cyan/Reset NONE "│"
+9:1..9 Reset/Reset NONE ""
+9:9..42 Reset/Reset DIM "No todos yet - t in Tree adds one"
+9:42..49 Reset/Reset NONE ""
+9:49..50 Cyan/Reset NONE "│"
+10:0..1 Cyan/Reset NONE "│"
+10:1..49 Reset/Reset NONE ""
+10:49..50 Cyan/Reset NONE "│"
+11:0..1 Cyan/Reset NONE "│"
+11:1..49 Reset/Reset NONE ""
+11:49..50 Cyan/Reset NONE "│"
+12:0..1 Cyan/Reset NONE "│"
+12:1..49 Reset/Reset NONE ""
+12:49..50 Cyan/Reset NONE "│"
+13:0..1 Cyan/Reset NONE "│"
+13:1..49 Reset/Reset NONE ""
+13:49..50 Cyan/Reset NONE "│"
+14:0..1 Cyan/Reset NONE "│"
+14:1..49 Reset/Reset NONE ""
+14:49..50 Cyan/Reset NONE "│"
+15:0..1 Cyan/Reset NONE "│"
+15:1..49 Reset/Reset NONE ""
+15:49..50 Cyan/Reset NONE "│"
+16:0..1 Cyan/Reset NONE "│"
+16:1..49 Reset/Reset NONE ""
+16:49..50 Cyan/Reset NONE "│"
+17:0..50 Cyan/Reset NONE "╰────────────────────────────────────────────────╯"
+18:0..1 Reset/Reset NONE "e"
+18:1..9 Reset/Reset DIM " edit ·"
+18:9..14 Reset/Reset NONE "space"
+18:14..22 Reset/Reset DIM " tick ·"
+18:22..28 Reset/Reset NONE "Ctrl-P"
+18:28..40 Reset/Reset DIM " commands ·"
+18:40..41 Reset/Reset NONE "?"
+18:41..46 Reset/Reset DIM " help"
+18:46..50 Reset/Reset NONE ""
+19:0..5 Cyan/Reset BOLD "noted"
+19:5..12 Reset/Reset DIM "  Empty"
+19:12..50 Reset/Reset NONE "  Todos · Open"

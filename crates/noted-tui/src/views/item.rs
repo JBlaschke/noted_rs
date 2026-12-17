@@ -1,5 +1,6 @@
 //! The item, its stages and its links.
 
+use crate::widgets::panel::Panel;
 use noted_core::{
     Expect, Hash, ItemId, Kind, StageStatus,
     index::links,
@@ -469,10 +470,11 @@ fn rebuild(state: &mut State) {
     let width = if state.shared.size.0 == 0 {
         80
     } else {
-        crate::app::body_area(state).width
+        Panel::inner(crate::app::body_area(state)).width
     };
-    // Rebuilding selection in update must not consult a clock.
-    let mut budget = noted_highlight::Budget::bytes(noted_core::limits::HIGHLIGHT_MAX_BYTES);
+    // Navigation needs the physical rows, not their syntax. Only the draw spends the
+    // page budget, with a deadline in the live terminal.
+    let mut budget = noted_highlight::Budget::bytes(0);
     let rows = rows(state, detail, width, &mut budget);
     let cursor = selected_row(&state.item, &rows);
     state.item.return_to = None;
@@ -749,48 +751,99 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         );
         return;
     };
-    let resized;
-    let (rows, cursor) = if item.width == area.width {
-        (&item.rows, item.cursor)
+    let width = Panel::inner(area).width.max(1);
+    let rows = rows(state, detail, width, &mut state.shared.budget());
+    let cursor = if item.width == width {
+        item.cursor
     } else {
-        resized = rows(state, detail, area.width.max(1), &mut state.shared.budget());
-        (&resized, selected_row(item, &resized))
+        selected_row(item, &rows)
     };
-    let start = (cursor + 1).saturating_sub(area.height.into());
-    let lines: Vec<_> = rows
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take(area.height.into())
-        .map(|(i, row)| {
-            if row.target.is_some() {
-                state.shared.theme.row(i == cursor, row.line.clone())
-            } else if row.section != "header" && !row.line.spans.is_empty() {
-                let count = match row.section {
-                    "Stages" => Some(row.line.to_string()),
-                    "Body" => None,
-                    _ => Some(
-                        rows.iter()
-                            .filter(|r| {
-                                r.section == row.section
-                                    && r.target.is_some()
-                                    && !matches!(r.target, Some(Target::Copy(..)))
-                            })
-                            .count()
-                            .to_string(),
-                    ),
-                };
-                state.shared.theme.heading(
-                    row.section,
-                    count,
-                    rows.get(cursor).is_some_and(|r| r.section == row.section),
-                )
-            } else {
-                row.line.clone()
-            }
+    let theme = &state.shared.theme;
+    let header = rows.partition_point(|r| r.section == "header");
+    let heading_height = u16::try_from(header)
+        .unwrap_or(u16::MAX)
+        .min(area.height.saturating_sub(3));
+    let mut remaining = area;
+    frame.render_widget(
+        Paragraph::new(
+            rows[..header]
+                .iter()
+                .take(heading_height.into())
+                .map(|r| r.line.clone())
+                .collect::<Vec<_>>(),
+        ),
+        Rect {
+            height: heading_height,
+            ..area
+        },
+    );
+    remaining.y += heading_height;
+    remaining.height -= heading_height;
+    let current = rows.get(cursor).map(|r| r.section);
+    let mut sections: Vec<_> = rows[header..]
+        .chunk_by(|a, b| a.section == b.section)
+        .filter(|group| {
+            frame.area().width >= crate::widgets::panel::NARROW || Some(group[0].section) == current
         })
         .collect();
-    frame.render_widget(Paragraph::new(lines), area);
+    let height = |group: &[Row]| group.iter().filter(|r| r.target.is_some()).count() + 2;
+    if let Some(focus) = sections
+        .iter()
+        .position(|group| Some(group[0].section) == current)
+    {
+        let mut wanted = sections[..=focus].iter().map(|g| height(g)).sum::<usize>();
+        let mut first = 0;
+        while first < focus && wanted > usize::from(remaining.height) {
+            wanted -= height(sections[first]);
+            first += 1;
+        }
+        sections.drain(..first);
+    }
+    for group in sections {
+        if remaining.height < 2 {
+            break;
+        }
+        let name = group[0].section;
+        let focused = Some(name) == current;
+        let count = match name {
+            "Stages" => detail
+                .item
+                .todo
+                .as_ref()
+                .map(|t| progress::label(t.progress())),
+            "Body" => None,
+            _ => Some(
+                group
+                    .iter()
+                    .filter(|r| r.target.is_some() && !matches!(r.target, Some(Target::Copy(..))))
+                    .count()
+                    .to_string(),
+            ),
+        };
+        let pane = Rect {
+            height: remaining
+                .height
+                .min(u16::try_from(height(group)).unwrap_or(u16::MAX)),
+            ..remaining
+        };
+        let inner =
+            Panel::new(name, count, focused && state.prompt.is_none()).draw(theme, frame, pane);
+        let content: Vec<_> = group.iter().filter(|r| r.target.is_some()).collect();
+        let selected = rows
+            .get(cursor)
+            .and_then(|r| content.iter().position(|other| std::ptr::eq(*other, r)));
+        let skip = selected.map_or(0, |n| (n + 1).saturating_sub(usize::from(inner.height)));
+        let lines = content
+            .into_iter()
+            .enumerate()
+            .skip(skip)
+            .take(inner.height.into())
+            .map(|(i, r)| theme.row(selected == Some(i), r.line.clone()))
+            .collect::<Vec<_>>();
+        frame.render_widget(Paragraph::new(lines), inner);
+        remaining.y += pane.height;
+        remaining.height -= pane.height;
+    }
 }
 
 /// Whether this view binds the action.

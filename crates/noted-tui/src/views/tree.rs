@@ -2,6 +2,7 @@
 
 use crate::app::{Effect, ItemDetail, Message, Msg, ObservedIndex, OpRequest, State, ViewId};
 use crate::keymap::{self, Action};
+use crate::widgets::panel::Panel;
 use crate::widgets::{
     progress,
     prompt::{Answer, Prompt},
@@ -393,58 +394,53 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let shared = &state.shared;
     let theme = &shared.theme;
     let visible = rows(&shared.index, &state.tree.expanded);
-    if visible.is_empty() {
-        theme.empty(frame, area, "empty tree - a adds an item");
-        return;
-    }
-    let tree_area = if shared.size.0 >= 70 {
-        let [tree, divider, preview] = Layout::horizontal([
-            Constraint::Percentage(56),
-            Constraint::Length(1),
-            Constraint::Fill(1),
-        ])
-        .areas(area);
-        for y in divider.rows() {
-            frame.render_widget(theme.divider(), y);
-        }
+    let tree_area = if frame.area().width >= 70 && !visible.is_empty() {
+        // At the split threshold leave room for the ASCII stage glyph and its name.
+        // On a large screen give the extra space to the wrapped Markdown preview.
+        let tree_width = (u32::from(area.width) * 56 / 100) as u16;
+        let tree_width = tree_width.min(50).min(area.width.saturating_sub(32));
+        let [tree, preview] =
+            Layout::horizontal([Constraint::Length(tree_width), Constraint::Fill(1)]).areas(area);
+        let title = state
+            .tree
+            .detail
+            .as_ref()
+            .map_or("Preview", |d| d.item.title.as_str());
+        let preview = Panel::new(title, None, false).draw(theme, frame, preview);
         if let Some(detail) = &state.tree.detail {
-            let title = theme.truncate(&detail.item.title, preview.width.into());
-            let mut content = vec![theme.heading(&title, None, false)];
+            let mut content = Vec::new();
             if let Some(todo) = &detail.item.todo {
                 for stage in &todo.stages {
-                    content.push(theme.row(
-                        false,
-                        Line::from(vec![
-                            Span::styled(theme.stage(stage.status), theme.status(stage.status)),
-                            Span::raw(format!(" {}", stage.name)),
-                        ]),
-                    ));
+                    content.push(Line::from(vec![
+                        Span::styled(theme.stage(stage.status), theme.status(stage.status)),
+                        Span::raw(format!(" {}", stage.name)),
+                    ]));
                 }
                 content.push(Line::default());
             }
-            content.extend(
-                crate::widgets::markdown::render(
-                    &detail.item.body,
-                    &shared.index,
-                    theme,
-                    preview.width.saturating_sub(2),
-                    &mut shared.budget(),
-                )
-                .into_iter()
-                .map(|line| theme.row(false, line)),
-            );
+            content.extend(crate::widgets::markdown::render(
+                &detail.item.body,
+                &shared.index,
+                theme,
+                preview.width,
+                &mut shared.budget(),
+            ));
             frame.render_widget(Paragraph::new(content), preview);
         }
         tree
     } else {
         area
     };
-    let [heading, list] =
-        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(tree_area);
-    frame.render_widget(
-        theme.heading("Tree", Some(visible.len().to_string()), true),
-        heading,
-    );
+    let list = Panel::new(
+        "Tree",
+        Some(shared.index.roots().len().to_string()),
+        state.prompt.is_none(),
+    )
+    .draw(theme, frame, tree_area);
+    if visible.is_empty() {
+        theme.empty(frame, list, "No items yet - a adds one");
+        return;
+    }
     let mut lines = Vec::new();
     let mut cursor = 0;
     let selected = selection(state);
@@ -517,13 +513,15 @@ fn tree_line(
             theme.due(date < state.shared.today()),
         ));
     }
-    if !e.tags.is_empty() && width > line.width() + 6 {
+    for tag in &e.tags {
+        let available = width.saturating_sub(3 + line.width());
+        if available == 0 {
+            break;
+        }
+        line.push_span(" ");
         line.push_span(Span::styled(
-            theme.truncate(
-                &format!("  #{}", e.tags.join(" #")),
-                width - line.width() - 2,
-            ),
-            theme.dim(),
+            theme.truncate(tag, available),
+            theme.label(state.shared.config.labels.get(tag)),
         ));
     }
     Some(theme.row(selected, line))

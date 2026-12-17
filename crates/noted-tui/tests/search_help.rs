@@ -36,7 +36,7 @@ fn fixture_search_results_and_item_round_trip() {
     assert!(results.len() > 1);
     keys(&mut state, &store, [KeyCode::End]);
     let last = state.shared.index.get(&results.last().unwrap().id).unwrap();
-    assert!(render_to_string(&state, 80, 3).contains(&format!(
+    assert!(render_to_string(&state, 80, 4).contains(&format!(
         "› {} {}",
         state.shared.theme.glyph(last),
         last.title
@@ -48,7 +48,13 @@ fn fixture_search_results_and_item_round_trip() {
     state.shared.message = Some(noted_tui::app::Message::notice("searching"));
     assert!(render_to_string(&state, 80, 10).contains("searching"));
     state.shared.message = None;
-    assert!(render_to_string(&state, 80, 10).ends_with("F1 help"));
+    assert!(
+        render_to_string(&state, 80, 10)
+            .lines()
+            .nth_back(1)
+            .unwrap()
+            .ends_with("F1 help")
+    );
     keys(&mut state, &store, [KeyCode::F(1)]);
     assert!(render_to_string(&state, 80, 20).contains("Help: Search"));
     keys(&mut state, &store, [KeyCode::Esc]);
@@ -81,7 +87,7 @@ fn query_consumes_shortcuts_and_edits_unicode() {
     keys(&mut state, &store, [KeyCode::Enter]);
     type_text(&mut state, &store, "q?12/jk界é");
     let frame = render_to_string(&state, 60, 6);
-    assert!(frame.starts_with(" / q?12/jk界é\n") && frame.contains("no matches"));
+    assert!(frame.lines().nth(1).unwrap().contains("/ q?12/jk界é") && frame.contains("no matches"));
     keys(
         &mut state,
         &store,
@@ -96,12 +102,14 @@ fn query_consumes_shortcuts_and_edits_unicode() {
         [KeyCode::Right, KeyCode::Backspace, KeyCode::Enter],
     );
     let frame = render_to_string(&state, 60, 6);
-    assert!(frame.starts_with(" / q?12/jk好\n") && frame.contains("no matches"));
+    assert!(frame.lines().nth(1).unwrap().contains("/ q?12/jk好") && frame.contains("no matches"));
     assert!(
         render_to_string(&state, 7, 3)
             .lines()
-            .next()
+            .nth(1)
             .unwrap()
+            .trim_end_matches('│')
+            .trim_end()
             .ends_with('好')
     );
     assert_eq!(state.view, ViewId::Search);
@@ -140,7 +148,7 @@ fn reload_tracks_selection_by_id_and_clears_a_removed_result() {
     .unwrap();
     reload(&mut state, &store);
     let frame = render_to_string(&state, 60, 6);
-    assert!(frame.find("Waypoint\n").unwrap() < frame.find("› • Original result").unwrap());
+    assert!(frame.find("Waypoint").unwrap() < frame.find("› • Original result").unwrap());
     keys(&mut state, &store, [KeyCode::Enter]);
     assert_eq!(state.view, ViewId::Item);
     assert!(render_to_string(&state, 60, 6).contains("Original result"));
@@ -207,8 +215,8 @@ fn generated_help_snapshots_cover_every_binding() {
         let body = frame
             .lines()
             .skip(1)
-            .take(46)
-            .map(str::trim_start)
+            .take(44)
+            .map(|l| l.trim().trim_matches('│').trim())
             .filter(|line| !line.is_empty())
             .collect::<Vec<_>>();
         let origin_keys: Vec<_> = body
@@ -238,7 +246,7 @@ fn generated_help_snapshots_cover_every_binding() {
                     .any(|line| line.starts_with(['q', '?', '/', '1', '2', 'j', 'k']))
             );
         }
-        frames.push(body.join("\n"));
+        frames.push(frame);
         keys(&mut state, &store, [KeyCode::Esc]);
         assert_eq!(state.view, origin);
     }
@@ -246,9 +254,14 @@ fn generated_help_snapshots_cover_every_binding() {
         for key in binding.keys.split_whitespace() {
             assert!(
                 frames.iter().flat_map(|frame| frame.lines()).any(|line| {
-                    line.split_once(": ").is_some_and(|(keys, help)| {
-                        help == binding.help && keys.split_whitespace().any(|shown| shown == key)
-                    })
+                    line.trim()
+                        .trim_matches('│')
+                        .trim()
+                        .split_once(": ")
+                        .is_some_and(|(keys, help)| {
+                            help == binding.help
+                                && keys.split_whitespace().any(|shown| shown == key)
+                        })
                 }),
                 "missing {key}: {}",
                 binding.help
@@ -272,7 +285,14 @@ fn narrow_help_wraps_and_scrolls_through_the_last_binding() {
     type_text(&mut state, &store, "?");
     insta::assert_snapshot!("narrow_help_top", render_to_string(&state, 14, 7));
     keys(&mut state, &store, [KeyCode::PageDown]);
-    assert!(render_to_string(&state, 14, 7).contains("g Home: first\nrow"));
+    let page = render_to_string(&state, 14, 7);
+    let content = page
+        .lines()
+        .skip(1)
+        .take(3)
+        .map(|l| l.trim_matches('│').trim())
+        .collect::<Vec<_>>();
+    assert_eq!(content, ["down", "k Up: move", "up"]);
     keys(&mut state, &store, [KeyCode::End]);
     let bottom = render_to_string(&state, 14, 7);
     assert!(bottom.contains("q: quit"));
@@ -306,7 +326,7 @@ fn fuzzy_marks_stay_on_the_visible_characters_after_truncation() {
             .lines()
             .find(|l| l.contains(&format!("{prefix}X")))
             .unwrap();
-        assert!(row.ends_with('…') && !row.contains('Z'));
+        assert!(row.trim_end_matches('│').trim_end().ends_with('…') && !row.contains('Z'));
         let styled = noted_tui::app::render_styled(&state, 50, 20);
         let marks: Vec<_> = styled
             .lines()

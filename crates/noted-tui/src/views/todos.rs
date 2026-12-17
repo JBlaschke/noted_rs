@@ -1,5 +1,6 @@
 //! Filtered todo table and actions on the observed row.
 
+use crate::widgets::panel::Panel;
 use std::collections::BTreeMap;
 
 use crate::app::{Effect, ItemLoaded, Message, Msg, ObservedIndex, OpRequest, State, ViewId};
@@ -323,6 +324,13 @@ fn act(state: &mut State, action: Action) -> Option<Vec<Effect>> {
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let table = &state.todos;
     let theme = &state.shared.theme;
+    let rows = state.shared.index.todos(&table.filter);
+    let area = Panel::new(
+        "Todos",
+        Some(rows.len().to_string()),
+        state.prompt.is_none(),
+    )
+    .draw(theme, frame, area);
     let mut tabs = Line::default();
     for (tab, label) in TABS
         .iter()
@@ -395,17 +403,18 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             headings,
         ),
     ));
-    let rows = state.shared.index.todos(&table.filter);
     let pos = selected(&rows, table.selected);
-    let details = if compact && area.height >= 6 {
+    let details = if compact && area.height >= 4 {
         rows.get(pos).and_then(|id| state.shared.index.get(id))
     } else {
         None
     };
-    let count = usize::from(
-        area.height
-            .saturating_sub(if details.is_some() { 5 } else { 2 }),
-    );
+    let height = usize::from(area.height);
+    if details.is_some() {
+        // Keep the selected todo and its three metadata rows before spending space on headings.
+        lines.truncate(height.saturating_sub(4));
+    }
+    let count = height.saturating_sub(lines.len() + if details.is_some() { 3 } else { 0 });
     if rows.is_empty() {
         let hint = if state
             .shared

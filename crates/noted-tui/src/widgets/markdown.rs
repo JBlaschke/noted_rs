@@ -3,11 +3,13 @@
 use noted_core::Index;
 use ratatui::{
     style::{Modifier, Style},
-    text::Line,
+    text::{Line, Span},
 };
 use tui_markdown::{
     AlertKind, Options, StyleSheet,
-    pulldown_cmark::{Event, LinkType, Options as ParseOptions, Parser, Tag, TagEnd},
+    pulldown_cmark::{
+        CodeBlockKind, Event, LinkType, Options as ParseOptions, Parser, Tag, TagEnd,
+    },
 };
 
 use crate::theme::{Theme, wrap_indented};
@@ -18,6 +20,7 @@ impl StyleSheet for Theme {
     }
     fn code(&self) -> Style {
         self.dim()
+            .remove_modifier(Modifier::BOLD | Modifier::ITALIC)
     }
     fn link(&self) -> Style {
         self.accent().add_modifier(Modifier::UNDERLINED)
@@ -44,7 +47,7 @@ impl StyleSheet for Theme {
         self.selected()
     }
     fn table_border(&self) -> Style {
-        self.dim()
+        self.dim().remove_modifier(Modifier::BOLD)
     }
     fn list_marker(&self) -> Style {
         self.dim()
@@ -61,9 +64,8 @@ pub fn render(
     index: &Index,
     theme: &Theme,
     width: u16,
-    _budget: &mut noted_highlight::Budget,
+    budget: &mut noted_highlight::Budget,
 ) -> Vec<Line<'static>> {
-    // v1.1 adapter: WP-111a replaces this body.
     let mut parsed = Parser::new_ext(
         body,
         ParseOptions::ENABLE_STRIKETHROUGH
@@ -79,8 +81,48 @@ pub fn render(
             | ParseOptions::ENABLE_TABLES,
     );
     let mut events = Vec::new();
+    // Keep code rows in parser order. tui-markdown still handles block spacing, list
+    // and quote prefixes; its code line style distinguishes these from inline code.
+    let mut code_rows = std::collections::VecDeque::new();
     while let Some(event) = parsed.next() {
         match event {
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let lang = match &kind {
+                    CodeBlockKind::Fenced(info) => noted_highlight::Lang::from_info(info),
+                    CodeBlockKind::Indented => None,
+                };
+                events.push(Event::Start(Tag::CodeBlock(kind)));
+                let mut code = String::new();
+                for part in parsed
+                    .by_ref()
+                    .take_while(|e| *e != Event::End(TagEnd::CodeBlock))
+                {
+                    if let Event::Text(text) = part {
+                        code.push_str(&text);
+                    }
+                }
+                code_rows.push_back(None); // Opening fence.
+                let source = code.strip_suffix('\n').unwrap_or(&code);
+                if let Some(lang) = lang
+                    && !code.is_empty()
+                {
+                    code_rows.extend(
+                        noted_highlight::block(
+                            lang,
+                            source,
+                            noted_core::limits::HIGHLIGHT_MAX_LINE_BYTES,
+                            budget,
+                        )
+                        .into_iter()
+                        .map(Some),
+                    );
+                } else {
+                    code_rows.extend(code.lines().map(|_| None));
+                }
+                events.push(Event::Text(code.into()));
+                events.push(Event::End(TagEnd::CodeBlock));
+                code_rows.push_back(None); // Closing fence.
+            }
             Event::Start(Tag::Heading { .. }) => {
                 events.push(Event::Start(Tag::Paragraph));
                 events.push(Event::Start(Tag::Strong));
@@ -125,7 +167,52 @@ pub fn render(
         .render_events(events);
     text.lines
         .into_iter()
-        .flat_map(|line| {
+        .flat_map(|mut line| {
+            if theme.ascii {
+                for border in line
+                    .spans
+                    .iter_mut()
+                    .filter(|s| s.style == theme.table_border())
+                {
+                    border.content = border
+                        .content
+                        .chars()
+                        .map(|c| match c {
+                            '│' => '|',
+                            '─' => '-',
+                            '┌' | '┐' | '└' | '┘' | '├' | '┤' | '┬' | '┴' | '┼' => {
+                                '+'
+                            }
+                            c => c,
+                        })
+                        .collect::<String>()
+                        .into();
+                }
+            }
+            if line.style == theme.code()
+                && let Some(Some(tokens)) = code_rows.pop_front()
+                && let Some(source) = line.spans.pop()
+            {
+                line.style = Style::default();
+                for prefix in &mut line.spans {
+                    prefix.style = theme.dim();
+                }
+                let plain =
+                    tokens.len() == 1 && tokens[0].kind == noted_highlight::TokenKind::Plain;
+                for token in tokens {
+                    let style = if plain {
+                        theme.dim()
+                    } else {
+                        theme.syntax(token.kind)
+                    };
+                    if let Some(text) = source
+                        .content
+                        .get(token.start..token.end.min(source.content.len()))
+                    {
+                        line.push_span(Span::styled(text.to_owned(), style));
+                    }
+                }
+            }
             let mut indent = 0;
             for span in &line.spans {
                 let part = span.content.trim();
@@ -144,7 +231,7 @@ pub fn render(
             if theme.no_color {
                 for span in rows.iter_mut().flat_map(|line| &mut line.spans) {
                     span.style.add_modifier &=
-                        Modifier::BOLD | Modifier::DIM | Modifier::UNDERLINED;
+                        Modifier::BOLD | Modifier::DIM | Modifier::ITALIC | Modifier::UNDERLINED;
                 }
             }
             rows

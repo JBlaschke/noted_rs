@@ -2,63 +2,106 @@
 source: crates/noted-tui/tests/tree.rs
 expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
+╭ Search 3 ──────────────────────────────────────╮
+│ / slurm                                        │
+│ › • Slurm account policy                       │
+│   ○ Read the "Slurm accounting" chapter        │
+│   ◐ Onboard new user: A. Lovelace - Create th… │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+╰────────────────────────────────────────────────╯
+enter open · esc back · Ctrl-P commands · F1 help
 noted  Cluster notes  Search
-/ slurm
-› • Slurm account policy
-  ○ Read the "Slurm accounting" chapter
-  ◐ Onboard new user: A. Lovelace - Create the ac…
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-enter open · esc back · F1 help
-
-0:0..5 Cyan/Reset BOLD "noted"
-0:5..20 Reset/Reset DIM "  Cluster notes"
-0:20..50 Reset/Reset NONE "  Search"
-1:0..2 Cyan/Reset NONE "/"
-1:2..50 Reset/Reset NONE "slurm"
-2:0..2 Cyan/Reset BOLD "›"
-2:2..4 Reset/Reset BOLD "•"
-2:4..9 Cyan/Reset BOLD | UNDERLINED "Slurm"
-2:9..50 Reset/Reset BOLD " account policy"
-3:0..2 Cyan/Reset NONE ""
-3:2..3 Reset/Reset DIM "○"
-3:3..14 Reset/Reset NONE " Read the \""
-3:14..19 Cyan/Reset UNDERLINED "Slurm"
-3:19..50 Reset/Reset NONE " accounting\" chapter"
-4:0..2 Cyan/Reset NONE ""
-4:2..3 Blue/Reset NONE "◐"
-4:3..36 Reset/Reset NONE " Onboard new user: A. Lovelace -"
-4:36..50 Reset/Reset DIM "Create the ac…"
-5:0..50 Reset/Reset NONE ""
-6:0..50 Reset/Reset NONE ""
-7:0..50 Reset/Reset NONE ""
-8:0..50 Reset/Reset NONE ""
-9:0..50 Reset/Reset NONE ""
-10:0..50 Reset/Reset NONE ""
-11:0..50 Reset/Reset NONE ""
-12:0..50 Reset/Reset NONE ""
-13:0..50 Reset/Reset NONE ""
-14:0..50 Reset/Reset NONE ""
-15:0..50 Reset/Reset NONE ""
-16:0..50 Reset/Reset NONE ""
-17:0..50 Reset/Reset NONE ""
-18:0..50 Reset/Reset NONE ""
-19:0..5 Reset/Reset NONE "enter"
-19:5..13 Reset/Reset DIM " open ·"
-19:13..16 Reset/Reset NONE "esc"
-19:16..24 Reset/Reset DIM " back ·"
-19:24..26 Reset/Reset NONE "F1"
-19:26..31 Reset/Reset DIM " help"
-19:31..50 Reset/Reset NONE ""
+0:0..2 Cyan/Reset NONE "╭"
+0:2..8 Cyan/Reset BOLD "Search"
+0:8..10 Reset/Reset DIM " 3"
+0:10..50 Cyan/Reset NONE " ──────────────────────────────────────╮"
+1:0..1 Cyan/Reset NONE "│"
+1:1..2 Reset/Reset NONE ""
+1:2..4 Cyan/Reset NONE "/"
+1:4..49 Reset/Reset NONE "slurm"
+1:49..50 Cyan/Reset NONE "│"
+2:0..1 Cyan/Reset NONE "│"
+2:1..2 Reset/Reset NONE ""
+2:2..4 Cyan/Reset BOLD "›"
+2:4..6 Reset/Reset BOLD "•"
+2:6..11 Cyan/Reset BOLD | UNDERLINED "Slurm"
+2:11..48 Reset/Reset BOLD " account policy"
+2:48..49 Reset/Reset NONE ""
+2:49..50 Cyan/Reset NONE "│"
+3:0..1 Cyan/Reset NONE "│"
+3:1..2 Reset/Reset NONE ""
+3:2..4 Cyan/Reset NONE ""
+3:4..5 Reset/Reset DIM "○"
+3:5..16 Reset/Reset NONE " Read the \""
+3:16..21 Cyan/Reset UNDERLINED "Slurm"
+3:21..49 Reset/Reset NONE " accounting\" chapter"
+3:49..50 Cyan/Reset NONE "│"
+4:0..1 Cyan/Reset NONE "│"
+4:1..2 Reset/Reset NONE ""
+4:2..4 Cyan/Reset NONE ""
+4:4..5 Blue/Reset NONE "◐"
+4:5..38 Reset/Reset NONE " Onboard new user: A. Lovelace -"
+4:38..48 Reset/Reset DIM "Create th…"
+4:48..49 Reset/Reset NONE ""
+4:49..50 Cyan/Reset NONE "│"
+5:0..1 Cyan/Reset NONE "│"
+5:1..49 Reset/Reset NONE ""
+5:49..50 Cyan/Reset NONE "│"
+6:0..1 Cyan/Reset NONE "│"
+6:1..49 Reset/Reset NONE ""
+6:49..50 Cyan/Reset NONE "│"
+7:0..1 Cyan/Reset NONE "│"
+7:1..49 Reset/Reset NONE ""
+7:49..50 Cyan/Reset NONE "│"
+8:0..1 Cyan/Reset NONE "│"
+8:1..49 Reset/Reset NONE ""
+8:49..50 Cyan/Reset NONE "│"
+9:0..1 Cyan/Reset NONE "│"
+9:1..49 Reset/Reset NONE ""
+9:49..50 Cyan/Reset NONE "│"
+10:0..1 Cyan/Reset NONE "│"
+10:1..49 Reset/Reset NONE ""
+10:49..50 Cyan/Reset NONE "│"
+11:0..1 Cyan/Reset NONE "│"
+11:1..49 Reset/Reset NONE ""
+11:49..50 Cyan/Reset NONE "│"
+12:0..1 Cyan/Reset NONE "│"
+12:1..49 Reset/Reset NONE ""
+12:49..50 Cyan/Reset NONE "│"
+13:0..1 Cyan/Reset NONE "│"
+13:1..49 Reset/Reset NONE ""
+13:49..50 Cyan/Reset NONE "│"
+14:0..1 Cyan/Reset NONE "│"
+14:1..49 Reset/Reset NONE ""
+14:49..50 Cyan/Reset NONE "│"
+15:0..1 Cyan/Reset NONE "│"
+15:1..49 Reset/Reset NONE ""
+15:49..50 Cyan/Reset NONE "│"
+16:0..1 Cyan/Reset NONE "│"
+16:1..49 Reset/Reset NONE ""
+16:49..50 Cyan/Reset NONE "│"
+17:0..50 Cyan/Reset NONE "╰────────────────────────────────────────────────╯"
+18:0..5 Reset/Reset NONE "enter"
+18:5..13 Reset/Reset DIM " open ·"
+18:13..16 Reset/Reset NONE "esc"
+18:16..24 Reset/Reset DIM " back ·"
+18:24..30 Reset/Reset NONE "Ctrl-P"
+18:30..42 Reset/Reset DIM " commands ·"
+18:42..44 Reset/Reset NONE "F1"
+18:44..49 Reset/Reset DIM " help"
+18:49..50 Reset/Reset NONE ""
+19:0..5 Cyan/Reset BOLD "noted"
+19:5..20 Reset/Reset DIM "  Cluster notes"
+19:20..50 Reset/Reset NONE "  Search"

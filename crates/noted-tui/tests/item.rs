@@ -117,7 +117,7 @@ fn end_reaches_final_archive_row_above_wrapped_export_error() {
             },
         ],
     );
-    // The store name moves out of the error row; it is visible when the header fits.
+    // The store name is visible on the bottom status line when it fits.
     state.shared.store_name = "資料集資料集資料集".into();
     let end = Msg::Key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
     drive(&mut state, &store, [end.clone()]);
@@ -125,7 +125,7 @@ fn end_reaches_final_archive_row_above_wrapped_export_error() {
     assert!(
         render_to_string(&state, 80, 24)
             .lines()
-            .next()
+            .last()
             .unwrap()
             .contains("資料集資料集資料集")
     );
@@ -299,11 +299,11 @@ fn newer_open_wins_even_when_an_older_request_finishes_first() {
 
 #[test]
 fn late_open_leaves_navigation_prompt_and_recovery_message_alone() {
-    // Completion changes only the busy indicator at the right of the header.
+    // Completion changes only the busy indicator at the right of the bottom status line.
     fn after_fetch(frame: &str) -> String {
-        let (header, rest) = frame.split_once('\n').unwrap();
-        let idle = header.strip_suffix("⠋ fetching").unwrap().trim_end();
-        format!("{idle}\n{rest}")
+        let (rest, status) = frame.rsplit_once('\n').unwrap();
+        let idle = status.strip_suffix("⠋ fetching").unwrap().trim_end();
+        format!("{rest}\n{idle}")
     }
     let (mut state, store, _dir) = common::fixture("store-basic");
     let id = open(&mut state, &store, TODO);
@@ -917,7 +917,7 @@ fn opens_resources_body_urls_and_noted_links() {
     }
     keys(&mut state, &store, "jo");
     assert_eq!(
-        render_to_string(&state, 80, 24).lines().nth(1),
+        render_to_string(&state, 80, 24).lines().next(),
         Some(" Onboarding")
     );
 }
@@ -928,7 +928,7 @@ fn broken_body_link_is_visible_and_stays_on_the_item() {
     open(&mut state, &store, "01M6PDACVJ");
     keys(&mut state, &store, "\tjo");
     let frame = render_to_string(&state, 80, 24);
-    assert!(frame.lines().nth(1).unwrap().starts_with(" Storage quota"));
+    assert!(frame.lines().next().unwrap().starts_with(" Storage quota"));
     assert!(frame.contains("broken link: noted:"));
 }
 
@@ -942,7 +942,7 @@ fn prompt_keeps_its_original_item_and_stage() {
     let todo = ops::load_item(&store, &id).unwrap().0.todo.unwrap();
     assert_eq!(todo.stages[1].name, "Provision Slurm account updated");
     assert_eq!(
-        render_to_string(&state, 80, 24).lines().nth(1),
+        render_to_string(&state, 80, 24).lines().next(),
         Some(" Onboarding")
     );
 }
@@ -958,7 +958,7 @@ fn late_loads_do_not_replace_the_current_revision() {
     open(&mut state, &store, NOTE);
     update(&mut state, late);
     assert_eq!(
-        render_to_string(&state, 80, 24).lines().nth(1),
+        render_to_string(&state, 80, 24).lines().next(),
         Some(" Onboarding")
     );
 }
