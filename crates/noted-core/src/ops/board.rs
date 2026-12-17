@@ -687,6 +687,54 @@ mod tests {
     }
 
     #[test]
+    fn board_init_checks_the_shown_marker_and_carrier_before_refusing_promotion() {
+        for repair_marker in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::init(dir.path(), "test").unwrap();
+            let id = card(&store, "unplaced");
+            let (mut cfg, _) = load_config(&store).unwrap();
+            cfg.board.columns.push("todo".into());
+            cfg.labels = (0..=crate::limits::MAX_LABELS)
+                .map(|i| (format!("label{i}"), Default::default()))
+                .collect();
+            let marker = DocPath::config();
+            let item_path = DocPath::item(&id);
+            let (mut item, _) = load_item(&store, &id).unwrap();
+            item.todo.as_mut().unwrap().stages[0]
+                .needs
+                .push("absent".into());
+            std::fs::write(dir.path().join(marker.as_str()), cfg.to_bytes()).unwrap();
+            std::fs::write(dir.path().join(item_path.as_str()), item.to_bytes()).unwrap();
+            store.reconcile().unwrap();
+            let (_, shown) = load_config(&store).unwrap();
+            let mut expected = store.preview_snapshot().unwrap();
+
+            let (path, bytes) = if repair_marker {
+                cfg.labels.clear();
+                (marker.clone(), cfg.to_bytes())
+            } else {
+                item.tags.push("todo".into());
+                item.todo.as_mut().unwrap().stages[0].needs.clear();
+                (item_path, item.to_bytes())
+            };
+            let repaired = Hash::of(&bytes);
+            expected.docs.insert(path.clone(), repaired);
+            let file = dir.path().join(path.as_str());
+            super::super::tests::interleave(move || std::fs::write(file, bytes).unwrap());
+            let result = board_init(&store, &shown, "board");
+            if repair_marker {
+                assert!(
+                    matches!(result, Err(OpError::Store(StoreError::Stale { path, current: Some(hash) })) if path == marker && hash == repaired)
+                );
+            } else {
+                // The fresh scan finds the card already placed; the marker stays a Check.
+                assert!(result.unwrap().is_empty());
+            }
+            assert_eq!(store.preview_snapshot().unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn bulk_plan_rejects_changed_carrier_or_log_and_recollects_new_cards() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path(), "test").unwrap();
