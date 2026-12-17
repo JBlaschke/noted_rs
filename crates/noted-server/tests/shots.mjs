@@ -1,6 +1,6 @@
 // Usage: node shots.mjs URL OUTPUT --v12  (signed-in copy of store-v12)
 // Or: node shots.mjs URL OUTPUT 'name|/path|width|height[|dark][|touch][|open=Summary text]' ...
-// Repeat open= to open several named disclosures. open=* opens every available disclosure.
+// Repeat open= to open several named disclosures. open=* opens all disclosures in the main content.
 // Example: node shots.mjs http://127.0.0.1:7890 target/dashboard-screenshots 'tree-phone|/tree|390|844|dark|touch'
 // Use a running loopback noted server on a disposable store. Set CHROME_BIN to override Chrome's location.
 import {join} from 'node:path';
@@ -98,7 +98,8 @@ try {
     const {result, exceptionDetails} = await send('Runtime.evaluate', {returnByValue: true, expression: `(() => {
       const opened = [];
       for (const name of ${JSON.stringify(open)}) {
-        const matches = [...document.querySelectorAll('details > summary:first-of-type')].filter(s =>
+        const scope = name === '*' ? document.querySelector('main') : document;
+        const matches = [...(scope?.querySelectorAll('details > summary:first-of-type') || [])].filter(s =>
           name === '*' || s.textContent.trim().replace(/\\s+/g, ' ') === name);
         if (!matches.length && name !== '*') throw Error('missing disclosure: ' + name);
         for (const summary of matches) {
@@ -111,7 +112,7 @@ try {
     if (exceptionDetails) throw Error(`${url}: ${exceptionDetails.exception?.description || exceptionDetails.text}`);
     if (result.value.url !== url) throw Error(`${url}: redirected to ${result.value.url}`);
     console.log(`${name}: HTTP ${result.value.status}, opened ${JSON.stringify(result.value.opened)}`);
-    if (width === 320 && result.value.status === 200) {
+    if (width === 320) {
       const {result} = await send('Runtime.evaluate', {expression: `document.documentElement.scrollWidth === 320 &&
         document.querySelector('main').scrollWidth === document.querySelector('main').clientWidth`});
       if (!result.value) overflow.push(name);
