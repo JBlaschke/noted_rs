@@ -8,6 +8,7 @@ use crate::{
         prompt::{Answer, Prompt},
     },
 };
+use crate::{app::ConflictAction, worker::Job};
 use noted_core::{
     Column, DocPath, Expect, Hash, ItemId, PosKey, StageStatus, TodoState, label::LabelDef,
     ops::CardSlot,
@@ -18,7 +19,10 @@ use ratatui::{
     text::{Line, Span},
     widgets::Paragraph,
 };
-use std::sync::{Arc, OnceLock};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, OnceLock},
+};
 
 const VIEW: ViewId = ViewId::Board;
 #[derive(Clone, Debug)]
@@ -58,6 +62,12 @@ struct Origin {
 }
 
 #[derive(Clone, Debug)]
+enum Moving {
+    Eligible(Origin),
+    Superseded,
+}
+
+#[derive(Clone, Debug)]
 struct Receipt {
     notice: Message,
     id: ItemId,
@@ -74,12 +84,40 @@ pub struct BoardState {
     unfolded: bool,
     pending: Option<Pending>,
     submitted: Vec<(OpRequest, Draft<Pending>)>,
-    failed: Option<Draft<Pending>>,
-    moving: Option<Origin>,
+    failed: VecDeque<Draft<Pending>>,
+    moving: Option<Moving>,
     undo: Option<Receipt>,
     tick: Option<(ItemId, Hash)>,
 }
 impl BoardState {
+    /// Invalidate the receipt at local mutation dispatch, including a move awaiting its reply.
+    pub(crate) fn observe_effect(&mut self, effect: &Effect, message: &mut Option<Message>) {
+        match effect {
+            Effect::Op {
+                owner: VIEW,
+                request,
+            } if matches!(request.as_ref(), OpRequest::MoveCard { .. }) => {
+                self.take_undo(message);
+            }
+            Effect::Op { .. }
+            | Effect::Edit(..)
+            | Effect::Job(
+                Job::Archive { .. }
+                | Job::Sync
+                | Job::Conflict {
+                    action: ConflictAction::Restore | ConflictAction::Drop,
+                    ..
+                },
+            ) => {
+                self.take_undo(message);
+                if self.moving.is_some() {
+                    self.moving = Some(Moving::Superseded);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn take_undo(&mut self, message: &mut Option<Message>) -> Option<Receipt> {
         let receipt = self.undo.take()?;
         if message.as_ref() == Some(&receipt.notice) {
@@ -108,6 +146,19 @@ fn position(s: &State, cols: &[Column]) -> usize {
     cols.iter()
         .position(|c| c.label == s.board.column)
         .unwrap_or(0)
+}
+fn settle_focus(s: &mut State) {
+    let cols = columns(s);
+    let Some(col) = cols.get(position(s, &cols)) else {
+        s.board.column = None;
+        s.board.selected = None;
+        return;
+    };
+    s.board.column = col.label.clone();
+    let mut visible = cards(col, s.board.unfolded);
+    if !visible.any(|id| Some(*id) == s.board.selected) {
+        s.board.selected = cards(col, s.board.unfolded).next().copied();
+    }
 }
 /// Name of the column shown as focused in the frame.
 pub(crate) fn focused_column(state: &State) -> Option<String> {
@@ -196,9 +247,26 @@ pub fn offers(s: &State, a: Action) -> bool {
 }
 /// Handles board navigation, prompt answers and versioned operation receipts.
 pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
-    let effects = match msg {
+    let effects = handle_message(s, msg);
+    if s.view == VIEW
+        && s.prompt.is_none()
+        && let Some(draft) = s.board.failed.pop_front()
+    {
+        s.board.pending = Some(draft.pending);
+        s.prompt = Some(draft.prompt);
+    }
+    effects
+}
+
+fn handle_message(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
+    match msg {
         Msg::Reloaded(_) => {
             s.board.columns.take();
+            settle_focus(s);
+            None
+        }
+        Msg::Go(VIEW) | Msg::Back if s.view == VIEW => {
+            settle_focus(s);
             None
         }
         Msg::Key(key) => act(s, keymap::action(VIEW, *key)?),
@@ -213,8 +281,7 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 (Pending::Move(mut req, choices, origin), Answer::Choice(i)) => {
                     if let OpRequest::MoveCard { column, .. } = &mut req {
                         *column = choices.get(*i)?.clone();
-                        s.board.moving = Some(origin);
-                        s.board.take_undo(&mut s.shared.message);
+                        s.board.moving = Some(Moving::Eligible(origin));
                     }
                     req
                 }
@@ -275,7 +342,6 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             }
         }
         Msg::OpDone(done) => {
-            s.board.take_undo(&mut s.shared.message);
             if done.owner == VIEW
                 && let Some(i) = s
                     .board
@@ -285,7 +351,7 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             {
                 let (_, draft) = s.board.submitted.remove(i);
                 if done.result.is_err() {
-                    s.board.failed = Some(draft);
+                    s.board.failed.push_back(draft);
                 }
             }
             if let OpRequest::MoveCard {
@@ -304,7 +370,7 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                     if matches!(slot, CardSlot::Rank(_)) {
                         s.shared.message = Some(Message::info("move undone"));
                     }
-                    if let Some(origin) = origin
+                    if let Some(Moving::Eligible(origin)) = origin
                         && let Some(hash) = ok
                             .changes
                             .iter()
@@ -329,15 +395,7 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             None
         }
         _ => None,
-    };
-    if s.view == VIEW
-        && s.prompt.is_none()
-        && let Some(draft) = s.board.failed.take()
-    {
-        s.board.pending = Some(draft.pending);
-        s.prompt = Some(draft.prompt);
     }
-    effects
 }
 fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
     use Action::*;
@@ -383,12 +441,13 @@ fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
             if s.board.unfolded && row >= c.open.len() {
                 s.board.selected = c.open.last().copied()
             }
-            s.board.unfolded = !s.board.unfolded
+            s.board.unfolded = !s.board.unfolded;
+            settle_focus(s)
         }
         PrevColumn | NextColumn => {
             let j = if a == PrevColumn { i - 1 } else { i + 1 };
             s.board.column = cols[j].label.clone();
-            s.board.selected = None;
+            s.board.selected = cards(&cols[j], s.board.unfolded).next().copied();
         }
         Up | Down | First | Last => {
             s.board.selected = Some(
@@ -459,8 +518,7 @@ fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
                         ReorderUp => (i, CardSlot::Before(ids[row - 1])),
                         _ => (i, CardSlot::After(ids[row + 1])),
                     };
-                    s.board.take_undo(&mut s.shared.message);
-                    s.board.moving = Some(origin());
+                    s.board.moving = Some(Moving::Eligible(origin()));
                     op(move_card(s, id, expect, cols[col].label.clone(), slot))
                 }
                 Move => {

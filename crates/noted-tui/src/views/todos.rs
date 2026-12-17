@@ -1,7 +1,7 @@
 //! Filtered todo table and actions on the observed row.
 
 use crate::widgets::panel::Panel;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::app::{Effect, ItemLoaded, Message, Msg, ObservedIndex, OpRequest, State, ViewId};
 use crate::keymap::{self, Action};
@@ -52,7 +52,7 @@ pub struct TodosState {
     ticks: BTreeMap<ItemId, Tick>,
     status_lookup: Option<(ItemId, Hash)>,
     pending: Option<Pending>,
-    failed: Option<super::board::Draft<Pending>>,
+    failed: VecDeque<super::board::Draft<Pending>>,
 }
 impl TodosState {
     pub(crate) fn tab(&self) -> TodoView {
@@ -82,7 +82,18 @@ fn stage_op(id: ItemId, hash: Hash, stage: String, status: StageStatus) -> Effec
 
 /// Handles table keys, guarded stage loads and prompt answers.
 pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
-    let effects = match msg {
+    let effects = handle_message(state, msg);
+    if state.view == VIEW
+        && state.prompt.is_none()
+        && let Some(draft) = state.todos.failed.pop_front()
+    {
+        state.todos.pending = Some(draft.pending);
+        state.prompt = Some(draft.prompt);
+    }
+    effects
+}
+fn handle_message(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
+    match msg {
         Msg::Key(key) => act(state, keymap::action(VIEW, *key)?),
         Msg::Reloaded(_) => {
             let rows = state.shared.index.todos(&state.todos.filter);
@@ -110,7 +121,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             } = &done.request
                 && let Some(text) = &patch.title
             {
-                state.todos.failed = Some(super::board::Draft {
+                state.todos.failed.push_back(super::board::Draft {
                     pending: Pending::Rename(*id, *hash),
                     prompt: Prompt::line(VIEW, "rename", "rename todo", text),
                 });
@@ -173,15 +184,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             Some(vec![effect])
         }
         _ => None,
-    };
-    if state.view == VIEW
-        && state.prompt.is_none()
-        && let Some(draft) = state.todos.failed.take()
-    {
-        state.todos.pending = Some(draft.pending);
-        state.prompt = Some(draft.prompt);
     }
-    effects
 }
 
 fn stage_loaded(state: &mut State, reply: &ItemLoaded) -> Option<Vec<Effect>> {
