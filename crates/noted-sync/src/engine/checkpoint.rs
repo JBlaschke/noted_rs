@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::Path;
 
 use noted_core::store::fsio::write_atomic;
-use noted_core::{DocPath, Hash, ItemId, Store};
+use noted_core::{DocPath, Hash, ItemId, Store, StoreError};
 use serde::{Deserialize, Serialize};
 
 use super::{ActionKind, Run, SyncError, hash};
@@ -142,6 +142,10 @@ impl Checkpoint {
     }
 
     pub(super) fn confirm(&mut self, store: &Store) -> Result<(), SyncError> {
+        #[cfg(test)]
+        if matches!(self.step, Step::PushSince { .. }) {
+            check(Point::Sent)?;
+        }
         self.confirm_step();
         state::write_json(&store.state_dir().join(INTENT), self)
     }
@@ -163,6 +167,18 @@ impl Checkpoint {
 
     pub(super) fn clear(store: &Store) -> Result<(), SyncError> {
         optional(fs::remove_file(store.state_dir().join(INTENT)))?;
+        check(Point::Unlinked)?;
+        Self::clear_slots(store)
+    }
+
+    pub(super) fn finish_clear(store: &Store) -> Result<(), SyncError> {
+        if !store.state_dir().join(INTENT).try_exists()? {
+            Self::clear_slots(store)?;
+        }
+        Ok(())
+    }
+
+    fn clear_slots(store: &Store) -> Result<(), SyncError> {
         optional(fs::remove_file(store.state_dir().join(PAYLOAD)))?;
         optional(fs::remove_file(store.pull_stage()))?;
         optional(fs::remove_file(store.pull_receipt()))?;
@@ -247,6 +263,7 @@ impl Run<'_> {
         }
         let park = cp.published_park(self.store)?;
         if let Some(record) = &park {
+            self.report.parked.push(record.meta.clone());
             self.report.recovery.insert(
                 Path::new(noted_core::config::STATE_DIR)
                     .join("conflicts")
@@ -337,12 +354,36 @@ impl Run<'_> {
         }
         // A receipt certifies the write irrespective of what's now in the slot.
         // An already-live result also needs no second merge or install.
-        if confirmed || hash(&self.local(&cp.path)?) == Some(result) {
-            Ok(true)
-        } else if let Some(record) = park {
+        if confirmed {
+            return Ok(true);
+        }
+        let live = self.local(&cp.path)?;
+        if let Some((bytes, h)) = &live
+            && *h == result
+        {
+            return self.admissible(&cp.path, &live, bytes);
+        }
+        if let Some(record) = park {
             self.resume_park(record, cp, result, staged)
         } else {
             Ok(false)
+        }
+    }
+
+    // Without a receipt a schema refusal leaves this plan unapplied. Ordinary
+    // pull will evaluate it again after resolving the marker, also in preview.
+    fn admissible(
+        &self,
+        path: &DocPath,
+        live: &super::Doc,
+        bytes: &[u8],
+    ) -> Result<bool, SyncError> {
+        match self.preflight(path, live, bytes) {
+            Ok(()) => Ok(true),
+            Err(SyncError::Store(
+                StoreError::NeedsSchema { .. } | StoreError::SchemaDown { .. },
+            )) => Ok(false),
+            Err(e) => Err(e),
         }
     }
 
@@ -397,7 +438,8 @@ impl Run<'_> {
         result: Hash,
         saved: Option<Vec<u8>>,
     ) -> Result<bool, SyncError> {
-        if hash(&self.local(&cp.path)?) != Some(record.meta.local) {
+        let live = self.local(&cp.path)?;
+        if hash(&live) != Some(record.meta.local) {
             return Ok(false);
         }
         let path = &cp.path;
@@ -422,6 +464,9 @@ impl Run<'_> {
             merged
         };
         if self.opts.dry_run {
+            if !self.admissible(path, &live, &bytes)? {
+                return Ok(false);
+            }
             self.projected.insert(path.clone(), Some((bytes, result)));
         } else {
             let expect = noted_core::Expect::Hash(record.meta.local);
@@ -433,11 +478,14 @@ impl Run<'_> {
             };
             match write {
                 Ok(_) => (),
-                Err(noted_core::StoreError::Stale { .. }) => return Ok(false),
+                Err(
+                    StoreError::Stale { .. }
+                    | StoreError::NeedsSchema { .. }
+                    | StoreError::SchemaDown { .. },
+                ) => return Ok(false),
                 Err(e) => return Err(e.into()),
             }
         }
-        self.report.parked.push(record.meta);
         self.record(path, ActionKind::Parked);
         Ok(true)
     }
@@ -477,6 +525,10 @@ pub(crate) fn ensure_park_complete(store: &Store, id: &str) -> Result<(), SyncEr
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Point {
     Park,
+    Refused,
+    Unlinked,
+    #[cfg(test)]
+    Sent,
     Local,
     Base,
     State,
@@ -485,8 +537,21 @@ pub(super) enum Point {
 #[cfg(test)]
 thread_local! { pub(super) static INTERRUPT: std::cell::Cell<Option<Point>> = const { std::cell::Cell::new(None) }; }
 
+#[cfg(test)]
+type Hook = (Point, Box<dyn FnOnce()>);
+#[cfg(test)]
+thread_local! { static HOOK: std::cell::Cell<Option<Hook>> = const { std::cell::Cell::new(None) }; }
+
 #[inline]
 pub(super) fn check(_point: Point) -> Result<(), SyncError> {
+    #[cfg(test)]
+    if let Some((point, action)) = HOOK.take() {
+        if point == _point {
+            action();
+        } else {
+            HOOK.set(Some((point, action)));
+        }
+    }
     #[cfg(test)]
     if INTERRUPT.get() == Some(_point) {
         INTERRUPT.set(None);
