@@ -145,6 +145,10 @@ async fn absent_slug_forms_create_once_and_keep_the_other_draft_on_retry() {
     let before = store_snapshot(&b);
     let page = b.get(url).await;
     assert_eq!(page.select("main h1").text().as_ref(), "New workflow");
+    assert!(
+        page.select("form[data-draft] input[name='revision-']")
+            .exists()
+    );
     let mut first = draft_form(&page);
     let mut second = draft_form(&b.get(url).await);
     assert_eq!(store_snapshot(&b), before);
@@ -162,6 +166,12 @@ async fn absent_slug_forms_create_once_and_keep_the_other_draft_on_retry() {
         url
     );
     let (workflow, hash) = installed(&b, "field-checklist");
+    assert!(
+        b.get(url)
+            .await
+            .select(&format!("form[data-draft] input[name='revision-{hash}']"))
+            .exists()
+    );
     assert_eq!(workflow.name, "First checklist");
     assert_eq!(workflow.stages[0].name, "Inspect");
     assert!(workflow.stages[0].id.is_none());
@@ -477,12 +487,18 @@ fn stage_form(page: &Document, row: usize, action: &str, needs: &[usize]) -> For
     ));
     assert!(button.exists());
     let mut fields: Vec<_> = form
-        .select("input")
+        .select("input, select")
         .iter()
         .map(|f| {
             (
                 f.attr("name").unwrap().to_string(),
-                f.attr("value").unwrap().to_string(),
+                if f.is("select") {
+                    f.select("option[selected]").attr("value")
+                } else {
+                    f.attr("value")
+                }
+                .unwrap()
+                .to_string(),
             )
         })
         .collect();
@@ -541,14 +557,40 @@ async fn workflow_graph_actions_and_template_rows_keep_ids_needs_and_observed_ve
     );
     assert_eq!(installed(&b, slug).0.stages[0].id.as_ref(), Some(&ids[1]));
     let before = snapshot();
+    // Back can restore the old external checkboxes. With their version no longer an option,
+    // the native select falls back to its first option and Save needs must refuse the rows.
+    let fresh = b.get(&path).await;
+    let options = fresh.select("#stage-options-1 select[form=stage-options-1][name=hash] option");
+    assert!(
+        !options
+            .iter()
+            .any(|o| o.attr("value").as_deref() == Some(field_values(&needs, "hash")[0]))
+    );
+    let mut restored = needs.clone();
+    restored.set("hash", 0, &options.first().attr("value").unwrap());
+    let refused = Document::from(text(b.post(&restored, 422, false).await).await);
+    assert!(
+        refused
+            .select("form[data-unsaved] input[name=need][value='0']")
+            .exists()
+    );
+    assert_eq!(snapshot(), before);
     for held in [up, needs, stage_form(&page, 0, "down", &[])] {
         let stale = Document::from(text(b.post(&held, 409, false).await).await);
+        let version = field_values(&held, "hash")[0];
+        assert!(
+            stale
+                .select(&format!(
+                    "form[data-unsaved] input[name='revision-{version}']"
+                ))
+                .exists()
+        );
         assert_eq!(
             stale
                 .select("form[data-unsaved] input[name=hash]")
                 .attr("value")
                 .as_deref(),
-            Some(field_values(&held, "hash")[0])
+            Some(version)
         );
         assert_eq!(snapshot(), before);
     }

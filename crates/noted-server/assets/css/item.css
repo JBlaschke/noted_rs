@@ -18,6 +18,13 @@
 .item-content li + li:not(.markdown li), .item-actions details, .children details { border-top: 1px solid var(--line); }
 .item-content details > summary { padding-block: .35rem; }
 .item-main .markdown { max-width: none; }
+.item-main > *, .item-stages { min-width: 0; }
+.resources { display: grid; gap: .75rem; }
+.item-content .resources > li.card { padding: .8rem 1rem; }
+.resources .markdown { margin-block: .75rem; }
+.resource-meta { color: var(--muted); margin: .2rem 0 .5rem; }
+.attributes dd > details, .attributes dd > form { margin-block: .45rem; }
+.attributes form label { display: grid; min-width: 0; }
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }
 .attributes .values { display: block; }
@@ -27,7 +34,6 @@
 .editor-buttons [hidden] { display: none; }
 .item-editor textarea { font-family: ui-monospace, monospace; font-weight: normal; }
 @media (min-width: 900px) {
-  .item-columns { grid-template-columns: minmax(0, 1fr) 280px; grid-template-rows: min-content 1fr; }
-  .item-main { grid-column: 1; grid-row: 1 / 3; }
+  .item-main { grid-column: 1; }
   .attributes { grid-column: 2; }
 }

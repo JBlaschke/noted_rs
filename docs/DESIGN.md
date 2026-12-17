@@ -5513,7 +5513,9 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
   JavaScript). `data-kind-options` marks the fallback submit button for changing the new item's kind; JavaScript hides it and submits its intent on kind change. On an item, `data-item-heading`, `data-item-values`, `data-activity-count`,
   `data-activity-list`, `data-item-body`, `data-child-items`, `data-linked-items`,
   `data-resource-list` and `data-state-form` refresh alongside the stages. Kept
-  forms retain their original versions. Hidden tabs close their event stream; on return they
+  forms retain their original versions. On native Back, an unchanged version (including expected
+  absence) keeps the draft; a changed version shows fresh fields or refuses to save the restored
+  fields against that version. Hidden tabs close their event stream; on return they
   reconnect and refresh through the same path as a change elsewhere.
   `pages/layout.rs` lists the attributes in its module comment.
 * A web manifest and icon allow "Add to Home Screen". There is no service worker in v1.

@@ -188,8 +188,20 @@ fn editor(
         .max(form.stage_description.len())
         .max(form.stage_id.len());
     html! {
+        @if let Some(w) = current {
+            div hidden {
+                @for i in 0..w.stages.len() {
+                    @let owner = format!("stage-options-{i}");
+                    form id=(&owner) method="post" action={(&path) "/stages"} {
+                        (layout::csrf_field(user))
+                        (layout::version_field(form.hash.as_deref().unwrap_or_default(), Some(&owner)))
+                        input type="hidden" name="stage" value=(i);
+                    }
+                }
+            }
+        }
         form.card.workflow-editor data-draft data-unsaved[rejected] method="post" action=(&path) {
-            (layout::csrf_field(user)) input type="hidden" name="hash" value=(form.hash.as_deref().unwrap_or_default());
+            (layout::csrf_field(user)) (layout::version_field(form.hash.as_deref().unwrap_or_default(), None))
             @if form.escaped_text {input type="hidden" name="escaped_text" value="true";}
             p.page-muted { "Slug: " code { (slug) } }
             label { "Name" input name="name" value=(&form.name); }
@@ -225,15 +237,6 @@ fn editor(
                 }
             }
             div.page-actions {button.btn type="submit" {"Save workflow"} a.btn.secondary data-cancel href="/workflows" {"Cancel"} }
-        }
-        @if let Some(w) = current {
-            @for i in 0..w.stages.len() {
-                form id={"stage-options-" (i)} method="post" action={(&path) "/stages"} {
-                    (layout::csrf_field(user))
-                    input type="hidden" name="hash" value=[form.hash.as_ref()];
-                    input type="hidden" name="stage" value=(i);
-                }
-            }
         }
     }
 }
@@ -603,7 +606,7 @@ pub async fn edit_stages(
             p.errors role="alert" { (error) }
             form.card method="post" action={(&path) "/stages"} data-draft data-unsaved {
                 (layout::csrf_field(&user))
-                input type="hidden" name="hash" value=(&form.hash);
+                (layout::version_field(&form.hash, None))
                 label { "Stage row" input name="stage" value=(&form.stage); }
                 @for n in &form.need { label { "Needed row" input name="need" value=(n); } }
                 button.btn name="action" value=(&form.action) { "Retry " (&form.action) }

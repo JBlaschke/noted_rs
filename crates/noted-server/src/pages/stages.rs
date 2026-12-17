@@ -485,7 +485,8 @@ fn submit_change(
                 h2 { "Submitted change" }
                 p { (form.description(current.map(|(item,_)|item))) }
                 form data-draft data-unsaved method="post" action=(url) {
-                    (layout::csrf_field(user)) input name="hash" type="hidden" value=[current.map(|(_, h)| h)];
+                    @if let Some((_, hash)) = current { (layout::version_fields(user, *hash)) }
+                    @else { (layout::csrf_field(user)) input type="hidden" name="hash"; }
                     @for (key, value) in fields {
                         input type="hidden" name=(key) value=(value);
                     }
