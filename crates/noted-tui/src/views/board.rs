@@ -9,7 +9,8 @@ use crate::{
     },
 };
 use noted_core::{
-    Column, DocPath, Expect, Hash, ItemId, StageStatus, TodoState, label::LabelDef, ops::CardSlot,
+    Column, DocPath, Expect, Hash, ItemId, PosKey, StageStatus, TodoState, label::LabelDef,
+    ops::CardSlot,
 };
 use ratatui::{
     Frame,
@@ -24,8 +25,21 @@ enum Pending {
     Color(String, LabelDef, Expect),
     Add(Vec<String>, usize, Expect),
     Labels(ItemId, Expect, Vec<String>),
-    Move(OpRequest, Vec<Option<String>>),
+    Move(OpRequest, Vec<Option<String>>, Origin),
 }
+#[derive(Clone, Debug)]
+struct Origin {
+    column: Option<String>,
+    rank: Option<PosKey>,
+}
+
+#[derive(Clone, Debug)]
+struct Receipt {
+    id: ItemId,
+    hash: Hash,
+    origin: Origin,
+}
+
 /// Board focus, fold choice and versioned prompt observations.
 #[derive(Clone, Debug, Default)]
 pub struct BoardState {
@@ -33,7 +47,8 @@ pub struct BoardState {
     selected: Option<ItemId>,
     unfolded: bool,
     pending: Option<Pending>,
-    undo: Option<OpRequest>,
+    moving: Option<Origin>,
+    undo: Option<Receipt>,
     tick: Option<(ItemId, Hash)>,
 }
 fn columns(s: &State) -> Vec<Column> {
@@ -51,6 +66,12 @@ fn position(s: &State, cols: &[Column]) -> usize {
     cols.iter()
         .position(|c| c.label == s.board.column)
         .unwrap_or(0)
+}
+/// Name of the column shown as focused in the frame.
+pub(crate) fn focused_column(state: &State) -> Option<String> {
+    let cols = columns(state);
+    cols.get(position(state, &cols))
+        .map(|c| name(&c.label).to_owned())
 }
 fn cards(c: &Column, unfolded: bool) -> impl Iterator<Item = &ItemId> {
     c.open.iter().chain(
@@ -96,6 +117,11 @@ pub fn offers(s: &State, a: Action) -> bool {
     if a == UndoMove {
         return s.board.undo.is_some();
     }
+    if s.board.moving.is_some()
+        && matches!(a, Move | ReorderUp | ReorderDown | CardLeft | CardRight)
+    {
+        return false;
+    }
     let Some(c) = cols.get(i) else { return false };
     let row = cards(c, s.board.unfolded)
         .position(|id| Some(*id) == s.board.selected)
@@ -133,9 +159,11 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         Msg::PromptDone { owner, answer, .. } if *owner == VIEW => {
             let req = match (s.board.pending.take()?, answer) {
                 (Pending::Confirm(req), Answer::Yes) => req,
-                (Pending::Move(mut req, choices), Answer::Choice(i)) => {
+                (Pending::Move(mut req, choices, origin), Answer::Choice(i)) => {
                     if let OpRequest::MoveCard { column, .. } = &mut req {
-                        *column = choices.get(*i)?.clone()
+                        *column = choices.get(*i)?.clone();
+                        s.board.moving = Some(origin);
+                        s.board.undo = None;
                     }
                     req
                 }
@@ -190,41 +218,31 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         }
         Msg::OpDone(done) => {
             s.board.undo = None;
-            if let OpRequest::MoveCard {
-                observed,
-                id,
-                column,
-                slot,
-                ..
-            } = &done.request
+            if let OpRequest::MoveCard { id, column, .. } = &done.request
                 && done.owner == VIEW
-                && let Ok(ok) = &done.result
             {
-                s.board.column = column.clone();
-                s.board.selected = Some(*id);
-                if !matches!(slot, CardSlot::Rank(_))
-                    && let Some(hash) = ok
-                        .changes
-                        .iter()
-                        .find(|c| c.path == DocPath::item(id))
-                        .and_then(|c| c.hash)
-                    && let Some(old) = observed.0.get(id)
-                {
-                    let names = &s.shared.config.board.columns;
-                    let previous = observed.0.column_of(id, names)?;
-                    let rank = old.todo.as_ref()?.rank.clone();
-                    s.board.undo = Some(move_card(
-                        s,
-                        *id,
-                        Expect::Hash(hash),
-                        previous,
-                        CardSlot::Rank(rank),
-                    ));
-                    s.shared.message = Some(Message::info(format!(
-                        "moved to {}{}U undo",
-                        name(column),
-                        s.shared.theme.separator()
-                    )));
+                let origin = s.board.moving.take();
+                if let Ok(ok) = &done.result {
+                    s.board.column = column.clone();
+                    s.board.selected = Some(*id);
+                    if let Some(origin) = origin
+                        && let Some(hash) = ok
+                            .changes
+                            .iter()
+                            .find(|change| change.path == DocPath::item(id))
+                            .and_then(|change| change.hash)
+                    {
+                        s.board.undo = Some(Receipt {
+                            id: *id,
+                            hash,
+                            origin,
+                        });
+                        s.shared.message = Some(Message::info(format!(
+                            "moved to {}{}U undo",
+                            name(column),
+                            s.shared.theme.separator()
+                        )));
+                    }
                 }
             }
             None
@@ -242,17 +260,14 @@ fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
         return Some(vec![]);
     }
     if a == UndoMove {
-        let OpRequest::MoveCard {
-            id,
-            column,
-            slot,
-            expect,
-            ..
-        } = s.board.undo.take()?
-        else {
-            return None;
-        };
-        return Some(vec![op(move_card(s, id, expect, column, slot))]);
+        let receipt = s.board.undo.take()?;
+        return Some(vec![op(move_card(
+            s,
+            receipt.id,
+            Expect::Hash(receipt.hash),
+            receipt.origin.column,
+            CardSlot::Rank(receipt.origin.rank),
+        ))]);
     }
     let cols = columns(s);
     let i = position(s, &cols);
@@ -343,6 +358,10 @@ fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
             let e = s.shared.index.get(&id)?;
             let expect = Expect::Hash(e.hash);
             s.board.selected = Some(id);
+            let origin = || Origin {
+                column: c.label.clone(),
+                rank: e.todo.as_ref().and_then(|t| t.rank.clone()),
+            };
             let effect = match a {
                 CardLeft | CardRight | ReorderUp | ReorderDown => {
                     let (col, slot) = match a {
@@ -351,6 +370,8 @@ fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
                         ReorderUp => (i, CardSlot::Before(ids[row - 1])),
                         _ => (i, CardSlot::After(ids[row + 1])),
                     };
+                    s.board.undo = None;
+                    s.board.moving = Some(origin());
                     op(move_card(s, id, expect, cols[col].label.clone(), slot))
                 }
                 Move => {
@@ -367,6 +388,7 @@ fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
                     s.board.pending = Some(Pending::Move(
                         move_card(s, id, expect, None, CardSlot::Top),
                         choices,
+                        origin(),
                     ));
                     return Some(vec![]);
                 }
