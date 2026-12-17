@@ -509,6 +509,135 @@ fn tracker_counts_the_bend_and_child_against_the_cap_and_shows_zero_progress() {
     assert_eq!((documents(&store), journal(&dir)), before);
 }
 
+#[test]
+fn reload_reconciles_the_selected_relation_before_the_detail_reply() {
+    use noted_tui::{keymap::Action, views::item};
+    for becomes_note in [false, true] {
+        let (mut state, store, dir) = common::fixture("store-v12");
+        let parent = open(&mut state, &store, T1);
+        let child = state.shared.index.resolve(T5).unwrap();
+        move_to(
+            &mut state,
+            &store,
+            child,
+            ops::Placement::Last(Some(parent)),
+        );
+        keys(&mut state, &store, "k");
+        let (mut child_item, hash) = ops::load_item(&store, &child).unwrap();
+        if becomes_note {
+            child_item.kind = Kind::Note;
+            child_item.todo = None;
+            ops::save_edited_item(&store, &child, &child_item.to_bytes(), hash, "sample").unwrap();
+        } else {
+            ops::move_item(
+                &store,
+                &state.shared.index,
+                &child,
+                ops::Placement::Last(None),
+                Expect::Hash(hash),
+                "sample",
+            )
+            .unwrap();
+        }
+        let before = (documents(&store), journal(&dir));
+        assert_eq!(
+            update(&mut state, reload(&store)),
+            [Effect::LoadItem(parent)]
+        );
+        let frame = render_to_string(&state, 80, 32);
+        assert!(frame.contains("› ● Request Okta") && !frame.contains("Child:"));
+        assert!(!item::offers(&state, Action::Open) && item::offers(&state, Action::EditNeeds));
+        assert!(keys(&mut state, &store, "\n").is_empty());
+        assert_eq!(
+            keys(&mut state, &store, "y"),
+            [Effect::Copy(format!("noted:{parent}"))]
+        );
+        assert_eq!((documents(&store), journal(&dir)), before);
+    }
+}
+
+#[test]
+fn reversed_rejections_wait_for_the_current_prompt_then_restore_the_original_requests() {
+    let (mut state, store, dir) = common::fixture("store-v12");
+    let id = open(&mut state, &store, T1);
+    let hash = state.shared.index.get(&id).unwrap().hash;
+    ops::set_stage(
+        &store,
+        &id,
+        "s20002",
+        StageStatus::Done,
+        Expect::Hash(hash),
+        "sample",
+    )
+    .unwrap();
+    let enter = || Msg::Key(noted_tui::keymap::press("Enter").unwrap());
+    keys(&mut state, &store, "r first draft");
+    let rename = update(&mut state, enter());
+    keys(&mut state, &store, "# second");
+    let labels = update(&mut state, enter());
+    keys(&mut state, &store, "Achild draft");
+    let child_prompt = state.prompt.clone();
+    drive(&mut state, &store, [reload(&store)]);
+    let before = (documents(&store), journal(&dir));
+    for request in [&labels, &rename] {
+        let reply = perform(&store, "sample", &request[0]).unwrap();
+        assert!(matches!(&reply,Msg::OpDone(d) if d.result.as_ref().unwrap_err().stale));
+        assert!(update(&mut state, reply).is_empty());
+        assert_eq!(state.prompt, child_prompt);
+    }
+    keys(&mut state, &store, "\x1b");
+    for (tag, expected) in [("tags", labels), ("rename", rename)] {
+        assert_eq!(state.prompt.as_ref().unwrap().tag, tag);
+        assert_eq!(update(&mut state, enter()), expected);
+    }
+    assert_eq!((documents(&store), journal(&dir)), before);
+}
+
+#[test]
+fn last_parent_selection_keeps_its_wrapped_progress_in_the_viewport() {
+    let (mut state, store, dir) = common::fixture("store-v12");
+    let parent = open(&mut state, &store, T1);
+    let child = state.shared.index.resolve(T5).unwrap();
+    move_to(
+        &mut state,
+        &store,
+        child,
+        ops::Placement::Last(Some(parent)),
+    );
+    let (mut item, hash) = ops::load_item(&store, &child).unwrap();
+    item.todo
+        .as_mut()
+        .unwrap()
+        .stages
+        .extend((0..8).map(|i| noted_core::Stage::new(&format!("extra {i}"))));
+    ops::save_edited_item(&store, &child, &item.to_bytes(), hash, "sample").unwrap();
+    drive(
+        &mut state,
+        &store,
+        [
+            reload(&store),
+            Msg::Resize {
+                width: 40,
+                height: 12,
+            },
+            Msg::OpenItem(child),
+        ],
+    );
+    let before = (documents(&store), journal(&dir));
+    keys(&mut state, &store, "G");
+    let frame = render_to_string(&state, 40, 12);
+    assert!(
+        frame.contains("› Parent:") && frame.contains("in progress 1/3"),
+        "{frame}"
+    );
+    keys(&mut state, &store, "\n");
+    assert_eq!(
+        keys(&mut state, &store, "y"),
+        [Effect::Copy(format!("noted:{parent}"))]
+    );
+    assert_eq!((documents(&store), journal(&dir)), before);
+}
+
 fn requested_blob(effects: Vec<Effect>) -> (u64, noted_core::Hash) {
     let [Effect::Job(noted_tui::worker::Job::OpenBlob { request, hash })] = effects.as_slice()
     else {

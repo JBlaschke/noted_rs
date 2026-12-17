@@ -75,6 +75,29 @@ enum Pending {
     },
 }
 
+impl Pending {
+    fn source(&self) -> Option<ItemId> {
+        match self {
+            Self::Needs(stage, _) | Self::Stage(stage, _) => Some(stage.item),
+            Self::Cancel(id, ..) | Self::Tags(id, ..) => Some(*id),
+            Self::Workflow { place, .. }
+            | Self::Title {
+                new: NewItem { place, .. },
+                ..
+            } => match place {
+                Placement::First(parent) | Placement::Last(parent) => *parent,
+                Placement::Before(id) | Placement::After(id) => Some(*id),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Draft {
+    pending: Pending,
+    prompt: Prompt,
+}
+
 /// The requested item and the exact revision presented for editing.
 #[derive(Debug, Clone, Default)]
 pub struct ItemState {
@@ -88,7 +111,8 @@ pub struct ItemState {
     cursor: usize,
     return_to: Option<(&'static str, Target)>,
     pending: Option<Pending>,
-    submitted: Option<(OpRequest, Pending, Prompt)>,
+    submitted: Vec<(OpRequest, Draft)>,
+    rejected: Vec<Draft>,
     loading: bool,
 }
 
@@ -181,6 +205,8 @@ impl ItemState {
             loading: true,
             return_to: location.selection,
             pending: self.pending.take(),
+            submitted: std::mem::take(&mut self.submitted),
+            rejected: std::mem::take(&mut self.rejected),
             ..Self::default()
         };
         Effect::LoadItem(location.id)
@@ -189,12 +215,33 @@ impl ItemState {
 
 /// Handles keys and asynchronous store replies for the item view.
 pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
+    let result = handle_item(state, msg);
+    if state.view == OWNER
+        && state.prompt.is_none()
+        && state.preview.is_none()
+        && state.item.pending.is_none()
+        && let Some(i) = state
+            .item
+            .rejected
+            .iter()
+            .position(|d| d.pending.source() == state.item.id)
+    {
+        let draft = state.item.rejected.remove(i);
+        state.item.pending = Some(draft.pending);
+        state.prompt = Some(draft.prompt);
+    }
+    result
+}
+
+fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     match msg {
         Msg::OpenItem(id) => {
             state.item = ItemState {
                 id: Some(*id),
                 loading: true,
                 pending: state.item.pending.take(),
+                submitted: std::mem::take(&mut state.item.submitted),
+                rejected: std::mem::take(&mut state.item.rejected),
                 ..Default::default()
             }
         }
@@ -212,6 +259,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 }
             }
             // Even an unchanged item can have new backlinks or locally available blobs.
+            rebuild(state);
             state.item.loading = true;
             return Some(vec![Effect::LoadItem(id)]);
         }
@@ -352,18 +400,15 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             }
             _ => (),
         },
-        Msg::OpDone(done)
-            if done.owner == OWNER
-                && state
-                    .item
-                    .submitted
-                    .as_ref()
-                    .is_some_and(|(r, _, _)| r == &done.request) =>
-        {
-            let (_, pending, prompt) = state.item.submitted.take()?;
-            if done.result.is_err() && state.view == OWNER && state.prompt.is_none() {
-                state.item.pending = Some(pending);
-                state.prompt = Some(prompt);
+        Msg::OpDone(done) if done.owner == OWNER => {
+            let i = state
+                .item
+                .submitted
+                .iter()
+                .position(|(r, _)| r == &done.request)?;
+            let (_, draft) = state.item.submitted.remove(i);
+            if done.result.is_err() {
+                state.item.rejected.push(draft);
             }
         }
         _ => return None,
@@ -379,7 +424,13 @@ fn op(request: OpRequest) -> Vec<Effect> {
 }
 
 fn submit(state: &mut State, request: OpRequest, pending: Pending, draft: Prompt) -> Vec<Effect> {
-    state.item.submitted = Some((request.clone(), pending, draft));
+    state.item.submitted.push((
+        request.clone(),
+        Draft {
+            pending,
+            prompt: draft,
+        },
+    ));
     op(request)
 }
 
@@ -1162,17 +1213,48 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         };
         let inner =
             Panel::new(name, count, focused && state.prompt.is_none()).draw(theme, frame, pane);
-        let content: Vec<_> = group.iter().collect();
         let selected = rows
             .get(cursor)
-            .and_then(|r| content.iter().position(|other| std::ptr::eq(*other, r)));
-        let skip = selected.map_or(0, |n| (n + 1).saturating_sub(usize::from(inner.height)));
-        let lines = content
-            .into_iter()
+            .and_then(|r| group.iter().position(|other| std::ptr::eq(other, r)));
+        let height = usize::from(inner.height);
+        let mut skip = selected.map_or(0, |i| (i + 1).saturating_sub(height));
+        let mut compact = None;
+        if let Some(i) = selected
+            && let Some(Target::Relation(id)) = group[i].target
+        {
+            let continuation = group[i + 1..]
+                .iter()
+                .take_while(|r| r.target.is_none())
+                .count();
+            skip = (i + 1 + continuation).saturating_sub(height).min(i);
+            // On an unusually long title the tail cannot fit beside the selection.
+            // Lead with the state and count rather than losing them below the viewport.
+            if continuation >= height
+                && let Some(entry) = state.shared.index.get(&id)
+            {
+                let links = noted_core::graph::tracker_links(&state.shared.index, &detail.item.id);
+                let role = if links.parent.is_some_and(|parent| parent.id == id) {
+                    "Parent"
+                } else {
+                    "Child"
+                };
+                let summary = crate::widgets::graph::relation_progress(entry);
+                let line = Line::from(format!("{role}: {summary} {}", entry.title));
+                compact = Some(crate::theme::wrap(&line, inner.width.saturating_sub(2)));
+            }
+        }
+        let lines = group
+            .iter()
             .enumerate()
             .skip(skip)
             .take(inner.height.into())
-            .map(|(i, r)| theme.row(selected == Some(i), r.line.clone()))
+            .map(|(i, r)| {
+                let line = compact
+                    .as_ref()
+                    .and_then(|lines| lines.get(i - skip))
+                    .unwrap_or(&r.line);
+                theme.row(selected == Some(i), line.clone())
+            })
             .collect::<Vec<_>>();
         frame.render_widget(Paragraph::new(lines), inner);
         remaining.y += pane.height;

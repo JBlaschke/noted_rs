@@ -8,6 +8,10 @@ use noted_core::{
 use ratatui::text::{Line, Span};
 
 pub(crate) fn relation(role: &str, entry: &noted_core::index::Entry) -> String {
+    format!("{role}: {} {}", entry.title, relation_progress(entry))
+}
+
+pub(crate) fn relation_progress(entry: &noted_core::index::Entry) -> String {
     let state = match noted_core::work_state(entry) {
         Some(noted_core::WorkState::NotStarted) => "not started",
         Some(noted_core::WorkState::InProgress) => "in progress",
@@ -16,10 +20,7 @@ pub(crate) fn relation(role: &str, entry: &noted_core::index::Entry) -> String {
         Some(noted_core::WorkState::Cancelled) => "cancelled",
         None => "",
     };
-    format!(
-        "{role}: {} {state} {}/{}",
-        entry.title, entry.progress.done, entry.progress.total
-    )
+    format!("{state} {}/{}", entry.progress.done, entry.progress.total)
 }
 /// Draws stages and linked todos when the layout fits the available width.
 pub fn draw_graph(
