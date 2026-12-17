@@ -540,7 +540,11 @@ fn skeleton_views_offer_their_bound_actions_and_draw_without_effects() {
             .map(|(binding, _)| binding)
             .collect();
         assert_eq!(app::available(&state), legacy);
-        if matches!(view, Board | Workflows) {
+        if view == Board {
+            assert!(noted_tui::update(&mut state, key(KeyCode::Char('j'))).is_empty());
+            assert!(app::render_to_string(&state, 80, 24).contains("No board columns yet"));
+        }
+        if view == Workflows {
             assert!(noted_tui::update(&mut state, key(KeyCode::Char('j'))).is_empty());
             assert!(
                 app::render_to_string(&state, 80, 24)

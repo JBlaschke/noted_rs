@@ -124,10 +124,10 @@ fn narrow_todos_show_metadata_for_the_selected_row() {
     keys(&mut s, &store, "2");
     let frame = render_to_string(&s, 40, 24);
     assert!(frame.contains("Stage: Provision Slurm account"));
-    assert!(frame.contains("Due: 2026-12-20") && frame.contains("Tags: hpc, onboarding"));
+    assert!(frame.contains("Due: 2026-12-20") && frame.contains("Labels: hpc, onboarding"));
     keys(&mut s, &store, "j");
     let frame = render_to_string(&s, 40, 8);
-    assert!(frame.contains("Due: 2027-01-12") && frame.contains("Tags: hpc, maintenance"));
+    assert!(frame.contains("Due: 2027-01-12") && frame.contains("Labels: hpc, maintenance"));
     assert!(!frame.contains("2026-12-20"));
 }
 
