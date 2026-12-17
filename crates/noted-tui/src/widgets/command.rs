@@ -40,6 +40,11 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     }
     if let Some(p) = open_prompt(state) {
         prompt::draw(p, &state.shared.theme, frame, area);
+    } else if state.view == ViewId::Editor
+        && state.preview.is_none()
+        && let Some(line) = state.editor.command_line()
+    {
+        frame.render_widget(Line::from(line), area);
     } else {
         frame.render_widget(hint_line(state, area.width), area);
     }
