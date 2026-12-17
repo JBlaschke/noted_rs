@@ -444,6 +444,88 @@ mod tests {
     }
 
     #[test]
+    fn invalid_bulk_rewrite_reports_the_unjournaled_marker_repair_as_stale() {
+        let (_dir, store, repaired) = setup();
+        carrier(&store);
+        let path = DocPath::config();
+        let file = store.dir().join(path.as_str());
+        let mut config = store.config().unwrap();
+        let repair = config.to_bytes();
+        config.board.columns = (0..=crate::limits::MAX_BOARD_COLUMNS)
+            .map(|i| format!("c{i}"))
+            .collect();
+        std::fs::write(&file, config.to_bytes()).unwrap();
+        let shown = load_config(&store).unwrap().1;
+        let mut expected = store.preview_snapshot().unwrap();
+        expected.docs.insert(path.clone(), repaired);
+        interleave(move || std::fs::write(file, repair).unwrap());
+        assert!(
+            matches!(rename_label(&store, "old", "new", &shown, "rename"), Err(OpError::Store(StoreError::Stale { path: p, current: Some(h) })) if p == path && h == repaired)
+        );
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+    }
+
+    #[test]
+    fn invalid_bulk_promotion_replans_on_an_unjournaled_carrier_repair() {
+        let (_dir, store, _) = setup();
+        let id = carrier(&store);
+        let path = DocPath::item(&id);
+        let log = DocPath::events(&id);
+        let file = store.dir().join(path.as_str());
+        let (mut item, _) = load_item(&store, &id).unwrap();
+        let repair = item.to_bytes();
+        item.resources.push(Resource {
+            id: "res001".into(),
+            url: "https://example.invalid/".into(),
+            title: None,
+            note: Some("first\nsecond".into()),
+            archive: None,
+            archived_at: None,
+            extra: Default::default(),
+        });
+        std::fs::write(&file, item.to_bytes()).unwrap();
+        let mut config = store.config().unwrap();
+        config.schema = crate::config::MIN_SCHEMA;
+        config.labels.clear(); // "old" is carried only; the multiline note alone needs a raise.
+        config.board.columns = (0..=crate::limits::MAX_BOARD_COLUMNS)
+            .map(|i| format!("c{i}"))
+            .collect();
+        std::fs::write(
+            store.dir().join(DocPath::config().as_str()),
+            config.to_bytes(),
+        )
+        .unwrap();
+        let shown = load_config(&store).unwrap().1;
+        let mut expected = store.preview_snapshot().unwrap();
+        let prefix = store.read(&log).unwrap().unwrap().0;
+        interleave(move || std::fs::write(file, repair).unwrap());
+        let changes = delete_label(&store, "old", &shown, "delete").unwrap();
+        assert_eq!(
+            changes.iter().map(|c| &c.path).collect::<Vec<_>>(),
+            [&path, &log]
+        );
+        for change in changes {
+            expected.docs.insert(change.path, change.hash.unwrap());
+        }
+        expected.head += 2;
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+        let item = load_item(&store, &id).unwrap().0;
+        assert!(item.tags.is_empty() && item.resources.is_empty());
+        let bytes = store.read(&log).unwrap().unwrap().0;
+        let suffix = bytes.strip_prefix(prefix.as_slice()).unwrap();
+        let events = crate::events::parse(suffix);
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].kind,
+            EventKind::Labels {
+                added: vec![],
+                removed: vec!["old".into()]
+            }
+        );
+        assert_eq!(suffix, events[0].to_line().as_bytes());
+    }
+
+    #[test]
     fn head_moves_on_every_plan_until_the_attempt_limit() {
         fn schedule(store: Store, path: DocPath, attempt: usize) {
             interleave(move || {
