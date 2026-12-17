@@ -4,7 +4,7 @@ expression: "render_to_string(&s, 112, 12)"
 ---
  ╭ Todos 1 ───────────────────────────────────────────────────────────────────────────────────────────────────╮
  │ Active · Blocked · Open · Done · All  sort: due                                                            │
- │     Title                              Progress      Stage             Due        Tags                     │
+ │     Title                              Progress      Stage             Due        Labels                   │
  │ › ● Onboard new user: K. Johnson       ▰▰▰▰▰ 4/4                                  onboarding               │
  │                                                                                                            │
  │                                                                                                            │
@@ -12,5 +12,5 @@ expression: "render_to_string(&s, 112, 12)"
  │                                                                                                            │
  │                                                                                                            │
  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- e edit · space tick · tab next tab · z sort · # filter · : commands · ? help
+ e edit · tab next tab · z sort · # filter · : commands · ? help
  noted  Cluster notes  Todos · Done

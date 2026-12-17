@@ -1,0 +1,44 @@
+---
+source: crates/noted-tui/tests/board.rs
+expression: "app::render_to_string(&s, w, h)"
+---
+ ╭ Unsorted 1 ────────────────╮╭ todo 1 ───────────────────╮╭ doing 2 ───────────────────╮╭ blocked 1 ────────────────╮
+ │   ○ Renew the TLS cer… 0/1 ││   ○ Onboard new user… 0/3 ││   ◐ Onboard new user:… 1/3 ││   ⊘ Order spare disks 0/2 │
+ │                            ││   └ hpc                   ││   └ hpc                    ││   └ hardware              │
+ │                            ││ ▾ Closed (1)              ││   ◐ Rebuild the login… 1/3 ││                           │
+ │                            ││ › ⊖ Order a replacem… 0/1 ││   └ blocked                ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ │                            ││                           ││                            ││                           │
+ ╰────────────────────────────╯╰───────────────────────────╯╰────────────────────────────╯╰───────────────────────────╯
+ done 0 ›
+ h/l column · H/L move · m move to · z closed · I set up · : commands · ? help
+ noted  Cluster board  Board · todo

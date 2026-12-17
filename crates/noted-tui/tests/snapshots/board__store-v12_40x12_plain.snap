@@ -1,0 +1,16 @@
+---
+source: crates/noted-tui/tests/board.rs
+expression: "app::render_to_string(&s, w, h)"
+---
+╭ todo 1 ──────────────────────────────╮
+│   ○ Onboard new user: G. Hopper 0/3  │
+│   └ hpc                              │
+│ ▾ Closed (1)                         │
+│ › ⊖ Order a replacement PSU 0/1      │
+│                                      │
+│                                      │
+│                                      │
+╰──────────────────────────────────────╯
+‹ Unsorted 1 · doing 2 › · blocked 1 › ·
+h/l column · : commands · ? help
+noted  Cluster board  Board · todo

@@ -1,0 +1,28 @@
+---
+source: crates/noted-tui/tests/board.rs
+expression: "app::render_to_string(&s, w, h)"
+---
+ ╭ Board ─────────────────────────────────────────────────────────────────────╮
+ │ No board columns yet · I sets up todo, doing, blocked and done             │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ I set up · : commands · ? help
+ noted  Cluster notes  Board
