@@ -5755,8 +5755,14 @@ as a form post without JavaScript.
       any pending key); any other pending key is cancelled first. A paste over a Visual
       selection (not block) replaces the selected text (the whole lines in line-wise Visual
       mode, where one line break that ends the pasted text is dropped), leaves Visual mode with
-      the caret on the last pasted character, and is one undo step; a cut removes the selection,
-      leaves the clipboard as the browser fills it, leaves Visual mode and is one undo step.
+      the caret on the last pasted character, and is one undo step; a cut is `d`: when the cut
+      event's handlers have returned (no timer in between, so the next key already acts in Normal
+      mode) the selection is gone, vim is in Normal mode and the caret is where `d` leaves it
+      (the start of the removed text; after a line-wise cut the first non-blank character of the
+      line now there, the last line if the last lines were removed), and it is one undo step. A
+      line-wise cut removes the whole lines with their line break (`ggVG` leaves no text; as `d`
+      does, over the last two lines an empty last line stays). The clipboard gets the selected
+      text, which for whole lines is their text with no line break after the last one.
       In Normal mode a paste is the package's own: it inserts after the caret and the editor is
       then in Insert mode; Visual-block mode keeps the package's paste and cut. `S` in every
       Visual mode changes the selected lines as `R` does. A soft keyboard's `:` opens vim's
@@ -5768,18 +5774,29 @@ as a form post without JavaScript.
       keyboard sends as a line break of text, which a one-line field drops, is given to the
       field as the Enter key; so `:w`, `:wq`, `:x`, `:q` and `:q!` followed by the keyboard's
       Enter act as with a hardware keyboard and no command key reaches the text.
-      `Enter` and `Backspace` outside Insert mode, hardware or soft, are vim's keys `<CR>` and
-      `<BS>` (the line below at its first non-blank character, and the caret one character
-      back): they never change the text, and `<CR>` is `+` in Visual mode too. The cause was
-      that CodeMirror's default keymap, which ran before vim's handler, made them a line break
-      and a deletion. In Insert mode and with vim off they edit as before. A hardware `Delete`
-      outside Insert mode is vim's `<Del>` (`x`), as in the package.
+      Outside Insert mode a key that vim binds is read by vim before any keymap of the editor
+      (CodeMirror's keymaps share one key handler, which stands where the first of them does, so
+      its default keymap used to run first). Measured on macOS in Normal and Visual mode, these
+      are vim's: `Enter` (`<CR>`, the line below at its first non-blank character; `+` in Visual
+      mode), `Backspace` (`<BS>`, one character back), `Delete` (`<Del>`, `x`), and `Ctrl-A`,
+      `Ctrl-B`, `Ctrl-D`, `Ctrl-E`, `Ctrl-F`, `Ctrl-N`, `Ctrl-O`, `Ctrl-P`, `Ctrl-R`, `Ctrl-U`,
+      `Ctrl-V` and `Ctrl-Y`, so that `Ctrl-D` scrolls half a page where the editor deleted a
+      character, `Ctrl-O` jumps back where it split the line, and `Ctrl-V` starts block Visual
+      mode. A soft keyboard's Enter, which arrives as the text "\n", is the same `<CR>`. A named
+      or control key that ends a half-typed command (`d` then `Enter`) cancels it and does
+      nothing else. These keys keep the editor's meaning because vim does not bind them
+      outside Insert mode: `Ctrl-H`, `Ctrl-K` and `Ctrl-T` still edit the text (deleting a
+      character, deleting to the end of the line, transposing), `Tab`, every key with `Alt` or `⌘`
+      (`⌘-Z`, `⌘-F`, the `Alt`-arrows), and `Ctrl-S` and `⌘-S`, which save. Outside Insert mode
+      `Ctrl-W` does nothing. In Insert mode and with vim off no key changed.
       A dead key (a keydown with the key `Dead` before the composition) is a key: it does not
       put the editor in Insert mode, and the package reads the composed character as it did
       before (so `^`, `~` and the backtick act as commands, and `ê` is read by the package as
       it was); a composition with no `Dead` keydown (key `Process`, `Unidentified`, or none)
-      enters Insert mode as above. In Insert mode a dead key and its character are typed as
-      text.
+      enters Insert mode as above, also when a click or a composition end came between the dead
+      key and it. In Insert mode a dead key and its character are typed as text. The key that
+      the last keydown had is kept per editor, so several editors on a page do not see each
+      other's.
   * **Several editors.** The bundle defines its `:` commands once, when it loads. Each command
     finds the editor it was typed in from the CodeMirror instance that vim passes to it, and
     calls that mount's `onSave` or `onQuit`; `destroy()` forgets the mount. The spike's
