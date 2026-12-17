@@ -926,6 +926,110 @@ mod tests {
     }
 
     #[test]
+    fn repaired_marker_after_refusal_replans_against_the_current_feed() {
+        const CHILD: &str = "NOTED_TEST_REFUSAL_CRASH_DIR";
+        const EXIT: i32 = 74;
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let root = std::path::PathBuf::from(dir);
+            let s = Store::open(&root.join("client")).unwrap();
+            let peer = Peer(Store::open(&root.join("server")).unwrap());
+            let lower = fs::read(root.join("original-marker")).unwrap();
+            let marker = s.dir().join("noted.toml");
+            let stop = if std::env::var_os("NOTED_TEST_AFTER_UNLINK").is_some() {
+                Point::Unlinked
+            } else {
+                Point::Refused
+            };
+            on(Point::Park, move || {
+                fs::write(marker, lower).unwrap();
+                on(stop, || std::process::exit(EXIT));
+            });
+            sync(&s, &peer, &options()).unwrap();
+            panic!("did not reach {stop:?}");
+        }
+        for stop in [Point::Refused, Point::Unlinked] {
+            for live_matches_result in [false, true] {
+                let race = Race::new(false);
+                let s = &race.client;
+                let root = s.dir().parent().unwrap();
+                let (state, bases, _) = agreed_and_working(s);
+                fs::write(root.join("original-marker"), &race.lower).unwrap();
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+                child.args(["--exact", "engine::checkpoint::tests::repaired_marker_after_refusal_replans_against_the_current_feed"]).env(CHILD, root).env_remove("NOTED_TEST_AFTER_UNLINK");
+                if stop == Point::Unlinked {
+                    child.env("NOTED_TEST_AFTER_UNLINK", "1");
+                }
+                let exit = child.output().unwrap();
+                assert_eq!(
+                    exit.status.code(),
+                    Some(EXIT),
+                    "{}",
+                    String::from_utf8_lossy(&exit.stdout)
+                );
+
+                assert_eq!(s.state_dir().join(INTENT).exists(), stop == Point::Refused);
+                assert!(s.state_dir().join(PAYLOAD).exists() && !s.pull_receipt().exists());
+                let staged = fs::read(s.pull_stage()).unwrap();
+                assert_eq!(s.read(&race.path).unwrap().unwrap().0, race.draft);
+                let parks = conflicts(s).unwrap();
+                assert_eq!(parks.len(), 1);
+                let id = &parks[0].id;
+                if stop == Point::Refused {
+                    let cp: Checkpoint = state::read_json(&s.state_dir().join(INTENT))
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(cp.published_park(s).unwrap().unwrap().meta.id, *id);
+                }
+                let marker = race.peer.0.read(&DocPath::config()).unwrap().unwrap().0;
+                fs::write(s.dir().join("noted.toml"), marker).unwrap();
+                // Even a later working copy identical to the staged result is not a receipt.
+                let working = if live_matches_result {
+                    fs::write(s.dir().join(race.path.as_str()), &staged).unwrap();
+                    staged
+                } else {
+                    race.draft.clone()
+                };
+                race.peer
+                    .0
+                    .write(&race.path, &bases[&race.path], Expect::Any, "test")
+                    .unwrap();
+                let reopened = Store::open(s.dir()).unwrap();
+                let (after, confirmed, _) = agreed_and_working(&reopened);
+                assert_eq!((after, confirmed), (state, bases));
+                let tree = file_tree(root);
+                let preview = sync(
+                    &Store::open_for_preview(s.dir()).unwrap(),
+                    &race.peer,
+                    &SyncOptions {
+                        dry_run: true,
+                        ..options()
+                    },
+                )
+                .unwrap();
+                assert_eq!(file_tree(root), tree);
+                assert_eq!(
+                    preview.actions,
+                    [crate::SyncAction {
+                        path: race.path.clone(),
+                        kind: ActionKind::Pushed
+                    }]
+                );
+                let done = sync(&reopened, &race.peer, &options()).unwrap();
+                assert_eq!(done.actions, preview.actions);
+                assert_eq!(reopened.read(&race.path).unwrap().unwrap().0, working);
+                assert_eq!(race.peer.0.read(&race.path).unwrap().unwrap().0, working);
+                assert_eq!(
+                    state::read_base(&reopened, &race.path).unwrap().unwrap(),
+                    working
+                );
+                assert_eq!(conflicts(&reopened).unwrap(), parks);
+                race.check_original(id);
+                no_transients(&reopened);
+            }
+        }
+    }
+
+    #[test]
     fn recovery_of_uninstalled_park_replans_refused_install_in_preview_and_on_disk() {
         let race = Race::new(false);
         let original = race.lower_at_park(|| INTERRUPT.set(Some(Point::Park)));

@@ -273,16 +273,28 @@ fn restore_of_naturally_parked_lower_marker_writes_nothing() {
     let dir = client.state_dir().join("conflicts").join(id);
     assert!(!dir.join("restore.json").exists() && !dir.join("restore.before").exists());
 
-    // Even if preflight cannot parse the old marker, the store can read its
-    // schema header under lock. This later refusal retires the tentative restore.
+    // The open handle retains the store id. Even without a complete working
+    // config, its schema declaration rules out staging this restore.
     let live = client.dir().join(marker.as_str());
-    fs::write(&live, b"schema = 2\n").unwrap();
-    let before = files(client.dir());
-    assert!(matches!(
-        restore_conflict(&client, id, "test"),
-        Err(SyncError::Store(StoreError::SchemaDown { from: 2, to: 1 }))
-    ));
-    assert_eq!(files(client.dir()), before);
+    for damaged in [
+        "schema = 2\n",
+        "\u{feff}\"schema\"\t=  0x2 # declared schema\r\n",
+    ] {
+        fs::write(&live, damaged).unwrap();
+        let before = files(client.dir());
+        // A sidecar created and then removed would still update the park directory.
+        let park_dir = fs::File::open(&dir).unwrap();
+        park_dir
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        let modified = park_dir.metadata().unwrap().modified().unwrap();
+        assert!(matches!(
+            restore_conflict(&client, id, "test"),
+            Err(SyncError::Store(StoreError::SchemaDown { from: 2, to: 1 }))
+        ));
+        assert_eq!(park_dir.metadata().unwrap().modified().unwrap(), modified);
+        assert_eq!(files(client.dir()), before);
+    }
 
     // A missing working marker can still be repaired through the open handle.
     fs::remove_file(&live).unwrap();
