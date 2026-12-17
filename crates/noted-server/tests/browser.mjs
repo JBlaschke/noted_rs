@@ -671,7 +671,9 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
   t.go = async (path, expectStatus = 200) => {
     const nav = await send('Page.navigate', {url: origin + path});
     assert.ok(!nav.errorText, `${origin}${path}: ${nav.errorText}`);
-    await t.until(`document.readyState === 'complete' && location.href !== 'about:blank'`, `load of ${path}`);
+    // With expectStatus 0 the page is not waited for: an asset is held back on purpose.
+    await t.until(expectStatus === 0 ? `location.pathname === ${j(path.split('?')[0])} && document.readyState !== 'loading'`
+      : `document.readyState === 'complete' && location.href !== 'about:blank'`, `load of ${path}`);
     if (expectStatus) assert.equal(await t.status(), expectStatus, `status of ${path}`);
   };
   // Navigates and keeps waiting while the browser is still on the old document.
@@ -1320,6 +1322,130 @@ await check('vim.esc-stays-in-the-editor-and-does-not-reach-the-page', async () 
   // With vim off the page may see Escape; that is not asserted.
   bad.done();
 });
+
+// ---------------------------------------------------------------- several editors of one form
+const wfSave = `[...document.querySelectorAll('form.workflow-editor button')].find(b => b.textContent.trim().startsWith('Save') && !b.hasAttribute('form') && !b.name)`;
+const wfForm = q('form.workflow-editor');
+for (const again of [false, true]) {
+  await check(`workflow.two-description-fields.share-q-and-w${again ? '.after-off-and-on' : ''}`, async () => {
+    const t = await openTab({origin: origins.editor, width: 1280, label: 'workflow'});
+    await t.go('/board');
+    await setPrefs(t, {rich: 'on', vim: 'on'});
+    await t.go('/workflows/onboarding');
+    await waitForEditor(t, 0); await waitForEditor(t, 1);
+    if (again) {
+      await t.click(switchBtn('Editor', 0));
+      await t.until(`!${mounted(0)}`, 'editor 1 off');
+      await t.click(switchBtn('Editor', 0));
+      await t.until(mounted(0), 'editor 1 on again');
+    }
+    const word = again ? 'Zeta' : 'Alpha';
+    await focusEditor(t, 0); await t.type(` ${word}1`);
+    await focusEditor(t, 1, {insert: false});
+    await ex(t, ':q');
+    await t.until(`${vimPanel(1)}.includes('unsaved')`, ':q in the second editor refuses').catch(() => {});
+    const bad = collect();
+    const panel = await t.js(vimPanel(1));
+    bad.ok(/unsaved changes/.test(panel), `:q in the second field says "unsaved changes" after a change in the first; it says ${j(panel)}`);
+    bad.eq(await t.page(), '/workflows/onboarding', 'still on the workflow page');
+    await focusEditor(t, 1); await t.type(`${word}2`);
+    const before = hasPost(t, '/workflows/onboarding').length;
+    await t.submitted(() => ex(t, ':w'), ':w in the second editor');
+    const posts = hasPost(t, '/workflows/onboarding').slice(before);
+    bad.eq(posts.length, 1, 'POSTs of one :w');
+    const form = new URLSearchParams(posts[0]?.body ?? '');
+    const descriptions = form.getAll('stage_description');
+    bad.ok(descriptions[0]?.includes(`${word}1`) && descriptions[1]?.includes(`${word}2`), `the POST carries both texts: ${j(descriptions)}`);
+    const toml = await readFileOf('editor', 'workflows/onboarding.toml');
+    bad.ok(toml.includes(`${word}1`) && toml.includes(`${word}2`), 'the stored workflow holds both texts');
+    bad.done();
+  });
+}
+
+// ---------------------------------------------------------------- what a mount starts in
+async function pendingBundle(t, id, {vim = 'on'} = {}) {
+  await t.go('/board');
+  await setPrefs(t, {rich: 'on', vim, preview: 'off'});
+  const rule = await t.hold('/static/editor.js');
+  await t.go(`/items/${id}/edit`, 0);
+  const held = await t.next('/static/editor.js');
+  await t.until(`${switchesOf()} != null`, 'the glue waits for the bundle');
+  return {rule, held};
+}
+await check('mount.typed-while-the-bundle-loads.starts-in-insert-and-continues', async () => {
+  const id = take('editor');
+  const t = await openTab({origin: origins.editor, width: 1280, label: 'pending typed'});
+  const {rule, held} = await pendingBundle(t, id);
+  await t.click(textareaOf()); await t.selectAll(); await t.type('Check the queue.');
+  await t.pass(held); await t.unhold(rule);
+  await t.until(mounted(), 'the editor mounted');
+  const bad = collect();
+  bad.ok(!(await t.js(inNormal())), 'the editor starts in Insert mode after text was typed while it loaded');
+  await t.type(' Next word');
+  bad.eq(await t.js(`${textareaOf()}.value`), 'Check the queue. Next word', 'the text typed before and after the mount');
+  await t.submitted(() => t.click(saveOf(itemForm)), 'Save', 200);
+  bad.eq(await poolBody('editor', id), 'Check the queue. Next word', 'the stored body');
+  bad.done();
+});
+await check('mount.only-clicked.starts-in-normal', async () => {
+  const id = take('editor');
+  const t = await openTab({origin: origins.editor, width: 1280, label: 'pending clicked'});
+  const {rule, held} = await pendingBundle(t, id);
+  await t.click(textareaOf());
+  await t.pass(held); await t.unhold(rule);
+  await t.until(mounted(), 'the editor mounted');
+  assert.ok(await t.js(inNormal()), 'a textarea that was only clicked starts in Normal mode');
+});
+await check('mount.vim-switch-later.starts-in-normal', async () => {
+  const id = take('editor');
+  const t = await openTab({origin: origins.editor, width: 1280, label: 'vim later'});
+  await t.go('/board');
+  await setPrefs(t, {rich: 'on', vim: 'off', preview: 'off'});
+  await t.go(`/items/${id}/edit`);
+  await waitForEditor(t);
+  await focusEditor(t);
+  await t.type('x');
+  await t.click(switchBtn('Vim'));
+  await t.until(`${switchBtn('Vim')}.getAttribute('aria-pressed') === 'true'`);
+  await t.until(inNormal(), 'vim turned on later starts in Normal mode');
+});
+await check('mount.late-glue.keys-typed-before-it-runs-are-stored-as-typed', async () => {
+  const id = take('editor');
+  const t = await openTab({origin: origins.editor, width: 1280, label: 'late glue'});
+  await t.go('/board');
+  await setPrefs(t, {rich: 'on', vim: 'on', preview: 'off'});
+  const rule = await t.hold('/static/editor-glue.js');
+  await t.go(`/items/${id}/edit`, 0);
+  const held = await t.next('/static/editor-glue.js');
+  await t.until(`${textareaOf()} != null`);
+  await t.click(textareaOf()); await t.selectAll(); await t.type('Check the queue.');
+  await t.pass(held); await t.unhold(rule);
+  await waitForEditor(t);
+  await t.type(' Next word');
+  await t.submitted(() => t.click(saveOf(itemForm)), 'Save', 200);
+  assert.equal(await poolBody('editor', id), 'Check the queue. Next word', 'the stored body (the keys typed after the glue ran continue as text)');
+});
+
+// ---------------------------------------------------------------- a note that holds a NUL
+for (const [width, touch] of [[1280, false], [390, true]]) {
+  await check(`preview.stage-note-with-nul.${width}px.${variant(touch)}`, async () => {
+    const t = await openTab({origin: origins.preview, width, touch, label: 'nul'});
+    await t.go('/board');
+    await setPrefs(t, {rich: 'on', vim: 'off', preview: 'on'});
+    await t.go(`/items/${T1}/stages/s20002/text`);
+    await waitForEditor(t);
+    if (width < 900) await t.click(paneBtn('Preview'));
+    await t.until(`${q('[data-editor-preview]')}?.textContent.trim().length > 0 && !${q('[data-editor-preview]')}.hidden`, 'the preview shows the note');
+    const bad = collect();
+    const text = await t.js(`${q('[data-editor-preview]')}.textContent`);
+    bad.ok(text.includes('Before\uFFFDafter'), `the preview shows the NUL's replacement character; it shows ${j(text)}`);
+    bad.ok(!text.includes('\\0'), 'the preview does not show the two characters \\0');
+    bad.ok((await t.js(`${textareaOf()}.value`)).includes('Before\\0after'), 'the editor shows the NUL as \\0');
+    const post = t.requests.filter(r => r.method === 'POST' && r.path.startsWith('/preview')).at(-1);
+    bad.ok(new URLSearchParams(post?.body ?? '').get('escaped_body') === 'true', `the preview request carries escaped_body=true: ${post?.body?.slice(0, 80)}`);
+    bad.done();
+  });
+}
 
   // ------------------------------------------------------------ summary and teardown
   clearTimeout(watchdog);
