@@ -43,6 +43,35 @@ pub(super) fn raise(
     store: &Store,
     docs: &mut Vec<BatchDoc>,
     observed: Option<&[u8]>,
+) -> Result<(), OpError> {
+    plan_raise(store, docs, observed)?;
+    if let Some(doc) = docs
+        .iter()
+        .find(|d| d.path.kind() == crate::DocKind::Config)
+        && let BatchAction::Write(bytes) = &doc.action
+    {
+        use crate::limits::{MAX_BOARD_COLUMNS, MAX_LABELS};
+        let config = parse_config(bytes)?;
+        let (key, limit, what) = if config.labels.len() > MAX_LABELS {
+            ("labels", MAX_LABELS, "label definitions")
+        } else if config.board.columns.len() > MAX_BOARD_COLUMNS {
+            ("board.columns", MAX_BOARD_COLUMNS, "board columns")
+        } else {
+            return Ok(());
+        };
+        // A byte-identical write still checks its version and returns its Change,
+        // but it does not install a new marker. Only hash here on the refusal path.
+        if doc.expected != Some(Hash::of(bytes)) {
+            return Err(invalid(key, format!("at most {limit} {what} are allowed")));
+        }
+    }
+    Ok(())
+}
+
+fn plan_raise(
+    store: &Store,
+    docs: &mut Vec<BatchDoc>,
+    observed: Option<&[u8]>,
 ) -> Result<(), StoreError> {
     let needs_raise = docs.iter().any(|doc| match &doc.action {
         BatchAction::Write(bytes) => required_schema(&doc.path, bytes) == SCHEMA,
@@ -106,8 +135,8 @@ pub fn raise_schema(store: &Store, actor: &str) -> Result<Option<Change>, OpErro
         }
         match commit(store, Some(head), docs, None, actor) {
             Ok(Some(mut changes)) => return Ok(changes.pop()),
-            Ok(None) | Err(StoreError::Stale { .. }) => continue,
-            Err(e) => return Err(e.into()),
+            Ok(None) | Err(OpError::Store(StoreError::Stale { .. })) => continue,
+            Err(e) => return Err(e),
         }
     }
     Err(StoreError::Stale {
@@ -120,6 +149,254 @@ pub fn raise_schema(store: &Store, actor: &str) -> Result<Option<Change>, OpErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::limits::{MAX_BOARD_COLUMNS, MAX_LABELS};
+
+    fn copied_store() -> (tempfile::TempDir, Store) {
+        use std::{fs, path::Path};
+        fn copy(src: &Path, dst: &Path) {
+            for entry in fs::read_dir(src).unwrap() {
+                let entry = entry.unwrap();
+                let dest = dst.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    fs::create_dir(&dest).unwrap();
+                    copy(&entry.path(), &dest);
+                } else {
+                    fs::copy(entry.path(), dest).unwrap();
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        copy(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/store-v12"),
+            dir.path(),
+        );
+        let store = Store::open(dir.path()).unwrap();
+        (dir, store)
+    }
+
+    fn at_limits(store: &Store) -> StoreConfig {
+        let mut config = store.config().unwrap();
+        config.labels = (0..MAX_LABELS)
+            .map(|i| (format!("label{i}"), Default::default()))
+            .collect();
+        config.board.columns = (0..MAX_BOARD_COLUMNS)
+            .map(|i| format!("label{i}"))
+            .collect();
+        config
+    }
+
+    #[test]
+    fn doctor_replans_an_over_limit_raise_after_unjournaled_repair() {
+        let (_dir, store) = copied_store();
+        let path = DocPath::config();
+        let file = store.dir().join(path.as_str());
+        let mut config = at_limits(&store);
+        config.schema = crate::config::MIN_SCHEMA;
+        let repaired = config.to_bytes();
+        config.board.columns.push("extra".into());
+        std::fs::write(&file, config.to_bytes()).unwrap();
+        let before = store.preview_snapshot().unwrap();
+        super::super::tests::interleave(move || std::fs::write(file, repaired).unwrap());
+        let change = raise_schema(&store, "doctor").unwrap().unwrap();
+        assert_eq!(change.path, path);
+        config.board.columns.pop();
+        config.schema = SCHEMA;
+        let mut expected = before.docs;
+        expected.insert(path, Hash::of(&config.to_bytes()));
+        assert_eq!(store.preview_snapshot().unwrap().docs, expected);
+        // The only journal entries are the observed hand repair and its promotion.
+        assert_eq!(change.seq, before.head + 2);
+        assert_eq!(store.plan_head().unwrap(), change.seq);
+    }
+
+    #[test]
+    fn invalid_marker_plan_checks_other_paths_before_the_head() {
+        let (_dir, store) = copied_store();
+        let path = DocPath::config();
+        let mut config = at_limits(&store);
+        config.labels.insert("extra".into(), Default::default());
+        let (_, hash) = marker(&store).unwrap();
+        let doc = write_doc(path, Some(hash), config.to_bytes()).unwrap();
+        let other = DocPath::workflow("new").unwrap();
+        let proposal = write_doc(
+            other.clone(),
+            None,
+            b"name='new'\n[[stages]]\nname='stage'\n".to_vec(),
+        )
+        .unwrap();
+        let head = store.plan_head().unwrap();
+        let log = DocPath::events(&ItemId::generate());
+        store
+            .write(&log, b"other", Expect::Absent, "other")
+            .unwrap();
+        let plan = || {
+            commit(
+                &store,
+                Some(head),
+                vec![doc.clone(), proposal.clone()],
+                None,
+                "test",
+            )
+        };
+        let before = store.preview_snapshot().unwrap();
+        assert_eq!(plan().unwrap(), None);
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+        std::fs::write(store.dir().join(other.as_str()), b"hand edit").unwrap();
+        let before = store.preview_snapshot().unwrap();
+        assert!(
+            matches!(plan(),Err(OpError::Store(StoreError::Stale {path,current})) if path==other && current==Some(Hash::of(b"hand edit")))
+        );
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+    }
+
+    #[test]
+    fn identical_over_limit_marker_returns_its_change_but_comment_rewrite_refuses() {
+        let (_dir, store) = copied_store();
+        let path = DocPath::config();
+        let mut config = at_limits(&store);
+        config.board.columns.push("extra".into());
+        let bytes = config.to_bytes();
+        let prior = store.write(&path, &bytes, Expect::Any, "other").unwrap();
+        let write = |b: Vec<u8>| {
+            commit(
+                &store,
+                None,
+                vec![write_doc(path.clone(), prior.hash, b).unwrap()],
+                None,
+                "test",
+            )
+        };
+        let before = store.preview_snapshot().unwrap();
+        assert_eq!(
+            write(bytes.clone()).unwrap().unwrap(),
+            std::slice::from_ref(&prior)
+        );
+        let commented = [bytes.as_slice(), b"# comment\n"].concat();
+        assert!(
+            matches!(write(commented.clone()),Err(OpError::Invalid(p)) if p[0].key=="board.columns")
+        );
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+        std::fs::write(store.dir().join(path.as_str()), &commented).unwrap();
+        let before = store.preview_snapshot().unwrap();
+        assert!(
+            matches!(write(bytes),Err(OpError::Store(StoreError::Stale {path:p,current})) if p==path && current==Some(Hash::of(&commented)))
+        );
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+    }
+
+    #[test]
+    fn item_workflow_and_doctor_promotions_refuse_over_limit_markers_atomically() {
+        let (_dir, store) = copied_store();
+        let path = DocPath::config();
+        let id = "01M8RQKSEG0000000000000002".parse().unwrap();
+        let (mut item, hash) = load_item(&store, &id).unwrap();
+        item.tags.push("extra".into());
+        let (workflow, _) = load_workflow(&store, "onboarding").unwrap().unwrap();
+        for key in ["labels", "board.columns"] {
+            let mut config = at_limits(&store);
+            config.schema = crate::config::MIN_SCHEMA;
+            if key == "labels" {
+                config.labels.insert("extra".into(), Default::default());
+            } else {
+                config.board.columns.push("extra".into());
+            }
+            let bytes = config.to_bytes();
+            std::fs::write(store.dir().join(path.as_str()), &bytes).unwrap();
+            let before = store.preview_snapshot().unwrap();
+            let checked_marker = dependency(path.clone(), Hash::of(&bytes));
+            let proposed_workflow = write_doc(
+                DocPath::workflow("copy").unwrap(),
+                None,
+                workflow.to_bytes(),
+            )
+            .unwrap();
+            for error in [
+                update_item(
+                    &store,
+                    &id,
+                    ItemPatch {
+                        tags: Some(item.tags.clone()),
+                        ..Default::default()
+                    },
+                    Expect::Hash(hash),
+                    "test",
+                )
+                .unwrap_err(),
+                save_edited_item(&store, &id, &item.to_bytes(), hash, "test").unwrap_err(),
+                save_workflow(&store, "copy", &workflow, Expect::Absent, "test").unwrap_err(),
+                raise_schema(&store, "test").unwrap_err(),
+                commit(
+                    &store,
+                    None,
+                    vec![checked_marker, proposed_workflow],
+                    Some(&bytes),
+                    "test",
+                )
+                .unwrap_err(),
+            ] {
+                assert!(
+                    matches!(error,OpError::Invalid(problems) if problems.len()==1 && problems[0].key==key)
+                );
+            }
+            assert_eq!(store.preview_snapshot().unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn marker_checks_tolerate_excess_but_explicit_writes_must_repair_it() {
+        let (_dir, store) = copied_store();
+        let path = DocPath::config();
+        let bounded = at_limits(&store);
+        let mut excess = bounded.clone();
+        excess.labels.insert("extra".into(), Default::default());
+        excess.board.columns.push("extra".into());
+        let bytes = excess.to_bytes();
+        let hash = Hash::of(&bytes);
+        store.write(&path, &bytes, Expect::Any, "transfer").unwrap();
+        let id = "01M8RQKSEG0000000000000002".parse().unwrap();
+        let mut expected = store.preview_snapshot().unwrap();
+        let change = update_item(
+            &store,
+            &id,
+            ItemPatch {
+                title: Some("new title".into()),
+                ..Default::default()
+            },
+            Expect::Hash(expected.docs[&DocPath::item(&id)]),
+            "test",
+        )
+        .unwrap();
+        expected.docs.insert(change.path, change.hash.unwrap());
+        expected.head += 1;
+        commit(
+            &store,
+            None,
+            vec![dependency(path.clone(), hash)],
+            Some(&bytes),
+            "test",
+        )
+        .unwrap();
+        assert_eq!(raise_schema(&store, "test").unwrap(), None);
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+        let rewrite = |config: &StoreConfig| {
+            commit(
+                &store,
+                None,
+                vec![write_doc(path.clone(), Some(hash), config.to_bytes()).unwrap()],
+                None,
+                "test",
+            )
+        };
+        excess.name = "rename".into();
+        assert!(matches!(rewrite(&excess),Err(OpError::Invalid(p)) if p[0].key=="labels"));
+        excess.labels = bounded.labels.clone();
+        assert!(matches!(rewrite(&excess),Err(OpError::Invalid(p)) if p[0].key=="board.columns"));
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+        rewrite(&bounded).unwrap().unwrap();
+        expected.docs.insert(path, Hash::of(&bounded.to_bytes()));
+        expected.head += 1;
+        assert_eq!(store.preview_snapshot().unwrap(), expected);
+    }
 
     #[test]
     fn schema_two_keeps_an_explicit_marker_precondition() {
