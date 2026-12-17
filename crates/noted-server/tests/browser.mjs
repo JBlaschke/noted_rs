@@ -204,17 +204,17 @@ try {
           }
           if (path === '/todos') assert.equal(await phone.js(`getComputedStyle(document.querySelector('[data-advance-form] button')).whiteSpace`), 'nowrap');
           if (path === '/board') {
-            const columns = await phone.js(`[...document.querySelectorAll('[data-live=board] details')].map(el => {
-              const {x,y,right,bottom} = el.getBoundingClientRect();
-              return {x,y,right,bottom,open:el.open,title:el.querySelector('summary').textContent};
+            // store-basic has no board columns: its todos sit in the one Unsorted column, and the
+            // finished ones in that column's closed half.
+            const columns = await phone.js(`[...document.querySelectorAll('[data-live=board] [data-column]')].map(body => {
+              const el = body.closest('details'), {x,y,right,bottom} = el.getBoundingClientRect();
+              return {x,y,right,bottom,open:el.open,title:el.querySelector('summary').textContent,
+                closed:[...el.querySelectorAll('[data-closed] > summary')].map(s => s.textContent)};
             })`);
-            assert.equal(columns.length, 4);
-            for (const [i,label] of ['Not started','In progress','Blocked','Done'].entries()) {
-              assert.ok(columns[i].title.includes(label));
-              if (width < 900) assert.equal(columns[i].open, i !== 3);
-              if (i) assert.ok(width >= 900 ? columns[i].y === columns[0].y && columns[i].x >= columns[i-1].right :
-                columns[i].x === columns[0].x && columns[i].y >= columns[i-1].bottom);
-            }
+            assert.equal(columns.length, 1);
+            assert.ok(columns[0].title.includes('Unsorted'));
+            assert.equal(columns[0].open, true);
+            assert.deepEqual(columns[0].closed, ['Closed (2)']);
           }
           await phone.js(`document.querySelectorAll('details').forEach(el => el.open = true)`);
           const m = await phone.js(measure);
@@ -250,7 +250,8 @@ try {
   await phone.js(`document.querySelector('[role=checkbox][aria-label="Final check"]').click()`);
   await phone.until(`document.querySelector('[role=checkbox][aria-label="Final check"][aria-checked=true]')`);
   const nativeButton = `document.querySelector('form[action="${nativePath}/advance"] button')`;
-  for (const path of ['/todos?view=open','/board']) {
+  // v1.1 also advanced from the board; its cards of v1.2 move through "Move to" (checked in the M9 group).
+  for (const path of ['/todos?view=open']) {
     if (path === '/board') {
       await phone.go(nativePath);
       await phone.js(`document.querySelector('[role=checkbox]').click()`);
@@ -279,15 +280,23 @@ try {
     assert.equal(await phone.js(`document.querySelector('[data-stages] progress').value`), 2);
   }
   const reader = '01M9FFQXW3BXVFA0N05TY65W3N';
-  const column = `document.querySelector('[data-item="${reader}"]').closest('details').querySelector('summary').textContent`;
+  // Cards of v1.2 move by their "Move to" form; the one-tap advance lives on the todo list. A
+  // phone that advances the reader there changes the board that two other tabs show.
+  const card_ = `document.querySelector('[data-card="${reader}"]')`;
+  const badge = `${card_}?.querySelector('progress')?.value`;
   for (const page of [list,edit]) {
     await page.go('/board');
-    await page.until(`document.querySelector('[data-message]') && ${column}.includes('Not started')`);
+    await page.until(`document.querySelector('[data-move-message]') && ${badge} === 0`);
   }
   const boardOrigins = await Promise.all([list,edit].map(page => page.js('performance.timeOrigin')));
+  const watcher = await tab();
+  await watcher.go('/board');
+  await watcher.until(`${badge} === 0`);
+  boardOrigins.push(await watcher.js('performance.timeOrigin'));
   await list.send('Page.bringToFront');
   await list.send('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
   await list.send('Emulation.setTouchEmulationEnabled', {enabled:true});
+  await list.go('/todos?view=open');
   const point = await list.js(`(() => {
     const button = document.querySelector('[data-item="${reader}"] [data-advance-form] button');
     button.scrollIntoView({block:'center'});
@@ -296,10 +305,11 @@ try {
   })()`);
   await list.send('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[point]});
   await list.send('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
-  for (const [i,page] of [list,edit].entries()) {
-    await page.until(`${column}.includes('Done')`);
-    assert.equal(await page.js('performance.timeOrigin'), boardOrigins[i]);
+  for (const [i,page] of [edit,watcher].entries()) {
+    await page.until(`${badge} === 1`);
+    assert.equal(await page.js('performance.timeOrigin'), boardOrigins[i + 1]);
   }
+  await call('Target.closeTarget', {targetId:watcher.targetId});
   await list.go('/todos?view=active');
   const card = `document.querySelector('[data-item="${item.split('/').pop()}"]')`;
   await list.until(card);
@@ -338,7 +348,7 @@ try {
   await edit.until(`document.querySelector('[role=status]')?.textContent.includes('changed elsewhere')`);
   assert.equal(await edit.js(hash), observed);
   assert.equal(await edit.js('title.value'), 'Browser draft');
-  await edit.js(`document.querySelector('form[data-draft] button').click()`);
+  await edit.js(`document.querySelector('form[data-draft] button[type=submit]').click()`);
   await edit.until(`performance.getEntriesByType('navigation')[0].responseStatus === 409`);
   assert.equal(await edit.js(`document.querySelector('form[data-draft] [name=title]').value`), 'Browser draft');
   console.log('Done POST updated both tabs; third tab retained draft and original hash, then retained draft on 409');
@@ -353,8 +363,8 @@ try {
   await list.js(`${select}.value = 'blocked'; ${select}.form.requestSubmit()`);
   await phone.until(`typeof window.releaseRefresh === 'function'`);
   await phone.js(`const confirm = [...document.querySelectorAll('[data-item-actions] details')].find(d => d.querySelector('summary').textContent.includes('Delete')); confirm.open = true;
-    const stageEdit = document.querySelector('[data-stage-row] details'); stageEdit.open = true;
-    const note = stageEdit.querySelector('button[value=note]').form.elements.text;
+    const stageEdit = document.querySelector('[data-stage-controls]'); stageEdit.closest('[data-stage-row]').open = true; stageEdit.open = true;
+    const note = stageEdit.querySelector('form input[name=text]');
     note.value = 'Inline draft'; note.dispatchEvent(new Event('input', {bubbles:true}));
     window.fetch = get; window.releaseRefresh()`);
   await phone.until(`document.querySelector('[role=status]').textContent.includes('changed elsewhere')`);
@@ -380,7 +390,7 @@ try {
       comparison.textContent.includes('You set "Provision Slurm account" to ⊖ Skipped') &&
       retry.elements.status.type === 'hidden' &&
       retry.elements.status.value === 'skipped' && retry.elements.hash.value !== staleHash &&
-      comparison.querySelector('form[action="${action}"] select').value === 'blocked' &&
+      comparison.textContent.includes('Provision Slurm account ⊘ Blocked') &&
       note.isConnected && note.value === 'Edited during POST' && note.form.elements.hash.value === staleHash;
   })()`));
   await phone.send('Emulation.setDeviceMetricsOverride', {width:320,height:844,deviceScaleFactor:1,mobile:true});
@@ -392,7 +402,7 @@ try {
 
   await phone.go('/items/new?kind=todo');
   await phone.js(`document.querySelector('[name=title]').value = 'Phone checklist';
-    document.querySelector('form[data-draft] button').click()`);
+    document.querySelector('form[data-draft] button[type=submit]').click()`);
   await phone.until(`document.querySelector('main h1')?.textContent === 'Phone checklist' &&
     document.readyState === 'complete' && document.querySelector('[data-message]')`);
   const count = `Number(document.querySelector('[data-activity-count]').textContent.split('·')[1])`;
@@ -486,13 +496,17 @@ try {
   }
   assert.equal(await tabs[0].js('document.hidden'), true);
   const lastTab = tabs.at(-1);
-  const formAction = await lastTab.js(`document.querySelector('[data-advance-form]').getAttribute('action')`);
-  const version = `document.querySelector('form[action="${formAction}"]')?.elements.hash.value`;
+  // The board's cards have no one-tap advance in v1.2: the list does it, and the board follows.
+  await list.go('/todos?view=open');
+  const formAction = await list.js(`[...document.querySelectorAll('[data-live=todos] [data-item]')]
+    .find(row => row.querySelector('progress') && row.querySelector('progress').value + 1 < row.querySelector('progress').max)
+    .querySelector('[data-advance-form]').getAttribute('action')`);
   const id = formAction.split('/')[2];
-  const progress = `document.querySelector('[data-item="${id}"] progress').value`;
+  const version = `document.querySelector('[data-card="${id}"]')?.dataset.hash`;
+  const progress = `document.querySelector('[data-card="${id}"] progress').value`;
   const beforeAdvance = await tabs[0].js(progress);
   const old = await tabs[0].js(version);
-  await lastTab.js(`document.querySelector('form[action="${formAction}"] button').click()`);
+  await list.js(`document.querySelector('form[action="${formAction}"] button').click()`);
   await lastTab.until(`${version} !== ${JSON.stringify(old)} && ${progress} === ${beforeAdvance + 1}`);
   assert.equal(await tabs[0].js(progress), beforeAdvance);
   await tabs[0].send('Page.bringToFront');
