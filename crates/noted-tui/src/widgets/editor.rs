@@ -1,7 +1,12 @@
 //! Wrap editable source by scalar display cells and paint the visible logical lines.
 
 use crate::{
-    editor::{Editor, buffer::Pos, highlight::HighlightCache, motion::Range},
+    editor::{
+        Editor,
+        buffer::Pos,
+        highlight::HighlightCache,
+        motion::{Range, display_col},
+    },
     theme::Theme,
 };
 use noted_highlight::{Budget, Span};
@@ -30,7 +35,7 @@ struct Row {
     column: usize,
 }
 
-fn wrap(text: &str, line: usize, width: usize, cursor: Pos, rows: &mut Vec<Row>) {
+fn wrap(text: &str, line: usize, width: usize, rows: &mut Vec<Row>) {
     let mut row = Row {
         line,
         start: 0,
@@ -67,37 +72,22 @@ fn wrap(text: &str, line: usize, width: usize, cursor: Pos, rows: &mut Vec<Row>)
     }
     row.end = text.len();
     rows.push(row);
-    if cursor
-        == (Pos {
-            line,
-            col: text.len(),
-        })
-        && column - row.column >= width
-    {
-        rows.push(Row {
-            start: text.len(),
-            column,
-            ..row
-        });
-    }
 }
 
 impl Row {
     fn paint(
         self,
-        editor: &Editor,
+        text: &str,
         spans: &[Span],
         theme: &Theme,
         selection: Option<Range>,
         frame: &mut Frame,
         area: Rect,
-    ) -> Option<Position> {
-        let text = editor.buffer().line(self.line);
+    ) {
         let mut column = self.column;
-        let mut previous = None;
-        let mut cursor = None;
         let mut token = spans.partition_point(|s| s.end <= self.start);
-        for (offset, c) in text[self.start..self.end].char_indices() {
+        let mut chars = text[self.start..self.end].char_indices().peekable();
+        while let Some((offset, c)) = chars.next() {
             let pos = Pos {
                 line: self.line,
                 col: self.start + offset,
@@ -105,9 +95,12 @@ impl Row {
             let width = cells(c, column);
             let x = area.x + (column - self.column).min(usize::from(area.width - 1)) as u16;
             let cell = Position::new(x, area.y);
-            if pos == editor.cursor() {
-                cursor = Some(cell);
-            }
+            // Paint combining marks with their base in one cell, even in a long run of marks.
+            while chars
+                .next_if(|(_, next)| cells(*next, column + width) == 0)
+                .is_some()
+            {}
+            let end = chars.peek().map_or(self.end, |(i, _)| self.start + i);
             while token < spans.len() && spans[token].end <= pos.col {
                 token += 1;
             }
@@ -135,36 +128,21 @@ impl Row {
                     };
                     buf.set_stringn(x, area.y, format!("^{caret}"), available, style);
                 }
-                c if width == 0 => {
-                    if let Some(p) = previous {
-                        let cell: &mut ratatui::buffer::Cell = &mut buf[p];
-                        cell.set_symbol(&format!("{}{c}", cell.symbol()));
-                    }
-                }
-                c if width <= available => {
-                    buf[cell].set_char(c).set_style(style);
+                _ if width > 0 && width <= available => {
+                    buf[cell].set_symbol(&text[pos.col..end]).set_style(style);
                 }
                 _ => (),
             }
-            if width != 0 {
-                previous = Some(cell);
+            if c.is_control() && end > pos.col + c.len_utf8() {
+                let last = &mut buf[(x + width.min(available) as u16 - 1, area.y)];
+                last.set_symbol(&format!(
+                    "{}{}",
+                    last.symbol(),
+                    &text[pos.col + c.len_utf8()..end]
+                ));
             }
             column += width;
         }
-        if editor.cursor()
-            == (Pos {
-                line: self.line,
-                col: text.len(),
-            })
-            && self.end == text.len()
-            && column - self.column < usize::from(area.width)
-        {
-            cursor = Some(Position::new(
-                area.x + (column - self.column) as u16,
-                area.y,
-            ));
-        }
-        cursor
     }
 }
 
@@ -185,35 +163,39 @@ pub fn draw(
     let buffer = editor.buffer();
     let mut rows = Vec::new();
     for line in cursor.line.saturating_sub(height - 1)..=cursor.line {
-        wrap(
-            buffer.line(line),
-            line,
-            usize::from(area.width),
-            cursor,
-            &mut rows,
-        );
+        wrap(buffer.line(line), line, usize::from(area.width), &mut rows);
     }
-    let cursor_row = rows.partition_point(|r| (r.line, r.start) <= (cursor.line, cursor.col)) - 1;
+    let mut cursor_row =
+        rows.partition_point(|r| (r.line, r.start) <= (cursor.line, cursor.col)) - 1;
+    let column = display_col(buffer, cursor);
+    let mut x = column - rows[cursor_row].column;
+    if x >= usize::from(area.width) {
+        // The insertion cell after a full row (possibly before zero-width marks).
+        x = 0;
+        cursor_row += 1;
+        if cursor_row == rows.len() {
+            let end = buffer.line(cursor.line).len();
+            rows.push(Row {
+                line: cursor.line,
+                start: end,
+                end,
+                column,
+            });
+        }
+    }
     let top = cursor_row.saturating_sub(height - 1);
     for line in cursor.line + 1..buffer.line_count() {
         if rows.len() - top >= height {
             break;
         }
-        wrap(
-            buffer.line(line),
-            line,
-            usize::from(area.width),
-            cursor,
-            &mut rows,
-        );
+        wrap(buffer.line(line), line, usize::from(area.width), &mut rows);
     }
     let mut cache = cache.borrow_mut();
     let selection = editor.selection();
-    let mut position = None;
     for (row, y) in rows[top..].iter().zip(area.y..area.bottom()) {
         let spans = cache.spans(buffer, row.line, budget).unwrap_or_default();
-        let at = row.paint(
-            editor,
+        row.paint(
+            buffer.line(row.line),
             spans,
             theme,
             selection,
@@ -224,7 +206,9 @@ pub fn draw(
                 ..area
             },
         );
-        position = at.or(position);
     }
-    position
+    Some(Position::new(
+        area.x + x as u16,
+        area.y + (cursor_row - top) as u16,
+    ))
 }

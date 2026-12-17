@@ -352,7 +352,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     } else {
         ""
     };
-    let room = usize::from(width).saturating_sub(2 + Line::from(mark).width() + changed.len());
+    let room = usize::from(width).saturating_sub(4 + Line::from(mark).width() + changed.len());
     let title = format!("{}{}{}", theme.truncate(&ed.title, room), mark, changed);
     let cursor = input.editor.cursor();
     let buffer = input.editor.buffer();

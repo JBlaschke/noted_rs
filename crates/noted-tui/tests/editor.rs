@@ -340,9 +340,22 @@ fn composer_and_preview_frames() {
     let mut s = Session::open("Cluster operations", None);
     s.send([Msg::Paste("# Shift notes\n\n".into())]);
     insta::assert_snapshot!("composer_50x20", render_to_string(&s.ui, 50, 20));
-    s.send([key(KeyCode::F(2))]);
+    s.send([Msg::Resize {
+        width: 100,
+        height: 30,
+    }]);
+    assert!(s.frame().contains("Preview"));
     insta::assert_snapshot!("preview_100x30", s.frame());
     insta::assert_snapshot!("preview_style", render_styled(&s.ui, 100, 30));
+    s.send([key(KeyCode::F(2))]);
+    assert!(!s.frame().contains("Preview"));
+    s.send([
+        Msg::Resize {
+            width: 50,
+            height: 20,
+        },
+        key(KeyCode::F(2)),
+    ]);
     let narrow = render_to_string(&s.ui, 50, 20);
     assert!(narrow.contains("Preview") && !narrow.contains("noted:"));
     s.ui.shared.theme.ascii = true;
@@ -384,5 +397,284 @@ fn preview_uses_heading_text_and_fills_long_addresses() {
                         .contains(ratatui::style::Modifier::BOLD)
                 })
         );
+    }
+}
+
+fn vim(body: &str) -> Session {
+    let mut s = Session::open("Cluster operations", Some(body));
+    s.send([key(KeyCode::Esc)]);
+    s.ui.shared.vim = true;
+    let hash = s.ui.shared.index.get(&s.id).unwrap().hash;
+    s.send([Msg::OpenEditor(s.id, hash)]);
+    s
+}
+
+#[test]
+fn editor_command_row_follows_input_focus() {
+    use noted_tui::widgets::prompt::Prompt;
+    let mut s = vim("word here");
+    let hints = |frame: String| frame.lines().nth_back(1).unwrap().trim().to_owned();
+    let normal = hints(s.frame());
+    s.send([ctrl('p')]);
+    s.send(":wq".chars().map(typed));
+    assert_eq!(hints(s.frame()), ":wq");
+    assert!(s.ui.prompt.is_none());
+    s.ui.prompt = Some(Prompt::line(
+        ViewId::Editor,
+        "test",
+        "Prompt takes focus",
+        "",
+    ));
+    assert!(s.frame().contains("Prompt takes focus"));
+    assert!(!s.frame().contains(":wq"));
+    s.send([key(KeyCode::Esc)]);
+    assert_eq!(hints(s.frame()), ":wq");
+    s.send([key(KeyCode::Esc)]);
+    assert_eq!(hints(s.frame()), normal);
+    s.send("/word".chars().map(typed));
+    assert_eq!(hints(s.frame()), "/word");
+    s.send([key(KeyCode::Enter)]);
+    assert_eq!(hints(s.frame()), normal);
+    s.send([typed('2'), typed('d')]);
+    assert!(s.frame().contains("NORMAL 2d"));
+}
+
+#[test]
+fn vim_body_command_writes_only_the_dispatched_bytes() {
+    let mut s = vim("old\r\nold\r\n");
+    s.send("ciwnew".chars().map(typed));
+    s.send([
+        key(KeyCode::Esc),
+        typed('j'),
+        typed('.'),
+        typed('u'),
+        ctrl('r'),
+    ]);
+    s.send(":q".chars().map(typed).chain([key(KeyCode::Enter)]));
+    assert!(s.frame().contains("unsaved changes"));
+    s.send(":wq".chars().map(typed));
+    let save = update(&mut s.ui, key(KeyCode::Enter));
+    s.send([typed('i'), typed('!'), key(KeyCode::Esc)]);
+    s.send([perform(&s.store, "fixture", &save[0]).unwrap()]);
+    assert_eq!(s.body(), "new\r\nnew\r\n");
+    assert_eq!(s.ui.view, ViewId::Editor);
+    assert!(unsaved_text(&s.ui.editor).unwrap().contains('!'));
+    s.send(":q!".chars().map(typed).chain([key(KeyCode::Enter)]));
+    assert_eq!(s.ui.view, ViewId::Tree);
+    assert!(unsaved_text(&s.ui.editor).is_none());
+}
+
+// Draw the live state so the geometry and highlight checkpoints survive to the next key/tick.
+fn body_frame(s: &mut Session, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    if s.ui.shared.size != (width, height) {
+        s.send([Msg::Resize { width, height }]);
+    }
+    terminal
+        .draw(|f| noted_tui::views::editor::draw(&s.ui, f, f.area()))
+        .unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn row_text(buf: &ratatui::buffer::Buffer, row: u16) -> String {
+    (0..buf.area.width)
+        .map(|x| buf[(x, row)].symbol())
+        .collect()
+}
+
+#[test]
+fn preview_follows_the_preference_and_refreshes_after_idle() {
+    for modal in [false, true] {
+        let mut s = if modal {
+            vim("# original")
+        } else {
+            Session::open("Cluster operations", Some("# original"))
+        };
+        assert_eq!(
+            row_text(&body_frame(&mut s, 100, 10), 1)
+                .matches("original")
+                .count(),
+            2
+        );
+        if modal {
+            s.send([typed('i')]);
+        }
+        s.send([typed('x')]);
+        let pending = row_text(&body_frame(&mut s, 100, 10), 1);
+        assert!(pending.contains("x# original"));
+        assert_eq!(pending.matches("original").count(), 1);
+        s.send([Msg::RefreshEditorPreview]);
+        assert_eq!(
+            row_text(&body_frame(&mut s, 100, 10), 1)
+                .matches("original")
+                .count(),
+            2
+        );
+        s.send([key(KeyCode::F(2))]);
+        assert!(!row_text(&body_frame(&mut s, 100, 10), 0).contains("Preview"));
+        assert!(!row_text(&body_frame(&mut s, 99, 10), 0).contains("Preview"));
+        s.send([key(KeyCode::F(2))]);
+        assert!(row_text(&body_frame(&mut s, 99, 10), 0).contains("Preview"));
+        assert!(!row_text(&body_frame(&mut s, 100, 10), 0).contains("Preview"));
+        assert!(!row_text(&body_frame(&mut s, 99, 10), 0).contains("Preview"));
+        s.send([ctrl('s')]);
+        if modal {
+            s.send([
+                key(KeyCode::Esc),
+                typed(':'),
+                typed('q'),
+                key(KeyCode::Enter),
+            ]);
+        } else {
+            s.send([key(KeyCode::Esc)]);
+        }
+        let hash = s.ui.shared.index.get(&s.id).unwrap().hash;
+        s.send([Msg::OpenEditor(s.id, hash)]);
+        assert!(!row_text(&body_frame(&mut s, 100, 10), 0).contains("Preview"));
+    }
+}
+
+#[test]
+fn preview_resolves_an_unchanged_link_in_a_new_index() {
+    let mut s = vim("");
+    let (id, _) = ops::create_item(
+        &s.store,
+        &s.ui.shared.index,
+        ops::NewItem {
+            title: "New destination".into(),
+            ..Default::default()
+        },
+        "fixture",
+    )
+    .unwrap();
+    // The store already has the target; the displayed index has not learned about it.
+    s.send([Msg::Paste(format!("[target](noted:{id})"))]);
+    let missing = row_text(&body_frame(&mut s, 100, 10), 1);
+    assert!(missing.contains("→ missing"));
+    s.send([Msg::Reloaded(Box::new(snapshot(&s.store).unwrap()))]);
+    let resolved = row_text(&body_frame(&mut s, 100, 10), 1);
+    assert!(resolved.contains("→ New destination"));
+    s.ui.shared.theme.ascii = true;
+    assert!(row_text(&body_frame(&mut s, 110, 10), 1).contains("-> New destination"));
+    let hash = s.ui.shared.index.get(&id).unwrap().hash;
+    s.send(
+        ":q!"
+            .chars()
+            .map(typed)
+            .chain([key(KeyCode::Enter), Msg::OpenEditor(id, hash)]),
+    );
+    assert!(
+        row_text(&body_frame(&mut s, 110, 10), 1)
+            .trim_matches(['|', ' '])
+            .is_empty()
+    );
+}
+
+#[test]
+fn paging_uses_the_height_of_the_last_painted_panel() {
+    let mut s = vim(&"line\n".repeat(100));
+    for height in [12, 32] {
+        s.send([typed('g'), typed('g')]);
+        body_frame(&mut s, 60, height);
+        s.send([key(KeyCode::PageDown)]);
+        assert!(
+            row_text(&body_frame(&mut s, 60, height), height - 1)
+                .contains(&format!("NORMAL {}:1", height - 1))
+        );
+    }
+}
+
+#[test]
+fn typing_in_a_nested_rust_fence_uses_document_tokens() {
+    let mut s = vim("> - ```rust\n>   let delta = 4;\n>   ```");
+    s.send([
+        typed('j'),
+        typed('A'),
+        typed(' '),
+        typed('/'),
+        typed('/'),
+        typed('x'),
+    ]);
+    insta::assert_snapshot!("nested_rust_typing", render_styled(&s.ui, 50, 20));
+    let buf = body_frame(&mut s, 50, 20);
+    let mut grammar = noted_highlight::DocState::new(noted_core::limits::HIGHLIGHT_MAX_LINE_BYTES);
+    grammar.line("> - ```rust");
+    let spans = grammar.line(">   let delta = 4; //x");
+    assert!(
+        spans
+            .iter()
+            .any(|s| s.kind == noted_highlight::TokenKind::Number)
+    );
+    for span in spans {
+        let style = s.ui.shared.theme.syntax(span.kind);
+        for byte in span.start..span.end {
+            assert_eq!(buf[(2 + byte as u16, 2)].fg, style.fg.unwrap_or_default());
+        }
+    }
+}
+
+#[test]
+fn idle_draws_finish_highlighting_after_a_spent_budget() {
+    use noted_core::limits::{HIGHLIGHT_MAX_BYTES, HIGHLIGHT_MAX_LINE_BYTES};
+    let long = "x".repeat(HIGHLIGHT_MAX_LINE_BYTES + 1);
+    let prefix = format!("{long}\n").repeat(HIGHLIGHT_MAX_BYTES / HIGHLIGHT_MAX_LINE_BYTES + 1);
+    let mut s = vim(&format!("{prefix}```rust\nlet end = 9;"));
+    s.send([typed('G')]);
+    let plain = body_frame(&mut s, 50, 5);
+    assert!(row_text(&plain, 3).contains("let end = 9;"));
+    assert_eq!(plain[(12, 3)].fg, ratatui::style::Color::Reset);
+    assert!(s.ui.animating());
+    s.send([Msg::Tick(s.ui.shared.now)]);
+    let finished = body_frame(&mut s, 50, 5);
+    assert_eq!(finished[(12, 3)].fg, ratatui::style::Color::Yellow);
+    assert!(!s.ui.animating());
+}
+
+#[test]
+fn wrapped_cursor_uses_logical_cells_and_keeps_combining_marks() {
+    use noted_highlight::Budget;
+    use noted_tui::{
+        editor::{Editor, highlight::HighlightCache, motion::display_col},
+        theme::Theme,
+        widgets::editor::draw,
+    };
+    use ratatui::{Terminal, backend::TestBackend, layout::Position, style::Modifier};
+    use std::cell::RefCell;
+    let mut editor = Editor::new("abcdefghij\t\0界e\u{301}z", false);
+    let cache = RefCell::new(HighlightCache::new(
+        noted_core::limits::HIGHLIGHT_MAX_LINE_BYTES,
+    ));
+    let mut terminal = Terminal::new(TestBackend::new(9, 4)).unwrap();
+    for _ in 0..10 {
+        editor.key(KeyCode::Right.into(), 1);
+    }
+    for expected in [10, 12, 14, 16, 17, 17, 18] {
+        let col = display_col(editor.buffer(), editor.cursor());
+        assert_eq!(col, expected);
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                let cursor = draw(
+                    &editor,
+                    &cache,
+                    &Theme::default(),
+                    &mut Budget::bytes(0),
+                    f,
+                    area,
+                );
+                assert_eq!(
+                    cursor,
+                    Some(Position::new((col % 9) as u16, (col / 9) as u16))
+                );
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        assert_eq!((buf[(3, 1)].symbol(), buf[(4, 1)].symbol()), ("^", "@"));
+        assert!(buf[(3, 1)].modifier.contains(Modifier::DIM));
+        assert_eq!(buf[(5, 1)].symbol(), "界");
+        assert_eq!(buf[(7, 1)].symbol(), "e\u{301}");
+        assert!(cache.borrow().behind());
+        editor.key(KeyCode::Right.into(), 1);
     }
 }
