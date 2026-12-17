@@ -386,13 +386,15 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let position = format!("{status} {}:{column}", cursor.line + 1);
     let focused = state.prompt.is_none();
     let show_source = !show_preview || split;
-    ed.page_height.set(usize::from(Panel::inner(pane).height));
     ed.source_visible
         .set(show_source && !Panel::inner(pane).is_empty());
     if show_source {
         let mut panel = Panel::new(&title, None, focused);
         panel.bottom = Some(Line::styled(position.trim_start(), theme.dim()).right_aligned());
         let inner = panel.draw(&theme, frame, pane);
+        if !inner.is_empty() {
+            ed.page_height.set(usize::from(inner.height));
+        }
         let cursor = crate::widgets::editor::draw(
             &input.editor,
             &input.cache,

@@ -576,6 +576,21 @@ fn preview_resolves_an_unchanged_link_in_a_new_index() {
 }
 
 #[test]
+fn paging_in_preview_keeps_the_last_visible_source_height() {
+    let mut s = vim(&"source\n".repeat(100));
+    for (keycode, start, expected) in [(KeyCode::PageDown, 1, 9), (KeyCode::PageUp, 30, 22)] {
+        s.send(format!("{start}G").chars().map(typed));
+        body_frame(&mut s, 80, 10);
+        s.send([key(KeyCode::F(2))]);
+        body_frame(&mut s, 80, 22);
+        s.send([key(keycode), key(KeyCode::F(2))]);
+        assert!(
+            row_text(&body_frame(&mut s, 80, 22), 21).contains(&format!("NORMAL {expected}:1"))
+        );
+    }
+}
+
+#[test]
 fn paging_uses_the_height_of_the_last_painted_panel() {
     let mut s = vim(&"line\n".repeat(100));
     for height in [12, 32] {
