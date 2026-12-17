@@ -102,7 +102,6 @@ pub async fn board(
     } };
     Ok(layout::page(
         &layout::Layout {
-            // v1.1 adapter: WP-110a replaces this body.
             editor: false,
             title: "Board",
             tab: Some(layout::Tab::Board),

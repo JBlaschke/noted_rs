@@ -13,6 +13,13 @@
 //! `data-item-body`, `data-child-items`, `data-linked-items`, `data-resource-list`,
 //! `data-state-form`, `data-item-heading`, `data-item-values`, `data-activity-count`, `data-activity-list`,
 //! `data-item-actions` and `data-subtree-progress` without disturbing open forms.
+//! Board: `data-board`, `data-column`, `data-card`, `data-hash`, `data-card-form`,
+//! `data-closed` and `data-move-message` identify lists, versions, posts and Undo.
+//! Stages: `data-stage-summary`, `data-stage-controls` and `data-tracker` distinguish
+//! replaceable summaries and graphs from controls that may hold drafts.
+//! Editors: `data-editor`, `data-preview` and `data-editor-preview` identify a textarea,
+//! its preview URL and output. `data-cancel` is the form's destination on quit;
+//! `data-unsaved` protects a form returned with uncommitted input.
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -94,6 +101,7 @@ fn document(layout: &Layout<'_>, content: Html, live: bool, heading: bool) -> Ht
     };
     let more = html! {
         (link(Tab::Workflows, "/workflows", "Workflows"))
+        (link(Tab::Labels, "/labels", "Labels"))
         @if layout.store.has_remote { (link(Tab::Sync, "/sync", "Sync")) }
     };
     html! {
@@ -102,9 +110,11 @@ fn document(layout: &Layout<'_>, content: Html, live: bool, heading: bool) -> Ht
                 meta charset="utf-8"; meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (layout.title) " · noted" }
                 link rel="stylesheet" href="/static/app.css";
+                link rel="stylesheet" href="/label-colors.css";
                 link rel="manifest" href="/static/manifest.webmanifest";
                 link rel="icon" href="/static/icon.svg";
                 @if live { script defer src="/static/app.js" {} }
+                @if layout.editor { script defer src="/static/editor-glue.js" {} }
             }
             body {
                 header.top-bar {
@@ -267,13 +277,20 @@ pub fn breadcrumb(index: &Index, id: &ItemId, title: &str) -> Html {
     } }
 }
 
-/// Pill links to todos filtered by each tag.
-pub fn labels(values: &[String], _defs: &BTreeMap<String, LabelDef>) -> Html {
-    // v1.1 adapter: WP-110a replaces this body.
-    html! { @if !values.is_empty() { span.tags { @for tag in values {
-        @let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("tag", tag).finish();
-        a href={"/todos?" (query)} { (tag) }
+/// Pill links to each label's dashboard page.
+pub fn labels(values: &[String], defs: &BTreeMap<String, LabelDef>) -> Html {
+    html! { @if !values.is_empty() { span.tags { @for name in values {
+        (linked_label(name, defs.get(name)))
     } } } }
+}
+
+pub(super) fn linked_label(name: &str, def: Option<&LabelDef>) -> Html {
+    let segment: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
+    label_pill(
+        name,
+        def,
+        Some(&format!("/labels/{}", segment.replace('+', "%20"))),
+    )
 }
 
 /// Today's civil date in the server's time zone.
@@ -363,7 +380,6 @@ pub(crate) struct PendingPage {
 impl PendingPage {
     pub(crate) fn render(&self, user: &SignedIn, has_remote: bool) -> Response {
         let frame = Layout {
-            // v1.1 adapter: WP-110a replaces this body.
             editor: false,
             title: &self.title,
             user: Some(user),
@@ -383,7 +399,6 @@ impl PendingPage {
 
 fn message_page(status: StatusCode, title: &str, message: &str) -> Response {
     let layout = Layout {
-        // v1.1 adapter: WP-110a replaces this body.
         editor: false,
         title,
         tab: None,
@@ -394,8 +409,14 @@ fn message_page(status: StatusCode, title: &str, message: &str) -> Response {
 }
 
 /// A pill for an item label.
-pub fn label_pill(_name: &str, _def: Option<&LabelDef>, _href: Option<&str>) -> maud::Html {
-    todo!()
+pub fn label_pill(name: &str, def: Option<&LabelDef>, href: Option<&str>) -> maud::Html {
+    let class = if def.and_then(|label| label.color).is_some() {
+        format!("label l-{name}")
+    } else {
+        "label".into()
+    };
+    html! { @if let Some(href) = href { a class=(class) href=(href) { (name) } }
+    @else { span class=(class) { (name) } } }
 }
 /// Description of a Markdown editor field.
 pub struct EditorField<'a> {
@@ -407,12 +428,22 @@ pub struct EditorField<'a> {
     pub rows: u32,
 }
 /// Renders an editor field.
-pub fn editor_field(_field: &EditorField<'_>) -> maud::Html {
-    todo!()
+pub fn editor_field(field: &EditorField<'_>) -> maud::Html {
+    let preview = field.preview.then(|| {
+        field
+            .item
+            .map_or_else(|| "/preview".into(), |id| format!("/preview?item={id}"))
+    });
+    html! { div.editor-field {
+        label { (field.label) textarea name=(field.name) rows=(field.rows) data-editor data-preview=[preview] {
+            "\n" (field.value)
+        } }
+        @if field.preview { div.markdown data-editor-preview hidden {} }
+    } }
 }
 /// Wraps sections in the item sidebar.
-pub fn sidebar(_sections: maud::Html) -> maud::Html {
-    todo!()
+pub fn sidebar(sections: maud::Html) -> maud::Html {
+    html! { aside.attributes.card { (sections) } }
 }
 
 #[cfg(test)]

@@ -79,7 +79,6 @@ pub async fn list(
         }
     };
     let frame = Layout {
-        // v1.1 adapter: WP-110a replaces this body.
         editor: false,
         title: "Todos",
         user: Some(&user),
