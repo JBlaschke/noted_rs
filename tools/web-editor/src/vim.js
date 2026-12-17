@@ -1,7 +1,85 @@
+import {EditorView, ViewPlugin} from '@codemirror/view';
 import {vim, Vim, getCM} from '@replit/codemirror-vim';
 
 export const handlers = new WeakMap();
-export function vimExtension() { return vim({status: true}); }
+
+// The bundled mapping `S` → `VdO` leaves line-wise Visual mode and does nothing there; `R` changes
+// the selected lines in every Visual mode, and `S` is the same command.
+Vim.noremap('S', 'R', 'visual');
+
+// A text composition (an IME, or a soft keyboard that composes) outside Insert mode would be read by
+// Vim as commands while the browser has already put its steps into the text. It starts Insert mode
+// first, as `c` does over a Visual selection and as `i` does otherwise, and then runs as it does in
+// Insert mode. A command that waits for its next key (`r`, `d`) keeps its own handling.
+const composeInInsert = EditorView.domEventHandlers({
+  compositionstart(event, view) {
+    const cm = getCM(view), state = cm?.state.vim;
+    if (!state || state.insertMode || state.expectLiteralNext) return false;
+    const pending = state.inputState.keyBuffer.length > 0;
+    if (pending && state.visualMode) return false;
+    if (pending) Vim.handleKey(cm, '<Esc>', 'user');
+    Vim.handleKey(cm, state.visualMode ? 'c' : 'i', 'user');
+    return false;
+  },
+});
+
+// The Vim package's own paste listener inserts after the caret and leaves Insert mode on, also over
+// a Visual selection. There the paste replaces the selected text (the whole lines in line-wise
+// Visual mode) and leaves Visual mode; a cut leaves Visual mode too. Normal and Insert mode, and
+// Visual-block mode, keep the package's behaviour.
+const visualClipboard = ViewPlugin.define(view => {
+  const inVisual = () => {
+    const cm = getCM(view), state = cm?.state.vim;
+    return state?.visualMode && !state.visualBlock && !state.insertMode ? {cm, state} : null;
+  };
+  // Capture phase on the target: it runs before the Vim package's own listener, which would
+  // already have entered Insert mode.
+  const paste = event => {
+    const v = inVisual();
+    if (!v || view.state.readOnly) return;
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    let insert = event.clipboardData?.getData('text/plain');
+    if (!insert) return;
+    let {from, to} = view.state.selection.main;
+    if (v.state.visualLine) {
+      const {anchor, head} = v.cm.listSelections()[0];
+      from = view.state.doc.line(Math.min(anchor.line, head.line) + 1).from;
+      to = view.state.doc.line(Math.max(anchor.line, head.line) + 1).to;
+      insert = insert.replace(/\r?\n$/, '');
+    }
+    Vim.exitVisualMode(v.cm);
+    view.dispatch({changes: {from, to, insert}, selection: {anchor: from + Math.max(0, view.state.toText(insert).length - 1)},
+      scrollIntoView: true, userEvent: 'input.paste'});
+  };
+  const cut = () => {
+    const v = inVisual();
+    // After the cut has read the selection: a microtask would run between this listener and CodeMirror's.
+    if (v) setTimeout(() => Vim.exitVisualMode(v.cm), 0);
+  };
+  view.contentDOM.addEventListener('paste', paste, true);
+  view.contentDOM.addEventListener('cut', cut, true);
+  return {destroy() {
+    view.contentDOM.removeEventListener('paste', paste, true);
+    view.contentDOM.removeEventListener('cut', cut, true);
+  }};
+});
+
+// A command key from a soft keyboard (`:`) reaches Vim as text, and after handling it the package
+// ends the composition by calling `view.focus()`, which pulls the focus back from the command line
+// that the key has just opened and closes it. While the focus is in a field of the editor's own
+// panel (the command line, the search field), `focus()` leaves it there.
+const keepPrompt = ViewPlugin.define(view => {
+  const focus = view.focus;
+  view.focus = () => {
+    const active = view.root.activeElement;
+    if (active && active !== view.contentDOM && active.tagName === 'INPUT' && view.dom.contains(active)) return;
+    focus.call(view);
+  };
+  return {destroy() { delete view.focus; }};
+});
+
+export function vimExtension() { return [visualClipboard, composeInInsert, keepPrompt, vim({status: true})]; }
 
 /** Put a freshly mounted Vim editor in Insert mode at its carried selection, which stays selected. */
 export function startInsert(view) {

@@ -1,7 +1,7 @@
 // The editor that enhances the item form's body textarea. Exposed as `NotedEditor` (see build.mjs).
 import {EditorState, Compartment, Prec} from '@codemirror/state';
 import {EditorView, keymap, drawSelection, highlightActiveLine, dropCursor} from '@codemirror/view';
-import {history, defaultKeymap, historyKeymap, insertNewlineAndIndent} from '@codemirror/commands';
+import {history, defaultKeymap, historyKeymap} from '@codemirror/commands';
 import {searchKeymap, highlightSelectionMatches} from '@codemirror/search';
 import {syntaxHighlighting, HighlightStyle} from '@codemirror/language';
 import {tags as t} from '@lezer/highlight';
@@ -58,22 +58,31 @@ const theme = EditorView.theme({
 
 // Chrome joins the lines of a selection that spans lines by itself and writes a style attribute on
 // the joined line, which the page's policy (`default-src 'self'`) refuses and reports. Such an edit
-// is cancelled and made as the equivalent change of the document.
+// is cancelled and made as the change that CodeMirror would have read back from the DOM: the text
+// goes first to the input handlers (Vim reads its commands from a soft keyboard there) and replaces
+// the selection only when none takes it. It changes who writes the DOM, never what the input means.
 const ownEdit = EditorView.domEventHandlers({
   beforeinput(event, view) {
     const {state} = view, type = event.inputType;
     if (!event.cancelable || event.isComposing || view.composing) return false;
     const {doc} = state;
     if (!state.selection.ranges.some(r => doc.lineAt(r.from).number !== doc.lineAt(r.to).number)) return false;
-    const text = event.data ?? event.dataTransfer?.getData('text/plain') ?? null;
-    if (type === 'insertText' || type === 'insertFromPaste') {
+    let text, userEvent;
+    if (type === 'insertText' || type === 'insertFromPaste' || type === 'insertFromYank') {
+      text = event.data ?? event.dataTransfer?.getData('text/plain') ?? null;
       if (text === null) return false;
-      if (!state.readOnly) view.dispatch(state.update(state.replaceSelection(text), {scrollIntoView: true, userEvent: type === 'insertText' ? 'input.type' : 'input.paste'}));
+      userEvent = type === 'insertFromPaste' ? 'input.paste' : 'input.type';
     } else if (type === 'insertLineBreak' || type === 'insertParagraph') {
-      if (!state.readOnly) insertNewlineAndIndent(view);
-    } else if (type.startsWith('delete')) {
-      if (!state.readOnly) view.dispatch(state.update(state.replaceSelection(''), {scrollIntoView: true, userEvent: 'delete.selection'}));
+      text = '\n';
+      userEvent = 'input.type';
+    } else if (type.startsWith('delete') && type !== 'deleteByDrag') {
+      text = '';
+      userEvent = 'delete.selection';
     } else return false;
+    if (state.readOnly) return true;
+    const {from, to} = state.selection.main;
+    const change = () => state.update(state.replaceSelection(text), {scrollIntoView: true, userEvent});
+    if (!state.facet(EditorView.inputHandler).some(handle => handle(view, from, to, text, change))) view.dispatch(change());
     return true;
   },
 });
