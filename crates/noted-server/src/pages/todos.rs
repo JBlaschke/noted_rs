@@ -3,7 +3,9 @@
 use axum::extract::{OriginalUri, Query, State};
 use axum::response::{IntoResponse, Response};
 use maud::{Html, html};
-use noted_core::{Entry, Index, TodoFilter, TodoSort, TodoState, TodoView};
+use noted_core::{
+    Entry, Index, TodoFilter, TodoSort, TodoState, TodoView, WorkState, config::StoreConfig,
+};
 use serde::Deserialize;
 
 use crate::app::AppState;
@@ -61,6 +63,7 @@ pub async fn list(
         text: query.q.filter(|s| !s.is_empty()),
     };
     let index = state.index().await?;
+    let config = state.blocking(|store, _| store.config()).await?;
     let controls = html! {
         nav.filters aria-label="Todo views" { @for (view, label) in views {
             @let count = index.todos(&TodoFilter { view, ..filter.clone() }).len();
@@ -88,7 +91,15 @@ pub async fn list(
     let content = html! {
         div data-live="todos" { (controls)
             @for entry in index.todos(&filter).iter().filter_map(|id|index.get(id)) {
-                (overview(&index,entry,&user,&uri.to_string(),false))
+                article.card.todo-preview data-item=(entry.id) {
+                    (summary(&index, entry, &config, None, false))
+                    @if let Some(todo) = &entry.todo && todo.state == TodoState::Open && todo.waits_for.is_empty() && let Some(stage) = &todo.current_stage {
+                        form data-advance-form method="post" action={"/items/" (entry.id) "/advance"} {
+                            (layout::version_fields(&user,entry.hash)) input type="hidden" name="next" value=(uri);
+                            button.small.secondary title=(stage) { "✓ " (stage) }
+                        }
+                    }
+                }
             }
         }
     };
@@ -105,7 +116,7 @@ pub(super) fn filter_fields(index: &Index, filter: &TodoFilter) -> Html {
         }
     }
     html! {
-        @for (name,label,options,selected) in [("tag","Tag",tags,&filter.tag),("workflow","Workflow",workflows,&filter.workflow)] {
+        @for (name,label,options,selected) in [("tag","Label",tags,&filter.tag),("workflow","Workflow",workflows,&filter.workflow)] {
             label { (label) select data-autosubmit name=(name) {
                 option value="" selected[selected.is_none()] { "Any" }
                 @for value in options { option value=(value) selected[selected.as_ref()==Some(value)] { (value) } }
@@ -115,23 +126,24 @@ pub(super) fn filter_fields(index: &Index, filter: &TodoFilter) -> Html {
     }
 }
 
-pub(super) fn overview(
+pub(super) fn summary(
     index: &Index,
     entry: &Entry,
-    user: &SignedIn,
-    next: &str,
+    config: &StoreConfig,
+    column: Option<&str>,
     board: bool,
 ) -> Html {
     let Some(todo) = &entry.todo else {
         return html! {};
     };
     let children = index.children(&entry.id);
-    html! { article.card.todo-preview data-item=(entry.id) {
+    html! {
         h2 { @if !board { (layout::kind_glyph(entry.kind)) " " } a href={"/items/" (entry.id)} { (&entry.title) } }
         div.todo-meta {
-            @if !board && let Some(state) = layout::work_state(entry) { (layout::state_badge(state)) }
+            @if let Some(state) = layout::work_state(entry) && (!board || state != WorkState::NotStarted) { (layout::state_badge(state)) }
             (layout::progress(entry.progress))
-            @if let Some(stage) = &todo.current_stage { span { (stage) } }
+            @if !todo.waits_for.is_empty() { span { "waiting for " (todo.waits_for.join(", ")) } }
+            @else if let Some(stage) = &todo.current_stage { span { (stage) } }
         }
         div.todo-meta {
             @if let Some(parent) = entry.parent.and_then(|id|index.get(&id)) { a href={"/items/" (parent.id)} { (&parent.title) } }
@@ -140,13 +152,9 @@ pub(super) fn overview(
                 @let subtree = index.rollup(&entry.id);
                 span { (children.len()) (if children.len() == 1 { " child" } else { " children" }) " · subtree " (subtree.done) "/" (subtree.total) }
             }
-            (layout::labels(&entry.tags, &Default::default()))
-        }
-        @if let Some(stage) = &todo.current_stage && todo.state == TodoState::Open {
-            form data-advance-form method="post" action={"/items/" (entry.id) "/advance"} {
-                (layout::version_fields(user,entry.hash)) input type="hidden" name="next" value=(next);
-                button.small.secondary title=(stage) { "✓ " (stage) }
+            @for label in &entry.tags {
+                @if Some(label.as_str()) != column { (layout::linked_label(label,config.labels.get(label))) }
             }
         }
-    } }
+    }
 }

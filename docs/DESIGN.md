@@ -5284,8 +5284,11 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
     (`hash`) or, with JavaScript, from `CardAnswer.hash`, and never from the index: so when
     anything changed the card after the move (another device moved it again), Undo is a 409 and
     writes nothing. The message and its form are shown when `moved` names a card on the board
-    whose current hash is `hash`; otherwise the page says "Moved TITLE to COLUMN; it has
-    changed since" without Undo. A reload of the same address does the same. Undo restores the
+    whose current hash is `hash`. On a mismatch, the four redirect fields do not identify the
+    historical destination: the native page says "TITLE has changed since the move" (the id
+    if the item is gone), without Undo. An enhanced message that already knows the destination
+    may keep "Moved TITLE to COLUMN; it has changed since". A reload of the same address
+    checks the receipt again. Undo restores the
     column the card was drawn in and its rank (`Rank(None)` included); a second column label
     that the card carried before the move (D21) is not restored. Without JavaScript the
     move's redirect carries `moved`, `hash`, `from` and `was`; with it, `board.js` builds the
@@ -6398,7 +6401,17 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     `palette_replays_view_keys_and_the_editor_owns_input` (`tests/architecture.rs`) keeps what
     it checks with the command section in place of the palette; the composers open in it.
   * WP-112, wave 7: `tests/board.rs` (columns by label, no card button, the moves);
-    `tests/todos.rs` where `/todos` gains the advance form. The lines of the opt-in
+    `tests/todos.rs` where `/todos` gains the advance form. In `tests/stages.rs`,
+    `advance_versions_events_and_local_return` reads the native advance form and the todo's
+    state badge from its `/todos?view=all` row instead of a state column on `/board`.
+    It keeps both transitions, the shown hash, event, return-path and stale-response checks,
+    and the final 422 when all stages are done. Two test identities transfer:
+    `pages::board::tests::board_placeholders_use_native_session_and_csrf` →
+    `board::native_routes_require_a_session_and_csrf` (lib to integration; the same 401/403
+    guard, now real operations instead of 501); `board::done_column_lists_twenty_newest_and_links_to_full_count` →
+    `board::halves_have_independent_limits_and_closed_order` (instead of twenty workflow-completed
+    cards, `BOARD_COLUMN_CARDS` = 50 per open or closed half; newest-closed ordering is retained,
+    with full-set links for labelled columns and plain overflow text in Unsorted). The lines of the opt-in
     `tests/browser.mjs` that use the advance form on `/board` (252–255, 284–301 and 489) move
     to "Move to" and `/todos` in WP-118b, wave 11; no default gate runs that file before.
   * `crates/noted/tests/e2e_scenarios.rs` drives the real binaries through a terminal and reads
