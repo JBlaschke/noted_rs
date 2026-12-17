@@ -70,6 +70,7 @@ async fn editor_get_head_and_conditionals_select_the_same_representation() {
         (Some("gzip"), Some("gzip"), "editor.js.gz"),
         (Some("gzip, BR;q=0.1"), Some("br"), "editor.js.br"),
         (Some("br;q=0, *"), Some("gzip"), "editor.js.gz"),
+        (Some("br, gzip, br;q=0"), Some("gzip"), "editor.js.gz"),
         (Some("br;q=0, gzip;q=0.000"), None, "editor.js"),
     ] {
         let bytes = file(filename);

@@ -84,6 +84,7 @@ pub const ASSETS: [Asset; 6] = [
 
 // Explicit codings take precedence over a wildcard, including explicit refusals.
 fn allowed(headers: &HeaderMap, coding: &str) -> bool {
+    let mut explicit = false;
     let mut wildcard = None;
     for entry in headers
         .get_all(header::ACCEPT_ENCODING)
@@ -103,13 +104,16 @@ fn allowed(headers: &HeaderMap, coding: &str) -> bool {
             })
         });
         if name.eq_ignore_ascii_case(coding) {
-            return positive;
+            if !positive {
+                return false;
+            }
+            explicit = true;
         }
         if name == "*" {
-            wildcard = Some(positive);
+            wildcard = Some(wildcard.unwrap_or(true) && positive);
         }
     }
-    wildcard.unwrap_or(coding == "identity")
+    explicit || wildcard.unwrap_or(coding == "identity")
 }
 
 /// `GET /static/{name}`: the negotiated asset, or 304 when its validator matches.
