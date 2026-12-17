@@ -1,5 +1,8 @@
 (() => {
   const {holdsDraft} = window.noted;
+  // Core does not send the review POST. Consume its acknowledgement on the
+  // shared GET, even if another writer has advanced the item in the meantime.
+  const appliedReviews = new WeakSet();
   // Reconcile the acknowledged item without touching filters or other items' drafts.
   function refreshItem(path, page, saved) {
     const main = document.querySelector('main');
@@ -7,6 +10,7 @@
     const article = main.querySelector(selector);
     if (!article) return;
     const fresh = page.querySelector(selector);
+    saved = appliedReviews.delete(article) || saved;
     if (!holdsDraft(article)) {
       if (fresh) article.replaceWith(fresh);
       else article.remove();
@@ -78,15 +82,19 @@
     return new DOMParser().parseFromString(await response.text(), 'text/html');
   }
 
-  function finishReview(panel, form, message) {
-    const returnFocus = panel.contains(document.activeElement) || document.activeElement === document.body;
-    const origin = [...main.querySelectorAll('[data-stage-form], [data-advance-form]')]
-      .find(candidate => candidate.action === form.action);
+  async function finishReview(panel, saved) {
     panel.remove();
     const notice = document.querySelector('[data-message]');
-    notice.textContent = message;
-    notice.tabIndex = -1;
-    if (returnFocus) (origin?.querySelector('button:enabled') || notice).focus();
+    const pending = 'stage saved — refreshing…';
+    notice.textContent = saved ? pending : 'open forms kept their original versions';
+    await window.noted.refresh();
+    // A protected page gets the generic live-change notice: core didn't send this Apply.
+    // Keep newer submit/review messages and refresh errors intact.
+    if (saved && notice.textContent === 'could not refresh — reload to check the current version') {
+      notice.textContent = 'stage saved — could not refresh the page';
+    } else if (saved && ['', pending, 'changed elsewhere — reload to see the current version'].includes(notice.textContent)) {
+      notice.textContent = 'stage saved — open forms kept their original versions';
+    }
   }
 
   main?.addEventListener('click', event => {
@@ -95,7 +103,7 @@
     event.preventDefault();
     const panel = link.closest('[data-comparison]');
     if (!panel.hasAttribute('aria-busy')) {
-      finishReview(panel, link.closest('form'), 'open forms kept their original versions');
+      void finishReview(panel, false);
     }
   });
 
@@ -131,21 +139,19 @@
       if (next) {
         if (!response.redirected || response.url !== new URL(next.value, location.href).href) throw Error();
         saved = true;
-        const page = await responsePage(response);
+        // Shared refresh leaves a list with a draft alone. In that case the
+        // redirect already supplied the acknowledged row; keep its filter connected.
         const list = main.querySelector('[data-live="todos"]');
-        const fresh = page.querySelector('[data-live="todos"]');
-        if (list && fresh && !holdsDraft(list)) list.replaceWith(fresh);
-        else refreshItem(path.replace(/\/advance$/, ''), page, true);
+        if (list && holdsDraft(list)) refreshItem(path.replace(/\/advance$/, ''), await responsePage(response), true);
       } else {
         if (response.redirected) throw Error();
         const answer = await response.json();
         if (!answer.hash || answer.stage !== path.split('/').pop()) throw Error();
         saved = true;
-        const latest = await fetch(location.href, {cache: 'no-store', redirect: 'error'});
-        if (!latest.ok) throw Error();
-        refreshItem(location.pathname, await responsePage(latest), true);
+        const item = main.querySelector(':scope > [data-item]');
+        if (item) appliedReviews.add(item);
       }
-      finishReview(panel, form, 'stage saved — open forms kept their original versions');
+      await finishReview(panel, true);
     } catch {
       // The POST may have committed. Never repeat it or offer the same Apply again.
       notice.textContent = saved ? 'stage saved — could not refresh the page' : 'could not confirm the change — check the current version';
