@@ -3,7 +3,9 @@
 use axum::extract::{OriginalUri, Query, State};
 use axum::response::{IntoResponse, Response};
 use maud::{Html, html};
-use noted_core::{Entry, Index, TodoFilter, TodoSort, TodoState, TodoView, WorkState, config::StoreConfig};
+use noted_core::{
+    Entry, Index, TodoFilter, TodoSort, TodoState, TodoView, WorkState, config::StoreConfig,
+};
 use serde::Deserialize;
 
 use crate::app::AppState;

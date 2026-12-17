@@ -8,11 +8,19 @@ use crate::{
     },
 };
 use axum::{
-    Json, extract::{OriginalUri, Path, Query, State}, http::{HeaderMap, StatusCode, Uri},
+    Json,
+    extract::{OriginalUri, Path, Query, State},
+    http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Redirect, Response},
 };
 use maud::{Html, html};
-use noted_core::{Column, DocPath, Expect, Hash, Index, ItemId, Store, StoreError, TodoFilter, TodoState, TodoView, config::StoreConfig, limits::BOARD_COLUMN_CARDS, ops::{self, CardSlot, OpError}};
+use noted_core::{
+    Column, DocPath, Expect, Hash, Index, ItemId, Store, StoreError, TodoFilter, TodoState,
+    TodoView,
+    config::StoreConfig,
+    limits::BOARD_COLUMN_CARDS,
+    ops::{self, CardSlot, OpError},
+};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -42,9 +50,14 @@ pub async fn board(
 // Column names, definitions and the form version must all come from the same bytes.
 fn marker(store: &Store) -> Result<(StoreConfig, Hash), StoreError> {
     let path = DocPath::config();
-    let (bytes, hash) = store.read(&path)?.ok_or_else(|| StoreError::NotAStore(store.dir().into()))?;
-    let config = StoreConfig::parse(&bytes).map_err(|e| StoreError::Invalid { path, reason:e.to_string() })?;
-    Ok((config,hash))
+    let (bytes, hash) = store
+        .read(&path)?
+        .ok_or_else(|| StoreError::NotAStore(store.dir().into()))?;
+    let config = StoreConfig::parse(&bytes).map_err(|e| StoreError::Invalid {
+        path,
+        reason: e.to_string(),
+    })?;
+    Ok((config, hash))
 }
 
 struct BoardError<'a> {
@@ -53,11 +66,23 @@ struct BoardError<'a> {
     columns: Option<&'a ColumnsForm>,
 }
 
-async fn render_board(state: &AppState, user: &SignedIn, uri: &Uri, query: BoardQuery, error: Option<BoardError<'_>>) -> Result<Response, PageError> {
+async fn render_board(
+    state: &AppState,
+    user: &SignedIn,
+    uri: &Uri,
+    query: BoardQuery,
+    error: Option<BoardError<'_>>,
+) -> Result<Response, PageError> {
     let index = state.index().await?;
-    let (config, hash) = state.blocking(|store,_| marker(store)).await?;
+    let (config, hash) = state.blocking(|store, _| marker(store)).await?;
     let next = clean_path(uri, &[]);
-    let page = BoardPage { index: &index, config: &config, hash, user, next: &next };
+    let page = BoardPage {
+        index: &index,
+        config: &config,
+        hash,
+        user,
+        next: &next,
+    };
     let receipt = page.move_message(&query);
     let parent = query
         .parent
@@ -80,11 +105,25 @@ async fn render_board(state: &AppState, user: &SignedIn, uri: &Uri, query: Board
         .into_iter()
         .filter_map(|id| index.get(&id))
         .filter(|e| parent.is_none_or(|p| e.id == p.id || index.ancestors(&e.id).contains(&p.id)))
-        .map(|e| e.id).collect();
+        .map(|e| e.id)
+        .collect();
     let mut board = index.board(&config.board.columns);
-    let setup = board.columns.iter().filter(|c|c.label.is_none()).flat_map(|c| c.open.iter().chain(&c.closed)).any(|id| index.get(id).and_then(|e|e.todo.as_ref()).is_some_and(|t|t.state != TodoState::Cancelled));
-    for c in &mut board.columns { c.open.retain(|id|entries.contains(id)); c.closed.retain(|id|entries.contains(id)); }
-    let status = error.as_ref().map_or(StatusCode::OK, |e|e.status);
+    let setup = board
+        .columns
+        .iter()
+        .filter(|c| c.label.is_none())
+        .flat_map(|c| c.open.iter().chain(&c.closed))
+        .any(|id| {
+            index
+                .get(id)
+                .and_then(|e| e.todo.as_ref())
+                .is_some_and(|t| t.state != TodoState::Cancelled)
+        });
+    for c in &mut board.columns {
+        c.open.retain(|id| entries.contains(id));
+        c.closed.retain(|id| entries.contains(id));
+    }
+    let status = error.as_ref().map_or(StatusCode::OK, |e| e.status);
     let content = html! {
         div data-move-message role="status" { @if let Some(err) = &error { p { (&err.message) } } (receipt) }
         div data-live="board-controls" {
@@ -113,23 +152,36 @@ async fn render_board(state: &AppState, user: &SignedIn, uri: &Uri, query: Board
             @if column.label.is_some() || !column.open.is_empty() || !column.closed.is_empty() { (page.column(column)) }
         } }
     };
-    Ok((status,layout::page(
-        &layout::Layout {
-            editor: false,
-            title: "Board",
-            tab: Some(layout::Tab::Board),
-            user: Some(user),
-            store: state.dashboard(),
-        },
-        content,
-    ))
-    .into_response())
+    Ok((
+        status,
+        layout::page(
+            &layout::Layout {
+                editor: false,
+                title: "Board",
+                tab: Some(layout::Tab::Board),
+                user: Some(user),
+                store: state.dashboard(),
+            },
+            content,
+        ),
+    )
+        .into_response())
 }
 
 fn clean_path(uri: &Uri, extra_skip: &[&str]) -> String {
-    let pairs = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()).filter(|(k,_)| !matches!(k.as_ref(),"moved"|"hash"|"from"|"was") && !extra_skip.contains(&k.as_ref()));
-    let query = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(pairs).finish();
-    if query.is_empty() { uri.path().into() } else { format!("{}?{query}",uri.path()) }
+    let pairs =
+        url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()).filter(|(k, _)| {
+            !matches!(k.as_ref(), "moved" | "hash" | "from" | "was")
+                && !extra_skip.contains(&k.as_ref())
+        });
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(pairs)
+        .finish();
+    if query.is_empty() {
+        uri.path().into()
+    } else {
+        format!("{}?{query}", uri.path())
+    }
 }
 
 struct BoardPage<'a> {
@@ -143,8 +195,14 @@ struct BoardPage<'a> {
 impl BoardPage<'_> {
     fn column_controls(&self, draft: Option<&ColumnsForm>) -> Html {
         let columns = &self.config.board.columns;
-        let versions = layout::version_fields(self.user,self.hash);
-        let names: BTreeSet<_> = self.index.labels().into_iter().map(|l|l.name).chain(self.config.labels.keys().cloned()).collect();
+        let versions = layout::version_fields(self.user, self.hash);
+        let names: BTreeSet<_> = self
+            .index
+            .labels()
+            .into_iter()
+            .map(|l| l.name)
+            .chain(self.config.labels.keys().cloned())
+            .collect();
         html! { details.board-settings data-protect-open open[draft.is_some()] {
             summary { "Columns" }
             @for (i,c) in columns.iter().enumerate() {
@@ -163,7 +221,7 @@ impl BoardPage<'_> {
         } }
     }
 
-    fn column(&self,c: &Column) -> Html {
+    fn column(&self, c: &Column) -> Html {
         let label = c.label.as_deref().unwrap_or_default();
         html! { details.board-column open[!c.open.is_empty()] {
             summary { @if let Some(label) = &c.label { (layout::linked_label(label,self.config.labels.get(label))) } @else { "Unsorted" } span.column-count { (c.open.len()) } }
@@ -213,10 +271,16 @@ impl BoardPage<'_> {
     }
 
     fn move_message(&self, query: &BoardQuery) -> Html {
-        let Some(id) = query.moved.as_deref().and_then(|s|s.parse::<ItemId>().ok()) else { return html!{}; };
+        let Some(id) = query
+            .moved
+            .as_deref()
+            .and_then(|s| s.parse::<ItemId>().ok())
+        else {
+            return html! {};
+        };
         let entry = self.index.get(&id);
-        let column = self.index.column_of(&id,&self.config.board.columns);
-        let hash = query.hash.as_deref().and_then(|s|s.parse::<Hash>().ok());
+        let column = self.index.column_of(&id, &self.config.board.columns);
+        let hash = query.hash.as_deref().and_then(|s| s.parse::<Hash>().ok());
         html! { "Moved " (entry.map_or_else(||id.to_string(),|e|e.title.clone())) " to " (column.as_ref().and_then(|c|c.as_deref()).unwrap_or("Unsorted"))
             @if let Some(hash) = hash && column.is_some() && entry.is_some_and(|e|e.hash==hash) {
                 form method="post" action={"/items/" (id) "/card"} {
@@ -250,19 +314,192 @@ pub struct CardForm {
     pub next: String,
 }
 
+fn invalid(key: &str, message: &str) -> OpError {
+    OpError::Invalid(vec![noted_core::Problem {
+        key: key.into(),
+        message: message.into(),
+    }])
+}
+
+fn shown_hash(value: &str) -> Result<Hash, OpError> {
+    value
+        .parse()
+        .map_err(|_| invalid("hash", "invalid version"))
+}
+
+fn stale(path: DocPath, current: Hash) -> OpError {
+    StoreError::Stale {
+        path,
+        current: Some(current),
+    }
+    .into()
+}
+
+impl CardForm {
+    fn slot(&self) -> Result<CardSlot, OpError> {
+        let anchor = || {
+            self.anchor
+                .parse()
+                .map_err(|_| invalid("anchor", "invalid card id"))
+        };
+        match self.slot.as_str() {
+            "top" => Ok(CardSlot::Top),
+            "end" => Ok(CardSlot::End),
+            "before" => Ok(CardSlot::Before(anchor()?)),
+            "after" => Ok(CardSlot::After(anchor()?)),
+            "rank" if self.rank.is_empty() => Ok(CardSlot::Rank(None)),
+            "rank" => Ok(CardSlot::Rank(Some(
+                self.rank
+                    .parse()
+                    .map_err(|_| invalid("rank", "invalid rank"))?,
+            ))),
+            _ => Err(invalid("slot", "unknown placement")),
+        }
+    }
+
+    fn apply(
+        &self,
+        store: &Store,
+        index: &Index,
+        seq: u64,
+        id: ItemId,
+        actor: &str,
+    ) -> Result<CardAnswer, OpError> {
+        let hash = shown_hash(&self.hash)?;
+        let config_hash = shown_hash(&self.config)?;
+        let (config, current) = marker(store)?;
+        if current != config_hash {
+            return Err(stale(DocPath::config(), current));
+        }
+        let entry = index.get(&id).ok_or(OpError::NotFound(id))?;
+        if entry.hash != hash {
+            return Err(stale(DocPath::item(&id), entry.hash));
+        }
+        let todo = entry.todo.as_ref().ok_or(OpError::NotATodo(id))?;
+        let from = index.column_of(&id, &config.board.columns).flatten();
+        let was = todo.rank.as_ref().map(ToString::to_string);
+        let column = (!self.column.is_empty()).then_some(self.column.as_str());
+        let change = ops::move_card(
+            store,
+            index,
+            seq,
+            &id,
+            column,
+            self.slot()?,
+            Expect::Hash(hash),
+            &config_hash,
+            actor,
+        )?;
+        let hash = change
+            .hash
+            .ok_or_else(|| StoreError::Io(std::io::Error::other("missing move receipt")))?;
+        Ok(CardAnswer {
+            hash: hash.to_string(),
+            column: column.map(str::to_owned),
+            from,
+            was,
+        })
+    }
+}
+
+async fn refusal(
+    state: &AppState,
+    user: &SignedIn,
+    uri: &Uri,
+    query: BoardQuery,
+    error: OpError,
+    columns: Option<&ColumnsForm>,
+) -> Result<Response, PageError> {
+    let status = match &error {
+        e if e.is_stale() => StatusCode::CONFLICT,
+        OpError::NotFound(_) => return Err(PageError::NotFound),
+        OpError::Invalid(_)
+        | OpError::NotATodo(_)
+        | OpError::NotAColumn(_)
+        | OpError::NoRank { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+        _ => return Err(error.into()),
+    };
+    render_board(
+        state,
+        user,
+        uri,
+        query,
+        Some(BoardError {
+            status,
+            message: error.to_string(),
+            columns,
+        }),
+    )
+    .await
+}
+
 /// Move card page.
 pub async fn move_card(
     State(state): State<AppState>,
-    _user: SignedIn,
-    _path: axum::extract::Path<String>,
-    _headers: axum::http::HeaderMap,
-    _form: CsrfForm<CardForm>,
+    user: SignedIn,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    CsrfForm(form): CsrfForm<CardForm>,
 ) -> Result<Response, PageError> {
-    Ok(layout::not_implemented(
-        "Move card",
-        layout::Tab::Board,
-        state.dashboard(),
-    ))
+    let id = id.parse::<ItemId>().map_err(|_| PageError::NotFound)?;
+    let next = if form.next.is_empty() {
+        "/board"
+    } else {
+        &form.next
+    };
+    if !next.starts_with('/')
+        || next.starts_with("//")
+        || next.contains('\\')
+        || !next.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(PageError::BadRequest("invalid return path".into()));
+    }
+    let uri: Uri = next
+        .parse()
+        .map_err(|_| PageError::BadRequest("invalid return path".into()))?;
+    let mut query: BoardQuery =
+        serde_html_form::from_str(uri.query().unwrap_or_default()).unwrap_or_default();
+    if form.slot == "rank" {
+        query.moved = Some(id.to_string());
+        query.hash = Some(form.hash.clone());
+        query.from = Some(form.column.clone());
+        query.was = Some(form.rank.clone());
+    }
+    let (index, seq) = match state.index_at_head().await {
+        Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            return Ok((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "board kept changing; retry the move",
+            )
+                .into_response());
+        }
+        result => result?,
+    };
+    let actor = user.actor.clone();
+    let answer = match state
+        .blocking(move |store, _| form.apply(store, &index, seq, id, &actor))
+        .await
+    {
+        Ok(answer) => answer,
+        Err(e) => return refusal(&state, &user, &uri, query, e, None).await,
+    };
+    if headers
+        .get("accept")
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|h| h.split(',').any(|m| m.trim() == "application/json"))
+    {
+        return Ok(Json(answer).into_response());
+    }
+    let mut next = clean_path(&uri, &[]);
+    next.push(if next.contains('?') { '&' } else { '?' });
+    let receipt = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("moved", &id.to_string())
+        .append_pair("hash", &answer.hash)
+        .append_pair("from", answer.from.as_deref().unwrap_or_default())
+        .append_pair("was", answer.was.as_deref().unwrap_or_default())
+        .finish();
+    next.push_str(&receipt);
+    Ok(Redirect::to(&next).into_response())
 }
 
 /// Submitted fields for initialize board.
@@ -275,18 +512,31 @@ pub struct InitForm {
 /// Initialize board page.
 pub async fn init(
     State(state): State<AppState>,
-    _user: SignedIn,
-    _form: CsrfForm<InitForm>,
+    user: SignedIn,
+    CsrfForm(form): CsrfForm<InitForm>,
 ) -> Result<Response, PageError> {
-    Ok(layout::not_implemented(
-        "Initialize board",
-        layout::Tab::Board,
-        state.dashboard(),
-    ))
+    let actor = user.actor.clone();
+    match state
+        .blocking(move |store, _| ops::board_init(store, &shown_hash(&form.hash)?, &actor))
+        .await
+    {
+        Ok(_) => Ok(Redirect::to("/board").into_response()),
+        Err(e) => {
+            refusal(
+                &state,
+                &user,
+                &Uri::from_static("/board"),
+                BoardQuery::default(),
+                e,
+                None,
+            )
+            .await
+        }
+    }
 }
 
 /// Submitted fields for board columns.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ColumnsForm {
     pub hash: String,
@@ -297,25 +547,50 @@ pub struct ColumnsForm {
 /// Board columns page.
 pub async fn columns(
     State(state): State<AppState>,
-    _user: SignedIn,
-    _form: CsrfForm<ColumnsForm>,
+    user: SignedIn,
+    CsrfForm(form): CsrfForm<ColumnsForm>,
 ) -> Result<Response, PageError> {
-    Ok(layout::not_implemented(
-        "Board columns",
-        layout::Tab::Board,
-        state.dashboard(),
-    ))
-}
-
-#[cfg(test)]
-mod tests {
-    #[tokio::test]
-    async fn board_placeholders_use_native_session_and_csrf() {
-        crate::app::dashboard_forms::assert_placeholders(&[
-            ("POST", "/items/id/card", "Move card"),
-            ("POST", "/board/init", "Initialize board"),
-            ("POST", "/board/columns", "Board columns"),
-        ])
+    let actor = user.actor.clone();
+    let draft = form.clone();
+    let result = state
+        .blocking(move |store, _| {
+            let hash = shown_hash(&form.hash)?;
+            let (config, current) = marker(store)?;
+            if hash != current {
+                return Err(stale(DocPath::config(), current));
+            }
+            let mut columns = config.board.columns;
+            if form.action == "add" {
+                columns.push(form.column);
+            } else {
+                let i = columns
+                    .iter()
+                    .position(|c| c == &form.column)
+                    .ok_or_else(|| OpError::NotAColumn(form.column))?;
+                match form.action.as_str() {
+                    "left" if i > 0 => columns.swap(i, i - 1),
+                    "right" if i + 1 < columns.len() => columns.swap(i, i + 1),
+                    "remove" => {
+                        columns.remove(i);
+                    }
+                    _ => return Err(invalid("action", "invalid column action")),
+                }
+            }
+            ops::set_columns(store, &columns, Expect::Hash(hash), &actor)
+        })
         .await;
+    match result {
+        Ok(_) => Ok(Redirect::to("/board").into_response()),
+        Err(e) => {
+            refusal(
+                &state,
+                &user,
+                &Uri::from_static("/board"),
+                BoardQuery::default(),
+                e,
+                Some(&draft),
+            )
+            .await
+        }
     }
 }
