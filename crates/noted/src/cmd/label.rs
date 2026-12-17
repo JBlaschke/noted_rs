@@ -99,16 +99,19 @@ pub fn label(ctx: &Context, args: &LabelArgs) -> anyhow::Result<()> {
             }
             ops::define_label(&store, name, def, Expect::Hash(hash), &ctx.actor(&store)?)?;
         }
-        LabelCommand::Rename { .. } | LabelCommand::Delete { .. } => {
+        LabelCommand::Rename { old: name, .. } | LabelCommand::Delete { name } => {
             let store = ctx.store()?;
             let (_, hash) = ops::load_config(&store)?;
             let actor = ctx.actor(&store)?;
-            let changes = match &args.command {
-                LabelCommand::Rename { old, new } => {
-                    ops::rename_label(&store, old, new, &hash, &actor)?
+            let changes = if let LabelCommand::Rename { new, .. } = &args.command {
+                match ops::rename_label(&store, name, new, &hash, &actor) {
+                    Err(ops::OpError::LabelExists(target)) => {
+                        anyhow::bail!("label {target} exists")
+                    }
+                    result => result?,
                 }
-                LabelCommand::Delete { name } => ops::delete_label(&store, name, &hash, &actor)?,
-                _ => unreachable!(),
+            } else {
+                ops::delete_label(&store, name, &hash, &actor)?
             };
             println!(
                 "{} items changed",
