@@ -4,13 +4,13 @@ use std::fs;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use noted_core::{
-    DocPath, Expect, ItemId, StageStatus, Store,
+    DocPath, Expect, Hash, ItemId, StageStatus, Store, Workflow,
     limits::MAX_DOC_BYTES,
-    ops::{self, ItemPatch},
+    ops::{self, ItemPatch, StageKey, StagesEdit, WorkflowEdit},
 };
 use noted_tui::{
     Effect, Msg, State, ViewId,
-    app::{drive, perform, render_styled, render_to_string, snapshot},
+    app::{OpRequest, TextTarget, drive, perform, render_styled, render_to_string, snapshot},
     update,
     views::editor::unsaved_text,
 };
@@ -930,7 +930,7 @@ fn refused_write_of_a_dismissed_opening_is_reported_after_discarding() {
     assert!(matches!(&reply, Msg::OpDone(d) if d.result.as_ref().is_err_and(|e| e.stale)));
     assert!(ex(&mut s, ":q!").is_empty());
     assert_eq!(s.ui.view, ViewId::Tree);
-    assert!(s.ui.shared.message.is_none());
+    assert_eq!(shown(&s), Some(("saving body".into(), false)));
     let before = store_state(&s);
     let docs = s.store.preview_snapshot().unwrap();
     let effects = update(&mut s.ui, reply);
@@ -1130,10 +1130,10 @@ fn a_queued_save_of_the_same_text_abandons_nothing() {
     let first = ex(&mut s, ":w");
     assert!(ex(&mut s, ":wq").is_empty());
     assert!(ex(&mut s, ":q!").is_empty());
-    assert!(s.ui.shared.message.is_none());
+    assert_eq!(shown(&s), Some(("saving body".into(), false)));
     let reply = perform(&s.store, "fixture", &first[0]).unwrap();
     assert!(update(&mut s.ui, reply).is_empty());
-    assert!(s.ui.shared.message.is_none());
+    assert_eq!(shown(&s), Some(("body saved".into(), false)));
     assert_eq!(s.body(), "Xbase");
 }
 
@@ -1150,8 +1150,9 @@ fn a_successful_late_reply_settles_only_its_own_saving_notice() {
     };
     let mut s = vim("base");
     let reply = late(&mut s, false);
+    assert_eq!(shown(&s), Some(("saving body".into(), false)));
     assert!(update(&mut s.ui, reply).is_empty());
-    assert!(s.ui.shared.message.is_none());
+    assert_eq!(shown(&s), Some(("body saved".into(), false)));
     assert_eq!(s.body(), "Xbase");
 
     let mut s = vim("base");
@@ -1189,4 +1190,835 @@ fn a_successful_late_reply_settles_only_its_own_saving_notice() {
     s.send([perform(&s.store, "fixture", &fresh[0]).unwrap()]);
     assert_eq!(s.body(), "YXbase");
     assert_eq!(shown(&s), Some(("body saved".into(), false)));
+}
+
+// ---- Every TextTarget (WP-116b) ----
+
+const T1: &str = "01M8RQKSEG0000000000000002";
+const PAIR: &str = "pair";
+
+fn v12(vim: bool) -> Session {
+    let (mut ui, store, dir) = common::fixture("store-v12");
+    ui.shared.vim = vim;
+    Session {
+        ui,
+        store,
+        id: T1.parse().unwrap(),
+        _dir: dir,
+    }
+}
+
+fn item_hash(s: &Session) -> Hash {
+    ops::load_item(&s.store, &s.id).unwrap().1
+}
+
+fn workflow_hash(s: &Session, slug: &str) -> Hash {
+    ops::load_workflow(&s.store, slug).unwrap().unwrap().1
+}
+
+fn pair_workflow(s: &Session) {
+    let workflow = Workflow::parse(
+        b"name = \"Pair\"\n\n[[stages]]\nid = \"alpha\"\nname = \"First\"\n\n[[stages]]\nid = \"beta\"\nname = \"Second\"\n",
+    )
+    .unwrap();
+    ops::save_workflow(&s.store, PAIR, &workflow, Expect::Absent, "fixture").unwrap();
+}
+
+fn stage_note(s: &Session, stage: &str) -> TextTarget {
+    TextTarget::StageNote {
+        id: s.id,
+        stage: stage.into(),
+    }
+}
+
+fn resource_note(s: &Session) -> TextTarget {
+    TextTarget::ResourceNote {
+        id: s.id,
+        resource: "ref001".into(),
+    }
+}
+
+fn description(slug: &str, stage: StageKey) -> TextTarget {
+    TextTarget::StageDescription {
+        slug: slug.into(),
+        stage,
+    }
+}
+
+fn hash_of(s: &Session, target: &TextTarget) -> Hash {
+    match target {
+        TextTarget::StageDescription { slug, .. } => workflow_hash(s, slug),
+        _ => item_hash(s),
+    }
+}
+
+/// Open a target and answer its read; the editor then shows the stored text.
+fn begin(s: &mut Session, target: &TextTarget) {
+    let hash = hash_of(s, target);
+    let effects = update(
+        &mut s.ui,
+        Msg::OpenText {
+            target: Box::new(target.clone()),
+            hash,
+        },
+    );
+    assert_eq!(effects.len(), 1, "{effects:?}");
+    assert!(matches!(
+        effects[0],
+        Effect::LoadItem(_) | Effect::LoadWorkflow(_)
+    ));
+    let reply = perform(&s.store, "fixture", &effects[0]).unwrap();
+    assert!(update(&mut s.ui, reply).is_empty());
+    assert_eq!(s.ui.view, ViewId::Editor);
+}
+
+fn type_x(s: &mut Session) {
+    s.send([typed('i'), typed('X'), key(KeyCode::Esc)]);
+}
+
+fn stored_text(s: &Session, target: &TextTarget) -> Option<String> {
+    match target {
+        TextTarget::StageNote { id, stage } => ops::load_item(&s.store, id)
+            .unwrap()
+            .0
+            .todo
+            .unwrap()
+            .stage(stage)
+            .unwrap()
+            .note
+            .clone(),
+        TextTarget::ResourceNote { id, resource } => ops::load_item(&s.store, id)
+            .unwrap()
+            .0
+            .resources
+            .iter()
+            .find(|r| r.id == *resource)
+            .unwrap()
+            .note
+            .clone(),
+        TextTarget::StageDescription { slug, stage } => {
+            let workflow = ops::load_workflow(&s.store, slug).unwrap().unwrap().0;
+            match stage {
+                StageKey::Id(id) => workflow.stages.iter().find(|d| d.id.as_deref() == Some(id)),
+                StageKey::Row(row) => workflow.stages.get(*row),
+            }
+            .unwrap()
+            .description
+            .clone()
+        }
+    }
+}
+
+fn path_of(s: &Session, target: &TextTarget) -> DocPath {
+    match target {
+        TextTarget::StageDescription { slug, .. } => DocPath::workflow(slug).unwrap(),
+        _ => DocPath::item(&s.id),
+    }
+}
+
+fn request_of(target: &TextTarget, hash: Hash, text: Option<String>) -> OpRequest {
+    let expect = Expect::Hash(hash);
+    match target.clone() {
+        TextTarget::StageNote { id, stage } => OpRequest::EditStages {
+            id,
+            edit: StagesEdit::SetNote { stage, note: text },
+            expect,
+        },
+        TextTarget::ResourceNote { id, resource } => OpRequest::SetResourceNote {
+            id,
+            resource,
+            note: text,
+            expect,
+        },
+        TextTarget::StageDescription { slug, stage } => OpRequest::EditWorkflow {
+            slug,
+            edit: WorkflowEdit::Describe {
+                stage,
+                description: text,
+            },
+            expect,
+        },
+    }
+}
+
+fn the_write(effects: &[Effect]) -> OpRequest {
+    let [Effect::Op { owner, request }] = effects else {
+        panic!("expected one write: {effects:?}")
+    };
+    assert_eq!(*owner, ViewId::Editor);
+    (**request).clone()
+}
+
+fn all_targets(s: &Session) -> Vec<(TextTarget, &'static str, &'static str)> {
+    vec![
+        (
+            stage_note(s, "s20001"),
+            "Stage · Request Okta PAM OPA",
+            "note",
+        ),
+        (resource_note(s), "Note · Sample account guide", "note"),
+        (
+            description("onboarding", StageKey::Id("okta".into())),
+            "onboarding · Request Okta PAM OPA",
+            "description",
+        ),
+        (
+            description("onboarding", StageKey::Row(0)),
+            "onboarding · Request Okta PAM OPA",
+            "description",
+        ),
+    ]
+}
+
+#[test]
+fn every_text_target_saves_its_own_text_through_its_op() {
+    for index in 0..4 {
+        let mut s = v12(true);
+        let (target, title, label) = all_targets(&s).remove(index);
+        begin(&mut s, &target);
+        let frame = s.frame();
+        assert!(frame.contains(title), "{frame}");
+        let original = stored_text(&s, &target).unwrap();
+        let hash = hash_of(&s, &target);
+        let seq = s.store.head_seq();
+        type_x(&mut s);
+        let write = ex(&mut s, ":w");
+        let new = format!("X{original}");
+        assert_eq!(
+            the_write(&write),
+            request_of(&target, hash, Some(new.clone()))
+        );
+        assert_eq!(s.store.head_seq(), seq, "nothing is written inside update");
+        assert_eq!(unsaved_text(&s.ui.editor).as_deref(), Some(new.as_str()));
+        let reply = perform(&s.store, "fixture", &write[0]).unwrap();
+        assert!(update(&mut s.ui, reply).is_empty());
+        assert_eq!(stored_text(&s, &target), Some(new.clone()));
+        assert_eq!(journal_paths(&s, seq), [path_of(&s, &target)]);
+        assert_eq!(shown(&s), Some((format!("{label} saved"), false)));
+        assert_eq!(unsaved_text(&s.ui.editor), None);
+        assert_eq!(s.ui.view, ViewId::Editor);
+        assert!(ex(&mut s, ":w").is_empty());
+        assert_eq!(s.store.head_seq(), seq + 1);
+    }
+}
+
+#[test]
+fn an_empty_text_removes_the_note_or_description() {
+    for index in 0..4 {
+        let mut s = v12(true);
+        let (target, _, label) = all_targets(&s).remove(index);
+        begin(&mut s, &target);
+        let hash = hash_of(&s, &target);
+        let seq = s.store.head_seq();
+        s.send([typed('g'), typed('g'), typed('d'), typed('G')]);
+        assert_eq!(unsaved_text(&s.ui.editor).as_deref(), Some(""));
+        let write = ex(&mut s, ":w");
+        assert_eq!(the_write(&write), request_of(&target, hash, None));
+        s.send([perform(&s.store, "fixture", &write[0]).unwrap()]);
+        assert_eq!(stored_text(&s, &target), None);
+        assert_eq!(journal_paths(&s, seq), [path_of(&s, &target)]);
+        assert_eq!(shown(&s), Some((format!("{label} saved"), false)));
+    }
+}
+
+#[test]
+fn a_text_equal_to_the_stored_one_writes_nothing() {
+    for index in 0..2 {
+        let mut s = v12(true);
+        let (target, _, _) = all_targets(&s).remove(index);
+        begin(&mut s, &target);
+        let seq = s.store.head_seq();
+        // A trailing newline is what the stored note drops anyway.
+        s.send([typed('G'), typed('o'), key(KeyCode::Esc)]);
+        assert!(unsaved_text(&s.ui.editor).is_some());
+        assert!(ex(&mut s, ":w").is_empty());
+        assert_eq!(shown(&s), Some(("nothing to save".into(), false)));
+        assert_eq!(s.store.head_seq(), seq);
+        assert!(journal_paths(&s, seq).is_empty());
+    }
+    let mut s = v12(true);
+    let target = description("onboarding", StageKey::Id("okta".into()));
+    begin(&mut s, &target);
+    let seq = s.store.head_seq();
+    assert!(ex(&mut s, ":w").is_empty());
+    assert_eq!(s.store.head_seq(), seq);
+}
+
+#[test]
+fn a_stale_note_is_saved_again_on_the_new_item_when_its_own_note_is_unchanged() {
+    for index in 0..2 {
+        let mut s = v12(true);
+        let (target, _, _) = all_targets(&s).remove(index);
+        begin(&mut s, &target);
+        let original = stored_text(&s, &target).unwrap();
+        let seq = s.store.head_seq();
+        type_x(&mut s);
+        let write = ex(&mut s, ":w");
+        replace_body(&s.store, s.id, "peer");
+        let fresh = item_hash(&s);
+        let refused = perform(&s.store, "fixture", &write[0]).unwrap();
+        let check = update(&mut s.ui, refused);
+        assert_eq!(check, [Effect::LoadItem(s.id)]);
+        assert!(s.ui.shared.message.is_none());
+        let read = perform(&s.store, "fixture", &check[0]).unwrap();
+        let again = update(&mut s.ui, read);
+        let new = format!("X{original}");
+        assert_eq!(
+            the_write(&again),
+            request_of(&target, fresh, Some(new.clone()))
+        );
+        s.send([perform(&s.store, "fixture", &again[0]).unwrap()]);
+        assert_eq!(stored_text(&s, &target), Some(new));
+        assert_eq!(s.body(), "peer");
+        assert_eq!(s.store.head_seq(), seq + 2);
+        assert_eq!(journal_paths(&s, seq), [DocPath::item(&s.id)]);
+        assert_eq!(shown(&s), Some(("note saved".into(), false)));
+    }
+}
+
+#[test]
+fn a_note_changed_elsewhere_keeps_the_text_and_says_note() {
+    for index in 0..2 {
+        let mut s = v12(true);
+        let (target, _, _) = all_targets(&s).remove(index);
+        begin(&mut s, &target);
+        type_x(&mut s);
+        let write = ex(&mut s, ":w");
+        let theirs = Some("theirs".to_owned());
+        let hash = item_hash(&s);
+        match &target {
+            TextTarget::StageNote { id, stage } => ops::edit_stages(
+                &s.store,
+                id,
+                StagesEdit::SetNote {
+                    stage: stage.clone(),
+                    note: theirs.clone(),
+                },
+                Expect::Hash(hash),
+                "peer",
+            ),
+            TextTarget::ResourceNote { id, resource } => ops::set_resource_note(
+                &s.store,
+                id,
+                resource,
+                theirs.clone(),
+                Expect::Hash(hash),
+                "peer",
+            ),
+            TextTarget::StageDescription { .. } => unreachable!(),
+        }
+        .unwrap();
+        let seq = s.store.head_seq();
+        let refused = perform(&s.store, "fixture", &write[0]).unwrap();
+        let check = update(&mut s.ui, refused);
+        let read = perform(&s.store, "fixture", &check[0]).unwrap();
+        assert!(update(&mut s.ui, read).is_empty());
+        assert_eq!(
+            shown(&s),
+            Some((
+                "note changed elsewhere; text kept here (ctrl-o writes a draft)".into(),
+                true
+            ))
+        );
+        assert!(unsaved_text(&s.ui.editor).unwrap().starts_with('X'));
+        assert_eq!(stored_text(&s, &target), theirs);
+        assert_eq!(s.store.head_seq(), seq);
+        assert_eq!(s.ui.view, ViewId::Editor);
+    }
+}
+
+fn pair_session(vim: bool) -> Session {
+    let s = v12(vim);
+    pair_workflow(&s);
+    s
+}
+
+fn exchange_rows(s: &Session) {
+    let hash = workflow_hash(s, PAIR);
+    ops::edit_workflow(
+        &s.store,
+        PAIR,
+        WorkflowEdit::Move {
+            stage: StageKey::Row(0),
+            to: 1,
+        },
+        Expect::Hash(hash),
+        "peer",
+    )
+    .unwrap();
+}
+
+fn read_after_refusal(s: &mut Session, write: &Effect) -> Vec<Effect> {
+    let refused = perform(&s.store, "fixture", write).unwrap();
+    let check = update(&mut s.ui, refused);
+    assert_eq!(check, [Effect::LoadWorkflow(PAIR.into())]);
+    let read = perform(&s.store, "fixture", &check[0]).unwrap();
+    update(&mut s.ui, read)
+}
+
+#[test]
+fn a_stale_description_goes_to_the_stage_with_that_id_after_a_row_exchange() {
+    let mut s = pair_session(true);
+    let target = description(PAIR, StageKey::Id("beta".into()));
+    begin(&mut s, &target);
+    let seq = s.store.head_seq();
+    type_x(&mut s);
+    let write = ex(&mut s, ":w");
+    exchange_rows(&s);
+    let fresh = workflow_hash(&s, PAIR);
+    let again = read_after_refusal(&mut s, &write[0]);
+    assert_eq!(
+        the_write(&again),
+        request_of(&target, fresh, Some("X".into()))
+    );
+    s.send([perform(&s.store, "fixture", &again[0]).unwrap()]);
+    let workflow = ops::load_workflow(&s.store, PAIR).unwrap().unwrap().0;
+    let described: Vec<_> = workflow
+        .stages
+        .iter()
+        .map(|d| (d.id.clone().unwrap(), d.description.clone()))
+        .collect();
+    assert_eq!(
+        described,
+        [("beta".into(), Some("X".into())), ("alpha".into(), None)]
+    );
+    assert_eq!(s.store.head_seq(), seq + 2);
+    assert_eq!(journal_paths(&s, seq), [DocPath::workflow(PAIR).unwrap()]);
+    assert_eq!(shown(&s), Some(("description saved".into(), false)));
+}
+
+#[test]
+fn a_stale_description_of_a_row_is_kept_and_not_retried() {
+    let mut s = pair_session(true);
+    let target = description(PAIR, StageKey::Row(1));
+    begin(&mut s, &target);
+    type_x(&mut s);
+    let write = ex(&mut s, ":w");
+    exchange_rows(&s);
+    let seq = s.store.head_seq();
+    assert!(read_after_refusal(&mut s, &write[0]).is_empty());
+    assert_eq!(
+        shown(&s),
+        Some((
+            "the template changed; text kept here (ctrl-o writes a draft)".into(),
+            true
+        ))
+    );
+    assert_eq!(unsaved_text(&s.ui.editor).as_deref(), Some("X"));
+    assert_eq!(s.store.head_seq(), seq);
+    assert_eq!(s.ui.view, ViewId::Editor);
+    assert!(
+        ops::load_workflow(&s.store, PAIR)
+            .unwrap()
+            .unwrap()
+            .0
+            .stages[0]
+            .description
+            .is_none()
+    );
+}
+
+#[test]
+fn a_description_of_a_deleted_stage_or_template_keeps_the_text() {
+    for template in [false, true] {
+        let mut s = pair_session(true);
+        let target = description(PAIR, StageKey::Id("beta".into()));
+        begin(&mut s, &target);
+        type_x(&mut s);
+        let write = ex(&mut s, ":w");
+        if template {
+            fs::remove_file(s._dir.path().join("workflows/pair.toml")).unwrap();
+        } else {
+            let hash = workflow_hash(&s, PAIR);
+            ops::edit_workflow(
+                &s.store,
+                PAIR,
+                WorkflowEdit::Remove {
+                    stage: StageKey::Id("beta".into()),
+                },
+                Expect::Hash(hash),
+                "peer",
+            )
+            .unwrap();
+        }
+        let seq = s.store.head_seq();
+        assert!(read_after_refusal(&mut s, &write[0]).is_empty());
+        let reason = if template {
+            "the template is gone"
+        } else {
+            "the stage is gone"
+        };
+        assert_eq!(
+            shown(&s),
+            Some((
+                format!("{reason}; text kept here (ctrl-o writes a draft)"),
+                true
+            ))
+        );
+        assert_eq!(unsaved_text(&s.ui.editor).as_deref(), Some("X"));
+        assert_eq!(s.store.head_seq(), seq);
+        assert_eq!(s.ui.view, ViewId::Editor);
+    }
+}
+
+#[test]
+fn a_workflow_reply_for_another_slug_or_an_older_request_is_dropped() {
+    let mut s = v12(true);
+    let target = description("onboarding", StageKey::Id("okta".into()));
+    let hash = workflow_hash(&s, "onboarding");
+    let open = || Msg::OpenText {
+        target: Box::new(target.clone()),
+        hash,
+    };
+    let first = update(&mut s.ui, open());
+    assert_eq!(first, [Effect::LoadWorkflow("onboarding".into())]);
+    let other = perform(&s.store, "fixture", &Effect::LoadWorkflow("simple".into())).unwrap();
+    assert!(update(&mut s.ui, other).is_empty());
+    assert!(s.frame().contains("Loading description"));
+    assert_eq!(unsaved_text(&s.ui.editor), None);
+    let old = perform(&s.store, "fixture", &first[0]).unwrap();
+    let second = update(&mut s.ui, open());
+    assert_eq!(second, first);
+    assert!(update(&mut s.ui, old).is_empty());
+    assert!(s.frame().contains("Loading description"));
+    let current = perform(&s.store, "fixture", &second[0]).unwrap();
+    assert!(update(&mut s.ui, current).is_empty());
+    assert!(!s.frame().contains("Loading description"));
+    s.send([typed('i'), typed('X'), key(KeyCode::Esc)]);
+    assert!(unsaved_text(&s.ui.editor).unwrap().starts_with('X'));
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Body,
+    Stage,
+    Resource,
+    Description,
+}
+
+const KINDS: [Kind; 4] = [Kind::Body, Kind::Stage, Kind::Resource, Kind::Description];
+
+impl Kind {
+    fn label(self) -> &'static str {
+        match self {
+            Kind::Body => "body",
+            Kind::Stage | Kind::Resource => "note",
+            Kind::Description => "description",
+        }
+    }
+    fn open(self, s: &mut Session) {
+        let target = match self {
+            Kind::Body => {
+                let hash = item_hash(s);
+                s.send([Msg::OpenEditor(s.id, hash)]);
+                return;
+            }
+            Kind::Stage => stage_note(s, "s20002"),
+            Kind::Resource => resource_note(s),
+            Kind::Description => description("onboarding", StageKey::Id("slurm".into())),
+        };
+        begin(s, &target);
+    }
+    fn peer(self, s: &Session) {
+        match self {
+            Kind::Description => {
+                let hash = workflow_hash(s, "onboarding");
+                ops::edit_workflow(
+                    &s.store,
+                    "onboarding",
+                    WorkflowEdit::Rename {
+                        stage: StageKey::Id("mail".into()),
+                        name: "Send mail".into(),
+                    },
+                    Expect::Hash(hash),
+                    "peer",
+                )
+                .unwrap();
+            }
+            _ => replace_body(&s.store, s.id, "peer"),
+        }
+    }
+}
+
+#[test]
+fn a_late_reply_of_one_opening_never_touches_another_opening() {
+    for old_kind in KINDS {
+        for new_kind in KINDS {
+            let mut s = v12(true);
+            let name = format!("{old_kind:?} then {new_kind:?}");
+            old_kind.open(&mut s);
+            type_x(&mut s);
+            let old = ex(&mut s, ":w");
+            assert!(ex(&mut s, ":q!").is_empty(), "{name}");
+            old_kind.peer(&s);
+            let old = perform(&s.store, "fixture", &old[0]).unwrap();
+            new_kind.open(&mut s);
+            s.send([typed('i'), typed('Y'), key(KeyCode::Esc)]);
+            let fresh = ex(&mut s, ":w");
+            assert_eq!(fresh.len(), 1, "{name}");
+            let docs = s.store.preview_snapshot().unwrap();
+            assert!(update(&mut s.ui, old).is_empty(), "{name}");
+            assert_eq!(s.ui.view, ViewId::Editor, "{name}");
+            let (text, error) = shown(&s).unwrap();
+            assert!(error, "{name}: {text}");
+            assert!(
+                text.starts_with(&format!("earlier {} save failed: ", old_kind.label())),
+                "{name}: {text}"
+            );
+            assert!(
+                unsaved_text(&s.ui.editor).unwrap().starts_with('Y'),
+                "{name}"
+            );
+            assert_eq!(s.store.preview_snapshot().unwrap(), docs, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_successful_late_reply_of_another_opening_leaves_the_saving_notice_alone() {
+    for old_kind in KINDS {
+        for new_kind in KINDS {
+            let mut s = v12(true);
+            let name = format!("{old_kind:?} then {new_kind:?}");
+            old_kind.open(&mut s);
+            type_x(&mut s);
+            let old = ex(&mut s, ":w");
+            assert!(ex(&mut s, ":q!").is_empty(), "{name}");
+            assert_eq!(
+                shown(&s),
+                Some((format!("saving {}", old_kind.label()), false)),
+                "{name}"
+            );
+            let old = perform(&s.store, "fixture", &old[0]).unwrap();
+            new_kind.open(&mut s);
+            s.send([typed('i'), typed('Y'), key(KeyCode::Esc)]);
+            let fresh = ex(&mut s, ":w");
+            assert!(ex(&mut s, ":q").is_empty(), "{name}");
+            let saving = (format!("saving {}", new_kind.label()), false);
+            assert_eq!(shown(&s), Some(saving.clone()), "{name}");
+            assert!(update(&mut s.ui, old).is_empty(), "{name}");
+            assert_eq!(shown(&s), Some(saving), "{name}");
+            assert_eq!(s.ui.view, ViewId::Editor, "{name}");
+            let _ = fresh;
+        }
+    }
+}
+
+// ---- Leaving: the last word of an opening (WP-116b, N3) ----
+
+#[test]
+fn leaving_with_a_save_in_flight_ends_on_a_true_statement_after_a_refusal() {
+    for kind in KINDS {
+        let mut s = v12(true);
+        kind.open(&mut s);
+        if matches!(kind, Kind::Body) {
+            s.send([
+                Msg::Paste("x".repeat(MAX_DOC_BYTES as usize)),
+                typed(':'),
+                typed('w'),
+                key(KeyCode::Enter),
+            ]);
+            assert!(shown(&s).unwrap().1, "too large is shown");
+            s.send([typed('u')]);
+        }
+        type_x(&mut s);
+        let write = ex(&mut s, ":w");
+        assert_eq!(write.len(), 1, "{kind:?}");
+        assert!(ex(&mut s, ":q!").is_empty());
+        let saving = (format!("saving {}", kind.label()), false);
+        assert_eq!(shown(&s), Some(saving), "{kind:?}");
+        s.send([perform(&s.store, "fixture", &write[0]).unwrap()]);
+        assert_eq!(
+            shown(&s),
+            Some((format!("{} saved", kind.label()), false)),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn leaving_after_a_dirty_hint_and_a_save_ends_on_the_save() {
+    for kind in KINDS {
+        let mut s = v12(true);
+        kind.open(&mut s);
+        type_x(&mut s);
+        assert!(ex(&mut s, ":q").is_empty());
+        assert_eq!(
+            shown(&s),
+            Some(("unsaved changes · :w saves · :q! discards".into(), false))
+        );
+        let write = ex(&mut s, ":w");
+        assert!(ex(&mut s, ":q!").is_empty());
+        assert_eq!(
+            shown(&s),
+            Some((format!("saving {}", kind.label()), false)),
+            "{kind:?}"
+        );
+        s.send([perform(&s.store, "fixture", &write[0]).unwrap()]);
+        assert_eq!(
+            shown(&s),
+            Some((format!("{} saved", kind.label()), false)),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn a_discard_after_a_conflict_does_not_leave_the_kept_text_footer() {
+    for kind in KINDS {
+        let mut s = v12(true);
+        kind.open(&mut s);
+        type_x(&mut s);
+        let write = ex(&mut s, ":w");
+        kind.peer(&s);
+        let refused = perform(&s.store, "fixture", &write[0]).unwrap();
+        let check = update(&mut s.ui, refused);
+        let read = perform(&s.store, "fixture", &check[0]).unwrap();
+        let after = update(&mut s.ui, read);
+        // A description of another stage is saved again; only the others conflict.
+        let Some((text, error)) = shown(&s) else {
+            assert_eq!(after.len(), 1, "{kind:?}");
+            continue;
+        };
+        assert!(text.contains("text kept here") && error, "{kind:?}: {text}");
+        assert!(ex(&mut s, ":q!").is_empty());
+        let after = shown(&s);
+        assert!(
+            after
+                .as_ref()
+                .is_none_or(|(text, _)| !text.contains("text kept here")),
+            "{kind:?}: {after:?}"
+        );
+        assert_ne!(s.ui.view, ViewId::Editor);
+    }
+}
+
+#[test]
+fn leaving_after_a_conflict_with_a_kept_text_says_what_became_of_it() {
+    let mut s = v12(true);
+    let target = stage_note(&s, "s20001");
+    begin(&mut s, &target);
+    type_x(&mut s);
+    let write = ex(&mut s, ":w");
+    replace_body(&s.store, s.id, "peer");
+    ops::edit_stages(
+        &s.store,
+        &s.id,
+        StagesEdit::SetNote {
+            stage: "s20001".into(),
+            note: Some("theirs".into()),
+        },
+        Expect::Hash(item_hash(&s)),
+        "peer",
+    )
+    .unwrap();
+    let refused = perform(&s.store, "fixture", &write[0]).unwrap();
+    let check = update(&mut s.ui, refused);
+    let read = perform(&s.store, "fixture", &check[0]).unwrap();
+    update(&mut s.ui, read);
+    assert!(shown(&s).unwrap().0.starts_with("note changed elsewhere"));
+    assert!(ex(&mut s, ":q!").is_empty());
+    assert_eq!(
+        shown(&s),
+        Some(("note not saved; the editor was left".into(), false))
+    );
+}
+
+#[test]
+fn a_check_dismissed_by_leaving_says_the_item_changed_elsewhere() {
+    for kind in KINDS {
+        if matches!(kind, Kind::Description) {
+            continue;
+        }
+        let mut s = v12(true);
+        kind.open(&mut s);
+        type_x(&mut s);
+        let write = ex(&mut s, ":w");
+        kind.peer(&s);
+        let refused = perform(&s.store, "fixture", &write[0]).unwrap();
+        let check = update(&mut s.ui, refused);
+        assert_eq!(check.len(), 1);
+        assert!(ex(&mut s, ":q!").is_empty());
+        let read = perform(&s.store, "fixture", &check[0]).unwrap();
+        s.send([read]);
+        let label = kind.label();
+        assert_eq!(
+            shown(&s),
+            Some((
+                format!("{label} not saved; the item changed elsewhere and the editor was left"),
+                true
+            )),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn a_description_check_dismissed_by_leaving_says_the_template_changed_elsewhere() {
+    let mut s = v12(true);
+    Kind::Description.open(&mut s);
+    type_x(&mut s);
+    let write = ex(&mut s, ":w");
+    Kind::Description.peer(&s);
+    let refused = perform(&s.store, "fixture", &write[0]).unwrap();
+    let check = update(&mut s.ui, refused);
+    assert_eq!(check.len(), 1);
+    assert!(ex(&mut s, ":q!").is_empty());
+    let read = perform(&s.store, "fixture", &check[0]).unwrap();
+    s.send([read]);
+    assert_eq!(
+        shown(&s),
+        Some((
+            "description not saved; the template changed elsewhere and the editor was left".into(),
+            true
+        ))
+    );
+}
+
+#[test]
+fn okta_note_saved_in_the_editor_is_drawn_coloured_in_the_item() {
+    let mut s = v12(false);
+    let target = stage_note(&s, "s20001");
+    let before = stored_text(&s, &target).unwrap();
+    assert!(before.contains("```sh\nprintf approved\n```"), "{before}");
+    let seq = s.store.head_seq();
+    begin(&mut s, &target);
+    let hash = item_hash(&s);
+    s.send([typed('Y'), typed('e'), typed('s'), typed(' ')]);
+    let write = update(&mut s.ui, ctrl('s'));
+    let new = format!("Yes {before}");
+    assert_eq!(
+        the_write(&write),
+        request_of(&target, hash, Some(new.clone()))
+    );
+    assert_eq!(s.store.head_seq(), seq);
+    s.send([perform(&s.store, "fixture", &write[0]).unwrap()]);
+    assert_eq!(stored_text(&s, &target), Some(new));
+    assert_eq!(journal_paths(&s, seq), [DocPath::item(&s.id)]);
+    assert_eq!(s.store.head_seq(), seq + 1);
+    let change = s.store.changes_since(seq, 10).unwrap().changes;
+    assert_eq!(change.len(), 1);
+    assert_eq!(shown(&s), Some(("note saved".into(), false)));
+    drive(
+        &mut s.ui,
+        &s.store,
+        [
+            Msg::Resize {
+                width: 120,
+                height: 40,
+            },
+            Msg::Reloaded(Box::new(snapshot(&s.store).unwrap())),
+            Msg::OpenItem(s.id),
+        ],
+    );
+    assert_eq!(s.ui.view, ViewId::Item);
+    let plain = render_to_string(&s.ui, 120, 40);
+    assert!(plain.contains("Yes Confirm the request."), "{plain}");
+    assert!(plain.contains("printf approved"), "{plain}");
+    let styled = render_styled(&s.ui, 120, 40);
+    let line = styled
+        .lines()
+        .find(|l| l.contains("\"printf\""))
+        .unwrap_or_else(|| panic!("printf is a token of its own:\n{styled}"));
+    assert!(line.contains("Blue/Reset"), "{line}");
 }

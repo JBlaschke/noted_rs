@@ -1,9 +1,13 @@
-//! Edit the body of the loaded revision. Only the store worker writes the item or a draft.
+//! Edit one text of the loaded revision: an item body, a stage or resource note, or a stage
+//! description. Only the store worker writes the item, the template or a draft.
 
 use crate::editor::{Command, Editor, Mode, Outcome, highlight::HighlightCache};
 use crate::widgets::panel::Panel;
 use noted_core::limits::HIGHLIGHT_MAX_LINE_BYTES;
-use noted_core::{Expect, Hash, ItemId, ops::ItemPatch};
+use noted_core::{
+    DocPath, Expect, Hash, Item, ItemId, Workflow,
+    ops::{ItemPatch, StageKey, StagesEdit, WorkflowEdit},
+};
 use ratatui::{Frame, layout::Rect, text::Line};
 use std::{
     cell::{Cell, RefCell},
@@ -13,7 +17,7 @@ use std::{
 
 use crate::{
     Effect, Msg, State, ViewId,
-    app::{ItemLoaded, Message, OpDone, OpRequest},
+    app::{ItemLoaded, Message, OpDone, OpRequest, TextTarget, WorkflowLoaded},
     theme::Theme,
     widgets::{
         markdown,
@@ -23,15 +27,219 @@ use crate::{
 
 const OWNER: ViewId = ViewId::Editor;
 const LEAVE: &str = "leave-editor";
-const SAVING: &str = "saving body";
-const CHECK_ABANDONED: &str = "body not saved; it changed elsewhere and the editor was left";
-const QUEUED_ABANDONED: &str =
-    "later body changes not saved; the editor was left before they were sent";
+const STAGE_GONE: &str = "the stage is gone";
+const RESOURCE_GONE: &str = "the resource is gone";
+const TEMPLATE_GONE: &str = "the template is gone";
+const TEMPLATE_CHANGED: &str = "the template changed";
+
+/// What is edited: an item body or one of the other texts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    Body(ItemId),
+    Text(TextTarget),
+}
+
+impl Target {
+    fn label(&self) -> &'static str {
+        match self {
+            Target::Body(_) => "body",
+            Target::Text(TextTarget::StageDescription { .. }) => "description",
+            Target::Text(_) => "note",
+        }
+    }
+
+    // What a stale save found changed.
+    fn place(&self) -> &'static str {
+        match self {
+            Target::Text(TextTarget::StageDescription { .. }) => "the template",
+            _ => "the item",
+        }
+    }
+
+    fn read(&self) -> Effect {
+        match self {
+            Target::Body(id)
+            | Target::Text(
+                TextTarget::StageNote { id, .. } | TextTarget::ResourceNote { id, .. },
+            ) => Effect::LoadItem(*id),
+            Target::Text(TextTarget::StageDescription { slug, .. }) => {
+                Effect::LoadWorkflow(slug.clone())
+            }
+        }
+    }
+
+    fn path(&self) -> Option<DocPath> {
+        match self {
+            Target::Body(id)
+            | Target::Text(
+                TextTarget::StageNote { id, .. } | TextTarget::ResourceNote { id, .. },
+            ) => Some(DocPath::item(id)),
+            Target::Text(TextTarget::StageDescription { slug, .. }) => DocPath::workflow(slug).ok(),
+        }
+    }
+
+    // A row is a position in one revision: after a change it may name another stage.
+    fn found_again(&self) -> bool {
+        !matches!(
+            self,
+            Target::Text(TextTarget::StageDescription {
+                stage: StageKey::Row(_),
+                ..
+            })
+        )
+    }
+}
+
+/// The value an op stores for the text: a note or description that is empty is removed.
+fn payload(target: &Target, text: &str) -> Option<String> {
+    match target {
+        Target::Body(_) => Some(text.to_owned()),
+        Target::Text(TextTarget::StageDescription { .. }) => {
+            (!text.is_empty()).then(|| text.to_owned())
+        }
+        Target::Text(_) => {
+            let text = text.trim_end_matches(['\r', '\n']);
+            (!text.trim().is_empty()).then(|| text.to_owned())
+        }
+    }
+}
+
+fn same(target: &Target, a: &str, b: &str) -> bool {
+    payload(target, a) == payload(target, b)
+}
+
+fn request(target: &Target, hash: Hash, text: &str) -> OpRequest {
+    let expect = Expect::Hash(hash);
+    let note = payload(target, text);
+    match target {
+        Target::Body(id) => OpRequest::Update {
+            id: *id,
+            patch: ItemPatch {
+                body: Some(text.to_owned()),
+                ..Default::default()
+            },
+            expect,
+        },
+        Target::Text(TextTarget::StageNote { id, stage }) => OpRequest::EditStages {
+            id: *id,
+            edit: StagesEdit::SetNote {
+                stage: stage.clone(),
+                note,
+            },
+            expect,
+        },
+        Target::Text(TextTarget::ResourceNote { id, resource }) => OpRequest::SetResourceNote {
+            id: *id,
+            resource: resource.clone(),
+            note,
+            expect,
+        },
+        Target::Text(TextTarget::StageDescription { slug, stage }) => OpRequest::EditWorkflow {
+            slug: slug.clone(),
+            edit: WorkflowEdit::Describe {
+                stage: stage.clone(),
+                description: note,
+            },
+            expect,
+        },
+    }
+}
+
+fn label_of(request: &OpRequest) -> &'static str {
+    match request {
+        OpRequest::EditWorkflow { .. } => "description",
+        OpRequest::EditStages { .. } | OpRequest::SetResourceNote { .. } => "note",
+        _ => "body",
+    }
+}
+
+fn saving(label: &str) -> String {
+    format!("saving {label}")
+}
+
+fn stage_of<'a>(
+    workflow: &'a Workflow,
+    key: &StageKey,
+) -> Option<&'a noted_core::workflow::StageDef> {
+    match key {
+        StageKey::Id(id) => workflow
+            .stages
+            .iter()
+            .find(|stage| stage.id.as_deref() == Some(id)),
+        StageKey::Row(row) => workflow.stages.get(*row),
+    }
+}
+
+/// A read of the store the editor asked for, to pair with its reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Read {
+    Item(ItemId),
+    Workflow(String),
+}
+
+struct Found {
+    lead: Option<String>,
+    title: String,
+    text: String,
+}
+
+enum Missing {
+    Gone(&'static str),
+    Failed(String),
+}
+
+fn found_in_item(target: &Target, item: &Item) -> Result<Found, &'static str> {
+    Ok(match target {
+        Target::Body(_) => Found {
+            lead: None,
+            title: item.title.clone(),
+            text: item.body.clone(),
+        },
+        Target::Text(TextTarget::StageNote { stage, .. }) => {
+            let stage = item
+                .todo
+                .as_ref()
+                .and_then(|todo| todo.stage(stage))
+                .ok_or(STAGE_GONE)?;
+            Found {
+                lead: Some("Stage".into()),
+                title: stage.name.clone(),
+                text: stage.note.clone().unwrap_or_default(),
+            }
+        }
+        Target::Text(TextTarget::ResourceNote { resource, .. }) => {
+            let resource = item
+                .resources
+                .iter()
+                .find(|r| r.id == *resource)
+                .ok_or(RESOURCE_GONE)?;
+            Found {
+                lead: Some("Note".into()),
+                title: resource.title.as_ref().unwrap_or(&resource.url).clone(),
+                text: resource.note.clone().unwrap_or_default(),
+            }
+        }
+        Target::Text(TextTarget::StageDescription { .. }) => return Err(TEMPLATE_CHANGED),
+    })
+}
+
+fn found_in_workflow(target: &Target, workflow: &Workflow) -> Result<Found, &'static str> {
+    let Target::Text(TextTarget::StageDescription { slug, stage }) = target else {
+        return Err(TEMPLATE_CHANGED);
+    };
+    let stage = stage_of(workflow, stage).ok_or(STAGE_GONE)?;
+    Ok(Found {
+        lead: Some(slug.clone()),
+        title: stage.name.clone(),
+        text: stage.description.clone().unwrap_or_default(),
+    })
+}
 
 #[derive(Debug, Clone)]
 enum Save {
     Writing {
         request: Box<OpRequest>,
+        text: String,
         leave: bool,
         retry: bool,
     },
@@ -49,7 +257,7 @@ struct SaveIntent {
 
 #[derive(Debug, Clone)]
 struct Preview {
-    target: ItemId,
+    target: Target,
     revision: u64,
     seq: u64,
     width: u16,
@@ -86,17 +294,21 @@ impl fmt::Debug for Source {
     }
 }
 
-/// The body editor and the revision against which it will save.
+/// The editor, what it edits and the revision against which it will save.
 #[derive(Clone, Debug, Default)]
 pub struct EditorState {
-    // The local worker is FIFO; its ItemLoaded replies carry an id but no requester.
+    // The local worker is FIFO; its replies carry the item or slug but no requester.
     pub(crate) opening: u64,
-    reads: VecDeque<(ItemId, Option<u64>)>,
+    reads: VecDeque<(Read, Option<u64>)>,
     writes: VecDeque<u64>,
-    // The opening whose `saving body` notice was last shown, and the dismissal message to show.
+    // The opening whose `saving` notice was last shown, and the dismissal message to show.
     saving_shown: Option<u64>,
-    abandoned: Option<&'static str>,
-    target: Option<(ItemId, Hash)>,
+    abandoned: Option<String>,
+    // The message that says the text was kept, while it is still the one shown.
+    kept: Option<Message>,
+    target: Option<Target>,
+    hash: Option<Hash>,
+    lead: Option<String>,
     title: String,
     original: String,
     input: Option<Source>,
@@ -119,6 +331,10 @@ impl EditorState {
         })
     }
 
+    fn label(&self) -> &'static str {
+        self.target.as_ref().map_or("body", Target::label)
+    }
+
     pub(crate) fn command_line(&self) -> Option<&str> {
         self.input.as_ref()?.editor.command_line()
     }
@@ -139,31 +355,40 @@ impl EditorState {
         }
     }
 
-    pub(crate) fn observe_read(&mut self, id: ItemId, opening: Option<u64>) {
-        self.reads.push_back((id, opening));
+    /// Record a read in worker order; `opening` is set when this editor asked for it.
+    pub(crate) fn observe_read(&mut self, effect: &Effect, opening: Option<u64>) {
+        let read = match effect {
+            Effect::LoadItem(id) => Read::Item(*id),
+            Effect::LoadWorkflow(slug) => Read::Workflow(slug.clone()),
+            _ => return,
+        };
+        self.reads.push_back((read, opening));
     }
 
-    fn requested_read(&mut self, id: ItemId) -> bool {
-        let Some(i) = self.reads.iter().position(|(item, _)| *item == id) else {
+    fn requested_read(&mut self, read: &Read) -> bool {
+        let Some(i) = self.reads.iter().position(|(r, _)| r == read) else {
             return false;
         };
-        self.reads.remove(i) == Some((id, Some(self.opening)))
+        self.reads.remove(i) == Some((read.clone(), Some(self.opening)))
     }
 
     // What an explicit save of this opening can no longer do once the opening is dismissed.
-    fn abandoned_save(&self) -> Option<&'static str> {
+    fn abandoned_save(&self) -> Option<String> {
+        let label = self.label();
         match &self.save {
-            Some(Save::Checking { .. }) => Some(CHECK_ABANDONED),
-            Some(Save::Writing { request, .. }) => {
-                let sent = match &**request {
-                    OpRequest::Update { patch, .. } => patch.body.as_deref(),
-                    _ => None,
-                };
-                self.following
-                    .iter()
-                    .any(|next| Some(next.text.as_str()) != sent)
-                    .then_some(QUEUED_ABANDONED)
-            }
+            Some(Save::Checking { .. }) => Some(format!(
+                "{label} not saved; {} changed elsewhere and the editor was left",
+                self.target.as_ref().map_or("the item", Target::place)
+            )),
+            Some(Save::Writing { text, .. }) => self
+                .following
+                .iter()
+                .any(|next| next.text != *text)
+                .then(|| {
+                    format!(
+                        "later {label} changes not saved; the editor was left before they were sent"
+                    )
+                }),
             None => None,
         }
     }
@@ -174,163 +399,260 @@ impl EditorState {
             reads: std::mem::take(&mut self.reads),
             writes: std::mem::take(&mut self.writes),
             saving_shown: self.saving_shown,
-            abandoned: self.abandoned_save().or(self.abandoned),
+            abandoned: self.abandoned_save().or_else(|| self.abandoned.take()),
             hide_wide_preview: self.hide_wide_preview,
             ..Default::default()
         };
     }
 
-    fn write(&mut self, id: ItemId, hash: Hash, body: String, leave: bool, retry: bool) -> Effect {
-        let request = Box::new(OpRequest::Update {
-            id,
-            patch: ItemPatch {
-                body: Some(body),
-                ..Default::default()
-            },
-            expect: Expect::Hash(hash),
-        });
+    fn open(&mut self, target: Target, hash: Hash) -> Vec<Effect> {
+        self.reset();
+        let read = target.read();
+        self.target = Some(target);
+        self.hash = Some(hash);
+        vec![read]
+    }
+
+    fn write(&mut self, hash: Hash, text: String, leave: bool, retry: bool) -> Vec<Effect> {
+        let Some(target) = &self.target else {
+            return vec![];
+        };
+        let request = Box::new(request(target, hash, &text));
         self.writes.push_back(self.opening);
         self.save = Some(Save::Writing {
             request: request.clone(),
+            text,
             leave,
             retry,
         });
-        Effect::Op {
+        vec![Effect::Op {
             owner: OWNER,
             request,
-        }
-    }
-
-    fn submit(&mut self, leave: bool) -> Vec<Effect> {
-        let Some((id, hash)) = self.target else {
-            return vec![];
-        };
-        if self.save.is_some() {
-            if let Some(input) = &self.input {
-                let text = input.editor.buffer().text();
-                if let Some(last) = self.following.back_mut().filter(|last| last.text == text) {
-                    last.leave |= leave;
-                } else {
-                    self.following.push_back(SaveIntent { text, leave });
-                }
-            }
-            return vec![];
-        }
-        match unsaved_text(self) {
-            Some(text) => vec![self.write(id, hash, text, leave, false)],
-            None if leave => self.leave(),
-            None => vec![],
-        }
-    }
-
-    fn leave(&mut self) -> Vec<Effect> {
-        self.reset();
-        vec![Effect::Msg(Box::new(Msg::Back))]
+        }]
     }
 }
 
-fn loaded(state: &mut State, reply: &ItemLoaded) -> Vec<Effect> {
+// Say that the text stays in the editor. Leaving the editor takes the claim back.
+fn keep(state: &mut State, why: &str) {
+    state.editor.following.clear();
+    let message = Message::error(format!("{why}; text kept here (ctrl-o writes a draft)"));
+    state.editor.kept = Some(message.clone());
+    state.shared.message = Some(message);
+}
+
+fn submit(state: &mut State, leave_after: bool) -> Vec<Effect> {
     let ed = &mut state.editor;
-    if ed.input.is_some() && !matches!(ed.save, Some(Save::Checking { .. })) {
+    let (Some(target), Some(hash)) = (ed.target.clone(), ed.hash) else {
+        return vec![];
+    };
+    if ed.save.is_some() {
+        if let Some(input) = &ed.input {
+            let text = input.editor.buffer().text();
+            if let Some(last) = ed.following.back_mut().filter(|last| last.text == text) {
+                last.leave |= leave_after;
+            } else {
+                ed.following.push_back(SaveIntent {
+                    text,
+                    leave: leave_after,
+                });
+            }
+        }
         return vec![];
     }
-    let detail = match &reply.result {
-        Ok(detail) => detail,
-        Err(error) => {
-            ed.save = None;
-            ed.following.clear();
-            state.shared.message = Some(Message::error(error));
-            return if ed.input.is_none() {
-                ed.leave()
-            } else {
-                vec![]
-            };
+    let Some(text) = unsaved_text(ed) else {
+        return if leave_after { leave(state) } else { vec![] };
+    };
+    if same(&target, &text, &ed.original) {
+        // Only what the store drops anyway differs: nothing to write.
+        ed.original = text;
+        if leave_after {
+            return leave(state);
+        }
+        state.shared.message = Some(Message::notice("nothing to save"));
+        return vec![];
+    }
+    ed.write(hash, text, leave_after, false)
+}
+
+// Leave the editor. Whatever the footer said about this opening's save must stay true.
+fn leave(state: &mut State) -> Vec<Effect> {
+    let ed = &mut state.editor;
+    if let Some(Save::Writing { request, .. }) = &ed.save {
+        ed.saving_shown = Some(ed.opening);
+        state.shared.message = Some(Message::notice(saving(label_of(request))));
+    } else if ed.kept.is_some() && state.shared.message == ed.kept {
+        state.shared.message = Some(Message::notice(format!(
+            "{} not saved; the editor was left",
+            ed.label()
+        )));
+    }
+    ed.reset();
+    vec![Effect::Msg(Box::new(Msg::Back))]
+}
+
+// An answer to this opening's read: the first text, or the text a stale save checks against.
+fn arrived(state: &mut State, found: Result<(Found, Hash), Missing>) -> Vec<Effect> {
+    let ed = &mut state.editor;
+    let checking = match ed.save.take() {
+        Some(Save::Checking { leave, submitted }) => Some((leave, submitted)),
+        other => {
+            ed.save = other;
+            if ed.input.is_some() {
+                return vec![];
+            }
+            None
         }
     };
-    if let Some(Save::Checking { leave, submitted }) = ed.save.take() {
-        if detail.item.body == ed.original {
-            return vec![ed.write(reply.id, detail.hash, submitted, leave, true)];
+    let Some(target) = ed.target.clone() else {
+        return vec![];
+    };
+    let found = match found {
+        Ok((_, hash)) if checking.is_none() && !target.found_again() && ed.hash != Some(hash) => {
+            Err(Missing::Gone(TEMPLATE_CHANGED))
         }
-        ed.following.clear();
-        state.shared.message = Some(Message::error(
-            "body changed elsewhere; text kept here (ctrl-o writes a draft)",
-        ));
-    } else {
-        ed.changed_elsewhere = ed.target != Some((reply.id, detail.hash));
-        ed.target = Some((reply.id, detail.hash));
-        ed.title.clone_from(&detail.item.title);
-        ed.original.clone_from(&detail.item.body);
-        ed.input = Some(Source::new(Editor::new(&ed.original, state.shared.vim)));
+        other => other,
+    };
+    match (checking, found) {
+        (_, Err(Missing::Failed(error))) => {
+            ed.following.clear();
+            state.shared.message = Some(Message::error(error));
+            if state.editor.input.is_none() {
+                return leave(state);
+            }
+        }
+        (None, Err(Missing::Gone(reason))) => {
+            state.shared.message = Some(Message::error(reason));
+            return leave(state);
+        }
+        (Some(_), Err(Missing::Gone(reason))) => {
+            let reason = if reason == STAGE_GONE && !target.found_again() {
+                TEMPLATE_CHANGED
+            } else {
+                reason
+            };
+            keep(state, reason);
+        }
+        (Some((leave, submitted)), Ok((found, hash))) => {
+            if target.found_again() && same(&target, &found.text, &ed.original) {
+                return ed.write(hash, submitted, leave, true);
+            }
+            let why = if target.found_again() {
+                format!("{} changed elsewhere", target.label())
+            } else {
+                TEMPLATE_CHANGED.to_owned()
+            };
+            keep(state, &why);
+        }
+        (None, Ok((found, hash))) => {
+            ed.changed_elsewhere = ed.hash != Some(hash);
+            ed.hash = Some(hash);
+            ed.lead = found.lead;
+            ed.title = found.title;
+            ed.original = found.text;
+            ed.input = Some(Source::new(Editor::new(&ed.original, state.shared.vim)));
+        }
     }
     vec![]
 }
 
+fn item_loaded(state: &mut State, reply: &ItemLoaded) -> Vec<Effect> {
+    let Some(target) = state.editor.target.clone() else {
+        return vec![];
+    };
+    let found = match &reply.result {
+        Ok(detail) => found_in_item(&target, &detail.item)
+            .map(|found| (found, detail.hash))
+            .map_err(Missing::Gone),
+        Err(error) => Err(Missing::Failed(error.clone())),
+    };
+    arrived(state, found)
+}
+
+fn workflow_loaded(state: &mut State, reply: &WorkflowLoaded) -> Vec<Effect> {
+    let Some(target) = state.editor.target.clone() else {
+        return vec![];
+    };
+    let found = match &reply.result {
+        Ok(Some((workflow, hash))) => found_in_workflow(&target, workflow)
+            .map(|found| (found, *hash))
+            .map_err(Missing::Gone),
+        Ok(None) => Err(Missing::Gone(TEMPLATE_GONE)),
+        Err(error) => Err(Missing::Failed(error.clone())),
+    };
+    arrived(state, found)
+}
+
+/// Whether the reply answers a write of this editor, whatever it edited.
 pub(crate) fn is_body_write(reply: &OpDone) -> bool {
     reply.owner == OWNER
-        && matches!(&reply.request, OpRequest::Update { patch, .. } if patch.body.is_some())
+        && match &reply.request {
+            OpRequest::Update { patch, .. } => patch.body.is_some(),
+            OpRequest::EditStages {
+                edit: StagesEdit::SetNote { .. },
+                ..
+            }
+            | OpRequest::SetResourceNote { .. }
+            | OpRequest::EditWorkflow {
+                edit: WorkflowEdit::Describe { .. },
+                ..
+            } => true,
+            _ => false,
+        }
 }
 
 fn saved(state: &mut State, reply: &OpDone) -> Vec<Effect> {
     let ed = &mut state.editor;
-    let OpRequest::Update { id, patch, .. } = &reply.request else {
-        return vec![];
-    };
     let Some(Save::Writing {
         request,
-        leave,
+        text,
+        leave: leave_after,
         retry,
-    }) = &ed.save
+    }) = ed.save.clone()
     else {
         return vec![];
     };
-    if **request != reply.request {
-        ed.save = None;
-        ed.following.clear();
-        state.shared.message = Some(Message::error(
-            "save not confirmed; text kept here (ctrl-o writes a draft)",
-        ));
-        return vec![];
-    }
-    let (leave, retry) = (*leave, *retry);
-    ed.save = None;
-    let Some(body) = &patch.body else {
+    let Some(target) = ed.target.clone() else {
         return vec![];
     };
+    if *request != reply.request {
+        ed.save = None;
+        keep(state, "save not confirmed");
+        return vec![];
+    }
+    ed.save = None;
     match &reply.result {
         Ok(ok) => {
+            let path = target.path();
             let hash = match ok.changes.as_slice() {
-                [change] if change.path == noted_core::DocPath::item(id) => change.hash,
+                [change] if Some(&change.path) == path.as_ref() => change.hash,
                 _ => None,
             };
             let Some(hash) = hash else {
-                ed.following.clear();
-                state.shared.message = Some(Message::error(
-                    "save not confirmed; text kept here (ctrl-o writes a draft)",
-                ));
+                keep(state, "save not confirmed");
                 return vec![];
             };
-            ed.target = Some((*id, hash));
-            ed.original.clone_from(body);
+            ed.hash = Some(hash);
+            ed.original.clone_from(&text);
             ed.changed_elsewhere = false;
-            state.shared.message = Some(Message::info("body saved"));
-            let mut leave = leave;
+            state.shared.message = Some(Message::info(format!("{} saved", target.label())));
+            let mut leave_after = leave_after;
             while let Some(next) = ed.following.pop_front() {
-                if next.text != *body {
-                    return vec![ed.write(*id, hash, next.text, next.leave, false)];
+                if !same(&target, &next.text, &text) {
+                    return ed.write(hash, next.text, next.leave, false);
                 }
-                leave |= next.leave;
+                leave_after |= next.leave;
             }
-            if leave && !ed.dirty() {
-                return ed.leave();
+            if leave_after && !ed.dirty() {
+                return leave(state);
             }
         }
         Err(err) if err.stale && !retry => {
             ed.changed_elsewhere = true;
             ed.save = Some(Save::Checking {
-                leave,
-                submitted: body.clone(),
+                leave: leave_after,
+                submitted: text,
             });
-            return vec![Effect::LoadItem(*id)];
+            return vec![target.read()];
         }
         Err(err) => {
             ed.following.clear();
@@ -346,8 +668,8 @@ fn outcome(state: &mut State, outcome: Outcome) -> Vec<Effect> {
         Outcome::None => (),
         Outcome::Changed => ed.preview_pending = ed.shows_preview(state.shared.size.0),
         Outcome::Message(message) => state.shared.message = Some(Message::notice(message)),
-        Outcome::Command(Command::Save) => return ed.submit(false),
-        Outcome::Command(Command::SaveQuit) => return ed.submit(true),
+        Outcome::Command(Command::Save) => return submit(state, false),
+        Outcome::Command(Command::SaveQuit) => return submit(state, true),
         Outcome::Command(Command::Draft) => {
             return ed
                 .input
@@ -366,7 +688,7 @@ fn outcome(state: &mut State, outcome: Outcome) -> Vec<Effect> {
         }
         Outcome::Command(Command::Leave | Command::Quit) if ed.save.is_some() => {
             ed.saving_shown = Some(ed.opening);
-            state.shared.message = Some(Message::notice(SAVING));
+            state.shared.message = Some(Message::notice(saving(ed.label())));
         }
         Outcome::Command(Command::Quit) if ed.dirty() => {
             state.shared.message =
@@ -376,32 +698,35 @@ fn outcome(state: &mut State, outcome: Outcome) -> Vec<Effect> {
             state.prompt = Some(Prompt::choice(
                 OWNER,
                 LEAVE,
-                "Unsaved body",
+                &format!("Unsaved {}", ed.label()),
                 vec!["Save".into(), "Discard".into(), "Keep editing".into()],
                 2,
             ));
         }
-        Outcome::Command(Command::Quit | Command::Leave | Command::ForceQuit) => return ed.leave(),
+        Outcome::Command(Command::Quit | Command::Leave | Command::ForceQuit) => {
+            return leave(state);
+        }
     }
     vec![]
 }
 
-// The opening that wrote is gone: report a refusal, and settle only its own `saving body`.
+// The opening that wrote is gone: report a refusal, and settle only its own `saving` notice.
 fn dismissed_reply(state: &mut State, opening: Option<u64>, reply: &OpDone) {
+    let label = label_of(&reply.request);
     let message = &mut state.shared.message;
     match &reply.result {
         Err(err) => {
             *message = Some(Message::error(format!(
-                "earlier body save failed: {}",
+                "earlier {label} save failed: {}",
                 err.message
             )));
         }
         Ok(_) => {
             if opening.is_some()
                 && state.editor.saving_shown == opening
-                && message.as_ref() == Some(&Message::notice(SAVING))
+                && message.as_ref() == Some(&Message::notice(saving(label)))
             {
-                *message = Some(Message::info("body saved"));
+                *message = Some(Message::info(format!("{label} saved")));
             }
         }
     }
@@ -419,14 +744,18 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
 fn route(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     let ed = &mut state.editor;
     Some(match msg {
-        Msg::OpenEditor(id, hash) => {
-            ed.reset();
-            ed.target = Some((*id, *hash));
-            vec![Effect::LoadItem(*id)]
-        }
+        Msg::OpenEditor(id, hash) => ed.open(Target::Body(*id), *hash),
+        Msg::OpenText { target, hash } => ed.open(Target::Text((**target).clone()), *hash),
         Msg::ItemLoaded(reply) => {
-            if ed.requested_read(reply.id) && state.view == OWNER {
-                loaded(state, reply)
+            if ed.requested_read(&Read::Item(reply.id)) && state.view == OWNER {
+                item_loaded(state, reply)
+            } else {
+                vec![]
+            }
+        }
+        Msg::WorkflowLoaded(reply) => {
+            if ed.requested_read(&Read::Workflow(reply.slug.clone())) && state.view == OWNER {
+                workflow_loaded(state, reply)
             } else {
                 vec![]
             }
@@ -444,7 +773,7 @@ fn route(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         Msg::Key(k) => {
             let Some(input) = &mut ed.input else {
                 return Some(if k.code == crossterm::event::KeyCode::Esc {
-                    ed.leave()
+                    leave(state)
                 } else {
                     vec![]
                 });
@@ -466,8 +795,25 @@ fn route(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             vec![]
         }
         Msg::Reloaded(snapshot) => {
-            if let Some((id, hash)) = ed.target {
-                ed.changed_elsewhere = snapshot.index.get(&id).map(|e| e.hash) != Some(hash);
+            if let (Some(target), Some(hash)) = (&ed.target, ed.hash) {
+                ed.changed_elsewhere = match target {
+                    Target::Text(TextTarget::StageDescription { slug, stage }) => !snapshot
+                        .workflows
+                        .iter()
+                        .find(|(s, _)| s == slug)
+                        .and_then(|(_, workflow)| stage_of(workflow, stage))
+                        .is_some_and(|def| {
+                            same(
+                                target,
+                                def.description.as_deref().unwrap_or(""),
+                                &ed.original,
+                            )
+                        }),
+                    Target::Body(id)
+                    | Target::Text(
+                        TextTarget::StageNote { id, .. } | TextTarget::ResourceNote { id, .. },
+                    ) => snapshot.index.get(id).map(|e| e.hash) != Some(hash),
+                };
             }
             vec![]
         }
@@ -478,8 +824,8 @@ fn route(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         Msg::PromptDone {
             tag: LEAVE, answer, ..
         } => match answer {
-            Answer::Choice(0) => ed.submit(true),
-            Answer::Choice(1) => ed.leave(),
+            Answer::Choice(0) => submit(state, true),
+            Answer::Choice(1) => leave(state),
             _ => vec![],
         },
         _ => return None,
@@ -491,7 +837,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let ed = &state.editor;
     let theme = state.shared.theme;
     let Some(input) = &ed.input else {
-        Panel::new("Loading body", None, true).draw(&theme, frame, area);
+        Panel::new(&format!("Loading {}", ed.label()), None, true).draw(&theme, frame, area);
         return;
     };
     let show_preview = ed.shows_preview(frame.area().width);
@@ -510,8 +856,12 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     } else {
         ""
     };
+    let name = match &ed.lead {
+        Some(lead) => format!("{lead}{}{}", theme.separator(), ed.title),
+        None => ed.title.clone(),
+    };
     let room = usize::from(width).saturating_sub(4 + Line::from(mark).width() + changed.len());
-    let title = format!("{}{}{}", theme.truncate(&ed.title, room), mark, changed);
+    let title = format!("{}{}{}", theme.truncate(&name, room), mark, changed);
     let cursor = input.editor.cursor();
     let buffer = input.editor.buffer();
     let column = buffer.line(cursor.line)[..cursor.col].chars().count() + 1;
@@ -550,13 +900,13 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             .draw(&theme, frame, preview);
         if !rows.is_empty()
             && !ed.preview_pending
-            && let Some((target, _)) = ed.target
+            && let Some(target) = &ed.target
         {
             let mut cache = ed.rendered.borrow_mut();
             let revision = buffer.revision();
             let seq = state.shared.seq;
             if cache.as_ref().is_some_and(|p| {
-                p.target != target
+                p.target != *target
                     || p.revision != revision
                     || p.seq != seq
                     || p.width != rows.width
@@ -565,7 +915,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
                 *cache = None;
             }
             let preview = cache.get_or_insert_with(|| Preview {
-                target,
+                target: target.clone(),
                 revision,
                 seq,
                 width: rows.width,
