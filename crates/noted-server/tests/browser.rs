@@ -157,7 +157,7 @@ async fn browser_m9() {
         }
         let store = Store::open(dir.path()).unwrap();
         if name == "editor" || name == "nojs" {
-            for i in 1..=24 {
+            for i in 1..=64 {
                 let note = ops::NewItem {
                     kind: Kind::Note,
                     title: format!("Pool note {i:02}"),

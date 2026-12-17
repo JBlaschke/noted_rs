@@ -545,7 +545,7 @@ const only = config.only ? new RegExp(config.only) : null;
 await mkdir(output, {recursive: true});
 const chrome = spawn(process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
   '--headless', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--disable-background-networking',
-  '--no-first-run', '--disable-component-update', '--disable-sync', '--no-proxy-server',
+  '--no-first-run', '--disable-features=BackForwardCache', '--disable-component-update', '--disable-sync', '--no-proxy-server',
   '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE *.localhost', 'about:blank',
 ], {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']});
 const chromeClosed = new Promise(resolve => chrome.once('close', resolve));
@@ -676,6 +676,12 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
     await t.until(expectStatus === 0 ? `location.pathname === ${j(path.split('?')[0])} && document.readyState !== 'loading'`
       : `document.readyState === 'complete' && location.href !== 'about:blank'`, `load of ${path}`);
     if (expectStatus) assert.equal(await t.status(), expectStatus, `status of ${path}`);
+  };
+  // The browser's own Back: one step in the tab's history.
+  t.back = async () => {
+    const {currentIndex, entries} = await send('Page.getNavigationHistory');
+    assert.ok(currentIndex > 0, 'there is a page to go back to');
+    await send('Page.navigateToHistoryEntry', {entryId: entries[currentIndex - 1].id});
   };
   // Navigates and keeps waiting while the browser is still on the old document.
   t.submitted = async (trigger, what = 'navigation', expectStatus) => {
@@ -2131,6 +2137,85 @@ await check('resource.card-note-is-rendered-markdown', async () => {
   bad.ok(note.elements > 0, `the note is rendered as elements: ${j(note.text.slice(0, 120))}`);
   bad.ok(!note.raw, `the note shows no raw Markdown marks: ${j(note.text.slice(0, 120))}`);
   bad.done();
+});
+
+// ================================================================ what a mount and a return must keep
+for (const [touch, size] of [[false, 14], [true, 16]]) {
+  await check(`editor.font-size.${size}px-where-the-pointer-is-${touch ? 'coarse' : 'fine'}`, async () => {
+    const id = take('editor');
+    const t = await openTab({origin: origins.editor, width: touch ? 390 : 1280, touch, label: 'font'});
+    await t.go('/board');
+    await setPrefs(t, {rich: 'on', vim: 'off', preview: 'off'});
+    await t.go(`/items/${id}/edit`);
+    await waitForEditor(t);
+    const sizes = await t.js(`(() => { const c = ${cmContent()}; const l = c.querySelector('.cm-line'); return {content: getComputedStyle(c).fontSize, line: l && getComputedStyle(l).fontSize, family: getComputedStyle(c).fontFamily}; })()`);
+    const bad = collect();
+    bad.eq(sizes.content, `${size}px`, 'the editor font size');
+    bad.ok(/mono/i.test(sizes.family) || /Menlo|Consolas|Courier|SF/i.test(sizes.family), `a monospace font: ${sizes.family}`);
+    bad.done();
+  });
+}
+
+for (const [width, touch] of [[1280, false], [390, true]]) await check(`mount.page-scroll-is-kept-when-editors-mount.${width}px.${variant(touch)}`, async () => {
+  const t = await openTab({origin: origins.editor, width, touch, label: 'mount scroll'});
+  await t.go('/board');
+  await setPrefs(t, {rich: 'on', vim: 'off', preview: 'off'});
+  const rule = await t.hold('/static/editor.js');
+  await t.go('/workflows/onboarding', 0);
+  const held = await t.next('/static/editor.js');
+  await t.until(`${switchesOf()} != null`, 'the glue waits for the bundle');
+  const range = await t.js(`(() => { const m = document.querySelector('main'); return m.scrollHeight - m.clientHeight; })()`);
+  assert.ok(range > 200, `the page scrolls (range ${range})`);
+  const point = await t.js(`(() => { const r = document.querySelector('main').getBoundingClientRect(); return {x: r.x + 20, y: r.y + 120}; })()`);
+  await t.scroll(point.x, point.y, Math.min(range, 600));
+  await t.until(`document.querySelector('main').scrollTop > 100`, 'the page scrolled');
+  const before = await t.js(`document.querySelector('main').scrollTop`);
+  await t.pass(held); await t.unhold(rule);
+  await waitForEditor(t, 0); await waitForEditor(t, 1);
+  await t.frames();
+  const after = await t.js(`document.querySelector('main').scrollTop`);
+  assert.ok(Math.abs(after - before) <= 2, `the page was scrolled to ${before} and is at ${after} after the editors mounted`);
+});
+
+await check('back.restored-draft-does-not-take-the-new-version', async () => {
+  const id = take('editor');
+  const a = await openTab({origin: origins.editor, width: 1280, label: 'back A'});
+  const b = await openTab({origin: origins.editor, width: 1280, label: 'back B'});
+  await a.go('/board');
+  await setPrefs(a, {rich: 'off'});
+  await a.go(`/items/${id}/edit`);
+  await a.click(titleInput); await a.key('End'); await a.type(' typed in A');
+  await a.submitted(() => a.click(q('a[data-cancel]')), 'Cancel', 200);
+  await b.go(`/items/${id}/edit`);
+  await b.click(titleInput); await b.selectAll(); await b.type('Changed in B');
+  await b.submitted(() => b.click(saveOf(itemForm)), 'B saves', 200);
+  const stored = await readFileOf('editor', `items/${id}.md`);
+  await a.back();
+  await a.until(`location.pathname === ${j(`/items/${id}/edit`)} && document.readyState === 'complete'`, 'Back to the edit page');
+  const bad = collect();
+  const shown = await a.js(`${titleInput}.value`);
+  await a.submitted(() => a.click(saveOf(itemForm)), 'Save after Back');
+  const status = await a.status();
+  const now = await readFileOf('editor', `items/${id}.md`);
+  bad.ok(status === 409 || now === stored, `a draft restored by Back, saved after another writer's change, is refused with 409 and the stored item stays (status ${status}; the form showed ${j(shown)}; stored title changed: ${now !== stored})`);
+  bad.ok(now.includes('Changed in B'), "the other writer's title is still stored");
+  bad.done();
+});
+
+// Recorded, not judged: the board's sideways scroll when a peer changes it.
+await check('board.record-scroll-left-on-peer-change.1280px', async () => {
+  const a = await openTab({origin: origins.board, width: 1280, label: 'scroll A'});
+  const b = await openTab({origin: origins.board, width: 1280, label: 'scroll B'});
+  await boardTab(a); await boardTab(b);
+  const scroller = await a.js(`(() => { let e = ${body('doing')}; while (e && e.scrollWidth <= e.clientWidth + 1) e = e.parentElement; return e && (e.tagName + (e.dataset.live ? '[data-live=' + e.dataset.live + ']' : '')); })()`);
+  await a.js(`(() => { let e = ${body('doing')}; while (e && e.scrollWidth <= e.clientWidth + 1) e = e.parentElement; window.__sc = e; e && (e.scrollLeft = 200); })()`);
+  const left = await a.js(`window.__sc?.scrollLeft ?? null`);
+  const home = await columnOf(b, T4);
+  await moveTo(b, T4, home === 'done' ? 'blocked' : 'done');
+  await a.until(`${card(T4)}?.closest('[data-column]')?.dataset.column === ${j(home === 'done' ? 'blocked' : 'done')}`, 'the peer change arrives');
+  const after = await a.js(`(() => { let e = ${body('doing')}; while (e && e.scrollWidth <= e.clientWidth + 1) e = e.parentElement; return e?.scrollLeft ?? null; })()`);
+  console.log(`NOTE board scroll container ${scroller}: scrollLeft ${left} before the peer change, ${after} after`);
+  await moveTo(b, T4, home);
 });
 
   // ------------------------------------------------------------ summary and teardown
