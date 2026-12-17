@@ -1803,3 +1803,174 @@ fn a_successful_late_reply_of_another_opening_leaves_the_saving_notice_alone() {
         }
     }
 }
+
+// ---- Leaving: the last word of an opening (WP-116b, N3) ----
+
+#[test]
+fn leaving_with_a_save_in_flight_ends_on_a_true_statement_after_a_refusal() {
+    for kind in KINDS {
+        let mut s = v12(true);
+        kind.open(&mut s);
+        if matches!(kind, Kind::Body) {
+            s.send([
+                Msg::Paste("x".repeat(MAX_DOC_BYTES as usize)),
+                typed(':'),
+                typed('w'),
+                key(KeyCode::Enter),
+            ]);
+            assert!(shown(&s).unwrap().1, "too large is shown");
+            s.send([typed('u')]);
+        }
+        type_x(&mut s);
+        let write = ex(&mut s, ":w");
+        assert_eq!(write.len(), 1, "{kind:?}");
+        assert!(ex(&mut s, ":q!").is_empty());
+        let saving = (format!("saving {}", kind.label()), false);
+        assert_eq!(shown(&s), Some(saving), "{kind:?}");
+        s.send([perform(&s.store, "fixture", &write[0]).unwrap()]);
+        assert_eq!(
+            shown(&s),
+            Some((format!("{} saved", kind.label()), false)),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn leaving_after_a_dirty_hint_and_a_save_ends_on_the_save() {
+    for kind in KINDS {
+        let mut s = v12(true);
+        kind.open(&mut s);
+        type_x(&mut s);
+        assert!(ex(&mut s, ":q").is_empty());
+        assert_eq!(
+            shown(&s),
+            Some(("unsaved changes · :w saves · :q! discards".into(), false))
+        );
+        let write = ex(&mut s, ":w");
+        assert!(ex(&mut s, ":q!").is_empty());
+        assert_eq!(
+            shown(&s),
+            Some((format!("saving {}", kind.label()), false)),
+            "{kind:?}"
+        );
+        s.send([perform(&s.store, "fixture", &write[0]).unwrap()]);
+        assert_eq!(
+            shown(&s),
+            Some((format!("{} saved", kind.label()), false)),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn a_discard_after_a_conflict_does_not_leave_the_kept_text_footer() {
+    for kind in KINDS {
+        let mut s = v12(true);
+        kind.open(&mut s);
+        type_x(&mut s);
+        let write = ex(&mut s, ":w");
+        kind.peer(&s);
+        let refused = perform(&s.store, "fixture", &write[0]).unwrap();
+        let check = update(&mut s.ui, refused);
+        let read = perform(&s.store, "fixture", &check[0]).unwrap();
+        let after = update(&mut s.ui, read);
+        // A description of another stage is saved again; only the others conflict.
+        let Some((text, error)) = shown(&s) else {
+            assert_eq!(after.len(), 1, "{kind:?}");
+            continue;
+        };
+        assert!(text.contains("text kept here") && error, "{kind:?}: {text}");
+        assert!(ex(&mut s, ":q!").is_empty());
+        let after = shown(&s);
+        assert!(
+            after
+                .as_ref()
+                .is_none_or(|(text, _)| !text.contains("text kept here")),
+            "{kind:?}: {after:?}"
+        );
+        assert_ne!(s.ui.view, ViewId::Editor);
+    }
+}
+
+#[test]
+fn leaving_after_a_conflict_with_a_kept_text_says_what_became_of_it() {
+    let mut s = v12(true);
+    let target = stage_note(&s, "s20001");
+    begin(&mut s, &target);
+    type_x(&mut s);
+    let write = ex(&mut s, ":w");
+    replace_body(&s.store, s.id, "peer");
+    ops::edit_stages(
+        &s.store,
+        &s.id,
+        StagesEdit::SetNote {
+            stage: "s20001".into(),
+            note: Some("theirs".into()),
+        },
+        Expect::Hash(item_hash(&s)),
+        "peer",
+    )
+    .unwrap();
+    let refused = perform(&s.store, "fixture", &write[0]).unwrap();
+    let check = update(&mut s.ui, refused);
+    let read = perform(&s.store, "fixture", &check[0]).unwrap();
+    update(&mut s.ui, read);
+    assert!(shown(&s).unwrap().0.starts_with("note changed elsewhere"));
+    assert!(ex(&mut s, ":q!").is_empty());
+    assert_eq!(
+        shown(&s),
+        Some(("note not saved; the editor was left".into(), false))
+    );
+}
+
+#[test]
+fn a_check_dismissed_by_leaving_says_the_item_changed_elsewhere() {
+    for kind in KINDS {
+        if matches!(kind, Kind::Description) {
+            continue;
+        }
+        let mut s = v12(true);
+        kind.open(&mut s);
+        type_x(&mut s);
+        let write = ex(&mut s, ":w");
+        kind.peer(&s);
+        let refused = perform(&s.store, "fixture", &write[0]).unwrap();
+        let check = update(&mut s.ui, refused);
+        assert_eq!(check.len(), 1);
+        assert!(ex(&mut s, ":q!").is_empty());
+        let read = perform(&s.store, "fixture", &check[0]).unwrap();
+        s.send([read]);
+        let label = kind.label();
+        assert_eq!(
+            shown(&s),
+            Some((
+                format!("{label} not saved; the item changed elsewhere and the editor was left"),
+                true
+            )),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn a_description_check_dismissed_by_leaving_says_the_template_changed_elsewhere() {
+    let mut s = v12(true);
+    Kind::Description.open(&mut s);
+    type_x(&mut s);
+    let write = ex(&mut s, ":w");
+    Kind::Description.peer(&s);
+    let refused = perform(&s.store, "fixture", &write[0]).unwrap();
+    let check = update(&mut s.ui, refused);
+    assert_eq!(check.len(), 1);
+    assert!(ex(&mut s, ":q!").is_empty());
+    let read = perform(&s.store, "fixture", &check[0]).unwrap();
+    s.send([read]);
+    assert_eq!(
+        shown(&s),
+        Some((
+            "description not saved; the template changed elsewhere and the editor was left".into(),
+            true
+        ))
+    );
+}
