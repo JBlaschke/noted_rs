@@ -890,8 +890,14 @@ function skipLine(label, probe, reason) {
   console.log(`SKIP ${label}: ${reason}`);
   if (!only || only.test(probe)) skipped.push(label);
 }
-async function check(name, run, {timeout = 120000} = {}) {
+// BROWSER_REPEAT=N runs each selected check N times in this process (named "name #i"), to hunt a flake; checks that use a
+// single-use fixture (a pool note, a flow todo) need that many of them. Unset, every check runs once under its own name.
+const REPEAT = Math.max(1, Number(process.env.BROWSER_REPEAT) || 1);
+async function check(name, run, options) {
   if (only && !only.test(name)) return;
+  for (let i = 1; i <= REPEAT; ++i) await checkOnce(REPEAT > 1 ? `${name} #${i}` : name, run, options);
+}
+async function checkOnce(name, run, {timeout = 120000} = {}) {
   const started = Date.now();
   const before = new Set(allTabs);
   let outcome;
@@ -1042,7 +1048,12 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').catch(() => 0)
       await input('select-all-insertText-multiline', async () => { await t.selectAll(); await t.insert('AAA\nBBB\nCCC\nDDD\nEEE'); });
       await input('backspace-lines', async () => { await t.key('Backspace', {repeat: 12}); });
       if (rich) {
-        await t.until(`!!${cmRoot()}?.querySelector('.cm-vim-panel')`, 'the mounted editor shows its Vim panel (Vim is on by default)');
+        // §10.3 "Defaults": Vim is on where (pointer: fine) matches and off elsewhere; the cell sets only `rich` (a touch cell
+        // emulates a coarse pointer), so the default holds: the panel is waited for only where Vim is on, and absent where it is off.
+        const vimOn = !touch;
+        const panel = `!!${cmRoot()}?.querySelector('.cm-vim-panel')`;
+        if (vimOn) await t.until(panel, 'the mounted editor shows its Vim panel');
+        else bad.ok(!(await t.js(panel)), 'with Vim off the editor shows no Vim panel');
         await input('vim-normal-keys', async () => { await t.key('Escape'); await t.type('ggdGu'); });
       }
       cspKinds.set(`${width}/${scheme}/${variant(touch)}/editor-${editor}`, kinds.filter(([, n]) => n).map(([k, n]) => `${k}×${n}`));
@@ -1914,6 +1925,13 @@ const trackerLabel = (t, id) => t.js(`${q('[data-tracker]')}?.querySelector('a[h
 const revisionOf = (t, root) => t.js(`[...${root}.querySelectorAll('input[name^=revision-]')].map(i => i.name).join(',')`);
 const comparison = q('[data-comparison]');
 const itemUrl = id => `/items/${id}`;
+// What a stale tick that was not refused needs to be understood: the writes tab A sent, and what both tabs show.
+async function staleDiagnostic(a, b, id) {
+  const posts = a.requests.filter(r => r.method === 'POST' && r.path.startsWith('/items/')).map(r => `${r.path} -> ${r.status ?? 'no answer'}`);
+  const gets = a.requests.filter(r => r.method === 'GET' && r.type === 'Fetch' && r.path.startsWith('/items/')).length;
+  const active = await a.js(`(() => { const e = document.activeElement; return e ? e.tagName + (e.getAttribute('aria-label') ? ' ' + e.getAttribute('aria-label') : '') : 'none'; })()`).catch(() => '?');
+  return `A sent ${j(posts)} and made ${gets} refresh read(s); aria-checked A ${j(await ticked(a, id))}, B ${j(await ticked(b, id))}; focus in A on ${active}; A says ${j(await messageText(a))}; B shows a comparison: ${await b.js(`!!${comparison}`)}`;
+}
 
 async function openStageOptions(t, id) {
   // The entry of next_stage starts open and the others closed; a closed entry is opened by its name.
@@ -2018,14 +2036,17 @@ await check('item.second-refusal.return-focuses-the-original-control.next-submis
   await choose(a, statusSelect('s20002'), 'Blocked');
   const tickedBefore = await ticked(a, 's20001');
   await tick(b, 's20001');
+  await eventually(async () => (await ticked(b, 's20001')) !== tickedBefore, 'tab B shows its own tick');
   await a.until(`${quickBox('s20001')}.getAttribute('aria-checked') !== ${j(tickedBefore)}`, 'tab A shows the tick made in tab B (the live refresh has reached it)');
   await a.click(setStatusButton('s20002'));
   const bad = collect();
   await a.until(`!!${comparison}`, 'the first refusal opens the comparison');
   bad.ok(await a.js(`document.activeElement === ${comparison}`), 'the comparison has the focus');
   bad.eq(await a.js(`window.__same`), 'kept', 'the refusal did not navigate');
-  // A second writer, then Apply: refused again, the same comparison.
+  // A second writer, then Apply: refused again, the same comparison. B's write is stored before Apply is sent (B shows its tick).
+  const tickedSecond = await ticked(b, 's20001');
   await tick(b, 's20001');
+  await eventually(async () => (await ticked(b, 's20001')) !== tickedSecond, 'tab B shows its second tick (its write is stored)');
   await a.click(`${comparison}.querySelector('form[data-unsaved] button')`);
   await a.until(`/changed|compare/.test(${q('[data-message]')}.textContent) && !${comparison}.hasAttribute('aria-busy')`, 'the second refusal is shown');
   bad.eq(await a.js(`${qa('[data-comparison]')}.length`), 1, 'one comparison after a second refusal');
@@ -2051,18 +2072,29 @@ for (const keyboard of [true, false]) {
     await openStageOptions(a, 's20002');
     await typeDraft(a, 's20002', ' sibling');
     const sibling = await revisionOf(a, optionsOf('s20002'));
-    await tick(b, 's20001');
     const before = await ticked(a, 's20001');
+    // A's live refresh is held back, so that A's tick is certainly the stale one: the summary of a stage follows a refresh
+    // (`item.options-draft.tick-elsewhere`), and a tick made after that carries the fresh version and is accepted. The refresh
+    // is A's answer to the server's "changed" event, which the server sends after it has stored B's write; and B shows its tick.
+    const rule = await a.hold(itemUrl(T1));
+    await tick(b, 's20001');
+    await eventually(async () => (await ticked(b, 's20001')) !== before, 'tab B shows its own tick (its write is stored)');
+    const refresh = await a.next(itemUrl(T1));
+    assert.equal(await ticked(a, 's20001'), before, 'tab A still shows the old value while its refresh is held');
     await tick(a, 's20001', {keyboard});
     const bad = collect();
-    await a.until(`!!${comparison}`, 'the stale tick is refused with a comparison');
+    await a.until(`!!${comparison}`, 'the stale tick is refused with a comparison').catch(async e => { throw Error(`${e.message}: ${await staleDiagnostic(a, b, 's20001')}`); });
+    await a.pass(refresh).catch(() => {}); await release(a, rule);
     await a.click(`${comparison}.querySelector('form[data-unsaved] button')`);
     await a.until(`!${comparison}`, 'Apply succeeded and the comparison closed');
-    await a.until(`/stage saved/.test(${q('[data-message]')}.textContent)`, 'the status says the stage was saved').catch(() => {});
+    // The panel goes before the refresh that replaces the checkbox: what the checks below read is the page after that refresh.
+    await a.until(`${q('[data-message]')}.textContent === 'stage saved — open forms kept their original versions'`, 'the refresh after Apply was rendered').catch(async e => { throw Error(`${e.message}: ${await staleDiagnostic(a, b, 's20001')}`); });
     const active = await a.js(`(() => { const e = document.activeElement; return {box: e === ${quickBox('s20001')}, tag: e.tagName, label: e.getAttribute('aria-label'), message: e === ${q('[data-message]')}}; })()`);
     bad.ok(active.box, `after Apply the focus is on the replaced quick checkbox (the focus is on ${j(active)})`);
     const after = await ticked(a, 's20001');
-    bad.ok(after !== before, `the displayed value of the quick checkbox changed (aria-checked was ${j(before)} before the tick, is ${j(after)} after Apply)`);
+    // A showed `before` when it ticked, so it asked for the other value; B stored that same value; Apply stores it again on the fresh version.
+    bad.eq(after, before === 'true' ? 'false' : 'true', `aria-checked of the quick checkbox after Apply, the page refreshed (it was ${j(before)} when A ticked and in B's tab it is ${j(await ticked(b, 's20001'))})`);
+    bad.eq(await ticked(b, 's20001'), after, 'tab B shows the same value');
     bad.eq(await revisionOf(a, optionsOf('s20002')), sibling, 'the sibling draft keeps its original hash');
     bad.eq(await a.js(`${renameField('s20002')}.value`), draftOf(a, 's20002'), 'the sibling draft keeps its text');
     bad.done();
@@ -2329,13 +2361,30 @@ async function todosTab(t, title) {
   if (!t.noScript) await t.until(`${q('[data-live=todos]')} != null`, 'the todo list');
   assert.ok(await t.js(`!!${todoRow(title)}`), `${title} is in the list`);
 }
+// Where a window is, as `left,top widthxheight state`.
+const windowOf = async id => (await cdp('Browser.getWindowForTarget', {targetId: id})).windowId;
+const boundsOf = async windowId => { const {bounds: b} = await cdp('Browser.getWindowBounds', {windowId}); return `${b.left},${b.top} ${b.width}x${b.height} ${b.windowState}`; };
+// The browser places each new window one step further down a cascade of three positions, and a window that the cascade puts at
+// the third one does not hide its tab when another tab of the window is brought in front of it (measured: the cover tab is in the
+// window and visible, the tab stays visible, in every third run and only in it). The witness and the window of the tab that is
+// hidden are therefore put where they do not overlap, in every run.
+async function placeWindows(witness, t) {
+  await cdp('Browser.setWindowBounds', {windowId: await windowOf(witness.targetId), bounds: {left: 0, top: 0, width: 300, height: 200}});
+  await cdp('Browser.setWindowBounds', {windowId: await windowOf(t.targetId), bounds: {left: 400, top: 300, width: 300, height: 200}});
+}
 // Hides a tab by putting another tab of its window in front of it; `show` puts it back.
 async function hideTab(t) {
+  const mine = await windowOf(t.targetId);
   await cdp('Target.activateTarget', {targetId: t.targetId});
   const {targetId} = await cdp('Target.createTarget', {url: 'about:blank', newWindow: false});
+  const there = await windowOf(targetId);
   await cdp('Target.activateTarget', {targetId});
   t.cover = targetId;
-  await t.until('document.hidden', 'the tab is hidden');
+  await t.until('document.hidden', 'the tab is hidden').catch(async e => {
+    const states = [];
+    for (const other of allTabs) states.push(`${other.label}: ${await other.js('document.visibilityState').catch(() => '?')} in window ${await windowOf(other.targetId).catch(() => '?')}`);
+    throw Error(`${e.message}: the tab is in window ${mine} (${await boundsOf(mine).catch(() => '?')}), the cover in window ${there}; ${states.join('; ')}`);
+  });
 }
 async function showTab(t) {
   await cdp('Target.activateTarget', {targetId: t.targetId});
@@ -2390,6 +2439,7 @@ await check('flow.advance.reconnect-after-the-tab-was-hidden', async () => {
   // The witness comes first: A joins the window of the tab opened just before it, and the cover tab that hides A goes there too.
   const witness = await flowTab('advance reconnect witness');
   const b = await flowTab('advance reconnect B'), a = await flowTab('advance reconnect A', {newWindow: false});
+  await placeWindows(witness, a);
   await todosTab(a, title); await todosTab(b, title); await todosTab(witness, title);
   await eventually(() => streams(a) >= 1, 'the first tab opened its event stream');
   await a.js(`window.__same = 'kept'`);
@@ -2413,6 +2463,7 @@ await check('flow.advance.reconnect-after-the-tab-was-hidden', async () => {
 await check('flow.move-to.reconnect-after-the-tab-was-hidden', async () => {
   const witness = await flowTab('move reconnect witness');
   const b = await flowTab('move reconnect B'), a = await flowTab('move reconnect A', {newWindow: false});
+  await placeWindows(witness, a);
   await boardTab(a); await boardTab(b); await boardTab(witness);
   await eventually(() => streams(a) >= 1, 'the first tab opened its event stream');
   await a.js(`window.__same = 'kept'`);
@@ -2641,8 +2692,10 @@ await check('item.sibling-draft.after-a-second-writer-and-apply.keeps-its-hash-a
   await a.go(itemUrl(T1)); await b.go(itemUrl(T1));
   const drafts = await siblingDrafts(a);
   // The first tab's page is held back from refreshing, so that its tick is certainly the stale one.
+  const shown = await ticked(a, 's20001');
   const rule = await a.hold(itemUrl(T1));
   await tick(b, 's20001');
+  await eventually(async () => (await ticked(b, 's20001')) !== shown, 'tab B shows its own tick (its write is stored)');
   const refresh = await a.next(itemUrl(T1));
   await tick(a, 's20001');
   await a.until(`!!${comparison}`, 'the stale tick is refused with a comparison');
