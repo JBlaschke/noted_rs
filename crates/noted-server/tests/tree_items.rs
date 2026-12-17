@@ -666,6 +666,40 @@ async fn fixture_item_links_resources_and_progress() {
             .contains("Archive")
     );
     let archive = "/blobs/4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78";
+    let card = page.select("#resource-r8c1dn");
+    assert!(
+        card.select("a[href='https://slurm.schedmd.com/sacctmgr.html']")
+            .exists()
+    );
+    assert!(card.select("a[href$='/resources/r8c1dn/note']").exists());
+    for text in [
+        "slurm.schedmd.com",
+        "Archived copy",
+        "424 bytes",
+        "text/html",
+    ] {
+        assert!(card.text().contains(text));
+    }
+    assert!(
+        card.select("time[datetime='2026-12-14T09:50:00Z']")
+            .exists()
+    );
+    let plain = page.select("#resource-j2v6ys");
+    assert!(
+        plain
+            .select(".markdown p")
+            .text()
+            .contains("internal checklist")
+    );
+    assert!(plain.text().contains("Not archived"));
+    let blob = b.request("GET", archive, "", 200).await;
+    let bytes = to_bytes(blob.into_body(), limits::MAX_BLOB_BYTES as usize)
+        .await
+        .unwrap();
+    assert_eq!(
+        noted_core::Hash::of(&bytes).to_string(),
+        archive.trim_start_matches("/blobs/")
+    );
     for section in [".resources", ".markdown"] {
         assert!(
             page.select(&format!("{section} a[href='{archive}']"))
@@ -679,6 +713,337 @@ async fn fixture_item_links_resources_and_progress() {
             .text()
             .contains("Onboarding")
     );
+}
+
+#[tokio::test]
+async fn main_sections_sidebar_forms_and_editor_assets() {
+    let b = Browser::new("store-v12", false).await;
+    let id = "01M8RQKSEG0000000000000002";
+    let path = format!("/items/{id}");
+    let item = b.get(&path).await;
+    let main = item.select(".item-main");
+    let sections = [
+        "data-item-body",
+        "data-stages",
+        "data-child-items",
+        "data-linked-items",
+        "data-resource-list",
+        "data-activity-list",
+    ];
+    let mut positions = Vec::new();
+    for hook in sections {
+        let selector = format!("[{hook}]");
+        assert_eq!(main.select(&selector).length(), 1);
+        assert!(!item.select("aside").select(&selector).exists());
+        positions.push(main.html().find(hook).unwrap());
+    }
+    assert!(positions.is_sorted());
+    assert!(item.select("#child-items[data-child-items]").exists());
+    assert!(item.select("[data-item-heading] a.label.l-doing").exists());
+    let attrs = item.select("aside");
+    let terms: Vec<_> = attrs
+        .select("dt")
+        .iter()
+        .map(|el| el.text().to_string())
+        .collect();
+    assert_eq!(
+        terms,
+        [
+            "State",
+            "Labels",
+            "Due date",
+            "Workflow",
+            "Parent",
+            "Created",
+            "Last change"
+        ]
+    );
+    let (_, hash) = ops::load_item(&b.store, &id.parse().unwrap()).unwrap();
+    for f in attrs.select("form").iter() {
+        assert!(f.select("input[name=csrf]").exists());
+        assert_eq!(
+            f.select("input[name=hash]").attr("value").as_deref(),
+            Some(hash.to_string().as_str())
+        );
+    }
+    assert_eq!(attrs.select("button[name=remove]").length(), 2);
+    for label in ["doing", "hpc", "done"] {
+        assert!(
+            attrs
+                .select(&format!("datalist option[value={label}]"))
+                .exists()
+        );
+    }
+    let before = b.store.list().unwrap();
+    let seq = b.store.head_seq();
+    for (url, field) in [
+        (path.clone(), None),
+        (format!("{path}/edit"), Some("body")),
+        ("/items/new?kind=todo".into(), Some("body")),
+        (format!("{path}/resources/ref001/note"), Some("text")),
+        ("/tree".into(), None),
+    ] {
+        let res = b.request("GET", &url, "", 200).await;
+        assert_eq!(
+            res.headers()[header::CONTENT_SECURITY_POLICY],
+            "default-src 'self'"
+        );
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        let doc = document(res).await;
+        for el in doc.select("[src],link[href]").iter() {
+            let url = el.attr("src").or_else(|| el.attr("href")).unwrap();
+            assert!(url.starts_with('/') && !url.starts_with("//"));
+        }
+        assert_eq!(
+            doc.select("script[src='/static/editor-glue.js']").exists(),
+            field.is_some()
+        );
+        if let Some(name) = field {
+            let editor = doc.select(&format!(
+                "form[data-draft] textarea[name={name}][data-editor]"
+            ));
+            let preview = if url.starts_with("/items/new") {
+                "/preview".into()
+            } else {
+                format!("/preview?item={id}")
+            };
+            assert_eq!(
+                editor.attr("data-preview").as_deref(),
+                Some(preview.as_str())
+            );
+            assert!(doc.select("a[data-cancel]").exists());
+            assert_eq!(doc.select("button[value=preview]").exists(), name == "body");
+        }
+        if url == "/tree" {
+            assert!(
+                doc.select(".tree-row a.l-doing[href='/labels/doing']")
+                    .exists()
+            );
+        }
+    }
+    assert_eq!((b.store.list().unwrap(), b.store.head_seq()), (before, seq));
+
+    let mut due = Form::read(&item, "aside form:has(input[name=due]) button");
+    due.set("due", "2027-02-14");
+    b.submit(&due, 303).await;
+    let saved = ops::load_item(&b.store, &id.parse().unwrap()).unwrap().0;
+    assert_eq!(saved.tags, ["doing", "hpc"]);
+    assert_eq!(saved.todo.unwrap().due.unwrap().to_string(), "2027-02-14");
+    assert_eq!(b.store.head_seq(), seq + 1);
+    let stale = Form::read(&item, "aside button[name=remove][value=hpc]");
+    let docs = b.store.list().unwrap();
+    let response = document(b.submit(&stale, 409).await).await;
+    let draft = response.select("aside form[data-unsaved]");
+    assert_eq!(
+        draft
+            .select("input[name=hash]")
+            .attr("value")
+            .as_ref()
+            .unwrap()
+            .as_ref(),
+        stale.values["hash"]
+    );
+    assert!(draft.select("[name=remove][value=hpc]").exists());
+    assert_eq!(
+        (b.store.list().unwrap(), b.store.head_seq()),
+        (docs, seq + 1)
+    );
+    let remove = Form::read(&b.get(&path).await, "aside button[name=remove][value=hpc]");
+    b.submit(&remove, 303).await;
+    let without = b.get(&path).await;
+    assert!(
+        !without
+            .select("aside button[name=remove][value=hpc]")
+            .exists()
+    );
+    let mut add = Form::read(&without, "aside form:has(input[name=add]) button");
+    add.set("add", "hpc");
+    b.submit(&add, 303).await;
+    assert!(
+        b.get(&path)
+            .await
+            .select("aside button[name=remove][value=hpc]")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn native_resource_note_codec_versions_and_limits() {
+    let b = Browser::new("store-basic", false).await;
+    let id: ItemId = "01M9SY6DNVZS8JAG15ZS5YMNRZ".parse().unwrap();
+    let rid = "r8c1dn";
+    let path = format!("/items/{id}/resources/{rid}/note");
+    for missing in [
+        path.replace(rid, "absent"),
+        path.replace(&id.to_string(), "00000000000000000000000000"),
+    ] {
+        b.request("GET", &missing, "", 404).await;
+    }
+    ops::set_resource_note(
+        &b.store,
+        &id,
+        rid,
+        Some("left\0right\r\nbody\\0".into()),
+        noted_core::Expect::Any,
+        "fixture",
+    )
+    .unwrap();
+    let baseline = || (b.store.list().unwrap(), b.store.head_seq());
+    let before = baseline();
+    let page = b.get(&path).await;
+    let mut f = Form::read(&page, ".item-editor button");
+    assert_eq!(f.values["text"], "left\\0right\r\nbody\\\\0");
+    assert_eq!(f.values["escaped_text"], "true");
+    assert_eq!(
+        f.values["hash"],
+        ops::load_item(&b.store, &id).unwrap().1.to_string()
+    );
+    b.submit(&f, 303).await;
+    assert_eq!(baseline(), before);
+    for (key, value) in [("hash", "bad"), ("text", r"\q")] {
+        let mut bad = f.clone();
+        bad.set(key, value);
+        let doc = document(b.submit(&bad, 422).await).await;
+        assert!(doc.select("[role=alert]").exists());
+        let retry = Form::read(&doc, "form[data-unsaved] button");
+        assert_eq!(retry.values["text"], bad.values["text"]);
+        assert_eq!(retry.values["hash"], bad.values["hash"]);
+        b.submit(&retry, 422).await;
+    }
+    let mut long = f.clone();
+    long.set("text", &"x".repeat(limits::MAX_DOC_BYTES as usize));
+    b.submit(&long, 422).await;
+    long.set("text", &"x".repeat(limits::MAX_FORM_BYTES as usize));
+    b.submit(&long, 413).await;
+    assert_eq!(baseline(), before);
+    f.set(
+        "text",
+        "```sh\r\nprintf ok\r\n```\r\n\r\n<&>\\0\\\\path\rnext\r\n",
+    );
+    let saved = b.submit(&f, 303).await;
+    assert_eq!(
+        saved.headers()[header::LOCATION],
+        format!("/items/{id}#resource-{rid}")
+    );
+    let item = ops::load_item(&b.store, &id).unwrap().0;
+    assert_eq!(
+        item.resource(rid).unwrap().note.as_deref(),
+        Some("```sh\nprintf ok\n```\n\n<&>\0\\path\nnext")
+    );
+    let card = b.get(&format!("/items/{id}")).await;
+    assert!(
+        card.select("#resource-r8c1dn .markdown .syn-code span")
+            .exists()
+    );
+    let stored = baseline();
+    f.set("text", "unsaved Δ <&>\\q");
+    let refused = document(b.submit(&f, 409).await).await;
+    let retry = Form::read(&refused, "form[data-unsaved] button");
+    assert_eq!(retry.values["text"], f.values["text"]);
+    assert!(refused.select("pre").text().contains(r"<&>\0\\path"));
+    assert_eq!(baseline(), stored);
+    let mut clear = Form::read(&b.get(&path).await, ".item-editor button");
+    clear.set("text", "");
+    b.submit(&clear, 303).await;
+    assert!(
+        ops::load_item(&b.store, &id)
+            .unwrap()
+            .0
+            .resource(rid)
+            .unwrap()
+            .note
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn unavailable_item_keeps_body_and_resource_drafts_without_writes() {
+    let b = Browser::new("store-basic", false).await;
+    let id = "01M9SY6DNVZS8JAG15ZS5YMNRZ";
+    let path = format!("/items/{id}");
+    let file = b.store.dir().join(format!("items/{id}.md"));
+    let mut body = Form::read(&b.get(&format!("{path}/edit")).await, ".item-editor button");
+    let mut note = Form::read(
+        &b.get(&format!("{path}/resources/r8c1dn/note")).await,
+        ".item-editor button",
+    );
+    let draft = "unsaved <&> Δ";
+    body.set("body", draft);
+    note.set("text", draft);
+    let mut label = Form::read(
+        &b.get(&path).await,
+        "aside form:has(input[name=add]) button",
+    );
+    label.set("add", "pending");
+    ops::remove_resource(
+        &b.store,
+        &id.parse().unwrap(),
+        "r8c1dn",
+        noted_core::Expect::Any,
+        "fixture",
+    )
+    .unwrap();
+    let before = (b.store.list().unwrap(), b.store.head_seq());
+    b.request("GET", &note.action, "", 404).await;
+    let missing = document(b.submit(&note, 409).await).await;
+    assert_eq!(
+        missing
+            .select("form[data-unsaved] textarea")
+            .text()
+            .as_ref(),
+        draft
+    );
+    assert!(
+        missing
+            .select("form[data-unsaved] button[disabled]")
+            .exists()
+    );
+    assert_eq!((b.store.list().unwrap(), b.store.head_seq()), before);
+    for replacement in [
+        Some(b"unreadable".to_vec()),
+        Some(vec![b'x'; limits::MAX_DOC_BYTES as usize + 1]),
+        None,
+    ] {
+        match replacement {
+            Some(bytes) => fs::write(&file, bytes).unwrap(),
+            None => fs::remove_file(&file).unwrap(),
+        }
+        b.store.reconcile().unwrap();
+        let before = (b.store.list().unwrap(), b.store.head_seq());
+        let refused = document(b.submit(&body, 409).await).await;
+        assert_eq!(
+            refused.select("main textarea[name=body]").text().as_ref(),
+            draft
+        );
+        assert!(!refused.select("main form").exists());
+        let refused = document(b.submit(&note, 409).await).await;
+        assert_eq!(
+            refused
+                .select("form[data-unsaved] textarea")
+                .text()
+                .as_ref(),
+            draft
+        );
+        assert!(
+            refused
+                .select("form[data-unsaved] button[disabled]")
+                .exists()
+        );
+        let refused = document(b.submit(&label, 409).await).await;
+        assert!(
+            refused
+                .select("form[data-unsaved] input[name=add][value=pending]")
+                .exists()
+        );
+        assert_eq!(
+            refused
+                .select("form[data-unsaved] input[name=hash]")
+                .attr("value")
+                .as_deref(),
+            Some(label.values["hash"].as_str())
+        );
+        assert_eq!((b.store.list().unwrap(), b.store.head_seq()), before);
+    }
 }
 
 #[tokio::test]
@@ -1018,6 +1383,17 @@ async fn preview_retains_version_and_draft_without_writes() {
         let form = Form::read(&response, ".item-editor button");
         assert_eq!(form.values.get("hash"), preview.values.get("hash"));
         assert_eq!(form.values["body"], "**preview only**");
+
+        let unchanged = b.store.list().unwrap();
+        preview.values.insert("escaped_body".into(), "true".into());
+        preview.set("body", r"draft\q");
+        let rejected = document(b.submit(&preview, 422).await).await;
+        let held = Form::read(&rejected, "form[data-unsaved] button");
+        assert_eq!(held.values["body"], r"draft\q");
+        assert_eq!(held.values["escaped_body"], "true");
+        assert_eq!(held.values.get("hash"), preview.values.get("hash"));
+        assert!(rejected.select("[role=alert]").text().contains(r"\0"));
+        assert_eq!(b.store.list().unwrap(), unchanged);
     }
     assert_eq!(b.store.head_seq(), before);
 }

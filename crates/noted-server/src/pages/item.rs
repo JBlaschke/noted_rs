@@ -619,7 +619,7 @@ fn detail(
     label_form: Option<Html>,
 ) -> Result<Html, PageError> {
     let workflows = WorkflowOptions::load(store)?;
-    let defs = &store.config()?.labels;
+    let defs = &workflows.config.labels;
     let today = layout::today();
     let ctx = RenderCtx {
         budget: &std::cell::RefCell::new(crate::render::page_budget()),
@@ -740,7 +740,23 @@ pub(super) async fn render_item(
     let dashboard = state.dashboard();
     state
         .blocking(move |store, index| {
-            let (item, hash) = load(store, id)?;
+            let (item, hash) = match (load(store, id), label_form.as_ref()) {
+                (Err(e), Some(draft)) if !matches!(e, PageError::NotFound) && unavailable(&e) => {
+                    return Ok(page(
+                        false,
+                        layout::Tab::Tree,
+                        "Item unavailable",
+                        &user,
+                        dashboard,
+                        status,
+                        html! {
+                            p { "The item no longer exists or cannot be read." }
+                            (draft) a href="/tree" { "Back to tree" }
+                        },
+                    ));
+                }
+                (result, _) => result?,
+            };
             Ok((
                 status,
                 layout::item_page(
@@ -810,22 +826,23 @@ fn history_key(version: &str) -> Html {
 
 struct WorkflowOptions {
     templates: Vec<(String, noted_core::Workflow)>,
-    default_slug: String,
+    config: noted_core::config::StoreConfig,
 }
 impl WorkflowOptions {
     fn load(store: &Store) -> Result<Self, PageError> {
         Ok(Self {
             templates: ops::list_workflows(store)?,
-            default_slug: store.config()?.todo.default_workflow,
+            config: store.config()?,
         })
     }
     fn select(&self, selected: Option<&str>) -> Html {
         let value = selected.unwrap_or("");
+        let default_slug = self.config.todo.default_workflow.as_str();
         let default = self
             .templates
             .iter()
-            .find(|(slug, _)| slug == &self.default_slug)
-            .map_or(self.default_slug.as_str(), |(_, w)| w.name.as_str());
+            .find(|(slug, _)| slug == default_slug)
+            .map_or(default_slug, |(_, w)| w.name.as_str());
         html! { label { "Workflow" select name="workflow" { option value="" selected[value.is_empty()] { "Default (" (default) ")" }
             @for (slug,w) in &self.templates { option value=(slug) selected[slug==value] { (&w.name) } }
             @if !value.is_empty() && !self.templates.iter().any(|(slug,_)|slug==value) { option value=(value) selected { (value) } }
@@ -849,10 +866,10 @@ fn editor(
         .map_or_else(|| "/tree".to_string(), |id| format!("/items/{id}"));
     let todo = current.map_or(kind == "todo", |(i, _)| i.kind == Kind::Todo);
     let version = current.map(|(_, hash)| {
-        if form.intent == "preview" {
-            form.hash.clone().unwrap_or_default()
-        } else {
+        if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) {
             hash.to_string()
+        } else {
+            form.hash.clone().unwrap_or_default()
         }
     });
     html! {
@@ -1413,6 +1430,13 @@ fn note_page(
     );
     let status = rejected.map_or(StatusCode::OK, |(_, i)| i.0);
     let title = snapshot.map_or("Resource note", |(i, _)| &i.title);
+    // Only the comparison shows a new version that the user can explicitly apply to.
+    let version = snapshot
+        .filter(|_| resource.is_some())
+        .map(|(_, hash)| match rejected {
+            Some((form, issue)) if issue.0 != StatusCode::CONFLICT => form.hash.clone(),
+            _ => hash.to_string(),
+        });
     let back = format!("/items/{id}#resource-{rid}");
     page(
         true,
@@ -1427,8 +1451,8 @@ fn note_page(
                 @else { p { "The current item or resource is unavailable" } }
                 @if let Some((_, issue)) = rejected { p.errors role="alert" { (&issue.1) } }
                 form.item-editor data-draft data-unsaved[rejected.is_some()] method="post" action={"/items/" (id) "/resources/" (rid) "/note"} {
-                    @if let Some((_,hash)) = snapshot && resource.is_some() { (history_key(&hash.to_string())) (layout::version_fields(user,*hash)) }
-                    @else { (layout::csrf_field(user)) }
+                    (layout::csrf_field(user))
+                    @if let Some(version) = version { (history_key(&version)) input type="hidden" name="hash" value=(version); }
                     @if escaped { input type="hidden" name="escaped_text" value="true"; span { (r"Use \0 for NUL and \\ for a backslash.") } }
                     (layout::editor_field(&layout::EditorField {name:"text", value:&text, label:"Resource note", preview:true, item:Some(&id), rows:8}))
                     div.editor-buttons { button disabled[resource.is_none()] { @if status == StatusCode::CONFLICT { "Apply to current version" } @else { "Save" } }
