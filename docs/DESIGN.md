@@ -334,7 +334,8 @@ Versions are the newest stable releases on crates.io on 2026-12-14 that build wi
 The three TUI helper crates were checked to build on `ratatui-core 0.1`, the core of
 `ratatui 0.30`. **Changed (v1.1, D25):** `ratatui-textarea 0.9.5` was added on 2026-12-15. It
 declares Rust 1.86, builds on `ratatui-core 0.1` and `ratatui-crossterm 0.1`, and adds no
-package to `Cargo.lock` besides itself.
+package to `Cargo.lock` besides itself. **Changed (v1.2, WP-116b):** `ratatui-textarea` is removed again
+(D34): the editor is our own widget, and it is the only package that leaves `Cargo.lock`.
 
 | Purpose | Crates |
 |---|---|
@@ -344,7 +345,7 @@ package to `Cargo.lock` besides itself.
 | native OS operations | `rustix 1.1` (exact file names for store lookups; `process` for archive helper groups on macOS and Linux) |
 | Unix signals | `signal-hook 0.3` (already used by crossterm; safely flag process-directed SIGINT so the TUI can restore the terminal outside the handler) |
 | merge, search | `diffy 0.5` (three-way text merge), `nucleo-matcher 0.3` (fuzzy match) |
-| TUI | `ratatui 0.30`, `crossterm 0.29` (feature `osc52`), `tui-markdown 0.3` (no default features: its code highlighting needs the C library `onig`), `tui-input 0.15`, `ratatui-textarea 0.9` (no default features, feature `crossterm`: the body editor, D25), `unicode-width 0.2` (column widths) |
+| TUI | `ratatui 0.30`, `crossterm 0.29` (feature `osc52`), `tui-markdown 0.3` (no default features: its code highlighting needs the C library `onig`), `tui-input 0.15`, `unicode-width 0.2` (column widths) |
 | server | `axum 0.8` (feature `macros`), `tokio 1`, `tokio-stream 0.1` and `futures-util 0.3` (SSE streams), `tokio-util 0.7` (streaming blob bodies), `tower 0.5` (`ServiceExt::oneshot` in tests), `tower-http 0.7`, `maud 0.28` (feature `axum`), `ammonia 4`, `argon2 0.6`, `subtle 2`, `serde_html_form 0.4` (forms with repeated fields, as the workflow editor's) |
 | client, archiver | `ureq 3` (features `rustls-no-provider`, `platform-verifier`, `gzip`; no charset conversion of archive or sync payloads), `encoding_rs 0.8` (decode HTML and stylesheets for rewriting), `rustls 0.23` (features `ring`, `std`, `tls12`, `logging`), `url 2`, `dom_query 0.30` (the DOM of the archiver; also parses HTML in server tests), `cssparser 0.38` (tokenize stylesheet references and decode CSS escapes), `regex 1` (MIME parameters; tests) |
 | CLI, errors, logs | `clap 4.6` (features `derive`, `env`), `anyhow 1`, `thiserror 2`, `tracing 0.1`, `tracing-subscriber 0.3`, `open 5`, `rpassword 7` (reads a password or token without echo), `whoami 2` (OS user and host name for the actor) |
@@ -362,9 +363,9 @@ package to `Cargo.lock` besides itself.
   is the only change to `Cargo.lock` in M8.
   **Changed (v1.2):** WP-103, ahead of the skeleton, adds `syntect` and `two-face` and the
   crate `noted-highlight`; WP-101a makes it a dependency of `noted-server` and `noted-tui`
-  (unless WP-103 did) and adds no package. `ratatui-textarea` stays until the TUI editor view is replaced; the second package of that
-  view (WP-116b, PLAN.md M9), after the first no longer uses it, removes it from `noted-tui`, from `[workspace.dependencies]` and from
-  `Cargo.lock`, the one lockfile change after WP-101a.
+  (unless WP-103 did) and adds no package. `ratatui-textarea` stayed until the TUI editor view was replaced; the second package of that
+  view (WP-116b, PLAN.md M9) removed it from `noted-tui`, from `[workspace.dependencies]` and from
+  `Cargo.lock` (the package and its one edge from `noted-tui`), the one lockfile change after WP-101a.
 * **Changed (v1.2):** the dev profile (and so `cargo test`) builds the highlighting crates
   optimized, because unoptimized highlighting is unusable (2,000 lines: 9.6 s instead of
   0.86 s). The root `Cargo.toml` has, for each of `syntect`, `two-face`, `fancy-regex`,
