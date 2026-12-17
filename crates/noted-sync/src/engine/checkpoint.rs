@@ -6,8 +6,10 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
+use noted_core::config::MIN_SCHEMA;
 use noted_core::store::fsio::write_atomic;
-use noted_core::{DocPath, Hash, ItemId, Store, StoreError};
+use noted_core::store::required_schema;
+use noted_core::{DocKind, DocPath, Hash, ItemId, Store, StoreError};
 use serde::{Deserialize, Serialize};
 
 use super::{ActionKind, Run, SyncError, hash};
@@ -354,7 +356,6 @@ impl Run<'_> {
             self.preserve(&cp.path, Some(bytes))?;
         }
         // A receipt certifies the write irrespective of what's now in the slot.
-        // An already-live result also needs no second merge or install.
         if confirmed {
             return Ok(true);
         }
@@ -362,7 +363,7 @@ impl Run<'_> {
         if let Some((bytes, h)) = &live
             && *h == result
         {
-            return self.admissible(&cp.path, &live, bytes);
+            return self.can_resume_without_receipt(&cp.path, &live, bytes);
         }
         if let Some(record) = park {
             self.resume_park(record, cp, result, staged)
@@ -371,14 +372,19 @@ impl Run<'_> {
         }
     }
 
-    // Without a receipt a schema refusal leaves this plan unapplied. Ordinary
-    // pull will evaluate it again after resolving the marker, also in preview.
-    fn admissible(
+    fn can_resume_without_receipt(
         &self,
         path: &DocPath,
         live: &super::Doc,
         bytes: &[u8],
     ) -> Result<bool, SyncError> {
+        if path.kind() != DocKind::Config {
+            // A crash at a refusal leaves exactly the same plan as a crash before
+            // install. Today's marker, even if repaired, cannot prove admission
+            // then. Replan from the feed if a separate marker could have refused it.
+            return Ok(required_schema(path, bytes) <= MIN_SCHEMA);
+        }
+        // For the marker itself the checked working version is the precondition.
         match self.preflight(path, live, bytes) {
             Ok(()) => Ok(true),
             Err(SyncError::Store(
@@ -445,6 +451,7 @@ impl Run<'_> {
         }
         let path = &cp.path;
         let staged = matches!(cp.step, Step::Install { .. });
+        let restage = staged && saved.is_none();
         let bytes = if let Some(bytes) = saved {
             bytes
         } else {
@@ -459,20 +466,20 @@ impl Run<'_> {
             if Hash::of(&merged) != result {
                 return Ok(false);
             }
-            if staged && !self.opts.dry_run {
-                write_atomic(&self.store.pull_stage(), &merged)?;
-            }
             merged
         };
+        if !self.can_resume_without_receipt(path, &live, &bytes)? {
+            // Recovery already lists the original park. This run has not merged yet.
+            return Ok(false);
+        }
         if self.opts.dry_run {
-            if !self.admissible(path, &live, &bytes)? {
-                self.report.parked.push(record.meta);
-                return Ok(false);
-            }
             self.projected.insert(path.clone(), Some((bytes, result)));
         } else {
             let expect = noted_core::Expect::Hash(record.meta.local);
             let write = if staged {
+                if restage {
+                    write_atomic(&self.store.pull_stage(), &bytes)?;
+                }
                 self.store
                     .install_pull(path, Some(result), expect, &self.opts.actor)
             } else {
@@ -1016,6 +1023,15 @@ mod tests {
                 );
                 let done = sync(&reopened, &race.peer, &options()).unwrap();
                 assert_eq!(done.actions, preview.actions);
+                assert!(done.parked.is_empty() && preview.parked.is_empty());
+                if stop == Point::Refused {
+                    let old_park = Path::new(noted_core::config::STATE_DIR)
+                        .join("conflicts")
+                        .join(id);
+                    assert!(
+                        done.recovery.contains(&old_park) && preview.recovery.contains(&old_park)
+                    );
+                }
                 assert_eq!(reopened.read(&race.path).unwrap().unwrap().0, working);
                 assert_eq!(race.peer.0.read(&race.path).unwrap().unwrap().0, working);
                 assert_eq!(
