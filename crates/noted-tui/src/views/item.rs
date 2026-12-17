@@ -95,6 +95,17 @@ impl ItemState {
         self.rows.get(self.cursor)?.target.as_ref()
     }
 
+    pub(crate) fn hint_actions(&self) -> &'static [(Action, &'static str)] {
+        // v1.1 adapter: WP-115 replaces this body.
+        &[
+            (Action::Edit, "edit"),
+            (Action::Tick, "tick"),
+            (Action::NextTab, "region"),
+            (Action::OpenLink, "open"),
+            (Action::Back, "back"),
+        ]
+    }
+
     pub(crate) fn shows_binding(&self, action: Action) -> bool {
         match action {
             Action::AddStage => self.detail.as_ref().is_some_and(|d| d.item.todo.is_some()),
