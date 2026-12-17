@@ -4,7 +4,9 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
+use noted_core::config::{MIN_SCHEMA, StoreConfig};
 use noted_core::store::fsio::write_atomic;
+use noted_core::store::required_schema;
 use noted_core::{Change, Conflict, DocPath, Expect, Hash, ItemId, Store, StoreError};
 use serde::{Deserialize, Serialize};
 
@@ -143,7 +145,8 @@ pub fn restore_conflict(store: &Store, id: &str, actor: &str) -> Result<Change, 
     let intent = dir.join("restore.json");
     let live = store.read(path)?;
     let current = live.as_ref().map(|(_, h)| *h);
-    if let Some(prior) = state::read_json::<Restore>(&intent)? {
+    let prior = state::read_json::<Restore>(&intent)?;
+    if let Some(prior) = &prior {
         if let Some(done) = state::observed(store, path, prior.since, Some(entry.meta.local))? {
             remove(store, id)?;
             return Ok(done);
@@ -156,14 +159,30 @@ pub fn restore_conflict(store: &Store, id: &str, actor: &str) -> Result<Change, 
             }
             .into());
         }
-    } else {
+    }
+    let before = dir.join("restore.before");
+    let clear_refused = || -> Result<(), SyncError> {
+        optional(fs::remove_file(&before))?;
+        optional(fs::remove_file(&intent))?;
+        Ok(())
+    };
+    if let Err(e) = check_restore_schema(store, path, &entry.local) {
+        if matches!(
+            e,
+            StoreError::SchemaDown { .. } | StoreError::NeedsSchema { .. }
+        ) {
+            clear_refused()?;
+        }
+        return Err(e.into());
+    }
+    if prior.is_none() {
         // If removing the record fails after a successful replacement, preserve the draft
         // that was overwritten as well as the parked versions. Retrying checks the journal
         // before it can overwrite another edit made in the meantime.
         if let Some((bytes, h)) = &live
             && *h != entry.meta.local
         {
-            write_atomic(&dir.join("restore.before"), bytes)?;
+            write_atomic(&before, bytes)?;
         }
         state::write_json(
             &intent,
@@ -176,6 +195,10 @@ pub fn restore_conflict(store: &Store, id: &str, actor: &str) -> Result<Change, 
     let expect = current.map_or(Expect::Absent, Expect::Hash);
     let change = match store.write(path, &entry.local, expect, actor) {
         Ok(change) => change,
+        Err(e @ (StoreError::SchemaDown { .. } | StoreError::NeedsSchema { .. })) => {
+            clear_refused()?;
+            return Err(e.into());
+        }
         Err(e @ StoreError::Stale { .. }) => {
             fs::remove_file(intent)?;
             return Err(e.into());
@@ -184,6 +207,32 @@ pub fn restore_conflict(store: &Store, id: &str, actor: &str) -> Result<Change, 
     };
     remove(store, id)?;
     Ok(change)
+}
+
+// Check before creating restore evidence. Store::write repeats admission under its lock.
+fn check_restore_schema(store: &Store, path: &DocPath, bytes: &[u8]) -> Result<(), StoreError> {
+    let required = required_schema(path, bytes);
+    let schema = if *path == DocPath::config() {
+        let to = StoreConfig::parse(bytes)
+            .map_err(|e| StoreError::Invalid {
+                path: path.clone(),
+                reason: e.to_string(),
+            })?
+            .schema;
+        let from = store.config()?.schema;
+        if to < from {
+            return Err(StoreError::SchemaDown { from, to });
+        }
+        to
+    } else if required > MIN_SCHEMA {
+        store.config()?.schema
+    } else {
+        return Ok(());
+    };
+    if required > schema {
+        return Err(StoreError::NeedsSchema { path: path.clone() });
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]

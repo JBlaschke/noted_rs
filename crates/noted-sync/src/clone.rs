@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use noted_core::config::{BlobPolicy, LocalConfig, RemoteConfig};
+use noted_core::config::{BlobPolicy, LocalConfig, RemoteConfig, StoreConfig};
 use noted_core::store::fsio::write_atomic;
+use noted_core::store::required_schema;
 use noted_core::{DocPath, Store, limits};
 
 use crate::engine::{SyncError, SyncOptions, check_info, fetch, sync};
@@ -27,6 +28,10 @@ pub fn clone_store(remote: &dyn Remote, dir: &Path, device: &str) -> Result<Stor
     let path = DocPath::config();
     let (marker, h) =
         fetch(remote, &path, info.store_id)?.ok_or_else(|| protocol("missing store marker"))?;
+    let config = StoreConfig::parse(&marker).map_err(|e| protocol(e.to_string()))?;
+    if required_schema(&path, &marker) > config.schema {
+        return Err(SyncError::Inconsistent { path, server: true });
+    }
 
     // Publish the entire clone with one rename. A concurrent arrival in a previously empty
     // destination also prevents that rename. A failed fetch never leaves a partial store there.
