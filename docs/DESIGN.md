@@ -4306,7 +4306,10 @@ reference.
     on an empty input, close it. With no match the list says `no command matches`, dim.
   * The section is at most half of the body high and shows at least three rows of actions; it
     scrolls to keep the chosen row in view. The panels above get the rest of the height;
-    nothing is drawn over a panel.
+    nothing is drawn over a panel. With fewer than six rows for Commands, it omits the border
+    so the options and filter keep their rows. With two rows it shows just the selection and
+    filter. If the selection cannot be shown, Enter does nothing; resizing keeps the filter,
+    selection and focus. The five-row view and archive error reader keep their space.
   * The list is built from the keymap, so it cannot name an action that a key does not have,
     and every action of the view can be found in it.
 * **Prompts.** A one-line input, a confirmation, a choice and (v1.2) a pick list open in the

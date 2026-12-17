@@ -652,6 +652,15 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
             return crate::widgets::archive::key(state, *key);
         }
         Msg::Key(key) => {
+            if key.code == KeyCode::Enter
+                && state.prompt.as_ref().is_some_and(|p| p.tag == "palette")
+            {
+                let (width, height) = state.shared.size;
+                let section = frame_parts(state, Rect::new(0, 0, width, height)).command;
+                if !prompt::can_run_command(section) {
+                    return effects;
+                }
+            }
             effects = if let Some(prompt) = &mut state.prompt {
                 if let Some(answer) = prompt::handle_key(prompt, *key) {
                     if prompt.tag == "palette" && answer == Answer::Cancelled {

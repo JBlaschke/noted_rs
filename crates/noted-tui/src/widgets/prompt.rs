@@ -332,6 +332,24 @@ fn matching(options: &[String], filter: &str, keys: &[&str]) -> Vec<usize> {
         .collect()
 }
 
+// With fewer than six rows the borders would take room needed for the choices and input.
+const PANEL_HEIGHT: u16 = 6;
+
+fn command_content(area: Rect) -> Rect {
+    if area.height >= PANEL_HEIGHT {
+        Panel::inner(area)
+    } else {
+        let heading = u16::from(area.height >= 3);
+        Rect::new(area.x, area.y + heading, area.width, area.height - heading)
+    }
+}
+
+/// Whether the command list can show the selection mark and label above the filter.
+pub(crate) fn can_run_command(area: Rect) -> bool {
+    let content = command_content(area);
+    content.height >= 2 && content.width >= 3
+}
+
 /// Draw the docked composer, keeping its cursor and selection visible.
 pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
     let commands = prompt.tag == "palette";
@@ -342,7 +360,7 @@ pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
         _ => vec![],
     };
     let count = commands.then(|| format!("{} of {}", visible.len(), prompt.keys.len()));
-    let mut panel = Panel::new(&prompt.title, count, true);
+
     let keys = if commands {
         if theme.ascii {
             "enter run | up/down choose | esc close"
@@ -360,8 +378,16 @@ pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
     } else {
         "enter accept · esc cancel"
     };
-    panel.bottom = Some(Line::styled(keys, theme.dim()).right_aligned());
-    let inner = panel.draw(theme, frame, area);
+    let inner = if commands && area.height < PANEL_HEIGHT {
+        if area.height >= 3 {
+            frame.render_widget(theme.heading(&prompt.title, count, true), area);
+        }
+        command_content(area)
+    } else {
+        let mut panel = Panel::new(&prompt.title, count, true);
+        panel.bottom = Some(Line::styled(keys, theme.dim()).right_aligned());
+        panel.draw(theme, frame, area)
+    };
     if inner.is_empty() {
         return;
     }
@@ -389,7 +415,15 @@ pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
             let start = (selected + 1).saturating_sub(count);
             for (y, &i) in visible.iter().skip(start).take(count).enumerate() {
                 let row = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
-                let key = prompt.keys.get(i).copied().unwrap_or("");
+                // On narrow screens keep space for the mark and the action name before aliases.
+                let key = prompt
+                    .keys
+                    .get(i)
+                    .copied()
+                    .filter(|key| {
+                        usize::from(row.width) >= 3 + options[i].width().min(8) + key.width()
+                    })
+                    .unwrap_or("");
                 let mut text = Line::default();
                 if let PromptKind::Pick { picked, .. } = &prompt.kind {
                     text.push_span(if picked.get(i) == Some(&true) {
@@ -403,7 +437,11 @@ pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
                 frame.render_widget(
                     line,
                     Rect {
-                        width: row.width.saturating_sub((key.len() + 1) as u16),
+                        width: row.width.saturating_sub(if key.is_empty() {
+                            0
+                        } else {
+                            key.len() as u16 + 1
+                        }),
                         ..row
                     },
                 );

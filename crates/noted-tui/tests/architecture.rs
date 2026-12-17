@@ -197,6 +197,14 @@ fn palette_replays_view_keys_and_the_editor_owns_input() {
     use noted_tui::{app::render_to_string, keymap};
     let (mut state, store, _dir) = common::fixture("store-basic");
     let id = state.shared.index.roots()[0];
+    drive(
+        &mut state,
+        &store,
+        [Msg::Resize {
+            width: 50,
+            height: 15,
+        }],
+    );
     for (view, filter, direct) in [
         (ViewId::Tree, "rename", 'r'),
         (ViewId::Todos, "filter by label", '#'),
@@ -948,6 +956,21 @@ fn docked_commands_leave_room_for_the_notice_and_status() {
     assert_eq!(body_area(&state).height, 5);
     assert!(screen.lines().nth(5).unwrap().contains("wrapped"));
     assert!(screen.lines().nth(6).unwrap().contains("Commands"));
+    for (row, action) in screen
+        .lines()
+        .skip(7)
+        .zip(["move down", "move up", "first row"])
+    {
+        assert!(row.contains(action), "{screen}");
+    }
+    assert!(
+        screen
+            .lines()
+            .nth(10)
+            .unwrap()
+            .trim_start()
+            .starts_with(':')
+    );
     assert!(screen.lines().last().unwrap().contains("Cluster board"));
 }
 
@@ -971,5 +994,40 @@ fn parent_choice_filters_by_a_literal_case_insensitive_substring() {
             assert!(state.prompt.is_some());
         }
         drive(&mut state, &store, [key(KeyCode::Esc)]);
+    }
+}
+
+#[test]
+fn commands_replay_only_a_visible_selection_across_live_resizes() {
+    use noted_tui::app::render_to_string;
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    let resize = |width, height| Msg::Resize { width, height };
+    drive(
+        &mut state,
+        &store,
+        [
+            resize(80, 24),
+            key(KeyCode::Char(':')),
+            Msg::Paste("quit".into()),
+        ],
+    );
+    for (width, height) in [(40, 5), (40, 7), (2, 12), (0, 0)] {
+        drive(
+            &mut state,
+            &store,
+            [resize(width, height), key(KeyCode::Enter)],
+        );
+        assert!(!state.quit && state.prompt.is_some(), "{width}×{height}");
+    }
+    for height in [8, 9, 12] {
+        drive(&mut state, &store, [resize(40, height)]);
+        let frame = render_to_string(&state, 40, height);
+        assert!(
+            frame.contains("› quit") && frame.contains(": quit"),
+            "{frame}"
+        );
+        let mut shown = state.clone();
+        drive(&mut shown, &store, [key(KeyCode::Enter)]);
+        assert!(shown.quit && shown.prompt.is_none());
     }
 }
