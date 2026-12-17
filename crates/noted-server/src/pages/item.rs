@@ -203,7 +203,7 @@ async fn resource_post(
             if !raw_hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) {
                 return Err(PageError::NotFound);
             }
-            Ok(page(layout::Tab::Tree, "Deleted item", &user, dashboard.clone(), StatusCode::CONFLICT, html! {
+            Ok(page(false, layout::Tab::Tree, "Deleted item", &user, dashboard.clone(), StatusCode::CONFLICT, html! {
                 p role="alert" {
                     @if added { "Link added before deletion. " }
                     "This item no longer exists. Copy the submitted data below to recover it."
@@ -270,7 +270,7 @@ async fn resource_post(
             ResourceAction::Add(f) if !added => resource_form(&user, id, hash, f),
             _ => action.submitted(),
         };
-        Ok(page(layout::Tab::Tree, &item.title, &user, dashboard, issue.0, html!{
+        Ok(page(false, layout::Tab::Tree, &item.title, &user, dashboard, issue.0, html!{
             p role="alert" { @if added {"link added; "} (issue.1) }
             h2 {"Submitted"} (submitted)
             h2 {"Current"} (detail(store, index, &item, hash, &user, None, None)?)
@@ -308,7 +308,12 @@ fn load(store: &Store, id: ItemId) -> Result<(Item, Hash), PageError> {
 fn redirect(id: ItemId) -> Response {
     Redirect::to(&format!("/items/{id}")).into_response()
 }
+
+fn unavailable(error: &PageError) -> bool {
+    matches!(error, PageError::NotFound | PageError::Op(OpError::Unreadable { .. } | OpError::Invalid(_) | OpError::Store(noted_core::StoreError::TooLarge { .. })))
+}
 fn page(
+    editor: bool,
     tab: layout::Tab,
     title: &str,
     user: &SignedIn,
@@ -320,7 +325,7 @@ fn page(
         status,
         layout::page(
             &layout::Layout {
-                editor: false,
+                editor,
                 title,
                 user: Some(user),
                 store: dashboard,
@@ -734,20 +739,30 @@ fn edit_values(item: &Item, hash: Hash) -> ItemForm {
         ..Default::default()
     }
 }
-fn draft_fields(form: &ItemForm, show_due: bool) -> Html {
+fn draft_fields(form: &ItemForm, show_due: bool, item: Option<&ItemId>) -> Html {
+    let (value, escaped) = field_text(&form.body, form.escaped_body);
     html! {
         label { "Title" input name="title" value=(&form.title) required; }
-        label { "Tags" input name="tags" value=(&form.tags); }
+        label { "Labels" input name="tags" value=(&form.tags); }
         @if show_due || !form.due.is_empty() {
             label { "Due date" input type="date" name="due" value=(&form.due); }
             @if !form.due.is_empty() && form.due.parse::<jiff::civil::Date>().is_err() { p.errors { "Submitted date: " (&form.due) } }
         }
-        @if form.escaped_body { input type="hidden" name="escaped_body" value="true"; }
-        label { "Markdown body"
-            @if form.escaped_body { span { (r"Use \0 for NUL and \\ for a backslash.") } }
-            textarea name="body" rows="16" { "\n" (&form.body) }
-        }
+        @if escaped { input type="hidden" name="escaped_body" value="true"; span { (r"Use \0 for NUL and \\ for a backslash.") } }
+        (layout::editor_field(&layout::EditorField { name:"body", label:"Markdown body", value:&value, rows:16, preview:true, item }))
     }
+}
+
+fn field_text(value: &str, escaped: bool) -> (String, bool) {
+    if escaped { (value.replace('\0', r"\0"), true) }
+    else if value.contains('\0') { (escape_nuls(value), true) }
+    else { (value.to_owned(), false) }
+}
+
+// Chromium restores edited controls by form action and leading control names on Back.
+// Give each revision a distinct form signature so an old draft cannot acquire a new hash.
+fn history_key(version: &str) -> Html {
+    html! { input hidden readonly type="text" name={"revision-" (version)} value=""; }
 }
 
 struct WorkflowOptions {
@@ -805,9 +820,9 @@ fn editor(
                 h2 { "Submitted draft" }
             }
         }
-        form.item-editor.card data-draft action=(target) method="post" {
+        form.item-editor.card data-draft data-unsaved[issue.is_some() || !form.intent.is_empty()] action=(target) method="post" {
             (layout::csrf_field(user))
-            @if let Some(version) = version { input type="hidden" name="hash" value=(version); }
+            @if let Some(version) = version { (history_key(&version)) input type="hidden" name="hash" value=(version); }
             @else {
                 label { "Kind" select name="kind" {
                     @for (value,label) in [("note", "Note"), ("todo", "Todo")] { option selected[kind == value] value=(value) { (label) } }
@@ -818,17 +833,17 @@ fn editor(
 
                 @if form.child { input type="hidden" name="child" value="true"; }
             }
-            (draft_fields(form, todo))
+            (draft_fields(form, todo, current.map(|(i,_)| &i.id)))
             div.editor-buttons {
                 button type="submit" { @if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) { "Apply to current version" } @else { "Save" } }
                 @if current.is_none() { button.secondary data-kind-options type="submit" name="intent" value="configure" formnovalidate { "Update kind options" } }
                 span.editor-secondary { button.secondary type="submit" name="intent" value="preview" formnovalidate { "Preview" }
-                a.btn.secondary href=(cancel) { "Cancel" }
+                a.btn.secondary data-cancel href=(cancel) { "Cancel" }
                 }
             }
         }
-        @if form.intent == "preview" { section.card.markdown { h2 { "Preview" }
-            (Html::from_already_escaped(render_markdown(&submitted_body(form).unwrap_or_else(|_|form.body.clone()), &RenderCtx{budget:&std::cell::RefCell::new(crate::render::page_budget()),index,resources:current.map_or(&[],|(item,_)|item.resources.as_slice())})))
+        @if form.intent == "preview" && let Ok(body) = submitted_body(form) { section.card.markdown { h2 { "Preview" }
+            (Html::from_already_escaped(render_markdown(&body, &RenderCtx{budget:&std::cell::RefCell::new(crate::render::page_budget()),index,resources:current.map_or(&[],|(item,_)|item.resources.as_slice())})))
         } }
     }
 }
@@ -846,6 +861,7 @@ pub async fn new_form(
         ..Default::default()
     };
     Ok(page(
+        true,
         layout::Tab::Add,
         "New item",
         &user,
@@ -863,6 +879,7 @@ pub async fn edit_form(
     let id = id(&raw)?;
     let (item, hash) = state.blocking(move |s, _| load(s, id)).await?;
     Ok(page(
+        true,
         layout::Tab::Tree,
         "Edit item",
         &user,
@@ -925,19 +942,21 @@ pub async fn create(
     state
         .blocking(move |s, index| {
             if matches!(form.intent.as_str(), "preview" | "configure") {
+                let issue = submitted_body(&form).err();
                 return Ok(page(
+                    true,
                     layout::Tab::Add,
                     "New item",
                     &user,
                     dashboard,
-                    StatusCode::OK,
+                    issue.as_ref().map_or(StatusCode::OK, |i| i.0),
                     editor(
                         &form,
                         None,
                         &user,
                         index,
                         Some(&WorkflowOptions::load(s)?),
-                        None,
+                        issue.as_ref(),
                     ),
                 ));
             }
@@ -958,6 +977,7 @@ pub async fn create(
                 Err(e) => e,
             };
             Ok(page(
+                true,
                 layout::Tab::Add,
                 "New item",
                 &user,
@@ -979,7 +999,7 @@ fn patch(form: &ItemForm, item: &Item) -> Result<ops::ItemPatch, Issue> {
     let body = submitted_body(form)?;
     Ok(ops::ItemPatch {
         title: Some(form.title.clone()),
-        tags: Some(tags(&form.tags)),
+        tags: (form.tags != item.tags.join(", ")).then(|| tags(&form.tags)),
         body: (lf(&item.body) != body).then_some(body),
         due: if form.due.is_empty() {
             (item.kind == Kind::Todo).then_some(None)
@@ -998,13 +1018,15 @@ fn save_edit(
 ) -> Result<Response, PageError> {
     let (item, hash) = load(s, id)?;
     if form.intent == "preview" {
+        let issue = submitted_body(form).err();
         return Ok(page(
+            true,
             layout::Tab::Tree,
             "Edit item",
             user,
             dashboard,
-            StatusCode::OK,
-            editor(form, Some((&item, hash)), user, index, None, None),
+            issue.as_ref().map_or(StatusCode::OK, |i| i.0),
+            editor(form, Some((&item, hash)), user, index, None, issue.as_ref()),
         ));
     }
     let attribute_draft;
@@ -1030,6 +1052,7 @@ fn save_edit(
     };
     let (item, hash) = load(s, id)?;
     Ok(page(
+        true,
         layout::Tab::Tree,
         "Edit item",
         user,
@@ -1051,13 +1074,13 @@ pub async fn update(
     state
         .blocking(move |s, index| {
             match save_edit(s,index, id, &form, &user, dashboard.clone()) {
-                Err(PageError::NotFound) if form.hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) => {
-                    Ok(page(layout::Tab::Tree, "Edit item", &user, dashboard, StatusCode::CONFLICT, html! {
-                        p role="alert" { "This item no longer exists. Copy your draft below to recover it." }
+                Err(e) if unavailable(&e) && form.hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) => {
+                    Ok(page(true, layout::Tab::Tree, "Edit item", &user, dashboard, StatusCode::CONFLICT, html! {
+                        p role="alert" { "This item no longer exists or cannot be read. Copy your draft below to recover it." }
                         a.btn.secondary href="/tree" { "Back to tree" }
                         fieldset { legend { "Submitted draft" }
                             input type="hidden" name="hash" value=[form.hash.as_deref()];
-                            (draft_fields(&form, true))
+                            (draft_fields(&form, true, Some(&id)))
                         }
                     }))
                 }
@@ -1141,6 +1164,7 @@ fn save_move(
         button name="action" value=(&form.action) { @if issue.0 == StatusCode::CONFLICT { "Apply to current version" } @else { "Move" } }
     } };
     Ok(page(
+        false,
         layout::Tab::Tree,
         &item.title,
         user,
@@ -1168,6 +1192,7 @@ pub async fn move_item(
                         .is_some_and(|h| h.parse::<Hash>().is_ok()) =>
                 {
                     Ok(page(
+                        false,
                         layout::Tab::Tree,
                         "Move item",
                         &user,
@@ -1231,7 +1256,7 @@ pub async fn delete(
                 p { "Submitted deletion: " (&form.mode) } div.children { "Affected items:" (links(index,&ids)) }
                 button.danger name="mode" value=(&form.mode) { @if issue.0 == StatusCode::CONFLICT { "Apply to current version" } @else { "Delete" } }
             } };
-            Ok(page(layout::Tab::Tree,&item.title,&user,dashboard,issue.0,action_error(&issue,&item,html!{},draft)))
+            Ok(page(false, layout::Tab::Tree,&item.title,&user,dashboard,issue.0,action_error(&issue,&item,html!{},draft)))
         })
         .await
 }
