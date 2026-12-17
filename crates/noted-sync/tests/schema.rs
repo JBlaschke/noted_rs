@@ -546,6 +546,9 @@ fn new_client_old_server(old: &Path) {
     assert_eq!(sync(&client, &remote, &opts()).unwrap().pushed, 1);
     assert_eq!(server.read(&p).unwrap().unwrap().0, bytes);
     raise(&client);
+    // The v1.1 watcher may still be indexing the successful push. Finish that scan
+    // under the store lock so the snapshot measures only the refused sync.
+    assert!(server.reconcile().unwrap().is_empty());
     let before = files(root.path());
     assert!(matches!(
         sync(&client, &remote, &opts()),
