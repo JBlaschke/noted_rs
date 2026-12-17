@@ -111,6 +111,7 @@ pub(crate) fn stage_controls(
                 }),
             });
     let markdown = MarkdownPage::new(*ctx);
+    let mut occurrences = std::collections::HashMap::<&str, usize>::new();
     let selected = open
         .and_then(|id| todo.stage(id))
         .or_else(|| todo.next_stage());
@@ -122,6 +123,9 @@ pub(crate) fn stage_controls(
             } }
             div data-tracker { @if show_graph { (tracker(&item.id,todo,&links,graph.as_ref())) } }
             @for (i, stage) in todo.stages.iter().enumerate() {
+                @let occurrence = occurrences.entry(&stage.id).and_modify(|n| *n += 1).or_default();
+                @let key = format!("{occurrence}:{}", stage.id);
+                @let hint = format!("hint-stage-{key}");
                 @let url = format!("{stages}/{}", stage.id);
                 @let waits = graph::waiting_for(todo,&stage.id);
                 @let needs = graph::effective_needs(todo,&stage.id);
@@ -136,23 +140,23 @@ pub(crate) fn stage_controls(
                         button { "Set status" }
                     }
                 };
-                details.stage-row id={"stage-" (&stage.id)} data-stage-row=(&stage.id) open[selected.is_some_and(|s| std::ptr::eq(s, stage))] {
+                details.stage-row id=[(*occurrence == 0).then(||format!("stage-{}",stage.id))] data-stage-row=(&stage.id) open[selected.is_some_and(|s| std::ptr::eq(s, stage))] {
                     summary data-stage-summary {
                         form.stage-status data-stage-form method="post" action=(&url) {
                             (fields)
                             @let checked = stage.status == StageStatus::Done;
                             button name="status" value=(if checked { "not_started" } else { "done" }) disabled[!waits.is_empty()]
                                 class="small secondary" role="checkbox" aria-checked=(checked) aria-label=(&stage.name)
-                                aria-describedby=[(!waits.is_empty()).then(||format!("stage-hint-{i}"))] { (if checked { "☑" } else { "☐" }) }
+                                aria-describedby=[(!waits.is_empty()).then_some(&hint)] { (if checked { "☑" } else { "☐" }) }
                         }
                         strong { (&stage.name) }
                         @if !matches!(stage.status, StageStatus::Done | StageStatus::NotStarted) { " " (layout::stage_badge(stage.status)) }
-                        " " span.stage-excerpt id={"stage-hint-" (i)} {
+                        " " span.stage-excerpt id=(&hint) {
                             @if !waits.is_empty() { "waiting for " (waits.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")) }
                             @else if let Some(line) = stage.note.as_deref().and_then(|n| n.lines().next()) { (line) }
                         }
                     }
-                    @if let Some(note) = &stage.note { div.markdown { (Html::from_already_escaped(markdown.render(note,Some(&format!("stage:{i}"))))) } }
+                    @if let Some(note) = &stage.note { div.markdown { (Html::from_already_escaped(markdown.render(note,Some(&format!("stage:{key}"))))) } }
                     p { (needs_line(todo,&needs)) }
                     a href={(&url) "/text"} { "Edit text" }
                     details data-protect-open data-stage-controls {
@@ -428,7 +432,20 @@ fn submit_change(
     form: &Submission,
     json: bool,
 ) -> Result<Response, PageError> {
-    let snapshot = current(store, &id)?;
+    let submitted_hash = form.hash().and_then(|h| h.parse().ok());
+    let for_comparison = || match current(store, &id) {
+        Err(
+            OpError::Unreadable { .. }
+            | OpError::Store(noted_core::StoreError::TooLarge { .. })
+            | OpError::Invalid(_),
+        ) if submitted_hash.is_some()
+            && matches!(form, Submission::Stages(f) if f.action == "note") =>
+        {
+            Ok(None)
+        }
+        result => result,
+    };
+    let snapshot = for_comparison()?;
     let error = |reason: Rejection, current: Option<&(Item, Hash)>| {
         let (status, message) = match &reason {
             Rejection::Stale => (
@@ -481,10 +498,23 @@ fn submit_change(
                     @let budget = std::cell::RefCell::new(crate::render::page_budget());
                     @let ctx = RenderCtx {index, resources: &item.resources, budget: &budget};
                     @let page = MarkdownPage::new(ctx);
-                    div.markdown { (Html::from_already_escaped(page.render(&item.body, None))) }
-                    (stage_controls(user, item, *hash, None, &ctx))
+                    @let embedded = json || matches!(form, Submission::Advance(_));
+                    div.markdown { (Html::from_already_escaped(page.render(&item.body, embedded.then_some("review:body")))) }
+                    @if embedded {
+                        @if let Some(todo) = &item.todo {
+                            h4 { "Stages" } (layout::progress(todo.progress()))
+                            @for (i, stage) in todo.stages.iter().enumerate() {
+                                p { strong { (&stage.name) } " " (layout::stage_badge(stage.status)) }
+                                p { (needs_line(todo,&graph::effective_needs(todo,&stage.id))) }
+                                @if let Some(note) = &stage.note {
+                                    div.markdown { (Html::from_already_escaped(page.render(note,Some(&format!("review:stage:{i}"))))) }
+                                }
+                            }
+                        }
+                    } @else { (stage_controls(user, item, *hash, None, &ctx)) }
                     @for (i,resource) in item.resources.iter().enumerate() { @if let Some(note) = &resource.note {
-                        div.markdown { (Html::from_already_escaped(page.render(note,Some(&format!("resource:{i}"))))) }
+                        @let region = if embedded { format!("review:resource:{i}") } else { format!("resource:{i}") };
+                        div.markdown { (Html::from_already_escaped(page.render(note,Some(&region)))) }
                     } }
                 } @else { p { "item does not exist" } } }
             }
@@ -492,7 +522,7 @@ fn submit_change(
         };
         (status, layout::page(&frame, content)).into_response()
     };
-    let Some(hash) = form.hash().and_then(|h| h.parse().ok()) else {
+    let Some(hash) = submitted_hash else {
         return Ok(error(
             Rejection::Invalid("the submitted item version is invalid".into()),
             snapshot.as_ref(),
@@ -518,7 +548,7 @@ fn submit_change(
             return Ok(error(Rejection::AlreadyDone, snapshot.as_ref()));
         }
         Err(e) if e.is_stale() => {
-            return Ok(error(Rejection::Stale, current(store, &id)?.as_ref()));
+            return Ok(error(Rejection::Stale, for_comparison()?.as_ref()));
         }
         Err(e) => {
             let message = match e {
@@ -695,6 +725,7 @@ fn note_page(
     let body = html! { section.card.item-editor {
         @if let Some((_,reason)) = issue { p.errors role="alert" { (reason) } }
         @if let (Some(todo),Some(s)) = (todo,stage) { h2 { (&s.name) } (layout::stage_badge(s.status)) p { (needs_line(todo,&graph::effective_needs(todo,sid))) } }
+        @else if current.is_none() { p { "The current item is unavailable" } }
         @else { p { "This stage no longer exists" } }
         form.item-editor method="post" action={"/items/" (id) "/stages"} data-draft data-unsaved[draft.is_some()] {
             @if let Some((_,hash)) = current { (layout::version_fields(user,*hash)) } @else { (layout::csrf_field(user)) }

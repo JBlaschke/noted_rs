@@ -94,6 +94,9 @@ impl Fixture {
         Document::from(text(res).await)
     }
     async fn post(&self, form: &Form, expected: u16) -> Document {
+        self.post_accept(form, expected, "text/html").await
+    }
+    async fn post_accept(&self, form: &Form, expected: u16, accept: &str) -> Document {
         let body = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs(&form.fields)
             .finish();
@@ -102,6 +105,7 @@ impl Fixture {
             .clone()
             .oneshot(
                 Request::post(&form.action)
+                    .header("accept", accept)
                     .header("host", "localhost")
                     .header("origin", "http://localhost")
                     .header("content-type", "application/x-www-form-urlencoded")
@@ -148,7 +152,7 @@ fn baseline(store: &Store) -> (Vec<u8>, BTreeMap<DocPath, Vec<u8>>) {
         .unwrap()
         .into_iter()
         .map(|(p, _)| {
-            let (bytes, _) = store.read(&p).unwrap().unwrap();
+            let bytes = fs::read(store.dir().join(p.as_str())).unwrap();
             (p, bytes)
         })
         .collect();
@@ -456,6 +460,106 @@ async fn dependency_edges_disclosures_and_versioned_locks() {
         item.todo.unwrap().stage("s40002").unwrap().status,
         noted_core::StageStatus::NotStarted
     );
+}
+
+#[tokio::test]
+async fn unavailable_current_item_keeps_the_native_note_draft() {
+    let f = Fixture::new().await;
+    f.hand_edit(T1, |item| {
+        item.todo.as_mut().unwrap().stages[0].note = Some("A\0B".into())
+    });
+    let page = f.get(&format!("/items/{T1}/stages/s20001/text")).await;
+    let mut form = Form::read(page.select("main"), "button");
+    let draft = "\nunsaved Δ \\q <&>\n";
+    form.set("text", 0, draft);
+    for bytes in [
+        b"+++\ninvalid TOML\n+++".to_vec(),
+        vec![b'x'; limits::MAX_DOC_BYTES as usize + 1],
+    ] {
+        fs::write(f.store.dir().join(format!("items/{T1}.md")), bytes).unwrap();
+        f.store.reconcile().unwrap();
+        let before = baseline(&f.store);
+        let stale = f.post(&form, 409).await;
+        let held = stale.select("form[data-unsaved]");
+        assert!(
+            stale
+                .select("main")
+                .text()
+                .contains("current item is unavailable")
+        );
+        assert_eq!(held.select("textarea").text().as_ref(), draft);
+        assert!(held.select("input[name=escaped_text][value=true]").exists());
+        assert!(held.select("button[disabled]").exists());
+        assert!(!held.select("input[name=hash]").exists());
+        assert_eq!(before, baseline(&f.store));
+    }
+}
+
+#[tokio::test]
+async fn surviving_stage_keeps_its_footnote_after_reorder_and_removal() {
+    let f = Fixture::new().await;
+    let path = format!("/items/{T1}");
+    f.hand_edit(T1, |item| {
+        for stage in &mut item.todo.as_mut().unwrap().stages {
+            stage.note = Some(format!("see[^1]\n\n[^1]: {} detail", stage.name));
+        }
+    });
+    let target = |page: &Document| {
+        page.select("#stage-s20002 .markdown sup a")
+            .attr("href")
+            .unwrap()
+            .to_string()
+    };
+    let expected = target(&f.get(&path).await);
+    for action in ["up", "remove"] {
+        let id = if action == "up" { "s20002" } else { "s20001" };
+        let page = f.get(&path).await;
+        let form = Form::read(
+            page.select(&format!("#stage-{id}")),
+            &format!("button[value={action}]"),
+        );
+        f.post(&form, 303).await;
+        let page = f.get(&path).await;
+        assert_eq!(target(&page), expected);
+        assert_eq!(page.select(&expected).length(), 1);
+        assert!(
+            page.select(&expected)
+                .text()
+                .contains("Provision Slurm account detail")
+        );
+    }
+}
+
+#[tokio::test]
+async fn embedded_stale_review_has_one_action_and_disjoint_markdown_targets() {
+    let f = Fixture::new().await;
+    let url = format!("/items/{T1}");
+    let page = f.get(&url).await;
+    let form = Form::read(page.select("#stage-s20001"), "form:has(select) button");
+    let note = "ref[^1]\n\n[^1]: current note";
+    f.hand_edit(T1, |item| {
+        item.body = note.into();
+        item.todo.as_mut().unwrap().stages[0].note = Some(note.into());
+        item.resources[0].note = Some(note.into());
+    });
+    let before = baseline(&f.store);
+    let live = f.get(&url).await;
+    let response = f.post_accept(&form, 409, "application/json").await;
+    let review = response.select("main");
+    assert_eq!(review.select("form").length(), 1);
+    assert!(
+        !review
+            .select("[data-tracker], [data-stage-row], [data-stage-controls]")
+            .exists()
+    );
+    assert!(review.text().contains("Request Okta PAM OPA"));
+    assert_eq!(review.select("sup a").length(), 3);
+    for link in review.select("sup a").iter() {
+        let href = link.attr("href").unwrap();
+        assert_eq!(review.select(&href).length(), 1);
+        assert!(!live.select(&href).exists());
+    }
+    assert_eq!(baseline(&f.store), before);
 }
 
 #[tokio::test]

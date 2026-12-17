@@ -24,15 +24,16 @@
         if (old && replacement && !holdsDraft(old)) old.replaceWith(replacement);
       }
       const rows = new Map();
-      for (const row of article.querySelectorAll('[data-stage-row]')) {
+      for (const row of [...article.querySelectorAll('[data-stage-row]')].reverse()) {
         // A damaged todo can have repeated ids. Consume each rendered row only once.
         const id = row.dataset.stageRow;
         if (!rows.has(id)) rows.set(id, []);
         rows.get(id).push(row);
       }
       let anchor = article.querySelector('[data-stages] > form');
-      for (const current of [...fresh.querySelectorAll('[data-stage-row]')].reverse()) {
-        const row = rows.get(current.dataset.stageRow)?.pop();
+      const entries = [...fresh.querySelectorAll('[data-stage-row]')].map(current =>
+        [current, rows.get(current.dataset.stageRow)?.pop()]);
+      for (const [current, row] of entries.reverse()) {
         if (!row) {
           anchor.before(current);
           anchor = current;

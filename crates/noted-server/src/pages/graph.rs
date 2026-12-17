@@ -78,7 +78,7 @@ fn coordinates(layer: usize, row: usize) -> (usize, usize) {
     (2 + layer * 248, 4 + row * 52)
 }
 
-fn stage_node(item: &ItemId, stage: &Stage, current: bool, waiting: bool) -> Html {
+fn stage_node(item: &ItemId, stage: &Stage, current: bool, waits: &[&Stage]) -> Html {
     let glyph = match stage.status {
         StageStatus::NotStarted => "○",
         StageStatus::InProgress => "◐",
@@ -90,12 +90,21 @@ fn stage_node(item: &ItemId, stage: &Stage, current: bool, waiting: bool) -> Htm
     if current {
         class.push_str(" current");
     }
-    if waiting {
+    let mut name = format!("{} — {}", stage.name, stage_words(stage.status));
+    if !waits.is_empty() {
         class.push_str(" waiting");
+        name.push_str(", waiting for ");
+        name.push_str(
+            &waits
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
     }
     let link = Link {
         href: stage_url(item, &stage.id),
-        name: format!("{} — {}", stage.name, stage_words(stage.status)),
+        name,
         caption: format!("{glyph} {}", shorten(&stage.name, 24)),
         detail: String::new(),
     };
@@ -150,7 +159,7 @@ fn diagram(item: &ItemId, todo: &Todo, layout: &Layout, relations: &HashMap<Node
                     @if !matches!(node, Node::Bend(_)) { g transform={"translate(" (x) " " (y) ")"} {
                         @if let Node::Stage(i) = *node {
                             @let stage = &todo.stages[i];
-                            (stage_node(item,stage,current.is_some_and(|s| std::ptr::eq(s,stage)),todo.is_waiting(&stage.id)))
+                            (stage_node(item,stage,current.is_some_and(|s| std::ptr::eq(s,stage)),&noted_core::graph::waiting_for(todo,&stage.id)))
                         } @else if let Some(link) = relations.get(node) { (node_label(link,"relation-node")) }
                         @else { rect width="200" height="36" rx="6" {} text x="7" y="23" { "This todo" } }
                     } }
