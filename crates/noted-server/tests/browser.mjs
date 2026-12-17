@@ -1114,7 +1114,7 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').catch(() => 0)
       const want = expectedSidebar(width);
       if (want) bad.ok(Math.abs(m.width - want) <= 1, `the sidebar is ${m.width}px wide at ${width}px, expected ${want}px`);
       else bad.ok(m.width > width * 0.6, `below 900px the attributes are stacked under the body; the box is ${m.width}px at ${width}px`);
-      bad.eq(m.fields.map(f => f.name), ['parent', 'add'], 'the visible fields with Move, Add label and Delete open: the parent select and the label input, in the page order');
+      bad.eq(m.fields.map(f => f.name), ['add', 'parent'], 'the visible fields with Move, Add label and Delete open: the label input and the parent select, in the page order');
       for (const f of m.fields) {
         bad.ok(f.w >= m.inner - 8, `field ${f.name} is ${Math.round(f.w)}px wide in a sidebar with ${Math.round(m.inner)}px of room (not stacked across the width)`);
         bad.ok(f.x >= m.left - 1 && f.right <= m.right + 1, `field ${f.name} leaves the sidebar (${Math.round(f.x)}..${Math.round(f.right)} in ${Math.round(m.left)}..${Math.round(m.right)})`);
@@ -2387,8 +2387,9 @@ await check('flow.move-to.live-update-on-the-board', async () => {
 // ---- reconnect: the stream is closed while the tab is hidden, and the tab catches up when it returns
 await check('flow.advance.reconnect-after-the-tab-was-hidden', async () => {
   const title = flowTodo(nextFlowTodo++);
-  const b = await flowTab('advance reconnect B'), a = await flowTab('advance reconnect A', {newWindow: false});
+  // The witness comes first: A joins the window of the tab opened just before it, and the cover tab that hides A goes there too.
   const witness = await flowTab('advance reconnect witness');
+  const b = await flowTab('advance reconnect B'), a = await flowTab('advance reconnect A', {newWindow: false});
   await todosTab(a, title); await todosTab(b, title); await todosTab(witness, title);
   await eventually(() => streams(a) >= 1, 'the first tab opened its event stream');
   await a.js(`window.__same = 'kept'`);
@@ -2410,8 +2411,8 @@ await check('flow.advance.reconnect-after-the-tab-was-hidden', async () => {
   bad.done();
 });
 await check('flow.move-to.reconnect-after-the-tab-was-hidden', async () => {
-  const b = await flowTab('move reconnect B'), a = await flowTab('move reconnect A', {newWindow: false});
   const witness = await flowTab('move reconnect witness');
+  const b = await flowTab('move reconnect B'), a = await flowTab('move reconnect A', {newWindow: false});
   await boardTab(a); await boardTab(b); await boardTab(witness);
   await eventually(() => streams(a) >= 1, 'the first tab opened its event stream');
   await a.js(`window.__same = 'kept'`);
