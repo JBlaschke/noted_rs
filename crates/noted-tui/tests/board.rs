@@ -673,3 +673,214 @@ fn folding_selects_the_last_of_multiple_open_cards_and_the_next_op_expires_undo(
     assert!(key(&mut s, "U").is_empty());
     assert_eq!(before, store.preview_snapshot().unwrap());
 }
+
+fn reload(s: &mut State, store: &Store) {
+    app::update(s, Msg::Reloaded(Box::new(app::snapshot(store).unwrap())));
+}
+
+#[test]
+fn edit_or_queued_cancel_expires_undo_before_any_reply() {
+    for intervening in ["E", "c"] {
+        for late_move in [false, true] {
+            let (mut s, store, _dir) = common::fixture("store-v12");
+            board(&mut s, &["l", "l"]);
+            let move_op = key(&mut s, "L");
+            let moved_id = shown_move(&s, &move_op, Some("blocked"), CardSlot::Top, None);
+            let moved = app::perform(&store, "fixture", &move_op[0]).unwrap();
+            if !late_move {
+                app::update(&mut s, moved.clone());
+            }
+            reload(&mut s, &store);
+            key(&mut s, "2");
+            key(&mut s, "#");
+            reply(&mut s, Answer::Text("hardware".into()));
+            assert_eq!(views::board::offers(&s, Action::UndoMove), !late_move);
+            let other = "01M8RQKWC80000000000000005".parse().unwrap();
+            assert_ne!(other, moved_id);
+            let note = app::Message::info("unrelated notice");
+            s.shared.message = Some(note.clone());
+            let mut effects = key(&mut s, intervening);
+            if intervening == "c" {
+                assert_eq!(views::board::offers(&s, Action::UndoMove), !late_move);
+                effects = key(&mut s, "y");
+                assert!(matches!(request(&effects),OpRequest::SetCancelled{id,..} if *id==other));
+            } else {
+                assert_eq!(
+                    effects,
+                    [Effect::Edit(
+                        other,
+                        s.shared.index.get(&other).unwrap().hash
+                    )]
+                );
+            }
+            if late_move {
+                app::update(&mut s, moved);
+            }
+            board(&mut s, &[]);
+            let before = store.preview_snapshot().unwrap();
+            assert!(!views::board::offers(&s, Action::UndoMove));
+            assert!(key(&mut s, "U").is_empty());
+            assert_eq!(s.shared.message, Some(note));
+            assert_eq!(before, store.preview_snapshot().unwrap());
+            if intervening == "c" {
+                apply(
+                    &mut s,
+                    &store,
+                    &effects,
+                    &[DocPath::item(&other), DocPath::events(&other)],
+                    None,
+                );
+            } else {
+                ops::update_item(
+                    &store,
+                    &other,
+                    ops::ItemPatch {
+                        title: Some("external edit".into()),
+                        ..Default::default()
+                    },
+                    Expect::Hash(before.docs[&DocPath::item(&other)]),
+                    "external",
+                )
+                .unwrap();
+                reload(&mut s, &store);
+            }
+            assert_eq!(
+                before.docs[&DocPath::item(&moved_id)],
+                store.preview_snapshot().unwrap().docs[&DocPath::item(&moved_id)]
+            );
+            assert!(!views::board::offers(&s, Action::UndoMove));
+        }
+    }
+}
+
+#[test]
+fn concurrent_rejections_preserve_each_draft_and_original_version() {
+    for view in [ViewId::Board, ViewId::Todos] {
+        let (mut s, store, _d) = common::fixture("store-v12");
+        board(&mut s, &["l"]);
+        app::update(&mut s, Msg::Go(view));
+        let action = if view == ViewId::Board { "N" } else { "r" };
+        let mut submitted = vec![];
+        for text in ["first draft", "second draft"] {
+            key(&mut s, action);
+            submitted.push(reply(&mut s, Answer::Text(text.into())));
+        }
+        key(&mut s, action);
+        app::update(&mut s, Msg::Paste("third".into()));
+        let active = s.prompt.clone();
+        match request(&submitted[0]) {
+            OpRequest::SetColumns { .. } => {
+                ops::set_columns(
+                    &store,
+                    &["altered".into()],
+                    Expect::Hash(s.shared.config_hash),
+                    "outside",
+                )
+                .unwrap();
+            }
+            OpRequest::Update { id, expect, .. } => {
+                ops::update_item(
+                    &store,
+                    id,
+                    ops::ItemPatch {
+                        title: Some("outside".into()),
+                        ..Default::default()
+                    },
+                    *expect,
+                    "outside",
+                )
+                .unwrap();
+            }
+            other => panic!("{other:?}"),
+        }
+        reload(&mut s, &store);
+        let before = store.preview_snapshot().unwrap();
+        for e in &submitted {
+            let done = app::perform(&store, "fixture", &e[0]).unwrap();
+            assert!(matches!(&done,Msg::OpDone(d) if d.result.as_ref().unwrap_err().stale));
+            assert!(app::update(&mut s, done).is_empty());
+            assert_eq!(s.prompt, active);
+        }
+        assert!(key(&mut s, "Esc").is_empty());
+        for (text, original) in ["first draft", "second draft"].into_iter().zip(submitted) {
+            assert!(
+                matches!(&s.prompt.as_ref().unwrap().kind,PromptKind::Line{text:t,..} if t==text)
+            );
+            let e = key(&mut s, "Enter");
+            assert_eq!(e, original);
+        }
+        assert!(s.prompt.is_none());
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+    }
+}
+
+#[test]
+fn first_visible_column_keeps_its_card_when_unsorted_appears() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    let unlabelled = "01M8RQKXBG0000000000000006".parse().unwrap();
+    ops::set_labels(
+        &store,
+        &unlabelled,
+        &["doing".into()],
+        &[],
+        Expect::Any,
+        "outside",
+    )
+    .unwrap();
+    reload(&mut s, &store);
+    board(&mut s, &[]);
+    assert!(app::render_to_string(&s, 40, 12).contains("Board · todo"));
+    let original = [Effect::Copy("noted:01M8RQKTDR0000000000000003".into())];
+    ops::set_labels(
+        &store,
+        &unlabelled,
+        &[],
+        &["doing".into()],
+        Expect::Any,
+        "outside",
+    )
+    .unwrap();
+    reload(&mut s, &store);
+    assert!(app::render_to_string(&s, 40, 12).contains("Board · todo"));
+    assert_eq!(key(&mut s, "y"), original);
+    let e = key(&mut s, "Enter");
+    let [Effect::LoadItem(id)] = e.as_slice() else {
+        panic!()
+    };
+    assert_eq!(original, [Effect::Copy(format!("noted:{id}"))]);
+}
+
+#[test]
+fn restoring_a_removed_column_keeps_the_chosen_fallback_card() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    board(&mut s, &["l", "l", "C"]);
+    let names = s.shared.config.board.columns.clone();
+    let hash = s.shared.config_hash;
+    ops::set_columns(
+        &store,
+        &["done".into(), "todo".into(), "blocked".into()],
+        Expect::Hash(hash),
+        "outside",
+    )
+    .unwrap();
+    reload(&mut s, &store);
+    assert!(app::render_to_string(&s, 80, 24).contains("Board · Unsorted"));
+    let e = reply(&mut s, Answer::Text("#abcdef".into()));
+    assert!(
+        matches!(request(&e),OpRequest::DefineLabel{name,expect,..} if name=="doing"&&*expect==Expect::Hash(hash))
+    );
+    apply(&mut s, &store, &e, &[], Some("changed"));
+    key(&mut s, "Esc");
+    key(&mut s, "j");
+    let original = key(&mut s, "y");
+    ops::set_columns(
+        &store,
+        &names,
+        Expect::Hash(s.shared.config_hash),
+        "outside",
+    )
+    .unwrap();
+    reload(&mut s, &store);
+    assert!(app::render_to_string(&s, 40, 12).contains("Board · Unsorted"));
+    assert_eq!(key(&mut s, "y"), original);
+}

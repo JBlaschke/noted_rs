@@ -713,3 +713,58 @@ pub fn draw(s: &State, f: &mut Frame, area: Rect) {
     }
     f.render_widget(Paragraph::new(hidden.join(" ")).style(theme.dim()), footer)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_jobs_that_mutate_the_store_invalidate_a_move() {
+        let id = "01M8RQKSEG0000000000000002".parse().unwrap();
+        let hash = Hash::of(b"item");
+        let origin = Origin {
+            column: Some("doing".into()),
+            rank: None,
+        };
+        let notice = Message::info("moved to blocked · U undo");
+        let conflict = |action| Job::Conflict {
+            id: "conflict".into(),
+            action,
+        };
+        for (job, writes) in [
+            (Job::Status, false),
+            (conflict(ConflictAction::Show), false),
+            (Job::OpenBlob { request: 1, hash }, false),
+            (Job::SaveBlob(hash, "copy".into()), false),
+            (conflict(ConflictAction::Restore), true),
+            (conflict(ConflictAction::Drop), true),
+            (Job::Sync, true),
+            (
+                Job::Archive {
+                    id,
+                    resource: "sample".into(),
+                    expect: Expect::Hash(hash),
+                },
+                true,
+            ),
+        ] {
+            let mut board = BoardState {
+                undo: Some(Receipt {
+                    id,
+                    hash,
+                    origin: origin.clone(),
+                    notice: notice.clone(),
+                }),
+                ..Default::default()
+            };
+            let effect = Effect::Job(job);
+            let mut message = Some(notice.clone());
+            board.observe_effect(&effect, &mut message);
+            assert_eq!(board.undo.is_none(), writes);
+            assert_eq!(message.is_none(), writes);
+            board.moving = Some(Moving::Eligible(origin.clone()));
+            board.observe_effect(&effect, &mut None);
+            assert_eq!(matches!(board.moving, Some(Moving::Superseded)), writes);
+        }
+    }
+}
