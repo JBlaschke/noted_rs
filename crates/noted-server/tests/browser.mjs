@@ -1068,7 +1068,7 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').catch(() => 0)
       const bad = collect();
       for (const page of [...plainPages, ...editorPages]) {
         await t.go(page);
-        if (page.includes('/edit') || page.includes('/new') || page.includes('/text') || page.includes('/note') || page.includes('/workflows/')) await waitForEditor(t).catch(() => {});
+        if (page.includes('/edit') || page.includes('/new') || page.includes('/text') || page.includes('/note') || page.includes('/workflows/')) await waitForEditor(t);
         await openAllDisclosures(t);
         await t.frames();
         const m = await t.js(measureOverflow);
@@ -1868,8 +1868,9 @@ await check('board.move-to-live-update-and-stale-form', async () => {
   await a.reveal(card(T4));
   await a.click(`${card(T4)}.querySelector('details[data-protect-open] > summary')`);
   await a.until(`${card(T4)}.querySelector('details[data-protect-open]').open`);
+  const hashShown = await a.js(`${card(T4)}.dataset.hash`);
   await moveTo(b, T4, first);
-  await a.until(`${qa('[data-column]')}.length > 0 && (${card(T4)}?.dataset.hash !== ${j(await a.js(`${card(T4)}.dataset.hash`))} || ${card(T4)}?.closest('[data-column]')?.dataset.column === ${j(first)})`, 'the live refresh reaches A').catch(() => {});
+  await a.until(`/changed elsewhere/.test(${q('[data-message]')}?.textContent ?? '') || !!${card(T4)} && (${card(T4)}.dataset.hash !== ${j(hashShown)} || ${card(T4)}.closest('[data-column]')?.dataset.column === ${j(first)} || ${card(T4)}.closest('details[data-closed]')?.dataset.closed === ${j(first)})`, 'the live refresh reaches A');
   // The open form is kept; whatever A submits is judged against the version it showed.
   const open = await a.js(`${card(T4)}?.querySelector('details[data-protect-open]')?.open`);
   bad.ok(open, 'A keeps its open "Move to" form across a live refresh');
@@ -1952,7 +1953,7 @@ for (const [width, touch] of [[1280, false], [390, true]]) {
     const before = await ticked(a, 's20001');
     const labelBefore = await trackerLabel(a, 's20001');
     await tick(b, 's20001');
-    await eventually(async () => (await ticked(b, 's20001')) !== before, 'tab B shows its own tick').catch(() => {});
+    await eventually(async () => (await ticked(b, 's20001')) !== before, 'tab B shows its own tick');
     const bad = collect();
     await a.until(`${quickBox('s20001')}.getAttribute('aria-checked') !== ${j(before)}`, 'the summary of the ticked stage follows live').catch(() => {});
     bad.ok((await ticked(a, 's20001')) !== before, `the summary's checkbox follows (was ${before}, is ${await ticked(a, 's20001')})`);
@@ -2007,8 +2008,9 @@ await check('item.second-refusal.return-focuses-the-original-control.next-submis
   await a.js(`window.__same = 'kept'`);
   await openStageOptions(a, 's20002');
   await choose(a, statusSelect('s20002'), 'Blocked');
+  const tickedBefore = await ticked(a, 's20001');
   await tick(b, 's20001');
-  await eventually(async () => (await ticked(a, 's20001')) !== null, 'live').catch(() => {});
+  await a.until(`${quickBox('s20001')}.getAttribute('aria-checked') !== ${j(tickedBefore)}`, 'tab A shows the tick made in tab B (the live refresh has reached it)');
   await a.click(setStatusButton('s20002'));
   const bad = collect();
   await a.until(`!!${comparison}`, 'the first refusal opens the comparison');
@@ -2017,7 +2019,7 @@ await check('item.second-refusal.return-focuses-the-original-control.next-submis
   // A second writer, then Apply: refused again, the same comparison.
   await tick(b, 's20001');
   await a.click(`${comparison}.querySelector('form[data-unsaved] button')`);
-  await a.until(`/changed|compare/.test(${q('[data-message]')}.textContent) && !${comparison}.hasAttribute('aria-busy')`, 'the second refusal is shown').catch(() => {});
+  await a.until(`/changed|compare/.test(${q('[data-message]')}.textContent) && !${comparison}.hasAttribute('aria-busy')`, 'the second refusal is shown');
   bad.eq(await a.js(`${qa('[data-comparison]')}.length`), 1, 'one comparison after a second refusal');
   // Return: the link back to the open forms.
   const back = `${comparison}.querySelector('a[href^="#stage-"]')`;
@@ -2028,7 +2030,7 @@ await check('item.second-refusal.return-focuses-the-original-control.next-submis
     bad.ok(await a.js(`document.activeElement === ${setStatusButton('s20002')}`), 'Return focuses the control that opened the comparison (Set status)');
     // Its next submission stays enhanced: no navigation, and the comparison comes again.
     await a.key('Enter');
-    await a.until(`!!${comparison}`, 'the next submission stays enhanced and is refused again').catch(() => {});
+    await a.until(`!!${comparison}`, 'the next submission stays enhanced and is refused again');
     bad.eq(await a.js(`window.__same`), 'kept', 'the next submission did not navigate');
   }
   bad.done();
@@ -3538,21 +3540,20 @@ const exHard = async (t, command) => { await t.type(command); await t.key('Enter
 const exSoft = async (t, command) => { await softType(t, command); await softKey(t, '\n'); };
 const findThenEscape = enter => async t => {
   await t.chord('f', COMMAND);
-  await t.until(`!!${cmRoot(0)}?.querySelector('.cm-search')`, 'the search panel opens', 2000).catch(() => {});
+  await t.until(`!!${cmRoot(0)}?.querySelector('.cm-search')`, 'the search panel opens', 2000);
   if (enter) await t.key('Enter');
   await t.key('Escape');
 };
 const SUBSTITUTED = CSP_BASE.replace('one', 'ONE');
 const SUBSTITUTED_ALL = CSP_BASE.replace(/e/g, 'E');
-// Measured on the unrepaired editor: after :%s the caret stands on the last substituted match (the last character here), not on
-// the first non-blank of the last line as in Vim; the check pins the focus, so it takes the package's caret.
+// After :%s the caret is not decided here (the package leaves it on the last match): the cell goes to gg0 before it probes with x.
 const FOCUS_CELLS = {
   'hard.ex-s': {run: t => exHard(t, ':s/one/ONE/'), want: SUBSTITUTED, caret: 0},
-  'hard.ex-percent-s-g': {run: t => exHard(t, ':%s/e/E/g'), want: SUBSTITUTED_ALL, caret: SUBSTITUTED_ALL.length - 1},
+  'hard.ex-percent-s-g': {run: t => exHard(t, ':%s/e/E/g'), want: SUBSTITUTED_ALL, caret: 0, home: true},
   'hard.find-then-escape': {run: findThenEscape(false), want: CSP_BASE, caret: 4, find: true},
   'hard.find-enter-escape': {run: findThenEscape(true), want: CSP_BASE, caret: 4, find: true},
   'soft.ex-s': {run: t => exSoft(t, ':s/one/ONE/'), want: SUBSTITUTED, caret: 0},
-  'soft.ex-percent-s-g': {run: t => exSoft(t, ':%s/e/E/g'), want: SUBSTITUTED_ALL, caret: SUBSTITUTED_ALL.length - 1},
+  'soft.ex-percent-s-g': {run: t => exSoft(t, ':%s/e/E/g'), want: SUBSTITUTED_ALL, caret: 0, home: true},
 };
 for (const [width, touch] of vimVariants) {
   const suffix = suffixOf(width, touch);
@@ -3574,8 +3575,9 @@ for (const [width, touch] of vimVariants) {
         bad.eq(state, {host: true, content: true}, `the editor's content has the focus after the prompt closed (the active element is ${where})`);
         if (spec.find) bad.ok(!(await searchOpen(t)), 'the search panel is closed');
         bad.eq(await formText(t), spec.want, 'the form after the prompt');
+        if (spec.home) { await t.type('gg0'); await t.frames(); }
         await t.type('x'); await t.frames();
-        bad.eq(await formText(t), dropAt(spec.want, spec.caret), 'the form after one x: the character under the caret is deleted');
+        bad.eq(await formText(t), dropAt(spec.want, spec.caret), `the form after ${spec.home ? 'gg0 and ' : ''}one x: the character under the caret is deleted`);
         await t.type('u'); await t.frames();
         bad.eq(await formText(t), spec.want, 'one u undoes the x and nothing else');
         bad.eq(await noise(t, {base}), [], 'security policy violations and console errors');
@@ -3587,54 +3589,73 @@ for (const [width, touch] of vimVariants) {
 }
 
 // ---- 2. a dead key is a key, not a composition
-// The CDP calls, as macOS gives them for a dead key: rawKeyDown key "Dead" with keyCode 229; Input.imeSetComposition with the
-// accent; keyUp "Dead" 229. The next key commits: rawKeyDown of that key with keyCode 229, Input.insertText with the committed
-// text (the accent itself after a space, the composed letter where one exists), keyUp 229. After a letter that does not
-// combine, the letter then arrives as an ordinary key (t.type). Chromium only; no real layout is involved.
+// Two models of the committing key, both from the same CDP calls up to it: rawKeyDown key "Dead" with keyCode 229 and the key's
+// code (Shift for ~ and ^); Input.imeSetComposition with the accent; keyUp "Dead" 229. Then the key that commits:
+//   keyed:   rawKeyDown with the key itself (' ' or the letter), keyCode 229; Input.insertText with the committed text; keyUp 229.
+//   process: rawKeyDown with key "Process", keyCode 229; Input.insertText with the committed text; keyUp "Process" 229.
+// The models give different texts on one build and neither is checked against a real layout, so no cell outside Insert mode
+// asserts an exact text, a caret or an x: it asserts that the dead key did not start Insert mode, that the key acted (the
+// Normal-mode ~ cells: the character at offset 4 is toggled), the noise and the store, and prints what the build did.
 const DEAD = {'~': {code: 'Backquote', mods: 8}, '`': {code: 'Backquote', mods: 0}, '^': {code: 'Digit6', mods: 8}};
-async function deadKey(t, accent, next, composed) {
+async function deadKey(t, model, accent, next, composed) {
   const {code, mods} = DEAD[accent];
   await t.send('Input.dispatchKeyEvent', {type: 'rawKeyDown', key: 'Dead', code, windowsVirtualKeyCode: 229, modifiers: mods});
   await t.send('Input.imeSetComposition', {text: accent, selectionStart: 1, selectionEnd: 1});
   await t.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Dead', code, windowsVirtualKeyCode: 229, modifiers: mods});
-  const nextCode = next === ' ' ? 'Space' : `Key${next.toUpperCase()}`;
-  await t.send('Input.dispatchKeyEvent', {type: 'rawKeyDown', key: next, code: nextCode, windowsVirtualKeyCode: 229});
+  const key = model === 'process' ? 'Process' : next;
+  const keyCode = model === 'process' ? '' : next === ' ' ? 'Space' : `Key${next.toUpperCase()}`;
+  await t.send('Input.dispatchKeyEvent', {type: 'rawKeyDown', key, code: keyCode, windowsVirtualKeyCode: 229});
   await t.insert(composed ?? accent);
-  await t.send('Input.dispatchKeyEvent', {type: 'keyUp', key: next, code: nextCode, windowsVirtualKeyCode: 229});
-  if (!composed && next !== ' ') await t.type(next);
+  await t.send('Input.dispatchKeyEvent', {type: 'keyUp', key, code: keyCode, windowsVirtualKeyCode: 229});
 }
 const DEAD_CELLS = [
-  {name: 'tilde-then-space.normal-mode', sel: 'col4', run: t => deadKey(t, '~', ' '), want: CSP_BASE.replace('two', 'Two'), caret: 5},
-  {name: 'tilde-then-space.visual-selection', sel: 'v-within', run: t => deadKey(t, '~', ' '), want: CSP_BASE.replace('two', 'TWo'), caret: 4},
-  {name: 'backtick-then-a.jumps-to-the-mark', sel: 'col4', run: async t => { await t.type('maG'); await deadKey(t, '`', 'a'); }, want: CSP_BASE, caret: 4},
-  {name: 'circumflex-then-space.moves-to-the-first-non-blank', sel: 'col4', run: t => deadKey(t, '^', ' '), want: CSP_BASE, caret: 0},
-  {name: 'control.insert-mode-composes-circumflex-e', sel: 'col4', run: async t => { await t.type('i'); await deadKey(t, '^', 'e', 'ê'); }, want: CSP_BASE.slice(0, 4) + 'ê' + CSP_BASE.slice(4), mode: '--INSERT--'},
+  {name: 'tilde-then-space.normal-mode', sel: 'col4', accent: '~', toggled: true},
+  {name: 'tilde-then-space.visual-selection', sel: 'v-within', accent: '~'},
+  {name: 'circumflex-then-space.normal-mode', sel: 'col4', accent: '^'},
+  {name: 'backtick-then-space.normal-mode', sel: 'col4', accent: '`'},
 ];
 for (const [width, touch] of vimVariants) {
   const suffix = suffixOf(width, touch);
   let tab = null;
   try {
-    for (const cell of DEAD_CELLS) {
-      const name = `vim-dead-key.${cell.name}.${suffix}`;
-      if (only && !only.test(name)) continue;
+    for (const model of ['keyed', 'process']) {
+      for (const cell of DEAD_CELLS) {
+        const name = `vim-dead-key.${cell.name}.${model}.${suffix}`;
+        if (only && !only.test(name)) continue;
+        tab ??= await vimTab(width, touch);
+        await check(name, async () => {
+          const t = tab;
+          const {id, base} = await openNote(t);
+          await focusEditor(t, 0, {insert: false});
+          await selectVim(t, cell.sel);
+          await deadKey(t, model, cell.accent, ' ');
+          await t.frames();
+          const mode = await panelOf(t), shown = await formText(t);
+          console.log(`NOTE vim-dead-key ${cell.name} ${model} ${suffix}: text ${j(shown)}, mode ${j(mode)}`);
+          const bad = collect();
+          bad.ok(mode !== '--INSERT--', `the dead key's composition did not start Insert mode (the mode shown is ${j(mode)})`);
+          if (cell.toggled) bad.eq(shown[4], 'T', `the key acted: the character the caret stood on (offset 4) is toggled (the form shows ${j(shown)})`);
+          bad.eq(await noise(t, {base}), [], 'security policy violations and console errors');
+          bad.eq(await saveNote(t, id), shown, 'the stored text equals the form');
+          bad.done();
+        });
+      }
+      const control = `vim-dead-key.control.insert-mode-composes-circumflex-e.${model}.${suffix}`;
+      if (only && !only.test(control)) continue;
       tab ??= await vimTab(width, touch);
-      await check(name, async () => {
+      await check(control, async () => {
         const t = tab;
         const {id, base} = await openNote(t);
         await focusEditor(t, 0, {insert: false});
-        await selectVim(t, cell.sel);
-        await cell.run(t);
+        await selectVim(t, 'col4');
+        await t.type('i');
+        await deadKey(t, model, '^', 'e', 'ê');
         await t.frames();
         const bad = collect();
-        bad.eq(await panelOf(t), cell.mode ?? '--NORMAL--', 'the mode shown afterwards');
-        bad.eq(await formText(t), cell.want, 'the form: the dead key is a key, nothing it names is stored');
-        if (cell.caret !== undefined) {
-          await t.type('x'); await t.frames();
-          bad.eq(await formText(t), dropAt(cell.want, cell.caret), 'the form after one x: the caret is where the key left it');
-        }
-        const shown = await formText(t);
+        bad.eq(await panelOf(t), '--INSERT--', 'the mode shown afterwards');
+        bad.eq(await formText(t), CSP_BASE.slice(0, 4) + 'ê' + CSP_BASE.slice(4), 'the form: ^ then e composes ê');
         bad.eq(await noise(t, {base}), [], 'security policy violations and console errors');
-        bad.eq(await saveNote(t, id), shown, 'the stored text equals the form');
+        bad.eq(await saveNote(t, id), CSP_BASE.slice(0, 4) + 'ê' + CSP_BASE.slice(4), 'the stored text');
         bad.done();
       });
     }
