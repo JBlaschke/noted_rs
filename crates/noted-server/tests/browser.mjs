@@ -618,8 +618,11 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
   listeners.set(sessionId, (method, p) => {
     if (method === 'Network.requestWillBeSent') {
       const u = new URL(p.request.url);
-      requests.push({method: p.request.method, path: u.pathname + u.search, body: p.request.postData, id: p.requestId, type: p.type, at: Date.now()});
+      const before = requests.findLast(r => r.id === p.requestId);
+      if (before && p.redirectResponse) before.status = p.redirectResponse.status;
+      requests.push({method: p.request.method, path: u.pathname + u.search, url: p.request.url, body: p.request.postData, id: p.requestId, type: p.type, at: Date.now()});
     }
+    if (method === 'Network.responseReceived') { const r = requests.findLast(x => x.id === p.requestId); if (r) r.status = p.response.status; }
     if (method === 'Fetch.requestPaused') paused.push(p);
     if (method === 'Input.dragIntercepted') dragData = p.data;
     if (method === 'Runtime.exceptionThrown') problems.push({kind: 'exception', text: p.exceptionDetails?.exception?.description || p.exceptionDetails?.text});
@@ -670,13 +673,33 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
     await send('Emulation.setDeviceMetricsOverride', {width: o.width ?? t.width, height: o.height ?? t.height, deviceScaleFactor: 1, mobile: t.touch});
     if (o.width) t.width = o.width;
   };
+  // Diagnosis for a status that is not the expected one, empty when it is: the last navigation with its redirects
+  // (method, URL, status), the start of the body of the last answer and of the text the page shows, and the posted
+  // form fields (name and the JSON of the value, at most 500 characters each). It changes no assertion.
+  t.diagnose = async want => {
+    try {
+      if (await t.status() === want) return '';
+      const last = requests.findLast(r => r.type === 'Document');
+      const docs = last ? requests.filter(r => r.id === last.id) : [];
+      const flat = s => String(s).replace(/\s+/g, ' ').trim().slice(0, 300);
+      const body = last ? await send('Network.getResponseBody', {requestId: last.id}).then(r => flat(r.base64Encoded ? '(binary)' : r.body), e => `(unavailable: ${String(e).slice(0, 60)})`) : '(no document request)';
+      const text = await t.js(`document.body ? document.body.innerText : ''`).then(flat, () => '(unreadable)');
+      const post = docs.find(r => r.method !== 'GET');
+      let fields = '';
+      if (post) {
+        const raw = post.body ?? await send('Network.getRequestPostData', {requestId: post.id}).then(r => r.postData, () => undefined);
+        fields = raw === undefined ? ' fields: (not available)' : ` fields: ${[...new URLSearchParams(raw)].map(([k, v]) => `${k}=${j(v).slice(0, 500)}`).join(' ')}`;
+      }
+      return ` [expected status ${want}, seen ${await t.status()}; requests: ${docs.map(r => `${r.method} ${r.url} -> ${r.status ?? 'no answer'}`).join('; ')}; response body: ${j(body)}; page text: ${j(text)};${fields}]`;
+    } catch (e) { return ` [no diagnosis: ${String(e).slice(0, 100)}]`; }
+  };
   t.go = async (path, expectStatus = 200) => {
     const nav = await send('Page.navigate', {url: origin + path});
     assert.ok(!nav.errorText, `${origin}${path}: ${nav.errorText}`);
     // With expectStatus 0 the page is not waited for: an asset is held back on purpose.
     await t.until(expectStatus === 0 ? `location.pathname === ${j(path.split('?')[0])} && document.readyState !== 'loading'`
       : `document.readyState === 'complete' && location.href !== 'about:blank'`, `load of ${path}`);
-    if (expectStatus) assert.equal(await t.status(), expectStatus, `status of ${path}`);
+    if (expectStatus) assert.equal(await t.status(), expectStatus, `status of ${path}${await t.diagnose(expectStatus)}`);
   };
   // The browser's own Back: one step in the tab's history.
   t.back = async () => {
@@ -689,7 +712,7 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
     const old = await t.js('performance.timeOrigin');
     await trigger();
     await t.until(`performance.timeOrigin !== ${old} && document.readyState === 'complete'`, `${what}: a new document`);
-    if (expectStatus) assert.equal(await t.status(), expectStatus, `${what}: status`);
+    if (expectStatus) assert.equal(await t.status(), expectStatus, `${what}: status${await t.diagnose(expectStatus)}`);
   };
   t.csp = async () => {
     const reports = await t.js('window.__csp ?? []').catch(() => []);
@@ -1197,10 +1220,11 @@ for (const touch of [false, true]) {
     await t.go(`/items/${id}/edit`);
     await t.until(mounted(), 'a kept "on" wins on a coarse pointer too');
     await focusEditor(t);
+    const beforeKept = await pageValue(t);
     await t.type('kept');
     await t.click(switchBtn('Editor'));
     await t.until(`!${mounted()} && ${switchBtn('Editor')}.getAttribute('aria-pressed') === 'false'`);
-    bad.ok((await pageValue(t)).includes('kept'), 'the textarea shows the text after the editor is turned off');
+    bad.eq((await pageValue(t)).replace('kept', ''), beforeKept, 'the textarea shows the text after the editor is turned off: what it held, with "kept" typed in once and nothing else changed');
     bad.done();
   });
 }
@@ -1320,7 +1344,7 @@ await check('vim.q.refused-on-a-409-page.then-q!-leaves', async () => {
   const bad = collect();
   const panel = await a.js(vimPanel());
   bad.ok(/unsaved changes/.test(panel), `:q on the 409 page says "unsaved changes"; it says ${j(panel)}`);
-  bad.eq(await a.status(), 409, 'still on the 409 page');
+  bad.eq(await a.status(), 409, 'still on the 409 page' + await a.diagnose(409));
   bad.ok(await a.js(`!!document.querySelector('form[data-unsaved]')`), 'the form carries data-unsaved');
   bad.eq(await a.js(`${textareaOf()}.value`), 'Typed in A', 'the typed text is shown again');
   await a.submitted(() => ex(a, ':q!'), ':q!', 200);
@@ -1374,6 +1398,7 @@ for (const again of [false, true]) {
       await t.until(mounted(0), 'editor 1 on again');
     }
     const word = again ? 'Zeta' : 'Alpha';
+    const [first0, second0] = [await t.js(`${textareaOf(0)}.value`), await t.js(`${textareaOf(1)}.value`)];
     await focusEditor(t, 0); await t.type(` ${word}1`);
     await focusEditor(t, 1, {insert: false});
     await ex(t, ':q');
@@ -1389,7 +1414,7 @@ for (const again of [false, true]) {
     bad.eq(posts.length, 1, 'POSTs of one :w');
     const form = new URLSearchParams(posts[0]?.body ?? '');
     const descriptions = form.getAll('stage_description');
-    bad.ok(descriptions[0]?.includes(`${word}1`) && descriptions[1]?.includes(`${word}2`), `the POST carries both texts: ${j(descriptions)}`);
+    bad.eq([descriptions[0]?.replace(` ${word}1`, ''), descriptions[1]?.replace(`${word}2`, '')], [first0, second0], `the POST carries both texts, each as it was with only the typed words added: ${j(descriptions)}`);
     const toml = await readFileOf('editor', 'workflows/onboarding.toml');
     bad.ok(toml.includes(`${word}1`) && toml.includes(`${word}2`), 'the stored workflow holds both texts');
     bad.done();
@@ -1474,9 +1499,9 @@ for (const [width, touch] of [[1280, false], [390, true]]) {
     await t.until(`${q('[data-editor-preview]')}?.textContent.trim().length > 0 && !${q('[data-editor-preview]')}.hidden`, 'the preview shows the note');
     const bad = collect();
     const text = await t.js(`${q('[data-editor-preview]')}.textContent`);
-    bad.ok(text.includes('Before\uFFFDafter'), `the preview shows the NUL's replacement character; it shows ${j(text)}`);
+    bad.eq(text.trim(), 'Before\uFFFDafter', "the preview shows the NUL's replacement character and nothing else");
     bad.ok(!text.includes('\\0'), 'the preview does not show the two characters \\0');
-    bad.ok((await t.js(`${textareaOf()}.value`)).includes('Before\\0after'), 'the editor shows the NUL as \\0');
+    bad.eq(await t.js(`${textareaOf()}.value`), 'Before\\0after', 'the editor shows the NUL as \\0');
     const post = t.requests.filter(r => r.method === 'POST' && r.path.startsWith('/preview')).at(-1);
     bad.ok(new URLSearchParams(post?.body ?? '').get('escaped_body') === 'true', `the preview request carries escaped_body=true: ${post?.body?.slice(0, 80)}`);
     bad.done();
@@ -1550,7 +1575,7 @@ await check('preview.late-answer-is-dropped', async () => {
   await t.frames();
   const bad = collect();
   const text = await previewText(t);
-  bad.ok(text.includes('second-version'), 'the preview still shows the last version');
+  bad.eq(text.trim(), 'Plain first-version second-version', 'the preview still shows the last version, exactly');
   bad.ok(!(text.includes('first-version') && !text.includes('second-version')), 'the late answer replaced the preview');
   // A request answered after the switch is turned off is dropped too.
   const rule2 = await t.hold('/preview*', 'Response');
@@ -1562,7 +1587,7 @@ await check('preview.late-answer-is-dropped', async () => {
   await t.unhold(rule2);
   await t.frames();
   bad.ok(await t.js(`${previewBox}.hidden`), 'the region is hidden with the preview off');
-  bad.ok(!(await previewText(t)).includes('third-version'), 'an answer that came after the switch was turned off shows');
+  bad.eq((await previewText(t)).trim(), 'Plain first-version second-version', 'an answer that came after the switch was turned off shows: the preview text is still the second version, exactly');
   bad.done();
 });
 await check('preview.failed-request-keeps-the-last-and-says-so', async () => {
@@ -1798,7 +1823,7 @@ await check('board.closed-half-opened-stays-open-after-refresh-and-reload', asyn
   await boardTab(a);
   bad.ok(await a.js(`${closedHalf(column)}?.open`), 'the closed half stays open after a reload of the same tab');
   const stored = await a.js(`sessionStorage.getItem('noted.board.closed')`);
-  bad.ok(stored && stored.includes(column), `sessionStorage "noted.board.closed" names the column: ${j(stored)}`);
+  bad.eq(stored, JSON.stringify([column]), 'sessionStorage "noted.board.closed" is the list of the one column opened in this tab');
   // A new tab does not share it.
   const c = await openTab({origin: origins.board, width: 1280, label: 'closed C'});
   await boardTab(c);
@@ -1890,10 +1915,15 @@ async function openStageOptions(t, id) {
   await t.click(optionsSummary(id));
   await t.until(`${optionsOf(id)}.open`, `Options of ${id} opened`);
 }
+// The Name field after a draft: what it held, then the typed text at its end (End was pressed).
+const draftValues = new Map();
+const draftOf = (t, id) => draftValues.get(`${t.targetId}/${id}`);
 async function typeDraft(t, id, text) {
   await t.click(renameField(id));
+  const original = await t.js(`${renameField(id)}.value`);
   await t.key('End');
   await t.type(text);
+  draftValues.set(`${t.targetId}/${id}`, original + text);
   await t.until(`${renameField(id)}.value.endsWith(${j(text)})`, 'the draft is in the Name field');
 }
 // A checkbox is ticked by a real click or by the keyboard (Space) with the focus reached by Tab.
@@ -1928,17 +1958,17 @@ for (const [width, touch] of [[1280, false], [390, true]]) {
     bad.ok((await ticked(a, 's20001')) !== before, `the summary's checkbox follows (was ${before}, is ${await ticked(a, 's20001')})`);
     bad.ok((await trackerLabel(a, 's20001')) !== labelBefore, `the tracker follows (was ${labelBefore}, is ${await trackerLabel(a, 's20001')})`);
     bad.ok(await a.js(`${optionsOf('s20002')}.open`), 'the open Options stays open');
-    bad.ok((await a.js(`${renameField('s20002')}.value`)).endsWith('draft-text'), 'the open form keeps its text');
+    bad.eq(await a.js(`${renameField('s20002')}.value`), draftOf(a, 's20002'), 'the open form keeps its text');
     bad.eq(await revisionOf(a, optionsOf('s20002')), hashName, 'the open form keeps the version it was opened with');
     bad.ok(/changed elsewhere/.test(await messageText(a)), `the status says "changed elsewhere": ${j(await messageText(a))}`);
     // Submitted, the form gets the 409 of its original hash with the typed text.
     await a.submitted(() => a.click(buttonIn(optionsOf('s20002'), 'action', 'rename')), 'Save name', 409);
-    bad.ok((await a.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`)).endsWith('draft-text'), 'the 409 page shows the typed text');
+    bad.eq(await a.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`), draftOf(a, 's20002'), 'the 409 page shows the typed text');
     // Another change elsewhere does not replace this page and the status says so.
     await tick(b, 's20001');
     await a.until(`/changed elsewhere/.test(${q('[data-message]')}?.textContent ?? '')`, 'the 409 page says "changed elsewhere"').catch(() => {});
     bad.ok(await a.js(`!!${q('form[data-unsaved]')}`), 'the 409 page is not replaced');
-    bad.ok((await a.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`)).endsWith('draft-text'), 'the typed text is still shown');
+    bad.eq(await a.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`), draftOf(a, 's20002'), 'the typed text is still shown');
     bad.ok(/changed elsewhere/.test(await messageText(a)), `the 409 page says "changed elsewhere": ${j(await messageText(a))}`);
     bad.done();
   });
@@ -1961,12 +1991,12 @@ for (const [width, touch] of [[1280, false], [390, true]]) {
     bad.ok((await trackerLabel(t, 's20001')) !== labelBefore, 'the tracker follows');
     bad.ok((await t.js(`${statusSelect('s20001')}?.value`)) !== other, 'the stage form without a draft follows (its status select)');
     bad.ok(await t.js(`${optionsOf('s20002')}.open`), 'the open form is kept open');
-    bad.ok((await t.js(`${renameField('s20002')}.value`)).endsWith('ack-draft'), 'the open form keeps its text');
+    bad.eq(await t.js(`${renameField('s20002')}.value`), draftOf(t, 's20002'), 'the open form keeps its text');
     bad.eq(await revisionOf(t, optionsOf('s20002')), hashName, 'the open form keeps its original version');
     const message = await messageText(t);
     bad.ok(/stage saved/.test(message), `the status says the stage was saved: ${j(message)}`);
     await t.submitted(() => t.click(buttonIn(optionsOf('s20002'), 'action', 'rename')), 'Save name', 409);
-    bad.ok((await t.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`)).endsWith('ack-draft'), 'the form, submitted, gets the 409 of its original hash with its text');
+    bad.eq(await t.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`), draftOf(t, 's20002'), 'the form, submitted, gets the 409 of its original hash with its text');
     bad.done();
   });
 }
@@ -2022,7 +2052,7 @@ for (const keyboard of [true, false]) {
     const active = await a.js(`(() => { const e = document.activeElement; return {box: e === ${quickBox('s20001')}, tag: e.tagName, label: e.getAttribute('aria-label'), message: e === ${q('[data-message]')}}; })()`);
     bad.ok(active.box, `after Apply the focus is on the replaced quick checkbox (the focus is on ${j(active)})`);
     bad.eq(await revisionOf(a, optionsOf('s20002')), sibling, 'the sibling draft keeps its original hash');
-    bad.ok((await a.js(`${renameField('s20002')}.value`)).endsWith('sibling'), 'the sibling draft keeps its text');
+    bad.eq(await a.js(`${renameField('s20002')}.value`), draftOf(a, 's20002'), 'the sibling draft keeps its text');
     bad.done();
   });
 }
@@ -2072,7 +2102,7 @@ await check('item.tracker-links.add-follow-remove-elsewhere', async () => {
   await a.until(`${qa('[data-tracker] a[href]')}.some(x => /renamed/.test(x.getAttribute('aria-label') ?? '') || /renamed/.test(x.textContent))`, 'the link names follow the new title').catch(() => {});
   const names = await a.js(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.map(x => (x.getAttribute('aria-label') ?? '') + '|' + x.textContent.trim())`);
   bad.ok(names.length >= 2 && names.every(n => /renamed/.test(n)), `the graph node and the link list follow the title: ${j(names)}`);
-  bad.ok((await a.js(`${renameField('s60001')}.value`)).endsWith('keep'), 'the draft survives');
+  bad.eq(await a.js(`${renameField('s60001')}.value`), draftOf(a, 's60001'), 'the draft survives');
   bad.eq(await revisionOf(a, optionsOf('s60001')), hash, 'the original hash survives');
   // Remove the only link: T4 goes back to the root.
   await chooseParent(b, T4, 'Root');
@@ -2080,7 +2110,7 @@ await check('item.tracker-links.add-follow-remove-elsewhere', async () => {
   bad.eq(await a.js(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.length`), 0, 'the tracker has no link after the removal');
   bad.ok(await a.js(`window.__tracker === ${q('[data-tracker]')}`), 'the data-tracker hook survives the removal');
   bad.ok(await a.js(`window.__anchor === ${q('#child-items')} || !!${q('#child-items')}`), 'the children anchor survives the removal');
-  bad.ok((await a.js(`${renameField('s60001')}.value`)).endsWith('keep'), 'the draft survives the removal');
+  bad.eq(await a.js(`${renameField('s60001')}.value`), draftOf(a, 's60001'), 'the draft survives the removal');
   // The title goes back.
   await b.go(`/items/${T4}/edit`);
   await b.click(q('form[data-draft] input[name=title]'));
@@ -2143,7 +2173,7 @@ await check('resource.card-with-rendered-note-and-a-working-archive-link', async
     bad.eq(href, '/blobs/4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78', 'the archive link names the blob');
     await t.submitted(() => t.click(archive), 'archive link');
     bad.eq(await t.page(), href, 'the link opens the local blob');
-    bad.eq(await t.status(), 200, 'the blob answers 200');
+    bad.eq(await t.status(), 200, 'the blob answers 200' + await t.diagnose(200));
     bad.ok((await t.js(`document.body.innerText.length`)) > 0, 'the blob has content');
   }
   bad.done();
@@ -2229,19 +2259,29 @@ async function backAfterOtherWriter(settle) {
   const now = await readFileOf('editor', `items/${id}.md`);
   return {status, shown, stored, now};
 }
+// A Save of the fresh form that Back shows is an ordinary save (DESIGN.md §5.4: each op sets `updated`). Either the
+// stale draft is refused (409) and the other writer's bytes stay, or it is saved (200) from a form that showed the
+// other writer's fields, and the file then differs from the other writer's in `updated` alone, which is not earlier.
+const notEarlier = (now, stored) => Date.parse(updatedOf(now)) >= Date.parse(updatedOf(stored));
 await check('back.restored-draft-does-not-take-the-new-version', async () => {
   const {status, shown, stored, now} = await backAfterOtherWriter(true);
   const bad = collect();
-  bad.ok(status === 409 || now === stored, `a draft restored by Back, saved after another writer's change, is refused with 409 and the stored item stays (status ${status}; the form showed ${j(shown)}; stored title changed: ${now !== stored}; updated ${updatedOf(stored)} then ${updatedOf(now)})`);
-  bad.ok(now.includes('Changed in B'), "the other writer's title is still stored");
+  const refused = status === 409 && now === stored;
+  const saved = status === 200 && shown === 'Changed in B' && withoutUpdated(now) === withoutUpdated(stored) && notEarlier(now, stored);
+  bad.ok(refused || saved, `a draft restored by Back, saved after another writer's change, is refused with 409 and the stored item stays, or is saved from the form that showed the other writer's fields with only \`updated\` moved forward (status ${status}; the form showed ${j(shown)}; stored title changed: ${withoutUpdated(now) !== withoutUpdated(stored)}; updated ${updatedOf(stored)} then ${updatedOf(now)})`);
+  bad.ok(/^title = "Changed in B"$/m.test(now), "the other writer's title is still stored (the title line is exactly B's)");
+  bad.ok(!now.includes('typed in A'), 'nothing typed in A is stored');
   bad.done();
 });
-await check('back.restored-draft-never-overwrites-the-other-writers-change', async () => {
+// The same without the clock wait: the Save may fall in the second of the other writer's write, where `updated` cannot move.
+await check('back.restored-draft-saved-in-the-same-second-never-overwrites-the-other-writers-change', async () => {
   const {status, shown, stored, now} = await backAfterOtherWriter(false);
   const bad = collect();
   bad.ok(status === 409 || status === 200, `Save after Back is refused with 409 or saved (status ${status})`);
   bad.ok(!now.includes('typed in A'), "the draft typed in A is not stored");
   bad.eq(withoutUpdated(now), withoutUpdated(stored), "every stored field of the other writer's change is as B wrote it (`updated` aside)");
+  if (status === 200) bad.eq(shown, 'Changed in B', "the form after Back showed the other writer's title");
+  bad.ok(status === 409 ? now === stored : notEarlier(now, stored), `\`updated\` is not earlier than the other writer's (${updatedOf(stored)} then ${updatedOf(now)})`);
   bad.done();
 });
 
@@ -2419,7 +2459,7 @@ await check('flow.advance.stale-form-without-javascript', async () => {
   await eventually(async () => (await todoProgress(b, title)) === before + 1, 'the second tab advanced');
   const bad = collect();
   await a.submitted(() => a.click(advanceButton(title)), 'the stale advance');
-  bad.eq(await a.status(), 409, 'the answer to a stale advance');
+  bad.eq(await a.status(), 409, 'the answer to a stale advance' + await a.diagnose(409));
   await todosTab(b, title);
   bad.eq(await todoProgress(b, title), before + 1, 'one advance was applied, not two');
   bad.done();
@@ -2443,7 +2483,7 @@ for (const script of [true, false]) {
       const refresh = script ? await a.next('/board') : null;
       const bad = collect();
       await a.submitted(() => moveTo(a, T3, second), 'the stale move');
-      bad.eq(await a.status(), 409, 'the answer to a stale move');
+      bad.eq(await a.status(), 409, 'the answer to a stale move' + await a.diagnose(409));
       bad.ok(await a.js(`!!${q('[data-board]')}`), 'the answer shows the board');
       if (refresh) await a.pass(refresh).catch(() => {});
       await boardTab(b);
@@ -2532,10 +2572,10 @@ await check('item.sibling-draft.after-only-its-siblings-apply.keeps-its-hash-and
   await t.until(`/stage saved/.test(${q('[data-message]')}?.textContent ?? '')`, 'the status of the sibling was saved').catch(async e => { throw Error(`${e.message}: message ${j(await messageText(t))}, comparison ${await t.js(`!!${comparison}`)}`); });
   const bad = collect();
   bad.eq(await revisionOf(t, optionsOf('s20003')), hash, 'the draft keeps its original hash after its sibling was applied');
-  bad.ok((await t.js(`${renameField('s20003')}.value`)).endsWith('alone-three'), 'the draft keeps its text');
+  bad.eq(await t.js(`${renameField('s20003')}.value`), draftOf(t, 's20003'), 'the draft keeps its text');
   await t.submitted(() => t.click(buttonIn(optionsOf('s20003'), 'action', 'rename')), 'Save name of the draft', 409);
-  bad.eq(await t.status(), 409, 'the draft submitted after only its sibling was applied gets the 409 of its original hash');
-  bad.ok((await t.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`)).endsWith('alone-three'), 'the 409 page shows the typed text');
+  bad.eq(await t.status(), 409, 'the draft submitted after only its sibling was applied gets the 409 of its original hash' + await t.diagnose(409));
+  bad.eq(await t.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`), draftOf(t, 's20003'), 'the 409 page shows the typed text');
   bad.done();
 });
 // §10.3 "Live stage entries": an open control keeps the version it was opened with and, submitted, gets the 409 of that
@@ -2557,8 +2597,8 @@ await check('item.sibling-draft.after-a-second-writer-and-apply.keeps-its-hash-a
   bad.eq(await revisionOf(a, optionsOf('s20003')), drafts.three, 'the sibling draft keeps its original hash after Apply');
   bad.eq(await revisionOf(a, optionsOf('s20002')), drafts.two, 'the other sibling draft keeps its original hash too');
   await a.submitted(() => a.click(buttonIn(optionsOf('s20003'), 'action', 'rename')), 'Save name of the sibling', 409);
-  bad.eq(await a.status(), 409, 'the sibling draft submitted after the Apply gets the 409 of its original hash');
-  bad.ok((await a.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`)).endsWith('sib-three'), 'the 409 page shows the typed text of the sibling draft');
+  bad.eq(await a.status(), 409, 'the sibling draft submitted after the Apply gets the 409 of its original hash' + await a.diagnose(409));
+  bad.eq(await a.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`), draftOf(a, 's20003'), 'the 409 page shows the typed text of the sibling draft');
   bad.done();
 });
 
@@ -2682,8 +2722,9 @@ await check('preview.plain-button-without-javascript.back-after-another-writers-
   bad.ok(fresh || kept, `after Back the form shows fresh fields with the new version, or the draft with the version it showed; it shows ${j(shown)} with ${shownHash === hash ? 'the old' : 'a new'} version`);
   await a.submitted(() => a.click(saveOf(itemForm)), 'Save after Back');
   const status = await a.status(), now = await readFileOf('editor', `items/${id}.md`);
-  bad.ok(now.includes('Changed by the other writer'), "the other writer's title is still stored");
+  bad.ok(/^title = "Changed by the other writer"$/m.test(now), "the other writer's title is still stored (the title line is exactly the other writer's)");
   bad.ok(kept ? status === 409 && now === stored : !now.includes(draft), `a save of the draft against the changed version is refused, not applied (status ${status})`);
+  bad.ok(kept ? now === stored : status === 200 && withoutUpdated(now) === withoutUpdated(stored) && notEarlier(now, stored), `the stored item is the other writer's, exactly, with at most \`updated\` moved forward (status ${status}; updated ${updatedOf(stored)} then ${updatedOf(now)})`);
   bad.done();
 });
 
@@ -2777,14 +2818,16 @@ await check('mount.409-page-rendered-again-mounts-normal-and-takes-no-focus', as
   await b.go(`/items/${id}/edit`);
   await b.click(titleInput); await b.selectAll(); await b.type('Changed by B');
   await b.submitted(() => b.click(saveOf(itemForm)), 'B saves', 200);
-  await a.click(titleInput); await a.key('End'); await a.type(' typed in A');
+  await a.click(titleInput);
+  const titleInA = await a.js(`${titleInput}.value`);
+  await a.key('End'); await a.type(' typed in A');
   await a.submitted(() => a.click(saveOf(itemForm)), 'A saves a stale version', 409);
   await waitForEditor(a);
   const bad = collect();
-  bad.eq(await a.status(), 409, 'the answer is the 409 page');
+  bad.eq(await a.status(), 409, 'the answer is the 409 page' + await a.diagnose(409));
   bad.ok(await a.js(`!!${q('form[data-unsaved]')}`), 'the form is rendered again with data-unsaved');
   bad.ok(!(await a.js(anyEditorFocused)), 'the editor takes no focus');
-  bad.ok((await a.js(`${titleInput}.value`)).endsWith('typed in A'), 'the typed title is shown again');
+  bad.eq(await a.js(`${titleInput}.value`), `${titleInA} typed in A`, 'the typed title is shown again');
   await a.click(cmContent(0));
   await modeKnown(a);
   bad.ok(await a.js(inNormal()), 'the editor mounted in Normal');
@@ -2793,7 +2836,7 @@ await check('mount.409-page-rendered-again-mounts-normal-and-takes-no-focus', as
 
 // ---- the page keeps its place when the editors mount (item edit page and workflow form)
 const topOfField = i => `(() => { const t = ${textareaOf(i)}; const e = t.nextElementSibling && t.hidden !== false && getComputedStyle(t).display === 'none' ? t.nextElementSibling : t; return e.getBoundingClientRect().top; })()`;
-async function scrollCase(t, path, focus, {fieldCount, toEnd = false}) {
+async function scrollCase(t, path, focus, {fieldCount, toEnd = false, mid = false}) {
   await t.go('/board');
   await setPrefs(t, {rich: 'on', vim: 'off', preview: 'off'});
   const rule = await t.hold('/static/editor.js');
@@ -2804,7 +2847,9 @@ async function scrollCase(t, path, focus, {fieldCount, toEnd = false}) {
   else if (typeof focus === 'number') await t.click(textareaOf(focus));
   const range = await t.js(`(() => { const m = document.querySelector('main'); return m.scrollHeight - m.clientHeight; })()`);
   const point = await t.js(`(() => { const r = document.querySelector('main').getBoundingClientRect(); return {x: r.x + 6, y: r.y + 120}; })()`);
-  await t.scroll(point.x, point.y, Math.min(range, 400));
+  // Mid-page: the click may have scrolled the field into view, so the page goes back to the top first.
+  if (mid) { await t.scroll(point.x, point.y, -(range + 80)); await scrollRest(t); }
+  await t.scroll(point.x, point.y, mid ? Math.floor(range / 2) : Math.min(range, 400));
   await t.frames();
   await scrollRest(t);
   // A touch gesture does not end at a fixed place: a short page is scrolled until it is at its end, which is where
@@ -2823,7 +2868,7 @@ async function scrollCase(t, path, focus, {fieldCount, toEnd = false}) {
   await t.frames();
   await scrollRest(t);
   const after = {page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(focus === 'title' ? `${titleInput}.getBoundingClientRect().top` : textareaTop(field))};
-  return {range, before, after};
+  return {range, before, after, rangeAfter: await t.js(`(() => { const m = document.querySelector('main'); return m.scrollHeight - m.clientHeight; })()`)};
 }
 const textareaTop = i => `(() => { const t = ${textareaOf(i)}; const h = t.nextElementSibling; return (getComputedStyle(t).display === 'none' && h ? h : t).getBoundingClientRect().top; })()`;
 const scrollVariants = [[1280, false], [390, true]];
@@ -2835,6 +2880,21 @@ for (const [width, touch] of scrollVariants) {
       const bad = collect();
       bad.ok(range > 10, `the page scrolls (range ${range})`);
       bad.ok(Math.abs(after.page - before.page) <= 1, `the page was scrolled to ${before.page} and is at ${after.page} after the editor mounted`);
+      bad.ok(Math.abs(after.top - before.top) <= 1, `the field was ${before.top} px from the top of the viewport and is ${after.top} px after the mount`);
+      bad.done();
+    });
+  }
+  // Mid-page: a real gesture to about half of the range, the position read after rest as the "before". The end of the page
+  // clamps a shift; here the page can still move.
+  // The item edit page's range is 23 px at 1280 (10 px after the mount): too small for a mid-page position there.
+  if (width < 900) for (const focus of ['title', 0, null]) {
+    await check(`mount.page-scroll-is-kept-when-editors-mount.item-edit-page.mid-page.focus-${focus === null ? 'nowhere' : focus === 'title' ? 'title' : 'editor'}.${width}px.${variant(touch)}`, async () => {
+      const t = await openTab({origin: origins.editor, width, touch, label: 'scroll item edit mid'});
+      const {range, before, after, rangeAfter} = await scrollCase(t, `/items/${T1}/edit`, focus, {fieldCount: 1, mid: true});
+      const bad = collect();
+      bad.ok(range >= 60, `the page scrolls far enough for a mid-page position (range ${range})`);
+      bad.ok(before.page >= 20 && range - before.page >= 20, `the gesture left the page in the middle of its range (at ${before.page} of ${range})`);
+      bad.ok(Math.abs(after.page - before.page) <= 1, `the page was scrolled to ${before.page} (range ${range}) and is at ${after.page} after the editor mounted (range ${rangeAfter})`);
       bad.ok(Math.abs(after.top - before.top) <= 1, `the field was ${before.top} px from the top of the viewport and is ${after.top} px after the mount`);
       bad.done();
     });
@@ -2874,6 +2934,15 @@ for (const [width, touch] of scrollVariants) {
     const on = await read();
     bad.ok(Math.abs(on.page - start.page) <= 1 && Math.abs(on.top - start.top) <= 1, `turned on again: page ${start.page} → ${on.page}, field top ${start.top} → ${on.top}`);
     bad.done();
+  });
+}
+
+// Recorded, not judged: the scroll range of the item edit page before the editor mounts and after, at each width.
+for (const [width, touch] of [[1280, false], [390, true], [320, true]]) {
+  await check(`mount.page-scroll.item-edit-page.range-recorded.${width}px.${variant(touch)}`, async () => {
+    const t = await openTab({origin: origins.editor, width, touch, label: 'scroll range'});
+    const {range, rangeAfter} = await scrollCase(t, `/items/${T1}/edit`, null, {fieldCount: 1, mid: true});
+    console.log(`NOTE item edit page at ${width}x${t.height}: scroll range ${range} px before the editor mounts, ${rangeAfter} px after`);
   });
 }
 
@@ -3060,6 +3129,7 @@ async function selectVim(t, sel) {
   else if (sel === 'v-within') await t.type('llllvl');
   else if (sel === 'v-across') await t.type('llllvj');
   else if (sel === 'V-one-line') await t.type('V');
+  else if (sel === 'V-last-line') await t.type('GV');
   else if (sel === 'caret') await t.type('lllll');
   else if (sel === 'col4') await t.type('llll');
   await t.frames();
@@ -3218,7 +3288,8 @@ for (const [width, touch] of vimVariants) {
         const shown = await formText(t), panel = await panelOf(t), dirty = await noise(t, {base});
         const stored = await saveNote(t, id);
         const bad = collect();
-        if (commit === 'cancelled') bad.ok(!/[にほん]/.test(shown), `a cancelled composition leaves no composed character; the form shows ${j(shown)}`);
+        if (commit === 'cancelled' && mode === 'normal-caret-in-a-word') bad.eq(shown, CSP_BASE, 'a cancelled composition at a Normal-mode caret leaves the text as it was');
+        else if (commit === 'cancelled') bad.ok(!/[にほん]/.test(shown), `a cancelled composition leaves no composed character (whether the selection is replaced when the composition starts is not decided, so no exact text); the form shows ${j(shown)}`);
         else {
           bad.eq(shown, CSP_BASE.slice(0, range[0]) + 'にほん' + CSP_BASE.slice(range[1]), 'the form: にほん exactly once, in place of the selection or at the caret');
           bad.eq(shown.split('にほん').length - 1, 1, 'にほん appears exactly once');
@@ -3262,28 +3333,46 @@ for (const [width, touch] of vimVariants) {
 }
 
 // ---- 4. paste and cut by the real key commands in Visual mode
-const SELECTED = {'v-within-a-line': [4, 6], 'v-across-lines': [4, 19], 'V-one-line': [0, 13], ggVG: [0, CSP_BASE.length]};
-const VSEL = {'v-within-a-line': 'v-within', 'v-across-lines': 'v-across', 'V-one-line': 'V-one-line', ggVG: 'ggVG'};
+// `range` is what the selection covers (for a linewise one up to the line's end, without its line break); `caret` says
+// where Vim leaves the caret after a cut (`d`): the start of the removed text for `v`, the first non-blank character of
+// the line now standing there for `V`.
+const SELECTED = {
+  'v-within-a-line': {sel: 'v-within', range: [4, 6], linewise: false},
+  'v-across-lines': {sel: 'v-across', range: [4, 19], linewise: false},
+  'V-one-line': {sel: 'V-one-line', range: [0, 13], linewise: true},
+  'V-two-lines': {sel: 'Vj', range: [0, 27], linewise: true},
+  'V-last-line': {sel: 'V-last-line', range: [28, CSP_BASE.length], linewise: true},
+  ggVG: {sel: 'ggVG', range: [0, CSP_BASE.length], linewise: true},
+};
 const clipboardText = t => t.send('Runtime.evaluate', {expression: 'navigator.clipboard.readText()', awaitPromise: true, userGesture: true}).then(r => r.result?.value ?? `unreadable: ${j(r.exceptionDetails?.exception?.description?.slice(0, 80))}`);
 const pasteOp = t => t.chord('v', COMMAND, ['paste']);
 const cutOp = t => t.chord('x', COMMAND, ['cut']);
+const dropAt = (text, i) => i === null || i >= text.length ? text : text.slice(0, i) + text.slice(i + 1);
+// The text after the operation, and the text after one more `x` in Normal mode.
 function afterOp(op, name) {
-  const [from, to] = SELECTED[name];
-  const linewise = name.startsWith('V') || name === 'ggVG';
-  if (op === 'paste') return CSP_BASE.slice(0, from) + CLIP + CSP_BASE.slice(to);
-  if (!linewise) return CSP_BASE.slice(0, from) + CSP_BASE.slice(to);
-  return name === 'ggVG' ? '' : CSP_BASE.slice(to + 1);
+  const {range: [from, to], linewise} = SELECTED[name];
+  if (op === 'paste') {
+    const text = CSP_BASE.slice(0, from) + CLIP + CSP_BASE.slice(to);
+    return {text, afterX: dropAt(text, from + CLIP.length - 1)};
+  }
+  let text, caret;
+  if (!linewise) { text = CSP_BASE.slice(0, from) + CSP_BASE.slice(to); caret = from; }
+  else if (name === 'ggVG') { text = ''; caret = null; }
+  else if (to === CSP_BASE.length) { text = CSP_BASE.slice(0, from - 1); caret = text.lastIndexOf('\n') + 1; }
+  else { text = CSP_BASE.slice(to + 1); caret = 0; }
+  return {text, afterX: dropAt(text, caret)};
 }
-async function clipRun(t, op, name, then) {
+const countX = text => text.split('x').length - 1;
+// `fast`: the key follows the operation at once, with no frame between (Vim leaves Visual mode in a timer).
+async function clipRun(t, op, name, {fast = false} = {}) {
   const {id, base} = await openNote(t);
   await writeClipboard(t, op === 'paste' ? CLIP : 'SENTINEL');
   await focusEditor(t, 0, {insert: false});
-  await selectVim(t, VSEL[name]);
+  await selectVim(t, SELECTED[name].sel);
   await (op === 'paste' ? pasteOp : cutOp)(t);
+  if (fast) return {id, base};
   await t.frames();
-  const result = {id, base, shown: await formText(t)};
-  if (then) await then(result);
-  return result;
+  return {id, base, shown: await formText(t)};
 }
 for (const [width, touch] of vimVariants) {
   const suffix = suffixOf(width, touch);
@@ -3295,7 +3384,7 @@ for (const [width, touch] of vimVariants) {
       tab ??= await vimTab(width, touch);
       await check(check_name, async () => {
         const t = tab;
-        const want = afterOp(op, name);
+        const {text: want, afterX: wantX} = afterOp(op, name);
         const bad = collect();
         // A: the stored text, the clipboard after a cut, the noise
         const a = await clipRun(t, op, name);
@@ -3303,20 +3392,28 @@ for (const [width, touch] of vimVariants) {
         const clip = op === 'cut' ? await clipboardText(t) : null;
         bad.eq(a.shown, want, `the form after ${op}`);
         if (op === 'cut') {
-          const [from, to] = SELECTED[name];
+          const [from, to] = SELECTED[name].range;
           bad.eq((clip ?? '').replace(/\n$/, ''), CSP_BASE.slice(from, to).replace(/\n$/, ''), 'the clipboard after a cut holds the cut text');
         }
         bad.eq(await saveNote(t, a.id), want, `the stored text after ${op}`);
         bad.eq(dirty, [], 'security policy violations and console errors');
-        // B: the mode afterwards, by behaviour: a following x deletes one character and stores no x
+        // B: the mode and the caret afterwards, by behaviour: one x in Normal mode deletes the character under the caret
         const b = await clipRun(t, op, name);
         await t.type('x'); await t.frames();
         const afterX = await formText(t);
-        bad.ok(b.shown === want && afterX.length === Math.max(0, want.length - 1) && !afterX.includes('x'), `a following x deletes one character and stores no x (${j(b.shown)} then ${j(afterX)})`);
+        bad.eq(b.shown, want, 'the form after the operation, before x');
+        bad.eq(afterX, wantX, `the form after one x: the character under the caret is deleted (the caret is ${op === 'paste' ? 'on the last pasted character' : 'where d leaves it'})`);
+        bad.eq(countX(afterX), countX(wantX), 'no x is typed into the text: the x characters are those the expected text holds (the x of "six")');
         // C: one u restores
-        await clipRun(t, op, name, async () => { await t.type('u'); await t.frames(); });
-        const restored = await formText(t);
-        bad.eq(restored, CSP_BASE, `one u restores the text`);
+        await clipRun(t, op, name);
+        await t.type('u'); await t.frames();
+        bad.eq(await formText(t), CSP_BASE, 'one u restores the text');
+        // D: a cut followed by x with no frame between
+        if (op === 'cut') {
+          await clipRun(t, op, name, {fast: true});
+          await t.type('x'); await t.frames();
+          bad.eq(await formText(t), wantX, 'a cut followed at once by x (no frame between): the text after x');
+        }
         bad.done();
       });
     }
@@ -3385,6 +3482,44 @@ else {
       });
     }
   } finally { await tab?.close(); }
+}
+
+// ================================================================ round 4: a Save of an empty body
+// A note whose whole body is deleted and saved: the answer is 200 and the stored body is empty. A Save that answers
+// anything else shows its status, URL, the start of the answer and the posted fields in the message (`t.diagnose`).
+{
+  const cells = {
+    'textarea-no-script': {script: false},
+    'editor-vim-off': {vim: 'off', clear: async t => { await t.selectAll(); await t.key('Backspace'); }},
+    'editor-vim-on-insert-mode': {vim: 'on', clear: async t => { await t.selectAll(); await t.key('Backspace'); }},
+    'editor-vim-on-ggVGd': {vim: 'on', normal: true, clear: async t => { await selectVim(t, 'ggVG'); await t.type('d'); }},
+  };
+  for (const [name, cell] of Object.entries(cells)) {
+    const check_name = `save.empty-body-is-stored.${name}.1280px.mouse`;
+    if (only && !only.test(check_name)) continue;
+    await check(check_name, async () => {
+      const id = take('csp');
+      let t;
+      if (cell.script === false) t = await openTab({origin: origins.csp, width: 1280, script: false, label: 'empty body no script'});
+      else t = await cspTab(1280, false, cell.vim);
+      try {
+        await t.go(`/items/${id}/edit`);
+        const bad = collect();
+        if (cell.script === false) {
+          await t.click(textareaOf()); await t.selectAll(); await t.key('Backspace');
+        } else {
+          await waitForEditor(t);
+          await focusEditor(t, 0, {insert: !cell.normal});
+          await cell.clear(t);
+        }
+        await t.frames();
+        bad.eq(await formText(t), '', 'the form shows an empty body before Save');
+        await t.submitted(() => t.click(saveOf(itemForm)), 'Save of an empty body', 200);
+        bad.eq(await poolBody('csp', id), '', 'the stored body is empty');
+        bad.done();
+      } finally { await t.close(); }
+    });
+  }
 }
 
   // ------------------------------------------------------------ summary and teardown
