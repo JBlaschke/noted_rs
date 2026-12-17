@@ -166,7 +166,12 @@ pub fn restore_conflict(store: &Store, id: &str, actor: &str) -> Result<Change, 
         optional(fs::remove_file(&intent))?;
         Ok(())
     };
-    if let Err(e) = check_restore_schema(store, path, &entry.local) {
+    if let Err(e) = check_restore_schema(
+        store,
+        path,
+        &entry.local,
+        live.as_ref().map(|(b, _)| b.as_slice()),
+    ) {
         if matches!(
             e,
             StoreError::SchemaDown { .. } | StoreError::NeedsSchema { .. }
@@ -210,7 +215,12 @@ pub fn restore_conflict(store: &Store, id: &str, actor: &str) -> Result<Change, 
 }
 
 // Check before creating restore evidence. Store::write repeats admission under its lock.
-fn check_restore_schema(store: &Store, path: &DocPath, bytes: &[u8]) -> Result<(), StoreError> {
+fn check_restore_schema(
+    store: &Store,
+    path: &DocPath,
+    bytes: &[u8],
+    live: Option<&[u8]>,
+) -> Result<(), StoreError> {
     let required = required_schema(path, bytes);
     let schema = if *path == DocPath::config() {
         let to = StoreConfig::parse(bytes)
@@ -219,9 +229,15 @@ fn check_restore_schema(store: &Store, path: &DocPath, bytes: &[u8]) -> Result<(
                 reason: e.to_string(),
             })?
             .schema;
-        let from = store.config()?.schema;
-        if to < from {
-            return Err(StoreError::SchemaDown { from, to });
+        // The working marker may be absent or damaged. Leave its final admission
+        // to the store; preflight must not prevent repairing it with a valid copy.
+        if let Some(prior) = live.and_then(|b| StoreConfig::parse(b).ok())
+            && to < prior.schema
+        {
+            return Err(StoreError::SchemaDown {
+                from: prior.schema,
+                to,
+            });
         }
         to
     } else if required > MIN_SCHEMA {

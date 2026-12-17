@@ -335,6 +335,8 @@ impl Run<'_> {
         expects_receipt: bool,
         park: Option<ParkedContent>,
     ) -> Result<bool, SyncError> {
+        #[cfg(test)]
+        check(Point::RecoverWrite)?;
         let confirmed = expects_receipt
             && candidate_bytes(&self.store.pull_receipt(), result.as_bytes().len() as u64)?
                 .as_deref()
@@ -532,6 +534,10 @@ pub(super) enum Point {
     Sent,
     #[cfg(test)]
     MarkerGet,
+    #[cfg(test)]
+    ItemGet,
+    #[cfg(test)]
+    RecoverWrite,
     Local,
     Base,
     State,
@@ -598,6 +604,8 @@ mod tests {
         fn get_doc(&self, p: &DocPath) -> Result<Option<(Vec<u8>, Hash)>, RemoteError> {
             if *p == DocPath::config() {
                 check(Point::MarkerGet).map_err(|e| RemoteError::Transport(e.to_string()))?;
+            } else if p.item_id().is_some() {
+                check(Point::ItemGet).map_err(|e| RemoteError::Transport(e.to_string()))?;
             }
             Ok(self.0.read(p).unwrap())
         }
@@ -674,13 +682,9 @@ mod tests {
         }
     }
 
-    fn agreed_and_working(
-        s: &Store,
-    ) -> (
-        state::SyncState,
-        BTreeMap<DocPath, Vec<u8>>,
-        BTreeMap<DocPath, Vec<u8>>,
-    ) {
+    type Documents = BTreeMap<DocPath, Vec<u8>>;
+
+    fn agreed_and_working(s: &Store) -> (state::SyncState, Documents, Documents) {
         let state = state::SyncState::load(s).unwrap().unwrap();
         let bases = state
             .docs
@@ -935,6 +939,12 @@ mod tests {
             }
             .unwrap();
             let tree = file_tree(s.dir());
+            let client = s.clone();
+            on(Point::ItemGet, move || {
+                if !dry_run {
+                    no_transients(&client);
+                }
+            });
             let error = sync(
                 &s,
                 &race.peer,
@@ -944,6 +954,10 @@ mod tests {
                 },
             )
             .unwrap_err();
+            assert!(
+                HOOK.take().is_none(),
+                "recovery did not replan the feed change"
+            );
             assert!(
                 matches!(error, SyncError::Store(StoreError::NeedsSchema {path}) if path == race.path)
             );
@@ -955,6 +969,35 @@ mod tests {
             assert_eq!(agreed_and_working(&s), before);
         }
         race.check_original(original.get().unwrap());
+    }
+
+    #[test]
+    fn matching_live_result_without_receipt_still_needs_schema_admission() {
+        let race = Race::new(false);
+        INTERRUPT.set(Some(Point::Park));
+        assert!(sync(&race.client, &race.peer, &options()).is_err());
+        let s = &race.client;
+        let cp: Checkpoint = state::read_json(&s.state_dir().join(INTENT))
+            .unwrap()
+            .unwrap();
+        let park = cp.published_park(s).unwrap().unwrap();
+        let result = fs::read(s.pull_stage()).unwrap();
+        fs::write(s.dir().join(race.path.as_str()), &result).unwrap();
+        assert!(!s.pull_receipt().exists());
+        let (state, bases, mut working) = agreed_and_working(s);
+        let marker = s.dir().join("noted.toml");
+        let lower = race.lower.clone();
+        on(Point::RecoverWrite, move || {
+            fs::write(marker, lower).unwrap()
+        });
+        let error = sync(s, &race.peer, &options()).unwrap_err();
+        assert!(
+            matches!(error, SyncError::Inconsistent {path, server: false} if path == race.path)
+        );
+        working.insert(DocPath::config(), race.lower.clone());
+        assert_eq!(agreed_and_working(s), (state, bases, working));
+        no_transients(s);
+        race.check_original(&park.meta.id);
     }
 
     #[test]

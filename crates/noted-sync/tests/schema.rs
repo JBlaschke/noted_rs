@@ -144,7 +144,8 @@ fn clone_and_repair_one_finding_of_four() {
             .pending
             .is_empty()
     );
-    assert_eq!(docs(&client), docs(&site.store));
+    let after = docs(&site.store);
+    assert_eq!(docs(&client), after);
     let (item, _) = ops::load_item(&site.store, &id).unwrap();
     assert_eq!(diagnose(item.todo.as_ref().unwrap()), remaining);
     let columns = site.store.config().unwrap().board.columns;
@@ -153,7 +154,49 @@ fn clone_and_repair_one_finding_of_four() {
         .filter(|name| item.tags.contains(name))
         .collect();
     assert_eq!(assigned, ["doing", "blocked"]);
-    assert_ne!(before[&t3], docs(&site.store)[&t3]);
+    assert_eq!(
+        before.keys().collect::<Vec<_>>(),
+        after.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        after
+            .iter()
+            .filter_map(|(p, b)| (before[p] != *b).then_some(p))
+            .collect::<Vec<_>>(),
+        [&t3]
+    );
+}
+
+#[test]
+fn clone_refuses_unknown_protocol_or_actual_schema_at_info() {
+    for (protocol, schema, field) in [(2, 1, "protocol"), (1, 0, "schema"), (1, 3, "schema")] {
+        let root = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let mut conn = BufReader::new(listener.accept().unwrap().0);
+            let mut line = String::new();
+            conn.read_line(&mut line).unwrap();
+            assert!(line.starts_with("GET /api/v1/info "));
+            loop {
+                line.clear();
+                assert!(conn.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let body = serde_json::json!({"protocol": protocol, "schema": schema, "max_schema": 2, "store_id": ItemId::generate(), "name": "test", "seq": 0, "version": "test"}).to_string();
+            write!(conn.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let result = clone_store(
+            &HttpRemote::new(&url, None).unwrap(),
+            &root.path().join("clone"),
+            "test",
+        );
+        assert!(matches!(result, Err(SyncError::Unsupported { what, .. }) if what == field));
+        server.join().unwrap();
+        assert!(fs::read_dir(root.path()).unwrap().next().is_none());
+    }
 }
 
 #[test]
@@ -229,6 +272,23 @@ fn restore_of_naturally_parked_lower_marker_writes_nothing() {
     assert_eq!(files(client.dir()), before);
     let dir = client.state_dir().join("conflicts").join(id);
     assert!(!dir.join("restore.json").exists() && !dir.join("restore.before").exists());
+
+    // Even if preflight cannot parse the old marker, the store can read its
+    // schema header under lock. This later refusal retires the tentative restore.
+    let live = client.dir().join(marker.as_str());
+    fs::write(&live, b"schema = 2\n").unwrap();
+    let before = files(client.dir());
+    assert!(matches!(
+        restore_conflict(&client, id, "test"),
+        Err(SyncError::Store(StoreError::SchemaDown { from: 2, to: 1 }))
+    ));
+    assert_eq!(files(client.dir()), before);
+
+    // A missing working marker can still be repaired through the open handle.
+    fs::remove_file(&live).unwrap();
+    restore_conflict(&client, id, "test").unwrap();
+    assert_eq!(fs::read(live).unwrap(), local.to_bytes());
+    assert!(conflicts(&client).unwrap().is_empty());
 }
 
 fn raise(s: &Store) {
@@ -300,26 +360,33 @@ fn with_relay<T>(
 
 #[test]
 fn clone_preserves_a_file_arriving_before_publish() {
-    let site = Site::new(None);
-    let dst = site.root.path().join("clone");
-    fs::create_dir(&dst).unwrap();
-    with_relay(
-        site.running.local_addr(),
-        |request| {
-            if request.starts_with("GET /api/v1/changes?") {
-                fs::write(dst.join("other"), b"competing bytes").unwrap();
-            }
-            true
-        },
-        |url| {
-            assert!(clone_store(&HttpRemote::new(&url, None).unwrap(), &dst, "test").is_err());
-        },
-    );
-    assert_eq!(
-        files(&dst),
-        BTreeMap::from([("other".into(), b"competing bytes".to_vec())])
-    );
-    assert_eq!(fs::read_dir(site.root.path()).unwrap().count(), 2);
+    for empty_dir in [true, false] {
+        let site = Site::new(None);
+        let dst = site.root.path().join("clone");
+        let competing = if empty_dir {
+            fs::create_dir(&dst).unwrap();
+            dst.join("other")
+        } else {
+            dst.clone()
+        };
+        with_relay(
+            site.running.local_addr(),
+            |request| {
+                if request.starts_with("GET /api/v1/changes?") {
+                    fs::write(&competing, b"competing bytes").unwrap();
+                }
+                true
+            },
+            |url| {
+                assert!(clone_store(&HttpRemote::new(&url, None).unwrap(), &dst, "test").is_err());
+            },
+        );
+        assert_eq!(fs::read(competing).unwrap(), b"competing bytes");
+        if empty_dir {
+            assert_eq!(fs::read_dir(&dst).unwrap().count(), 1);
+        }
+        assert_eq!(fs::read_dir(site.root.path()).unwrap().count(), 2);
+    }
 }
 
 fn cli(binary: &Path, home: &Path) -> std::process::Command {
