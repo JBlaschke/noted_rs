@@ -714,7 +714,7 @@ fn route_message(state: &mut State, msg: Msg) -> Vec<Effect> {
                         state.spinner = state.spinner.wrapping_add(1);
                     }
                 }
-                Msg::OpenEditor(..) => state.go(ViewId::Editor),
+                Msg::OpenEditor(..) | Msg::OpenText { .. } => state.go(ViewId::Editor),
                 Msg::ArchiveDone { .. } => state.fetches = state.fetches.saturating_sub(1),
                 Msg::BlobOpened { request, result } => {
                     state.fetches = state.fetches.saturating_sub(1);
@@ -824,15 +824,14 @@ fn route_message(state: &mut State, msg: Msg) -> Vec<Effect> {
         }
     }
     let mut work = vec![];
-    // Editor reads are issued on OpenEditor and stale OpDone above. Record every
-    // LoadItem in worker order, including reads interleaved through nested Msg effects.
+    // Editor reads are issued on OpenEditor, OpenText and a stale OpDone above. Record every
+    // LoadItem and LoadWorkflow in worker order, including reads interleaved through nested
+    // Msg effects.
     let opening = state.editor.opening;
     for (index, effect) in effects.into_iter().enumerate() {
-        if let Effect::LoadItem(id) = &effect {
-            state
-                .editor
-                .observe_read(*id, editor_effects.contains(&index).then_some(opening));
-        }
+        state
+            .editor
+            .observe_read(&effect, editor_effects.contains(&index).then_some(opening));
         state
             .board
             .observe_effect(&effect, &mut state.shared.message);

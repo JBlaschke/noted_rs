@@ -930,7 +930,7 @@ fn refused_write_of_a_dismissed_opening_is_reported_after_discarding() {
     assert!(matches!(&reply, Msg::OpDone(d) if d.result.as_ref().is_err_and(|e| e.stale)));
     assert!(ex(&mut s, ":q!").is_empty());
     assert_eq!(s.ui.view, ViewId::Tree);
-    assert!(s.ui.shared.message.is_none());
+    assert_eq!(shown(&s), Some(("saving body".into(), false)));
     let before = store_state(&s);
     let docs = s.store.preview_snapshot().unwrap();
     let effects = update(&mut s.ui, reply);
@@ -1130,10 +1130,10 @@ fn a_queued_save_of_the_same_text_abandons_nothing() {
     let first = ex(&mut s, ":w");
     assert!(ex(&mut s, ":wq").is_empty());
     assert!(ex(&mut s, ":q!").is_empty());
-    assert!(s.ui.shared.message.is_none());
+    assert_eq!(shown(&s), Some(("saving body".into(), false)));
     let reply = perform(&s.store, "fixture", &first[0]).unwrap();
     assert!(update(&mut s.ui, reply).is_empty());
-    assert!(s.ui.shared.message.is_none());
+    assert_eq!(shown(&s), Some(("body saved".into(), false)));
     assert_eq!(s.body(), "Xbase");
 }
 
@@ -1150,8 +1150,9 @@ fn a_successful_late_reply_settles_only_its_own_saving_notice() {
     };
     let mut s = vim("base");
     let reply = late(&mut s, false);
+    assert_eq!(shown(&s), Some(("saving body".into(), false)));
     assert!(update(&mut s.ui, reply).is_empty());
-    assert!(s.ui.shared.message.is_none());
+    assert_eq!(shown(&s), Some(("body saved".into(), false)));
     assert_eq!(s.body(), "Xbase");
 
     let mut s = vim("base");
