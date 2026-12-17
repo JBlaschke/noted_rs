@@ -172,8 +172,12 @@
         onSave();
       }
     });
+    // The editor's own changes reach the textarea as untrusted events; only the user's are trusted.
+    let typed = false;
+    text.addEventListener('input', event => { if (event.isTrusted) typed = true; });
     async function configure(fromSwitch) {
       const current = ++generation;
+      typed = false;
       pressed(editor, rich);
       pressed(keys, vim);
       keys.hidden = !rich;
@@ -186,8 +190,10 @@
       try {
         const api = await loadEditor();
         if (current !== generation || !text.isConnected) return;
-        const focus = document.activeElement === text || (fromSwitch && document.activeElement === editor);
-        mount = api.mount(text, {vim, onSave, onQuit});
+        const inText = document.activeElement === text;
+        const focus = inText || (fromSwitch && document.activeElement === editor);
+        // Keys typed after the mount continue the text typed before it, not Vim commands.
+        mount = api.mount(text, {vim, insert: inText && typed, onSave, onQuit});
         trackEditor?.(text.nextElementSibling.shadowRoot);
         if (focus) mount.focus();
       } catch {
