@@ -663,7 +663,7 @@ async fn fixture_item_links_resources_and_progress() {
     assert!(
         page.select(".resources button.btn.secondary.small")
             .text()
-            .contains("Archive link")
+            .contains("Archive")
     );
     let archive = "/blobs/4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78";
     for section in [".resources", ".markdown"] {
@@ -934,16 +934,17 @@ async fn issue_relationships_child_creation_tree_rows_and_activity() {
         page.select(&format!("a[href='/board?parent={id}']"))
             .exists()
     );
-    assert!(!page.select(".activity").is("[open]"));
-    let events = page.select(".activity li");
+    assert!(page.select(".timeline > [data-activity-list]").exists());
+    assert!(!page.select("details [data-activity-list]").exists());
+    let events = page.select("[data-activity-list] li");
     assert_eq!(events.length(), 4);
     let times: Vec<_> = events
         .iter()
         .map(|li| li.select("time").attr("datetime").unwrap().to_string())
         .collect();
     assert!(times.windows(2).all(|w| w[0] > w[1]));
-    assert!(events.first().text().contains("In progress"));
-    assert!(events.last().text().contains("Created item"));
+    assert!(events.first().text().contains("started Provision Slurm account"));
+    assert!(events.last().text().contains("created this todo"));
     let tree = b.get("/tree").await;
     let row = tree
         .select(".tree-row")

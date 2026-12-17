@@ -479,7 +479,7 @@ fn move_controls(index: &Index, item: &Item, hash: Hash, user: &SignedIn) -> Htm
     let path = format!("/items/{}", item.id);
     let destination = item.parent.map(|id| id.to_string()).unwrap_or_default();
     html! {
-            details data-protect-open { summary { "Move" }
+            details.item-actions data-protect-open { summary { "Move" }
             a href={"/tree/" (item.id)} { "Browse subtree" }
             @for (action, peer) in ["up", "down"].into_iter().zip(peers(index, item)) {
                 @if let Some(peer) = peer {
@@ -1308,14 +1308,16 @@ mod archive_admission {
 /// Resource note page.
 pub async fn note_form(
     State(state): State<AppState>,
-    _user: SignedIn,
-    _path: axum::extract::Path<(String, String)>,
+    user: SignedIn,
+    Path((raw, rid)): Path<(String, String)>,
 ) -> Result<Response, PageError> {
-    Ok(layout::not_implemented(
-        "Resource note",
-        layout::Tab::Tree,
-        state.dashboard(),
-    ))
+    let id = id(&raw)?;
+    let dashboard = state.dashboard();
+    state.blocking(move |store, _| {
+        let current = load(store, id)?;
+        current.0.resource(&rid).ok_or(PageError::NotFound)?;
+        Ok(note_page(&user, dashboard, id, &rid, Some(&current), None))
+    }).await
 }
 
 /// Submitted fields for resource note.
@@ -1327,29 +1329,86 @@ pub struct NoteForm {
     pub escaped_text: bool,
 }
 
+fn note_page(user: &SignedIn, dashboard: layout::Dashboard, id: ItemId, rid: &str,
+             snapshot: Option<&(Item, Hash)>, rejected: Option<(&NoteForm, &Issue)>) -> Response {
+    let resource = snapshot.and_then(|(item, _)| item.resource(rid));
+    let note = resource.and_then(|r| r.note.as_deref()).unwrap_or_default();
+    let (text, escaped) = rejected.map_or_else(|| field_text(note, false), |(f, _)| field_text(&f.text, f.escaped_text));
+    let status = rejected.map_or(StatusCode::OK, |(_, i)| i.0);
+    let title = snapshot.map_or("Resource note", |(i,_)| &i.title);
+    let back = format!("/items/{id}#resource-{rid}");
+    page(true, layout::Tab::Tree, title, user, dashboard, status, html! {
+        section.card {
+            @if let Some(resource) = resource { h2 { (resource.title.as_ref().unwrap_or(&resource.url)) } }
+            @else { p { "The current item or resource is unavailable" } }
+            @if let Some((_, issue)) = rejected { p.errors role="alert" { (&issue.1) } }
+            form.item-editor data-draft data-unsaved[rejected.is_some()] method="post" action={"/items/" (id) "/resources/" (rid) "/note"} {
+                @if let Some((_,hash)) = snapshot && resource.is_some() { (history_key(&hash.to_string())) (layout::version_fields(user,*hash)) }
+                @else { (layout::csrf_field(user)) }
+                @if escaped { input type="hidden" name="escaped_text" value="true"; span { (r"Use \0 for NUL and \\ for a backslash.") } }
+                (layout::editor_field(&layout::EditorField {name:"text", value:&text, label:"Resource note", preview:true, item:Some(&id), rows:8}))
+                div.editor-buttons { button disabled[resource.is_none()] { @if status == StatusCode::CONFLICT { "Apply to current version" } @else { "Save" } }
+                    a.btn.secondary data-cancel href=(back) { "Cancel" } }
+            }
+            @if status == StatusCode::CONFLICT && resource.is_some() { h2 { "Current text" } pre { "\n" (field_text(note, false).0) } }
+        }
+    })
+}
+
 /// Resource note page.
 pub async fn set_note(
     State(state): State<AppState>,
-    _user: SignedIn,
-    _path: axum::extract::Path<(String, String)>,
-    _form: CsrfForm<NoteForm>,
+    user: SignedIn,
+    Path((raw, rid)): Path<(String, String)>,
+    CsrfForm(form): CsrfForm<NoteForm>,
 ) -> Result<Response, PageError> {
-    Ok(layout::not_implemented(
-        "Resource note",
-        layout::Tab::Tree,
-        state.dashboard(),
-    ))
+    let id = id(&raw)?;
+    let dashboard = state.dashboard();
+    state.blocking(move |store, _| {
+        let comparison = || match load(store,id) {
+            Ok(snapshot) => Ok(Some(snapshot)),
+            Err(e) if unavailable(&e) => Ok(None),
+            Err(e) => Err(e),
+        };
+        let mut snapshot = comparison()?;
+        let change = || -> Result<Option<(Hash, String)>, Issue> {
+            let hash: Hash = form.hash.parse().map_err(|_| Issue::invalid("invalid item version"))?;
+            let (item, _) = snapshot.as_ref().filter(|(_,current)| *current == hash).ok_or_else(Issue::stale)?;
+            let resource = item.resource(&rid).ok_or_else(|| Issue::invalid("unknown resource"))?;
+            let text = layout::submitted_text(&form.text, form.escaped_text).map_err(Issue::invalid)?;
+            Ok((text != lf(resource.note.as_deref().unwrap_or_default())).then_some((hash,text)))
+        };
+        let saved = || Redirect::to(&format!("/items/{id}#resource-{rid}")).into_response();
+        let issue = match change() {
+            Ok(None) => return Ok(saved()),
+            Ok(Some((hash,text))) => match ops::set_resource_note(store, &id, &rid, (!text.is_empty()).then_some(text), Expect::Hash(hash), &user.actor) {
+                Ok(_) => return Ok(saved()),
+                Err(e) => { snapshot = comparison()?; Issue::op(e)? }
+            },
+            Err(issue) => issue,
+        };
+        Ok(note_page(&user, dashboard, id, &rid, snapshot.as_ref(), Some((&form, &issue))))
+    }).await
 }
 
 #[cfg(test)]
 mod tests {
     #[tokio::test]
-    async fn resource_note_placeholders_use_native_session_and_csrf() {
-        crate::app::dashboard_forms::assert_placeholders(&[
-            ("GET", "/items/id/resources/rid/note", "Resource note"),
-            ("POST", "/items/id/resources/rid/note", "Resource note"),
-        ])
-        .await;
+    async fn resource_note_requires_native_session_and_csrf() {
+        use crate::app::dashboard_forms::{Browser, Form};
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+        let b = Browser::new().await;
+        let path = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/resources/r8c1dn/note";
+        for (method, code) in [("GET", 303), ("POST", 401)] {
+            let request = Request::builder().method(method).uri(path).header("host", "localhost").body(Body::empty()).unwrap();
+            assert_eq!(b.app.clone().oneshot(request).await.unwrap().status(), code);
+        }
+        let doc = b.get(path).await;
+        assert!(doc.select("form[action='/logout']").exists());
+        let mut form = Form::read(doc.select("main"), "button");
+        form.set("csrf", 0, "obviously-fake-wrong");
+        b.post(&form, 403, false).await;
     }
 
     #[tokio::test]
