@@ -5107,7 +5107,13 @@ allow_private = false
 * Every form that changes an item carries the item's `hash`. A stale save answers 409 with the
   user's input next to the current version, so nothing typed is lost.
   **Changed:** Enhanced stage forms display the comparison returned by the first rejected POST,
-  keeping other open forms and their observed hashes intact (UI-1).
+  keeping other open forms and their observed hashes intact (UI-1). In v1.2 an explicit
+  Apply that is refused again updates this same comparison. Returning to the open forms
+  or applying successfully resumes enhanced stage submissions and live refresh. Focus returns
+  to the control that opened the comparison, or its replacement after refresh: a checkbox
+  remains the same checkbox after it flips, and Advance remains the same action when it names
+  the next stage. If the action is gone or disabled, the status message receives focus. Focus
+  the user moved elsewhere stays there. A refused write is never resent automatically.
   **Changed:** If the observed item has been deleted, a move answers 409 with the submitted
   destination, action and version and explains that there is no current item (UI-2).
   A delete confirmation also identifies the affected item versions (§5.4). If a child was
@@ -5555,8 +5561,11 @@ as a form post without JavaScript.
   true when the node holds a form typed into since the page loaded, or is or contains a
   `data-draft` form, a form with `data-unsaved`, an open `data-protect-open` or a focused
   `data-protect-focus`; a page with a `data-unsaved` form is protected as one with a draft
-  is. v1.1 markup has no `data-unsaved`, so this changes nothing on its pages. `core.js` and that object are frozen after the
-  skeleton like a declaration of §5; `board.js` belongs to the board's package and `item.js`
+  is. v1.1 markup has no `data-unsaved`, so this changes nothing on its pages. A stage
+  comparison pauses refresh while its panel is connected. When `item.js` dismisses it,
+  it calls `refresh()` to resume; a definite 409 or 422 does not put later submissions in
+  native fallback mode. `core.js` and its shared object are frozen for page packages like a
+  declaration of §5; `board.js` belongs to the board's package and `item.js`
   to the item page's (PLAN.md, M9). Both listen on `main` (event delegation), so a replaced
   region needs no new listeners; `board.js` sets `draggable` on the cards of `data-board` at
   load and again on `noted:refreshed`. An editor field is always inside a `data-draft` form,
@@ -6229,7 +6238,10 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     elsewhere (another tab, nothing acknowledged in this one): the tracker and that stage's
     summary follow live, the open form keeps its text and, submitted, gets the 409 of its
     original hash; the same with the other stage ticked in this tab (acknowledged): the
-    tracker, the summaries and the stage forms without a draft follow, the open form is kept;
+    tracker, the summaries and the stage forms without a draft follow, the open form is kept.
+    After a second refusal, Return focuses the original control and its next submission stays
+    enhanced. After successful Apply, focus follows the replaced quick checkbox or advance
+    button even when its displayed value changes; a sibling draft keeps its original hash;
     a page rendered again with `data-unsaved` is not replaced by a change made elsewhere and
     says "changed elsewhere"; a stage node opens its entry without JavaScript. Follow child,
     parent and overflow links by keyboard without JS at phone width. With JS and Options

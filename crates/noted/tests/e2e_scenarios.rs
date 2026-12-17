@@ -819,7 +819,8 @@ fn offline_tui_and_phone_form_converge_after_one_u() {
     );
     let phone = page(server.addr, &route);
     assert!(phone.html.contains("0/1") && !phone.html.contains("Task laptop"));
-    let done = phone.form_with("<button name=\"status\" value=\"done\"");
+    let done = phone.form_with("role=\"checkbox\" aria-checked=\"false\"");
+    assert!(done.contains("name=\"status\" value=\"done\""));
     assert!(
         attr(done.split_once('>').unwrap().0, "action").starts_with(&format!("{route}/stages/"))
     );
