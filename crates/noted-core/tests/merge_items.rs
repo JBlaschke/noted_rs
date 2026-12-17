@@ -327,6 +327,75 @@ fn stage_and_resource_markdown_merge_lines_and_report_the_exact_losing_text() {
     }
 }
 
+fn stage_note_at(note: &str, updated: Option<&str>) -> Item {
+    let mut item = Item::parse(BASE.as_bytes()).unwrap();
+    let stage = &mut stages(&mut item)[0];
+    stage.note = Some(note.into());
+    stage.updated = updated.map(|stamp| stamp.parse().unwrap());
+    item
+}
+
+#[test]
+fn stage_note_saves_at_different_instants_merge_the_text_and_the_later_stamp() {
+    let first = Some("2026-01-03T00:00:00Z");
+    let last = Some("2026-01-03T00:00:01Z");
+    for original in [None, Some("2026-01-01T00:00:00Z")] {
+        let base = stage_note_at("one\ntwo", original).to_bytes();
+        for (local_at, remote_at) in [(first, last), (last, first)] {
+            let local = stage_note_at("laptop\ntwo", local_at).to_bytes();
+            assert_item(
+                "separate lines saved one second apart",
+                Some(&base),
+                &local,
+                &stage_note_at("one\nphone", remote_at).to_bytes(),
+                stage_note_at("laptop\nphone", last),
+                &[],
+            );
+            assert_item(
+                "same line saved one second apart",
+                Some(&base),
+                &local,
+                &stage_note_at("phone\ntwo", remote_at).to_bytes(),
+                stage_note_at("phone\ntwo", last),
+                &[(
+                    "todo.stages[stage1].note",
+                    Some("laptop\ntwo"),
+                    Some("phone\ntwo"),
+                )],
+            );
+        }
+    }
+}
+
+#[test]
+fn editing_or_clearing_one_stage_stamp_keeps_the_optional_field_rules() {
+    let original = Some("2026-01-03T00:00:00Z");
+    let earlier = Some("2026-01-02T00:00:00Z");
+    let base = stage_note_at("base", original).to_bytes();
+    for corrected in [earlier, None] {
+        let local = stage_note_at("base", corrected).to_bytes();
+        let remote = stage_note_at("phone", original).to_bytes();
+        for (l, r) in [(&local, &remote), (&remote, &local)] {
+            assert_item(
+                "one timestamp edit",
+                Some(&base),
+                l,
+                r,
+                stage_note_at("phone", corrected),
+                &[],
+            );
+        }
+    }
+    assert_item(
+        "removing a stamp against a changed stamp",
+        Some(&base),
+        &stage_note_at("base", None).to_bytes(),
+        &stage_note_at("phone", earlier).to_bytes(),
+        stage_note_at("phone", earlier),
+        &[("todo.stages[stage1].updated", None, earlier)],
+    );
+}
+
 #[test]
 fn card_moves_and_ticks_merge_with_exact_rank_conflicts() {
     let base = edit(&[

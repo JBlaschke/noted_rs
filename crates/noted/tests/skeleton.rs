@@ -8,7 +8,10 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 
 /// Commands that still are stubs, each with the fewest arguments that parse.
-const NOT_IMPLEMENTED: &[&[&str]] = &[
+const NOT_IMPLEMENTED: &[&[&str]] = &[];
+
+/// Commands that a work package has implemented; only their `--help` is checked here.
+const IMPLEMENTED: &[&[&str]] = &[
     &["todo", "needs", "a", "1"],
     &["todo", "note", "a", "1"],
     &["workflow", "stages", "paper"],
@@ -18,10 +21,6 @@ const NOT_IMPLEMENTED: &[&[&str]] = &[
     &["workflow", "stage", "paper", "needs", "1"],
     &["workflow", "stage", "paper", "mv", "1", "2"],
     &["workflow", "stage", "paper", "rm", "1"],
-];
-
-/// Commands that a work package has implemented; only their `--help` is checked here.
-const IMPLEMENTED: &[&[&str]] = &[
     &["label", "ls"],
     &["label", "add", "a", "x"],
     &["label", "remove", "a", "x"],

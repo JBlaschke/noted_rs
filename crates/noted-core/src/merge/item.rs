@@ -217,6 +217,7 @@ fn same_todo(a: &Todo, b: &Todo) -> bool {
 }
 
 fn merge_stage(v: Versions<&Stage>, f: &mut Fields<'_>) -> Stage {
+    let base_time = v.base.and_then(|stage| stage.updated);
     Stage {
         needs: needs::merge(
             v.base.map_or(&[], |s| s.needs.as_slice()),
@@ -227,9 +228,12 @@ fn merge_stage(v: Versions<&Stage>, f: &mut Fields<'_>) -> Stage {
         name: f.scalar("name", v.map(|s| &s.name)).clone(),
         status: f.scalar("status", v.map(|s| s.status)),
         note: f.text("note", v.map(|s| s.note.as_deref()), super::note_lines),
-        updated: f.formatted("updated", v.map(|s| s.updated).with_absence(), |t| {
-            t.map(|t| format!("{t:.0}"))
-        }),
+        updated: match (v.local.updated, v.remote.updated) {
+            (Some(l), Some(r)) if Some(l) != base_time && Some(r) != base_time => Some(l.max(r)),
+            _ => f.formatted("updated", v.map(|s| s.updated).with_absence(), |t| {
+                t.map(|t| format!("{t:.0}"))
+            }),
+        },
         extra: f.extra(v.map(|s| &s.extra)),
     }
 }

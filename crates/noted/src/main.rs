@@ -22,9 +22,9 @@ mod cmd {
     pub mod workflow;
 }
 
-use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::{cell::OnceCell, fmt};
 
 use noted_core::config::{self, LocalConfig, UserConfig};
 use noted_core::{Index, Store};
@@ -38,8 +38,37 @@ use crate::cli::{Cli, Command, Global};
 /// What every command gets: the global flags and the way to the store.
 #[derive(Debug, Clone)]
 pub struct Context {
-    /// The global flags.
-    pub global: Global,
+    global: Invocation,
+}
+
+/// The parsed flags and optional schema observation for this invocation.
+#[derive(Debug, Clone, Default)]
+struct Invocation {
+    flags: Global,
+    observation: Option<OnceCell<(Store, Option<u32>)>>,
+}
+
+impl std::ops::Deref for Invocation {
+    type Target = Global;
+
+    fn deref(&self) -> &Global {
+        &self.flags
+    }
+}
+
+impl Invocation {
+    fn observe(&self, store: &Store) {
+        if let Some(cell) = &self.observation {
+            cell.get_or_init(|| (store.clone(), store.config().ok().map(|c| c.schema)));
+        }
+    }
+
+    fn schema_notice(&self) -> Option<&'static str> {
+        let (store, before) = self.observation.as_ref()?.get()?;
+        let after = store.config().ok()?.schema;
+        (*before == Some(1) && after == 2)
+            .then_some("noted: the store is now schema 2; noted 1.1 can no longer open it")
+    }
 }
 
 impl Context {
@@ -56,7 +85,9 @@ impl Context {
 
     /// Opens the store.
     pub fn store(&self) -> anyhow::Result<Store> {
-        Ok(Store::open(&self.store_dir()?)?)
+        let store = Store::open(&self.store_dir()?)?;
+        self.global.observe(&store);
+        Ok(store)
     }
 
     /// Opens the store and builds its index.
@@ -147,11 +178,34 @@ pub fn not_implemented() -> anyhow::Error {
 fn main() -> ExitCode {
     let cli = Cli::try_parse_from(std::env::args_os()).unwrap_or_else(|e| e.exit());
     init_logging(&cli.global);
-    let ctx = Context { global: cli.global };
-    match run(&ctx, cli.command) {
+    let observe = !matches!(
+        cli.command,
+        None | Some(
+            Command::Tui(_)
+                | Command::Serve(_)
+                | Command::Server(_)
+                | Command::Clone(_)
+                | Command::Sync(cli::SyncArgs { dry_run: true })
+        )
+    );
+    let ctx = Context {
+        global: Invocation {
+            flags: cli.global,
+            observation: observe.then(OnceCell::new),
+        },
+    };
+    let result = run(&ctx, cli.command);
+    finish(&ctx, result, |line| eprintln!("{line}"))
+}
+
+fn finish(ctx: &Context, result: anyhow::Result<()>, mut stderr: impl FnMut(String)) -> ExitCode {
+    if let Some(notice) = ctx.global.schema_notice() {
+        stderr(notice.into());
+    }
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("noted: error: {err:#}");
+            stderr(format!("noted: error: {err:#}"));
             ExitCode::from(1)
         }
     }
@@ -162,6 +216,11 @@ fn run(ctx: &Context, command: Option<Command>) -> anyhow::Result<()> {
         return cmd::tui::tui(ctx, &cli::TuiArgs::default());
     };
     match command {
+        Command::Init(args) if ctx.global.observation.is_some() => {
+            let store = cmd::init::create(ctx, &args)?;
+            ctx.global.observe(&store);
+            cmd::init::finish(ctx, &store)
+        }
         Command::Init(args) => cmd::init::init(ctx, &args),
         Command::Clone(args) => cmd::sync::clone(ctx, &args),
         Command::Remote(args) => cmd::sync::remote(ctx, &args),
@@ -231,5 +290,42 @@ where
         write!(writer, "noted: {level}: ")?;
         ctx.field_format().format_fields(writer.by_ref(), event)?;
         writeln!(writer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_notice_preserves_failure_after_a_raise() {
+        let dir = tempfile::tempdir().unwrap();
+        Store::init(dir.path(), "test").unwrap();
+        let ctx = Context {
+            global: Invocation {
+                flags: Global {
+                    store: Some(dir.path().into()),
+                    ..Default::default()
+                },
+                observation: Some(OnceCell::new()),
+            },
+        };
+        let command = || -> anyhow::Result<()> {
+            let store = ctx.store()?;
+            cmd::init::finish(&ctx, &store)?;
+            anyhow::bail!("failure after raise")
+        };
+        let mut lines = Vec::new();
+        assert_eq!(
+            finish(&ctx, command(), |line| lines.push(line)),
+            ExitCode::from(1)
+        );
+        assert_eq!(
+            lines,
+            [
+                "noted: the store is now schema 2; noted 1.1 can no longer open it",
+                "noted: error: failure after raise"
+            ]
+        );
     }
 }
