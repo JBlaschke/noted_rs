@@ -490,3 +490,21 @@ fn label_filter_and_cancel_use_the_shown_row() {
         }
     }
 }
+
+#[test]
+fn fixture_panel_at_terminal_sizes() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    keys(&mut s, &store, "2");
+    for (w, h) in [(120, 40), (80, 24), (40, 12)] {
+        for mode in ["colour", "plain", "ascii"] {
+            s.shared.theme.no_color = mode == "plain";
+            s.shared.theme.ascii = mode == "ascii";
+            let text = render_to_string(&s, w, h);
+            let styles = noted_tui::app::render_styled(&s, w, h);
+            insta::assert_snapshot!(
+                format!("fixture_{w}x{h}_{mode}"),
+                format!("{text}\n\n{styles}")
+            );
+        }
+    }
+}

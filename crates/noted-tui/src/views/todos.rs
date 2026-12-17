@@ -256,6 +256,9 @@ fn stage_loaded(state: &mut State, reply: &ItemLoaded) -> Option<Vec<Effect>> {
 }
 
 fn act(state: &mut State, action: Action) -> Option<Vec<Effect>> {
+    if matches!(action, Action::Tick | Action::SetStatus) && !offers(state, action) {
+        return Some(vec![]);
+    }
     let table = &mut state.todos;
     table.status_lookup = None;
     let rows = state.shared.index.todos(&table.filter);
@@ -546,7 +549,11 @@ pub fn offers(state: &State, action: Action) -> bool {
                     .index
                     .get(id)
                     .and_then(|e| e.todo.as_ref())
-                    .is_some_and(|t| t.state == TodoState::Open && t.current_stage.is_some())
+                    .is_some_and(|t| {
+                        t.state == TodoState::Open
+                            && t.current_stage.is_some()
+                            && t.waits_for.is_empty()
+                    })
         }),
         SetStatus => rows
             .get(row)

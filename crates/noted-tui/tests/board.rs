@@ -350,9 +350,11 @@ fn board_frames() {
             for mode in ["colour", "plain", "ascii"] {
                 s.shared.theme.no_color = mode == "plain";
                 s.shared.theme.ascii = mode == "ascii";
+                let text = app::render_to_string(&s, w, h);
+                let styles = app::render_styled(&s, w, h);
                 insta::assert_snapshot!(
                     format!("{fixture}_{w}x{h}_{mode}"),
-                    app::render_to_string(&s, w, h)
+                    format!("{text}\n\n{styles}")
                 );
             }
         }
@@ -569,4 +571,105 @@ fn confirmations_cancel_without_mutation_and_empty_board_init_sets_default_colum
         s.shared.config.board.columns,
         ["todo", "doing", "blocked", "done"]
     );
+}
+
+#[test]
+fn move_menu_carries_the_index_seq_card_and_columns_from_when_it_opened() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    board(&mut s, &["l", "l"]);
+    let shown = s.clone();
+    assert!(key(&mut s, "m").is_empty());
+    ops::set_columns(
+        &store,
+        &["other".into()],
+        Expect::Hash(shown.shared.config_hash),
+        "outside",
+    )
+    .unwrap();
+    app::update(
+        &mut s,
+        Msg::Reloaded(Box::new(app::snapshot(&store).unwrap())),
+    );
+    let before = store.preview_snapshot().unwrap();
+    let e = reply(&mut s, Answer::Choice(3));
+    shown_move(&shown, &e, Some("blocked"), CardSlot::Top, None);
+    assert_eq!(before, store.preview_snapshot().unwrap());
+    apply(&mut s, &store, &e, &[], Some("changed"));
+}
+
+#[test]
+fn tick_cancel_and_reopen_follow_the_card_between_halves_without_moving_it() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    board(&mut s, &["z"]);
+    let e = key(&mut s, "Space");
+    let msg = app::perform(&store, "fixture", &e[0]).unwrap();
+    let e = app::update(&mut s, msg);
+    let id = "01M8RQKXBG0000000000000006".parse().unwrap();
+    let paths = [DocPath::item(&id), DocPath::events(&id)];
+    apply(&mut s, &store, &e, &paths, None);
+    let frame = app::render_to_string(&s, 40, 12);
+    assert!(frame.contains("▾ Closed (1)") && frame.contains("› ● Renew"));
+    board(&mut s, &["l", "G"]);
+    let id = "01M8RQKZA00000000000000008".parse().unwrap();
+    let paths = [DocPath::item(&id), DocPath::events(&id)];
+    for cancelled in [false, true] {
+        key(&mut s, "c");
+        let e = key(&mut s, "y");
+        assert_eq!(
+            request(&e),
+            &OpRequest::SetCancelled {
+                id,
+                cancelled,
+                expect: Expect::Hash(s.shared.index.get(&id).unwrap().hash)
+            }
+        );
+        apply(&mut s, &store, &e, &paths, None);
+        assert_eq!(key(&mut s, "y"), [Effect::Copy(format!("noted:{id}"))]);
+        let e = s.shared.index.get(&id).unwrap();
+        assert_eq!(e.tags, ["todo"]);
+        assert!(e.todo.as_ref().unwrap().rank.is_none());
+        assert_eq!(
+            e.todo.as_ref().unwrap().state == noted_core::TodoState::Cancelled,
+            cancelled
+        );
+    }
+}
+
+#[test]
+fn folding_selects_the_last_of_multiple_open_cards_and_the_next_op_expires_undo() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    board(&mut s, &["l", "z", "G"]);
+    app::drive(&mut s, &store, [Msg::Key(keymap::press("L").unwrap())]);
+    let mut replay = s.clone();
+    app::update(
+        &mut replay,
+        Msg::Resize {
+            width: 120,
+            height: 40,
+        },
+    );
+    key(&mut replay, ":");
+    for c in "undo".chars() {
+        key(&mut replay, &c.to_string());
+    }
+    let undone = key(&mut replay, "Enter");
+    let id = shown_move(&s, &undone, Some("todo"), CardSlot::Rank(None), None);
+    assert!(id.to_string().ends_with('8'));
+    board(&mut s, &["z"]);
+    let last = "01M8RQKVD00000000000000004";
+    assert_eq!(key(&mut s, "y"), [Effect::Copy(format!("noted:{last}"))]);
+    assert!(views::board::offers(&s, Action::UndoMove));
+    app::drive(
+        &mut s,
+        &store,
+        [
+            Msg::Key(keymap::press("c").unwrap()),
+            Msg::Key(keymap::press("y").unwrap()),
+        ],
+    );
+    assert!(!views::board::offers(&s, Action::UndoMove));
+    assert!(!app::render_to_string(&s, 120, 40).contains("U undo"));
+    let before = store.preview_snapshot().unwrap();
+    assert!(key(&mut s, "U").is_empty());
+    assert_eq!(before, store.preview_snapshot().unwrap());
 }

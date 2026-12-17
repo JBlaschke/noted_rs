@@ -18,6 +18,8 @@ use ratatui::{
     text::{Line, Span},
     widgets::Paragraph,
 };
+use std::sync::{Arc, OnceLock};
+
 const VIEW: ViewId = ViewId::Board;
 #[derive(Clone, Debug)]
 enum Pending {
@@ -57,6 +59,7 @@ struct Origin {
 
 #[derive(Clone, Debug)]
 struct Receipt {
+    notice: Message,
     id: ItemId,
     hash: Hash,
     origin: Origin,
@@ -65,6 +68,7 @@ struct Receipt {
 /// Board focus, fold choice and versioned prompt observations.
 #[derive(Clone, Debug, Default)]
 pub struct BoardState {
+    columns: OnceLock<Arc<[Column]>>,
     column: Option<String>,
     selected: Option<ItemId>,
     unfolded: bool,
@@ -75,16 +79,30 @@ pub struct BoardState {
     undo: Option<Receipt>,
     tick: Option<(ItemId, Hash)>,
 }
-fn columns(s: &State) -> Vec<Column> {
-    let names = &s.shared.config.board.columns;
-    if names.is_empty() {
-        return vec![];
+impl BoardState {
+    fn take_undo(&mut self, message: &mut Option<Message>) -> Option<Receipt> {
+        let receipt = self.undo.take()?;
+        if message.as_ref() == Some(&receipt.notice) {
+            *message = None;
+        }
+        Some(receipt)
     }
-    let mut board = s.shared.index.board(names);
-    board
+}
+fn columns(s: &State) -> Arc<[Column]> {
+    s.board
         .columns
-        .retain(|c| c.label.is_some() || !c.open.is_empty() || !c.closed.is_empty());
-    board.columns
+        .get_or_init(|| {
+            let names = &s.shared.config.board.columns;
+            if names.is_empty() {
+                return Arc::from([]);
+            }
+            let mut board = s.shared.index.board(names);
+            board
+                .columns
+                .retain(|c| c.label.is_some() || !c.open.is_empty() || !c.closed.is_empty());
+            board.columns.into()
+        })
+        .clone()
 }
 fn position(s: &State, cols: &[Column]) -> usize {
     cols.iter()
@@ -171,7 +189,7 @@ pub fn offers(s: &State, a: Action) -> bool {
                     .index
                     .get(id)
                     .and_then(|e| e.todo.as_ref())
-                    .is_some_and(|t| t.current_stage.is_some())
+                    .is_some_and(|t| t.current_stage.is_some() && t.waits_for.is_empty())
         }),
         _ => false,
     }
@@ -179,6 +197,10 @@ pub fn offers(s: &State, a: Action) -> bool {
 /// Handles board navigation, prompt answers and versioned operation receipts.
 pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     let effects = match msg {
+        Msg::Reloaded(_) => {
+            s.board.columns.take();
+            None
+        }
         Msg::Key(key) => act(s, keymap::action(VIEW, *key)?),
         Msg::PromptDone { owner, answer, .. } if *owner == VIEW => {
             let pending = s.board.pending.take()?;
@@ -192,7 +214,7 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                     if let OpRequest::MoveCard { column, .. } = &mut req {
                         *column = choices.get(*i)?.clone();
                         s.board.moving = Some(origin);
-                        s.board.undo = None;
+                        s.board.take_undo(&mut s.shared.message);
                     }
                     req
                 }
@@ -253,7 +275,7 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             }
         }
         Msg::OpDone(done) => {
-            s.board.undo = None;
+            s.board.take_undo(&mut s.shared.message);
             if done.owner == VIEW
                 && let Some(i) = s
                     .board
@@ -279,6 +301,9 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                 if let Ok(ok) = &done.result {
                     s.board.column = column.clone();
                     s.board.selected = Some(*id);
+                    if matches!(slot, CardSlot::Rank(_)) {
+                        s.shared.message = Some(Message::info("move undone"));
+                    }
                     if let Some(origin) = origin
                         && let Some(hash) = ok
                             .changes
@@ -286,16 +311,18 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                             .find(|change| change.path == DocPath::item(id))
                             .and_then(|change| change.hash)
                     {
+                        let notice = Message::info(format!(
+                            "moved to {}{}U undo",
+                            name(column),
+                            s.shared.theme.separator()
+                        ));
+                        s.shared.message = Some(notice.clone());
                         s.board.undo = Some(Receipt {
                             id: *id,
                             hash,
                             origin,
+                            notice,
                         });
-                        s.shared.message = Some(Message::info(format!(
-                            "moved to {}{}U undo",
-                            name(column),
-                            s.shared.theme.separator()
-                        )));
                     }
                 }
             }
@@ -322,7 +349,7 @@ fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
         return Some(vec![]);
     }
     if a == UndoMove {
-        let receipt = s.board.undo.take()?;
+        let receipt = s.board.take_undo(&mut s.shared.message)?;
         return Some(vec![op(move_card(
             s,
             receipt.id,
@@ -432,7 +459,7 @@ fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
                         ReorderUp => (i, CardSlot::Before(ids[row - 1])),
                         _ => (i, CardSlot::After(ids[row + 1])),
                     };
-                    s.board.undo = None;
+                    s.board.take_undo(&mut s.shared.message);
                     s.board.moving = Some(origin());
                     op(move_card(s, id, expect, cols[col].label.clone(), slot))
                 }
@@ -525,17 +552,14 @@ pub fn draw(s: &State, f: &mut Frame, area: Rect) {
     let mut hidden = vec![];
     for (j, c) in cols.iter().enumerate() {
         if !(start..start + count).contains(&j) {
-            let arrow = match (j < start, theme.ascii) {
-                (true, true) => "<",
-                (false, true) => ">",
-                (true, false) => "‹",
-                (false, false) => "›",
-            };
             let summary = format!("{} {}", name(&c.label), c.open.len());
+            let space = if area.width < NARROW { "" } else { " " };
             hidden.push(if j < start {
-                format!("{arrow} {summary}")
+                let arrow = if theme.ascii { "<" } else { "‹" };
+                format!("{arrow}{space}{summary}")
             } else {
-                format!("{summary} {arrow}")
+                let arrow = if theme.ascii { ">" } else { "›" };
+                format!("{summary}{space}{arrow}")
             });
             continue;
         }
@@ -629,8 +653,5 @@ pub fn draw(s: &State, f: &mut Frame, area: Rect) {
             inner,
         )
     }
-    f.render_widget(
-        Paragraph::new(hidden.join(theme.separator())).style(theme.dim()),
-        footer,
-    )
+    f.render_widget(Paragraph::new(hidden.join(" ")).style(theme.dim()), footer)
 }
