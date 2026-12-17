@@ -493,6 +493,46 @@ fn oversized_counts_allow_a_marker_check_but_not_its_promotion_to_write() {
 }
 
 #[test]
+fn define_label_allows_identical_bytes_but_refuses_a_rewrite_over_the_column_limit() {
+    let (_dir, store) = fixture("store-v12");
+    let path = DocPath::config();
+    let mut config = store.config().unwrap();
+    config.labels = (0..MAX_LABELS)
+        .map(|i| (format!("label{i}"), LabelDef::default()))
+        .collect();
+    config.board.columns = (0..=MAX_BOARD_COLUMNS)
+        .map(|i| format!("label{i}"))
+        .collect();
+    let raw = config.to_bytes();
+    let head = store.plan_head().unwrap();
+    fs::write(store.dir().join(path.as_str()), &raw).unwrap();
+    store.reconcile().unwrap();
+    let (shown, hash) = ops::load_config(&store).unwrap();
+    assert_eq!(shown.schema, 2);
+    assert_eq!(shown.to_bytes(), raw);
+    let previous = store.changes_since(head, 1).unwrap().changes.pop().unwrap();
+    assert_eq!(previous.path, path);
+    assert_eq!(previous.hash, Some(hash));
+    let snapshot = store.preview_snapshot().unwrap();
+    let journal_path = store.state_dir().join("changes.jsonl");
+    let journal = fs::read(&journal_path).unwrap();
+    let unchanged = || {
+        assert_eq!(bytes(&store, &path), raw);
+        assert_eq!(fs::read(&journal_path).unwrap(), journal);
+        assert_eq!(store.preview_snapshot().unwrap(), snapshot);
+    };
+    let mut def = shown.labels["label1"].clone();
+    let submit = |def| ops::define_label(&store, "label1", def, Expect::Hash(hash), ACTOR);
+    assert_eq!(submit(def.clone()).unwrap(), previous);
+    unchanged();
+    def.description = Some("revised".into());
+    assert!(
+        matches!(submit(def), Err(OpError::Invalid(p)) if p.len() == 1 && p[0].key == "board.columns")
+    );
+    unchanged();
+}
+
+#[test]
 fn set_labels_refuses_to_raise_a_marker_with_too_many_definitions() {
     check_set_labels_raise_refusal(MAX_LABELS + 1, MAX_BOARD_COLUMNS, "labels");
 }
