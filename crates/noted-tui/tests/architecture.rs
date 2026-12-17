@@ -321,6 +321,103 @@ fn body_draft_is_an_exact_private_copy() {
 }
 
 #[test]
+fn wrapped_archive_results_keep_the_selected_resource_and_navigation_visible() {
+    use noted_tui::app::{JobFailed, body_area, render_to_string};
+
+    let warnings: Vec<_> = (1..=8)
+        .map(|n| format!("https://example.org/assets/missing-{n}.png: HTTP 404 Not Found"))
+        .collect();
+    let error = format!("archive failed: {}", warnings.join("; "));
+    for (result, expected, marker) in [
+        (
+            Ok(warnings.clone()),
+            format!("link archived: {}", warnings.join("; ")),
+            "✓ link archived:",
+        ),
+        (
+            Err(JobFailed {
+                offline: false,
+                message: error.clone(),
+            }),
+            error,
+            "! archive failed:",
+        ),
+    ] {
+        let (mut state, store, _dir) = common::fixture("store-basic");
+        let id = state.shared.index.resolve("01M9SY6DNV").unwrap();
+        let effects = drive(
+            &mut state,
+            &store,
+            [
+                Msg::Resize {
+                    width: 40,
+                    height: 12,
+                },
+                Msg::OpenItem(id),
+                key(KeyCode::End),
+                key(KeyCode::Char('x')),
+            ],
+        );
+        assert!(
+            matches!(effects.as_slice(), [Effect::Job(Job::Archive { id: target, resource, .. })] if *target == id && resource == "j2v6ys")
+        );
+        drive(
+            &mut state,
+            &store,
+            [Msg::ArchiveDone {
+                id,
+                resource: "j2v6ys".into(),
+                result,
+            }],
+        );
+
+        for (height, message_rows) in [(12, 5), (8, 1), (7, 1), (6, 1), (5, 0), (4, 0)] {
+            drive(&mut state, &store, [Msg::Resize { width: 40, height }]);
+            let frame = render_to_string(&state, 40, height);
+            assert_eq!(body_area(&state).height, height.min(5));
+            assert!(frame.contains("› [not archived]"), "{frame}");
+            let rows: Vec<_> = frame.lines().skip(5).take(message_rows).collect();
+            if message_rows > 0 {
+                assert!(rows[0].starts_with(marker), "{frame}");
+                assert!(rows.last().unwrap().ends_with('…'), "{frame}");
+            } else {
+                assert!(!frame.contains(marker), "{frame}");
+            }
+            assert_eq!(
+                frame.lines().last().unwrap().starts_with("noted  "),
+                height >= 7,
+                "{frame}"
+            );
+            assert_eq!(
+                frame.lines().nth_back(1).unwrap().ends_with("? help"),
+                height >= 8,
+                "{frame}"
+            );
+        }
+        drive(
+            &mut state,
+            &store,
+            [
+                Msg::Resize {
+                    width: 40,
+                    height: 12,
+                },
+                key(KeyCode::Up),
+            ],
+        );
+        let frame = render_to_string(&state, 40, 12);
+        assert!(
+            frame
+                .lines()
+                .any(|row| row.contains('›') && row.contains("archived copy")),
+            "{frame}"
+        );
+        assert_eq!(state.shared.message.as_ref().unwrap().text, expected);
+        assert!(render_to_string(&state, 80, 40).contains("missing-8.png: HTTP 404 Not Found"));
+    }
+}
+
+#[test]
 fn view_hints_are_bound_and_survive_messages() {
     use noted_tui::{
         app::{Message, render_styled, render_to_string},

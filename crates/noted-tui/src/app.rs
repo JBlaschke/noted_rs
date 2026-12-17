@@ -941,6 +941,7 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
         .map_or(0, Prompt::height)
         .min((area.height / 2).max(3))
         .min(area.height);
+    let available = area.height - prompt_height;
     let mut inline = None;
     let mut footer = vec![];
     let mut details = vec![];
@@ -965,10 +966,7 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
         let fits =
             left.width() + line.width() + right.width() + if right.width() > 0 { 4 } else { 2 }
                 <= usize::from(area.width);
-        if fits
-            && area.height.saturating_sub(prompt_height) >= 6
-            && !state.preview.as_ref().is_some_and(|p| p.reading_details())
-        {
+        if fits && available >= 6 && !state.preview.as_ref().is_some_and(|p| p.reading_details()) {
             inline = Some(line);
         } else {
             footer = crate::theme::wrap(&line, area.width);
@@ -985,12 +983,28 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
             } else {
                 Line::from("m: read error details")
             }];
+        } else if state.preview.is_none() {
+            // Reserve five view rows. With one notice row, keep the status line first,
+            // then the hints; only the remaining rows may show more of the message.
+            let spare = available.saturating_sub(5);
+            let limit = usize::from(spare.saturating_sub(2).max(1).min(spare));
+            if footer.len() > limit {
+                footer.truncate(limit);
+                if let Some(row) = footer.last_mut()
+                    && let Some(mut tail) = row.spans.pop()
+                {
+                    let width = usize::from(area.width).saturating_sub(row.width());
+                    let marked = format!("{}{}", tail.content.trim_end(), theme.ellipsis());
+                    tail.content = theme.truncate(&marked, width).into();
+                    row.push_span(tail);
+                }
+            }
         }
     }
     let message_height = u16::try_from(footer.len())
         .unwrap_or(u16::MAX)
-        .min(area.height - prompt_height);
-    let remaining = area.height - message_height - prompt_height;
+        .min(available);
+    let remaining = available - message_height;
     let status_height = u16::from(remaining >= 6 && (details.is_empty() || remaining > 6));
     let hints_height =
         u16::from(remaining >= 7 && (details.is_empty() || open_prompt(state).is_some()));
