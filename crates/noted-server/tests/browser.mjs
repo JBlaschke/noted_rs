@@ -1003,7 +1003,7 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').catch(() => 0)
   const take = (server) => {
     const title = `Pool note ${String(nextPool[server]++).padStart(2, '0')}`;
     const id = pools[server].get(title);
-    assert.ok(id, `the pool of ${pools[server].size} notes on ${server} is used up (${title} is the next one): raise the note count of that server in browser.rs (CSP_NOTES for csp)`);
+    assert.ok(id, `the pool of notes that browser.rs made on ${server} is used up (${title} would be the next one): raise the note count of that server in browser.rs (CSP_NOTES for csp)`);
     return id;
   };
 
