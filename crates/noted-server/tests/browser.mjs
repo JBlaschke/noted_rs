@@ -2827,6 +2827,131 @@ for (const [width, touch] of scrollVariants) {
   });
 }
 
+// ================================================================ round 2: the CSP input matrix
+// Each cell is one input on one selection in the rich editor of an item edit page: no security policy
+// violation, no console error, and the stored text after Save is what the input must produce.
+const CSP_BASE = 'one two three\nfour five six\nseven eight nine';
+// Within a line the selection ends before a letter: Enter in CodeMirror drops the blank that follows the caret.
+// Selections made in Insert mode (or with Vim off), as [from, to) of the text. Line 1 column 4 is offset 4.
+const INSERT_RANGES = {none: [4, 4], 'within-a-line': [4, 6], 'across-lines-forward': [4, 18], 'across-lines-backward': [4, 18], 'whole-text': [0, CSP_BASE.length]};
+// Selections made by Vim's visual mode (inclusive of the last character; `V` takes whole lines).
+const VISUAL_RANGES = {'within-a-line': [4, 6], 'across-lines-forward': [4, 19], 'across-lines-backward': [4, 19], 'whole-text': [0, CSP_BASE.length]};
+const LINE_RANGES = {'within-a-line': [0, 13], 'across-lines-forward': [0, 27], 'across-lines-backward': [0, 27], 'whole-text': [0, CSP_BASE.length]};
+const swap = (range, text) => CSP_BASE.slice(0, range[0]) + text + CSP_BASE.slice(range[1]);
+const CLIP = 'PASTE1\nPASTE2', MULTI = 'A1\nB2\nC3';
+const SHIFT = 8;
+
+const docStart = t => process.platform === 'darwin' ? t.key('ArrowUp', {mods: COMMAND, commands: ['moveToBeginningOfDocument']}) : t.key('Home', {mods: COMMAND});
+// Real keys: the caret on line 1, column 4, then the selection of the cell.
+async function insertSelection(t, selection) {
+  if (selection === 'whole-text') { await t.selectAll(); return; }
+  await docStart(t);
+  await t.key('ArrowRight', {repeat: 4});
+  if (selection === 'within-a-line') await t.key('ArrowRight', {mods: SHIFT, repeat: 2});
+  if (selection === 'across-lines-forward') await t.key('ArrowDown', {mods: SHIFT});
+  if (selection === 'across-lines-backward') { await t.key('ArrowDown'); await t.key('ArrowUp', {mods: SHIFT}); }
+}
+// Vim's visual mode, from Normal mode, with the same keys a user types.
+async function visualSelection(t, selection) {
+  await t.key('Escape');
+  await t.type('gg0');
+  if (selection === 'whole-text') { await t.type('VG'); return; }
+  await t.type('llll');
+  if (selection === 'within-a-line') await t.type('vl');
+  if (selection === 'across-lines-forward') await t.type('vj');
+  if (selection === 'across-lines-backward') await t.type('jvk');
+}
+const ime = async t => {
+  for (const [text, n] of [['に', 1], ['にほ', 2], ['にほん', 3]]) await t.send('Input.imeSetComposition', {text, selectionStart: n, selectionEnd: n});
+  await t.insert('にほん');
+};
+const writeClipboard = (t, text) => t.send('Runtime.evaluate', {expression: `navigator.clipboard.writeText(${j(text)})`, awaitPromise: true, userGesture: true});
+const keyInputs = {
+  char: {run: t => t.type('X'), expect: (r) => swap(r, 'X')},
+  enter: {run: t => t.key('Enter'), expect: r => swap(r, '\n')},
+  backspace: {run: t => t.key('Backspace'), expect: r => r[0] < r[1] ? swap(r, '') : CSP_BASE.slice(0, r[0] - 1) + CSP_BASE.slice(r[0])},
+  delete: {run: t => t.key('Delete'), expect: r => r[0] < r[1] ? swap(r, '') : CSP_BASE.slice(0, r[0]) + CSP_BASE.slice(r[0] + 1)},
+};
+const bulkInputs = {
+  'insertText-line': {run: t => t.insert('INS'), expect: r => swap(r, 'INS')},
+  'insertText-lines': {run: t => t.insert(MULTI), expect: r => swap(r, MULTI)},
+  'ime-composition': {run: ime, expect: r => swap(r, 'にほん')},
+  paste: {run: t => t.chord('v', COMMAND, ['paste']), expect: r => swap(r, CLIP), clipboard: true},
+  cut: {run: t => t.chord('x', COMMAND, ['cut']), expect: r => swap(r, ''), skip: sel => sel === 'none' && 'nothing is selected, so there is nothing to cut'},
+  undo: {run: async t => { await t.insert(MULTI); await t.chord('z', COMMAND, ['undo']); }, expect: () => CSP_BASE},
+  redo: {run: async t => { await t.insert(MULTI); await t.chord('z', COMMAND, ['undo']); await t.chord('z', COMMAND | SHIFT, ['redo']); }, expect: r => swap(r, MULTI)},
+};
+const errorsOf = new WeakMap();
+async function cspTab(width, touch, vim) {
+  const t = await openTab({origin: origins.csp, width, touch, label: `csp input ${vim}`});
+  const errors = [];
+  t.on('Log.entryAdded', p => { if (p.entry.level === 'error') errors.push(p.entry.text.slice(0, 160)); });
+  t.on('Runtime.consoleAPICalled', p => { if (p.type === 'error') errors.push(`console.error ${j(p.args?.map(a => a.value ?? a.description))}`.slice(0, 160)); });
+  errorsOf.set(t, errors);
+  await t.go('/board');
+  await setPrefs(t, {rich: 'on', vim, preview: 'off'});
+  await cdp('Browser.grantPermissions', {origin: origins.csp, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite']}).catch(() => {});
+  return t;
+}
+// One cell: a fresh note, the editor, the selection, the input, then Save.
+async function cspCell(t, {selection, ranges, vim, input, clipboard, mode, expectOf}) {
+  const id = take('csp');
+  const errors = errorsOf.get(t);
+  await t.go(`/items/${id}/edit`);
+  await waitForEditor(t);
+  const loggedBefore = t.violations.length, reportedBefore = (await t.csp()).reported.length;
+  const errorsBefore = errors.length, problemsBefore = t.problems.length;
+  if (clipboard) await writeClipboard(t, CLIP);
+  if (mode === 'visual') { await focusEditor(t, 0, {insert: false}); await visualSelection(t, selection); }
+  else { await focusEditor(t); await insertSelection(t, selection); }
+  await input(t);
+  await t.frames();
+  const seen = await t.csp();
+  const violations = (t.violations.length - loggedBefore) + (seen.reported.length - reportedBefore);
+  const shown = await t.js(`${textareaOf()}.value`);
+  const bad = collect();
+  bad.eq(violations, 0, `security policy violations (${j(t.violations.slice(loggedBefore).map(v => v.text.slice(0, 120)))} ${j(seen.reported.slice(reportedBefore))})`);
+  bad.eq(errors.slice(errorsBefore).concat(t.problems.slice(problemsBefore).map(p => p.text?.slice(0, 120))), [], 'console errors');
+  const expected = expectOf(ranges[selection]);
+  bad.eq(shown, expected, 'the text of the form after the input');
+  await t.submitted(() => t.click(saveOf(itemForm)), 'Save', 200);
+  bad.eq(await poolBody('csp', id), expected, 'the stored text after Save');
+  bad.done();
+}
+const cspVariants = [[1280, false], [390, true]];
+for (const [width, touch] of cspVariants) {
+  const suffix = `${width}px.${variant(touch)}`;
+  for (const vim of ['off', 'on']) {
+    const cells = [];
+    for (const [name, spec] of Object.entries({...keyInputs, ...bulkInputs})) {
+      for (const selection of Object.keys(INSERT_RANGES)) {
+        const wholeWithVim = vim === 'on' && selection === 'whole-text';
+        const skip = spec.skip?.(selection) || (wholeWithVim && name in keyInputs && `in Vim's visual mode ${name} is a command, not text input; the c, s and S cells cover it`);
+        cells.push({name, selection, spec, skip, mode: wholeWithVim ? 'visual' : 'insert', ranges: wholeWithVim ? VISUAL_RANGES : INSERT_RANGES});
+      }
+    }
+    if (vim === 'on') {
+      for (const command of ['c', 's', 'S']) for (const selection of Object.keys(VISUAL_RANGES)) {
+        cells.push({name: command, selection, mode: 'visual', ranges: command === 'S' ? LINE_RANGES : VISUAL_RANGES, skip: null,
+          spec: {run: async t => { await t.type(command); await t.type('X'); await t.key('Escape'); }, expect: r => swap(r, 'X')}});
+      }
+      cells.push({name: 'dd-then-p', selection: 'none', mode: 'visual', ranges: {none: [0, 0]}, skip: null,
+        spec: {run: async t => { await t.type('dd'); await t.type('p'); }, expect: () => 'four five six\none two three\nseven eight nine'}});
+    }
+    let tab = null;
+    try {
+      for (const c of cells) {
+        if (c.skip) continue;
+        const name = `csp-input.${c.name}.${c.selection}.vim-${vim}.${suffix}`;
+        if (only && !only.test(name)) continue;
+        // The tab is kept for the cells of one group; every cell loads a fresh note in it.
+        tab ??= await cspTab(width, touch, vim);
+        await check(name, () => cspCell(tab, {selection: c.selection, ranges: c.ranges, vim, input: c.spec.run, clipboard: c.spec.clipboard, mode: c.mode, expectOf: c.spec.expect}));
+      }
+    } finally { await tab?.close(); }
+  }
+}
+
   // ------------------------------------------------------------ summary and teardown
   clearTimeout(watchdog);
   for (const t of [...allTabs]) await t.close();
