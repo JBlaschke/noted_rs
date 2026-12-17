@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use noted_core::limits::MAX_STAGE_NEEDS;
+use noted_core::limits::{MAX_DOC_BYTES, MAX_STAGE_NEEDS};
 use noted_core::ops::{self, OpError, StageKey, StagesEdit, WorkflowEdit};
 use noted_core::{
     Change, DocPath, Expect, Hash, Item, ItemId, Stage, StageStatus, Store, StoreError,
@@ -353,6 +353,59 @@ const TEMPLATE: &str = "new-user-account";
 
 fn template(s: &Store) -> (noted_core::Workflow, Hash) {
     ops::load_workflow(s, TEMPLATE).unwrap().unwrap()
+}
+
+fn check_oversized_workflow(
+    s: &Store,
+    shown: Hash,
+    op: impl Fn(Expect) -> Result<Change, OpError>,
+) {
+    let path = DocPath::workflow(TEMPLATE).unwrap();
+    let file = s.dir().join(path.as_str());
+    let mut peer = fs::read(&file).unwrap();
+    peer.resize(MAX_DOC_BYTES as usize + 2, b' ');
+    let mut previous = shown;
+    // The second peer edit changes only the byte beyond the bounded read.
+    for &tail in b" \n" {
+        *peer.last_mut().unwrap() = tail;
+        fs::write(&file, &peer).unwrap();
+        let current = Hash::of(&peer);
+        for expect in [Expect::Hash(previous), Expect::Absent] {
+            stale(refused(s, || op(expect)), path.clone(), Some(current));
+        }
+        for expect in [Expect::Hash(current), Expect::Any] {
+            assert!(matches!(
+                refused(s, || op(expect)),
+                OpError::Store(StoreError::TooLarge {
+                    limit: MAX_DOC_BYTES
+                })
+            ));
+        }
+        previous = current;
+    }
+}
+
+#[test]
+fn workflow_stage_edit_checks_the_oversized_replacement() {
+    let (_dir, s) = fixture("store-basic");
+    let (_, shown) = template(&s);
+    check_oversized_workflow(&s, shown, |expect| {
+        let edit = WorkflowEdit::Describe {
+            stage: StageKey::Row(0),
+            description: Some("typed description".into()),
+        };
+        ops::edit_workflow(&s, TEMPLATE, edit, expect, ACTOR)
+    });
+}
+
+#[test]
+fn workflow_save_checks_the_oversized_replacement_after_loading_the_draft() {
+    let (_dir, s) = fixture("store-basic");
+    let (mut draft, shown) = template(&s);
+    draft.stages[0].description = Some("typed description".into());
+    check_oversized_workflow(&s, shown, |expect| {
+        ops::save_workflow(&s, TEMPLATE, &draft, expect, ACTOR)
+    });
 }
 
 #[test]

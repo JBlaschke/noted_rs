@@ -19,9 +19,8 @@ pub fn edit_workflow(
     actor: &str,
 ) -> Result<Change, OpError> {
     let path = DocPath::workflow(slug).map_err(|e| invalid("slug", e))?;
-    let doc = store.read(&path)?;
-    check(&path, doc.as_ref().map(|d| d.1), expect)?;
-    let (bytes, hash) = doc.ok_or_else(|| OpError::UnknownWorkflow(slug.into()))?;
+    let (bytes, hash) =
+        checked_doc(store, &path, expect)?.ok_or_else(|| OpError::UnknownWorkflow(slug.into()))?;
     let mut workflow = Workflow::parse(&bytes).map_err(|error| OpError::Unreadable {
         path: path.clone(),
         error,

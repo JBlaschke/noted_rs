@@ -1344,8 +1344,7 @@ pub fn save_workflow(
     actor: &str,
 ) -> Result<Change, OpError> {
     let path = DocPath::workflow(slug).map_err(|e| invalid("slug", e))?;
-    let current = store.read(&path)?.map(|d| d.1);
-    check(&path, current, expect)?;
+    let current = checked_doc(store, &path, expect)?.map(|(_, hash)| hash);
     let bytes = workflow.to_bytes();
     Workflow::parse(&bytes).map_err(|e| invalid("workflow", e))?;
     let doc = write_doc(path, current, bytes)?;
