@@ -3002,6 +3002,391 @@ for (const [width, touch] of cspVariants) {
   }
 }
 
+// ================================================================ round 3: soft keys, IME, clipboard and Visual S in Vim
+// Every check runs on fresh notes of the `csp` group (three lines, "one two three" first) in the rich editor, Vim on,
+// and asserts: no security policy violation, no console error, and a stored text that is what the keys must give.
+// Selections are always made with hardware keys (or a real mouse drag); only the keys under test are soft keys.
+
+// What an Android keyboard sends for a key it does not compose: rawKeyDown Unidentified/229, insertText, keyUp 229.
+const softKey = async (t, ch) => {
+  await t.send('Input.dispatchKeyEvent', {type: 'rawKeyDown', key: 'Unidentified', code: '', windowsVirtualKeyCode: 229});
+  await t.insert(ch);
+  await t.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Unidentified', code: '', windowsVirtualKeyCode: 229});
+};
+const softType = async (t, text) => { for (const ch of text) await softKey(t, ch); };
+
+async function openNote(t) {
+  const id = take('csp');
+  await t.go(`/items/${id}/edit`);
+  await waitForEditor(t);
+  const base = {log: t.violations.length, rep: (await t.csp()).reported.length, err: errorsOf.get(t).length, prob: t.problems.length};
+  return {id, base};
+}
+// What the page showed on the way: security policy violations and console errors since the note opened.
+async function noise(t, {base}) {
+  const seen = await t.csp();
+  const out = [];
+  const violations = (t.violations.length - base.log) + (seen.reported.length - base.rep);
+  if (violations) out.push(`${violations} security policy violation(s) ${j(t.violations.slice(base.log).map(x => x.text.slice(0, 100)))} ${j(seen.reported.slice(base.rep))}`);
+  const errors = errorsOf.get(t).slice(base.err).concat(t.problems.slice(base.prob).map(p => String(p.text).slice(0, 100)));
+  if (errors.length) out.push(`console errors ${j(errors)}`);
+  return out;
+}
+const formText = t => t.js(`${textareaOf()}.value`);
+const panelOf = t => t.js(vimPanel());
+async function saveNote(t, id) {
+  await t.submitted(() => t.click(saveOf(itemForm)), 'Save', 200);
+  return poolBody('csp', id);
+}
+
+// A real mouse drag from (line, column) to (line, column) of the editor text.
+const textPoint = (line, col) => `(() => { const l = ${cmRoot(0)}.querySelectorAll('.cm-line')[${line}]; const n = l.firstChild; const r = document.createRange();
+  r.setStart(n, ${col}); r.setEnd(n, ${col + 1}); const b = r.getBoundingClientRect(); return {x: b.left + 1, y: b.top + b.height / 2}; })()`;
+async function mouseDrag(t, from, to) {
+  const a = await t.js(textPoint(...from)), b = await t.js(textPoint(...to));
+  await t.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: a.x, y: a.y});
+  await t.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: a.x, y: a.y, button: 'left', buttons: 1, clickCount: 1});
+  for (let i = 1; i <= 8; ++i) await t.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: a.x + (b.x - a.x) * i / 8, y: a.y + (b.y - a.y) * i / 8, button: 'left', buttons: 1});
+  await t.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: b.x, y: b.y, button: 'left', buttons: 0, clickCount: 1});
+  await t.frames();
+}
+// From Normal mode: the caret at line 1, column 4, then the selection.
+async function selectVim(t, sel) {
+  await t.key('Escape'); await t.type('gg0');
+  if (sel === 'vj') await t.type('llllvj');
+  else if (sel === 'Vj') await t.type('Vj');
+  else if (sel === 'ggVG') await t.type('VG');
+  else if (sel === 'mouse-drag') await mouseDrag(t, [0, 4], [1, 4]);
+  else if (sel === 'v-within') await t.type('llllvl');
+  else if (sel === 'v-across') await t.type('llllvj');
+  else if (sel === 'V-one-line') await t.type('V');
+  else if (sel === 'caret') await t.type('lllll');
+  else if (sel === 'col4') await t.type('llll');
+  await t.frames();
+}
+const vimTab = async (width, touch) => cspTab(width, touch, 'on');
+const vimVariants = [[1280, false], [390, true]];
+const suffixOf = (width, touch) => `${width}px.${variant(touch)}`;
+
+// ---- 1. keys sent as soft-keyboard keys give what the same hardware keys give
+const SOFT_KEYS = {'>': {keys: '>'}, '~': {keys: '~'}, J: {keys: 'J'}, d: {keys: 'd'}, y: {keys: 'y'}, c: {keys: 'cX', esc: true}};
+async function keyRun(t, how, sel, {keys, esc}) {
+  const {id, base} = await openNote(t);
+  await focusEditor(t, 0, {insert: false});
+  await selectVim(t, sel);
+  if (how === 'soft') await softType(t, keys); else await t.type(keys);
+  if (esc) await t.key('Escape');
+  await t.frames();
+  const shown = await formText(t), mode = await panelOf(t), dirty = await noise(t, {base});
+  return {shown, mode, dirty, stored: await saveNote(t, id)};
+}
+for (const [width, touch] of vimVariants) {
+  const suffix = suffixOf(width, touch);
+  const names = [];
+  for (const [key, spec] of Object.entries(SOFT_KEYS)) for (const sel of ['vj', 'Vj', 'ggVG', 'mouse-drag']) names.push({name: `vim-soft-key.${key}.${sel}.${suffix}`, sel, spec});
+  for (const [key, keys] of [['3x', '3x'], ['dd', 'dd']]) names.push({name: `vim-soft-key.normal.${key}.${suffix}`, sel: 'col4', spec: {keys}});
+  let tab = null;
+  try {
+    for (const {name, sel, spec} of names) {
+      if (only && !only.test(name)) continue;
+      tab ??= await vimTab(width, touch);
+      await check(name, async () => {
+        const hard = await keyRun(tab, 'hard', sel, spec);
+        const soft = await keyRun(tab, 'soft', sel, spec);
+        const bad = collect();
+        if (name.includes('.y.')) bad.eq(hard.stored, CSP_BASE, 'oracle: hardware y changes nothing');
+        else bad.ok(hard.stored !== CSP_BASE, 'oracle: the hardware keys changed the text, so that the comparison is not between two untouched texts');
+        bad.eq(soft.stored, hard.stored, `the stored text after soft keys against hardware keys (hardware gave ${j(hard.stored)})`);
+        bad.eq(soft.shown, hard.shown, 'the text of the form before Save, soft keys against hardware keys');
+        bad.eq(soft.mode, hard.mode, 'the mode shown after the keys, soft keys against hardware keys');
+        bad.eq(soft.stored, soft.shown, 'the stored text equals the form');
+        bad.eq(soft.dirty, [], 'soft keys: security policy violations and console errors');
+        bad.eq(hard.dirty, [], 'hardware keys: security policy violations and console errors');
+        bad.done();
+      });
+    }
+  } finally { await tab?.close(); }
+}
+
+// ---- 2. the command line, typed as soft keys
+const EX_TYPED = TYPED;
+async function exRun(t, how, command) {
+  const {id, base} = await openNote(t);
+  await focusEditor(t);
+  await t.selectAll(); await t.type(EX_TYPED);
+  await t.key('Escape');
+  const old = await t.js('performance.timeOrigin');
+  const sequence = `:${command}`;
+  if (how === 'soft') { await softType(t, sequence); await softKey(t, '\n'); }
+  else { await t.type(sequence); await t.key('Enter'); }
+  const leaves = command !== 'q';
+  if (leaves) await t.until(`performance.timeOrigin !== ${old} && document.readyState === 'complete'`, 'the page after the command', 3000).catch(() => {});
+  else await t.until(`${vimPanel()}.includes('unsaved changes')`, 'vim refuses :q', 1500).catch(() => {});
+  const page = (await t.page()).replace(id, ':id');
+  const onEdit = page.endsWith('/edit');
+  const shown = onEdit ? await formText(t) : null, panel = onEdit ? await panelOf(t) : null, dirty = onEdit ? await noise(t, {base}) : [];
+  return {id, page, shown, panel, dirty, stored: await poolBody('csp', id)};
+}
+const EX_EXPECT = {
+  w: {page: '/items/:id', stored: EX_TYPED}, wq: {page: '/items/:id', stored: EX_TYPED}, x: {page: '/items/:id', stored: EX_TYPED},
+  q: {page: '/items/:id/edit', stored: CSP_BASE}, 'q!': {page: '/items/:id', stored: CSP_BASE},
+};
+for (const [width, touch] of vimVariants) {
+  const suffix = suffixOf(width, touch);
+  let tab = null;
+  try {
+    for (const command of ['w', 'wq', 'x', 'q', 'q!']) {
+      const name = `vim-soft-key.command-line.${command}.${suffix}`;
+      if (only && !only.test(name)) continue;
+      tab ??= await vimTab(width, touch);
+      await check(name, async () => {
+        const hard = await exRun(tab, 'hard', command);
+        const soft = await exRun(tab, 'soft', command);
+        const want = EX_EXPECT[command];
+        const bad = collect();
+        bad.eq({page: soft.page, stored: soft.stored}, want, `soft keys: the page after :${command} and the stored text (what the hardware keys do in the vim.* checks; the form shows ${j(soft.shown)}, the panel ${j(soft.panel)})`);
+        bad.eq({page: hard.page, stored: hard.stored}, want, `hardware keys: the page after :${command} and the stored text`);
+        if (command === 'q') {
+          bad.eq(soft.shown, EX_TYPED, 'the form keeps the typed text: no ":", no command letter and no added line break');
+          bad.ok(/unsaved changes/.test(soft.panel ?? ''), `soft keys: :q is refused; the panel says ${j(soft.panel)}`);
+        }
+        bad.ok(!soft.stored.includes(':') && !(soft.shown ?? '').includes(':'), 'neither the stored text nor the form contains a ":" (the text has none of its own)');
+        bad.eq(soft.dirty, [], 'soft keys: security policy violations and console errors');
+        bad.eq(hard.dirty, [], 'hardware keys: security policy violations and console errors');
+        bad.done();
+      });
+    }
+  } finally { await tab?.close(); }
+}
+await check('vim-soft-key.enter-in-normal-mode-adds-no-line', async () => {
+  const bad = collect();
+  for (const [width, touch] of vimVariants) {
+    const t = await vimTab(width, touch);
+    try {
+      const {id, base} = await openNote(t);
+      await focusEditor(t, 0, {insert: false});
+      await t.key('Escape'); await t.type('gg0ll');
+      await softKey(t, '\n');
+      await t.frames();
+      const shown = await formText(t);
+      bad.eq(shown, CSP_BASE, `${suffixOf(width, touch)}: the form after a soft Enter in Normal mode`);
+      bad.eq(await noise(t, {base}), [], `${suffixOf(width, touch)}: security policy violations and console errors`);
+      bad.eq(await saveNote(t, id), CSP_BASE, `${suffixOf(width, touch)}: the stored text`);
+    } finally { await t.close(); }
+  }
+  bad.done();
+});
+
+// ---- 3. an IME composition that starts in Normal or Visual mode: Insert mode first, then the composition
+const IME_STAGES = ['に', 'にほ', 'にほん'];
+const processKey = (t, type, key = 'Process', vk = 229) => t.send('Input.dispatchKeyEvent', {type, key, code: key === 'Enter' ? 'Enter' : '', windowsVirtualKeyCode: vk});
+const imeSet = (t, text) => t.send('Input.imeSetComposition', {text, selectionStart: text.length, selectionEnd: text.length});
+const IME_COMMITS = {
+  'three-compositions-then-insertText': async t => { for (const s of IME_STAGES) await imeSet(t, s); await t.insert('にほん'); },
+  'process-229-then-keyup-enter': async t => {
+    await processKey(t, 'rawKeyDown'); for (const s of IME_STAGES) await imeSet(t, s);
+    await t.insert('にほん'); await processKey(t, 'keyUp', 'Enter', 13);
+  },
+  'keyed-romaji': async t => {
+    for (const s of ['n', 'に', 'にh', 'にほ', 'にほn', 'にほん']) { await processKey(t, 'rawKeyDown'); await imeSet(t, s); await processKey(t, 'keyUp'); }
+    await processKey(t, 'rawKeyDown'); await t.insert('にほん'); await processKey(t, 'keyUp', 'Enter', 13);
+  },
+  cancelled: async t => { for (const s of ['に', 'にほ']) await imeSet(t, s); await t.send('Input.imeSetComposition', {text: '', selectionStart: 0, selectionEnd: 0}); },
+};
+const IME_MODES = {
+  'normal-caret-in-a-word': {sel: 'caret', range: [5, 5]},
+  'v-within-a-line': {sel: 'v-within', range: [4, 6]},
+  'v-across-lines': {sel: 'v-across', range: [4, 19]},
+  'V-one-line': {sel: 'V-one-line', range: [0, 13]},
+  ggVG: {sel: 'ggVG', range: [0, CSP_BASE.length]},
+};
+for (const [width, touch] of vimVariants) {
+  const suffix = suffixOf(width, touch);
+  let tab = null;
+  try {
+    for (const [mode, {sel, range}] of Object.entries(IME_MODES)) for (const [commit, run] of Object.entries(IME_COMMITS)) {
+      const name = `vim-ime.${mode}.${commit}.${suffix}`;
+      if (only && !only.test(name)) continue;
+      tab ??= await vimTab(width, touch);
+      await check(name, async () => {
+        const t = tab;
+        const {id, base} = await openNote(t);
+        await focusEditor(t, 0, {insert: false});
+        await selectVim(t, sel);
+        await run(t);
+        await t.frames();
+        const shown = await formText(t), panel = await panelOf(t), dirty = await noise(t, {base});
+        const stored = await saveNote(t, id);
+        const bad = collect();
+        if (commit === 'cancelled') bad.ok(!/[にほん]/.test(shown), `a cancelled composition leaves no composed character; the form shows ${j(shown)}`);
+        else {
+          bad.eq(shown, CSP_BASE.slice(0, range[0]) + 'にほん' + CSP_BASE.slice(range[1]), 'the form: にほん exactly once, in place of the selection or at the caret');
+          bad.eq(shown.split('にほん').length - 1, 1, 'にほん appears exactly once');
+        }
+        bad.eq(panel, '--INSERT--', 'the mode afterwards');
+        bad.eq(stored, shown, 'the stored text equals the form');
+        bad.eq(dirty, [], 'security policy violations and console errors');
+        bad.done();
+      });
+    }
+  } finally { await tab?.close(); }
+}
+
+// The control: the same four sequences typed in Insert mode, where the composition is handled by the editor as it is.
+for (const [width, touch] of vimVariants) {
+  const suffix = suffixOf(width, touch);
+  let tab = null;
+  try {
+    for (const [commit, run] of Object.entries(IME_COMMITS)) {
+      const name = `vim-ime.control.insert-mode.${commit}.${suffix}`;
+      if (only && !only.test(name)) continue;
+      tab ??= await vimTab(width, touch);
+      await check(name, async () => {
+        const t = tab;
+        const {id, base} = await openNote(t);
+        await focusEditor(t, 0, {insert: true});
+        await docStart(t); await t.key('ArrowRight', {repeat: 5});
+        await run(t); await t.frames();
+        const shown = await formText(t), panel = await panelOf(t), dirty = await noise(t, {base});
+        const stored = await saveNote(t, id);
+        const bad = collect();
+        if (commit === 'cancelled') bad.eq(shown, CSP_BASE, 'a cancelled composition leaves nothing');
+        else bad.eq(shown, CSP_BASE.slice(0, 5) + 'にほん' + CSP_BASE.slice(5), 'Insert mode: にほん exactly once at the caret');
+        bad.eq(panel, '--INSERT--', 'the mode afterwards');
+        bad.eq(stored, shown, 'the stored text equals the form');
+        bad.eq(dirty, [], 'security policy violations and console errors');
+        bad.done();
+      });
+    }
+  } finally { await tab?.close(); }
+}
+
+// ---- 4. paste and cut by the real key commands in Visual mode
+const SELECTED = {'v-within-a-line': [4, 6], 'v-across-lines': [4, 19], 'V-one-line': [0, 13], ggVG: [0, CSP_BASE.length]};
+const VSEL = {'v-within-a-line': 'v-within', 'v-across-lines': 'v-across', 'V-one-line': 'V-one-line', ggVG: 'ggVG'};
+const clipboardText = t => t.send('Runtime.evaluate', {expression: 'navigator.clipboard.readText()', awaitPromise: true, userGesture: true}).then(r => r.result?.value ?? `unreadable: ${j(r.exceptionDetails?.exception?.description?.slice(0, 80))}`);
+const pasteOp = t => t.chord('v', COMMAND, ['paste']);
+const cutOp = t => t.chord('x', COMMAND, ['cut']);
+function afterOp(op, name) {
+  const [from, to] = SELECTED[name];
+  const linewise = name.startsWith('V') || name === 'ggVG';
+  if (op === 'paste') return CSP_BASE.slice(0, from) + CLIP + CSP_BASE.slice(to);
+  if (!linewise) return CSP_BASE.slice(0, from) + CSP_BASE.slice(to);
+  return name === 'ggVG' ? '' : CSP_BASE.slice(to + 1);
+}
+async function clipRun(t, op, name, then) {
+  const {id, base} = await openNote(t);
+  await writeClipboard(t, op === 'paste' ? CLIP : 'SENTINEL');
+  await focusEditor(t, 0, {insert: false});
+  await selectVim(t, VSEL[name]);
+  await (op === 'paste' ? pasteOp : cutOp)(t);
+  await t.frames();
+  const result = {id, base, shown: await formText(t)};
+  if (then) await then(result);
+  return result;
+}
+for (const [width, touch] of vimVariants) {
+  const suffix = suffixOf(width, touch);
+  let tab = null;
+  try {
+    for (const op of ['paste', 'cut']) for (const name of Object.keys(SELECTED)) {
+      const check_name = `vim-clipboard.${op}.${name}.${suffix}`;
+      if (only && !only.test(check_name)) continue;
+      tab ??= await vimTab(width, touch);
+      await check(check_name, async () => {
+        const t = tab;
+        const want = afterOp(op, name);
+        const bad = collect();
+        // A: the stored text, the clipboard after a cut, the noise
+        const a = await clipRun(t, op, name);
+        const dirty = await noise(t, a);
+        const clip = op === 'cut' ? await clipboardText(t) : null;
+        bad.eq(a.shown, want, `the form after ${op}`);
+        if (op === 'cut') {
+          const [from, to] = SELECTED[name];
+          bad.eq((clip ?? '').replace(/\n$/, ''), CSP_BASE.slice(from, to).replace(/\n$/, ''), 'the clipboard after a cut holds the cut text');
+        }
+        bad.eq(await saveNote(t, a.id), want, `the stored text after ${op}`);
+        bad.eq(dirty, [], 'security policy violations and console errors');
+        // B: the mode afterwards, by behaviour: a following x deletes one character and stores no x
+        const b = await clipRun(t, op, name);
+        await t.type('x'); await t.frames();
+        const afterX = await formText(t);
+        bad.ok(b.shown === want && afterX.length === Math.max(0, want.length - 1) && !afterX.includes('x'), `a following x deletes one character and stores no x (${j(b.shown)} then ${j(afterX)})`);
+        // C: one u restores
+        await clipRun(t, op, name, async () => { await t.type('u'); await t.frames(); });
+        const restored = await formText(t);
+        bad.eq(restored, CSP_BASE, `one u restores the text`);
+        bad.done();
+      });
+    }
+  } finally { await tab?.close(); }
+}
+
+// ---- 5. S in every Visual mode changes the selected lines
+const S_EXPECT = {
+  'v-within': 'X\nfour five six\nseven eight nine', 'v-across': 'X\nseven eight nine',
+  'V-one-line': 'X\nfour five six\nseven eight nine', 'V-all': 'X',
+};
+{
+  let tab = null;
+  try {
+    for (const [name, want] of Object.entries(S_EXPECT)) {
+      const check_name = `vim-visual.S.${name}`;
+      if (only && !only.test(check_name)) continue;
+      tab ??= await vimTab(1280, false);
+      await check(check_name, async () => {
+        const t = tab;
+        const {id, base} = await openNote(t);
+        await focusEditor(t, 0, {insert: false});
+        await selectVim(t, name === 'V-all' ? 'ggVG' : name);
+        await t.type('SX'); await t.key('Escape'); await t.frames();
+        const shown = await formText(t), dirty = await noise(t, {base});
+        const bad = collect();
+        bad.eq(shown, want, 'the form after S, X and Esc');
+        bad.eq(await saveNote(t, id), want, 'the stored text');
+        bad.eq(dirty, [], 'security policy violations and console errors');
+        bad.done();
+      });
+    }
+  } finally { await tab?.close(); }
+}
+
+// ---- 6. Ctrl-Y (yank from the kill ring) over a selection, on macOS
+// The kill ring is the browser's, filled by Ctrl-K in a native field: probing showed that Ctrl-K inside the editor
+// deletes the text but leaves the ring empty (CodeMirror takes the deletion), so the ring is filled in the title field.
+if (process.platform !== 'darwin') console.log('SKIP csp-input.ctrl-y-yank.*: the kill ring is a macOS editing command (Ctrl-K, Ctrl-Y); this run is on ' + process.platform);
+else {
+  let tab = null;
+  try {
+    for (const selection of ['across-lines-forward', 'across-lines-backward', 'whole-text']) {
+      const name = `csp-input.ctrl-y-yank.${selection}.vim-off.1280px.mouse`;
+      if (only && !only.test(name)) continue;
+      tab ??= await cspTab(1280, false, 'off');
+      await check(name, async () => {
+        const t = tab;
+        const {id, base} = await openNote(t);
+        await t.click(titleInput);
+        await t.selectAll(); await t.type('keepkilled words');
+        await t.key('Home'); await t.key('ArrowRight', {repeat: 4});
+        await t.chord('k', 2, ['deleteToEndOfParagraph']);
+        await t.frames();
+        const bad = collect();
+        bad.eq(await t.js(`${titleInput}.value`), 'keep', 'Ctrl-K cut "killed words" from the title field');
+        await focusEditor(t);
+        await insertSelection(t, selection);
+        await t.chord('y', 2, ['yank']);
+        await t.frames();
+        const shown = await formText(t);
+        bad.eq(shown, swap(INSERT_RANGES[selection], 'killed words'), 'the form after Ctrl-Y over the selection');
+        bad.eq(await noise(t, {base}), [], 'security policy violations and console errors');
+        bad.eq(await saveNote(t, id), shown, 'the stored text equals the form');
+        bad.done();
+      });
+    }
+  } finally { await tab?.close(); }
+}
+
   // ------------------------------------------------------------ summary and teardown
   clearTimeout(watchdog);
   for (const t of [...allTabs]) await t.close();

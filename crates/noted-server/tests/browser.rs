@@ -130,7 +130,7 @@ async fn start(name: &str, dir: tempfile::TempDir, store: Store) -> Running {
 }
 
 /// Notes made for the input matrix of the CSP checks: one per cell.
-const CSP_NOTES: usize = 300;
+const CSP_NOTES: usize = 640;
 
 /// Every check of `DESIGN.md` §11 "Browser" on copies of `store-v12` and `store-basic`.
 #[tokio::test]
