@@ -173,11 +173,12 @@
       }
     });
     // The editor's own changes reach the textarea as untrusted events; only the user's are trusted.
-    let typed = false;
+    // Text edited before this script could listen to the textarea is seen as its value having moved.
+    let typed = document.activeElement === text && text.value !== text.defaultValue;
     text.addEventListener('input', event => { if (event.isTrusted) typed = true; });
     async function configure(fromSwitch) {
       const current = ++generation;
-      typed = false;
+      if (fromSwitch) typed = false;
       pressed(editor, rich);
       pressed(keys, vim);
       keys.hidden = !rich;
