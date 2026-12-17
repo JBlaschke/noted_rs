@@ -10,10 +10,11 @@
   let pending = false;
   let leaving = false;
   let nativeStages = false;
-  let comparisonOpen = false;
+  let review;
   const acknowledged = new Set();
   const changed = 'changed elsewhere — reload to see the current version';
   const branch = '[data-tree-node]';
+  const controls = 'a[href], summary, input, button, textarea, select';
   const protectedControl = '[data-draft], form[data-unsaved], [data-protect-open][open], [data-protect-focus]:focus-within';
 
   function restoreTree(root) {
@@ -43,7 +44,18 @@
   }
 
   async function refresh() {
-    if (!main || comparisonOpen) return;
+    if (!main || review?.panel.isConnected) return;
+    if (review) {
+      const {origin, key} = review;
+      review = null;
+      // Removing the focused review leaves focus on body. If the user went elsewhere, keep it there.
+      if (document.activeElement === document.body) {
+        const target = origin?.isConnected && !origin.matches(':disabled') ? origin :
+          [...main.querySelectorAll(controls)].find(el => !el.matches(':disabled') && focusKey(el) === key);
+        if (target) target.focus();
+        else { message.tabIndex = -1; message.focus(); }
+      }
+    }
     pending = true;
     if (reading || writing || leaving) return;
     pending = false;
@@ -56,14 +68,13 @@
       const response = await fetch(url, {cache: 'no-store'});
       const {ok} = response;
       const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-      if (leaving || comparisonOpen || location.href !== url || writing || pending) return;
+      if (leaving || review?.panel.isConnected || location.href !== url || writing || pending) return;
       const protect = protectedPage() || before !== revision;
       if (protect && ((!acknowledged.size && !detail) || response.redirected)) { message.textContent = changed; return; }
       if (response.redirected) { location.assign(response.url); return; }
       const next = page.querySelector('main');
       if (!ok || !next || !page.querySelector('script[src="/static/app.js"]')) throw Error();
       const active = document.activeElement;
-      const controls = 'a[href], summary, input, button, textarea, select';
       const key = main.contains(active) ? focusKey(active) : null;
       const top = main.scrollTop;
       restoreTree(next);
@@ -135,6 +146,7 @@
       if (!(advance || (stage && form.matches('[data-stage-form]'))) || nativeStages || event.defaultPrevented) return;
       event.preventDefault();
       if (writing) return;
+      if (review?.panel.isConnected) { review.panel.focus(); return; }
       const draft = drafts.get(form);
       const body = new URLSearchParams(new FormData(form));
       if (event.submitter?.name) body.append(event.submitter.name, event.submitter.value);
@@ -171,9 +183,9 @@
           comparison.setAttribute('aria-label', 'Review stage change');
           comparison.append(...content.childNodes);
           main.prepend(comparison);
+          const origin = event.submitter || (form.contains(focusedButton) ? focusedButton : null);
+          review = {panel: comparison, origin, key: origin && focusKey(origin)};
           comparison.focus();
-          comparisonOpen = true;
-          nativeStages = true;
           pending = false;
           message.textContent = response.status === 409 ? 'stage changed — compare versions below' : 'review the invalid stage change below';
           return;
