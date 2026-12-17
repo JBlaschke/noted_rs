@@ -360,7 +360,15 @@ fn composer_and_preview_frames() {
     assert!(narrow.contains("Preview") && !narrow.contains("noted:"));
     s.ui.shared.theme.ascii = true;
     s.ui.shared.theme.no_color = true;
-    assert!(s.frame().is_ascii());
+    s.send([
+        Msg::Resize {
+            width: 100,
+            height: 30,
+        },
+        key(KeyCode::F(2)),
+    ]);
+    let ascii = s.frame();
+    assert!(ascii.contains("Preview") && ascii.contains("-> Onboarding") && ascii.is_ascii());
 }
 
 #[test]
