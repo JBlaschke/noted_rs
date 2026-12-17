@@ -492,3 +492,63 @@ fn doctor_repairs_a_derived_state_after_scanning() {
     );
     assert_eq!(list(d, &["doctor", "--json"]), json!([]));
 }
+
+#[cfg(unix)]
+#[test]
+fn oversized_peer_workflow_keeps_the_exact_description_draft() {
+    use noted_core::{DocPath, Hash, limits::MAX_DOC_BYTES};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = fixture("store-basic");
+    let d = dir.path();
+    let store = Store::open(d).unwrap();
+    let path = DocPath::workflow("new-user-account").unwrap();
+    let journal = d.join(".noted/changes.jsonl");
+    let journal_before = fs::read(&journal).unwrap();
+    let mut expected = store.preview_snapshot().unwrap();
+    let mut peer = fs::read(d.join(path.as_str())).unwrap();
+    peer.extend_from_slice(b"\n# ");
+    peer.resize(MAX_DOC_BYTES as usize + 1, b'x');
+    expected.docs.insert(path.clone(), Hash::of(&peer));
+    fs::write(d.join("peer.toml"), &peer).unwrap();
+
+    let typed = "  α draft\r\n\n+++\n  \n";
+    fs::write(d.join("typed"), typed).unwrap();
+    let editor = d.join("description editor");
+    fs::write(
+        &editor,
+        r#"#!/bin/sh
+set -eu
+cp peer.toml "$PEER_PATH"
+cp typed "$1"
+printf '%s' "$1" > draft-path
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
+    let result = command(
+        d,
+        &["workflow", "stage", "new-user-account", "describe", "1"],
+    )
+    .env("VISUAL", editor)
+    .env("PEER_PATH", path.as_str())
+    .output()
+    .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty());
+    assert_eq!(fs::read(d.join(path.as_str())).unwrap(), peer);
+    assert_eq!(store.preview_snapshot().unwrap(), expected);
+    assert_eq!(fs::read(journal).unwrap(), journal_before);
+
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    let draft = fs::read_to_string(d.join("draft-path")).unwrap();
+    assert!(
+        stderr.contains(&format!("draft retained at {draft}")),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("{path} was changed in the meantime")),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(draft).unwrap(), typed.as_bytes());
+}
