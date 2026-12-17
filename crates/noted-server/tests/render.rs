@@ -1,13 +1,10 @@
 use std::{cell::RefCell, fs, path::Path};
 
 use dom_query::Document;
-use noted_core::{DocPath, Index, Item, Store, limits, ops};
+use noted_core::{Index, Item, Store, limits};
 use noted_highlight::{Budget, TokenKind};
-use noted_server as server;
 use noted_server::render::{RenderCtx, render_markdown};
 use proptest::prelude::*;
-
-pub mod dashboard_forms;
 
 fn render(body: &str) -> Document {
     Document::from(render_markdown(
@@ -215,18 +212,45 @@ fn body_stage_and_resource_share_the_cutoff() {
 
 #[tokio::test]
 async fn resource_markdown_on_item_page_uses_the_body_budget() {
-    let browser = dashboard_forms::Browser::new().await;
-    let id = "01M9SY6DNVZS8JAG15ZS5YMNRZ".parse().unwrap();
-    let (bytes, hash) = browser.store.read(&DocPath::item(&id)).unwrap().unwrap();
-    let mut item = Item::parse(&bytes).unwrap();
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use noted_server::{AppState, ServeConfig, router};
+    use tower::ServiceExt;
+
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/store-v12");
+    let id = "01M8RQKSEG0000000000000002";
+    let path = format!("items/{id}.md");
+    let mut item = Item::parse(&fs::read(fixture.join(&path)).unwrap()).unwrap();
     // Oversize lines spend the page's byte budget without depending on grammar speed.
     let line = "x".repeat(limits::HIGHLIGHT_MAX_LINE_BYTES + 1) + "\n";
     let source =
         line.repeat(limits::HIGHLIGHT_MAX_BYTES.div_ceil(limits::HIGHLIGHT_MAX_LINE_BYTES));
     item.body = format!("```rust\n{source}```\n");
     item.resources[0].note = Some(format!("[related](noted:{id})\n\n```rust\nlet n = 1;\n```"));
-    ops::save_edited_item(&browser.store, &id, &item.to_bytes(), hash, "sample").unwrap();
-    let page = browser.get(&format!("/items/{id}")).await;
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir(temp.path().join("items")).unwrap();
+    fs::copy(fixture.join("noted.toml"), temp.path().join("noted.toml")).unwrap();
+    fs::write(temp.path().join(path), item.to_bytes()).unwrap();
+    let state = AppState::new(&ServeConfig {
+        store: Store::open(temp.path()).unwrap(),
+        config: Default::default(),
+        bind: "127.0.0.1:0".into(),
+        open_browser: false,
+        allow_hosts: vec![],
+    })
+    .unwrap();
+    let request = Request::get(format!("/items/{id}"))
+        .header("host", "localhost")
+        .body(Body::empty())
+        .unwrap();
+    let response = router(state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let bytes = to_bytes(response.into_body(), limits::MAX_FORM_BYTES as usize)
+        .await
+        .unwrap();
+    let page = Document::from(std::str::from_utf8(&bytes).unwrap());
     assert_eq!(
         page.select("[data-item-body] pre.syn-code code")
             .text()
