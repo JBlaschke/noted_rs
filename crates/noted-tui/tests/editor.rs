@@ -1004,3 +1004,189 @@ fn refused_write_of_a_dismissed_opening_leaves_the_new_opening_alone() {
         }
     }
 }
+
+fn vim_item(title: &str) -> Session {
+    let mut s = Session::open(title, None);
+    s.send([key(KeyCode::Esc)]);
+    s.ui.shared.vim = true;
+    let hash = s.ui.shared.index.get(&s.id).unwrap().hash;
+    s.send([Msg::OpenEditor(s.id, hash)]);
+    s
+}
+
+fn shown(s: &Session) -> Option<(String, bool)> {
+    s.ui.shared
+        .message
+        .as_ref()
+        .map(|m| (m.text.clone(), m.error))
+}
+
+fn skip_stage(s: &Session) {
+    let (item, hash) = ops::load_item(&s.store, &s.id).unwrap();
+    let stage = &item.todo.unwrap().stages[0].id;
+    ops::set_stage(
+        &s.store,
+        &s.id,
+        stage,
+        StageStatus::Skipped,
+        Expect::Hash(hash),
+        "fixture",
+    )
+    .unwrap();
+}
+
+#[test]
+fn leaving_while_the_stale_check_is_pending_says_the_body_was_not_saved() {
+    for stage in [false, true] {
+        for q_first in [false, true] {
+            let mut s = vim_item(if stage {
+                "Maintenance window in January"
+            } else {
+                "Cluster operations"
+            });
+            let original = s.body();
+            s.send([typed('i'), typed('X'), key(KeyCode::Esc)]);
+            let write = ex(&mut s, ":w");
+            if stage {
+                skip_stage(&s);
+            } else {
+                replace_body(&s.store, s.id, "peer");
+            }
+            let refused = perform(&s.store, "fixture", &write[0]).unwrap();
+            let check = update(&mut s.ui, refused);
+            assert_eq!(check, [Effect::LoadItem(s.id)]);
+            let read = perform(&s.store, "fixture", &check[0]).unwrap();
+            assert!(s.ui.shared.message.is_none());
+            if q_first {
+                assert!(ex(&mut s, ":q").is_empty());
+                assert_eq!(shown(&s), Some(("saving body".into(), false)));
+            }
+            assert!(ex(&mut s, ":q!").is_empty());
+            assert_ne!(s.ui.view, ViewId::Editor);
+            let (text, error) = shown(&s).unwrap();
+            assert!(error);
+            assert!(text.starts_with("body not saved"), "{text}");
+            assert!(!text.ends_with('.'));
+            let frame = s.frame();
+            assert!(frame.contains("body not saved"), "{frame}");
+            assert!(!frame.contains("saving body"), "{frame}");
+            let before = (store_state(&s), s.ui.view, shown(&s));
+            let effects = update(&mut s.ui, read);
+            assert!(effects.is_empty(), "{effects:?}");
+            assert_eq!((store_state(&s), s.ui.view, shown(&s)), before);
+            let expected = if stage { original } else { "peer".into() };
+            assert_eq!(s.body(), expected);
+        }
+    }
+}
+
+#[test]
+fn a_queued_save_abandoned_by_discarding_is_reported_at_once() {
+    for refused in [false, true] {
+        let mut s = vim("base");
+        let seq = s.store.head_seq();
+        s.send([typed('i'), typed('X'), key(KeyCode::Esc)]);
+        let first = ex(&mut s, ":w");
+        s.send([typed('i'), typed('Y'), key(KeyCode::Esc)]);
+        assert!(ex(&mut s, ":w").is_empty());
+        assert!(ex(&mut s, ":q!").is_empty());
+        assert_ne!(s.ui.view, ViewId::Editor);
+        let (text, error) = shown(&s).unwrap();
+        assert!(error);
+        assert!(text.starts_with("later body changes not saved"), "{text}");
+        assert!(!text.ends_with('.'));
+        assert!(s.frame().contains("later body changes not saved"));
+        assert_eq!(s.store.head_seq(), seq);
+        if refused {
+            replace_body(&s.store, s.id, "peer");
+        }
+        let seq = s.store.head_seq();
+        let reply = perform(&s.store, "fixture", &first[0]).unwrap();
+        let landed = s.store.head_seq() == seq + 1;
+        assert_eq!(landed, !refused);
+        let docs = s.store.preview_snapshot().unwrap();
+        let effects = update(&mut s.ui, reply);
+        assert!(effects.is_empty(), "{effects:?}");
+        assert_ne!(s.ui.view, ViewId::Editor);
+        assert_eq!(s.store.preview_snapshot().unwrap(), docs);
+        assert_eq!(s.store.head_seq(), seq + u64::from(landed));
+        let (text, error) = shown(&s).unwrap();
+        assert!(error);
+        if refused {
+            assert!(text.starts_with("earlier body save failed: "), "{text}");
+            assert_eq!(s.body(), "peer");
+        } else {
+            assert!(text.starts_with("later body changes not saved"), "{text}");
+            assert_eq!(s.body(), "Xbase");
+            assert_eq!(journal_paths(&s, seq - 1), [DocPath::item(&s.id)]);
+        }
+    }
+}
+
+#[test]
+fn a_queued_save_of_the_same_text_abandons_nothing() {
+    let mut s = vim("base");
+    s.send([typed('i'), typed('X'), key(KeyCode::Esc)]);
+    let first = ex(&mut s, ":w");
+    assert!(ex(&mut s, ":wq").is_empty());
+    assert!(ex(&mut s, ":q!").is_empty());
+    assert!(s.ui.shared.message.is_none());
+    let reply = perform(&s.store, "fixture", &first[0]).unwrap();
+    assert!(update(&mut s.ui, reply).is_empty());
+    assert!(s.ui.shared.message.is_none());
+    assert_eq!(s.body(), "Xbase");
+}
+
+#[test]
+fn a_successful_late_reply_settles_only_its_own_saving_notice() {
+    let late = |s: &mut Session, quit_first: bool| {
+        s.send([typed('i'), typed('X'), key(KeyCode::Esc)]);
+        let write = ex(s, ":w");
+        if quit_first {
+            assert!(ex(s, ":q").is_empty());
+        }
+        assert!(ex(s, ":q!").is_empty());
+        perform(&s.store, "fixture", &write[0]).unwrap()
+    };
+    let mut s = vim("base");
+    let reply = late(&mut s, false);
+    assert!(update(&mut s.ui, reply).is_empty());
+    assert!(s.ui.shared.message.is_none());
+    assert_eq!(s.body(), "Xbase");
+
+    let mut s = vim("base");
+    let reply = late(&mut s, true);
+    assert_eq!(shown(&s), Some(("saving body".into(), false)));
+    assert!(update(&mut s.ui, reply).is_empty());
+    assert_eq!(shown(&s), Some(("body saved".into(), false)));
+    assert_ne!(s.ui.view, ViewId::Editor);
+    assert_eq!(s.body(), "Xbase");
+
+    let mut s = vim("base");
+    let reply = late(&mut s, true);
+    let other = noted_tui::app::Message::info("other view");
+    s.ui.shared.message = Some(other.clone());
+    assert!(update(&mut s.ui, reply).is_empty());
+    assert_eq!(s.ui.shared.message, Some(other));
+
+    let mut s = vim("base");
+    let old = late(&mut s, true);
+    let hash = ops::load_item(&s.store, &s.id).unwrap().1;
+    s.send([
+        Msg::OpenEditor(s.id, hash),
+        typed('i'),
+        typed('Y'),
+        key(KeyCode::Esc),
+    ]);
+    let fresh = ex(&mut s, ":w");
+    assert!(ex(&mut s, ":q").is_empty());
+    assert_eq!(shown(&s), Some(("saving body".into(), false)));
+    let docs = s.store.preview_snapshot().unwrap();
+    assert!(update(&mut s.ui, old).is_empty());
+    assert_eq!(shown(&s), Some(("saving body".into(), false)));
+    assert_eq!(s.ui.view, ViewId::Editor);
+    assert_eq!(s.store.preview_snapshot().unwrap(), docs);
+    s.send([perform(&s.store, "fixture", &fresh[0]).unwrap()]);
+    assert_eq!(s.body(), "YXbase");
+    assert_eq!(shown(&s), Some(("body saved".into(), false)));
+}

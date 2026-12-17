@@ -23,6 +23,10 @@ use crate::{
 
 const OWNER: ViewId = ViewId::Editor;
 const LEAVE: &str = "leave-editor";
+const SAVING: &str = "saving body";
+const CHECK_ABANDONED: &str = "body not saved; it changed elsewhere and the editor was left";
+const QUEUED_ABANDONED: &str =
+    "later body changes not saved; the editor was left before they were sent";
 
 #[derive(Debug, Clone)]
 enum Save {
@@ -89,6 +93,9 @@ pub struct EditorState {
     pub(crate) opening: u64,
     reads: VecDeque<(ItemId, Option<u64>)>,
     writes: VecDeque<u64>,
+    // The opening whose `saving body` notice was last shown, and the dismissal message to show.
+    saving_shown: Option<u64>,
+    abandoned: Option<&'static str>,
     target: Option<(ItemId, Hash)>,
     title: String,
     original: String,
@@ -143,11 +150,31 @@ impl EditorState {
         self.reads.remove(i) == Some((id, Some(self.opening)))
     }
 
+    // What an explicit save of this opening can no longer do once the opening is dismissed.
+    fn abandoned_save(&self) -> Option<&'static str> {
+        match &self.save {
+            Some(Save::Checking { .. }) => Some(CHECK_ABANDONED),
+            Some(Save::Writing { request, .. }) => {
+                let sent = match &**request {
+                    OpRequest::Update { patch, .. } => patch.body.as_deref(),
+                    _ => None,
+                };
+                self.following
+                    .iter()
+                    .any(|next| Some(next.text.as_str()) != sent)
+                    .then_some(QUEUED_ABANDONED)
+            }
+            None => None,
+        }
+    }
+
     fn reset(&mut self) {
         *self = Self {
             opening: self.opening.wrapping_add(1),
             reads: std::mem::take(&mut self.reads),
             writes: std::mem::take(&mut self.writes),
+            saving_shown: self.saving_shown,
+            abandoned: self.abandoned_save().or(self.abandoned),
             hide_wide_preview: self.hide_wide_preview,
             ..Default::default()
         };
@@ -338,7 +365,8 @@ fn outcome(state: &mut State, outcome: Outcome) -> Vec<Effect> {
             ed.preview_pending = false;
         }
         Outcome::Command(Command::Leave | Command::Quit) if ed.save.is_some() => {
-            state.shared.message = Some(Message::notice("saving body"));
+            ed.saving_shown = Some(ed.opening);
+            state.shared.message = Some(Message::notice(SAVING));
         }
         Outcome::Command(Command::Quit) if ed.dirty() => {
             state.shared.message =
@@ -358,8 +386,37 @@ fn outcome(state: &mut State, outcome: Outcome) -> Vec<Effect> {
     vec![]
 }
 
+// The opening that wrote is gone: report a refusal, and settle only its own `saving body`.
+fn dismissed_reply(state: &mut State, opening: Option<u64>, reply: &OpDone) {
+    let message = &mut state.shared.message;
+    match &reply.result {
+        Err(err) => {
+            *message = Some(Message::error(format!(
+                "earlier body save failed: {}",
+                err.message
+            )));
+        }
+        Ok(_) => {
+            if opening.is_some()
+                && state.editor.saving_shown == opening
+                && message.as_ref() == Some(&Message::notice(SAVING))
+            {
+                *message = Some(Message::info("body saved"));
+            }
+        }
+    }
+}
+
 /// Handle editor input and store replies.
 pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
+    let effects = route(state, msg);
+    if let Some(text) = state.editor.abandoned.take() {
+        state.shared.message = Some(Message::error(text));
+    }
+    effects
+}
+
+fn route(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     let ed = &mut state.editor;
     Some(match msg {
         Msg::OpenEditor(id, hash) => {
@@ -375,16 +432,11 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             }
         }
         Msg::OpDone(reply) if is_body_write(reply) => {
-            if ed.writes.pop_front() == Some(ed.opening) && state.view == OWNER {
+            let opening = ed.writes.pop_front();
+            if opening == Some(ed.opening) && state.view == OWNER {
                 saved(state, reply)
             } else {
-                // The opening that wrote is gone: only the refusal is worth a word.
-                if let Err(err) = &reply.result {
-                    state.shared.message = Some(Message::error(format!(
-                        "earlier body save failed: {}",
-                        err.message
-                    )));
-                }
+                dismissed_reply(state, opening, reply);
                 vec![]
             }
         }
