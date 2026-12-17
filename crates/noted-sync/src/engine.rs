@@ -169,6 +169,9 @@ pub fn sync(
         .ok_or_else(|| doc_error(&marker_path, "missing store marker"))?;
     let config = StoreConfig::parse(&bytes).map_err(|e| doc_error(&marker_path, e))?;
     check_info(&info, Some((config.id, config.schema)))?;
+    if !opts.dry_run {
+        Checkpoint::finish_clear(store)?;
+    }
     if config.schema < config::SCHEMA {
         check_consistency(store)?;
     }
@@ -957,6 +960,14 @@ impl Run<'_> {
                     Err(StoreError::Stale { .. }) => {
                         cp.cancel(self.store)?;
                         continue;
+                    }
+                    Err(e @ (StoreError::NeedsSchema { .. } | StoreError::SchemaDown { .. })) => {
+                        checkpoint::check(checkpoint::Point::Refused)?;
+                        // The writer lock has been released. The published park may
+                        // already be the only copy of the draft that lost this race.
+                        Checkpoint::clear(self.store)?;
+                        self.report.parked.extend(parked);
+                        return Err(e.into());
                     }
                     Err(e) => return Err(doc_error(p, e)),
                 }

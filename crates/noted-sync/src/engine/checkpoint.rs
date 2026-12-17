@@ -6,8 +6,10 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
+use noted_core::config::MIN_SCHEMA;
 use noted_core::store::fsio::write_atomic;
-use noted_core::{DocPath, Hash, ItemId, Store};
+use noted_core::store::required_schema;
+use noted_core::{DocKind, DocPath, Hash, ItemId, Store, StoreError};
 use serde::{Deserialize, Serialize};
 
 use super::{ActionKind, Run, SyncError, hash};
@@ -142,6 +144,10 @@ impl Checkpoint {
     }
 
     pub(super) fn confirm(&mut self, store: &Store) -> Result<(), SyncError> {
+        #[cfg(test)]
+        if matches!(self.step, Step::PushSince { .. }) {
+            check(Point::Sent)?;
+        }
         self.confirm_step();
         state::write_json(&store.state_dir().join(INTENT), self)
     }
@@ -163,6 +169,18 @@ impl Checkpoint {
 
     pub(super) fn clear(store: &Store) -> Result<(), SyncError> {
         optional(fs::remove_file(store.state_dir().join(INTENT)))?;
+        check(Point::Unlinked)?;
+        Self::clear_slots(store)
+    }
+
+    pub(super) fn finish_clear(store: &Store) -> Result<(), SyncError> {
+        if !store.state_dir().join(INTENT).try_exists()? {
+            Self::clear_slots(store)?;
+        }
+        Ok(())
+    }
+
+    fn clear_slots(store: &Store) -> Result<(), SyncError> {
         optional(fs::remove_file(store.state_dir().join(PAYLOAD)))?;
         optional(fs::remove_file(store.pull_stage()))?;
         optional(fs::remove_file(store.pull_receipt()))?;
@@ -319,6 +337,8 @@ impl Run<'_> {
         expects_receipt: bool,
         park: Option<ParkedContent>,
     ) -> Result<bool, SyncError> {
+        #[cfg(test)]
+        check(Point::RecoverWrite)?;
         let confirmed = expects_receipt
             && candidate_bytes(&self.store.pull_receipt(), result.as_bytes().len() as u64)?
                 .as_deref()
@@ -336,13 +356,41 @@ impl Run<'_> {
             self.preserve(&cp.path, Some(bytes))?;
         }
         // A receipt certifies the write irrespective of what's now in the slot.
-        // An already-live result also needs no second merge or install.
-        if confirmed || hash(&self.local(&cp.path)?) == Some(result) {
-            Ok(true)
-        } else if let Some(record) = park {
+        if confirmed {
+            return Ok(true);
+        }
+        let live = self.local(&cp.path)?;
+        if let Some((bytes, h)) = &live
+            && *h == result
+        {
+            return self.can_resume_without_receipt(&cp.path, &live, bytes);
+        }
+        if let Some(record) = park {
             self.resume_park(record, cp, result, staged)
         } else {
             Ok(false)
+        }
+    }
+
+    fn can_resume_without_receipt(
+        &self,
+        path: &DocPath,
+        live: &super::Doc,
+        bytes: &[u8],
+    ) -> Result<bool, SyncError> {
+        if path.kind() != DocKind::Config {
+            // A crash at a refusal leaves exactly the same plan as a crash before
+            // install. Today's marker, even if repaired, cannot prove admission
+            // then. Replan from the feed if a separate marker could have refused it.
+            return Ok(required_schema(path, bytes) <= MIN_SCHEMA);
+        }
+        // For the marker itself the checked working version is the precondition.
+        match self.preflight(path, live, bytes) {
+            Ok(()) => Ok(true),
+            Err(SyncError::Store(
+                StoreError::NeedsSchema { .. } | StoreError::SchemaDown { .. },
+            )) => Ok(false),
+            Err(e) => Err(e),
         }
     }
 
@@ -397,11 +445,13 @@ impl Run<'_> {
         result: Hash,
         saved: Option<Vec<u8>>,
     ) -> Result<bool, SyncError> {
-        if hash(&self.local(&cp.path)?) != Some(record.meta.local) {
+        let live = self.local(&cp.path)?;
+        if hash(&live) != Some(record.meta.local) {
             return Ok(false);
         }
         let path = &cp.path;
         let staged = matches!(cp.step, Step::Install { .. });
+        let restage = staged && saved.is_none();
         let bytes = if let Some(bytes) = saved {
             bytes
         } else {
@@ -416,16 +466,20 @@ impl Run<'_> {
             if Hash::of(&merged) != result {
                 return Ok(false);
             }
-            if staged && !self.opts.dry_run {
-                write_atomic(&self.store.pull_stage(), &merged)?;
-            }
             merged
         };
+        if !self.can_resume_without_receipt(path, &live, &bytes)? {
+            // Recovery already lists the original park. This run has not merged yet.
+            return Ok(false);
+        }
         if self.opts.dry_run {
             self.projected.insert(path.clone(), Some((bytes, result)));
         } else {
             let expect = noted_core::Expect::Hash(record.meta.local);
             let write = if staged {
+                if restage {
+                    write_atomic(&self.store.pull_stage(), &bytes)?;
+                }
                 self.store
                     .install_pull(path, Some(result), expect, &self.opts.actor)
             } else {
@@ -433,7 +487,11 @@ impl Run<'_> {
             };
             match write {
                 Ok(_) => (),
-                Err(noted_core::StoreError::Stale { .. }) => return Ok(false),
+                Err(StoreError::Stale { .. }) => return Ok(false),
+                Err(StoreError::NeedsSchema { .. } | StoreError::SchemaDown { .. }) => {
+                    self.report.parked.push(record.meta);
+                    return Ok(false);
+                }
                 Err(e) => return Err(e.into()),
             }
         }
@@ -477,6 +535,16 @@ pub(crate) fn ensure_park_complete(store: &Store, id: &str) -> Result<(), SyncEr
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Point {
     Park,
+    Refused,
+    Unlinked,
+    #[cfg(test)]
+    Sent,
+    #[cfg(test)]
+    MarkerGet,
+    #[cfg(test)]
+    ItemGet,
+    #[cfg(test)]
+    RecoverWrite,
     Local,
     Base,
     State,
@@ -485,8 +553,21 @@ pub(super) enum Point {
 #[cfg(test)]
 thread_local! { pub(super) static INTERRUPT: std::cell::Cell<Option<Point>> = const { std::cell::Cell::new(None) }; }
 
+#[cfg(test)]
+type Hook = (Point, Box<dyn FnOnce()>);
+#[cfg(test)]
+thread_local! { static HOOK: std::cell::Cell<Option<Hook>> = const { std::cell::Cell::new(None) }; }
+
 #[inline]
 pub(super) fn check(_point: Point) -> Result<(), SyncError> {
+    #[cfg(test)]
+    if let Some((point, action)) = HOOK.take() {
+        if point == _point {
+            action();
+        } else {
+            HOOK.set(Some((point, action)));
+        }
+    }
     #[cfg(test)]
     if INTERRUPT.get() == Some(_point) {
         INTERRUPT.set(None);
@@ -528,6 +609,11 @@ mod tests {
             Ok(self.0.changes_since(s, l).unwrap())
         }
         fn get_doc(&self, p: &DocPath) -> Result<Option<(Vec<u8>, Hash)>, RemoteError> {
+            if *p == DocPath::config() {
+                check(Point::MarkerGet).map_err(|e| RemoteError::Transport(e.to_string()))?;
+            } else if p.item_id().is_some() {
+                check(Point::ItemGet).map_err(|e| RemoteError::Transport(e.to_string()))?;
+            }
             Ok(self.0.read(p).unwrap())
         }
         fn put_doc(&self, p: &DocPath, b: &[u8], e: Expect) -> Result<proto::Written, RemoteError> {
@@ -563,6 +649,613 @@ mod tests {
     struct Outcome {
         docs: BTreeMap<DocPath, Vec<u8>>,
         parked: Vec<(Vec<u8>, Vec<u8>)>,
+    }
+
+    fn options() -> SyncOptions {
+        SyncOptions {
+            actor: "test".into(),
+            dry_run: false,
+            blobs: BlobPolicy::Lazy,
+        }
+    }
+
+    fn on(point: Point, action: impl FnOnce() + 'static) {
+        HOOK.set(Some((point, Box::new(action))));
+    }
+
+    fn sample_todo() -> Item {
+        Item::parse(include_bytes!(
+            "../../../../tests/fixtures/store-v12/items/01M8RQKXBG0000000000000006.md"
+        ))
+        .unwrap()
+    }
+
+    fn multiline(item: &mut Item) {
+        item.todo.as_mut().unwrap().stages[0].note = Some("first line\nsecond line".into());
+    }
+
+    fn no_transients(s: &Store) {
+        for path in [
+            s.pull_receipt(),
+            s.pull_stage(),
+            s.state_dir().join(INTENT),
+            s.state_dir().join(PAYLOAD),
+        ] {
+            assert!(
+                !path.try_exists().unwrap(),
+                "{} remains",
+                path.file_name().unwrap().to_string_lossy()
+            );
+        }
+    }
+
+    type Documents = BTreeMap<DocPath, Vec<u8>>;
+
+    fn agreed_and_working(s: &Store) -> (state::SyncState, Documents, Documents) {
+        let state = state::SyncState::load(s).unwrap().unwrap();
+        let bases = state
+            .docs
+            .keys()
+            .map(|p| (p.clone(), state::read_base(s, p).unwrap().unwrap()))
+            .collect();
+        let working = s
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|(p, _)| {
+                let (b, _) = s.read(&p).unwrap().unwrap();
+                (p, b)
+            })
+            .collect();
+        (state, bases, working)
+    }
+
+    // A confirmed schema-2 marker, a conflict between two titles, and a multiline
+    // note from the server. Only the *merged* draft needs the raised marker locally.
+    struct Race {
+        _dir: tempfile::TempDir,
+        peer: Peer,
+        client: Store,
+        path: DocPath,
+        lower: Vec<u8>,
+        draft: Vec<u8>,
+        elsewhere: Option<DocPath>,
+    }
+
+    impl Race {
+        fn new(elsewhere: bool) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let peer = Peer(Store::init(&dir.path().join("server"), "test").unwrap());
+            let (lower, seen) = peer.0.read(&DocPath::config()).unwrap().unwrap();
+            noted_core::ops::set_columns(&peer.0, &["work".into()], Expect::Hash(seen), "test")
+                .unwrap();
+            let mut item = sample_todo();
+            let path = DocPath::item(&item.id);
+            peer.0
+                .write(&path, &item.to_bytes(), Expect::Absent, "test")
+                .unwrap();
+            let elsewhere = elsewhere.then(|| {
+                let mut other = item.clone();
+                other.id = ItemId::generate();
+                multiline(&mut other);
+                let p = DocPath::item(&other.id);
+                peer.0
+                    .write(&p, &other.to_bytes(), Expect::Absent, "test")
+                    .unwrap();
+                p
+            });
+            let client = clone_store(&peer, &dir.path().join("client"), "test").unwrap();
+            item.title = "local title".into();
+            let draft = item.to_bytes();
+            client.write(&path, &draft, Expect::Any, "test").unwrap();
+            item.title = "remote title".into();
+            multiline(&mut item);
+            peer.0
+                .write(&path, &item.to_bytes(), Expect::Any, "test")
+                .unwrap();
+            Self {
+                _dir: dir,
+                peer,
+                client,
+                path,
+                lower,
+                draft,
+                elsewhere,
+            }
+        }
+
+        // Capture the id at publication, not by selecting a park after recovery.
+        fn lower_at_park(
+            &self,
+            after: impl FnOnce() + 'static,
+        ) -> std::rc::Rc<std::cell::OnceCell<String>> {
+            let original = std::rc::Rc::new(std::cell::OnceCell::new());
+            let id = original.clone();
+            let s = self.client.clone();
+            let lower = self.lower.clone();
+            on(Point::Park, move || {
+                let parks = crate::conflicts::list(&s).unwrap();
+                assert_eq!(parks.len(), 1);
+                id.set(parks[0].id.clone()).unwrap();
+                fs::write(s.dir().join("noted.toml"), lower).unwrap();
+                after();
+            });
+            original
+        }
+
+        fn check_original(&self, id: &str) {
+            let status = crate::status(&self.client).unwrap();
+            assert!(
+                status
+                    .parked
+                    .iter()
+                    .any(|m| m.id == id && m.path == self.path)
+            );
+            assert_eq!(read_conflict(&self.client, id).unwrap().local, self.draft);
+            // Optional CLI assertion in a workspace run with the current executable built.
+            if let Some(exe) = std::env::var_os("NOTED_TEST_CLI") {
+                let output = std::process::Command::new(exe)
+                    .arg("--store")
+                    .arg(self.client.dir())
+                    .args(["conflicts", "list", "--json"])
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                assert_eq!(
+                    serde_json::from_slice::<Vec<crate::Parked>>(&output.stdout).unwrap(),
+                    status.parked
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn refused_park_retries_server_marker_then_attributes_local_or_empty_scan() {
+        for elsewhere in [true, false] {
+            let race = Race::new(elsewhere);
+            let (state, bases, mut working) = agreed_and_working(&race.client);
+            let server = race.peer.0.list().unwrap();
+            working.insert(DocPath::config(), race.lower.clone());
+            let client = race.client.clone();
+            let id = race.lower_at_park(move || {
+                on(Point::MarkerGet, move || no_transients(&client));
+            });
+            let error = sync(&race.client, &race.peer, &options()).unwrap_err();
+            assert!(
+                HOOK.take().is_none(),
+                "retry never fetched the server marker"
+            );
+            if let Some(p) = &race.elsewhere {
+                assert!(
+                    matches!(error, SyncError::Inconsistent {path, server: false} if path == *p)
+                );
+            } else {
+                assert!(
+                    matches!(error, SyncError::Store(StoreError::NeedsSchema {path}) if path == race.path)
+                );
+            }
+            assert_eq!(agreed_and_working(&race.client), (state, bases, working));
+            assert_eq!(race.peer.0.list().unwrap(), server);
+            no_transients(&race.client);
+            race.check_original(id.get().unwrap());
+            assert!(race.peer.0.inconsistent_docs().unwrap().is_empty());
+            assert!(
+                noted_core::ops::raise_schema(&race.peer.0, "test")
+                    .unwrap()
+                    .is_none()
+            );
+            let bad = race.client.inconsistent_docs().unwrap();
+            assert_eq!(
+                bad.into_iter().map(|(p, _)| p).collect::<Vec<_>>(),
+                race.elsewhere.iter().cloned().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                noted_core::ops::raise_schema(&race.client, "test")
+                    .unwrap()
+                    .is_some(),
+                elsewhere
+            );
+            if elsewhere {
+                assert!(
+                    sync(&race.client, &race.peer, &options())
+                        .unwrap()
+                        .pending
+                        .is_empty()
+                );
+                assert_eq!(race.client.list().unwrap(), race.peer.0.list().unwrap());
+                race.check_original(id.get().unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn successful_retry_reports_both_publications_of_the_same_draft() {
+        let race = Race::new(false);
+        let (marker, _) = race.peer.0.read(&DocPath::config()).unwrap().unwrap();
+        let s = race.client.clone();
+        let id = race.lower_at_park(move || {
+            on(Point::MarkerGet, move || {
+                no_transients(&s);
+                fs::write(s.dir().join("noted.toml"), marker).unwrap();
+            });
+        });
+        let done = sync(&race.client, &race.peer, &options()).unwrap();
+        assert_eq!(done.parked.len(), 2);
+        assert_eq!(done.parked[0].id, *id.get().unwrap());
+        assert_ne!(done.parked[0].id, done.parked[1].id);
+        assert_eq!(done.parked, conflicts(&race.client).unwrap());
+        for park in done.parked {
+            race.check_original(&park.id);
+        }
+    }
+
+    #[test]
+    fn replaced_draft_and_original_id_survive_each_detach_boundary() {
+        for stop in [Point::Refused, Point::Unlinked, Point::MarkerGet] {
+            // A restart can fail the initial scan before recovery. Interrupt clear
+            // after its first unlink in precisely that case.
+            let race = Race::new(stop == Point::Unlinked);
+            let mut replacement = sample_todo();
+            replacement.body = "a newer edit\n".into();
+            let newer = replacement.to_bytes();
+            let path = race.client.dir().join(race.path.as_str());
+            let bytes = newer.clone();
+            let original = race.lower_at_park(move || {
+                on(Point::Refused, move || {
+                    fs::write(path, bytes).unwrap();
+                    INTERRUPT.set(Some(stop));
+                });
+            });
+            let (state, bases, mut working) = agreed_and_working(&race.client);
+            assert!(sync(&race.client, &race.peer, &options()).is_err());
+            assert_eq!(
+                race.client.state_dir().join(INTENT).exists(),
+                stop == Point::Refused
+            );
+            assert_eq!(race.client.pull_stage().exists(), stop != Point::MarkerGet);
+            working.insert(DocPath::config(), race.lower.clone());
+            working.insert(race.path.clone(), newer);
+            let s = Store::open(race.client.dir()).unwrap();
+            let error = sync(&s, &race.peer, &options()).unwrap_err();
+            if let Some(elsewhere) = &race.elsewhere {
+                assert!(
+                    matches!(error, SyncError::Inconsistent {path, server:false} if path == *elsewhere)
+                );
+            } else {
+                assert!(
+                    matches!(error, SyncError::Store(StoreError::NeedsSchema {path}) if path == race.path)
+                );
+            }
+            no_transients(&s);
+            assert_eq!(agreed_and_working(&s), (state, bases, working));
+            race.check_original(original.get().unwrap());
+        }
+    }
+
+    #[test]
+    fn repaired_marker_after_refusal_replans_against_the_current_feed() {
+        const CHILD: &str = "NOTED_TEST_REFUSAL_CRASH_DIR";
+        const EXIT: i32 = 74;
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let root = std::path::PathBuf::from(dir);
+            let s = Store::open(&root.join("client")).unwrap();
+            let peer = Peer(Store::open(&root.join("server")).unwrap());
+            let lower = fs::read(root.join("original-marker")).unwrap();
+            let marker = s.dir().join("noted.toml");
+            let stop = if std::env::var_os("NOTED_TEST_AFTER_UNLINK").is_some() {
+                Point::Unlinked
+            } else {
+                Point::Refused
+            };
+            on(Point::Park, move || {
+                fs::write(marker, lower).unwrap();
+                on(stop, || std::process::exit(EXIT));
+            });
+            sync(&s, &peer, &options()).unwrap();
+            panic!("did not reach {stop:?}");
+        }
+        for stop in [Point::Refused, Point::Unlinked] {
+            for live_matches_result in [false, true] {
+                let race = Race::new(false);
+                let s = &race.client;
+                let root = s.dir().parent().unwrap();
+                let (state, bases, _) = agreed_and_working(s);
+                fs::write(root.join("original-marker"), &race.lower).unwrap();
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+                child.args(["--exact", "engine::checkpoint::tests::repaired_marker_after_refusal_replans_against_the_current_feed"]).env(CHILD, root).env_remove("NOTED_TEST_AFTER_UNLINK");
+                if stop == Point::Unlinked {
+                    child.env("NOTED_TEST_AFTER_UNLINK", "1");
+                }
+                let exit = child.output().unwrap();
+                assert_eq!(
+                    exit.status.code(),
+                    Some(EXIT),
+                    "{}",
+                    String::from_utf8_lossy(&exit.stdout)
+                );
+
+                assert_eq!(s.state_dir().join(INTENT).exists(), stop == Point::Refused);
+                assert!(s.state_dir().join(PAYLOAD).exists() && !s.pull_receipt().exists());
+                let staged = fs::read(s.pull_stage()).unwrap();
+                assert_eq!(s.read(&race.path).unwrap().unwrap().0, race.draft);
+                let parks = conflicts(s).unwrap();
+                assert_eq!(parks.len(), 1);
+                let id = &parks[0].id;
+                if stop == Point::Refused {
+                    let cp: Checkpoint = state::read_json(&s.state_dir().join(INTENT))
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(cp.published_park(s).unwrap().unwrap().meta.id, *id);
+                }
+                let marker = race.peer.0.read(&DocPath::config()).unwrap().unwrap().0;
+                fs::write(s.dir().join("noted.toml"), marker).unwrap();
+                // Even a later working copy identical to the staged result is not a receipt.
+                let working = if live_matches_result {
+                    fs::write(s.dir().join(race.path.as_str()), &staged).unwrap();
+                    staged
+                } else {
+                    race.draft.clone()
+                };
+                race.peer
+                    .0
+                    .write(&race.path, &bases[&race.path], Expect::Any, "test")
+                    .unwrap();
+                let reopened = Store::open(s.dir()).unwrap();
+                let (after, confirmed, _) = agreed_and_working(&reopened);
+                assert_eq!((after, confirmed), (state, bases));
+                let tree = file_tree(root);
+                let preview = sync(
+                    &Store::open_for_preview(s.dir()).unwrap(),
+                    &race.peer,
+                    &SyncOptions {
+                        dry_run: true,
+                        ..options()
+                    },
+                )
+                .unwrap();
+                assert_eq!(file_tree(root), tree);
+                assert_eq!(
+                    preview.actions,
+                    [crate::SyncAction {
+                        path: race.path.clone(),
+                        kind: ActionKind::Pushed
+                    }]
+                );
+                let done = sync(&reopened, &race.peer, &options()).unwrap();
+                assert_eq!(done.actions, preview.actions);
+                assert!(done.parked.is_empty() && preview.parked.is_empty());
+                if stop == Point::Refused {
+                    let old_park = Path::new(noted_core::config::STATE_DIR)
+                        .join("conflicts")
+                        .join(id);
+                    assert!(
+                        done.recovery.contains(&old_park) && preview.recovery.contains(&old_park)
+                    );
+                }
+                assert_eq!(reopened.read(&race.path).unwrap().unwrap().0, working);
+                assert_eq!(race.peer.0.read(&race.path).unwrap().unwrap().0, working);
+                assert_eq!(
+                    state::read_base(&reopened, &race.path).unwrap().unwrap(),
+                    working
+                );
+                assert_eq!(conflicts(&reopened).unwrap(), parks);
+                race.check_original(id);
+                no_transients(&reopened);
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_of_uninstalled_park_replans_refused_install_in_preview_and_on_disk() {
+        let race = Race::new(false);
+        let original = race.lower_at_park(|| INTERRUPT.set(Some(Point::Park)));
+        assert!(sync(&race.client, &race.peer, &options()).is_err());
+        let before = agreed_and_working(&race.client);
+        for dry_run in [true, false] {
+            let s = if dry_run {
+                Store::open_for_preview(race.client.dir())
+            } else {
+                Store::open(race.client.dir())
+            }
+            .unwrap();
+            let tree = file_tree(s.dir());
+            let client = s.clone();
+            on(Point::ItemGet, move || {
+                if !dry_run {
+                    no_transients(&client);
+                }
+            });
+            let error = sync(
+                &s,
+                &race.peer,
+                &SyncOptions {
+                    dry_run,
+                    ..options()
+                },
+            )
+            .unwrap_err();
+            assert!(
+                HOOK.take().is_none(),
+                "recovery did not replan the feed change"
+            );
+            assert!(
+                matches!(error, SyncError::Store(StoreError::NeedsSchema {path}) if path == race.path)
+            );
+            if dry_run {
+                assert_eq!(file_tree(s.dir()), tree);
+            } else {
+                no_transients(&s);
+            }
+            assert_eq!(agreed_and_working(&s), before);
+        }
+        race.check_original(original.get().unwrap());
+    }
+
+    #[test]
+    fn matching_live_result_without_receipt_still_needs_schema_admission() {
+        let race = Race::new(false);
+        INTERRUPT.set(Some(Point::Park));
+        assert!(sync(&race.client, &race.peer, &options()).is_err());
+        let s = &race.client;
+        let cp: Checkpoint = state::read_json(&s.state_dir().join(INTENT))
+            .unwrap()
+            .unwrap();
+        let park = cp.published_park(s).unwrap().unwrap();
+        let result = fs::read(s.pull_stage()).unwrap();
+        fs::write(s.dir().join(race.path.as_str()), &result).unwrap();
+        assert!(!s.pull_receipt().exists());
+        let (state, bases, mut working) = agreed_and_working(s);
+        let marker = s.dir().join("noted.toml");
+        let lower = race.lower.clone();
+        on(Point::RecoverWrite, move || {
+            fs::write(marker, lower).unwrap()
+        });
+        let error = sync(s, &race.peer, &options()).unwrap_err();
+        assert!(
+            matches!(error, SyncError::Inconsistent {path, server: false} if path == race.path)
+        );
+        working.insert(DocPath::config(), race.lower.clone());
+        assert_eq!(agreed_and_working(s), (state, bases, working));
+        no_transients(s);
+        race.check_original(&park.meta.id);
+    }
+
+    #[test]
+    fn matching_receipt_adopts_even_after_local_marker_and_live_item_are_replaced() {
+        let race = Race::new(false);
+        INTERRUPT.set(Some(Point::Local));
+        assert!(sync(&race.client, &race.peer, &options()).is_err());
+        let id = conflicts(&race.client).unwrap()[0].id.clone();
+        assert!(race.client.pull_receipt().exists());
+        let live = sample_todo().to_bytes();
+        fs::write(race.client.dir().join(race.path.as_str()), &live).unwrap();
+        fs::write(race.client.dir().join("noted.toml"), &race.lower).unwrap();
+        let reopened = Store::open(race.client.dir()).unwrap();
+        INTERRUPT.set(Some(Point::State)); // observe recovery before any feed or push
+        assert!(sync(&reopened, &race.peer, &options()).is_err());
+        let remote = race.peer.0.read(&race.path).unwrap().unwrap();
+        assert_eq!(
+            state::read_base(&reopened, &race.path).unwrap().unwrap(),
+            remote.0
+        );
+        assert_eq!(
+            state::SyncState::load(&reopened).unwrap().unwrap().docs[&race.path].hash,
+            remote.1
+        );
+        assert_eq!(reopened.read(&race.path).unwrap().unwrap().0, live);
+        race.check_original(&id);
+    }
+
+    #[test]
+    fn process_exit_around_marker_adoption_resumes_the_raise() {
+        use std::path::PathBuf;
+        const CHILD: &str = "NOTED_TEST_MARKER_CRASH_DIR";
+        const EXIT: i32 = 73;
+        let points = [
+            Point::Park,
+            Point::Local,
+            Point::Sent,
+            Point::Base,
+            Point::State,
+            Point::Unlinked,
+        ];
+        if let Some(root) = std::env::var_os(CHILD) {
+            let root = PathBuf::from(root);
+            let client = Store::open(&root.join("client")).unwrap();
+            let peer = Peer(Store::open(&root.join("server")).unwrap());
+            let name = std::env::var("NOTED_TEST_MARKER_POINT").unwrap();
+            let point = points
+                .into_iter()
+                .find(|p| format!("{p:?}") == name)
+                .unwrap();
+            on(point, || std::process::exit(EXIT)); // skip every destructor, including lock guards
+            sync(&client, &peer, &options()).unwrap();
+            panic!("did not reach {point:?}");
+        }
+        for push in [false, true] {
+            for point in points {
+                if (push && matches!(point, Point::Park | Point::Local))
+                    || (!push && point == Point::Sent)
+                {
+                    continue;
+                }
+                let root = tempfile::tempdir().unwrap();
+                let peer = Peer(Store::init(&root.path().join("server"), "test").unwrap());
+                let mut item = sample_todo();
+                let p = DocPath::item(&item.id);
+                let old = item.to_bytes();
+                peer.0.write(&p, &old, Expect::Absent, "test").unwrap();
+                let client = clone_store(&peer, &root.path().join("client"), "test").unwrap();
+                let marker = DocPath::config();
+                let (lower, _) = client.read(&marker).unwrap().unwrap();
+                let source = if push { &client } else { &peer.0 };
+                noted_core::ops::edit_stages(
+                    source,
+                    &item.id,
+                    noted_core::ops::StagesEdit::SetNote {
+                        stage: "s60001".into(),
+                        note: Some("one\ntwo".into()),
+                    },
+                    Expect::Hash(Hash::of(&old)),
+                    "test",
+                )
+                .unwrap();
+                let (raised, _) = source.read(&marker).unwrap().unwrap();
+                let child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "engine::checkpoint::tests::process_exit_around_marker_adoption_resumes_the_raise"])
+                    .env(CHILD, root.path()).env("NOTED_TEST_MARKER_POINT", format!("{point:?}")).output().unwrap();
+                assert_eq!(
+                    child.status.code(),
+                    Some(EXIT),
+                    "{point:?}: {}",
+                    String::from_utf8_lossy(&child.stdout)
+                );
+                let client = Store::open(client.dir()).unwrap();
+                let peer = Peer(Store::open(peer.0.dir()).unwrap());
+                let dest = if push { &peer.0 } else { &client };
+                assert_eq!(
+                    dest.config().unwrap().schema,
+                    if point == Point::Park { 1 } else { 2 }
+                );
+                assert_eq!(dest.read(&p).unwrap().unwrap().0, old);
+                assert_eq!(
+                    client.pull_receipt().exists(),
+                    !push
+                        && matches!(
+                            point,
+                            Point::Local | Point::Base | Point::State | Point::Unlinked
+                        )
+                );
+                let base_written = matches!(point, Point::Base | Point::State | Point::Unlinked);
+                let state_written = matches!(point, Point::State | Point::Unlinked);
+                assert_eq!(
+                    state::read_base(&client, &marker).unwrap().as_ref(),
+                    Some(if base_written { &raised } else { &lower })
+                );
+                assert_eq!(
+                    state::SyncState::load(&client).unwrap().unwrap().docs[&marker].hash,
+                    Hash::of(if state_written { &raised } else { &lower })
+                );
+                let (b, h) = client.read(&p).unwrap().unwrap();
+                item = Item::parse(&b).unwrap();
+                item.body = "edited after interruption\n".into();
+                client
+                    .write(&p, &item.to_bytes(), Expect::Hash(h), "test")
+                    .unwrap();
+                let report = sync(&client, &peer, &options()).unwrap();
+                assert!(report.pending.is_empty() && report.parked.is_empty());
+                assert_eq!(client.list().unwrap(), peer.0.list().unwrap());
+                let result = Item::parse(&client.read(&p).unwrap().unwrap().0).unwrap();
+                assert_eq!(result.body, item.body);
+                assert_eq!(
+                    result.todo.unwrap().stages[0].note.as_deref(),
+                    Some("one\ntwo")
+                );
+                assert_eq!(state::read_base(&client, &marker).unwrap().unwrap(), raised);
+                no_transients(&client);
+                assert!(sync(&client, &peer, &options()).unwrap().actions.is_empty());
+            }
+        }
     }
 
     fn scenario(point: Option<Point>, conflict: bool, subsequent_edit: bool) -> Outcome {
