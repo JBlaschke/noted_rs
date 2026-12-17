@@ -6,7 +6,7 @@ import {searchKeymap, highlightSelectionMatches} from '@codemirror/search';
 import {syntaxHighlighting, HighlightStyle} from '@codemirror/language';
 import {tags as t} from '@lezer/highlight';
 import {editorMarkdown} from './langs.js';
-import {handlers, startInsert, vimExtension} from './vim.js';
+import {handlers, startInsert, vimExtension, vimKeys, outsideInsert} from './vim.js';
 
 // Colours come from custom properties that the page stylesheet defines for light and dark.
 const highlight = HighlightStyle.define([
@@ -92,8 +92,8 @@ const ownEdit = EditorView.domEventHandlers({
 // macOS Ctrl-W ("delete to mark") removes a selection by itself and sends no beforeinput that could
 // be cancelled, so a selection over several lines would reach the page's policy as above. The
 // editor makes the same change itself. Like Ctrl-K of CodeMirror's macOS keymap it does not use the
-// system's kill ring.
-const killSelection = view => !view.state.selection.main.empty && deleteCharBackward(view);
+// system's kill ring. Vim outside Insert mode has no such key, so there it does nothing.
+const killSelection = view => outsideInsert(view) || (!view.state.selection.main.empty && deleteCharBackward(view));
 
 // The height of the textarea's own box (its rows plus padding and border), so that replacing it by
 // the editor does not move what lies below.
@@ -115,7 +115,7 @@ export function mount(textarea, {vim, insert = false, onSave, onQuit}) {
     doc: textarea.value,
     selection: {anchor: textarea.selectionStart, head: textarea.selectionEnd},
     extensions: [
-      Prec.highest(keymap.of([{key: 'Ctrl-s', run: save}, {key: 'Meta-s', run: save}])),
+      Prec.highest(keymap.of([{key: 'Ctrl-s', run: save}, {key: 'Meta-s', run: save}, ...vimKeys])),
       vimSlot.of(vim ? vimExtension() : []),
       ownEdit, history(), drawSelection(), dropCursor(), highlightActiveLine(), highlightSelectionMatches(),
       keymap.of([{mac: 'Ctrl-w', run: killSelection}, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
