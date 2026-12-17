@@ -272,18 +272,7 @@ pub async fn list(
     Query(query): Query<WorkflowQuery>,
 ) -> Result<Response, PageError> {
     if let (None, Some(slug)) = (&query.name, &query.slug) {
-        let path = DocPath::workflow(slug).map_err(|e| PageError::BadRequest(e.to_string()))?;
-        if state
-            .blocking(move |store, _| store.read(&path))
-            .await?
-            .is_none()
-        {
-            return Ok(layout::page(
-                &frame(&user, &state, "New workflow"),
-                editor(&user, slug, &WorkflowForm::default(), None, false),
-            )
-            .into_response());
-        }
+        validate_slug(slug)?;
         return Ok(Redirect::to(&format!("/workflows/{slug}")).into_response());
     }
     let name = query.name.as_deref().unwrap_or_default();
@@ -384,7 +373,7 @@ pub async fn list(
     )
         .into_response())
 }
-/// Shows the editor for an existing workflow.
+/// Shows an existing workflow or a creation form for an unused slug.
 pub async fn show(
     State(state): State<AppState>,
     user: SignedIn,
@@ -394,15 +383,15 @@ pub async fn show(
     let key = slug.clone();
     let current = state
         .blocking(move |s, _| ops::load_workflow(s, &key))
-        .await?
-        .ok_or(PageError::NotFound)?;
+        .await?;
+    let workflow = current.as_ref().map(|(workflow, _)| workflow);
     Ok(layout::page(
-        &frame(&user, &state, &current.0.name),
+        &frame(&user, &state, workflow.map_or("New workflow", |w| &w.name)),
         editor(
             &user,
             &slug,
-            &WorkflowForm::from_current(Some(&current)),
-            Some(&current.0),
+            &WorkflowForm::from_current(current.as_ref()),
+            workflow,
             false,
         ),
     )

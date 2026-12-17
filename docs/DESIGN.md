@@ -5411,7 +5411,10 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
   a new row gets a fresh id in an id-bearing workflow. A blank id cannot silently replace an
   omitted id at its old row: remove the old row explicitly or append the new row. A refused
   form preserves the submitted field vectors, even when incomplete: retry never guesses ids.
-  A new workflow starts at the chooser; directly requesting an unknown workflow is 404.
+  As in v1.1, `GET /workflows?slug=SLUG` without a name redirects to `/workflows/SLUG`
+  for any valid slug. If the template is absent, that URL returns the New workflow form
+  (200, empty observed hash) without writing. Of two forms that observed absence, only the
+  first can create; the other keeps its draft and empty version on 409, including on retry.
   Deleting the target of a held stage action or item label form makes its observed hash stale:
   409 keeps the target, version and submitted fields, even without a current item or template.
   A carrier-only label that disappears with no change to the marker remains an unknown label:

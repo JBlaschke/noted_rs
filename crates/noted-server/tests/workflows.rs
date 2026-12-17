@@ -101,15 +101,28 @@ async fn workflow_chooser_keeps_slug_only_links_and_typed_name_and_slug() {
                 .unwrap(),
         )
     };
-    let legacy = get("/workflows?slug=simple").await.unwrap();
-    assert_eq!(legacy.status(), 303);
-    assert_eq!(legacy.headers()[header::LOCATION], "/workflows/simple");
-    assert_eq!(get("/workflows/absent").await.unwrap().status(), 404);
-    let new = b.get("/workflows?slug=absent").await;
-    let draft = draft_form(&new);
-    assert_eq!(draft.action, "/workflows/absent");
-    assert_eq!(field_values(&draft, "hash"), [""]);
-    let taken = get("/workflows?slug=simple&name=My+workflow")
+    let before = store_snapshot(&b);
+    for slug in ["simple", "field-checklist"] {
+        let legacy = get(format!("/workflows?slug={slug}")).await.unwrap();
+        assert_eq!(legacy.status(), 303);
+        assert_eq!(
+            legacy.headers()[header::LOCATION],
+            format!("/workflows/{slug}")
+        );
+    }
+    assert_eq!(
+        get("/workflows?slug=INVALID".into())
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        get("/workflows/INVALID".into()).await.unwrap().status(),
+        400
+    );
+    assert_eq!(store_snapshot(&b), before);
+    let taken = get("/workflows?slug=simple&name=My+workflow".into())
         .await
         .unwrap();
     assert_eq!(taken.status(), 422);
@@ -123,6 +136,51 @@ async fn workflow_chooser_keeps_slug_only_links_and_typed_name_and_slug() {
         draft.select("input[name=slug]").attr("value").as_deref(),
         Some("simple")
     );
+}
+
+#[tokio::test]
+async fn absent_slug_forms_create_once_and_keep_the_other_draft_on_retry() {
+    let b = Browser::new().await;
+    let url = "/workflows/field-checklist";
+    let before = store_snapshot(&b);
+    let page = b.get(url).await;
+    assert_eq!(page.select("main h1").text().as_ref(), "New workflow");
+    let mut first = draft_form(&page);
+    let mut second = draft_form(&b.get(url).await);
+    assert_eq!(store_snapshot(&b), before);
+    for form in [&first, &second] {
+        assert_eq!(form.action, url);
+        assert_eq!(field_values(form, "hash"), [""]);
+    }
+    first.set("name", 0, "First checklist");
+    first.set("stage_name", 0, "Inspect");
+    second.set("name", 0, "Second checklist");
+    second.set("stage_name", 0, "Record");
+    second.set("stage_description", 0, "Keep this draft");
+    assert_eq!(
+        b.post(&first, 303, false).await.headers()[header::LOCATION],
+        url
+    );
+    let (workflow, hash) = installed(&b, "field-checklist");
+    assert_eq!(workflow.name, "First checklist");
+    assert_eq!(workflow.stages[0].name, "Inspect");
+    assert!(workflow.stages[0].id.is_none());
+    assert_eq!(ops::load_config(&b.store).unwrap().0.schema, 1);
+    let created = store_snapshot(&b);
+    let mut expected = before.0;
+    expected.push((DocPath::workflow("field-checklist").unwrap(), hash));
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(created.0, expected);
+    assert_eq!(created.2, before.2 + 1);
+    for _ in 0..2 {
+        let page = Document::from(text(b.post(&second, 409, false).await).await);
+        assert!(page.select("form[data-unsaved]").exists());
+        let retry = draft_form(&page);
+        assert_eq!(retry.action, url);
+        assert_eq!(retry.fields, second.fields);
+        assert_eq!(store_snapshot(&b), created);
+        second = retry;
+    }
 }
 
 #[tokio::test]
