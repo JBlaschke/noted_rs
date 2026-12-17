@@ -7,50 +7,94 @@ use noted_core::{
     events::{Event, EventKind},
     label::LabelDef,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{cmp::Reverse, collections::BTreeMap, mem::discriminant, ops::Range};
 
 struct Row<'a> {
     event: &'a Event,
     local: jiff::civil::DateTime,
     consequence: Option<&'static str>,
+    log_span: Range<usize>,
 }
 
-// A stage edit logs its derived state separately. Pair at most one such record with
-// each stage at the same instant, even if the log was merged in a different order.
-fn rows<'a>(events: &'a [Event], now: &jiff::ZonedDateTime) -> Vec<Row<'a>> {
-    let mut sorted: Vec<_> = events.iter().rev().collect();
-    sorted.sort_by_key(|event| std::cmp::Reverse(event.at));
-    let mut rows = Vec::with_capacity(sorted.len());
-    for instant in sorted.chunk_by(|a, b| a.at == b.at) {
-        let mut stages = BTreeMap::<_, BTreeSet<usize>>::new();
-        for (i, event) in instant.iter().enumerate() {
-            if matches!(event.kind, EventKind::Stage { .. }) {
-                stages.entry(&event.actor).or_default().insert(i);
+#[derive(Default)]
+struct Transitions {
+    stages: Vec<usize>,
+    states: Vec<usize>,
+}
+
+// Only crossings of the finished/unfinished boundary can change the derived todo state.
+fn stage_pairs(events: &[Event]) -> Vec<Option<usize>> {
+    let mut transitions = BTreeMap::<_, Transitions>::new();
+    for (i, event) in events.iter().enumerate() {
+        let finished = match event.kind {
+            EventKind::Stage { from, to, .. } if from.is_finished() != to.is_finished() => {
+                to.is_finished()
+            }
+            EventKind::State {
+                from: TodoState::Open,
+                to: TodoState::Done,
+            } => true,
+            EventKind::State {
+                from: TodoState::Done,
+                to: TodoState::Open,
+            } => false,
+            _ => continue,
+        };
+        let candidates = transitions
+            .entry((event.at, &event.actor, finished))
+            .or_default();
+        if matches!(event.kind, EventKind::Stage { .. }) {
+            candidates.stages.push(i);
+        } else {
+            candidates.states.push(i);
+        }
+    }
+    let mut pairs = vec![None; events.len()];
+    for candidates in transitions.values() {
+        let mut stages = candidates.stages.as_slice();
+        let mut states = candidates.states.as_slice();
+        while !stages.is_empty() && !states.is_empty() {
+            // Match in log order. When one side has extra records, prefer the
+            // writer's stage-then-state order without taking a later pair's record.
+            while stages.len() > states.len() && stages[1] < states[0] {
+                stages = &stages[1..];
+            }
+            while states.len() > stages.len() && states[0] < stages[0] {
+                states = &states[1..];
+            }
+            let (stage, state) = (stages[0], states[0]);
+            pairs[stage] = Some(state);
+            pairs[state] = Some(stage);
+            stages = &stages[1..];
+            states = &states[1..];
+        }
+    }
+    pairs
+}
+
+fn log_rows<'a>(events: &'a [Event], now: &jiff::ZonedDateTime) -> Vec<Row<'a>> {
+    let mut rows = Vec::new();
+    for (i, pair) in stage_pairs(events).into_iter().enumerate() {
+        let event = &events[i];
+        let mut log_span = i..i + 1;
+        let mut consequence = None;
+        if let Some(partner) = pair {
+            let EventKind::State { from, to } = events[partner].kind else {
+                continue;
+            };
+            consequence = Some(state_sentence(from, to));
+            // An adjacent consequence is part of its stage row. A distant one must
+            // not join unrelated runs on either side of its original log position.
+            if i.abs_diff(partner) == 1 {
+                log_span = i.min(partner)..i.max(partner) + 1;
             }
         }
-        let mut folded = vec![false; instant.len()];
-        let mut consequences = vec![None; instant.len()];
-        for (i, event) in instant.iter().enumerate() {
-            // The shared write path appends the derived state after its stage. In
-            // newest-first order that stage is the next one, unless a merge reordered it.
-            if let EventKind::State { from, to } = event.kind
-                && let Some(candidates) = stages.get_mut(&event.actor)
-                && let Some(&stage) = candidates.range(i..).next().or_else(|| candidates.last())
-            {
-                candidates.remove(&stage);
-                folded[i] = true;
-                consequences[stage] = Some(state_sentence(from, to));
-            }
-        }
-        for (i, &event) in instant.iter().enumerate() {
-            if !folded[i] {
-                rows.push(Row {
-                    event,
-                    local: now.time_zone().to_datetime(event.at),
-                    consequence: consequences[i],
-                });
-            }
-        }
+        rows.push(Row {
+            event,
+            local: now.time_zone().to_datetime(event.at),
+            consequence,
+            log_span,
+        });
     }
     rows
 }
@@ -108,7 +152,7 @@ fn sentence(
             "↓",
             html! { "archived "
                 @if let Some(r) = item.resources.iter().find(|r| r.id == *resource) {
-                    a href={"#resource-" (resource)} { (r.title.as_deref().unwrap_or(&r.url)) }
+                    a href={"#resource-" (resource)} { (r.title.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&r.url)) }
                 } @else { "a removed resource" }
             },
         ),
@@ -131,7 +175,23 @@ pub fn timeline(
     labels: &BTreeMap<String, LabelDef>,
     now: &jiff::ZonedDateTime,
 ) -> maud::Html {
-    let rows = rows(events, now);
+    let mut rows = log_rows(events, now);
+    let mut groups: Vec<_> = rows
+        .chunk_by_mut(|a, b| {
+            a.log_span.end == b.log_span.start
+                && a.local.date() == b.local.date()
+                && a.event.actor == b.event.actor
+                && discriminant(&a.event.kind) == discriminant(&b.event.kind)
+        })
+        .collect();
+    // Identify runs in log order before sorting either the disclosures or their contents.
+    for group in &mut groups {
+        group.sort_by_key(|r| Reverse((r.event.at, r.log_span.start)));
+    }
+    groups.sort_by_key(|group| {
+        let r = &group[0];
+        Reverse((r.local.date(), r.event.at, r.log_span.start))
+    });
     let entry = |row: &Row<'_>, more: usize| {
         let (icon, words) = sentence(&row.event.kind, item, index, labels);
         html! {
@@ -144,11 +204,11 @@ pub fn timeline(
     };
     html! { section.timeline.card {
         h2 data-activity-count { "Activity · " (events.len()) }
-        div data-activity-list { @for day in rows.chunk_by(|a,b| a.local.date() == b.local.date()) {
-            @let date = day[0].local.date();
+        div data-activity-list { @for day in groups.chunk_by(|a,b| a[0].local.date() == b[0].local.date()) {
+            @let date = day[0][0].local.date();
             h3 { @if date == now.date() { "Today" } @else if Some(date) == now.date().yesterday().ok() { "Yesterday" }
                 @else { (date.strftime("%A %-d %B %Y")) } }
-            ol { @for group in day.chunk_by(|a,b| a.event.actor == b.event.actor && std::mem::discriminant(&a.event.kind) == std::mem::discriminant(&b.event.kind)) {
+            ol { @for group in day {
                 li.event { (entry(&group[0], group.len()-1))
                     @if group.len() > 1 { details { summary { "Earlier events" } ol {
                         @for row in &group[1..] { li.event { (entry(row, 0)) } }

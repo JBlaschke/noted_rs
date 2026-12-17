@@ -277,3 +277,194 @@ fn derived_state_belongs_to_the_preceding_stage_in_the_same_second() {
             .contains("marked Send welcome mail done, which finished the todo")
     );
 }
+
+fn same_second(kinds: impl IntoIterator<Item = EventKind>) -> Vec<Event> {
+    kinds
+        .into_iter()
+        .map(|kind| event(16, 0, "sample", kind))
+        .collect()
+}
+
+fn stage_change(id: &str, from: StageStatus, to: StageStatus) -> EventKind {
+    EventKind::Stage {
+        stage: id.into(),
+        from,
+        to,
+    }
+}
+
+fn render_log(item: &Item, index: &Index, events: &[Event]) -> Document {
+    let now = "2026-12-16T12:00Z[UTC]".parse().unwrap();
+    Document::from(timeline(item, events, index, &Default::default(), &now).into_string())
+}
+
+#[test]
+fn cancellation_is_not_a_stage_consequence() {
+    let (item, index) = fixture();
+    let log = same_second([
+        stage_change("s20003", StageStatus::InProgress, StageStatus::Done),
+        EventKind::State {
+            from: TodoState::Open,
+            to: TodoState::Done,
+        },
+        EventKind::State {
+            from: TodoState::Done,
+            to: TodoState::Cancelled,
+        },
+    ]);
+    let doc = render_log(&item, &index, &log);
+    let rows = doc.select("[data-activity-list] > ol > li");
+    assert_eq!(rows.length(), 2);
+    assert!(rows.first().text().contains("sample cancelled the todo"));
+    assert!(
+        rows.last()
+            .text()
+            .contains("marked Send welcome mail done, which finished the todo")
+    );
+
+    for (stage, state) in [
+        (
+            stage_change("s20003", StageStatus::Skipped, StageStatus::Blocked),
+            EventKind::State {
+                from: TodoState::Cancelled,
+                to: TodoState::Open,
+            },
+        ),
+        (
+            stage_change("s20003", StageStatus::Done, StageStatus::Skipped),
+            EventKind::State {
+                from: TodoState::Open,
+                to: TodoState::Done,
+            },
+        ),
+        (
+            stage_change("s20003", StageStatus::InProgress, StageStatus::Blocked),
+            EventKind::State {
+                from: TodoState::Done,
+                to: TodoState::Open,
+            },
+        ),
+    ] {
+        let doc = render_log(&item, &index, &same_second([stage, state]));
+        assert_eq!(doc.select("[data-activity-list] > ol > li").length(), 2);
+        assert!(!doc.select("li").text().contains(", which"));
+    }
+}
+
+#[test]
+fn merged_states_match_only_the_corresponding_stage_direction() {
+    let (item, index) = fixture();
+    for status in [StageStatus::Done, StageStatus::Skipped] {
+        let log = same_second([
+            stage_change("s20003", StageStatus::InProgress, status),
+            EventKind::State {
+                from: TodoState::Open,
+                to: TodoState::Done,
+            },
+            EventKind::State {
+                from: TodoState::Done,
+                to: TodoState::Open,
+            },
+            stage_change("s20003", status, StageStatus::NotStarted),
+        ]);
+        let doc = render_log(&item, &index, &log);
+        assert_eq!(doc.select("li.event").length(), 2);
+        let sentence = if status == StageStatus::Done {
+            "marked Send welcome mail done"
+        } else {
+            "skipped Send welcome mail"
+        };
+        assert!(
+            doc.select("details li")
+                .text()
+                .contains(&format!("{sentence}, which finished the todo"))
+        );
+        assert!(
+            doc.select("li")
+                .first()
+                .text()
+                .contains("reset Send welcome mail, which reopened the todo")
+        );
+    }
+}
+
+#[test]
+fn spare_compatible_stages_do_not_take_a_nearer_stages_consequence() {
+    let (item, index) = fixture();
+    let finish = |id| stage_change(id, StageStatus::InProgress, StageStatus::Done);
+    let log = same_second([
+        finish("s20001"),
+        finish("s20002"),
+        EventKind::State {
+            from: TodoState::Open,
+            to: TodoState::Done,
+        },
+        finish("s20003"),
+    ]);
+    let doc = render_log(&item, &index, &log);
+    let text = doc.select("[data-activity-list]").text();
+    assert_eq!(doc.select("li > time").length(), 3);
+    assert_eq!(text.matches(", which finished the todo").count(), 1);
+    assert!(text.contains("marked Provision Slurm account done, which finished the todo"));
+}
+
+#[test]
+fn fold_in_log_order_then_display_groups_and_details_newest_first() {
+    let (item, index) = fixture();
+    let comment = |minute, text: &str| {
+        event(
+            16,
+            minute,
+            "sample",
+            EventKind::Comment { text: text.into() },
+        )
+    };
+    let mut log = vec![
+        comment(3, "newest"),
+        event(16, 1, "sample", EventKind::Moved { parent: None }),
+        comment(2, "middle"),
+    ];
+    let doc = render_log(&item, &index, &log);
+    let rows = doc.select("[data-activity-list] > ol > li");
+    assert_eq!(rows.length(), 3);
+    assert!(!doc.select("details").exists());
+    assert_eq!(rows.select("time").text().as_ref(), "02:0302:0202:01");
+
+    log.extend([comment(4, "latest in run"), comment(0, "oldest in run")]);
+    let doc = render_log(&item, &index, &log);
+    let rows = doc.select("[data-activity-list] > ol > li");
+    assert_eq!(rows.length(), 3);
+    let first = rows.first();
+    assert!(first.text().contains("and 2 more"));
+    assert_eq!(first.select("time").text().as_ref(), "02:0402:0202:00");
+    assert_eq!(
+        first.select("details .event-comment").text().as_ref(),
+        "middleoldest in run"
+    );
+}
+
+#[test]
+fn archived_resources_have_readable_links_only_when_present() {
+    let (mut item, index) = fixture();
+    let archive = |resource: &str| EventKind::Archived {
+        resource: resource.into(),
+    };
+    let log = same_second([archive("ref001"), archive("absent")]);
+    for title in [None, Some(String::new()), Some("   ".into())] {
+        item.resources[0].title = title;
+        assert!(item.validate().is_empty());
+        let doc = render_log(&item, &index, &log);
+        assert_eq!(
+            doc.select("a[href='#resource-ref001']").text().as_ref(),
+            item.resources[0].url
+        );
+        assert!(
+            doc.select("li")
+                .first()
+                .text()
+                .contains("archived a removed resource")
+        );
+        assert!(!doc.select("a[href='#resource-absent']").exists());
+        assert_eq!(doc.select("time[datetime]").length(), 2);
+    }
+}
