@@ -12,20 +12,41 @@ Vim.noremap('S', 'R', 'visual');
 // motion, as in Vim.
 Vim.noremap('<CR>', '+', 'visual');
 
-// Enter and Backspace outside Insert mode are Vim's keys (`<CR>` and `<BS>`: the caret moves, no
-// text changes). The editor's own keymap, which runs before the package's key handler, would insert
-// a line break and delete a character. A soft keyboard's Enter arrives as the text "\n", which the
-// package reads as a key it does not know; it is given the same key.
+// Outside Insert mode a key that the Vim package binds goes to the package before any keymap of the
+// editor: the keymaps share one key handler, which stands where the first of them does (the save
+// keymap, at the highest precedence), so CodeMirror's default keymap would otherwise make Enter a
+// line break, Backspace a deletion, and on macOS Ctrl-D a deletion and Ctrl-O a line break. A key
+// that the package does not bind (it answers false) falls through and keeps the editor's meaning;
+// keys with Alt or Meta (Cmd-Z, Cmd-F, the Alt-arrows) and Ctrl-S always stay the editor's. Insert
+// mode is not touched.
 export const outsideInsert = view => { const state = getCM(view)?.state.vim; return !!state && !state.insertMode; };
 
-const normalKey = (name, key) => ({key: name, run: view => {
-  const cm = getCM(view);
-  if (!outsideInsert(view) || cm.state.vim.expectLiteralNext) return false;
-  Vim.handleKey(cm, key, 'user');
-  return true;
-}});
-export const vimKeys = [normalKey('Enter', '<CR>'), normalKey('Backspace', '<BS>')];
+// Keys that this handler has already given to the package: the package's own handler, which runs
+// later for a key that was not taken, must not read the same event a second time (a pending
+// operator that the first reading cancelled would be gone, and the key would act on its own).
+const given = new WeakSet();
+const keyFromEvent = Vim.vimKeyFromEvent;
+Vim.vimKeyFromEvent = (event, vimState) => (given.has(event) ? undefined : keyFromEvent(event, vimState));
 
+const vimFirst = Prec.highest(EditorView.domEventHandlers({keydown(event, view) {
+  const cm = getCM(view), state = cm?.state.vim, plugin = cm?.state.vimPlugin;
+  if (!state || !plugin || state.insertMode || state.expectLiteralNext || event.isComposing) return false;
+  if (event.altKey || event.metaKey || ['Dead', 'Process', 'Unidentified'].includes(event.key)) return false;
+  if (event.ctrlKey && event.key.toLowerCase() === 's') return false;
+  plugin.lastKeydown = event.key;
+  plugin.useNextTextInput = false;
+  const input = state.inputState;
+  const pending = input.keyBuffer.length > 0 || !!input.operator || input.prefixRepeat.length > 0;
+  let taken = !!plugin.handleKey(event, view);
+  given.add(event);
+  // A named or control key that ends a half-typed command (`d` then Enter) cancels it, as in Vim,
+  // and does not act on its own.
+  if (!taken && pending && (event.key.length > 1 || event.ctrlKey)) { event.preventDefault(); taken = true; }
+  return taken;
+}}));
+
+// A soft keyboard's Enter arrives as the text "\n", which the package reads as a key it does not
+// know; it is given the same key as the hardware Enter.
 // The browser's own line break would be read back from the DOM after the fact (past the last
 // character of the text it comes out as two line breaks), so it is cancelled and given as the key;
 // the input handler is for an event that cannot be cancelled.
@@ -56,34 +77,43 @@ const softEnter = [
 // and nothing is changed again. A dead key (`^`, `~`, a backtick on some layouts) starts a
 // composition too, but the package reads it as a key and so does the editor: when the key down
 // before the composition is `Dead`, nothing is done here.
-let lastKey = null;
-const composeInInsert = EditorView.domEventHandlers({
-  keydown(event) { lastKey = event.key; return false; },
-  pointerdown() { lastKey = null; return false; },
-  compositionend() { lastKey = null; return false; },
-  compositionstart(event, view) {
+const composeInInsert = ViewPlugin.define(view => {
+  let lastKey = null;
+  const key = event => { lastKey = event.key; };
+  const forget = () => { lastKey = null; };
+  const start = event => {
     const dead = lastKey === 'Dead';
     lastKey = null;
     const cm = getCM(view), state = cm?.state.vim;
-    if (dead || !state || state.insertMode || state.expectLiteralNext) return false;
+    if (dead || !state || state.insertMode || state.expectLiteralNext) return;
     const pending = state.inputState.keyBuffer.length > 0;
-    if (pending && state.visualMode) return false;
+    if (pending && state.visualMode) return;
     if (pending) Vim.handleKey(cm, '<Esc>', 'user');
     if (state.visualMode && view.state.selection.main.empty) {
       const {head} = view.state.selection.main;
       Vim.exitVisualMode(cm);
       Vim.handleKey(cm, 'i', 'user');
       view.dispatch({selection: {anchor: head}});
-      return false;
+      return;
     }
     Vim.handleKey(cm, state.visualLine ? 'R' : state.visualMode ? 'c' : 'i', 'user');
-    return false;
-  },
+  };
+  const dom = view.contentDOM;
+  dom.addEventListener('keydown', key, true);
+  dom.addEventListener('pointerdown', forget, true);
+  dom.addEventListener('compositionend', forget, true);
+  dom.addEventListener('compositionstart', start, true);
+  return {destroy() {
+    dom.removeEventListener('keydown', key, true);
+    dom.removeEventListener('pointerdown', forget, true);
+    dom.removeEventListener('compositionend', forget, true);
+    dom.removeEventListener('compositionstart', start, true);
+  }};
 });
 
 // The Vim package's own paste listener inserts after the caret and leaves Insert mode on, also over
 // a Visual selection. There the paste replaces the selected text (the whole lines in line-wise
-// Visual mode) and leaves Visual mode; a cut leaves Visual mode too. Normal and Insert mode, and
+// Visual mode) and leaves Visual mode; a cut is `d` and leaves Visual mode too. Normal and Insert mode, and
 // Visual-block mode, keep the package's behaviour.
 const visualClipboard = ViewPlugin.define(view => {
   const inVisual = () => {
@@ -110,10 +140,23 @@ const visualClipboard = ViewPlugin.define(view => {
     view.dispatch({changes: {from, to, insert}, selection: {anchor: from + Math.max(0, view.state.toText(insert).length - 1)},
       scrollIntoView: true, userEvent: 'input.paste'});
   };
-  const cut = () => {
+  // The cut is `d`: the package deletes the selection (whole lines with their line break in
+  // line-wise Visual mode), leaves Visual mode and puts the caret where `d` does, all before this
+  // handler returns. The clipboard gets the selected text (the lines' text, with no line break
+  // after the last one), which is what the browser's own cut writes.
+  const cut = event => {
     const v = inVisual();
-    // After the cut has read the selection: a microtask would run between this listener and CodeMirror's.
-    if (v) setTimeout(() => Vim.exitVisualMode(v.cm), 0);
+    if (!v || view.state.readOnly || !event.clipboardData || view.state.selection.main.empty) return;
+    let {from, to} = view.state.selection.main;
+    if (v.state.visualLine) {
+      const {anchor, head} = v.cm.listSelections()[0];
+      from = view.state.doc.line(Math.min(anchor.line, head.line) + 1).from;
+      to = view.state.doc.line(Math.max(anchor.line, head.line) + 1).to;
+    }
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    event.clipboardData.setData('text/plain', view.state.sliceDoc(from, to));
+    Vim.handleKey(v.cm, 'd', 'user');
   };
   view.contentDOM.addEventListener('paste', paste, true);
   view.contentDOM.addEventListener('cut', cut, true);
@@ -161,7 +204,7 @@ const keepPrompt = ViewPlugin.define(view => {
   }};
 });
 
-export function vimExtension() { return [softEnter, readsText, visualClipboard, composeInInsert, keepPrompt, vim({status: true})]; }
+export function vimExtension() { return [vimFirst, softEnter, readsText, visualClipboard, composeInInsert, keepPrompt, vim({status: true})]; }
 
 /** Put a freshly mounted Vim editor in Insert mode at its carried selection, which stays selected. */
 export function startInsert(view) {
