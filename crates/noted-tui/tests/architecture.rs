@@ -565,6 +565,282 @@ fn snapshot_keeps_observed_config_hash_and_test_budgets_are_byte_bounded() {
     }
 }
 
+mod versioned_requests {
+    use super::*;
+    use noted_core::ops::{CardSlot, StageKey, WorkflowEdit};
+    use noted_core::{DocPath, Hash, ItemId, LabelDef, Store, limits::MAX_CHANGE_PAGE};
+    use noted_tui::{
+        TuiOptions,
+        app::{OpFailed, OpOk},
+    };
+    use std::collections::BTreeSet;
+
+    fn submit(store: &Store, owner: ViewId, request: &OpRequest) -> Result<OpOk, OpFailed> {
+        let effect = Effect::Op {
+            owner,
+            request: Box::new(request.clone()),
+        };
+        let Some(Msg::OpDone(done)) = perform(store, "fixture", &effect) else {
+            panic!("missing worker reply");
+        };
+        assert_eq!(done.owner, owner);
+        assert_eq!(&done.request, request);
+        done.result
+    }
+
+    fn refused(store: &Store, owner: ViewId, request: &OpRequest, stale: bool) {
+        let before = store.preview_snapshot().unwrap();
+        let journal = store.dir().join(".noted/changes.jsonl");
+        let records = std::fs::read(&journal).unwrap();
+        let error = submit(store, owner, request).unwrap_err();
+        assert_eq!(error.stale, stale, "{}", error.message);
+        assert_eq!(store.preview_snapshot().unwrap(), before);
+        assert_eq!(std::fs::read(journal).unwrap(), records);
+    }
+
+    // Check every live path and journal record, including side effects not in OpOk (e.g. logs).
+    fn install(store: &Store, owner: ViewId, request: OpRequest, paths: &[DocPath]) -> OpOk {
+        let before = store.preview_snapshot().unwrap();
+        let ok = submit(store, owner, &request).unwrap();
+        let page = store.changes_since(before.head, MAX_CHANGE_PAGE).unwrap();
+        assert!(!page.more);
+        assert_eq!(page.seq - before.head, paths.len() as u64);
+        let changed: BTreeSet<_> = page.changes.iter().map(|c| &c.path).collect();
+        assert_eq!(changed, paths.iter().collect());
+        let after = store.preview_snapshot().unwrap();
+        let mut expected = before.docs;
+        for change in &page.changes {
+            assert_eq!(change.actor, "fixture");
+            expected.insert(change.path.clone(), change.hash.unwrap());
+        }
+        assert_eq!(after.docs, expected);
+        assert!(!ok.changes.is_empty());
+        for receipt in &ok.changes {
+            assert!(page.changes.contains(receipt));
+        }
+        refused(store, owner, &request, true);
+        ok
+    }
+
+    #[test]
+    fn configuration_requests_and_reload_keep_the_marker_version() {
+        let (_, store, _dir) = common::fixture("store-v12");
+        let initial = snapshot(&store).unwrap();
+        let opts = TuiOptions {
+            vim: true,
+            ..Default::default()
+        };
+        let mut state = State::new(initial, &opts, false);
+        let marker = DocPath::config();
+        let expect = Expect::Hash(state.shared.config_hash);
+        let def = LabelDef {
+            description: Some("In review".into()),
+            ..Default::default()
+        };
+        let define = |name: &str| OpRequest::DefineLabel {
+            name: name.into(),
+            def: def.clone(),
+            expect,
+        };
+        refused(&store, ViewId::Board, &define("bad name"), false);
+        install(
+            &store,
+            ViewId::Board,
+            define("review"),
+            std::slice::from_ref(&marker),
+        );
+        let msg = perform(&store, "fixture", &Effect::Reload).unwrap();
+        drive(&mut state, &store, [msg]);
+        let (bytes, hash) = store.read(&marker).unwrap().unwrap();
+        assert_eq!(hash, Hash::of(&bytes));
+        assert_eq!(state.shared.config_hash, hash);
+        assert_eq!(state.shared.config.labels["review"], def);
+        assert_eq!(state.shared.seq, store.plan_head().unwrap());
+        assert!(state.shared.vim && !state.shared.timed);
+
+        let columns = |columns| OpRequest::SetColumns {
+            columns,
+            expect: Expect::Hash(hash),
+        };
+        refused(
+            &store,
+            ViewId::Board,
+            &columns(vec!["bad name".into()]),
+            false,
+        );
+        let cleared = install(
+            &store,
+            ViewId::Board,
+            columns(vec![]),
+            std::slice::from_ref(&marker),
+        );
+        let config = cleared.changes[0].hash.unwrap();
+        assert!(ops::load_config(&store).unwrap().0.board.columns.is_empty());
+        let unsorted = "01M8RQKXBG0000000000000006".parse().unwrap();
+        let paths = [marker, DocPath::item(&unsorted), DocPath::events(&unsorted)];
+        let init = install(
+            &store,
+            ViewId::Board,
+            OpRequest::BoardInit { config },
+            &paths,
+        );
+        assert_eq!(
+            init.changes
+                .iter()
+                .map(|c| &c.path)
+                .collect::<BTreeSet<_>>(),
+            paths.iter().collect()
+        );
+        assert_eq!(
+            ops::load_config(&store).unwrap().0.board.columns,
+            ["todo", "doing", "blocked", "done"]
+        );
+    }
+
+    #[test]
+    fn item_and_workflow_edits_use_the_loaded_revision() {
+        let (state, store, _dir) = common::fixture("store-v12");
+        let id: ItemId = "01M8RQKSEG0000000000000002".parse().unwrap();
+        let expect = Expect::Hash(state.shared.index.get(&id).unwrap().hash);
+        let labels = |add: &str| OpRequest::SetLabels {
+            id,
+            add: vec![add.into()],
+            remove: vec!["hpc".into()],
+            expect,
+        };
+        let item = DocPath::item(&id);
+        refused(&store, ViewId::Item, &labels("bad name"), false);
+        let labeled = install(
+            &store,
+            ViewId::Item,
+            labels("review"),
+            &[item.clone(), DocPath::events(&id)],
+        );
+        let expect = Expect::Hash(labeled.changes[0].hash.unwrap());
+        assert_eq!(
+            ops::load_item(&store, &id).unwrap().0.tags,
+            ["doing", "review"]
+        );
+        let text = "first line\n\nsecond line";
+        let note = |resource: &str| OpRequest::SetResourceNote {
+            id,
+            resource: resource.into(),
+            note: Some(text.into()),
+            expect,
+        };
+        refused(&store, ViewId::Editor, &note("missing"), false);
+        install(&store, ViewId::Editor, note("ref001"), &[item]);
+        assert_eq!(
+            ops::load_item(&store, &id).unwrap().0.resources[0]
+                .note
+                .as_deref(),
+            Some(text)
+        );
+
+        let slug = "simple";
+        let Some(Msg::WorkflowLoaded(loaded)) =
+            perform(&store, "fixture", &Effect::LoadWorkflow(slug.into()))
+        else {
+            panic!("missing workflow")
+        };
+        let (_, hash) = loaded.result.unwrap().unwrap();
+        let edit = |row, name: &str| OpRequest::EditWorkflow {
+            slug: slug.into(),
+            edit: WorkflowEdit::Rename {
+                stage: StageKey::Row(row),
+                name: name.into(),
+            },
+            expect: Expect::Hash(hash),
+        };
+        refused(&store, ViewId::Workflows, &edit(42, "Reviewed"), true);
+        refused(&store, ViewId::Workflows, &edit(0, ""), false);
+        install(
+            &store,
+            ViewId::Workflows,
+            edit(0, "Reviewed"),
+            &[DocPath::workflow(slug).unwrap()],
+        );
+        assert_eq!(
+            ops::load_workflow(&store, slug).unwrap().unwrap().0.stages[0].name,
+            "Reviewed"
+        );
+    }
+
+    #[test]
+    fn move_and_undo_check_card_receipt_and_observed_config_independently() {
+        let (state, store, dir) = common::fixture("store-v12");
+        let other = Store::open(dir.path()).unwrap();
+        let id = "01M8RQKXBG0000000000000006".parse().unwrap();
+        let request = |shared: &noted_tui::app::Shared, column: Option<&str>, slot, hash| {
+            OpRequest::MoveCard {
+                observed: ObservedIndex(shared.index.clone()),
+                seq: shared.seq,
+                id,
+                column: column.map(str::to_owned),
+                slot,
+                expect: Expect::Hash(hash),
+                config: shared.config_hash,
+            }
+        };
+        let hash = state.shared.index.get(&id).unwrap().hash;
+        let bad = request(&state.shared, Some("doing"), CardSlot::Before(id), hash);
+        refused(&store, ViewId::Board, &bad, false);
+        let top = request(&state.shared, Some("doing"), CardSlot::Top, hash);
+        // Another card enters the gap. The old endpoints still have their old hashes;
+        // only the displayed watermark tells the op to plan against the new first card.
+        let inserted = "01M8RQKTDR0000000000000003".parse().unwrap();
+        ops::move_card(
+            &other,
+            &state.shared.index,
+            state.shared.seq,
+            &inserted,
+            Some("doing"),
+            CardSlot::Top,
+            Expect::Hash(state.shared.index.get(&inserted).unwrap().hash),
+            &state.shared.config_hash,
+            "other",
+        )
+        .unwrap();
+        let paths = [DocPath::item(&id), DocPath::events(&id)];
+        let moved = install(&store, ViewId::Board, top, &paths);
+        let receipt = moved.changes[0].hash.unwrap();
+        let undo =
+            |shared: &noted_tui::app::Shared| request(shared, None, CardSlot::Rank(None), receipt);
+        let shown = State::new(snapshot(&store).unwrap(), &TuiOptions::default(), false);
+        let board = shown.shared.index.board(&shown.shared.config.board.columns);
+        assert_eq!(&board.columns[2].open[..2], &[id, inserted]);
+        assert_eq!(shown.shared.index.get(&id).unwrap().hash, receipt);
+        let mut columns = shown.shared.config.board.columns.clone();
+        columns.reverse();
+        ops::set_columns(
+            &other,
+            &columns,
+            Expect::Hash(shown.shared.config_hash),
+            "other",
+        )
+        .unwrap();
+        refused(&store, ViewId::Board, &undo(&shown.shared), true);
+        let fresh = State::new(snapshot(&store).unwrap(), &TuiOptions::default(), false);
+        install(&store, ViewId::Board, undo(&fresh.shared), &paths);
+        let (item, _) = ops::load_item(&store, &id).unwrap();
+        assert!(item.tags.is_empty() && item.todo.unwrap().rank.is_none());
+
+        let fresh = State::new(snapshot(&store).unwrap(), &TuiOptions::default(), false);
+        let hash = fresh.shared.index.get(&id).unwrap().hash;
+        let pending = request(&fresh.shared, Some("doing"), CardSlot::Top, hash);
+        ops::set_stage(
+            &other,
+            &id,
+            "s60001",
+            noted_core::StageStatus::Done,
+            Expect::Hash(hash),
+            "other",
+        )
+        .unwrap();
+        refused(&store, ViewId::Board, &pending, true);
+    }
+}
+
 #[test]
 fn perform_loads_workflows_with_their_observed_version() {
     let (_, store, _dir) = common::fixture("store-basic");
