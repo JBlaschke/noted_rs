@@ -205,6 +205,34 @@ fn workflow_edits_resolve_rows_then_ids_without_changing_existing_todos() {
 }
 
 #[test]
+fn setting_needs_on_a_legacy_todo_writes_only_the_item_and_marker() {
+    let dir = fixture("store-basic");
+    let d = dir.path();
+    let store = Store::open(d).unwrap();
+    let start = head(&store);
+    assert!(
+        run(
+            d,
+            &["todo", "needs", BASIC, "3", "p7m2xa", "Request"],
+            0,
+            true
+        )
+        .0
+        .is_empty()
+    );
+    assert_eq!(
+        paths(&store, start),
+        [format!("items/{BASIC}.md"), "noted.toml".into()]
+    );
+    let shown = list(d, &["show", BASIC, "--json"]);
+    assert_eq!(
+        shown["todo"]["stages"][2]["needs"],
+        json!(["k3f9qz", "p7m2xa"])
+    );
+    assert_eq!(shown["todo"]["stages"][2]["waiting"], true);
+}
+
+#[test]
 fn doctor_keeps_the_four_graph_and_label_findings() {
     let dir = fixture("store-v12");
     let d = dir.path();
@@ -272,7 +300,7 @@ fn doctor_reports_before_fix_and_raises_only_the_marker() {
 fn read_only_and_failed_commands_do_not_raise_or_open_another_store() {
     let dir = fixture("store-basic");
     let d = dir.path();
-    run(d, &["sync", "--dry-run"], 1, false);
+    assert!(run(d, &["sync", "--dry-run"], 1, false).0.is_empty());
     assert!(!d.join(".noted").exists());
     let other = tempfile::tempdir().unwrap();
     let user = other.path().join(if cfg!(target_os = "macos") {
@@ -286,7 +314,11 @@ fn read_only_and_failed_commands_do_not_raise_or_open_another_store() {
         format!("default_store = {:?}\n", d),
     )
     .unwrap();
-    run(other.path(), &["init", "created"], 0, true);
+    assert!(
+        run(other.path(), &["init", "created"], 0, true)
+            .0
+            .is_empty()
+    );
     assert!(!d.join(".noted").exists());
     // Ordinary discovery from the new store's parent really does select the default.
     run(other.path(), &["show", BASIC], 0, false);
@@ -294,9 +326,13 @@ fn read_only_and_failed_commands_do_not_raise_or_open_another_store() {
         run(d, &["doctor"], 0, false).0,
         "schema 1\nno problems found\n"
     );
-    run(d, &["todo", "tick", "@nonexistent"], 1, false);
-    run(d, &["label", "define", "test"], 0, true);
-    run(d, &["label", "define", "test"], 0, false);
+    assert!(
+        run(d, &["todo", "tick", "@nonexistent"], 1, false)
+            .0
+            .is_empty()
+    );
+    assert!(run(d, &["label", "define", "test"], 0, true).0.is_empty());
+    assert!(run(d, &["label", "define", "test"], 0, false).0.is_empty());
 }
 
 #[cfg(unix)]
@@ -315,7 +351,14 @@ fn editors_receive_only_the_field_and_keep_exact_stale_drafts() {
         };
         let mut direct = args.clone();
         direct.push("  initial λ\n\n  second  ");
+        let start = head(&store);
         run(d, &direct, 0, !workflow);
+        let expected = if workflow {
+            vec![format!("workflows/{slug}.toml")]
+        } else {
+            vec![format!("items/{BASIC}.md"), "noted.toml".into()]
+        };
+        assert_eq!(paths(&store, start), expected);
         let editor = d.join("field editor");
         fs::write(&editor,"#!/bin/sh\nset -eu\ncmp source \"$1\"\ncp typed \"$1\"\nprintf '%s' \"$1\" > draft-path\n").unwrap();
         fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
