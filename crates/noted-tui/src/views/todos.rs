@@ -1,5 +1,6 @@
 //! Filtered todo table and actions on the observed row.
 
+use crate::widgets::panel::Panel;
 use std::collections::BTreeMap;
 
 use crate::app::{Effect, ItemLoaded, Message, Msg, ObservedIndex, OpRequest, State, ViewId};
@@ -323,6 +324,8 @@ fn act(state: &mut State, action: Action) -> Option<Vec<Effect>> {
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let table = &state.todos;
     let theme = &state.shared.theme;
+    let rows = state.shared.index.todos(&table.filter);
+    let area = Panel::new("Todos", Some(rows.len().to_string()), state.prompt.is_none()).draw(theme, frame, area);
     let mut tabs = Line::default();
     for (tab, label) in TABS
         .iter()
@@ -395,7 +398,6 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             headings,
         ),
     ));
-    let rows = state.shared.index.todos(&table.filter);
     let pos = selected(&rows, table.selected);
     let details = if compact && area.height >= 6 {
         rows.get(pos).and_then(|id| state.shared.index.get(id))

@@ -1,5 +1,6 @@
 //! Edit the body of the loaded revision. Only the store worker writes the item or a draft.
 
+use crate::widgets::panel::Panel;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use noted_core::{Expect, Hash, ItemId, ops::ItemPatch};
 use ratatui::{
@@ -282,7 +283,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let ed = &state.editor;
     let theme = state.shared.theme;
     let Some(input) = &ed.input else {
-        frame.render_widget(theme.composer("Loading body"), area);
+        Panel::new("Loading body", None, true).draw(&theme, frame, area);
         return;
     };
     let split = ed.preview && frame.area().width >= 100;
@@ -308,30 +309,17 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         theme.dim(),
     )
     .right_aligned();
-    let composer = theme.composer(&title).title_bottom(position);
-    let inner = composer.inner(pane);
-    frame.render_widget(composer, pane);
-    if (!ed.preview || split) && !inner.is_empty() {
-        frame.render_widget(input, inner);
+    if !ed.preview || split {
+        let mut panel = Panel::new(&title, None, state.prompt.is_none());
+        panel.bottom = Some(position);
+        let inner = panel.draw(&theme, frame, pane);
+        if !inner.is_empty() { frame.render_widget(input, inner); }
     }
     if ed.preview {
         let preview = if split {
-            Rect::new(
-                pane.right().saturating_add(1),
-                area.y,
-                area.width.saturating_sub(width + 1),
-                area.height,
-            )
-        } else {
-            inner
-        };
-        frame.render_widget(theme.heading("Preview", None, false), preview);
-        let rows = Rect::new(
-            preview.x,
-            preview.y.saturating_add(1),
-            preview.width,
-            preview.height.saturating_sub(1),
-        );
+            Rect::new(pane.right(), area.y, area.width - width, area.height)
+        } else { area };
+        let rows = Panel::new("Preview", None, !split && state.prompt.is_none()).draw(&theme, frame, preview);
         if !rows.is_empty() {
             let mut cache = ed.rendered.borrow_mut();
             if cache

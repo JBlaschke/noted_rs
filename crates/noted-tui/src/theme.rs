@@ -195,23 +195,10 @@ impl Theme {
 
     /// A composer outline, including its plain ASCII equivalent.
     pub fn composer<'a>(&self, title: &'a str) -> ratatui::widgets::Block<'a> {
-        let mut block = ratatui::widgets::Block::bordered()
-            .border_type(ratatui::widgets::BorderType::Rounded)
-            .border_style(self.accent())
-            .title(title);
-        if self.ascii {
-            block = block.border_set(ratatui::symbols::border::Set {
-                top_left: "+",
-                top_right: "+",
-                bottom_left: "+",
-                bottom_right: "+",
-                horizontal_top: "-",
-                horizontal_bottom: "-",
-                vertical_left: "|",
-                vertical_right: "|",
-            });
-        }
-        block
+        ratatui::widgets::Block::bordered()
+            .border_set(Self::glyph_set(self.ascii))
+            .border_style(self.border(true))
+            .title(title)
     }
 
     /// The glyph of a stage status: `○ ◐ ⊘ ● ⊖`, in ASCII `[ ] [~] [!] [x] [-]`.
@@ -228,7 +215,6 @@ impl Theme {
 
     /// The state glyph and colour used wherever a board todo appears.
     pub fn todo(&self, state: WorkState) -> Span<'static> {
-        // v1.1 adapter: WP-111a replaces this body.
         let status = match state {
             WorkState::Done => StageStatus::Done,
             WorkState::Cancelled => StageStatus::Skipped,
@@ -328,19 +314,53 @@ impl Theme {
 
 impl Theme {
     /// Style of a focused or unfocused panel border.
-    pub fn border(&self, _focused: bool) -> Style {
-        todo!()
+    pub fn border(&self, focused: bool) -> Style {
+        if focused { self.accent() } else { self.dim() }
     }
     /// The border glyphs for this theme.
     pub fn border_set(&self) -> ratatui::symbols::border::Set<'_> {
-        todo!()
+        Self::glyph_set(self.ascii)
+    }
+    fn glyph_set(ascii: bool) -> ratatui::symbols::border::Set<'static> {
+        use ratatui::symbols::border;
+        if ascii {
+            border::Set { top_left: "+", top_right: "+", bottom_left: "+", bottom_right: "+",
+                horizontal_top: "-", horizontal_bottom: "-", vertical_left: "|", vertical_right: "|" }
+        } else { border::ROUNDED }
     }
     /// The terminal style for a highlighted token.
-    pub fn syntax(&self, _kind: noted_highlight::TokenKind) -> Style {
-        todo!()
+    pub fn syntax(&self, kind: noted_highlight::TokenKind) -> Style {
+        use noted_highlight::TokenKind::*;
+        match kind {
+            Plain => Style::default(),
+            Comment | Quote => self.dim().add_modifier(Modifier::ITALIC),
+            Keyword if self.no_color => self.selected(),
+            Keyword => self.color(Color::Magenta),
+            String | Code | Inserted => self.color(Color::Green),
+            Number => self.color(Color::Yellow),
+            Function | Property => self.color(Color::Blue),
+            Type => self.color(Color::Cyan),
+            Mark => self.dim(),
+            Heading | Strong => self.selected(),
+            Link => self.accent().add_modifier(Modifier::UNDERLINED),
+            Emphasis => Style::default().add_modifier(Modifier::ITALIC),
+            Deleted => self.error(),
+        }
     }
-    /// The terminal style for a label.
-    pub fn label(&self, _def: Option<&noted_core::label::LabelDef>) -> Style {
-        todo!()
+    /// The nearest named terminal colour for a label, or dim for a neutral label.
+    pub fn label(&self, def: Option<&noted_core::label::LabelDef>) -> Style {
+        let Some(rgb) = def.and_then(|d| d.color).filter(|_| !self.no_color).map(|c| c.rgb()) else {
+            return self.dim();
+        };
+        use Color::*;
+        let palette = [
+            (Red, [205,0,0]), (Green,[0,205,0]), (Yellow,[205,205,0]),
+            (Blue,[0,0,238]), (Magenta,[205,0,205]), (Cyan,[0,205,205]),
+            (LightRed,[255,0,0]), (LightGreen,[0,255,0]), (LightYellow,[255,255,0]),
+            (LightBlue,[92,92,255]), (LightMagenta,[255,0,255]), (LightCyan,[0,255,255]),
+        ];
+        palette.into_iter().min_by_key(|(_, candidate)| {
+            rgb.iter().zip(candidate).map(|(&a,&b)| i32::from(a.abs_diff(b)).pow(2)).sum::<i32>()
+        }).map_or_else(|| self.dim(), |(colour,_)| self.color(colour))
     }
 }

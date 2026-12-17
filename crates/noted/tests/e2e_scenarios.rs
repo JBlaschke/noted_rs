@@ -672,11 +672,11 @@ impl LaptopTui {
 fn interrupts_restore_bracketed_paste() {
     let lab = Lab::new();
     let launcher = build_tui_launcher(lab.tmp.path());
-    let mut tui = LaptopTui::start(&lab, &lab.host, &launcher, "empty tree");
+    let mut tui = LaptopTui::start(&lab, &lab.host, &launcher, "No items yet");
     tui.keys(b"\x03");
     tui.assert_restored();
 
-    let tui = LaptopTui::start(&lab, &lab.host, &launcher, "empty tree");
+    let tui = LaptopTui::start(&lab, &lab.host, &launcher, "No items yet");
     assert!(
         Command::new("kill")
             .arg("-INT")

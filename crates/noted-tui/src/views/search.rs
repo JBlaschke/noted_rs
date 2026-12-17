@@ -2,6 +2,7 @@
 //!
 //! `handle` and `draw` follow the rules at the top of `crate::app`.
 
+use crate::widgets::panel::Panel;
 use crossterm::event::{KeyCode, KeyModifiers};
 use noted_core::{Index, ItemId, index::title_match_positions};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -129,6 +130,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
 /// Draws the view into `area` (the frame without the status line).
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let search = &state.search;
+    let area = Panel::new("Search", Some(search.hits.len().to_string()), state.prompt.is_none()).draw(&state.shared.theme, frame, area);
     let [query, results] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
     let [label, input] =
@@ -149,7 +151,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
 
     if search.hits.is_empty() {
         let text = if search.query.value().trim().is_empty() {
-            "type to search titles, tags and body text"
+            "type to search titles, labels and body text"
         } else {
             "no matches - edit the query"
         };

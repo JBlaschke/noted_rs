@@ -1,5 +1,6 @@
 //! Local sync status, parked versions and automatic sync scheduling.
 
+use crate::widgets::panel::Panel;
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -268,7 +269,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
 }
 
 fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
-    let area = crate::app::body_area(state);
+    let area = Panel::inner(crate::app::body_area(state));
     let width = area.width;
     let body_height = usize::from(area.height.max(1));
     let page = body_height.saturating_sub(1).max(1);
@@ -352,9 +353,10 @@ fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
 
 /// Draws the local status and the two versions of an opened conflict.
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
+    let area = Panel::new("Sync", None, state.prompt.is_none()).draw(&state.shared.theme, frame, area);
     let sync = &state.sync;
     if let Some(c) = &sync.detail {
-        let mut lines = vec!["Sync".to_string()];
+        let mut lines = Vec::new();
         lines.push(format!("{}  {}", c.meta.path, c.meta.id));
         lines.push(format!("Parked at: {}", c.meta.at));
         lines.push(format!(
@@ -443,7 +445,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
 // The first selectable row starts the parked list. The same physical rows drive
 // navigation and drawing, including continuations of long recovery paths.
 fn overview(sync: &SyncState, indicator: SyncIndicator, width: u16) -> (Vec<String>, usize) {
-    let mut lines = vec!["Sync".to_string()];
+    let mut lines = Vec::new();
     let first;
     if let Some(status) = &sync.status {
         lines.push(format!(

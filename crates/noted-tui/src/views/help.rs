@@ -2,9 +2,10 @@
 //!
 //! `handle` and `draw` follow the rules at the top of `crate::app`.
 
+use crate::widgets::panel::Panel;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
@@ -30,7 +31,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             state.help.scroll = state.help.scroll.min(last_offset(state));
         }
         Msg::Key(key) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => {
-            let page = usize::from(crate::app::body_area(state).height.saturating_sub(1).max(1));
+            let page = usize::from(Panel::inner(crate::app::body_area(state)).height.max(1));
             let last = last_offset(state);
             let scroll = state.help.scroll.min(last);
             state.help.scroll = match key.code {
@@ -52,11 +53,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
 /// Draws the view into `area` (the frame without the status line).
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let origin = origin(state);
-    let [heading, body] =
-        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
-    let title = format!("Help: {origin:?}");
-    frame.render_widget(state.shared.theme.heading(&title, None, true), heading);
-
+    let body = Panel::new(&format!("Help: {origin:?}"), None, state.prompt.is_none()).draw(&state.shared.theme, frame, area);
     let lines = lines_for(state, body.width);
     let height = usize::from(body.height);
     let offset = state.help.scroll.min(lines.len().saturating_sub(height));
@@ -73,10 +70,10 @@ fn origin(state: &State) -> ViewId {
 }
 
 fn last_offset(state: &State) -> usize {
-    let area = crate::app::body_area(state);
+    let area = Panel::inner(crate::app::body_area(state));
     lines_for(state, area.width)
         .len()
-        .saturating_sub(usize::from(area.height.saturating_sub(1).max(1)))
+        .saturating_sub(usize::from(area.height.max(1)))
 }
 
 fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
