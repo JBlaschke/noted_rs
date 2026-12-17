@@ -2,53 +2,91 @@
 source: crates/noted-tui/tests/tree.rs
 expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
-noted  Empty  Search
-/ slurm
-
-
-
-
-
-
-
-
-           no matches - edit the query
-
-
-
-
-
-
-
-
+╭ Search 0 ──────────────────────────────────────╮
+│ / slurm                                        │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│           no matches - edit the query          │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+╰────────────────────────────────────────────────╯
 enter open · esc back · F1 help
+noted  Empty  Search
 
-0:0..5 Cyan/Reset BOLD "noted"
-0:5..12 Reset/Reset DIM "  Empty"
-0:12..50 Reset/Reset NONE "  Search"
-1:0..2 Cyan/Reset NONE "/"
-1:2..50 Reset/Reset NONE "slurm"
-2:0..50 Reset/Reset NONE ""
-3:0..50 Reset/Reset NONE ""
-4:0..50 Reset/Reset NONE ""
-5:0..50 Reset/Reset NONE ""
-6:0..50 Reset/Reset NONE ""
-7:0..50 Reset/Reset NONE ""
-8:0..50 Reset/Reset NONE ""
-9:0..50 Reset/Reset NONE ""
-10:0..50 Reset/Reset DIM "           no matches - edit the query"
-11:0..50 Reset/Reset NONE ""
-12:0..50 Reset/Reset NONE ""
-13:0..50 Reset/Reset NONE ""
-14:0..50 Reset/Reset NONE ""
-15:0..50 Reset/Reset NONE ""
-16:0..50 Reset/Reset NONE ""
-17:0..50 Reset/Reset NONE ""
-18:0..50 Reset/Reset NONE ""
-19:0..5 Reset/Reset NONE "enter"
-19:5..13 Reset/Reset DIM " open ·"
-19:13..16 Reset/Reset NONE "esc"
-19:16..24 Reset/Reset DIM " back ·"
-19:24..26 Reset/Reset NONE "F1"
-19:26..31 Reset/Reset DIM " help"
-19:31..50 Reset/Reset NONE ""
+0:0..2 Cyan/Reset NONE "╭"
+0:2..8 Cyan/Reset BOLD "Search"
+0:8..10 Reset/Reset DIM " 0"
+0:10..50 Cyan/Reset NONE " ──────────────────────────────────────╮"
+1:0..1 Cyan/Reset NONE "│"
+1:1..2 Reset/Reset NONE ""
+1:2..4 Cyan/Reset NONE "/"
+1:4..49 Reset/Reset NONE "slurm"
+1:49..50 Cyan/Reset NONE "│"
+2:0..1 Cyan/Reset NONE "│"
+2:1..49 Reset/Reset NONE ""
+2:49..50 Cyan/Reset NONE "│"
+3:0..1 Cyan/Reset NONE "│"
+3:1..49 Reset/Reset NONE ""
+3:49..50 Cyan/Reset NONE "│"
+4:0..1 Cyan/Reset NONE "│"
+4:1..49 Reset/Reset NONE ""
+4:49..50 Cyan/Reset NONE "│"
+5:0..1 Cyan/Reset NONE "│"
+5:1..49 Reset/Reset NONE ""
+5:49..50 Cyan/Reset NONE "│"
+6:0..1 Cyan/Reset NONE "│"
+6:1..49 Reset/Reset NONE ""
+6:49..50 Cyan/Reset NONE "│"
+7:0..1 Cyan/Reset NONE "│"
+7:1..49 Reset/Reset NONE ""
+7:49..50 Cyan/Reset NONE "│"
+8:0..1 Cyan/Reset NONE "│"
+8:1..49 Reset/Reset NONE ""
+8:49..50 Cyan/Reset NONE "│"
+9:0..1 Cyan/Reset NONE "│"
+9:1..12 Reset/Reset NONE ""
+9:12..39 Reset/Reset DIM "no matches - edit the query"
+9:39..49 Reset/Reset NONE ""
+9:49..50 Cyan/Reset NONE "│"
+10:0..1 Cyan/Reset NONE "│"
+10:1..49 Reset/Reset NONE ""
+10:49..50 Cyan/Reset NONE "│"
+11:0..1 Cyan/Reset NONE "│"
+11:1..49 Reset/Reset NONE ""
+11:49..50 Cyan/Reset NONE "│"
+12:0..1 Cyan/Reset NONE "│"
+12:1..49 Reset/Reset NONE ""
+12:49..50 Cyan/Reset NONE "│"
+13:0..1 Cyan/Reset NONE "│"
+13:1..49 Reset/Reset NONE ""
+13:49..50 Cyan/Reset NONE "│"
+14:0..1 Cyan/Reset NONE "│"
+14:1..49 Reset/Reset NONE ""
+14:49..50 Cyan/Reset NONE "│"
+15:0..1 Cyan/Reset NONE "│"
+15:1..49 Reset/Reset NONE ""
+15:49..50 Cyan/Reset NONE "│"
+16:0..1 Cyan/Reset NONE "│"
+16:1..49 Reset/Reset NONE ""
+16:49..50 Cyan/Reset NONE "│"
+17:0..50 Cyan/Reset NONE "╰────────────────────────────────────────────────╯"
+18:0..5 Reset/Reset NONE "enter"
+18:5..13 Reset/Reset DIM " open ·"
+18:13..16 Reset/Reset NONE "esc"
+18:16..24 Reset/Reset DIM " back ·"
+18:24..26 Reset/Reset NONE "F1"
+18:26..31 Reset/Reset DIM " help"
+18:31..50 Reset/Reset NONE ""
+19:0..5 Cyan/Reset BOLD "noted"
+19:5..12 Reset/Reset DIM "  Empty"
+19:12..50 Reset/Reset NONE "  Search"

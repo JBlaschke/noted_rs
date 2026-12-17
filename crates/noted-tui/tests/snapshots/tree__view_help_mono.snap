@@ -2,77 +2,77 @@
 source: crates/noted-tui/tests/tree.rs
 expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
- noted  Cluster notes  Help
- Help: Tree
-   Up/Down: scroll
-   j Down: move down
-   k Up: move up
-   g Home: first row
-   G End: last row
-   h Left: collapse, or go to the parent
-   l Right: expand
-   Enter: open
-   a: add a note after this one
-   A: add a note below this one
-   t: add a todo (asks for a workflow)
-   r: rename
-   e: edit body
-   E: edit in $EDITOR
-   Space: tick the stage, or the next open stage
-   m: move to a new parent
-   J: move down among siblings
-   K: move up among siblings
-   d: delete (asks first)
-   o: open a resource or link
-   y: copy a noted: link
-
- Help controls
-   Up: scroll up
-   Down: scroll down
-   Home: first line
-   End: last line
+ ╭ Help: Tree ────────────────────────────────────────────────────────────────────────────────────╮
+ │   Up/Down: scroll                                                                              │
+ │   j Down: move down                                                                            │
+ │   k Up: move up                                                                                │
+ │   g Home: first row                                                                            │
+ │   G End: last row                                                                              │
+ │   h Left: collapse, or go to the parent                                                        │
+ │   l Right: expand                                                                              │
+ │   Enter: open                                                                                  │
+ │   a: add a note after this one                                                                 │
+ │   A: add a note below this one                                                                 │
+ │   t: add a todo (asks for a workflow)                                                          │
+ │   r: rename                                                                                    │
+ │   e: edit body                                                                                 │
+ │   E: edit in $EDITOR                                                                           │
+ │   Space: tick the stage, or the next open stage                                                │
+ │   m: move to a new parent                                                                      │
+ │   J: move down among siblings                                                                  │
+ │   K: move up among siblings                                                                    │
+ │   d: delete (asks first)                                                                       │
+ │   o: open a resource or link                                                                   │
+ │   y: copy a noted: link                                                                        │
+ │                                                                                                │
+ │ Help controls                                                                                  │
+ │   Up: scroll up                                                                                │
+ │   Down: scroll down                                                                            │
+ │   Home: first line                                                                             │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
  down scroll · esc back · ? help
+ noted  Cluster notes  Help
 
-0:0..1 Reset/Reset NONE ""
-0:1..6 Reset/Reset BOLD "noted"
-0:6..21 Reset/Reset DIM "  Cluster notes"
-0:21..100 Reset/Reset NONE "  Help"
-1:0..1 Reset/Reset NONE ""
-1:1..11 Reset/Reset BOLD "Help: Tree"
-1:11..100 Reset/Reset NONE ""
-2:0..100 Reset/Reset NONE "   Up/Down: scroll"
-3:0..100 Reset/Reset NONE "   j Down: move down"
-4:0..100 Reset/Reset NONE "   k Up: move up"
-5:0..100 Reset/Reset NONE "   g Home: first row"
-6:0..100 Reset/Reset NONE "   G End: last row"
-7:0..100 Reset/Reset NONE "   h Left: collapse, or go to the parent"
-8:0..100 Reset/Reset NONE "   l Right: expand"
-9:0..100 Reset/Reset NONE "   Enter: open"
-10:0..100 Reset/Reset NONE "   a: add a note after this one"
-11:0..100 Reset/Reset NONE "   A: add a note below this one"
-12:0..100 Reset/Reset NONE "   t: add a todo (asks for a workflow)"
-13:0..100 Reset/Reset NONE "   r: rename"
-14:0..100 Reset/Reset NONE "   e: edit body"
-15:0..100 Reset/Reset NONE "   E: edit in $EDITOR"
-16:0..100 Reset/Reset NONE "   Space: tick the stage, or the next open stage"
-17:0..100 Reset/Reset NONE "   m: move to a new parent"
-18:0..100 Reset/Reset NONE "   J: move down among siblings"
-19:0..100 Reset/Reset NONE "   K: move up among siblings"
-20:0..100 Reset/Reset NONE "   d: delete (asks first)"
-21:0..100 Reset/Reset NONE "   o: open a resource or link"
-22:0..100 Reset/Reset NONE "   y: copy a noted: link"
-23:0..100 Reset/Reset NONE ""
-24:0..1 Reset/Reset NONE ""
-24:1..14 Reset/Reset BOLD | DIM "Help controls"
-24:14..100 Reset/Reset NONE ""
-25:0..100 Reset/Reset NONE "   Up: scroll up"
-26:0..100 Reset/Reset NONE "   Down: scroll down"
-27:0..100 Reset/Reset NONE "   Home: first line"
-28:0..100 Reset/Reset NONE "   End: last line"
-29:0..5 Reset/Reset NONE " down"
-29:5..15 Reset/Reset DIM " scroll ·"
-29:15..18 Reset/Reset NONE "esc"
-29:18..26 Reset/Reset DIM " back ·"
-29:26..27 Reset/Reset NONE "?"
-29:27..32 Reset/Reset DIM " help"
-29:32..100 Reset/Reset NONE ""
+0:0..3 Reset/Reset NONE " ╭"
+0:3..13 Reset/Reset BOLD "Help: Tree"
+0:13..100 Reset/Reset NONE " ────────────────────────────────────────────────────────────────────────────────────╮"
+1:0..100 Reset/Reset NONE " │   Up/Down: scroll                                                                              │"
+2:0..100 Reset/Reset NONE " │   j Down: move down                                                                            │"
+3:0..100 Reset/Reset NONE " │   k Up: move up                                                                                │"
+4:0..100 Reset/Reset NONE " │   g Home: first row                                                                            │"
+5:0..100 Reset/Reset NONE " │   G End: last row                                                                              │"
+6:0..100 Reset/Reset NONE " │   h Left: collapse, or go to the parent                                                        │"
+7:0..100 Reset/Reset NONE " │   l Right: expand                                                                              │"
+8:0..100 Reset/Reset NONE " │   Enter: open                                                                                  │"
+9:0..100 Reset/Reset NONE " │   a: add a note after this one                                                                 │"
+10:0..100 Reset/Reset NONE " │   A: add a note below this one                                                                 │"
+11:0..100 Reset/Reset NONE " │   t: add a todo (asks for a workflow)                                                          │"
+12:0..100 Reset/Reset NONE " │   r: rename                                                                                    │"
+13:0..100 Reset/Reset NONE " │   e: edit body                                                                                 │"
+14:0..100 Reset/Reset NONE " │   E: edit in $EDITOR                                                                           │"
+15:0..100 Reset/Reset NONE " │   Space: tick the stage, or the next open stage                                                │"
+16:0..100 Reset/Reset NONE " │   m: move to a new parent                                                                      │"
+17:0..100 Reset/Reset NONE " │   J: move down among siblings                                                                  │"
+18:0..100 Reset/Reset NONE " │   K: move up among siblings                                                                    │"
+19:0..100 Reset/Reset NONE " │   d: delete (asks first)                                                                       │"
+20:0..100 Reset/Reset NONE " │   o: open a resource or link                                                                   │"
+21:0..100 Reset/Reset NONE " │   y: copy a noted: link                                                                        │"
+22:0..100 Reset/Reset NONE " │                                                                                                │"
+23:0..3 Reset/Reset NONE " │"
+23:3..16 Reset/Reset BOLD | DIM "Help controls"
+23:16..100 Reset/Reset NONE "                                                                                  │"
+24:0..100 Reset/Reset NONE " │   Up: scroll up                                                                                │"
+25:0..100 Reset/Reset NONE " │   Down: scroll down                                                                            │"
+26:0..100 Reset/Reset NONE " │   Home: first line                                                                             │"
+27:0..100 Reset/Reset NONE " ╰────────────────────────────────────────────────────────────────────────────────────────────────╯"
+28:0..5 Reset/Reset NONE " down"
+28:5..15 Reset/Reset DIM " scroll ·"
+28:15..18 Reset/Reset NONE "esc"
+28:18..26 Reset/Reset DIM " back ·"
+28:26..27 Reset/Reset NONE "?"
+28:27..32 Reset/Reset DIM " help"
+28:32..100 Reset/Reset NONE ""
+29:0..1 Reset/Reset NONE ""
+29:1..6 Reset/Reset BOLD "noted"
+29:6..21 Reset/Reset DIM "  Cluster notes"
+29:21..100 Reset/Reset NONE "  Help"

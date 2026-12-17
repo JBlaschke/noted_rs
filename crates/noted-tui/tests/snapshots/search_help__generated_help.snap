@@ -2,172 +2,247 @@
 source: crates/noted-tui/tests/search_help.rs
 expression: "frames.join(\"\\n\\n\")"
 ---
-Help: Tree
-Up/Down: scroll
-j Down: move down
-k Up: move up
-g Home: first row
-G End: last row
-h Left: collapse, or go to the parent
-l Right: expand
-Enter: open
-a: add a note after this one
-A: add a note below this one
-t: add a todo (asks for a workflow)
-r: rename
-e: edit body
-E: edit in $EDITOR
-Space: tick the stage, or the next open stage
-m: move to a new parent
-J: move down among siblings
-K: move up among siblings
-d: delete (asks first)
-o: open a resource or link
-y: copy a noted: link
-Help controls
-Up: scroll up
-Down: scroll down
-Home: first line
-End: last line
-PageUp: previous page
-PageDown: next page
-Global keys
-Esc: back
-u: sync now
-1: tree
-2: todos
-/: search
-S: sync
-?: help
-Ctrl-P: command palette
-q: quit
+ ╭ Help: Tree ──────────────────────────────────────────────────────╮
+ │   Up/Down: scroll                                                │
+ │   j Down: move down                                              │
+ │   k Up: move up                                                  │
+ │   g Home: first row                                              │
+ │   G End: last row                                                │
+ │   h Left: collapse, or go to the parent                          │
+ │   l Right: expand                                                │
+ │   Enter: open                                                    │
+ │   a: add a note after this one                                   │
+ │   A: add a note below this one                                   │
+ │   t: add a todo (asks for a workflow)                            │
+ │   r: rename                                                      │
+ │   e: edit body                                                   │
+ │   E: edit in $EDITOR                                             │
+ │   Space: tick the stage, or the next open stage                  │
+ │   m: move to a new parent                                        │
+ │   J: move down among siblings                                    │
+ │   K: move up among siblings                                      │
+ │   d: delete (asks first)                                         │
+ │   o: open a resource or link                                     │
+ │   y: copy a noted: link                                          │
+ │                                                                  │
+ │ Help controls                                                    │
+ │   Up: scroll up                                                  │
+ │   Down: scroll down                                              │
+ │   Home: first line                                               │
+ │   End: last line                                                 │
+ │   PageUp: previous page                                          │
+ │   PageDown: next page                                            │
+ │                                                                  │
+ │ Global keys                                                      │
+ │   Esc: back                                                      │
+ │   u: sync now                                                    │
+ │   1: tree                                                        │
+ │   2: todos                                                       │
+ │   /: search                                                      │
+ │   S: sync                                                        │
+ │   ?: help                                                        │
+ │   Ctrl-P: command palette                                        │
+ │   q: quit                                                        │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ ╰──────────────────────────────────────────────────────────────────╯
+ down scroll · esc back · ? help
+ noted  Cluster notes  Help                                  ✓ synced
 
-Help: Todos
-Up/Down: scroll
-j Down: move down
-k Up: move up
-g Home: first row
-G End: last row
-Enter: open
-r: rename
-e: edit body
-E: edit in $EDITOR
-Space: tick the stage, or the next open stage
-s: choose a stage status
-d: delete (asks first)
-y: copy a noted: link
-Tab: next tab or section
-S-Tab: previous tab or section
-z: change the sort order
-#: filter by tag
-Help controls
-Up: scroll up
-Down: scroll down
-Home: first line
-End: last line
-PageUp: previous page
-PageDown: next page
-Global keys
-Esc: back
-u: sync now
-1: tree
-2: todos
-/: search
-S: sync
-?: help
-Ctrl-P: command palette
-q: quit
+ ╭ Help: Todos ─────────────────────────────────────────────────────╮
+ │   Up/Down: scroll                                                │
+ │   j Down: move down                                              │
+ │   k Up: move up                                                  │
+ │   g Home: first row                                              │
+ │   G End: last row                                                │
+ │   Enter: open                                                    │
+ │   r: rename                                                      │
+ │   e: edit body                                                   │
+ │   E: edit in $EDITOR                                             │
+ │   Space: tick the stage, or the next open stage                  │
+ │   s: choose a stage status                                       │
+ │   d: delete (asks first)                                         │
+ │   y: copy a noted: link                                          │
+ │   Tab: next tab or section                                       │
+ │   S-Tab: previous tab or section                                 │
+ │   z: change the sort order                                       │
+ │   #: filter by tag                                               │
+ │                                                                  │
+ │ Help controls                                                    │
+ │   Up: scroll up                                                  │
+ │   Down: scroll down                                              │
+ │   Home: first line                                               │
+ │   End: last line                                                 │
+ │   PageUp: previous page                                          │
+ │   PageDown: next page                                            │
+ │                                                                  │
+ │ Global keys                                                      │
+ │   Esc: back                                                      │
+ │   u: sync now                                                    │
+ │   1: tree                                                        │
+ │   2: todos                                                       │
+ │   /: search                                                      │
+ │   S: sync                                                        │
+ │   ?: help                                                        │
+ │   Ctrl-P: command palette                                        │
+ │   q: quit                                                        │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ ╰──────────────────────────────────────────────────────────────────╯
+ down scroll · esc back · ? help
+ noted  Cluster notes  Help                                  ✓ synced
 
-Help: Item
-Up/Down: scroll
-Use Tree (1) to rename or delete the item itself
-j Down: move down
-k Up: move up
-g Home: first row
-G End: last row
-Enter: open
-a: add a stage
-A: add a note below this one
-t: add a todo (asks for a workflow)
-r: rename the selected stage
-e: edit body
-E: edit in $EDITOR
-Space: mark the selected stage done
-s: choose a stage status
-J: move the selected stage down
-K: move the selected stage up
-d: delete the selected stage (asks first)
-o: open a resource or link
-y: copy a noted: link
-Tab: next tab or section
-S-Tab: previous tab or section
-#: edit item tags
-x: archive the selected link
-Help controls
-Up: scroll up
-Down: scroll down
-Home: first line
-End: last line
-PageUp: previous page
-PageDown: next page
-Global keys
-Esc: back
-u: sync now
-1: tree
-2: todos
-/: search
-S: sync
-?: help
-Ctrl-P: command palette
-q: quit
+ ╭ Help: Item ──────────────────────────────────────────────────────╮
+ │   Up/Down: scroll                                                │
+ │   Use Tree (1) to rename or delete the item itself               │
+ │   j Down: move down                                              │
+ │   k Up: move up                                                  │
+ │   g Home: first row                                              │
+ │   G End: last row                                                │
+ │   Enter: open                                                    │
+ │   a: add a stage                                                 │
+ │   A: add a note below this one                                   │
+ │   t: add a todo (asks for a workflow)                            │
+ │   r: rename the selected stage                                   │
+ │   e: edit body                                                   │
+ │   E: edit in $EDITOR                                             │
+ │   Space: mark the selected stage done                            │
+ │   s: choose a stage status                                       │
+ │   J: move the selected stage down                                │
+ │   K: move the selected stage up                                  │
+ │   d: delete the selected stage (asks first)                      │
+ │   o: open a resource or link                                     │
+ │   y: copy a noted: link                                          │
+ │   Tab: next tab or section                                       │
+ │   S-Tab: previous tab or section                                 │
+ │   #: edit item tags                                              │
+ │   x: archive the selected link                                   │
+ │                                                                  │
+ │ Help controls                                                    │
+ │   Up: scroll up                                                  │
+ │   Down: scroll down                                              │
+ │   Home: first line                                               │
+ │   End: last line                                                 │
+ │   PageUp: previous page                                          │
+ │   PageDown: next page                                            │
+ │                                                                  │
+ │ Global keys                                                      │
+ │   Esc: back                                                      │
+ │   u: sync now                                                    │
+ │   1: tree                                                        │
+ │   2: todos                                                       │
+ │   /: search                                                      │
+ │   S: sync                                                        │
+ │   ?: help                                                        │
+ │   Ctrl-P: command palette                                        │
+ │   q: quit                                                        │
+ │                                                                  │
+ ╰──────────────────────────────────────────────────────────────────╯
+ down scroll · esc back · ? help
+ noted  Cluster notes  Help                                  ✓ synced
 
-Help: Sync
-Up/Down: scroll
-j Down: move down
-k Up: move up
-g Home: first row
-G End: last row
-PageUp: previous page
-PageDown: next page
-Left: scroll detail left
-Right: scroll detail right
-Enter: open
-R: restore the parked version
-d: drop the parked version (asks first)
-Help controls
-Up: scroll up
-Down: scroll down
-Home: first line
-End: last line
-Global keys
-Esc: back
-u: sync now
-1: tree
-2: todos
-/: search
-S: sync
-?: help
-Ctrl-P: command palette
-q: quit
+ ╭ Help: Sync ──────────────────────────────────────────────────────╮
+ │   Up/Down: scroll                                                │
+ │   j Down: move down                                              │
+ │   k Up: move up                                                  │
+ │   g Home: first row                                              │
+ │   G End: last row                                                │
+ │   PageUp: previous page                                          │
+ │   PageDown: next page                                            │
+ │   Left: scroll detail left                                       │
+ │   Right: scroll detail right                                     │
+ │   Enter: open                                                    │
+ │   R: restore the parked version                                  │
+ │   d: drop the parked version (asks first)                        │
+ │                                                                  │
+ │ Help controls                                                    │
+ │   Up: scroll up                                                  │
+ │   Down: scroll down                                              │
+ │   Home: first line                                               │
+ │   End: last line                                                 │
+ │                                                                  │
+ │ Global keys                                                      │
+ │   Esc: back                                                      │
+ │   u: sync now                                                    │
+ │   1: tree                                                        │
+ │   2: todos                                                       │
+ │   /: search                                                      │
+ │   S: sync                                                        │
+ │   ?: help                                                        │
+ │   Ctrl-P: command palette                                        │
+ │   q: quit                                                        │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ ╰──────────────────────────────────────────────────────────────────╯
+ down scroll · esc back · ? help
+ noted  Cluster notes  Help                              ! 1 conflict
 
-Help: Search
-Up/Down: scroll
-Type to search
-Left Right: move the query cursor
-Backspace Delete: edit the query
-Down: move down
-Up: move up
-Home: first row
-End: last row
-Enter: open
-F1: help
-Help controls
-Up: scroll up
-Down: scroll down
-Home: first line
-End: last line
-PageUp: previous page
-PageDown: next page
-Global keys
-Esc: back
-Ctrl-P: command palette
+ ╭ Help: Search ────────────────────────────────────────────────────╮
+ │   Up/Down: scroll                                                │
+ │   Type to search                                                 │
+ │   Left Right: move the query cursor                              │
+ │   Backspace Delete: edit the query                               │
+ │   Down: move down                                                │
+ │   Up: move up                                                    │
+ │   Home: first row                                                │
+ │   End: last row                                                  │
+ │   Enter: open                                                    │
+ │   F1: help                                                       │
+ │                                                                  │
+ │ Help controls                                                    │
+ │   Up: scroll up                                                  │
+ │   Down: scroll down                                              │
+ │   Home: first line                                               │
+ │   End: last line                                                 │
+ │   PageUp: previous page                                          │
+ │   PageDown: next page                                            │
+ │                                                                  │
+ │ Global keys                                                      │
+ │   Esc: back                                                      │
+ │   Ctrl-P: command palette                                        │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ │                                                                  │
+ ╰──────────────────────────────────────────────────────────────────╯
+ down scroll · esc back · ? help
+ noted  Cluster notes  Help                                  ✓ synced

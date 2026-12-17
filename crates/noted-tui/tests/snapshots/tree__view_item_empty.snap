@@ -2,7 +2,6 @@
 source: crates/noted-tui/tests/tree.rs
 expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
-noted  Empty  Item
 
 
 
@@ -22,10 +21,9 @@ noted  Empty  Item
 
 
 e edit · tab region · o open · esc back · ? help
+noted  Empty  Item
 
-0:0..5 Cyan/Reset BOLD "noted"
-0:5..12 Reset/Reset DIM "  Empty"
-0:12..50 Reset/Reset NONE "  Item"
+0:0..50 Reset/Reset NONE ""
 1:0..50 Reset/Reset NONE ""
 2:0..50 Reset/Reset NONE ""
 3:0..50 Reset/Reset NONE ""
@@ -34,8 +32,10 @@ e edit · tab region · o open · esc back · ? help
 6:0..50 Reset/Reset NONE ""
 7:0..50 Reset/Reset NONE ""
 8:0..50 Reset/Reset NONE ""
-9:0..50 Reset/Reset NONE ""
-10:0..50 Reset/Reset DIM "    No item selected - Enter in Tree opens one"
+9:0..4 Reset/Reset NONE ""
+9:4..46 Reset/Reset DIM "No item selected - Enter in Tree opens one"
+9:46..50 Reset/Reset NONE ""
+10:0..50 Reset/Reset NONE ""
 11:0..50 Reset/Reset NONE ""
 12:0..50 Reset/Reset NONE ""
 13:0..50 Reset/Reset NONE ""
@@ -43,15 +43,17 @@ e edit · tab region · o open · esc back · ? help
 15:0..50 Reset/Reset NONE ""
 16:0..50 Reset/Reset NONE ""
 17:0..50 Reset/Reset NONE ""
-18:0..50 Reset/Reset NONE ""
-19:0..1 Reset/Reset NONE "e"
-19:1..9 Reset/Reset DIM " edit ·"
-19:9..12 Reset/Reset NONE "tab"
-19:12..22 Reset/Reset DIM " region ·"
-19:22..23 Reset/Reset NONE "o"
-19:23..31 Reset/Reset DIM " open ·"
-19:31..34 Reset/Reset NONE "esc"
-19:34..42 Reset/Reset DIM " back ·"
-19:42..43 Reset/Reset NONE "?"
-19:43..48 Reset/Reset DIM " help"
-19:48..50 Reset/Reset NONE ""
+18:0..1 Reset/Reset NONE "e"
+18:1..9 Reset/Reset DIM " edit ·"
+18:9..12 Reset/Reset NONE "tab"
+18:12..22 Reset/Reset DIM " region ·"
+18:22..23 Reset/Reset NONE "o"
+18:23..31 Reset/Reset DIM " open ·"
+18:31..34 Reset/Reset NONE "esc"
+18:34..42 Reset/Reset DIM " back ·"
+18:42..43 Reset/Reset NONE "?"
+18:43..48 Reset/Reset DIM " help"
+18:48..50 Reset/Reset NONE ""
+19:0..5 Cyan/Reset BOLD "noted"
+19:5..12 Reset/Reset DIM "  Empty"
+19:12..50 Reset/Reset NONE "  Item"

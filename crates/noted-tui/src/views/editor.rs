@@ -313,13 +313,18 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         let mut panel = Panel::new(&title, None, state.prompt.is_none());
         panel.bottom = Some(position);
         let inner = panel.draw(&theme, frame, pane);
-        if !inner.is_empty() { frame.render_widget(input, inner); }
+        if !inner.is_empty() {
+            frame.render_widget(input, inner);
+        }
     }
     if ed.preview {
         let preview = if split {
             Rect::new(pane.right(), area.y, area.width - width, area.height)
-        } else { area };
-        let rows = Panel::new("Preview", None, !split && state.prompt.is_none()).draw(&theme, frame, preview);
+        } else {
+            area
+        };
+        let rows = Panel::new("Preview", None, !split && state.prompt.is_none())
+            .draw(&theme, frame, preview);
         if !rows.is_empty() {
             let mut cache = ed.rendered.borrow_mut();
             if cache

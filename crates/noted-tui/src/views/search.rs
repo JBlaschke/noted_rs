@@ -130,7 +130,12 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
 /// Draws the view into `area` (the frame without the status line).
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let search = &state.search;
-    let area = Panel::new("Search", Some(search.hits.len().to_string()), state.prompt.is_none()).draw(&state.shared.theme, frame, area);
+    let area = Panel::new(
+        "Search",
+        Some(search.hits.len().to_string()),
+        state.prompt.is_none(),
+    )
+    .draw(&state.shared.theme, frame, area);
     let [query, results] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
     let [label, input] =

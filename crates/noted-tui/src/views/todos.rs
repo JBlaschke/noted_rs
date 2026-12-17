@@ -325,7 +325,12 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let table = &state.todos;
     let theme = &state.shared.theme;
     let rows = state.shared.index.todos(&table.filter);
-    let area = Panel::new("Todos", Some(rows.len().to_string()), state.prompt.is_none()).draw(theme, frame, area);
+    let area = Panel::new(
+        "Todos",
+        Some(rows.len().to_string()),
+        state.prompt.is_none(),
+    )
+    .draw(theme, frame, area);
     let mut tabs = Line::default();
     for (tab, label) in TABS
         .iter()

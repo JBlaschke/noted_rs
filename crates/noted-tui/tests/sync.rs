@@ -171,7 +171,7 @@ fn sync_hints_follow_the_selected_row() {
     let hints = |state: &State| {
         render_to_string(state, 100, 30)
             .lines()
-            .last()
+            .nth_back(1)
             .unwrap()
             .trim()
             .to_string()
@@ -264,7 +264,7 @@ fn other_view_hint_rows_are_unchanged() {
     ] {
         drive(&mut state, &store, [msg]);
         assert_eq!(
-            render_to_string(&state, 100, 30).lines().last(),
+            render_to_string(&state, 100, 30).lines().nth_back(1),
             Some(expected)
         );
     }
@@ -293,31 +293,32 @@ fn last_recovery_paths_remain_readable_after_an_idle_sync() {
             ..Default::default()
         });
         fake.send(&mut state, ch('u'));
-        assert!(
-            render_to_string(&state, width, height)
-                .lines()
-                .nth_back(1)
-                .unwrap()
-                .contains("S: recovery")
-        );
+        assert!(render_to_string(&state, width, height).contains("S: recovery"));
         fake.result = Ok(Default::default());
         fake.send(&mut state, ch('u'));
         fake.send(&mut state, ch('S')); // also refreshes status, with no parked conflicts
 
         let body = noted_tui::app::body_area(&state);
-        let last_row = usize::from(body.bottom() - 1);
-        let unmark = |line: &str| line.trim_start_matches([' ', '›']).to_owned();
+        let last_row = usize::from(body.bottom() - 2);
+        let unmark = |line: &str| {
+            line.trim()
+                .trim_matches('│')
+                .trim()
+                .trim_start_matches('›')
+                .trim()
+                .to_owned()
+        };
         let mut screen = render_to_string(&state, width, height);
         assert!(screen.contains("Recovery paths (4)"));
         let mut seen: String = screen
             .lines()
-            .skip(body.y.into())
-            .take(body.height.into())
+            .skip(usize::from(body.y + 1))
+            .take(usize::from(body.height - 2))
             .map(unmark)
             .collect();
         let wrapped_rows: usize = paths
             .iter()
-            .map(|p| p.len().div_ceil(usize::from(body.width - 2)))
+            .map(|p| p.len().div_ceil(usize::from(body.width - 6)))
             .sum();
         for _ in 0..wrapped_rows {
             fake.send(&mut state, key(KeyCode::Down));
@@ -522,7 +523,7 @@ fn sync_hints_and_conflict_count_follow_store_state() {
     for (count, label) in [(1, "! 1 conflict"), (2, "! 2 conflicts")] {
         state.shared.sync = SyncIndicator::Conflicts(count);
         let screen = render_to_string(&state, 100, 30);
-        assert!(screen.lines().next().unwrap().ends_with(label));
+        assert!(screen.lines().last().unwrap().ends_with(label));
         assert!(screen.contains("u sync"));
     }
 }

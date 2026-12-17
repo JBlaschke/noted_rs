@@ -904,7 +904,8 @@ pub fn view(state: &State, frame: &mut Frame) {
 
 pub(crate) struct FrameParts<'a> {
     pub(crate) body: Rect,
-    header: Rect,
+    messages: Rect,
+    inline: Option<Line<'a>>,
     status: Rect,
     hints: Rect,
     composer: Rect,
@@ -936,6 +937,7 @@ pub fn body_area(state: &State) -> Rect {
 pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
     let area = content_area(area);
     let theme = &state.shared.theme;
+    let mut inline = None;
     let mut footer = vec![];
     let mut details = vec![];
     if let Some(msg) = &state.shared.message {
@@ -955,11 +957,18 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
             line.push_span(" | ");
         }
         line.push_span(msg.text.as_str());
-        footer = if msg.error || msg.display == MessageDisplay::DraftPath {
-            crate::theme::wrap(&line, area.width)
+        let (left, right) = status_parts(state, area.width);
+        let fits =
+            left.width() + line.width() + right.width() + if right.width() > 0 { 4 } else { 2 }
+                <= usize::from(area.width);
+        if fits
+            && area.height >= 6 + open_prompt(state).map_or(0, Prompt::height)
+            && !state.preview.as_ref().is_some_and(|p| p.reading_details())
+        {
+            inline = Some(line);
         } else {
-            vec![line]
-        };
+            footer = crate::theme::wrap(&line, area.width);
+        }
         if let Some(preview) = &state.preview
             && (preview.reading_details()
                 || footer.len() > usize::from(area.height.saturating_sub(2)))
@@ -974,39 +983,38 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
             }];
         }
     }
-    let reserved = open_prompt(state).map_or(0, |_| 3);
-    let status_height = u16::try_from(footer.len())
-        .unwrap_or(u16::MAX)
-        .min(area.height.saturating_sub(reserved));
-    let space = area.height - status_height;
-    // The compact archive footer is itself the hint row. Its controls line and back/details
-    // hint must leave the rest of a short terminal available for reading a recovery path.
-    let hints_height =
-        u16::from(space >= 6 && (details.is_empty() || open_prompt(state).is_some()));
-    let header_height = u16::from(space >= 7);
-    let composer_height = open_prompt(state)
+    let prompt_height = open_prompt(state)
         .map_or(0, Prompt::height)
-        .min(space - header_height - hints_height);
-    let [header, body, status, composer, hints] = Layout::vertical([
-        Constraint::Length(header_height),
+        .min((area.height / 2).max(3))
+        .min(area.height);
+    let message_height = u16::try_from(footer.len())
+        .unwrap_or(u16::MAX)
+        .min(area.height - prompt_height);
+    let remaining = area.height - message_height - prompt_height;
+    let status_height = u16::from(remaining >= 6 && (details.is_empty() || remaining > 6));
+    let hints_height =
+        u16::from(remaining >= 7 && (details.is_empty() || open_prompt(state).is_some()));
+    let [body, messages, composer, hints, status] = Layout::vertical([
         Constraint::Fill(1),
-        Constraint::Length(status_height),
-        Constraint::Length(composer_height),
+        Constraint::Length(message_height),
+        Constraint::Length(prompt_height),
         Constraint::Length(hints_height),
+        Constraint::Length(status_height),
     ])
     .areas(area);
     FrameParts {
         body,
-        header,
-        status,
+        messages,
         composer,
         hints,
+        status,
         footer,
         details,
+        inline,
     }
 }
 
-fn header(state: &State, frame: &mut Frame, area: Rect) {
+fn status_parts(state: &State, width: u16) -> (Line<'static>, Line<'static>) {
     let theme = &state.shared.theme;
     let phase = if theme.ascii {
         ["|", "/", "-", "\\"]
@@ -1024,9 +1032,7 @@ fn header(state: &State, frame: &mut Frame, area: Rect) {
         SyncIndicator::NoRemote | SyncIndicator::Unknown => String::new(),
     };
     let right = Line::from(sync);
-    let width = area
-        .width
-        .saturating_sub(right.width() as u16 + u16::from(right.width() > 0));
+    let width = width.saturating_sub(right.width() as u16 + u16::from(right.width() > 0));
     let mut left = Line::from(Span::styled(
         "noted",
         theme.accent().add_modifier(ratatui::style::Modifier::BOLD),
@@ -1052,6 +1058,19 @@ fn header(state: &State, frame: &mut Frame, area: Rect) {
         _ => name,
     };
     left.push_span(theme.truncate(&location, usize::from(width).saturating_sub(left.width())));
+    (left, right)
+}
+
+fn draw_status(state: &State, frame: &mut Frame, area: Rect, inline: Option<Line<'_>>) {
+    let (left, sync) = status_parts(state, area.width);
+    let mut right = inline.unwrap_or_default();
+    if right.width() > 0 && sync.width() > 0 {
+        right.push_span("  ");
+    }
+    right.spans.extend(sync.spans);
+    let width = area
+        .width
+        .saturating_sub(u16::try_from(right.width()).unwrap_or(u16::MAX));
     frame.render_widget(left, Rect { width, ..area });
     frame.render_widget(right.right_aligned(), area);
 }
@@ -1160,7 +1179,7 @@ fn hint_line(state: &State, width: u16) -> Line<'static> {
 
 fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame, Rect)) {
     let parts = frame_parts(state, frame.area());
-    header(state, frame, parts.header);
+    draw_status(state, frame, parts.status, parts.inline);
     if let Some(preview) = &state.preview {
         preview.draw(frame, parts.body, &parts.details);
     } else {
@@ -1169,7 +1188,7 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
     if let Some(prompt) = open_prompt(state) {
         prompt::draw(prompt, &state.shared.theme, frame, parts.composer);
     }
-    frame.render_widget(Paragraph::new(parts.footer), parts.status);
+    frame.render_widget(Paragraph::new(parts.footer), parts.messages);
     frame.render_widget(hint_line(state, parts.hints.width), parts.hints);
 }
 

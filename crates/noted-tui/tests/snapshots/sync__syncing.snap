@@ -2,17 +2,17 @@
 source: crates/noted-tui/tests/sync.rs
 expression: "render_to_string(&state, 80, 14)"
 ---
- noted  Cluster notes  Sync                                           ⠋ syncing
- Sync
-   Remote: https://notes.example
-   Last sync: 1970-01-01T00:00:00Z
-
- Pending documents (1)
-   noted.toml
-
- Parked conflicts (0)  Enter show  R restore  d drop
-
-
-
-
+ ╭ Sync ──────────────────────────────────────────────────────────────────────╮
+ │   Remote: https://notes.example                                            │
+ │   Last sync: 1970-01-01T00:00:00Z                                          │
+ │                                                                            │
+ │ Pending documents (1)                                                      │
+ │   noted.toml                                                               │
+ │                                                                            │
+ │ Parked conflicts (0)  Enter show  R restore  d drop                        │
+ │                                                                            │
+ │                                                                            │
+ │                                                                            │
+ ╰────────────────────────────────────────────────────────────────────────────╯
  u sync · esc back · ? help
+ noted  Cluster notes  Sync                                           ⠋ syncing

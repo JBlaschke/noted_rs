@@ -184,7 +184,7 @@ fn empty_store_accepts_first_root() {
     let store = Store::init(dir.path(), "empty").unwrap();
     let mut state = State::new(snapshot(&store).unwrap(), &Default::default(), false);
     keys(&mut state, &store, "jhlGKg");
-    assert!(render_to_string(&state, 50, 20).contains("empty tree"));
+    assert!(render_to_string(&state, 50, 20).contains("No items yet"));
     keys(&mut state, &store, "AFirst\n");
     let id = selected(&mut state, &store);
     assert_eq!(state.shared.index.roots(), [id]);
@@ -338,7 +338,7 @@ fn tree_progress_forms_a_column() {
     let columns: Vec<_> = frame
         .lines()
         .filter_map(|line| {
-            let tree = line.split('|').next()?;
+            let tree = line.split('|').nth(1)?;
             tree.as_bytes()
                 .windows(5)
                 .position(|w| w.iter().all(|b| matches!(b, b'#' | b'.')))

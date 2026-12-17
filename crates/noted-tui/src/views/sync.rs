@@ -353,7 +353,8 @@ fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
 
 /// Draws the local status and the two versions of an opened conflict.
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
-    let area = Panel::new("Sync", None, state.prompt.is_none()).draw(&state.shared.theme, frame, area);
+    let area =
+        Panel::new("Sync", None, state.prompt.is_none()).draw(&state.shared.theme, frame, area);
     let sync = &state.sync;
     if let Some(c) = &sync.detail {
         let mut lines = Vec::new();

@@ -1,8 +1,8 @@
 //! Expandable item tree and preview (§9).
 
-use crate::widgets::panel::Panel;
 use crate::app::{Effect, ItemDetail, Message, Msg, ObservedIndex, OpRequest, State, ViewId};
 use crate::keymap::{self, Action};
+use crate::widgets::panel::Panel;
 use crate::widgets::{
     progress,
     prompt::{Answer, Prompt},
@@ -395,40 +395,44 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let theme = &shared.theme;
     let visible = rows(&shared.index, &state.tree.expanded);
     let tree_area = if frame.area().width >= 70 && !visible.is_empty() {
-        let [tree, preview] = Layout::horizontal([Constraint::Percentage(56), Constraint::Fill(1)]).areas(area);
-        let entry = selection(state).and_then(|id| shared.index.get(&id));
-        let title = entry.map_or("Preview", |e| e.title.as_str());
+        let [tree, preview] =
+            Layout::horizontal([Constraint::Percentage(56), Constraint::Fill(1)]).areas(area);
+        let title = state
+            .tree
+            .detail
+            .as_ref()
+            .map_or("Preview", |d| d.item.title.as_str());
         let preview = Panel::new(title, None, false).draw(theme, frame, preview);
         if let Some(detail) = &state.tree.detail {
             let mut content = Vec::new();
             if let Some(todo) = &detail.item.todo {
                 for stage in &todo.stages {
-                    content.push(theme.row(
-                        false,
-                        Line::from(vec![
-                            Span::styled(theme.stage(stage.status), theme.status(stage.status)),
-                            Span::raw(format!(" {}", stage.name)),
-                        ]),
-                    ));
+                    content.push(Line::from(vec![
+                        Span::styled(theme.stage(stage.status), theme.status(stage.status)),
+                        Span::raw(format!(" {}", stage.name)),
+                    ]));
                 }
                 content.push(Line::default());
             }
-            content.extend(
-                crate::widgets::markdown::render(
-                    &detail.item.body,
-                    &shared.index,
-                    theme,
-                    preview.width,
-                    &mut shared.budget(),
-                )
-            );
+            content.extend(crate::widgets::markdown::render(
+                &detail.item.body,
+                &shared.index,
+                theme,
+                preview.width,
+                &mut shared.budget(),
+            ));
             frame.render_widget(Paragraph::new(content), preview);
         }
         tree
     } else {
         area
     };
-    let list = Panel::new("Tree", Some(shared.index.roots().len().to_string()), state.prompt.is_none()).draw(theme, frame, tree_area);
+    let list = Panel::new(
+        "Tree",
+        Some(shared.index.roots().len().to_string()),
+        state.prompt.is_none(),
+    )
+    .draw(theme, frame, tree_area);
     if visible.is_empty() {
         theme.empty(frame, list, "No items yet - a adds one");
         return;
@@ -507,9 +511,14 @@ fn tree_line(
     }
     for tag in &e.tags {
         let available = width.saturating_sub(3 + line.width());
-        if available == 0 { break; }
+        if available == 0 {
+            break;
+        }
         line.push_span(" ");
-        line.push_span(Span::styled(theme.truncate(tag, available), theme.label(state.shared.config.labels.get(tag))));
+        line.push_span(Span::styled(
+            theme.truncate(tag, available),
+            theme.label(state.shared.config.labels.get(tag)),
+        ));
     }
     Some(theme.row(selected, line))
 }

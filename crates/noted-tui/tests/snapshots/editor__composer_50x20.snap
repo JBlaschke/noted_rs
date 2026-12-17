@@ -2,16 +2,15 @@
 source: crates/noted-tui/tests/editor.rs
 expression: "render_to_string(&s.ui, 50, 20)"
 ---
-noted  Cluster notes  Editor
-╭Cluster operations ●────────────────────────────╮
-│# Shift notes                                   │
+╭ Cluster operations ● ──────────────────────────╮
+│ # Shift notes                                  │
 │                                                │
-│Everything about running the cluster.           │
+│ Everything about running the cluster.          │
 │                                                │
-│* [Onboarding](noted:01M6DPMPN23TA05G041K85P5Y0)│
-│of new users                                    │
-│* the next [maintenance window](noted:          │
-│01M8S1XAQ5Y1WSVDHG0MDZ67K9)                     │
+│ * [Onboarding](noted:                          │
+│ 01M6DPMPN23TA05G041K85P5Y0) of new users       │
+│ * the next [maintenance window](noted:         │
+│ 01M8S1XAQ5Y1WSVDHG0MDZ67K9)                    │
 │                                                │
 │                                                │
 │                                                │
@@ -22,3 +21,4 @@ noted  Cluster notes  Editor
 │                                                │
 ╰────────────────────────────────────line 3 col 1╯
 ctrl-s save · F2 preview · ctrl-o draft · esc back
+noted  Cluster notes  Editor

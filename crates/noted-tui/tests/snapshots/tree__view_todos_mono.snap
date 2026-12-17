@@ -2,123 +2,126 @@
 source: crates/noted-tui/tests/tree.rs
 expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
- noted  Cluster notes  Todos · Open
- Active · Blocked · Open · Done · All  sort: due
-     Title                            Progress      Stage            Due        Tags
- › ◐ Onboard new user: A. Lovelace    ▰▱▱▱▱ 1/4     Provision Slurm… 2026-12-20 hpc, onboarding
-   ◐ Maintenance window in January    ▰▱▱▱▱ 1/3     Drain the nodes  2027-01-12 hpc, maintenance
-   ⊘ Onboard new user: G. Hopper      ▰▰▱▱▱ 2/4     Set storage quo…            onboarding
-   ○ Read the "Slurm accounting" cha… ▱▱▱▱▱ 0/1     Done                        reading, slurm
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+ ╭ Todos 4 ───────────────────────────────────────────────────────────────────────────────────────╮
+ │ Active · Blocked · Open · Done · All  sort: due                                                │
+ │     Title                          Progress      Stage           Due        Tags               │
+ │ › ◐ Onboard new user: A. Lovelace  ▰▱▱▱▱ 1/4     Provision Slur… 2026-12-20 hpc, onboarding    │
+ │   ◐ Maintenance window in January  ▰▱▱▱▱ 1/3     Drain the nodes 2027-01-12 hpc, maintenance   │
+ │   ⊘ Onboard new user: G. Hopper    ▰▰▱▱▱ 2/4     Set storage qu…            onboarding         │
+ │   ○ Read the "Slurm accounting" c… ▱▱▱▱▱ 0/1     Done                       reading, slurm     │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ │                                                                                                │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
  e edit · space tick · tab next tab · z sort · # filter · ? help
+ noted  Cluster notes  Todos · Open
 
-0:0..1 Reset/Reset NONE ""
-0:1..6 Reset/Reset BOLD "noted"
-0:6..21 Reset/Reset DIM "  Cluster notes"
-0:21..100 Reset/Reset NONE "  Todos · Open"
-1:0..1 Reset/Reset NONE ""
-1:1..20 Reset/Reset DIM "Active · Blocked ·"
-1:20..24 Reset/Reset BOLD "Open"
-1:24..48 Reset/Reset DIM " · Done · All  sort: due"
-1:48..100 Reset/Reset NONE ""
-2:0..5 Reset/Reset NONE ""
-2:5..10 Reset/Reset DIM "Title"
-2:10..38 Reset/Reset NONE ""
+0:0..3 Reset/Reset NONE " ╭"
+0:3..8 Reset/Reset BOLD "Todos"
+0:8..10 Reset/Reset DIM " 4"
+0:10..100 Reset/Reset NONE " ───────────────────────────────────────────────────────────────────────────────────────╮"
+1:0..3 Reset/Reset NONE " │"
+1:3..22 Reset/Reset DIM "Active · Blocked ·"
+1:22..26 Reset/Reset BOLD "Open"
+1:26..50 Reset/Reset DIM " · Done · All  sort: due"
+1:50..100 Reset/Reset NONE "                                                │"
+2:0..7 Reset/Reset NONE " │"
+2:7..12 Reset/Reset DIM "Title"
+2:12..38 Reset/Reset NONE ""
 2:38..46 Reset/Reset DIM "Progress"
 2:46..52 Reset/Reset NONE ""
 2:52..57 Reset/Reset DIM "Stage"
-2:57..69 Reset/Reset NONE ""
-2:69..72 Reset/Reset DIM "Due"
-2:72..80 Reset/Reset NONE ""
-2:80..84 Reset/Reset DIM "Tags"
-2:84..100 Reset/Reset NONE ""
-3:0..1 Reset/Reset NONE ""
-3:1..38 Reset/Reset BOLD "› ◐ Onboard new user: A. Lovelace"
+2:57..68 Reset/Reset NONE ""
+2:68..71 Reset/Reset DIM "Due"
+2:71..79 Reset/Reset NONE ""
+2:79..83 Reset/Reset DIM "Tags"
+2:83..100 Reset/Reset NONE "               │"
+3:0..3 Reset/Reset NONE " │"
+3:3..38 Reset/Reset BOLD "› ◐ Onboard new user: A. Lovelace"
 3:38..43 Reset/Reset BOLD | DIM "▰▱▱▱▱"
 3:43..44 Reset/Reset BOLD ""
 3:44..47 Reset/Reset BOLD | DIM "1/4"
-3:47..80 Reset/Reset BOLD "     Provision Slurm… 2026-12-20"
-3:80..95 Reset/Reset BOLD | DIM "hpc, onboarding"
-3:95..99 Reset/Reset BOLD ""
-3:99..100 Reset/Reset NONE ""
-4:0..38 Reset/Reset NONE "   ◐ Maintenance window in January"
+3:47..79 Reset/Reset BOLD "     Provision Slur… 2026-12-20"
+3:79..94 Reset/Reset BOLD | DIM "hpc, onboarding"
+3:94..97 Reset/Reset BOLD ""
+3:97..100 Reset/Reset NONE " │"
+4:0..38 Reset/Reset NONE " │   ◐ Maintenance window in January"
 4:38..43 Reset/Reset DIM "▰▱▱▱▱"
 4:43..44 Reset/Reset NONE ""
 4:44..47 Reset/Reset DIM "1/3"
-4:47..69 Reset/Reset NONE "     Drain the nodes"
-4:69..79 Reset/Reset DIM "2027-01-12"
-4:79..80 Reset/Reset NONE ""
-4:80..96 Reset/Reset DIM "hpc, maintenance"
-4:96..100 Reset/Reset NONE ""
-5:0..38 Reset/Reset NONE "   ⊘ Onboard new user: G. Hopper"
+4:47..68 Reset/Reset NONE "     Drain the nodes"
+4:68..78 Reset/Reset DIM "2027-01-12"
+4:78..79 Reset/Reset NONE ""
+4:79..95 Reset/Reset DIM "hpc, maintenance"
+4:95..100 Reset/Reset NONE "   │"
+5:0..38 Reset/Reset NONE " │   ⊘ Onboard new user: G. Hopper"
 5:38..43 Reset/Reset DIM "▰▰▱▱▱"
 5:43..44 Reset/Reset NONE ""
 5:44..47 Reset/Reset DIM "2/4"
-5:47..80 Reset/Reset NONE "     Set storage quo…"
-5:80..90 Reset/Reset DIM "onboarding"
-5:90..100 Reset/Reset NONE ""
-6:0..3 Reset/Reset NONE ""
-6:3..4 Reset/Reset DIM "○"
-6:4..38 Reset/Reset NONE " Read the \"Slurm accounting\" cha…"
+5:47..79 Reset/Reset NONE "     Set storage qu…"
+5:79..89 Reset/Reset DIM "onboarding"
+5:89..100 Reset/Reset NONE "         │"
+6:0..5 Reset/Reset NONE " │"
+6:5..6 Reset/Reset DIM "○"
+6:6..38 Reset/Reset NONE " Read the \"Slurm accounting\" c…"
 6:38..43 Reset/Reset DIM "▱▱▱▱▱"
 6:43..44 Reset/Reset NONE ""
 6:44..47 Reset/Reset DIM "0/1"
-6:47..80 Reset/Reset NONE "     Done"
-6:80..94 Reset/Reset DIM "reading, slurm"
-6:94..100 Reset/Reset NONE ""
-7:0..100 Reset/Reset NONE ""
-8:0..100 Reset/Reset NONE ""
-9:0..100 Reset/Reset NONE ""
-10:0..100 Reset/Reset NONE ""
-11:0..100 Reset/Reset NONE ""
-12:0..100 Reset/Reset NONE ""
-13:0..100 Reset/Reset NONE ""
-14:0..100 Reset/Reset NONE ""
-15:0..100 Reset/Reset NONE ""
-16:0..100 Reset/Reset NONE ""
-17:0..100 Reset/Reset NONE ""
-18:0..100 Reset/Reset NONE ""
-19:0..100 Reset/Reset NONE ""
-20:0..100 Reset/Reset NONE ""
-21:0..100 Reset/Reset NONE ""
-22:0..100 Reset/Reset NONE ""
-23:0..100 Reset/Reset NONE ""
-24:0..100 Reset/Reset NONE ""
-25:0..100 Reset/Reset NONE ""
-26:0..100 Reset/Reset NONE ""
-27:0..100 Reset/Reset NONE ""
-28:0..100 Reset/Reset NONE ""
-29:0..2 Reset/Reset NONE " e"
-29:2..10 Reset/Reset DIM " edit ·"
-29:10..15 Reset/Reset NONE "space"
-29:15..23 Reset/Reset DIM " tick ·"
-29:23..26 Reset/Reset NONE "tab"
-29:26..38 Reset/Reset DIM " next tab ·"
-29:38..39 Reset/Reset NONE "z"
-29:39..47 Reset/Reset DIM " sort ·"
-29:47..48 Reset/Reset NONE "#"
-29:48..58 Reset/Reset DIM " filter ·"
-29:58..59 Reset/Reset NONE "?"
-29:59..64 Reset/Reset DIM " help"
-29:64..100 Reset/Reset NONE ""
+6:47..79 Reset/Reset NONE "     Done"
+6:79..93 Reset/Reset DIM "reading, slurm"
+6:93..100 Reset/Reset NONE "     │"
+7:0..100 Reset/Reset NONE " │                                                                                                │"
+8:0..100 Reset/Reset NONE " │                                                                                                │"
+9:0..100 Reset/Reset NONE " │                                                                                                │"
+10:0..100 Reset/Reset NONE " │                                                                                                │"
+11:0..100 Reset/Reset NONE " │                                                                                                │"
+12:0..100 Reset/Reset NONE " │                                                                                                │"
+13:0..100 Reset/Reset NONE " │                                                                                                │"
+14:0..100 Reset/Reset NONE " │                                                                                                │"
+15:0..100 Reset/Reset NONE " │                                                                                                │"
+16:0..100 Reset/Reset NONE " │                                                                                                │"
+17:0..100 Reset/Reset NONE " │                                                                                                │"
+18:0..100 Reset/Reset NONE " │                                                                                                │"
+19:0..100 Reset/Reset NONE " │                                                                                                │"
+20:0..100 Reset/Reset NONE " │                                                                                                │"
+21:0..100 Reset/Reset NONE " │                                                                                                │"
+22:0..100 Reset/Reset NONE " │                                                                                                │"
+23:0..100 Reset/Reset NONE " │                                                                                                │"
+24:0..100 Reset/Reset NONE " │                                                                                                │"
+25:0..100 Reset/Reset NONE " │                                                                                                │"
+26:0..100 Reset/Reset NONE " │                                                                                                │"
+27:0..100 Reset/Reset NONE " ╰────────────────────────────────────────────────────────────────────────────────────────────────╯"
+28:0..2 Reset/Reset NONE " e"
+28:2..10 Reset/Reset DIM " edit ·"
+28:10..15 Reset/Reset NONE "space"
+28:15..23 Reset/Reset DIM " tick ·"
+28:23..26 Reset/Reset NONE "tab"
+28:26..38 Reset/Reset DIM " next tab ·"
+28:38..39 Reset/Reset NONE "z"
+28:39..47 Reset/Reset DIM " sort ·"
+28:47..48 Reset/Reset NONE "#"
+28:48..58 Reset/Reset DIM " filter ·"
+28:58..59 Reset/Reset NONE "?"
+28:59..64 Reset/Reset DIM " help"
+28:64..100 Reset/Reset NONE ""
+29:0..1 Reset/Reset NONE ""
+29:1..6 Reset/Reset BOLD "noted"
+29:6..21 Reset/Reset DIM "  Cluster notes"
+29:21..100 Reset/Reset NONE "  Todos · Open"

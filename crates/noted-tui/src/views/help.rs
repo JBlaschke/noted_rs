@@ -53,7 +53,11 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
 /// Draws the view into `area` (the frame without the status line).
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let origin = origin(state);
-    let body = Panel::new(&format!("Help: {origin:?}"), None, state.prompt.is_none()).draw(&state.shared.theme, frame, area);
+    let body = Panel::new(&format!("Help: {origin:?}"), None, state.prompt.is_none()).draw(
+        &state.shared.theme,
+        frame,
+        area,
+    );
     let lines = lines_for(state, body.width);
     let height = usize::from(body.height);
     let offset = state.help.scroll.min(lines.len().saturating_sub(height));

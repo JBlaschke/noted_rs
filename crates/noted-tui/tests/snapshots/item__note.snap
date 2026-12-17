@@ -2,27 +2,27 @@
 source: crates/noted-tui/tests/item.rs
 expression: "render_to_string(&state, 80, 24)"
 ---
- noted  Cluster notes  Item · Onboarding
  Onboarding
  Cluster operations · #hpc #onboarding · 2026-11-05 18:10
-
- Body
- › Every new user gets a todo from the workflow new-user-account.
-
-   Accounts follow the → Slurm account policy.
-
- Children 3
-   ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4
-   ⊘ Onboard new user: G. Hopper ▰▰▱▱▱ 2/4
-   ● Onboard new user: K. Johnson ▰▰▰▰▰ 4/4
-
- Links 3
-   • Slurm account policy
-   from • Cluster operations ▰▰▱▱▱ 8/15
-   from ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4
+ ╭ Body ──────────────────────────────────────────────────────────────────────╮
+ │ › Every new user gets a todo from the workflow new-user-account.           │
+ │                                                                            │
+ │   Accounts follow the → Slurm account policy.                              │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ ╭ Children 3 ────────────────────────────────────────────────────────────────╮
+ │   ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4                                │
+ │   ⊘ Onboard new user: G. Hopper ▰▰▱▱▱ 2/4                                  │
+ │   ● Onboard new user: K. Johnson ▰▰▰▰▰ 4/4                                 │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ ╭ Links 3 ───────────────────────────────────────────────────────────────────╮
+ │   • Slurm account policy                                                   │
+ │   from • Cluster operations ▰▰▱▱▱ 8/15                                     │
+ │   from ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4                           │
+ ╰────────────────────────────────────────────────────────────────────────────╯
 
 
 
 
 
  e edit · tab region · o open · esc back · ? help
+ noted  Cluster notes  Item · Onboarding

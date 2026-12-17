@@ -132,13 +132,14 @@ fn frame_sizes_and_styles() {
             state.shared.theme.no_color = no_color;
             let text = render_to_string(&state, width, height);
             let styles = render_styled(&state, width, height);
-            assert!(text.lines().last().unwrap().ends_with("? help"));
-            assert!(
-                text.lines()
-                    .nth(usize::from(height) - 2)
-                    .unwrap()
-                    .contains("saved")
-            );
+            let status = text.lines().last().unwrap();
+            assert!(status.contains("noted  Cluster notes  Tree") && status.ends_with("3 pending"));
+            assert!(text.lines().nth_back(1).unwrap().ends_with("? help"));
+            if width >= 60 {
+                assert!(status.contains("saved"));
+            } else {
+                assert!(text.lines().nth_back(2).unwrap().contains("saved"));
+            }
             assert!(!ascii || text.is_ascii());
             assert!(!styles.contains("REVERSED"));
             assert!(
@@ -334,7 +335,7 @@ fn view_hints_are_bound_and_survive_messages() {
         };
         drive(&mut state, &store, [dest]);
         let frame = render_to_string(&state, 120, 40);
-        let hint = frame.lines().last().unwrap().trim();
+        let hint = frame.lines().nth_back(1).unwrap().trim();
         if view != ViewId::Editor {
             assert!(hint.ends_with(if view == ViewId::Search {
                 "F1 help"
@@ -353,7 +354,7 @@ fn view_hints_are_bound_and_survive_messages() {
         }
         state.shared.message = Some(Message::error("cannot save"));
         let frame = render_to_string(&state, 120, 40);
-        assert_eq!(hint, frame.lines().last().unwrap().trim());
+        assert_eq!(hint, frame.lines().nth_back(1).unwrap().trim());
         let styles = render_styled(&state, 120, 40);
         assert!(!styles.contains("REVERSED"));
         assert!(
@@ -470,4 +471,138 @@ fn perform_loads_workflows_with_their_observed_version() {
             )))
         );
     }
+}
+
+#[test]
+fn styled_panel_title_is_independent_of_border_and_count() {
+    use noted_tui::{theme::Theme, widgets::panel::Panel};
+    use ratatui::{
+        Terminal,
+        backend::TestBackend,
+        style::{Color, Modifier, Style},
+    };
+    for no_color in [false, true] {
+        let theme = Theme {
+            ascii: false,
+            no_color,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(30, 6)).unwrap();
+        let panel = Panel {
+            name: "Doing",
+            count: Some("3".into()),
+            focused: true,
+            title_style: Some(Style::default().fg(Color::Yellow)),
+            bottom: None,
+        };
+        terminal
+            .draw(|f| {
+                panel.draw(&theme, f, f.area());
+            })
+            .unwrap();
+        let cells = terminal.backend().buffer();
+        let border = &cells[(0, 0)];
+        let title = &cells[(2, 0)];
+        let count = &cells[(8, 0)];
+        assert_eq!(border.symbol(), "╭");
+        assert_eq!(title.symbol(), "D");
+        assert_eq!(count.symbol(), "3");
+        assert_eq!(border.fg, if no_color { Color::Reset } else { Color::Cyan });
+        assert_eq!(
+            title.fg,
+            if no_color {
+                Color::Reset
+            } else {
+                Color::Yellow
+            }
+        );
+        assert_eq!(count.fg, Color::Reset);
+        assert!(title.modifier.contains(Modifier::BOLD));
+        assert_eq!(count.modifier, Modifier::DIM);
+    }
+}
+
+#[test]
+fn fenced_syntax_reaches_cells_with_prefixes_and_one_shared_budget() {
+    use noted_tui::widgets::markdown::render;
+    use ratatui::{
+        Terminal,
+        backend::TestBackend,
+        style::{Color, Modifier},
+        widgets::Paragraph,
+    };
+    let (state, _, _dir) = common::fixture("store-v12");
+    for no_color in [false, true] {
+        let mut theme = state.shared.theme;
+        theme.no_color = no_color;
+        let first = "fn first() {} // note";
+        let mut budget = noted_highlight::Budget::bytes(first.len() + 1);
+        let text = format!(
+            "> ```rs\n> {first}\n> ```\n\n```rs\nfn second() {{}}\n```\n\n```unknown\nfn third() {{}}\n```"
+        );
+        let lines = render(&text, &state.shared.index, &theme, 50, &mut budget);
+        let mut terminal = Terminal::new(TestBackend::new(50, 20)).unwrap();
+        terminal
+            .draw(|f| f.render_widget(Paragraph::new(lines.clone()), f.area()))
+            .unwrap();
+        let cell = |word: &str| {
+            let (y, x) = lines
+                .iter()
+                .enumerate()
+                .find_map(|(y, l)| l.to_string().find(word).map(|x| (y, x)))
+                .unwrap();
+            &terminal.backend().buffer()[(x as u16, y as u16)]
+        };
+        assert_eq!(
+            cell("fn first").fg,
+            if no_color {
+                Color::Reset
+            } else {
+                Color::Magenta
+            }
+        );
+        assert_eq!(cell("fn first").modifier.contains(Modifier::BOLD), no_color);
+        assert!(
+            cell("note")
+                .modifier
+                .contains(Modifier::DIM | Modifier::ITALIC)
+        );
+        for name in ["fn second", "fn third"] {
+            assert_eq!(cell(name).fg, Color::Reset);
+            assert_eq!(cell(name).modifier, Modifier::DIM);
+        }
+    }
+    for (lang, src, colour) in [
+        ("jl", "function square(x)", Color::Magenta),
+        ("toml", "square = 42", Color::Cyan),
+        ("cuda", "class Square {};", Color::Magenta),
+    ] {
+        let mut theme = state.shared.theme;
+        theme.no_color = false;
+        let lines = render(
+            &format!("```{lang}\n{src}\n```"),
+            &state.shared.index,
+            &theme,
+            30,
+            &mut state.shared.budget(),
+        );
+        let row = lines.iter().find(|l| l.to_string() == src).unwrap();
+        assert_eq!(row.spans[0].style.fg, Some(colour), "{lang}");
+    }
+}
+
+#[test]
+fn narrow_item_draws_only_the_focused_panel_and_preserves_the_selected_stage_on_resize() {
+    use noted_tui::app::render_to_string;
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    let id = state.shared.index.resolve("01M9SY6DNV").unwrap();
+    drive(&mut state, &store, [Msg::OpenItem(id), key(KeyCode::Down)]);
+    for width in [80, 40, 80, 40] {
+        drive(&mut state, &store, [Msg::Resize { width, height: 24 }]);
+        let frame = render_to_string(&state, width, 24);
+        assert!(frame.contains("› ◐ Provision Slurm"), "{frame}");
+        assert_eq!(frame.contains("╭ Body"), width >= 60);
+    }
+    drive(&mut state, &store, [key(KeyCode::Tab)]);
+    let body = render_to_string(&state, 40, 24);
+    assert!(body.contains("╭ Body") && !body.contains("╭ Stages"));
 }

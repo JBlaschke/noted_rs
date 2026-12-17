@@ -7,7 +7,9 @@ use ratatui::{
 };
 use tui_markdown::{
     AlertKind, Options, StyleSheet,
-    pulldown_cmark::{CodeBlockKind, Event, LinkType, Options as ParseOptions, Parser, Tag, TagEnd},
+    pulldown_cmark::{
+        CodeBlockKind, Event, LinkType, Options as ParseOptions, Parser, Tag, TagEnd,
+    },
 };
 
 use crate::theme::{Theme, wrap_indented};
@@ -17,7 +19,8 @@ impl StyleSheet for Theme {
         self.selected()
     }
     fn code(&self) -> Style {
-        self.dim().remove_modifier(Modifier::BOLD | Modifier::ITALIC)
+        self.dim()
+            .remove_modifier(Modifier::BOLD | Modifier::ITALIC)
     }
     fn link(&self) -> Style {
         self.accent().add_modifier(Modifier::UNDERLINED)
@@ -90,13 +93,29 @@ pub fn render(
                 };
                 events.push(Event::Start(Tag::CodeBlock(kind)));
                 let mut code = String::new();
-                for part in parsed.by_ref().take_while(|e| *e != Event::End(TagEnd::CodeBlock)) {
-                    if let Event::Text(text) = part { code.push_str(&text); }
+                for part in parsed
+                    .by_ref()
+                    .take_while(|e| *e != Event::End(TagEnd::CodeBlock))
+                {
+                    if let Event::Text(text) = part {
+                        code.push_str(&text);
+                    }
                 }
                 code_rows.push_back(None); // Opening fence.
                 let source = code.strip_suffix('\n').unwrap_or(&code);
-                if let Some(lang) = lang && !code.is_empty() {
-                    code_rows.extend(noted_highlight::block(lang, source, noted_core::limits::HIGHLIGHT_MAX_LINE_BYTES, budget).into_iter().map(Some));
+                if let Some(lang) = lang
+                    && !code.is_empty()
+                {
+                    code_rows.extend(
+                        noted_highlight::block(
+                            lang,
+                            source,
+                            noted_core::limits::HIGHLIGHT_MAX_LINE_BYTES,
+                            budget,
+                        )
+                        .into_iter()
+                        .map(Some),
+                    );
                 } else {
                     code_rows.extend(code.lines().map(|_| None));
                 }
@@ -154,10 +173,18 @@ pub fn render(
                 && let Some(source) = line.spans.pop()
             {
                 line.style = Style::default();
-                for prefix in &mut line.spans { prefix.style = theme.dim(); }
+                for prefix in &mut line.spans {
+                    prefix.style = theme.dim();
+                }
                 for token in tokens {
-                    let style = if token.kind == noted_highlight::TokenKind::Plain { theme.dim() } else { theme.syntax(token.kind) };
-                    if let Some(text) = source.content.get(token.start..token.end) { line.push_span(Span::styled(text.to_owned(), style)); }
+                    let style = if token.kind == noted_highlight::TokenKind::Plain {
+                        theme.dim()
+                    } else {
+                        theme.syntax(token.kind)
+                    };
+                    if let Some(text) = source.content.get(token.start..token.end) {
+                        line.push_span(Span::styled(text.to_owned(), style));
+                    }
                 }
             }
             let mut indent = 0;

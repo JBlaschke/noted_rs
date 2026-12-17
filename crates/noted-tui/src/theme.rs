@@ -184,13 +184,16 @@ impl Theme {
 
     /// Center an empty-view instruction in the body.
     pub fn empty(&self, frame: &mut ratatui::Frame, area: ratatui::layout::Rect, hint: &str) {
-        let row = ratatui::layout::Rect::new(
-            area.x,
-            area.y + area.height / 2,
-            area.width,
-            area.height.min(1),
-        );
-        frame.render_widget(Line::styled(hint, self.dim()).centered(), row);
+        let lines = wrap(&Line::styled(hint, self.dim()), area.width);
+        let height = area
+            .height
+            .min(u16::try_from(lines.len()).unwrap_or(u16::MAX));
+        let rect = ratatui::layout::Rect {
+            y: area.y + (area.height - height).div_ceil(2),
+            height,
+            ..area
+        };
+        frame.render_widget(ratatui::widgets::Paragraph::new(lines).centered(), rect);
     }
 
     /// A composer outline, including its plain ASCII equivalent.
@@ -324,9 +327,19 @@ impl Theme {
     fn glyph_set(ascii: bool) -> ratatui::symbols::border::Set<'static> {
         use ratatui::symbols::border;
         if ascii {
-            border::Set { top_left: "+", top_right: "+", bottom_left: "+", bottom_right: "+",
-                horizontal_top: "-", horizontal_bottom: "-", vertical_left: "|", vertical_right: "|" }
-        } else { border::ROUNDED }
+            border::Set {
+                top_left: "+",
+                top_right: "+",
+                bottom_left: "+",
+                bottom_right: "+",
+                horizontal_top: "-",
+                horizontal_bottom: "-",
+                vertical_left: "|",
+                vertical_right: "|",
+            }
+        } else {
+            border::ROUNDED
+        }
     }
     /// The terminal style for a highlighted token.
     pub fn syntax(&self, kind: noted_highlight::TokenKind) -> Style {
@@ -349,18 +362,36 @@ impl Theme {
     }
     /// The nearest named terminal colour for a label, or dim for a neutral label.
     pub fn label(&self, def: Option<&noted_core::label::LabelDef>) -> Style {
-        let Some(rgb) = def.and_then(|d| d.color).filter(|_| !self.no_color).map(|c| c.rgb()) else {
+        let Some(rgb) = def
+            .and_then(|d| d.color)
+            .filter(|_| !self.no_color)
+            .map(|c| c.rgb())
+        else {
             return self.dim();
         };
         use Color::*;
         let palette = [
-            (Red, [205,0,0]), (Green,[0,205,0]), (Yellow,[205,205,0]),
-            (Blue,[0,0,238]), (Magenta,[205,0,205]), (Cyan,[0,205,205]),
-            (LightRed,[255,0,0]), (LightGreen,[0,255,0]), (LightYellow,[255,255,0]),
-            (LightBlue,[92,92,255]), (LightMagenta,[255,0,255]), (LightCyan,[0,255,255]),
+            (Red, [205, 0, 0]),
+            (Green, [0, 205, 0]),
+            (Yellow, [205, 205, 0]),
+            (Blue, [0, 0, 238]),
+            (Magenta, [205, 0, 205]),
+            (Cyan, [0, 205, 205]),
+            (LightRed, [255, 0, 0]),
+            (LightGreen, [0, 255, 0]),
+            (LightYellow, [255, 255, 0]),
+            (LightBlue, [92, 92, 255]),
+            (LightMagenta, [255, 0, 255]),
+            (LightCyan, [0, 255, 255]),
         ];
-        palette.into_iter().min_by_key(|(_, candidate)| {
-            rgb.iter().zip(candidate).map(|(&a,&b)| i32::from(a.abs_diff(b)).pow(2)).sum::<i32>()
-        }).map_or_else(|| self.dim(), |(colour,_)| self.color(colour))
+        palette
+            .into_iter()
+            .min_by_key(|(_, candidate)| {
+                rgb.iter()
+                    .zip(candidate)
+                    .map(|(&a, &b)| i32::from(a.abs_diff(b)).pow(2))
+                    .sum::<i32>()
+            })
+            .map_or_else(|| self.dim(), |(colour, _)| self.color(colour))
     }
 }
