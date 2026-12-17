@@ -105,6 +105,10 @@ async fn workflow_chooser_keeps_slug_only_links_and_typed_name_and_slug() {
     assert_eq!(legacy.status(), 303);
     assert_eq!(legacy.headers()[header::LOCATION], "/workflows/simple");
     assert_eq!(get("/workflows/absent").await.unwrap().status(), 404);
+    let new = b.get("/workflows?slug=absent").await;
+    let draft = draft_form(&new);
+    assert_eq!(draft.action, "/workflows/absent");
+    assert_eq!(field_values(&draft, "hash"), [""]);
     let taken = get("/workflows?slug=simple&name=My+workflow")
         .await
         .unwrap();
@@ -257,7 +261,9 @@ async fn malformed_id_vectors_never_become_new_rows_on_retry() {
         form.fields.retain(|(k, _)| k != "stage_id");
         form.fields
             .extend(ids.iter().map(|id| ("stage_id".into(), (*id).into())));
-        form.set("stage_description", 1, "held draft");
+        if !ids.is_empty() {
+            form.set("stage_description", 1, "held draft");
+        }
         for _ in 0..2 {
             let page = Document::from(text(b.post(&form, 422, false).await).await);
             assert!(page.select("form[data-unsaved]").exists());

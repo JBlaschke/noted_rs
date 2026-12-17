@@ -404,8 +404,47 @@ async fn item_labels_redirect_or_keep_the_full_sidebar_form_at_its_observed_vers
     }
 }
 
+async fn assert_repeat_refusal(b: &Browser, mut held: Form, status: u16) {
+    let before = snapshot(&b.store);
+    for _ in 0..2 {
+        let page = rejected(b, &held, status).await;
+        let actual = Form::read(page.select("main"), "button");
+        assert_eq!(actual.action, held.action);
+        let mut expected = held.fields.clone();
+        let mut fields = actual.fields.clone();
+        // Preserve the order of repeated values while ignoring the order of field names.
+        fields.sort_by(|a, b| a.0.cmp(&b.0));
+        expected.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(fields, expected);
+        assert_eq!(snapshot(&b.store), before);
+        held = actual;
+    }
+}
+
 #[tokio::test]
-async fn missing_item_and_last_carrier_keep_their_different_statuses_and_drafts_on_retry() {
+async fn last_carrier_removal_preserves_the_rename_draft_as_not_found() {
+    let b = Browser::new().await;
+    let id: ItemId = "01M9FFQXW3BXVFA0N05TY65W3N".parse().unwrap();
+    let mut rename = edit_form(&b.get("/labels/reading").await, "rename");
+    rename.set("name", 0, "typed-destination");
+    let config = marker(&b.store);
+    let (_, hash) = ops::load_item(&b.store, &id).unwrap();
+    ops::set_labels(
+        &b.store,
+        &id,
+        &[],
+        &["reading".into()],
+        Expect::Hash(hash),
+        "fixture",
+    )
+    .unwrap();
+    assert_eq!(marker(&b.store), config);
+    assert_eq!(get(&b, "/labels/reading", None).await.status(), 404);
+    assert_repeat_refusal(&b, rename, 404).await;
+}
+
+#[tokio::test]
+async fn deleted_item_preserves_the_repeated_add_and_remove_fields_on_conflict() {
     let b = Browser::new().await;
     let id: ItemId = "01M9FFQXW3BXVFA0N05TY65W3N".parse().unwrap();
     let item_path = format!("/items/{id}");
@@ -432,9 +471,6 @@ async fn missing_item_and_last_carrier_keep_their_different_statuses_and_drafts_
             ("remove".into(), "slurm".into()),
         ],
     };
-    let mut rename = edit_form(&b.get("/labels/reading").await, "rename");
-    rename.set("name", 0, "typed-destination");
-    let config = marker(&b.store);
     ops::delete_item(
         &b.store,
         &b.state.index().await.unwrap(),
@@ -443,25 +479,8 @@ async fn missing_item_and_last_carrier_keep_their_different_statuses_and_drafts_
         "fixture",
     )
     .unwrap();
-    assert_eq!(marker(&b.store), config);
-    let before = snapshot(&b.store);
     assert_eq!(get(&b, &item_path, None).await.status(), 404);
-    assert_eq!(get(&b, "/labels/reading", None).await.status(), 404);
-    for (mut held, status) in [(rename, 404), (item_form, 409)] {
-        for _ in 0..2 {
-            let page = rejected(&b, &held, status).await;
-            let actual = Form::read(page.select("main"), "button");
-            assert_eq!(actual.action, held.action);
-            let mut expected = held.fields.clone();
-            let mut fields = actual.fields.clone();
-            // Preserve the order of repeated values while ignoring the order of field names.
-            fields.sort_by(|a, b| a.0.cmp(&b.0));
-            expected.sort_by(|a, b| a.0.cmp(&b.0));
-            assert_eq!(fields, expected);
-            assert_eq!(snapshot(&b.store), before);
-            held = actual;
-        }
-    }
+    assert_repeat_refusal(&b, item_form, 409).await;
 }
 
 #[tokio::test]

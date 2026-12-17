@@ -125,11 +125,7 @@ impl WorkflowForm {
             }
             let target = self.stage_id.get(i).filter(|s| !s.is_empty());
             let original = match target {
-                Some(id) => Some(
-                    *by_id
-                        .get(id.as_str())
-                        .ok_or_else(|| format!("unknown stage id {id}"))?,
-                ),
+                Some(id) => by_id.get(id.as_str()).copied(),
                 None => old.get(i).filter(|s| s.id.is_none()),
             };
             if target.is_none()
@@ -203,17 +199,17 @@ fn editor(
                 fieldset id={"stage-" (i)} {
                     legend { @if i == rows { "Add a stage" } @else { "Stage " (i + 1) } }
                     @if !rejected || i < form.stage_id.len() {
-                    input type="hidden" name="stage_id" value=(form.stage_id.get(i).map_or("",String::as_str));
+                        input type="hidden" name="stage_id" value=(form.stage_id.get(i).map_or("",String::as_str));
                     }
                     @if !rejected || i < form.stage_name.len() {
-                    label { "Name" input name="stage_name" value=[form.stage_name.get(i)]; }
+                        label { "Name" input name="stage_name" value=[form.stage_name.get(i)]; }
                     }
                     @if !rejected || i < form.stage_description.len() {
-                    (layout::editor_field(&layout::EditorField {
-                        name: "stage_description",
-                        value: form.stage_description.get(i).map_or("", String::as_str),
-                        label: "Description", rows: 8, preview: false, item: None,
-                    }))
+                        (layout::editor_field(&layout::EditorField {
+                            name: "stage_description",
+                            value: form.stage_description.get(i).map_or("", String::as_str),
+                            label: "Description", rows: 8, preview: false, item: None,
+                        }))
                     }
                     @if let Some(w)=current && let Some(stage)=w.stages.get(i) {
                         @let owner=format!("stage-options-{i}");
@@ -276,7 +272,18 @@ pub async fn list(
     Query(query): Query<WorkflowQuery>,
 ) -> Result<Response, PageError> {
     if let (None, Some(slug)) = (&query.name, &query.slug) {
-        validate_slug(slug)?;
+        let path = DocPath::workflow(slug).map_err(|e| PageError::BadRequest(e.to_string()))?;
+        if state
+            .blocking(move |store, _| store.read(&path))
+            .await?
+            .is_none()
+        {
+            return Ok(layout::page(
+                &frame(&user, &state, "New workflow"),
+                editor(&user, slug, &WorkflowForm::default(), None, false),
+            )
+            .into_response());
+        }
         return Ok(Redirect::to(&format!("/workflows/{slug}")).into_response());
     }
     let name = query.name.as_deref().unwrap_or_default();
@@ -425,7 +432,7 @@ fn save_template(
     let current = ops::load_workflow(store, slug)?;
     let error = |status, message: String, current: Option<&(Workflow, Hash)>| {
         let frame = Layout {
-            editor: true,
+            editor: !form.stage_description.is_empty(),
             title: slug,
             user: Some(user),
             tab: Some(Tab::Workflows),
