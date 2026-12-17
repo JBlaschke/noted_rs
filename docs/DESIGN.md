@@ -6374,8 +6374,16 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     `editor__composer_50x20`, `editor__preview_100x30`, `editor__preview_style`, and those of
     `tree`, `todos`, `item`, `sync`, `search_help` and `app`). `frame_sizes_and_styles` and
     `view_hints_are_bound_and_survive_messages` (`tests/architecture.rs`) keep what they check
-    with the status line in place of the hint row. A WP that changes a snapshot afterwards owns
-    its prefix (PLAN.md) and looks at it.
+    with the status line in place of the hint row. WP-111a also updates six frame expectations
+    in `noted-tui/tests/item.rs`. `opens_resources_body_urls_and_noted_links`,
+    `broken_body_link_is_visible_and_stays_on_the_item`, `prompt_keeps_its_original_item_and_stage`
+    and `late_loads_do_not_replace_the_current_revision` check the same item title on the first
+    row, since the header is gone. `end_reaches_final_archive_row_above_wrapped_export_error`
+    checks the store name on the bottom status line when it fits. In
+    `late_open_leaves_navigation_prompt_and_recovery_message_alone` only that line's busy
+    indicator changes after a late fetch; keep the comparison of the whole frame. All six keep
+    their key and message sequences, store effects and recovery checks. A WP that changes a
+    snapshot afterwards owns its prefix (PLAN.md) and looks at it.
   * WP-110b, wave 7: `tests/render.rs`, highlighted code in place of plain `<pre>`.
   * WP-111b, wave 7: `keymap.rs` `lowercase_a_is_scoped_to_tree_and_item` expects
     `Workflows → AddStage` beside Tree and Item (§9 "Keys (v1.2)") and keeps its release-event
