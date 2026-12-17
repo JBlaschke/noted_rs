@@ -1,13 +1,13 @@
-d80f59b68910665dda52d662e10419115cb7ba6a952ce51e1e236138f1c7eff9  ../../crates/noted-server/assets/editor.js
-59cbd7ba5ea297274aae85821c500b5eae0f6d066cfbae3a0e8d639cf75f7367  ../../crates/noted-server/assets/editor.js.gz
-853f762a979cde80837e9afdbedfd1a2352f8fd9027e6c64717dbd289b2b4825  ../../crates/noted-server/assets/editor.js.br
+a8c1fb026b7d1f09bc77ad93e33c151f9ad1e2edaf3ae7fa9c3c272ed9f4f1a6  ../../crates/noted-server/assets/editor.js
+ed52681f7c3181f3b6f2334047e34bf62fd58c6b9c1e22c7bc7f9a8a18b01a8f  ../../crates/noted-server/assets/editor.js.gz
+840500618f1cddb178337d9d9d4f235d1f3bd40562464cd53571a96a486ac6d0  ../../crates/noted-server/assets/editor.js.br
 58403b3e011ef96c2ff630a63675df7029a0df9629f4d4db9ecf1166461fba11  package.json
 23bf1b6f57cab90ee38aa366b33c9b4f75709dcc816b4caf14e15b5cd3ef6999  package-lock.json
 41feb6a457eb298f261bfae3505bb5cf6a46aecd234c9cce095985885c3c29cc  build.mjs
 866d560e296675ff70cd5eae942330dbaa4e6fd150195666a8fc7c6afd78f912  notices.mjs
 60843880b6d8c3bf520bb7c983018b760980e121030df09ad85f69632d400b71  check-fences.mjs
 0782bcf9477d0d76101826c127068daf2342ce62b4aa066d611915d40e524740  bundled.txt
-ad0a1e26e93e79e767f3d0d6e8240db319c7a152704d0d7743b72238db438c66  src/editor.js
+75d295b34134c5613f50ed0fb8a6b475e868345fa1becb3d8e3528461bf9091a  src/editor.js
 e690d43fd3c9a3fb3883b929b5ade6e55eddc1f370cb5613a99c06fd2ea9f051  src/langs.js
 3d4c5cd5696fbc45626fd8f9636064b3ede500592e72905d9be4b9367573b3d6  src/vim.js
 adddd5b98c1181c762527a8275364109d222facb9659462559d8095316881f16  licenses/two-face/README

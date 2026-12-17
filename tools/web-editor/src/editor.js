@@ -69,8 +69,8 @@ const ownEdit = EditorView.domEventHandlers({
     if (!state.selection.ranges.some(r => doc.lineAt(r.from).number !== doc.lineAt(r.to).number)) return false;
     let text, userEvent;
     if (type === 'insertText' || type === 'insertFromPaste' || type === 'insertFromYank') {
-      text = event.data ?? event.dataTransfer?.getData('text/plain') ?? null;
-      if (text === null) return false;
+      text = event.data || event.dataTransfer?.getData('text/plain') || event.data;
+      if (text == null) return false;
       userEvent = type === 'insertFromPaste' ? 'input.paste' : 'input.type';
     } else if (type === 'insertLineBreak' || type === 'insertParagraph') {
       text = '\n';

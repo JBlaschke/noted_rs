@@ -5697,18 +5697,31 @@ as a form post without JavaScript.
     break) first goes, as CodeMirror's own reader of the DOM offers it, to every input handler
     of the editor, and the editor changes the selection itself only when none takes it. Vim
     reads the commands of a soft keyboard in such a handler, so `>` over a Visual selection
-    indents it and a soft keyboard's Enter, read by vim as text, changes nothing in Normal and
-    Visual mode; otherwise a line break is made as `Enter` makes it and a deletion removes the
-    selection. macOS `Ctrl-W` ("delete to mark", which sends no cancelable event) removes a
+    indents it; otherwise a line break is made as `Enter` makes it and a deletion removes the
+    selection. The text of a yank is the `data` of the event, or the plain text of its
+    `dataTransfer` when `data` is empty; Chromium gives `data` as a string (the kill ring's
+    text, empty when the ring is empty, in which case the selection is removed as the browser
+    removes it) and no `dataTransfer`; the `dataTransfer` branch was exercised only by an event
+    dispatched from the page, not by a key. The kill ring is filled by a kill in another field
+    of the page (macOS `Ctrl-K` in the title field); `Ctrl-K` of CodeMirror's own keymap does not
+    fill it. macOS `Ctrl-W` ("delete to mark", which sends no cancelable event) removes a
     selection as `Backspace` does, without the system's kill ring, as `Ctrl-K` of CodeMirror's
-    macOS keymap already does. What is left to the browser over a selection that spans lines,
+    macOS keymap already does; with vim on and outside Insert mode it does nothing, as in
+    vim. What is left to the browser over a selection that spans lines,
     and what each does: a composition (neither cancelled nor repeated; Chromium removes the
     selection by itself before its first composition event, and no report was seen); a drag of
     the selection (CodeMirror's own handler; no report was seen); and the editing commands
-    `insertTab`, `insertBacktab` and `deleteToMark`, which no key of Chromium sends to a page
-    (macOS `Ctrl-W` is the key above) and which edit the text themselves, so that the policy's
-    report follows (four reports in the measured cell); those are the only cells that still
-    report. Every other editing command of macOS that was tried gave no report.
+    `insertTab` and `insertBacktab`, which no key of Chromium on macOS sends to a page:
+    its view drops every command whose name starts with `insert` that a key's binding produces
+    ("we ignore commands that insert characters", `render_widget_host_view_cocoa.mm`), so
+    `Tab`, `Shift-Tab` and `Option-Tab` (`insertTabIgnoringFieldEditor:`) only move the focus
+    as in the textarea. The harness can send `insertTab` and `insertBacktab` as commands of a key
+    event (`Input.dispatchKeyEvent` with `commands`); the browser then dispatches no cancelable
+    `beforeinput` for `insertTab` (and `insertText` with `data` null for `insertBacktab`),
+    inserts a tab itself and the policy's report follows (four reports in the measured cell);
+    `insertTabIgnoringFieldEditor` sent the same way changes nothing and dispatches no event.
+    Those two are the only cells that still report, and no key reaches them. Every other editing
+    command of macOS that was tried gave no report.
   * **Look.** Markdown, fenced code in its language (the bundle's 18 languages and the aliases of
     §5.7, `md` included, CUDA as C++, the language taken from the info string by the rule of
     `Lang::from_info`, so `{python}` is Python as on the rendered page; others plain), the text
@@ -5747,12 +5760,26 @@ as a form post without JavaScript.
       In Normal mode a paste is the package's own: it inserts after the caret and the editor is
       then in Insert mode; Visual-block mode keeps the package's paste and cut. `S` in every
       Visual mode changes the selected lines as `R` does. A soft keyboard's `:` opens vim's
-      command line and keeps the focus in it (the package ends a composition with a focus call
-      that would take it back), and an Enter that the keyboard sends as a line break of text,
-      which a one-line field drops, is given to the field as the Enter key; so `:w`, `:wq`,
-      `:x`, `:q` and `:q!` followed by the keyboard's Enter act as with a hardware keyboard and
-      no command key reaches the text. A soft keyboard's Enter in Normal or Visual mode changes
-      nothing (vim reads it as text, not as the key that moves the caret down).
+      command line and keeps the focus in it: the package ends a composition with a focus call
+      that would take it back, and only that call is refused, the one that follows a key read as
+      text outside Insert mode while the focus is in the command line or search field; every
+      other focus call (the search panel closing, the status button, the glue after a switch or
+      a tab, the package's own on `Enter` and `Esc` of a prompt) is made. An Enter that the
+      keyboard sends as a line break of text, which a one-line field drops, is given to the
+      field as the Enter key; so `:w`, `:wq`, `:x`, `:q` and `:q!` followed by the keyboard's
+      Enter act as with a hardware keyboard and no command key reaches the text.
+      `Enter` and `Backspace` outside Insert mode, hardware or soft, are vim's keys `<CR>` and
+      `<BS>` (the line below at its first non-blank character, and the caret one character
+      back): they never change the text, and `<CR>` is `+` in Visual mode too. The cause was
+      that CodeMirror's default keymap, which ran before vim's handler, made them a line break
+      and a deletion. In Insert mode and with vim off they edit as before. A hardware `Delete`
+      outside Insert mode is vim's `<Del>` (`x`), as in the package.
+      A dead key (a keydown with the key `Dead` before the composition) is a key: it does not
+      put the editor in Insert mode, and the package reads the composed character as it did
+      before (so `^`, `~` and the backtick act as commands, and `ê` is read by the package as
+      it was); a composition with no `Dead` keydown (key `Process`, `Unidentified`, or none)
+      enters Insert mode as above. In Insert mode a dead key and its character are typed as
+      text.
   * **Several editors.** The bundle defines its `:` commands once, when it loads. Each command
     finds the editor it was typed in from the CodeMirror instance that vim passes to it, and
     calls that mount's `onSave` or `onQuit`; `destroy()` forgets the mount. The spike's
