@@ -563,6 +563,67 @@ async fn embedded_stale_review_has_one_action_and_disjoint_markdown_targets() {
 }
 
 #[tokio::test]
+async fn retry_versions_follow_the_review_and_not_the_sibling_form() {
+    let f = Fixture::new().await;
+    let url = format!("/items/{T1}");
+    let original = f.get(&url).await;
+    let mut sibling = Form::read(original.select("#stage-s20001"), "button[value=rename]");
+    sibling.set("text", 0, "independent draft");
+    let mut status = Form::read(original.select("#stage-s20002"), "form:has(select) button");
+    status.set("status", 0, "blocked");
+    let mut retry = status;
+    for (row, name) in [("s20003", "external third"), ("s20001", "external first")] {
+        let page = f.get(&url).await;
+        let mut edit = Form::read(
+            page.select(&format!("#stage-{row}")),
+            "button[value=rename]",
+        );
+        edit.set("text", 0, name);
+        f.post(&edit, 303).await;
+        let before = baseline(&f.store);
+        let review = f.post_accept(&retry, 409, "application/json").await;
+        let form = review.select("main form[data-unsaved]");
+        assert_eq!(form.length(), 1);
+        assert!(form.select("a[href='#stage-s20002']").exists());
+        assert!(form.select("input[name=status][value=blocked]").exists());
+        assert_eq!(
+            form.select("input[name=hash]")
+                .attr("value")
+                .unwrap()
+                .as_ref(),
+            ops::load_item(&f.store, &T1.parse().unwrap())
+                .unwrap()
+                .1
+                .to_string()
+        );
+        retry = Form::read(review.select("main"), "button");
+        assert_eq!(baseline(&f.store), before);
+    }
+    f.post_accept(&retry, 200, "application/json").await;
+    let before = baseline(&f.store);
+    let rejected = f.post(&sibling, 409).await;
+    assert!(
+        rejected
+            .select("[data-unsaved] input[value='independent draft']")
+            .exists()
+    );
+    let current = f.get(&url).await;
+    assert_eq!(
+        current
+            .select("#stage-s20001 summary strong")
+            .text()
+            .as_ref(),
+        "external first"
+    );
+    assert!(
+        current
+            .select("#stage-s20002 option[value=blocked][selected]")
+            .exists()
+    );
+    assert_eq!(baseline(&f.store), before);
+}
+
+#[tokio::test]
 async fn plain_stage_text_round_trip_and_rejected_drafts() {
     let f = Fixture::new().await;
     let item = format!("/items/{T1}");

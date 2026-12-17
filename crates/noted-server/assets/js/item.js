@@ -68,4 +68,90 @@
   }
 
   window.noted.reconcile.item = refreshItem;
+
+  // The first refusal is installed by core.js. Its review form owns the version
+  // to retry; the item below it still owns the versions of all its open forms.
+  const main = document.querySelector('main');
+  const reviewForm = '[data-comparison] form[data-unsaved]';
+
+  async function responsePage(response) {
+    return new DOMParser().parseFromString(await response.text(), 'text/html');
+  }
+
+  function finishReview(panel, form, message) {
+    const returnFocus = panel.contains(document.activeElement) || document.activeElement === document.body;
+    const origin = [...main.querySelectorAll('[data-stage-form], [data-advance-form]')]
+      .find(candidate => candidate.action === form.action);
+    panel.remove();
+    const notice = document.querySelector('[data-message]');
+    notice.textContent = message;
+    notice.tabIndex = -1;
+    if (returnFocus) (origin?.querySelector('button:enabled') || notice).focus();
+  }
+
+  main?.addEventListener('click', event => {
+    const link = event.target.closest(`${reviewForm} a[href^="#stage-"]`);
+    if (!link) return;
+    event.preventDefault();
+    const panel = link.closest('[data-comparison]');
+    if (!panel.hasAttribute('aria-busy')) {
+      finishReview(panel, link.closest('form'), 'open forms kept their original versions');
+    }
+  });
+
+  main?.addEventListener('submit', async event => {
+    const form = event.target;
+    if (!form.matches(reviewForm)) return;
+    event.preventDefault();
+    const panel = form.closest('[data-comparison]');
+    const apply = form.querySelector('button');
+    if (!apply || apply.disabled || panel.hasAttribute('aria-busy')) return;
+    const notice = document.querySelector('[data-message]');
+    panel.setAttribute('aria-busy', 'true');
+    apply.disabled = true;
+    notice.textContent = 'applying reviewed change…';
+    let saved = false;
+    try {
+      const response = await fetch(form.action, {
+        method: 'POST', body: new URLSearchParams(new FormData(form)), headers: {Accept: 'application/json'}
+      });
+      if (!response.redirected && [409, 422].includes(response.status)) {
+        const next = (await responsePage(response)).querySelector('main');
+        if (next?.querySelectorAll('form').length !== 1 ||
+            next.querySelector('form[data-unsaved]')?.getAttribute('action') !== form.getAttribute('action')) throw Error();
+        panel.replaceChildren(...next.childNodes);
+        notice.textContent = response.status === 409 ? 'stage changed — compare versions below' : 'review the invalid stage change below';
+        panel.focus();
+        return;
+      }
+
+      if (!response.ok) throw Error();
+      const path = new URL(form.action).pathname;
+      const next = form.elements.namedItem('next');
+      if (next) {
+        if (!response.redirected || response.url !== new URL(next.value, location.href).href) throw Error();
+        saved = true;
+        const page = await responsePage(response);
+        const list = main.querySelector('[data-live="todos"]');
+        const fresh = page.querySelector('[data-live="todos"]');
+        if (list && fresh && !holdsDraft(list)) list.replaceWith(fresh);
+        else refreshItem(path.replace(/\/advance$/, ''), page, true);
+      } else {
+        if (response.redirected) throw Error();
+        const answer = await response.json();
+        if (!answer.hash || answer.stage !== path.split('/').pop()) throw Error();
+        saved = true;
+        const latest = await fetch(location.href, {cache: 'no-store', redirect: 'error'});
+        if (!latest.ok) throw Error();
+        refreshItem(location.pathname, await responsePage(latest), true);
+      }
+      finishReview(panel, form, 'stage saved — open forms kept their original versions');
+    } catch {
+      // The POST may have committed. Never repeat it or offer the same Apply again.
+      notice.textContent = saved ? 'stage saved — could not refresh the page' : 'could not confirm the change — check the current version';
+      panel.focus();
+    } finally {
+      panel.removeAttribute('aria-busy');
+    }
+  });
 })();

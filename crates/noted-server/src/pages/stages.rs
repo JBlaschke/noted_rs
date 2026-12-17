@@ -490,7 +490,9 @@ fn submit_change(
                         input type="hidden" name=(key) value=(value);
                     }
                     @if !matches!(reason, Rejection::AlreadyDone) { button disabled[current.is_none()] { "Apply to current version" } }
-                    a.btn.secondary href={"/items/" (id)} { "Back to todo" }
+                    @if json && let Submission::Status(sid, _) = form {
+                        a.btn.secondary href={"#stage-" (sid)} { "Return to open forms" }
+                    } @else { a.btn.secondary href={"/items/" (id)} { "Back to todo" } }
                 }
                 @if matches!(reason, Rejection::Stale) { h2 { "Current version" }
                 @if let Some((item, hash)) = current { h3 { (&item.title) }
