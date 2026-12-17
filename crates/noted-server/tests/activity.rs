@@ -218,3 +218,62 @@ fn same_log_uses_page_definitions_and_server_civil_time() {
         }
     }
 }
+
+#[test]
+fn derived_state_belongs_to_the_preceding_stage_in_the_same_second() {
+    let (item, index) = fixture();
+    let log = [
+        event(
+            15,
+            0,
+            "sample",
+            EventKind::Stage {
+                stage: "s20003".into(),
+                from: StageStatus::InProgress,
+                to: StageStatus::Done,
+            },
+        ),
+        event(
+            15,
+            0,
+            "sample",
+            EventKind::State {
+                from: TodoState::Open,
+                to: TodoState::Done,
+            },
+        ),
+        event(
+            15,
+            0,
+            "sample",
+            EventKind::Stage {
+                stage: "s20001".into(),
+                from: StageStatus::Done,
+                to: StageStatus::Skipped,
+            },
+        ),
+        event(
+            16,
+            0,
+            "sample",
+            EventKind::State {
+                from: TodoState::Cancelled,
+                to: TodoState::Done,
+            },
+        ),
+    ];
+    let now = "2026-12-16T12:00Z[UTC]".parse().unwrap();
+    let doc =
+        Document::from(timeline(&item, &log, &index, &Default::default(), &now).into_string());
+    assert!(
+        doc.select("li")
+            .first()
+            .text()
+            .contains("reopened the todo")
+    );
+    assert!(
+        doc.select("details li")
+            .text()
+            .contains("marked Send welcome mail done, which finished the todo")
+    );
+}

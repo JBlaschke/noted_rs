@@ -7,12 +7,12 @@ use noted_core::{
     events::{Event, EventKind},
     label::LabelDef,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 struct Row<'a> {
     event: &'a Event,
     local: jiff::civil::DateTime,
-    consequence: Option<TodoState>,
+    consequence: Option<&'static str>,
 }
 
 // A stage edit logs its derived state separately. Pair at most one such record with
@@ -22,20 +22,24 @@ fn rows<'a>(events: &'a [Event], now: &jiff::ZonedDateTime) -> Vec<Row<'a>> {
     sorted.sort_by_key(|event| std::cmp::Reverse(event.at));
     let mut rows = Vec::with_capacity(sorted.len());
     for instant in sorted.chunk_by(|a, b| a.at == b.at) {
-        let mut stages = BTreeMap::<_, Vec<usize>>::new();
-        for (i, event) in instant.iter().enumerate().rev() {
+        let mut stages = BTreeMap::<_, BTreeSet<usize>>::new();
+        for (i, event) in instant.iter().enumerate() {
             if matches!(event.kind, EventKind::Stage { .. }) {
-                stages.entry(&event.actor).or_default().push(i);
+                stages.entry(&event.actor).or_default().insert(i);
             }
         }
         let mut folded = vec![false; instant.len()];
         let mut consequences = vec![None; instant.len()];
         for (i, event) in instant.iter().enumerate() {
-            if let EventKind::State { to, .. } = event.kind
-                && let Some(stage) = stages.get_mut(&event.actor).and_then(Vec::pop)
+            // The shared write path appends the derived state after its stage. In
+            // newest-first order that stage is the next one, unless a merge reordered it.
+            if let EventKind::State { from, to } = event.kind
+                && let Some(candidates) = stages.get_mut(&event.actor)
+                && let Some(&stage) = candidates.range(i..).next().or_else(|| candidates.last())
             {
+                candidates.remove(&stage);
                 folded[i] = true;
-                consequences[stage] = Some(to);
+                consequences[stage] = Some(state_sentence(from, to));
             }
         }
         for (i, &event) in instant.iter().enumerate() {
@@ -51,11 +55,11 @@ fn rows<'a>(events: &'a [Event], now: &jiff::ZonedDateTime) -> Vec<Row<'a>> {
     rows
 }
 
-fn state_sentence(to: TodoState) -> &'static str {
-    match to {
-        TodoState::Open => "reopened the todo",
-        TodoState::Done => "finished the todo",
-        TodoState::Cancelled => "cancelled the todo",
+fn state_sentence(from: TodoState, to: TodoState) -> &'static str {
+    match (from, to) {
+        (_, TodoState::Cancelled) => "cancelled the todo",
+        (TodoState::Cancelled, _) | (_, TodoState::Open) => "reopened the todo",
+        (_, TodoState::Done) => "finished the todo",
     }
 }
 
@@ -77,7 +81,7 @@ fn sentence(
             "+",
             html! { @if item.kind == Kind::Todo { "created this todo" } @else { "created this note" } },
         ),
-        EventKind::State { to, .. } => ("●", html! { (state_sentence(*to)) }),
+        EventKind::State { from, to } => ("●", html! { (state_sentence(*from, *to)) }),
         EventKind::Stage { stage, to, .. } => {
             let (verb, suffix) = match to {
                 StageStatus::Done => ("marked", " done"),
@@ -88,7 +92,7 @@ fn sentence(
             };
             (
                 "✓",
-                html! { (verb) " " @if let Some(target) = item.todo.iter().flat_map(|t| &t.stages).find(|s| s.id == *stage) {
+                html! { (verb) " " @if let Some(target) = item.todo.as_ref().and_then(|t| t.stage(stage)) {
                     a href={"#stage-" (stage)} { (&target.name) }
                 } @else { "a removed stage" } (suffix) },
             )
@@ -132,7 +136,7 @@ pub fn timeline(
         let (icon, words) = sentence(&row.event.kind, item, index, labels);
         html! {
             span.event-icon aria-hidden="true" { (icon) } strong { (&row.event.actor) } " " (words)
-            @if let Some(state) = row.consequence { ", which " (state_sentence(state)) }
+            @if let Some(words) = row.consequence { ", which " (words) }
             @if more > 0 { " and " (more) " more" }
             " " time datetime=(row.event.at) { (row.local.strftime("%H:%M")) }
             @if let EventKind::Comment { text } = &row.event.kind { p.event-comment { (text) } }
