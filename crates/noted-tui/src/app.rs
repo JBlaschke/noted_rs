@@ -1079,6 +1079,8 @@ fn status_parts(state: &State, width: u16) -> (Line<'static>, Line<'static>) {
     left.push_span("  ");
     let location = match state.view {
         ViewId::Todos => format!("Todos{}{:?}", theme.separator(), state.todos.tab()),
+        ViewId::Board => views::board::focused_column(state)
+            .map_or(name, |column| format!("Board{}{column}", theme.separator())),
         ViewId::Item => state.item.title().map_or_else(
             || "Item".to_string(),
             |t| format!("Item{}{t}", theme.separator()),
