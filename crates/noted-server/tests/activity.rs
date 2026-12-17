@@ -389,6 +389,50 @@ fn merged_states_match_only_the_corresponding_stage_direction() {
 }
 
 #[test]
+fn adjacent_pairs_leave_ambiguous_same_second_records_visible() {
+    let (item, index) = fixture();
+    let finished = || EventKind::State {
+        from: TodoState::Open,
+        to: TodoState::Done,
+    };
+    let reopened = || EventKind::State {
+        from: TodoState::Done,
+        to: TodoState::Open,
+    };
+    let log = same_second([
+        finished(), // Removing the last unfinished stage logs only the state change.
+        stage_change("s20003", StageStatus::Done, StageStatus::NotStarted),
+        reopened(),
+        stage_change("s20003", StageStatus::NotStarted, StageStatus::Done),
+        finished(),
+        reopened(), // Adding two unfinished stages reopens the todo.
+        stage_change("s20002", StageStatus::NotStarted, StageStatus::Done),
+    ]);
+    let doc = render_log(&item, &index, &log);
+    assert_eq!(doc.select("li.event > time[datetime]").length(), 5);
+    doc.select(".event-icon, time").remove();
+    assert_eq!(
+        doc.select("details li").text().trim(),
+        "sample reset Send welcome mail, which reopened the todo"
+    );
+    doc.select("details").remove();
+    let rows: Vec<_> = doc
+        .select("[data-activity-list] > ol > li")
+        .iter()
+        .map(|row| row.text().trim().to_owned())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "sample marked Provision Slurm account done",
+            "sample reopened the todo",
+            "sample marked Send welcome mail done, which finished the todo and 1 more",
+            "sample finished the todo",
+        ]
+    );
+}
+
+#[test]
 fn spare_compatible_stages_do_not_take_a_nearer_stages_consequence() {
     let (item, index) = fixture();
     let finish = |id| stage_change(id, StageStatus::InProgress, StageStatus::Done);

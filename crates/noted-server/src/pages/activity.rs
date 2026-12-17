@@ -25,6 +25,11 @@ struct Transitions {
 // Only crossings of the finished/unfinished boundary can change the derived todo state.
 fn stage_pairs(events: &[Event]) -> Vec<Option<usize>> {
     let mut transitions = BTreeMap::<_, Transitions>::new();
+    let mut pairs = vec![None; events.len()];
+    let mut pair = |stage: usize, state: usize| {
+        pairs[stage] = Some(state);
+        pairs[state] = Some(stage);
+    };
     for (i, event) in events.iter().enumerate() {
         let finished = match event.kind {
             EventKind::Stage { from, to, .. } if from.is_finished() != to.is_finished() => {
@@ -47,26 +52,17 @@ fn stage_pairs(events: &[Event]) -> Vec<Option<usize>> {
             candidates.stages.push(i);
         } else {
             candidates.states.push(i);
+            if let Some(&stage) = candidates.stages.last()
+                && stage + 1 == i
+            {
+                pair(stage, i);
+            }
         }
     }
-    let mut pairs = vec![None; events.len()];
     for candidates in transitions.values() {
-        let mut stages = candidates.stages.as_slice();
-        let mut states = candidates.states.as_slice();
-        while !stages.is_empty() && !states.is_empty() {
-            // Match in log order. When one side has extra records, prefer the
-            // writer's stage-then-state order without taking a later pair's record.
-            while stages.len() > states.len() && stages[1] < states[0] {
-                stages = &stages[1..];
-            }
-            while states.len() > stages.len() && states[0] < stages[0] {
-                states = &states[1..];
-            }
-            let (stage, state) = (stages[0], states[0]);
-            pairs[stage] = Some(state);
-            pairs[state] = Some(stage);
-            stages = &stages[1..];
-            states = &states[1..];
+        // Count the original candidates, including any adjacent pairs already found.
+        if let ([stage], [state]) = (candidates.stages.as_slice(), candidates.states.as_slice()) {
+            pair(*stage, *state);
         }
     }
     pairs

@@ -5380,9 +5380,14 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
 
   Events of the same actor and the same `type`, next to each other in the log and on the same
   day, are folded into the first of them: its sentence ends "and N more", and a `<details>`
-  below it lists the others. A `state` event at the same time as a `stage` event of the same
-  actor is folded into that stage event ("marked Send welcome mail done, which finished the
-  todo"). Unknown types are skipped, as in §4.6.
+  below it lists the others. A stage crossing from unfinished to done or skipped can explain
+  an open → done state event ("marked Send welcome mail done, which finished the todo"); the
+  reverse crossing can explain done → open. For the same actor, instant and direction, fold a
+  stage and its compatible state when the state immediately follows the stage in the original
+  log. Also fold a reordered or nonadjacent pair if the original log has exactly one eligible
+  stage and exactly one eligible state for that actor, instant and direction. Otherwise leave
+  unpaired records visible without attributing a consequence. Cancellation and reopening from
+  cancellation are never attributed to a stage. Unknown types are skipped, as in §4.6.
 * **Workflows.** The page of a workflow keeps its form (name, description, a row per stage) with
   the row's id hidden; each stage description is an editor field (8 rows, no preview). Under
   each row of an existing stage: "Needs" (one checkbox per other stage, "Save needs") and "Up"
@@ -6084,6 +6089,8 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     event drawn under two label definitions (one with a colour for the label: the pill has
     `l-NAME`; one without: the neutral pill). At `now = 2026-12-16T12:00Z`, a `02:00Z` event
     that day is Today at 02:00 in UTC and Yesterday at 18:00 in America/Los_Angeles.
+    When several transitions share an actor and instant, adjacent compatible stage/state pairs
+    fold, but an earlier standalone finish, a standalone reopen and a later nonfinal stage keep their own rows.
     When Item switches to this timeline, replace `legacy_activity_skips_typed_labels_before_counting`:
     the typed labels row then appears and counts once;
   * WP-110b (`tests/render.rs`): the fences of N2 (`rust`, `sh`, `julia`, `toml` highlighted,
