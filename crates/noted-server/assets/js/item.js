@@ -10,7 +10,12 @@
     const article = main.querySelector(selector);
     if (!article) return;
     const fresh = page.querySelector(selector);
-    saved = appliedReviews.delete(article) || saved;
+    if (appliedReviews.delete(article)) {
+      saved = true;
+      // A queued refresh can outlive the call that requested it. Confirm after
+      // core finishes this render and sets its ordinary live-change message.
+      queueMicrotask(reportReviewedSave);
+    }
     if (!holdsDraft(article)) {
       if (fresh) article.replaceWith(fresh);
       else article.remove();
@@ -82,19 +87,26 @@
     return new DOMParser().parseFromString(await response.text(), 'text/html');
   }
 
-  async function finishReview(panel, saved) {
-    panel.remove();
+  const refreshingSavedStage = 'stage saved — refreshing…';
+
+  function reportReviewedSave() {
     const notice = document.querySelector('[data-message]');
-    const pending = 'stage saved — refreshing…';
-    notice.textContent = saved ? pending : 'open forms kept their original versions';
-    await window.noted.refresh();
-    // A protected page gets the generic live-change notice: core didn't send this Apply.
-    // Keep newer submit/review messages and refresh errors intact.
-    if (saved && notice.textContent === 'could not refresh — reload to check the current version') {
-      notice.textContent = 'stage saved — could not refresh the page';
-    } else if (saved && ['', pending, 'changed elsewhere — reload to see the current version'].includes(notice.textContent)) {
+    if (['', refreshingSavedStage, 'changed elsewhere — reload to see the current version'].includes(notice.textContent)) {
       notice.textContent = 'stage saved — open forms kept their original versions';
     }
+  }
+
+  async function finishReview(panel, saved) {
+    const item = saved && main.querySelector(':scope > [data-item]');
+    if (item) appliedReviews.add(item);
+    panel.remove();
+    const notice = document.querySelector('[data-message]');
+    notice.textContent = saved ? refreshingSavedStage : 'open forms kept their original versions';
+    await window.noted.refresh();
+    if (!saved) return;
+    if (notice.textContent === 'could not refresh — reload to check the current version') {
+      notice.textContent = 'stage saved — could not refresh the page';
+    } else if (!item?.isConnected) reportReviewedSave();
   }
 
   main?.addEventListener('click', event => {
@@ -148,8 +160,6 @@
         const answer = await response.json();
         if (!answer.hash || answer.stage !== path.split('/').pop()) throw Error();
         saved = true;
-        const item = main.querySelector(':scope > [data-item]');
-        if (item) appliedReviews.add(item);
       }
       await finishReview(panel, true);
     } catch {
