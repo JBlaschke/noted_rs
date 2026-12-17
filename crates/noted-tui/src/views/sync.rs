@@ -336,7 +336,7 @@ fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
             };
             return Some(sync.conflict(id, action));
         }
-        Action::Delete => {
+        Action::Delete if sync.can_act_on_selection() => {
             let id = sync.selected_id()?.to_owned();
             state.prompt = Some(Prompt::confirm(
                 ViewId::Sync,
@@ -503,7 +503,15 @@ fn overview(sync: &SyncState, indicator: SyncIndicator, width: u16) -> (Vec<Stri
 }
 
 /// Whether this view binds the action.
-pub fn offers(_state: &State, action: crate::keymap::Action) -> bool {
-    // v1.1 adapter: WP-111b replaces this body.
-    crate::keymap::BINDINGS.iter().any(|binding| binding.action == action && matches!(binding.scope, crate::keymap::Scope::Views(views) if views.contains(&ViewId::Sync)))
+pub fn offers(state: &State, action: Action) -> bool {
+    let sync = &state.sync;
+    match action {
+        Action::Open | Action::Restore | Action::Delete => sync.can_act_on_selection(),
+        Action::PanLeft | Action::PanRight => sync.detail.is_some(),
+        Action::PageUp | Action::PageDown => true,
+        Action::Up | Action::Down | Action::First | Action::Last => {
+            sync.status.as_ref().is_some_and(|s| !s.parked.is_empty()) || !sync.recovery.is_empty()
+        }
+        _ => false,
+    }
 }

@@ -39,6 +39,7 @@ enum Pending {
     Move(ObservedIndex, ItemId, Vec<Option<ItemId>>),
     Delete(ObservedIndex, ItemId),
     Links(Vec<Effect>),
+    Cancel(ItemId, Expect, bool),
 }
 
 /// Visible item ids and indentation. Lost roots follow the healthy forest at depth one.
@@ -181,6 +182,13 @@ fn answer_prompt(state: &mut State, answer: &Answer) -> Option<Effect> {
             id,
             mode: DeleteMode::Subtree,
         })),
+        (Pending::Cancel(id, expect, cancelled), Answer::Yes) => {
+            Some(op(OpRequest::SetCancelled {
+                id,
+                expect,
+                cancelled,
+            }))
+        }
         (Pending::Links(links), Answer::Choice(n)) => links.get(*n).cloned(),
         _ => None,
     }
@@ -193,10 +201,10 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
     state.tree.selected = selected;
     if matches!(
         action,
-        Action::AddSibling | Action::AddChild | Action::AddTodo
+        Action::AddSibling | Action::AddChild | Action::AddTodo | Action::AddChildTodo
     ) {
         let place = match (action, selected) {
-            (Action::AddChild, _) => Placement::Last(selected),
+            (Action::AddChild | Action::AddChildTodo, _) => Placement::Last(selected),
             (_, Some(id)) => Placement::After(id),
             _ => Placement::Last(None),
         };
@@ -204,7 +212,7 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
             place,
             ..Default::default()
         };
-        if action == Action::AddTodo {
+        if matches!(action, Action::AddTodo | Action::AddChildTodo) {
             let options: Vec<_> = state
                 .shared
                 .workflows
@@ -281,6 +289,17 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
             Prompt::line(TREE, "rename", "rename item", &entry.title),
             Pending::Rename(id, expect),
         ),
+        Action::CancelReopen => {
+            if let Some(todo) = &entry.todo {
+                let cancel = todo.state != TodoState::Cancelled;
+                let verb = if cancel { "cancel" } else { "reopen" };
+                ask(
+                    state,
+                    Prompt::confirm(TREE, "cancel", &format!("{verb} {}?", entry.title)),
+                    Pending::Cancel(id, expect, cancel),
+                );
+            }
+        }
         Action::Delete => ask(
             state,
             Prompt::confirm(
@@ -550,7 +569,50 @@ fn progress_text(state: &State, e: &noted_core::Entry) -> String {
 }
 
 /// Whether this view binds the action.
-pub fn offers(_state: &State, action: crate::keymap::Action) -> bool {
-    // v1.1 adapter: WP-111b replaces this body.
-    crate::keymap::BINDINGS.iter().any(|binding| binding.action == action && matches!(binding.scope, crate::keymap::Scope::Views(views) if views.contains(&ViewId::Tree)))
+pub fn offers(state: &State, action: Action) -> bool {
+    let entry = selection(state).and_then(|id| state.shared.index.get(&id));
+    let index = &state.shared.index;
+    match action {
+        Action::AddSibling => true,
+        Action::AddChild => entry.is_some(),
+        Action::AddTodo => !state.shared.workflows.is_empty(),
+        Action::AddChildTodo => entry.is_some() && !state.shared.workflows.is_empty(),
+        Action::CancelReopen => entry.is_some_and(|e| e.todo.is_some()),
+        Action::Tick => entry
+            .and_then(|e| e.todo.as_ref())
+            .is_some_and(|t| t.state != TodoState::Cancelled && t.current_stage.is_some()),
+        Action::OpenLink => state
+            .tree
+            .detail
+            .as_ref()
+            .is_some_and(|d| !links(d).1.is_empty()),
+        Action::Expand => entry.is_some_and(|e| {
+            !state.tree.expanded.contains(&e.id) && !index.children(&e.id).is_empty()
+        }),
+        Action::Collapse => entry.is_some_and(|e| {
+            state.tree.expanded.contains(&e.id) || !index.ancestors(&e.id).is_empty()
+        }),
+        Action::ReorderUp | Action::ReorderDown => entry.is_some_and(|e| {
+            let siblings = e.parent.map_or(index.roots(), |p| index.children(&p));
+            siblings.iter().position(|id| *id == e.id).is_some_and(|i| {
+                if action == Action::ReorderUp {
+                    i > 0
+                } else {
+                    i + 1 < siblings.len()
+                }
+            })
+        }),
+        Action::Down
+        | Action::Up
+        | Action::First
+        | Action::Last
+        | Action::Open
+        | Action::Edit
+        | Action::ExternalEdit
+        | Action::CopyLink
+        | Action::Rename
+        | Action::Delete
+        | Action::Move => entry.is_some(),
+        _ => false,
+    }
 }

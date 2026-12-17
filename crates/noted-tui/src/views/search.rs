@@ -239,7 +239,11 @@ fn result_row(
 }
 
 /// Whether this view binds the action.
-pub fn offers(_state: &State, action: crate::keymap::Action) -> bool {
-    // v1.1 adapter: WP-111b replaces this body.
-    crate::keymap::BINDINGS.iter().any(|binding| binding.action == action && matches!(binding.scope, crate::keymap::Scope::Views(views) if views.contains(&ViewId::Search)))
+pub fn offers(state: &State, action: Action) -> bool {
+    match action {
+        Action::ViewHelp => true,
+        Action::Open => state.search.selected_row().is_some(),
+        Action::Up | Action::Down | Action::First | Action::Last => !state.search.hits.is_empty(),
+        _ => false,
+    }
 }

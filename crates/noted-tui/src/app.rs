@@ -33,7 +33,10 @@ use ratatui::widgets::Paragraph;
 use crate::keymap::{self, Action};
 use crate::theme::Theme;
 use crate::views;
-use crate::widgets::prompt::{Answer, Prompt};
+use crate::widgets::{
+    command,
+    prompt::{Answer, Prompt},
+};
 use crate::worker::Job;
 use crate::{
     term,
@@ -834,6 +837,8 @@ fn global_key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
             state.prompt = Some(Prompt::commands(state));
             return vec![];
         }
+        Some(Action::ViewBoard) => Msg::Go(ViewId::Board),
+        Some(Action::ViewWorkflows) => Msg::Go(ViewId::Workflows),
         Some(Action::ViewTree) => Msg::Go(ViewId::Tree),
         Some(Action::ViewTodos) => Msg::Go(ViewId::Todos),
         Some(Action::ViewSearch) => Msg::Go(ViewId::Search),
@@ -907,8 +912,7 @@ pub(crate) struct FrameParts<'a> {
     messages: Rect,
     inline: Option<Line<'a>>,
     status: Rect,
-    hints: Rect,
-    composer: Rect,
+    command: Rect,
     footer: Vec<Line<'a>>,
     pub(crate) details: Vec<Line<'a>>,
 }
@@ -921,13 +925,6 @@ fn content_area(mut area: Rect) -> Rect {
     area
 }
 
-fn open_prompt(state: &State) -> Option<&Prompt> {
-    state
-        .prompt
-        .as_ref()
-        .or_else(|| state.preview.as_ref()?.destination.as_ref())
-}
-
 /// Content dimensions for views that page through physical terminal rows.
 pub fn body_area(state: &State) -> Rect {
     let (width, height) = state.shared.size;
@@ -937,10 +934,12 @@ pub fn body_area(state: &State) -> Rect {
 pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
     let area = content_area(area);
     let theme = &state.shared.theme;
-    let prompt_height = open_prompt(state)
-        .map_or(0, Prompt::height)
-        .min((area.height / 2).max(3))
-        .min(area.height);
+    let open = command::open_prompt(state).is_some();
+    let prompt_height = if open {
+        command::height(state, area.height)
+    } else {
+        0
+    };
     let available = area.height - prompt_height;
     let mut inline = None;
     let mut footer = vec![];
@@ -1006,21 +1005,22 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
         .min(available);
     let remaining = available - message_height;
     let status_height = u16::from(remaining >= 6 && (details.is_empty() || remaining > 6));
-    let hints_height =
-        u16::from(remaining >= 7 && (details.is_empty() || open_prompt(state).is_some()));
-    let [body, messages, composer, hints, status] = Layout::vertical([
+    let command_height = if open {
+        prompt_height
+    } else {
+        u16::from(remaining >= 7 && details.is_empty())
+    };
+    let [body, messages, command, status] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(message_height),
-        Constraint::Length(prompt_height),
-        Constraint::Length(hints_height),
+        Constraint::Length(command_height),
         Constraint::Length(status_height),
     ])
     .areas(area);
     FrameParts {
         body,
         messages,
-        composer,
-        hints,
+        command,
         status,
         footer,
         details,
@@ -1089,103 +1089,6 @@ fn draw_status(state: &State, frame: &mut Frame, area: Rect, inline: Option<Line
     frame.render_widget(right.right_aligned(), area);
 }
 
-fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
-    if let Some(p) = open_prompt(state) {
-        return if matches!(p.kind, prompt::PromptKind::Confirm) {
-            vec![("y", "yes"), ("enter", "no"), ("esc", "cancel")]
-        } else {
-            vec![("enter", "accept"), ("esc", "cancel")]
-        };
-    }
-    if state.preview.is_some() {
-        return vec![("j/k", "scroll"), ("s", "save"), ("esc", "back")];
-    }
-    let available = keymap::available(state);
-    use Action::*;
-    let priority: &[(Action, &str)] = match state.view {
-        ViewId::Tree => &[
-            (AddSibling, "add"),
-            (AddTodo, "todo"),
-            (Edit, "edit"),
-            (Tick, "tick"),
-            (ViewSearch, "search"),
-        ],
-        ViewId::Item => &[
-            (Edit, "edit"),
-            (Tick, "tick"),
-            (NextTab, "region"),
-            (OpenLink, "open"),
-            (Back, "back"),
-        ],
-        ViewId::Todos => &[
-            (Edit, "edit"),
-            (Tick, "tick"),
-            (NextTab, "next tab"),
-            (Sort, "sort"),
-            (FilterTag, "filter"),
-        ],
-        ViewId::Board | ViewId::Workflows => &[],
-        ViewId::Search => &[(Open, "open"), (Back, "back")],
-        ViewId::Sync => &[
-            (SyncNow, "sync"),
-            (Open, "show"),
-            (Restore, "restore"),
-            (Back, "back"),
-        ],
-        ViewId::Help => &[(Down, "scroll"), (Back, "back")],
-        ViewId::Editor => return views::editor::hints(state),
-    };
-    priority
-        .iter()
-        .copied()
-        .chain([(Palette, "commands"), (ViewHelp, "help")])
-        .filter(|(action, _)| state.view != ViewId::Item || state.item.shows_binding(*action))
-        .filter_map(|(action, label)| {
-            let (_, key) = available.iter().find(|(b, _)| b.action == action)?;
-            let key = match *key {
-                "Space" => "space",
-                "Enter" => "enter",
-                "Esc" => "esc",
-                "Tab" => "tab",
-                "Down" => "down",
-                key => key,
-            };
-            Some((key, label))
-        })
-        .collect()
-}
-
-fn hint_line(state: &State, width: u16) -> Line<'static> {
-    let theme = &state.shared.theme;
-    let entries = hint_entries(state);
-    let mut suffix = entries.len().saturating_sub(1);
-    if suffix > 0 && entries[suffix - 1].1 == "commands" {
-        suffix -= 1;
-    }
-    let size = |(key, label): &(&str, &str)| key.len() + 1 + label.len();
-    let width = usize::from(width);
-    let mut tail = &entries[suffix..];
-    let mut reserved = tail.iter().map(|e| size(e) + 3).sum::<usize>();
-    while !tail.is_empty() && reserved.saturating_sub(3) > width {
-        reserved -= size(&tail[0]) + 3;
-        tail = &tail[1..];
-    }
-    let mut used = 0;
-    let prefix = entries[..suffix].iter().take_while(|e| {
-        used += size(e) + 3;
-        used + reserved <= width + 3
-    });
-    let mut line = Line::default();
-    for &(key, label) in prefix.chain(tail) {
-        if !line.spans.is_empty() {
-            line.push_span(Span::styled(theme.separator(), theme.dim()));
-        }
-        line.push_span(key);
-        line.push_span(Span::styled(format!(" {label}"), theme.dim()));
-    }
-    line
-}
-
 fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame, Rect)) {
     let parts = frame_parts(state, frame.area());
     draw_status(state, frame, parts.status, parts.inline);
@@ -1194,11 +1097,8 @@ fn draw_frame(state: &State, frame: &mut Frame, body_view: fn(&State, &mut Frame
     } else {
         body_view(state, frame, parts.body);
     }
-    if let Some(prompt) = open_prompt(state) {
-        prompt::draw(prompt, &state.shared.theme, frame, parts.composer);
-    }
     frame.render_widget(Paragraph::new(parts.footer), parts.messages);
-    frame.render_widget(hint_line(state, parts.hints.width), parts.hints);
+    command::draw(state, frame, parts.command);
 }
 
 /// Opens the terminal and runs the event loop until the user quits. The terminal is restored
@@ -1857,9 +1757,9 @@ pub struct WorkflowLoaded {
 }
 /// Bindings available in the command section.
 pub fn available(state: &State) -> Vec<&'static Binding> {
-    // v1.1 adapter: WP-111b replaces this body.
     keymap::available(state)
         .into_iter()
+        .filter(|(binding, _)| binding.action != Action::Palette)
         .map(|(binding, _)| binding)
         .collect()
 }
