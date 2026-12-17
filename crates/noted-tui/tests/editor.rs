@@ -808,3 +808,109 @@ fn unconfirmed_write_drops_pending_saves_and_keeps_the_draft() {
         assert!(journal_paths(&s, seq).is_empty());
     }
 }
+
+fn assert_unchanged_after_replies(
+    ui: &mut State,
+    store: &Store,
+    replies: impl IntoIterator<Item = Msg>,
+) {
+    let docs = store.preview_snapshot().unwrap();
+    let path = store.dir().join(".noted/changes.jsonl");
+    let journal = fs::read(&path).unwrap();
+    drive(ui, store, replies);
+    assert_eq!(store.preview_snapshot().unwrap(), docs);
+    assert_eq!(fs::read(path).unwrap(), journal);
+}
+
+#[test]
+fn editor_waits_for_its_read_after_leaving_item_for_board() {
+    for old_error in [false, true] {
+        let (mut ui, store, _dir) = common::fixture("store-v12");
+        drive(&mut ui, &store, [typed('3')]);
+        let old = update(&mut ui, key(KeyCode::Enter));
+        let [Effect::LoadItem(id)] = old.as_slice() else {
+            panic!("{old:?}")
+        };
+        let doc = store.dir().join(format!("items/{id}.md"));
+        let original = fs::read(&doc).unwrap();
+        if old_error {
+            fs::write(&doc, b"unfinished front matter").unwrap();
+        }
+        let old_reply = perform(&store, "fixture", &old[0]).unwrap();
+        if old_error {
+            fs::write(&doc, original).unwrap();
+        }
+        assert!(matches!(&old_reply,Msg::ItemLoaded(r) if r.result.is_err()==old_error));
+        drive(&mut ui, &store, [typed('3')]);
+        let open = update(&mut ui, typed('e'));
+        assert_eq!(open, [Effect::LoadItem(*id)]);
+        replace_body(&store, *id, "fresh body");
+        let fresh = perform(&store, "fixture", &open[0]).unwrap();
+        assert_unchanged_after_replies(&mut ui, &store, [old_reply]);
+        assert!(render_to_string(&ui, 80, 24).contains("Loading body"));
+        assert_unchanged_after_replies(&mut ui, &store, [fresh]);
+        assert!(render_to_string(&ui, 80, 24).contains("fresh body"));
+    }
+}
+
+#[test]
+fn reopened_editor_drops_old_stale_check_and_cancelled_initial_read() {
+    let mut s = vim("base");
+    s.send([typed('i'), typed('X'), key(KeyCode::Esc)]);
+    let write = ex(&mut s, ":w");
+    replace_body(&s.store, s.id, "peer-v1");
+    let stale = perform(&s.store, "fixture", &write[0]).unwrap();
+    let check = update(&mut s.ui, stale);
+    let old = perform(&s.store, "fixture", &check[0]).unwrap();
+    assert!(ex(&mut s, ":q!").is_empty());
+    let open = Msg::OpenEditor(s.id, ops::load_item(&s.store, &s.id).unwrap().1);
+    let cancelled = update(&mut s.ui, open.clone());
+    s.send([key(KeyCode::Esc)]);
+    let fresh = update(&mut s.ui, open);
+    let doc = s.store.dir().join(format!("items/{}.md", s.id));
+    let bytes = s.bytes();
+    fs::write(&doc, b"unfinished front matter").unwrap();
+    let error = perform(&s.store, "fixture", &cancelled[0]).unwrap();
+    fs::write(&doc, bytes).unwrap();
+    replace_body(&s.store, s.id, "peer-v2");
+    let fresh = perform(&s.store, "fixture", &fresh[0]).unwrap();
+    assert_unchanged_after_replies(&mut s.ui, &s.store, [old, error]);
+    assert!(s.frame().contains("Loading body"));
+    assert_unchanged_after_replies(&mut s.ui, &s.store, [fresh]);
+    assert!(s.frame().contains("peer-v2"));
+    assert!(!s.frame().contains("peer-v1"));
+}
+
+#[test]
+fn identical_pending_writes_belong_to_their_own_openings() {
+    let mut s = vim("base");
+    s.send([typed('i'), typed('X'), key(KeyCode::Esc)]);
+    let old = ex(&mut s, ":w");
+    assert!(ex(&mut s, ":q!").is_empty());
+    let hash = ops::load_item(&s.store, &s.id).unwrap().1;
+    s.send([
+        Msg::OpenEditor(s.id, hash),
+        typed('i'),
+        typed('X'),
+        key(KeyCode::Esc),
+    ]);
+    let fresh = ex(&mut s, ":wq");
+    assert_eq!(old, fresh);
+    let seq = s.store.head_seq();
+    let old = perform(&s.store, "fixture", &old[0]).unwrap();
+    assert_eq!(journal_paths(&s, seq), [DocPath::item(&s.id)]);
+    let stale = perform(&s.store, "fixture", &fresh[0]).unwrap();
+    assert_unchanged_after_replies(&mut s.ui, &s.store, [old]);
+    assert_eq!(s.ui.view, ViewId::Editor);
+    assert!(unsaved_text(&s.ui.editor).is_some());
+    assert_unchanged_after_replies(&mut s.ui, &s.store, [stale]);
+    assert!(
+        s.ui.shared
+            .message
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("body changed elsewhere")
+    );
+    assert_eq!(unsaved_text(&s.ui.editor).as_deref(), Some("Xbase"));
+}

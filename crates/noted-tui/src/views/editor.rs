@@ -85,6 +85,10 @@ impl fmt::Debug for Source {
 /// The body editor and the revision against which it will save.
 #[derive(Clone, Debug, Default)]
 pub struct EditorState {
+    // The local worker is FIFO; its ItemLoaded replies carry an id but no requester.
+    pub(crate) opening: u64,
+    reads: VecDeque<(ItemId, Option<u64>)>,
+    writes: VecDeque<u64>,
     target: Option<(ItemId, Hash)>,
     title: String,
     original: String,
@@ -128,8 +132,22 @@ impl EditorState {
         }
     }
 
+    pub(crate) fn observe_read(&mut self, id: ItemId, opening: Option<u64>) {
+        self.reads.push_back((id, opening));
+    }
+
+    fn requested_read(&mut self, id: ItemId) -> bool {
+        let Some(i) = self.reads.iter().position(|(item, _)| *item == id) else {
+            return false;
+        };
+        self.reads.remove(i) == Some((id, Some(self.opening)))
+    }
+
     fn reset(&mut self) {
         *self = Self {
+            opening: self.opening.wrapping_add(1),
+            reads: std::mem::take(&mut self.reads),
+            writes: std::mem::take(&mut self.writes),
             hide_wide_preview: self.hide_wide_preview,
             ..Default::default()
         };
@@ -144,6 +162,7 @@ impl EditorState {
             },
             expect: Expect::Hash(hash),
         });
+        self.writes.push_back(self.opening);
         self.save = Some(Save::Writing {
             request: request.clone(),
             leave,
@@ -219,6 +238,11 @@ fn loaded(state: &mut State, reply: &ItemLoaded) -> Vec<Effect> {
     vec![]
 }
 
+pub(crate) fn is_body_write(reply: &OpDone) -> bool {
+    reply.owner == OWNER
+        && matches!(&reply.request, OpRequest::Update { patch, .. } if patch.body.is_some())
+}
+
 fn saved(state: &mut State, reply: &OpDone) -> Vec<Effect> {
     let ed = &mut state.editor;
     let OpRequest::Update { id, patch, .. } = &reply.request else {
@@ -232,8 +256,12 @@ fn saved(state: &mut State, reply: &OpDone) -> Vec<Effect> {
     else {
         return vec![];
     };
-    // :q! can dismiss this editor before the worker replies. Match the actual write.
     if **request != reply.request {
+        ed.save = None;
+        ed.following.clear();
+        state.shared.message = Some(Message::error(
+            "save not confirmed; text kept here (ctrl-o writes a draft)",
+        ));
         return vec![];
     }
     let (leave, retry) = (*leave, *retry);
@@ -339,6 +367,20 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             ed.target = Some((*id, *hash));
             vec![Effect::LoadItem(*id)]
         }
+        Msg::ItemLoaded(reply) => {
+            if ed.requested_read(reply.id) && state.view == OWNER {
+                loaded(state, reply)
+            } else {
+                vec![]
+            }
+        }
+        Msg::OpDone(reply) if is_body_write(reply) => {
+            if ed.writes.pop_front() == Some(ed.opening) && state.view == OWNER {
+                saved(state, reply)
+            } else {
+                vec![]
+            }
+        }
         _ if state.view != OWNER => return None,
         Msg::Key(k) => {
             let Some(input) = &mut ed.input else {
@@ -364,9 +406,6 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             }
             vec![]
         }
-        Msg::ItemLoaded(reply) if ed.target.is_some_and(|(id, _)| id == reply.id) => {
-            loaded(state, reply)
-        }
         Msg::Reloaded(snapshot) => {
             if let Some((id, hash)) = ed.target {
                 ed.changed_elsewhere = snapshot.index.get(&id).map(|e| e.hash) != Some(hash);
@@ -377,7 +416,6 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             ed.preview_pending = false;
             vec![]
         }
-        Msg::OpDone(reply) if reply.owner == OWNER => saved(state, reply),
         Msg::PromptDone {
             tag: LEAVE, answer, ..
         } => match answer {

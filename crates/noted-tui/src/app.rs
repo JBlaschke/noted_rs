@@ -627,6 +627,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Effect> {
 
 fn route_message(state: &mut State, msg: Msg) -> Vec<Effect> {
     let mut effects = Vec::new();
+    let mut editor_effects = 0..0;
     // Abandon only the presentation. A worker already verifying or repairing the cache
     // still finishes. A new OpenBlob effect below can establish a fresh intent.
     if matches!(&msg, Msg::Key(key) if key.kind != KeyEventKind::Release)
@@ -800,7 +801,9 @@ fn route_message(state: &mut State, msg: Msg) -> Vec<Effect> {
                     }
                     Err(err) => state.shared.sync_failed(err),
                 },
-                Msg::OpDone(done) => {
+                // The editor reports its own checked save errors; a reply can belong to
+                // an opening that has already been dismissed.
+                Msg::OpDone(done) if !views::editor::is_body_write(done) => {
                     if let Err(err) = &done.result {
                         state.shared.message = Some(Message::error(&err.message));
                     }
@@ -812,13 +815,24 @@ fn route_message(state: &mut State, msg: Msg) -> Vec<Effect> {
             }
             for id in ViewId::ALL {
                 if let Some(more) = handle(id, state, &msg) {
+                    if id == ViewId::Editor {
+                        editor_effects = effects.len()..effects.len() + more.len();
+                    }
                     effects.extend(more);
                 }
             }
         }
     }
     let mut work = vec![];
-    for effect in effects {
+    // Editor reads are issued on OpenEditor and stale OpDone above. Record every
+    // LoadItem in worker order, including reads interleaved through nested Msg effects.
+    let opening = state.editor.opening;
+    for (index, effect) in effects.into_iter().enumerate() {
+        if let Effect::LoadItem(id) = &effect {
+            state
+                .editor
+                .observe_read(*id, editor_effects.contains(&index).then_some(opening));
+        }
         state
             .board
             .observe_effect(&effect, &mut state.shared.message);
