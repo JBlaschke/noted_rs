@@ -32,9 +32,25 @@
 
   // Restore focus by the action and control, not the position of a row in a changing list.
   function focusKey(el) {
+    let button = null;
+    if (el.matches('button')) {
+      // The checkbox flips its value and Advance names the next stage after a save.
+      button = el.form?.matches('[data-stage-form], [data-advance-form]')
+        ? el.getAttribute('role') || el.type : [el.value, el.textContent];
+    }
     return JSON.stringify([el.tagName, el.id, el.getAttribute('href'), el.closest('details')?.id,
-      el.form?.getAttribute('action'), el.form?.elements.namedItem('stage')?.value, el.name,
-      el.matches('button') ? [el.value, el.textContent] : null]);
+      el.form?.getAttribute('action'), el.form?.elements.namedItem('stage')?.value, el.name, button]);
+  }
+  function restoreFocus(origin, key, preventScroll) {
+    // Removing a focused control leaves focus on body. Keep any focus the user moved elsewhere.
+    if (document.activeElement !== document.body) return;
+    const target = origin?.isConnected && !origin.matches(':disabled') ? origin :
+      [...main.querySelectorAll(controls)].find(el => !el.matches(':disabled') && focusKey(el) === key);
+    target?.focus({preventScroll});
+    if (document.activeElement === document.body) {
+      message.tabIndex = -1;
+      message.focus({preventScroll});
+    }
   }
   function holdsDraft(node) {
     return node.matches(protectedControl) || containsDraft(node);
@@ -48,13 +64,7 @@
     if (review) {
       const {origin, key} = review;
       review = null;
-      // Removing the focused review leaves focus on body. If the user went elsewhere, keep it there.
-      if (document.activeElement === document.body) {
-        const target = origin?.isConnected && !origin.matches(':disabled') ? origin :
-          [...main.querySelectorAll(controls)].find(el => !el.matches(':disabled') && focusKey(el) === key);
-        if (target) target.focus();
-        else { message.tabIndex = -1; message.focus(); }
-      }
+      restoreFocus(origin, key, false);
     }
     pending = true;
     if (reading || writing || leaving) return;
@@ -98,7 +108,7 @@
       main.dispatchEvent(new Event('noted:refreshed'));
       const saved = acknowledged.size > 0;
       acknowledged.clear();
-      if (key && !active.isConnected) [...main.querySelectorAll(controls)].find(el => focusKey(el) === key)?.focus({preventScroll: true});
+      if (key && !active.isConnected) restoreFocus(active, key, true);
       main.scrollTop = top;
       message.textContent = protect ? (saved ? 'stage saved — open forms kept their original versions' : changed) : '';
     } catch {
