@@ -2846,7 +2846,7 @@ New and moved page handlers (same form as the table above):
 | | `note_form` | `GET /items/{id}/resources/{rid}/note` | `Path<(String, String)>` |
 | | `set_note` | `POST /items/{id}/resources/{rid}/note` | `Path<(String, String)>`, `CsrfForm<NoteForm>` (`hash`, `text`, default-false `escaped_text`) |
 | `pages::preview` | `preview` | `POST /preview` | `Query<PreviewQuery>` (`item`), `CsrfForm<PreviewForm>` (`body`, `escaped_body`) |
-| `pages::workflows` | `save` | `POST /workflows/{slug}` | as before; `WorkflowForm` gains repeated `stage_id`, parallel to `stage_name` |
+| `pages::workflows` | `save` | `POST /workflows/{slug}` | as before; `WorkflowForm` gains repeated `stage_id`, parallel to `stage_name`, and a default-false `bool` `escaped_text` for the workflow and stage descriptions |
 | | `edit_stages` | `POST /workflows/{slug}/stages` | `Path<String>`, `CsrfForm<WorkflowStagesForm>` (`hash`, `action` = `needs`, `up` or `down`, `stage`, repeated `need`) |
 
 `pages::todos` keeps `list`. Status codes and answers of the new routes are in §10.2. `ops`
@@ -5220,7 +5220,7 @@ fields do not fit); the table gives the other answers. "Redirect" is 303 to a se
 | `GET /items/{id}/resources/{rid}/note` | | 200: the resource note page; 404 unknown item or resource |
 | `POST /items/{id}/resources/{rid}/note` | `hash`, `text`, `escaped_text` | `ops::set_resource_note` (empty text removes the note). Redirect to `/items/{id}#resource-{rid}`. 409 stale: the page with the typed text next to the current note; 422 too long |
 | `POST /preview` | query `item` (optional), `body`, `escaped_body` | 200 `text/html; charset=utf-8`, `Cache-Control: no-store`: the fragment `render_markdown` makes of `body` with `page_budget()`, its `noted:` links resolved against the index and, with `item`, that item's archived resources; no page frame. 422 a bad `\0` escape, with the reason as a fragment. An unknown `item` renders as if none was given |
-| `POST /workflows/{slug}` | v1.2: repeated `stage_id`, parallel to `stage_name` | as before. A row keeps the id it carries and with it the stage's `needs`; a row without an id is a new stage (it gets an id when the workflow has ids, §4.4); a stage whose row is gone is removed from every `needs` |
+| `POST /workflows/{slug}` | v1.2: repeated `stage_id`, parallel to `stage_name` | check the submitted workflow hash first. Preserve ids and needs using the row rules below; a stage whose row is gone is removed from every `needs` |
 | `POST /workflows/{slug}/stages` | `hash`, `action` (`needs`, `up`, `down`), `stage` (0-based), repeated `need` (0-based) | `ops::edit_workflow`. Redirect to `/workflows/{slug}#stage-{n}`. 409 stale, 422 a cycle or more than `MAX_STAGE_NEEDS`, with the workflow page and the reason |
 
 The query fields `tag` of `/board` and `/todos` keep their name, so v1.1 links still work; the
@@ -5395,10 +5395,30 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
   unpaired records visible without attributing a consequence. Cancellation and reopening from
   cancellation are never attributed to a stage. Unknown types are skipped, as in §4.6.
 * **Workflows.** The page of a workflow keeps its form (name, description, a row per stage) with
-  the row's id hidden; each stage description is an editor field (8 rows, no preview). Under
+  the row's id hidden; each stage description is an editor field (8 rows, no preview). If any
+  description contains NUL, the form sends `escaped_text=true` and escapes the workflow
+  description and every stage description with `layout::escape_nuls`. On submit, all those
+  fields use `layout::submitted_text` with that flag; when absent, backslashes are literal.
+  A rejected form keeps the typed fields and their submitted escape mode. Under
   each row of an existing stage: "Needs" (one checkbox per other stage, "Save needs") and "Up"
   and "Down", posted to `POST /workflows/{slug}/stages`. The list of workflows shows per stage
   its needs, muted, after its name ("← A, B").
+  A v1.1 submission may omit `stage_id` when the observed template has no ids. If any stage
+  has an id, every submitted row (including the blank add row) has one `stage_id`, one
+  `stage_name` and one `stage_description`. Missing or extra fields are 422. A nonempty id
+  names one observed stage, at most once, independent of its submitted order. A blank id at
+  an observed id-less row keeps that row's absent id and its needs. An explicit blank id on
+  a new row gets a fresh id in an id-bearing workflow. A blank id cannot silently replace an
+  omitted id at its old row: remove the old row explicitly or append the new row. A refused
+  form preserves the submitted field vectors, even when incomplete: retry never guesses ids.
+  As in v1.1, `GET /workflows?slug=SLUG` without a name redirects to `/workflows/SLUG`
+  for any valid slug. If the template is absent, that URL returns the New workflow form
+  (200, empty observed hash) without writing. Of two forms that observed absence, only the
+  first can create; the other keeps its draft and empty version on 409, including on retry.
+  Deleting the target of a held stage action or item label form makes its observed hash stale:
+  409 keeps the target, version and submitted fields, even without a current item or template.
+  A carrier-only label that disappears with no change to the marker remains an unknown label:
+  a held rename returns 404 with its submitted destination and version, without defining it.
 * **Todos, tree, search.** Labels are pills. The filter of `/todos` is called "Label". A todo
   row keeps its advance button, labelled with `next_stage`; when every open stage waits there
   is no button and the row says "waiting".
@@ -6160,8 +6180,13 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     renamed too and the POST redirected, a rename onto a column refused;
     `/label-colors.css` with `Color::ink`, an ETag and a 304, neutral for a label without a
     colour; workflow rows by `stage_id`, a new row's id, a removed row leaving every `needs`,
+    a mixed-id native no-change save preserving exact bytes and absent ids, missing or misaligned
+    vectors refusing even on resubmit; stale stage and label forms after target deletion (409)
+    and a rename after the last carrier leaves (404) keeping their inputs and writing nothing;
     an id-less row keeping its draft on 409, needs/up/down with their 409 and 422; todos made
-    from the workflow unchanged; search hits with pills;
+    from the workflow unchanged; a form with NUL in one description and a literal `\0` in
+    another saves both, a missing escape flag keeps a literal `\0`, and a bad escape returns
+    422 with the typed descriptions and no write; search hits with pills;
   * WP-118a (`tests/preview.rs`): `POST /preview` 200 with `no-store`; 401 without a session,
     403 without CSRF or from another site, 415 for another content type, 413 for an encoded
     body over the limit, 422 for a bad `\0` escape; with `escaped_body=true` a NUL (sent as

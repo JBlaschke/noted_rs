@@ -1,30 +1,73 @@
-// Stub of WP-101a: WP-114 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
+//! Native label management and the generated pill stylesheet.
 
 use crate::{
     AppState,
     auth::{CsrfForm, SignedIn},
-    pages::layout::{self, PageError},
+    pages::{
+        item,
+        layout::{self, PageError},
+    },
 };
-use axum::{extract::State, response::Response};
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Redirect, Response},
+};
+use maud::{Html, html};
+use noted_core::{
+    Color, DocPath, Expect, Hash, Index, Ink, ItemId, LabelDef, Problem, StoreError,
+    config::StoreConfig,
+    ops::{self, OpError},
+};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
-use noted_core::config::StoreConfig;
 /// Generates the label colour stylesheet.
 pub fn label_css(config: &StoreConfig) -> String {
-    todo!()
+    let mut css = String::from(".label { background: var(--card); color: var(--fg); }\n");
+    for (name, def) in &config.labels {
+        if let Some(color) = def.color {
+            let ink = match color.ink() {
+                Ink::Black => "#000",
+                Ink::White => "#fff",
+            };
+            css.push_str(&format!(
+                ".label.l-{name} {{ background: {color}; color: {ink}; }}\n"
+            ));
+        }
+    }
+    css
 }
 
-/// Labels page.
-pub async fn list(State(state): State<AppState>, _user: SignedIn) -> Result<Response, PageError> {
-    Ok(layout::not_implemented(
-        "Labels",
-        layout::Tab::Labels,
-        state.dashboard(),
-    ))
+/// Serves the authenticated stylesheet with a validator for its exact bytes.
+pub async fn colors(
+    State(state): State<AppState>,
+    _user: SignedIn,
+    headers: HeaderMap,
+) -> Result<Response, PageError> {
+    let (config, _) = state.blocking(|s, _| ops::load_config(s)).await?;
+    let css = label_css(&config);
+    let tag = format!("\"{}\"", Hash::of(css.as_bytes()));
+    let cached = headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .map(str::trim)
+        .any(|s| s == "*" || s.strip_prefix("W/").unwrap_or(s) == tag);
+    let headers = [
+        (header::ETAG, tag.as_str()),
+        (header::CACHE_CONTROL, "no-cache"),
+        (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+    ];
+    Ok(if cached {
+        (StatusCode::NOT_MODIFIED, headers).into_response()
+    } else {
+        (headers, css).into_response()
+    })
 }
 
-/// Submitted fields for define label.
+/// Submitted fields for a new definition.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct LabelForm {
@@ -33,34 +76,7 @@ pub struct LabelForm {
     pub color: String,
     pub description: String,
 }
-
-/// Define label page.
-pub async fn define(
-    State(state): State<AppState>,
-    _user: SignedIn,
-    _form: CsrfForm<LabelForm>,
-) -> Result<Response, PageError> {
-    Ok(layout::not_implemented(
-        "Define label",
-        layout::Tab::Labels,
-        state.dashboard(),
-    ))
-}
-
-/// Label page.
-pub async fn show(
-    State(state): State<AppState>,
-    _user: SignedIn,
-    _path: axum::extract::Path<String>,
-) -> Result<Response, PageError> {
-    Ok(layout::not_implemented(
-        "Label",
-        layout::Tab::Labels,
-        state.dashboard(),
-    ))
-}
-
-/// Submitted fields for edit label.
+/// Submitted fields for definition, rename and delete actions.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct LabelEditForm {
@@ -70,35 +86,7 @@ pub struct LabelEditForm {
     pub color: String,
     pub description: String,
 }
-
-/// Edit label page.
-pub async fn edit(
-    State(state): State<AppState>,
-    _user: SignedIn,
-    _path: axum::extract::Path<String>,
-    _form: CsrfForm<LabelEditForm>,
-) -> Result<Response, PageError> {
-    Ok(layout::not_implemented(
-        "Edit label",
-        layout::Tab::Labels,
-        state.dashboard(),
-    ))
-}
-
-/// Label colors page.
-pub async fn colors(
-    State(state): State<AppState>,
-    _user: SignedIn,
-    _headers: axum::http::HeaderMap,
-) -> Result<Response, PageError> {
-    Ok(layout::not_implemented(
-        "Label colors",
-        layout::Tab::Labels,
-        state.dashboard(),
-    ))
-}
-
-/// Submitted fields for set labels.
+/// Submitted item labels and observed item version.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct LabelsForm {
@@ -108,32 +96,373 @@ pub struct LabelsForm {
     pub next: String,
 }
 
-/// Set labels page.
-pub async fn set_labels(
-    State(state): State<AppState>,
-    _user: SignedIn,
-    _path: axum::extract::Path<String>,
-    _form: CsrfForm<LabelsForm>,
-) -> Result<Response, PageError> {
-    Ok(layout::not_implemented(
-        "Set labels",
-        layout::Tab::Labels,
-        state.dashboard(),
+fn invalid(message: impl ToString) -> OpError {
+    OpError::Invalid(vec![Problem {
+        key: "label".into(),
+        message: message.to_string(),
+    }])
+}
+fn version(s: &str) -> Result<Hash, OpError> {
+    s.parse().map_err(|_| invalid("invalid version"))
+}
+fn definition(color: &str, description: &str) -> Result<LabelDef, OpError> {
+    Ok(LabelDef {
+        color: if color.is_empty() {
+            None
+        } else {
+            Some(color.parse::<Color>().map_err(invalid)?)
+        },
+        description: (!description.is_empty()).then(|| description.to_owned()),
+    })
+}
+fn rejection(error: OpError) -> Result<(StatusCode, String), PageError> {
+    let status = match error {
+        ref e if e.is_stale() => StatusCode::CONFLICT,
+        OpError::Invalid(_) | OpError::LabelExists(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        OpError::UnknownLabel(_) => StatusCode::NOT_FOUND,
+        OpError::NotFound(_) => return Err(PageError::NotFound),
+        _ => return Err(error.into()),
+    };
+    Ok((status, error.to_string()))
+}
+fn page(state: &AppState, user: &SignedIn, title: &str, body: Html) -> Html {
+    layout::page(
+        &layout::Layout {
+            editor: false,
+            title,
+            user: Some(user),
+            tab: Some(layout::Tab::Labels),
+            store: state.dashboard(),
+        },
+        body,
+    )
+}
+fn fields(color: &str, description: &str, picker: bool) -> Html {
+    html! {
+        label { "Colour"
+            @if picker && color.parse::<Color>().is_ok() {
+                input type="color" name="color" value=(color);
+            } @else {
+                input name="color" value=(color) placeholder="#rrggbb (blank for neutral)";
+            }
+        }
+        label { "Description"
+            @if description.contains(['\r', '\n']) {
+                textarea name="description" { "\n" (description) }
+            } @else { input name="description" value=(description); }
+        }
+    }
+}
+fn quantity(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+fn hidden(user: &SignedIn, hash: &str) -> Html {
+    html! {(layout::csrf_field(user)) input type="hidden" name="hash" value=(hash);}
+}
+async fn list_page(
+    state: &AppState,
+    user: &SignedIn,
+    draft: Option<&LabelForm>,
+    error: Option<&str>,
+) -> Result<Html, PageError> {
+    let index = state.index().await?;
+    let (config, hash) = state.blocking(|s, _| ops::load_config(s)).await?;
+    let mut names: BTreeMap<_, _> = config
+        .labels
+        .keys()
+        .chain(&config.board.columns)
+        .map(|n| (n.clone(), (0, 0)))
+        .collect();
+    names.extend(
+        index
+            .labels()
+            .into_iter()
+            .map(|u| (u.name, (u.items, u.todos))),
+    );
+    let initial = LabelForm {
+        hash: hash.to_string(),
+        color: "#ededed".into(),
+        ..Default::default()
+    };
+    let f = draft.unwrap_or(&initial);
+    Ok(page(
+        state,
+        user,
+        "Labels",
+        html! {
+            ul.card.label-list {
+                @for (name, (items, todos)) in names {
+                    @let def = config.labels.get(&name);
+                    li {
+                        (layout::linked_label(&name, def))
+                        @if let Some(desc) = def.and_then(|d| d.description.as_ref()) { span { (desc) } }
+                        a href={"/labels/" (name)} { (quantity(items, "item")) " · " (quantity(todos, "todo")) }
+                        @if config.board.columns.contains(&name) { span.badge { "Board column" } }
+                    }
+                }
+            }
+            form.card.label-editor method="post" action="/labels" data-draft data-unsaved[draft.is_some()] {
+                h2 { "New label" }
+                @if let Some(reason) = error { p.errors role="alert" { (reason) } }
+                (hidden(user, &f.hash))
+                label { "Name" input name="name" value=(&f.name) required; }
+                (fields(&f.color, &f.description, true))
+                button.btn { "Define label" }
+            }
+        },
     ))
 }
-
-#[cfg(test)]
-mod tests {
-    #[tokio::test]
-    async fn labels_placeholders_use_native_session_and_csrf() {
-        crate::app::dashboard_forms::assert_placeholders(&[
-            ("GET", "/labels", "Labels"),
-            ("GET", "/labels/slurm", "Label"),
-            ("GET", "/label-colors.css", "Label colors"),
-            ("POST", "/labels", "Define label"),
-            ("POST", "/labels/slurm", "Edit label"),
-            ("POST", "/items/id/labels", "Set labels"),
-        ])
+/// Lists definitions, carriers and board columns.
+pub async fn list(State(state): State<AppState>, user: SignedIn) -> Result<Response, PageError> {
+    Ok(list_page(&state, &user, None, None).await?.into_response())
+}
+/// Creates a definition against the displayed marker.
+pub async fn define(
+    State(state): State<AppState>,
+    user: SignedIn,
+    CsrfForm(f): CsrfForm<LabelForm>,
+) -> Result<Response, PageError> {
+    let actor = user.actor.clone();
+    let (f, result) = state
+        .blocking(move |s, _| {
+            let result = (|| {
+                let shown = version(&f.hash)?;
+                let (config, current) = ops::load_config(s)?;
+                if current != shown {
+                    return Err(StoreError::Stale {
+                        path: DocPath::config(),
+                        current: Some(current),
+                    }
+                    .into());
+                }
+                if config.labels.contains_key(&f.name) {
+                    return Err(OpError::LabelExists(f.name.clone()));
+                }
+                ops::define_label(
+                    s,
+                    &f.name,
+                    definition(&f.color, &f.description)?,
+                    Expect::Hash(shown),
+                    &actor,
+                )
+            })();
+            (f, result)
+        })
         .await;
+    match result {
+        Ok(_) => Ok(Redirect::to(&format!("/labels/{}", f.name)).into_response()),
+        Err(e) => {
+            let (status, reason) = rejection(e)?;
+            Ok((
+                status,
+                list_page(&state, &user, Some(&f), Some(&reason)).await?,
+            )
+                .into_response())
+        }
+    }
+}
+fn known(config: &StoreConfig, index: &Index, name: &str) -> bool {
+    config.labels.contains_key(name)
+        || config.board.columns.iter().any(|s| s == name)
+        || !index.labelled(name).is_empty()
+}
+async fn detail(
+    state: &AppState,
+    user: &SignedIn,
+    name: &str,
+    draft: Option<&LabelEditForm>,
+    reason: Option<&str>,
+) -> Result<Html, PageError> {
+    let index = state.index().await?;
+    let (config, hash) = state.blocking(|s, _| ops::load_config(s)).await?;
+    let exists = known(&config, &index, name);
+    if !noted_core::item::is_tag(name) || (draft.is_none() && !exists) {
+        return Err(PageError::NotFound);
+    }
+    let def = config.labels.get(name);
+    let ids = index.labelled(name);
+    let column = config.board.columns.iter().any(|c| c == name);
+    let count = ids.len();
+    let desc = def
+        .and_then(|d| d.description.as_deref())
+        .unwrap_or_default();
+    let color = def
+        .and_then(|d| d.color)
+        .map(|c| c.to_string())
+        .unwrap_or_default();
+    let path = format!("/labels/{name}");
+    let hash = hash.to_string();
+    Ok(page(
+        state,
+        user,
+        name,
+        html! {
+            p { (layout::label_pill(name, def, None)) " " (desc) @if column { " " span.badge { "Board column" } } }
+            @if let Some(reason) = reason { p.errors role="alert" { (reason) } }
+            @for action in ["save", "rename", "delete"].into_iter().filter(|action| exists || draft.is_some_and(|f| f.action == *action)) {
+                @let d = draft.filter(|f| f.action == action);
+                @let form = html! {
+                    form.label-editor method="post" action=(&path) data-draft data-unsaved[d.is_some()] {
+                        (hidden(user, d.map_or(&hash, |f| &f.hash)))
+                        @match action {
+                            "save" => {
+                                (fields(d.map_or(&color, |f| &f.color), d.map_or(desc, |f| &f.description), false))
+                                button.btn name="action" value="save" { @if def.is_some() { "Save" } @else { "Define" } }
+                            }
+                            "rename" => {
+                                p { "Renames it in " (quantity(count, "item")) @if column { " and on the board" } }
+                                label { "New name" input name="name" value=(d.map_or(name, |f| &f.name)) required; }
+                                button.btn name="action" value="rename" { "Rename" }
+                            }
+                            _ => {
+                                p { "Removes it from " (quantity(count, "item")) @if column { " and from the board" } "; the items stay" }
+                                button.btn.danger name="action" value="delete" { "Delete" }
+                            }
+                        }
+                    }
+                };
+                @if action == "save" { section.card { (form) } }
+                @else { details.card open[d.is_some()] { summary { @if action == "rename" { "Rename" } @else { "Delete" } } (form) } }
+            }
+            nav.page-actions aria-label="Filtered views" {a href={"/board?tag=" (name)} {"Board"} a href={"/todos?tag=" (name)} {"Todos"}}
+            h2 {"Items (" (count) ")"} ul.label-list.card { @for entry in ids.iter().filter_map(|id|index.get(id)){li {(layout::item_ref(&index,entry))}} }
+        },
+    ))
+}
+/// Shows a label and its current carriers.
+pub async fn show(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path(name): Path<String>,
+) -> Result<Response, PageError> {
+    Ok(detail(&state, &user, &name, None, None)
+        .await?
+        .into_response())
+}
+/// Updates a definition or applies a bulk label edit.
+pub async fn edit(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path(name): Path<String>,
+    CsrfForm(f): CsrfForm<LabelEditForm>,
+) -> Result<Response, PageError> {
+    let actor = user.actor.clone();
+    let index = state.index().await?;
+    let (f, name, result) = state
+        .blocking(move |s, _| {
+            let result = (|| {
+                let shown = version(&f.hash)?;
+                match f.action.as_str() {
+                    "rename" => {
+                        ops::rename_label(s, &name, &f.name, &shown, &actor)?;
+                        Ok(format!("/labels/{}", f.name))
+                    }
+                    "delete" => {
+                        ops::delete_label(s, &name, &shown, &actor)?;
+                        Ok("/labels".into())
+                    }
+                    "save" => {
+                        let (config, current) = ops::load_config(s)?;
+                        if current != shown {
+                            return Err(StoreError::Stale {
+                                path: DocPath::config(),
+                                current: Some(current),
+                            }
+                            .into());
+                        }
+                        if !known(&config, &index, &name) {
+                            return Err(OpError::UnknownLabel(name.clone()));
+                        }
+                        ops::define_label(
+                            s,
+                            &name,
+                            definition(&f.color, &f.description)?,
+                            Expect::Hash(shown),
+                            &actor,
+                        )?;
+                        Ok(format!("/labels/{name}"))
+                    }
+                    _ => Err(invalid("unknown action")),
+                }
+            })();
+            (f, name, result)
+        })
+        .await;
+    match result {
+        Ok(path) => Ok(Redirect::to(&path).into_response()),
+        Err(e) => {
+            let (status, reason) = rejection(e)?;
+            Ok((
+                status,
+                detail(&state, &user, &name, Some(&f), Some(&reason)).await?,
+            )
+                .into_response())
+        }
+    }
+}
+/// Adds and removes labels at the item's observed version.
+pub async fn set_labels(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path(raw): Path<String>,
+    CsrfForm(f): CsrfForm<LabelsForm>,
+) -> Result<Response, PageError> {
+    let id: ItemId = raw.parse().map_err(|_| PageError::NotFound)?;
+    let actor = user.actor.clone();
+    let next = if f.next.is_empty() {
+        format!("/items/{id}")
+    } else {
+        f.next.clone()
+    };
+    if !next.starts_with('/')
+        || next.starts_with("//")
+        || next.contains('\\')
+        || !next.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(PageError::BadRequest("invalid return path".into()));
+    }
+    let (f, result) = state
+        .blocking(move |s, _| {
+            let result = version(&f.hash)
+                .and_then(|h| ops::set_labels(s, &id, &f.add, &f.remove, Expect::Hash(h), &actor));
+            (f, result)
+        })
+        .await;
+    match result {
+        Ok(_) => Ok(Redirect::to(&next).into_response()),
+        Err(e) => {
+            let (status, reason) = rejection(e)?;
+            let form = || {
+                html! {form.label-editor method="post" action={"/items/" (id) "/labels"} data-draft data-unsaved {
+                    p.errors role="alert" {(reason)} (hidden(&user,&f.hash)) input type="hidden" name="next" value=(&next);
+                    @for (key,values) in [("add",&f.add),("remove",&f.remove)] { @for v in values {label {(key) input name=(key) value=(v);}} }
+                    button.btn {"Save labels"}
+                }}
+            };
+            match item::render_item(
+                state.clone(),
+                user.clone(),
+                id,
+                Default::default(),
+                status,
+                Some(form()),
+            )
+            .await
+            {
+                Err(PageError::NotFound) if status == StatusCode::CONFLICT => {
+                    let content = html! {
+                        p { "Item " code { (id) } " no longer exists." }
+                        (form())
+                        a href="/tree" { "Back to tree" }
+                    };
+                    Ok((
+                        status,
+                        page(&state, &user, "Item no longer exists", content),
+                    )
+                        .into_response())
+                }
+                result => result,
+            }
+        }
     }
 }
