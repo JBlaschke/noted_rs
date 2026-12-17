@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use noted_core::{Hash, Index, ItemId, Resource};
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
+use noted_highlight::{Lang, TokenKind};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
 
 /// What rendering needs to know about the item whose body is rendered.
 #[derive(Debug, Clone, Copy)]
@@ -21,7 +22,6 @@ pub struct RenderCtx<'a> {
 /// `noted:` links rewritten to `/items/{id}` (class `broken` when unknown); the result
 /// passed through `ammonia`.
 pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
-    // v1.1 adapter: WP-110b replaces this body.
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_STRIKETHROUGH
@@ -38,7 +38,26 @@ pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
     let mut companion = None;
     let mut autolink_label = None;
     let mut image_depth = 0;
-    let events = Parser::new_ext(body, options).flat_map(|mut event| {
+    let mut parser = Parser::new_ext(body, options);
+    let highlighted = std::iter::from_fn(|| {
+        let event = parser.next()?;
+        if let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = &event
+            && let Some(lang) = Lang::from_info(info)
+        {
+            let mut source = String::new();
+            for part in parser.by_ref() {
+                match part {
+                    Event::End(TagEnd::CodeBlock) => break,
+                    Event::Text(text) => source.push_str(&text),
+                    _ => {}
+                }
+            }
+            Some(Event::Html(highlight_fence(lang, &source, ctx).into()))
+        } else {
+            Some(event)
+        }
+    });
+    let events = highlighted.flat_map(|mut event| {
         let mut before = None;
         let mut after = None;
         match &mut event {
@@ -94,7 +113,10 @@ pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
     });
     let mut rendered = String::new();
     html::push_html(&mut rendered, events);
+    let span_classes = TokenKind::ALL.map(TokenKind::class);
     ammonia::Builder::default()
+        .add_allowed_classes("pre", &["syn-code"])
+        .add_allowed_classes("span", &span_classes[1..]) // Plain has no class.
         .add_allowed_classes("a", &["broken"])
         .add_allowed_classes("p", &["table-hint"])
         .add_allowed_classes("div", &["table-scroll"])
@@ -117,6 +139,28 @@ pub fn render_markdown(body: &str, ctx: &RenderCtx<'_>) -> String {
         })
         .clean(&rendered)
         .to_string()
+}
+
+fn highlight_fence(lang: Lang, source: &str, ctx: &RenderCtx<'_>) -> String {
+    let lines = noted_highlight::block(
+        lang,
+        source,
+        noted_core::limits::HIGHLIGHT_MAX_LINE_BYTES,
+        &mut ctx.budget.borrow_mut(),
+    );
+    maud::html! {
+        pre.syn-code { code {
+            @for (i, (text, spans)) in source.split('\n').zip(lines).enumerate() {
+                @if i != 0 { "\n" }
+                @for span in spans {
+                    @let token = &text[span.start..span.end];
+                    @if span.kind == TokenKind::Plain { (token) }
+                    @else { span class=(span.kind.class()) { (token) } }
+                }
+            }
+        } }
+    }
+    .into_string()
 }
 
 /// The shared highlighting allowance for one rendered page.

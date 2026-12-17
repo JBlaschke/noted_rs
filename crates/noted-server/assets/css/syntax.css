@@ -1,1 +1,28 @@
-/* Stub of WP-101c: WP-110b fills in this file. */
+:root {
+  --tok-comment: #596575; --tok-keyword: #753c92; --tok-string: #22643e;
+  --tok-number: #854a16; --tok-function: #205b9b; --tok-type: #176466;
+  --tok-property: #384f92; --tok-mark: #525d70; --tok-heading: #334468; --tok-link: #205b9b;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --tok-comment: #a6afbe; --tok-keyword: #d8a8ed; --tok-string: #91d3a1;
+    --tok-number: #edb37d; --tok-function: #95bbfa; --tok-type: #80cece;
+    --tok-property: #aeb8f7; --tok-mark: #b3bdcd; --tok-heading: #d4e1ff; --tok-link: #95bbfa;
+  }
+}
+.syn-comment { color: var(--tok-comment); font-style: italic; }
+.syn-keyword { color: var(--tok-keyword); }
+.syn-string { color: var(--tok-string); }
+.syn-number { color: var(--tok-number); }
+.syn-function { color: var(--tok-function); }
+.syn-type { color: var(--tok-type); }
+.syn-property { color: var(--tok-property); }
+.syn-mark { color: var(--tok-mark); }
+.syn-heading { color: var(--tok-heading); font-weight: bold; }
+.syn-link { color: var(--tok-link); text-decoration: underline; }
+.syn-emphasis { font-style: italic; }
+.syn-strong { font-weight: bold; }
+.syn-quote { color: var(--tok-comment); font-style: italic; }
+span.syn-code { color: var(--tok-string); }
+.syn-inserted { color: var(--ok); }
+.syn-deleted { color: var(--bad); }

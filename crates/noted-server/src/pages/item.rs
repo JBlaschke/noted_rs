@@ -514,7 +514,7 @@ fn actions(index: &Index, item: &Item, hash: Hash, user: &SignedIn, destination:
         }
     }
 }
-fn resources(item: &Item, hash: Hash, user: &SignedIn) -> Html {
+fn resources(item: &Item, hash: Hash, user: &SignedIn, ctx: &RenderCtx<'_>) -> Html {
     html! {
         section.card {
             h2 { "Resources" }
@@ -523,7 +523,7 @@ fn resources(item: &Item, hash: Hash, user: &SignedIn) -> Html {
                     @if let Ok(url) = url::Url::parse(&r.url) && matches!(url.scheme(), "http" | "https") {
                         a href=(url.as_str()) { (r.title.as_deref().unwrap_or(&r.url)) }
                     } @else { (&r.url) }
-                    @if let Some(note) = &r.note { " " (note) }
+                    @if let Some(note) = &r.note { (Html::from_already_escaped(render_markdown(note, ctx))) }
                     @if let Some(archive) = r.archive { " " a href={"/blobs/" (archive)} { "archived copy" } }
                     @else { form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/archive"} {
                         (layout::version_fields(user, hash)) button.btn.secondary.small { "Archive link" }
@@ -637,7 +637,7 @@ fn detail(
                     section.card data-linked-items { h2 { "Linked items" } h3 { "Links from this item" } (links(index,index.links(&item.id)))
                         div.backlinks { h3 { "Backlinks" } (links(index,index.backlinks(&item.id))) }
                     }
-                    (resources(item,hash,user))
+                    (resources(item,hash,user,&ctx))
                     (activity(store,item)?)
                 }
                 aside.attributes.card { h2 { "Attributes" } dl.values data-item-values {
