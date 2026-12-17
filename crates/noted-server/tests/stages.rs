@@ -190,12 +190,13 @@ async fn advance_versions_events_and_local_return() {
             .filter(|e| matches!(e.kind, noted_core::events::EventKind::Stage { .. }))
             .count()
     };
-    let path = "/board?q=chapter";
+    let path = "/todos?view=all&q=chapter";
+    let row_selector = format!("article[data-item='{id}']");
     for (old, new) in [("Not started", "In progress"), ("In progress", "Done")] {
         let page = b.get(path).await;
-        let column = page.select("details:has(article)");
-        assert!(column.select("summary").text().contains(old));
-        let form = Form::read(column, "[data-advance-form] button");
+        let row = page.select(&row_selector);
+        assert!(row.select(".badge").text().contains(old));
+        let form = Form::read(row, "[data-advance-form] button");
         let mut external = form.clone();
         external.set("next", 0, "https://elsewhere.invalid/");
         let before = b.store.head_seq();
@@ -222,7 +223,8 @@ async fn advance_versions_events_and_local_return() {
         assert!(
             b.get(path)
                 .await
-                .select("details:has(article) summary")
+                .select(&row_selector)
+                .select(".badge")
                 .text()
                 .contains(new)
         );

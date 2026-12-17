@@ -6398,7 +6398,11 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     `palette_replays_view_keys_and_the_editor_owns_input` (`tests/architecture.rs`) keeps what
     it checks with the command section in place of the palette; the composers open in it.
   * WP-112, wave 7: `tests/board.rs` (columns by label, no card button, the moves);
-    `tests/todos.rs` where `/todos` gains the advance form. The lines of the opt-in
+    `tests/todos.rs` where `/todos` gains the advance form. In `tests/stages.rs`,
+    `advance_versions_events_and_local_return` reads the native advance form and the todo's
+    state badge from its `/todos?view=all` row instead of a state column on `/board`.
+    It keeps both transitions, the shown hash, event, return-path and stale-response checks,
+    and the final 422 when all stages are done. The lines of the opt-in
     `tests/browser.mjs` that use the advance form on `/board` (252–255, 284–301 and 489) move
     to "Move to" and `/todos` in WP-118b, wave 11; no default gate runs that file before.
   * `crates/noted/tests/e2e_scenarios.rs` drives the real binaries through a terminal and reads
