@@ -317,6 +317,9 @@ fn matching(options: &[String], filter: &str, keys: &[&str]) -> Vec<usize> {
         .enumerate()
         .filter(|(i, option)| {
             let text = option.to_lowercase();
+            if keys.is_empty() {
+                return text.contains(&needle);
+            }
             needle.split_whitespace().all(|word| {
                 text.contains(word)
                     || keys.get(*i).is_some_and(|keys| {
