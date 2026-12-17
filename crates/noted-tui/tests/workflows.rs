@@ -139,11 +139,13 @@ fn perform(
     next
 }
 
-fn exercise(spelling: &str, answer_value: Option<Answer>, expected: WorkflowEdit) {
+fn exercise(row: usize, spelling: &str, answer_value: Option<Answer>, expected: WorkflowEdit) {
     for stale in [false, true] {
         let (mut state, store, _d) = common::fixture("store-v12");
         let hash = enter(&mut state, &store, SLUG);
-        key(&mut state, "Down");
+        for _ in 0..row {
+            key(&mut state, "Down");
+        }
         let mut edit = key(&mut state, spelling);
         if stale {
             peer_move(&store, SLUG, hash);
@@ -188,6 +190,7 @@ fn slurm() -> StageKey {
 #[test]
 fn add_uses_observed_predecessor() {
     exercise(
+        1,
         "a",
         Some(Answer::Text("Audit".into())),
         WorkflowEdit::Add {
@@ -199,6 +202,7 @@ fn add_uses_observed_predecessor() {
 #[test]
 fn rename_uses_observed_stage() {
     exercise(
+        1,
         "r",
         Some(Answer::Text("Audit".into())),
         WorkflowEdit::Rename {
@@ -210,17 +214,19 @@ fn rename_uses_observed_stage() {
 #[test]
 fn needs_uses_observed_options() {
     exercise(
+        2,
         "n",
-        Some(Answer::Picked(vec![])),
+        Some(Answer::Picked(vec![0])),
         WorkflowEdit::SetNeeds {
-            stage: slurm(),
-            needs: vec![],
+            stage: StageKey::Id("mail".into()),
+            needs: vec![StageKey::Id("okta".into())],
         },
     );
 }
 #[test]
 fn move_uses_observed_destination() {
     exercise(
+        1,
         "J",
         None,
         WorkflowEdit::Move {
@@ -229,6 +235,7 @@ fn move_uses_observed_destination() {
         },
     );
     exercise(
+        1,
         "K",
         None,
         WorkflowEdit::Move {
@@ -240,6 +247,7 @@ fn move_uses_observed_destination() {
 #[test]
 fn remove_requires_yes() {
     exercise(
+        1,
         "d",
         Some(Answer::Yes),
         WorkflowEdit::Remove { stage: slurm() },
@@ -387,6 +395,49 @@ fn refused_text_survives_selection_changes_and_another_pending_prompt() {
 }
 
 #[test]
+fn invalid_draft_can_be_corrected_without_changing_its_target() {
+    let (mut s, store, _dir) = common::fixture("store-basic");
+    let slug = "new-user-account";
+    let hash = enter(&mut s, &store, slug);
+    key(&mut s, "Down");
+    key(&mut s, "r");
+    let text = "x".repeat(noted_core::limits::MAX_STAGE_NAME_CHARS + 1);
+    let edit = answer(&mut s, Answer::Text(text.clone()));
+    let before = store.preview_snapshot().unwrap();
+    let reply = app::perform(&store, "fixture", &edit[0]).unwrap();
+    assert!(matches!(&reply,Msg::OpDone(d) if d.result.as_ref().is_err_and(|e| !e.stale)));
+    let read = app::update(&mut s, reply);
+    loaded(&mut s, &store, read, slug);
+    assert_eq!(store.preview_snapshot().unwrap(), before);
+    assert!(
+        store
+            .changes_since(before.head, usize::MAX)
+            .unwrap()
+            .changes
+            .is_empty()
+    );
+    assert!(matches!(&s.prompt.as_ref().unwrap().kind,PromptKind::Line{text:t,..} if *t==text));
+    let corrected = answer(&mut s, Answer::Text("corrected".into()));
+    check_request(
+        &corrected,
+        slug,
+        hash,
+        &WorkflowEdit::Rename {
+            stage: StageKey::Row(1),
+            name: "corrected".into(),
+        },
+    );
+    let read = perform(
+        &mut s,
+        &store,
+        &corrected,
+        &[DocPath::workflow(slug).unwrap()],
+        false,
+    );
+    loaded(&mut s, &store, read, slug);
+}
+
+#[test]
 fn commands_replay_the_available_actions_in_each_panel_and_filter_on_keys() {
     let (mut s, store, _d) = common::fixture("store-v12");
     enter(&mut s, &store, SLUG);
@@ -436,6 +487,41 @@ fn commands_replay_the_available_actions_in_each_panel_and_filter_on_keys() {
     assert!(
         filtered.contains("rename the selected stage") && !filtered.contains("choose stage needs")
     );
+    key(&mut s, "Enter");
+    assert_eq!(s.prompt.unwrap().tag, "rename");
+}
+
+#[test]
+fn open_commands_track_an_invalidated_revision_and_preserve_the_filter() {
+    let (mut s, store, _dir) = common::fixture("store-v12");
+    enter(&mut s, &store, SLUG);
+    app::update(
+        &mut s,
+        Msg::Resize {
+            width: 120,
+            height: 40,
+        },
+    );
+    key(&mut s, ":");
+    for c in "reNamE".chars() {
+        key(&mut s, &c.to_string());
+    }
+    let option = "rename the selected stage";
+    assert!(app::render_to_string(&s, 120, 40).contains(option));
+    let effects = app::update(
+        &mut s,
+        Msg::Reloaded(Box::new(app::snapshot(&store).unwrap())),
+    );
+    let loading = app::render_to_string(&s, 120, 40);
+    assert!(!loading.contains(option) && loading.contains("reNamE"));
+    let read = effects
+        .iter()
+        .find(|e| matches!(e, Effect::LoadWorkflow(_)))
+        .unwrap();
+    let reply = app::perform(&store, "fixture", read).unwrap();
+    assert!(app::update(&mut s, reply).is_empty());
+    let ready = app::render_to_string(&s, 120, 40);
+    assert!(ready.contains(option) && ready.contains("reNamE"));
     key(&mut s, "Enter");
     assert_eq!(s.prompt.unwrap().tag, "rename");
 }
