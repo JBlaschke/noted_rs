@@ -2653,6 +2653,180 @@ await check('preview.plain-button-without-javascript.back-after-another-writers-
   bad.done();
 });
 
+// ================================================================ round 2: the mount rules (DESIGN.md §10.3 "Mount")
+async function glueHeld(t, path, {vim = 'on', bundle = false} = {}) {
+  await t.go('/board');
+  await setPrefs(t, {rich: 'on', vim, preview: 'off'});
+  const glue = await t.hold('/static/editor-glue.js');
+  const bundleRule = bundle ? await t.hold('/static/editor.js') : null;
+  await t.go(path, 0);
+  const heldGlue = await t.next('/static/editor-glue.js');
+  await t.until(`${textareaOf()} != null`, 'the page is there without the glue');
+  return {glue, heldGlue, bundleRule};
+}
+const hostFocused = i => `(() => { const h = ${textareaOf(i)}.nextElementSibling; return !!h && document.activeElement === h; })()`;
+const anyEditorFocused = `${qa('textarea[data-editor]')}.some(x => x.nextElementSibling && document.activeElement === x.nextElementSibling)`;
+
+await check('mount.late-glue.typed-then-clicked-elsewhere-before-glue-mounts-normal-without-focus', async () => {
+  const id = take('editor');
+  const t = await openTab({origin: origins.editor, width: 1280, label: 'late glue elsewhere'});
+  const {glue, heldGlue} = await glueHeld(t, `/items/${id}/edit`);
+  await t.click(textareaOf()); await t.selectAll(); await t.type('Typed before the glue');
+  await t.click(`${qa('main h1, main h2, main p')}[0]`);
+  assert.ok(await t.js(`document.activeElement !== ${textareaOf()}`), 'the click elsewhere moved the focus away from the textarea');
+  await t.pass(heldGlue); await t.unhold(glue);
+  await waitForEditor(t);
+  const bad = collect();
+  bad.ok(!(await t.js(anyEditorFocused)), 'the editor did not take the focus');
+  bad.eq(await t.js(`${textareaOf()}.value`), 'Typed before the glue', 'the typed text is in the editor');
+  // The mode shows as a block cursor only in a focused editor: a real click on the text does not change the mode.
+  await t.click(cmContent(0));
+  bad.ok(await t.js(inNormal()), 'the editor mounted in Normal mode');
+  await t.submitted(() => t.click(saveOf(itemForm)), 'Save', 200);
+  bad.eq(await poolBody('editor', id), 'Typed before the glue', 'the stored body');
+  bad.done();
+});
+
+await check('mount.late-glue.workflow-form-only-the-second-field-typed-and-focused-starts-only-that-editor-in-insert', async () => {
+  const t = await openTab({origin: origins.editor, width: 1280, label: 'late glue second'});
+  const {glue, heldGlue} = await glueHeld(t, '/workflows/onboarding');
+  const first = await t.js(`${textareaOf(0)}.value`);
+  await t.click(textareaOf(1)); await t.selectAll(); await t.type('Only the second');
+  await t.pass(heldGlue); await t.unhold(glue);
+  await waitForEditor(t, 0); await waitForEditor(t, 1);
+  const bad = collect();
+  bad.ok(!(await t.js(inNormal(1))), 'the second editor starts in Insert');
+  bad.ok(await t.js(hostFocused(1)), 'the second editor holds the focus');
+  bad.ok(!(await t.js(hostFocused(0))), 'the first editor does not');
+  await t.type(' and later');
+  bad.eq(await t.js(`${textareaOf(1)}.value`), 'Only the second and later', 'later keys continue as text in the second field');
+  bad.eq(await t.js(`${textareaOf(0)}.value`), first, 'the first field is untouched');
+  await t.click(cmContent(0));
+  bad.ok(await t.js(inNormal(0)), 'the first editor started in Normal');
+  bad.done();
+});
+
+for (const between of [true, false]) {
+  await check(`mount.glue-and-bundle-held.glue-released-first.${between ? 'typed-while-the-bundle-loads' : 'nothing-typed-after-the-glue'}`, async () => {
+    const id = take('editor');
+    const t = await openTab({origin: origins.editor, width: 1280, label: 'glue and bundle'});
+    const {glue, heldGlue, bundleRule} = await glueHeld(t, `/items/${id}/edit`, {bundle: true});
+    await t.click(textareaOf()); await t.selectAll(); await t.type('Before the glue');
+    // The bundle is asked for by the glue, so the glue can only be released first.
+    await t.pass(heldGlue); await t.unhold(glue);
+    const heldBundle = await t.next('/static/editor.js');
+    await t.until(`${switchesOf()} != null`, 'the glue ran');
+    if (between) await t.type(' and while loading');
+    const typed = between ? 'Before the glue and while loading' : 'Before the glue';
+    await t.pass(heldBundle); await t.unhold(bundleRule);
+    await t.until(mounted(), 'the editor mounted');
+    const bad = collect();
+    bad.ok(!(await t.js(inNormal())), 'the editor starts in Insert');
+    await t.type(' end');
+    bad.eq(await t.js(`${textareaOf()}.value`), `${typed} end`, 'every key was text');
+    await t.submitted(() => t.click(saveOf(itemForm)), 'Save', 200);
+    bad.eq(await poolBody('editor', id), `${typed} end`, 'the stored body');
+    bad.done();
+  });
+}
+
+await check('mount.409-page-rendered-again-mounts-normal-and-takes-no-focus', async () => {
+  const id = take('editor');
+  const a = await openTab({origin: origins.editor, width: 1280, label: '409 mount A'});
+  const b = await openTab({origin: origins.editor, width: 1280, label: '409 mount B'});
+  await a.go('/board'); await setPrefs(a, {rich: 'on', vim: 'on', preview: 'off'});
+  await a.go(`/items/${id}/edit`); await waitForEditor(a);
+  await b.go(`/items/${id}/edit`);
+  await b.click(titleInput); await b.selectAll(); await b.type('Changed by B');
+  await b.submitted(() => b.click(saveOf(itemForm)), 'B saves', 200);
+  await a.click(titleInput); await a.key('End'); await a.type(' typed in A');
+  await a.submitted(() => a.click(saveOf(itemForm)), 'A saves a stale version', 409);
+  await waitForEditor(a);
+  const bad = collect();
+  bad.eq(await a.status(), 409, 'the answer is the 409 page');
+  bad.ok(await a.js(`!!${q('form[data-unsaved]')}`), 'the form is rendered again with data-unsaved');
+  bad.ok(!(await a.js(anyEditorFocused)), 'the editor takes no focus');
+  bad.ok((await a.js(`${titleInput}.value`)).endsWith('typed in A'), 'the typed title is shown again');
+  await a.click(cmContent(0));
+  bad.ok(await a.js(inNormal()), 'the editor mounted in Normal');
+  bad.done();
+});
+
+// ---- the page keeps its place when the editors mount (item edit page and workflow form)
+const topOfField = i => `(() => { const t = ${textareaOf(i)}; const e = t.nextElementSibling && t.hidden !== false && getComputedStyle(t).display === 'none' ? t.nextElementSibling : t; return e.getBoundingClientRect().top; })()`;
+async function scrollCase(t, path, focus, {fieldCount}) {
+  await t.go('/board');
+  await setPrefs(t, {rich: 'on', vim: 'off', preview: 'off'});
+  const rule = await t.hold('/static/editor.js');
+  await t.go(path, 0);
+  const held = await t.next('/static/editor.js');
+  await t.until(`${switchesOf()} != null`, 'the glue waits for the bundle');
+  if (focus === 'title') await t.click(titleInput);
+  else if (typeof focus === 'number') await t.click(textareaOf(focus));
+  const range = await t.js(`(() => { const m = document.querySelector('main'); return m.scrollHeight - m.clientHeight; })()`);
+  const point = await t.js(`(() => { const r = document.querySelector('main').getBoundingClientRect(); return {x: r.x + 6, y: r.y + 120}; })()`);
+  await t.scroll(point.x, point.y, Math.min(range, 400));
+  await t.frames();
+  const field = typeof focus === 'number' ? focus : 0;
+  const before = {page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(focus === 'title' ? `${titleInput}.getBoundingClientRect().top` : textareaTop(field))};
+  await t.pass(held); await t.unhold(rule);
+  for (let i = 0; i < fieldCount; ++i) await waitForEditor(t, i);
+  await t.frames();
+  const after = {page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(focus === 'title' ? `${titleInput}.getBoundingClientRect().top` : textareaTop(field))};
+  return {range, before, after};
+}
+const textareaTop = i => `(() => { const t = ${textareaOf(i)}; const h = t.nextElementSibling; return (getComputedStyle(t).display === 'none' && h ? h : t).getBoundingClientRect().top; })()`;
+const scrollVariants = [[1280, false], [390, true]];
+for (const [width, touch] of scrollVariants) {
+  for (const focus of ['title', 0, null]) {
+    await check(`mount.page-scroll-is-kept-when-editors-mount.item-edit-page.focus-${focus === null ? 'nowhere' : focus === 'title' ? 'title' : 'editor'}.${width}px.${variant(touch)}`, async () => {
+      const t = await openTab({origin: origins.editor, width, touch, label: 'scroll item edit'});
+      const {range, before, after} = await scrollCase(t, `/items/${T1}/edit`, focus, {fieldCount: 1});
+      const bad = collect();
+      bad.ok(range > 10, `the page scrolls (range ${range})`);
+      bad.ok(Math.abs(after.page - before.page) <= 1, `the page was scrolled to ${before.page} and is at ${after.page} after the editor mounted`);
+      bad.ok(Math.abs(after.top - before.top) <= 1, `the field was ${before.top} px from the top of the viewport and is ${after.top} px after the mount`);
+      bad.done();
+    });
+  }
+  for (const focus of [0, 1, null]) {
+    await check(`mount.page-scroll-is-kept-when-editors-mount.workflow-form.focus-${focus === null ? 'nowhere' : focus === 0 ? 'first-field' : 'second-field'}.${width}px.${variant(touch)}`, async () => {
+      const t = await openTab({origin: origins.editor, width, touch, label: 'scroll workflow'});
+      const {range, before, after} = await scrollCase(t, '/workflows/onboarding', focus, {fieldCount: 2});
+      const bad = collect();
+      bad.ok(range > 200, `the page scrolls (range ${range})`);
+      bad.ok(Math.abs(after.page - before.page) <= 1, `the page was scrolled to ${before.page} and is at ${after.page} after the editors mounted`);
+      bad.ok(Math.abs(after.top - before.top) <= 1, `the field was ${before.top} px from the top of the viewport and is ${after.top} px after the mount`);
+      bad.done();
+    });
+  }
+  await check(`mount.page-scroll-is-kept-when-the-editor-switch-is-turned-off-and-on.${width}px.${variant(touch)}`, async () => {
+    const t = await openTab({origin: origins.editor, width, touch, label: 'scroll switch'});
+    await t.go('/board');
+    await setPrefs(t, {rich: 'on', vim: 'off', preview: 'off'});
+    await t.go('/workflows/onboarding');
+    await waitForEditor(t, 0); await waitForEditor(t, 1);
+    const range = await t.js(`(() => { const m = document.querySelector('main'); return m.scrollHeight - m.clientHeight; })()`);
+    const point = await t.js(`(() => { const r = document.querySelector('main').getBoundingClientRect(); return {x: r.x + 6, y: r.y + 120}; })()`);
+    await t.scroll(point.x, point.y, Math.min(range, 500));
+    await t.reveal(switchBtn('Editor', 1));
+    await t.frames();
+    const read = async () => ({page: await t.js(`document.querySelector('main').scrollTop`), top: await t.js(textareaTop(1))});
+    const start = await read();
+    const bad = collect();
+    bad.ok(range > 200, `the page scrolls (range ${range})`);
+    await t.click(switchBtn('Editor', 1));
+    await t.until(`!${mounted(1)}`, 'the editor is off'); await t.frames();
+    const off = await read();
+    bad.ok(Math.abs(off.page - start.page) <= 1 && Math.abs(off.top - start.top) <= 1, `turned off: page ${start.page} → ${off.page}, field top ${start.top} → ${off.top}`);
+    await t.click(switchBtn('Editor', 1));
+    await t.until(mounted(1), 'the editor is on again'); await t.frames();
+    const on = await read();
+    bad.ok(Math.abs(on.page - start.page) <= 1 && Math.abs(on.top - start.top) <= 1, `turned on again: page ${start.page} → ${on.page}, field top ${start.top} → ${on.top}`);
+    bad.done();
+  });
+}
+
   // ------------------------------------------------------------ summary and teardown
   clearTimeout(watchdog);
   for (const t of [...allTabs]) await t.close();
