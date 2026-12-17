@@ -11,16 +11,6 @@ use predicates::prelude::*;
 const NOT_IMPLEMENTED: &[&[&str]] = &[
     &["todo", "needs", "a", "1"],
     &["todo", "note", "a", "1"],
-    &["label", "ls"],
-    &["label", "add", "a", "x"],
-    &["label", "remove", "a", "x"],
-    &["label", "define", "x"],
-    &["label", "rename", "x", "y"],
-    &["label", "delete", "x"],
-    &["board"],
-    &["board", "init"],
-    &["board", "columns"],
-    &["board", "mv", "a", "--unsorted"],
     &["workflow", "stages", "paper"],
     &["workflow", "stage", "paper", "add", "A"],
     &["workflow", "stage", "paper", "rename", "1", "A"],
@@ -32,6 +22,16 @@ const NOT_IMPLEMENTED: &[&[&str]] = &[
 
 /// Commands that a work package has implemented; only their `--help` is checked here.
 const IMPLEMENTED: &[&[&str]] = &[
+    &["label", "ls"],
+    &["label", "add", "a", "x"],
+    &["label", "remove", "a", "x"],
+    &["label", "define", "x"],
+    &["label", "rename", "x", "y"],
+    &["label", "delete", "x"],
+    &["board"],
+    &["board", "init"],
+    &["board", "columns"],
+    &["board", "mv", "a", "--unsorted"],
     &[],
     &["clone", "http://127.0.0.1:1"],
     &["remote", "set", "http://127.0.0.1:1"],
@@ -205,6 +205,18 @@ fn label_and_tag_flags_keep_the_same_listing_and_json_keys() {
 #[test]
 fn board_globals_do_not_conflict_with_actions() {
     let dir = tempfile::tempdir().unwrap();
+    noted(dir.path()).arg("init").assert().success();
+    noted(dir.path())
+        .args(["init", "example"])
+        .assert()
+        .success();
+    let card = noted(dir.path())
+        .args(["--store", "example", "add", "--todo", "card"])
+        .assert()
+        .success();
+    let id = std::str::from_utf8(&card.get_output().stdout)
+        .unwrap()
+        .trim();
     for args in [
         "-q board init",
         "board -q init",
@@ -214,10 +226,12 @@ fn board_globals_do_not_conflict_with_actions() {
         "board mv ref --unsorted --store example",
     ] {
         noted(dir.path())
-            .args(args.split_whitespace())
+            .args(
+                args.split_whitespace()
+                    .map(|arg| if arg == "ref" { id } else { arg }),
+            )
             .assert()
-            .code(1)
-            .stderr("noted: error: not implemented\n");
+            .success();
     }
     for args in [
         "board --json init",
