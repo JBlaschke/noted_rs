@@ -201,5 +201,8 @@ async fn browser_m9() {
     for running in servers {
         running.server.shutdown().await.unwrap();
     }
-    assert!(ok, "browser checks failed; see the list of failed checks above");
+    assert!(
+        ok,
+        "browser checks failed; see the list of failed checks above"
+    );
 }
