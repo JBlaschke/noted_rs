@@ -119,7 +119,8 @@ fn rejection(error: OpError) -> Result<(StatusCode, String), PageError> {
     let status = match error {
         ref e if e.is_stale() => StatusCode::CONFLICT,
         OpError::Invalid(_) | OpError::LabelExists(_) => StatusCode::UNPROCESSABLE_ENTITY,
-        OpError::UnknownLabel(_) | OpError::NotFound(_) => return Err(PageError::NotFound),
+        OpError::UnknownLabel(_) => StatusCode::NOT_FOUND,
+        OpError::NotFound(_) => return Err(PageError::NotFound),
         _ => return Err(error.into()),
     };
     Ok((status, error.to_string()))
@@ -274,7 +275,8 @@ async fn detail(
 ) -> Result<Html, PageError> {
     let index = state.index().await?;
     let (config, hash) = state.blocking(|s, _| ops::load_config(s)).await?;
-    if !noted_core::item::is_tag(name) || (draft.is_none() && !known(&config, &index, name)) {
+    let exists = known(&config, &index, name);
+    if !noted_core::item::is_tag(name) || (draft.is_none() && !exists) {
         return Err(PageError::NotFound);
     }
     let def = config.labels.get(name);
@@ -297,7 +299,7 @@ async fn detail(
         html! {
             p { (layout::label_pill(name, def, None)) " " (desc) @if column { " " span.badge { "Board column" } } }
             @if let Some(reason) = reason { p.errors role="alert" { (reason) } }
-            @for action in ["save", "rename", "delete"] {
+            @for action in ["save", "rename", "delete"].into_iter().filter(|action| exists || draft.is_some_and(|f| f.action == *action)) {
                 @let d = draft.filter(|f| f.action == action);
                 @let form = html! {
                     form.label-editor method="post" action=(&path) data-draft data-unsaved[d.is_some()] {
@@ -430,12 +432,37 @@ pub async fn set_labels(
         Ok(_) => Ok(Redirect::to(&next).into_response()),
         Err(e) => {
             let (status, reason) = rejection(e)?;
-            let form = html! {form.label-editor method="post" action={"/items/" (id) "/labels"} data-draft data-unsaved {
-                p.errors role="alert" {(reason)} (hidden(&user,&f.hash)) input type="hidden" name="next" value=(&next);
-                @for (key,values) in [("add",&f.add),("remove",&f.remove)] { @for v in values {label {(key) input name=(key) value=(v);}} }
-                button.btn {"Save labels"}
-            }};
-            item::render_item(state, user, id, Default::default(), status, Some(form)).await
+            let form = || {
+                html! {form.label-editor method="post" action={"/items/" (id) "/labels"} data-draft data-unsaved {
+                    p.errors role="alert" {(reason)} (hidden(&user,&f.hash)) input type="hidden" name="next" value=(&next);
+                    @for (key,values) in [("add",&f.add),("remove",&f.remove)] { @for v in values {label {(key) input name=(key) value=(v);}} }
+                    button.btn {"Save labels"}
+                }}
+            };
+            match item::render_item(
+                state.clone(),
+                user.clone(),
+                id,
+                Default::default(),
+                status,
+                Some(form()),
+            )
+            .await
+            {
+                Err(PageError::NotFound) if status == StatusCode::CONFLICT => {
+                    let content = html! {
+                        p { "Item " code { (id) } " no longer exists." }
+                        (form())
+                        a href="/tree" { "Back to tree" }
+                    };
+                    Ok((
+                        status,
+                        page(&state, &user, "Item no longer exists", content),
+                    )
+                        .into_response())
+                }
+                result => result,
+            }
         }
     }
 }

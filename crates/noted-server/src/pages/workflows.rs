@@ -100,6 +100,23 @@ impl WorkflowForm {
             .iter()
             .filter_map(|s| Some((s.id.as_deref()?, s)))
             .collect();
+        if !by_id.is_empty()
+            && (self.stage_id.len() != self.stage_name.len()
+                || self.stage_description.len() != self.stage_name.len())
+        {
+            return Err("each stage row needs its submitted id, name and description; reload the workflow to recover its row ids".into());
+        }
+        let mut submitted_ids = HashSet::new();
+        for id in self
+            .stage_id
+            .iter()
+            .map(String::as_str)
+            .filter(|id| !id.is_empty())
+        {
+            if !by_id.contains_key(id) || !submitted_ids.insert(id) {
+                return Err(format!("unknown or repeated stage id {id}"));
+            }
+        }
         let mut used: HashSet<String> = by_id.keys().map(|s| (*s).to_owned()).collect();
         let mut stages = Vec::new();
         for (i, name) in self.stage_name.iter().enumerate() {
@@ -115,8 +132,17 @@ impl WorkflowForm {
                 ),
                 None => old.get(i).filter(|s| s.id.is_none()),
             };
+            if target.is_none()
+                && let Some(id) = old.get(i).and_then(|stage| stage.id.as_deref())
+                && !submitted_ids.contains(id)
+            {
+                return Err(format!(
+                    "missing id for stage row {}; reload the workflow to recover its row ids",
+                    i + 1
+                ));
+            }
             let id = target.cloned().or_else(|| {
-                if by_id.is_empty() {
+                if by_id.is_empty() || original.is_some() {
                     return None;
                 }
                 loop {
@@ -159,16 +185,12 @@ fn editor(
     rejected: bool,
 ) -> Html {
     let path = format!("/workflows/{slug}");
-    // A rejected POST already includes the editor's blank final row.
-    let rows = form.stage_name.len().max(form.stage_description.len());
-    let blank_last = rows > 0
-        && form.stage_name.get(rows - 1).is_none_or(String::is_empty)
-        && form
-            .stage_description
-            .get(rows - 1)
-            .is_none_or(String::is_empty)
-        && form.stage_id.get(rows - 1).is_none_or(String::is_empty);
-    let add_row = rows - usize::from(blank_last);
+    // On rejection preserve the submitted parallel vectors, including missing controls.
+    let rows = form
+        .stage_name
+        .len()
+        .max(form.stage_description.len())
+        .max(form.stage_id.len());
     html! {
         form.card.workflow-editor data-draft data-unsaved[rejected] method="post" action=(&path) {
             (layout::csrf_field(user)) input type="hidden" name="hash" value=(form.hash.as_deref().unwrap_or_default());
@@ -177,16 +199,22 @@ fn editor(
             label { "Name" input name="name" value=(&form.name); }
             label { "Description" textarea name="description" { "\n" (&form.description) } }
             h2 { "Stages" }
-            @for i in 0..=add_row {
+            @for i in 0..rows + usize::from(!rejected) {
                 fieldset id={"stage-" (i)} {
-                    legend { @if i == add_row { "Add a stage" } @else { "Stage " (i + 1) } }
+                    legend { @if i == rows { "Add a stage" } @else { "Stage " (i + 1) } }
+                    @if !rejected || i < form.stage_id.len() {
                     input type="hidden" name="stage_id" value=(form.stage_id.get(i).map_or("",String::as_str));
+                    }
+                    @if !rejected || i < form.stage_name.len() {
                     label { "Name" input name="stage_name" value=[form.stage_name.get(i)]; }
+                    }
+                    @if !rejected || i < form.stage_description.len() {
                     (layout::editor_field(&layout::EditorField {
                         name: "stage_description",
                         value: form.stage_description.get(i).map_or("", String::as_str),
                         label: "Description", rows: 8, preview: false, item: None,
                     }))
+                    }
                     @if let Some(w)=current && let Some(stage)=w.stages.get(i) {
                         @let owner=format!("stage-options-{i}");
                         details { summary {"Stage options"} fieldset {legend {"Needs"}
@@ -349,7 +377,7 @@ pub async fn list(
     )
         .into_response())
 }
-/// Shows an existing or new workflow.
+/// Shows the editor for an existing workflow.
 pub async fn show(
     State(state): State<AppState>,
     user: SignedIn,
@@ -359,20 +387,15 @@ pub async fn show(
     let key = slug.clone();
     let current = state
         .blocking(move |s, _| ops::load_workflow(s, &key))
-        .await?;
+        .await?
+        .ok_or(PageError::NotFound)?;
     Ok(layout::page(
-        &frame(
-            &user,
-            &state,
-            current
-                .as_ref()
-                .map_or("New workflow", |(workflow, _)| &workflow.name),
-        ),
+        &frame(&user, &state, &current.0.name),
         editor(
             &user,
             &slug,
-            &WorkflowForm::from_current(current.as_ref()),
-            current.as_ref().map(|(w, _)| w),
+            &WorkflowForm::from_current(Some(&current)),
+            Some(&current.0),
             false,
         ),
     )
@@ -575,7 +598,7 @@ pub async fn edit_stages(
         };
         let status = match &error {
             e if e.is_stale() => StatusCode::CONFLICT,
-            ops::OpError::UnknownWorkflow(_) => return Err(PageError::NotFound),
+            ops::OpError::UnknownWorkflow(_) => StatusCode::CONFLICT,
             ops::OpError::Invalid(_) | ops::OpError::StageCycle { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             _ => return Err(error.into()),
         };
@@ -588,11 +611,14 @@ pub async fn edit_stages(
                 label { "Stage row" input name="stage" value=(&form.stage); }
                 @for n in &form.need { label { "Needed row" input name="need" value=(n); } }
                 button.btn name="action" value=(&form.action) { "Retry " (&form.action) }
-                a.btn.secondary href=(&path) { "Reload workflow" }
+                @if current.is_some() { a.btn.secondary href=(&path) { "Reload workflow" } }
+                @else { a.btn.secondary href="/workflows" { "Workflows" } }
             }
-            (editor(&user, &slug, &WorkflowForm::from_current(current.as_ref()), current.as_ref().map(|(w,_)| w), false))
+            @if let Some(current) = &current {
+                (editor(&user, &slug, &WorkflowForm::from_current(Some(current)), Some(&current.0), false))
+            }
         };
-        let layout = Layout {editor: true, user: Some(&user), title: &slug, tab: Some(Tab::Workflows), store: dashboard};
+        let layout = Layout {editor: current.is_some(), user: Some(&user), title: &slug, tab: Some(Tab::Workflows), store: dashboard};
         Ok((status, layout::page(&layout, content)).into_response())
     }).await
 }

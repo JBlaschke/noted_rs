@@ -29,8 +29,12 @@ async fn get(b: &Browser, url: &str, tag: Option<&str>) -> Response {
         .await
         .unwrap()
 }
-fn snapshot(s: &Store) -> (Vec<(DocPath, Hash)>, u64) {
-    (s.list().unwrap(), s.head_seq())
+fn snapshot(s: &Store) -> (Vec<(DocPath, Hash)>, Vec<u8>, u64) {
+    (
+        s.list().unwrap(),
+        std::fs::read(s.state_dir().join("changes.jsonl")).unwrap(),
+        s.head_seq(),
+    )
 }
 fn changes(s: &Store, head: u64) -> BTreeSet<DocPath> {
     s.changes_since(head, noted_core::limits::MAX_CHANGE_PAGE)
@@ -397,6 +401,66 @@ async fn item_labels_redirect_or_keep_the_full_sidebar_form_at_its_observed_vers
             0,
             &ops::load_item(&b.store, &id).unwrap().1.to_string(),
         );
+    }
+}
+
+#[tokio::test]
+async fn missing_item_and_last_carrier_keep_their_different_statuses_and_drafts_on_retry() {
+    let b = Browser::new().await;
+    let id: ItemId = "01M9FFQXW3BXVFA0N05TY65W3N".parse().unwrap();
+    let item_path = format!("/items/{id}");
+    let page = b.get(&item_path).await;
+    let hash = page
+        .select("input[name=hash]")
+        .attr("value")
+        .unwrap()
+        .to_string();
+    let csrf = page
+        .select("input[name=csrf]")
+        .attr("value")
+        .unwrap()
+        .to_string();
+    let item_form = Form {
+        action: format!("{item_path}/labels"),
+        fields: vec![
+            ("hash".into(), hash),
+            ("csrf".into(), csrf),
+            ("next".into(), "/todos?view=all".into()),
+            ("add".into(), "first".into()),
+            ("add".into(), "second".into()),
+            ("remove".into(), "reading".into()),
+            ("remove".into(), "slurm".into()),
+        ],
+    };
+    let mut rename = edit_form(&b.get("/labels/reading").await, "rename");
+    rename.set("name", 0, "typed-destination");
+    let config = marker(&b.store);
+    ops::delete_item(
+        &b.store,
+        &b.state.index().await.unwrap(),
+        &id,
+        ops::DeleteMode::Subtree,
+        "fixture",
+    )
+    .unwrap();
+    assert_eq!(marker(&b.store), config);
+    let before = snapshot(&b.store);
+    assert_eq!(get(&b, &item_path, None).await.status(), 404);
+    assert_eq!(get(&b, "/labels/reading", None).await.status(), 404);
+    for (mut held, status) in [(rename, 404), (item_form, 409)] {
+        for _ in 0..2 {
+            let page = rejected(&b, &held, status).await;
+            let actual = Form::read(page.select("main"), "button");
+            assert_eq!(actual.action, held.action);
+            let mut expected = held.fields.clone();
+            let mut fields = actual.fields.clone();
+            // Preserve the order of repeated values while ignoring the order of field names.
+            fields.sort_by(|a, b| a.0.cmp(&b.0));
+            expected.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(fields, expected);
+            assert_eq!(snapshot(&b.store), before);
+            held = actual;
+        }
     }
 }
 

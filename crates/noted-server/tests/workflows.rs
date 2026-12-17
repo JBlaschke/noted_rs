@@ -104,6 +104,7 @@ async fn workflow_chooser_keeps_slug_only_links_and_typed_name_and_slug() {
     let legacy = get("/workflows?slug=simple").await.unwrap();
     assert_eq!(legacy.status(), 303);
     assert_eq!(legacy.headers()[header::LOCATION], "/workflows/simple");
+    assert_eq!(get("/workflows/absent").await.unwrap().status(), 404);
     let taken = get("/workflows?slug=simple&name=My+workflow")
         .await
         .unwrap();
@@ -193,7 +194,7 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
             .await
             .contains("must not be empty")
     );
-    let page = b.get("/workflows/fresh").await;
+    let page = b.get("/workflows?name=Fresh").await;
     let mut new = Form::read(page.select("main"), "button[type=submit]");
     new.set("name", 0, "Fresh");
     new.set("stage_name", 0, "First");
@@ -225,6 +226,112 @@ fn field_values<'a>(form: &'a Form, name: &str) -> Vec<&'a str> {
         .filter(|(key, _)| key == name)
         .map(|(_, value)| value.as_str())
         .collect()
+}
+
+fn store_snapshot(b: &Browser) -> (Vec<(DocPath, Hash)>, Vec<u8>, u64) {
+    (
+        b.store.list().unwrap(),
+        std::fs::read(b.store.state_dir().join("changes.jsonl")).unwrap(),
+        b.store.head_seq(),
+    )
+}
+
+#[tokio::test]
+async fn malformed_id_vectors_never_become_new_rows_on_retry() {
+    let b = Browser::new().await;
+    let slug = "onboarding";
+    let workflow = noted_core::Workflow::parse(include_bytes!(
+        "../../../tests/fixtures/store-v12/workflows/onboarding.toml"
+    ))
+    .unwrap();
+    ops::save_workflow(&b.store, slug, &workflow, Expect::Absent, "fixture").unwrap();
+    let native = draft_form(&b.get("/workflows/onboarding").await);
+    let before = store_snapshot(&b);
+    for ids in [
+        vec![],
+        vec!["okta", "slurm"],
+        vec!["okta", "slurm", "mail", "", ""],
+        vec!["okta", "", "mail", ""],
+    ] {
+        let mut form = native.clone();
+        form.fields.retain(|(k, _)| k != "stage_id");
+        form.fields
+            .extend(ids.iter().map(|id| ("stage_id".into(), (*id).into())));
+        form.set("stage_description", 1, "held draft");
+        for _ in 0..2 {
+            let page = Document::from(text(b.post(&form, 422, false).await).await);
+            assert!(page.select("form[data-unsaved]").exists());
+            let again = draft_form(&page);
+            for key in ["hash", "stage_id", "stage_description", "stage_name"] {
+                assert_eq!(field_values(&again, key), field_values(&form, key));
+            }
+            assert_eq!(store_snapshot(&b), before);
+            form = again;
+        }
+        form.set("hash", 0, &Hash::of(b"stale version").to_string());
+        b.post(&form, 409, false).await;
+        assert_eq!(store_snapshot(&b), before);
+    }
+}
+
+#[tokio::test]
+async fn mixed_id_save_preserves_existing_rows_and_assigns_an_id_only_to_the_added_row() {
+    let b = Browser::new().await;
+    let mut workflow = noted_core::Workflow::parse(include_bytes!(
+        "../../../tests/fixtures/store-v12/workflows/onboarding.toml"
+    ))
+    .unwrap();
+    workflow.stages[2].id = None;
+    ops::save_workflow(&b.store, "mixed", &workflow, Expect::Absent, "fixture").unwrap();
+    let path = DocPath::workflow("mixed").unwrap();
+    let bytes = [b"# hand-written comment\n".as_slice(), &workflow.to_bytes()].concat();
+    b.store
+        .write(&path, &bytes, Expect::Any, "fixture")
+        .unwrap();
+    let mut form = draft_form(&b.get("/workflows/mixed").await);
+    assert_eq!(field_values(&form, "stage_id"), ["okta", "slurm", "", ""]);
+    let before = store_snapshot(&b);
+    b.post(&form, 303, false).await;
+    assert_eq!(store_snapshot(&b), before);
+    assert_eq!(b.store.read(&path).unwrap().unwrap().0, bytes);
+    form.set("stage_name", 3, "New row");
+    b.post(&form, 303, false).await;
+    let saved = installed(&b, "mixed").0;
+    assert_eq!(saved.stages[..3], workflow.stages);
+    assert!(saved.stages[3].id.is_some());
+    assert!(saved.stages[3].needs.is_empty());
+    let changes = b
+        .store
+        .changes_since(before.2, noted_core::limits::MAX_CHANGE_PAGE)
+        .unwrap()
+        .changes;
+    assert_eq!(changes.iter().map(|c| &c.path).collect::<Vec<_>>(), [&path]);
+}
+
+#[tokio::test]
+async fn deleted_template_keeps_the_observed_stage_action_on_each_refusal() {
+    let b = Browser::new().await;
+    let slug = "new-user-account";
+    let page = b.get(&format!("/workflows/{slug}")).await;
+    b.store
+        .delete(&DocPath::workflow(slug).unwrap(), Expect::Any, "fixture")
+        .unwrap();
+    let before = store_snapshot(&b);
+    for action in ["needs", "up", "down"] {
+        let mut draft = stage_form(&page, 1, action, &[0, 2]);
+        for _ in 0..2 {
+            let denied = Document::from(text(b.post(&draft, 409, false).await).await);
+            assert!(denied.select("form[data-unsaved]").exists());
+            assert!(!denied.select(".workflow-editor").exists());
+            let retry = Form::read(denied.select("main"), "button[name=action]");
+            assert_eq!(retry.action, draft.action);
+            for key in ["action", "hash", "stage", "need"] {
+                assert_eq!(field_values(&retry, key), field_values(&draft, key));
+            }
+            assert_eq!(store_snapshot(&b), before);
+            draft = retry;
+        }
+    }
 }
 
 #[tokio::test]
