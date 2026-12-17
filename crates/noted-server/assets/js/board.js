@@ -177,8 +177,17 @@
       const response = await fetch(action, {method: 'POST', body, headers: {Accept: 'application/json'}});
       if (!response.ok) {
         const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-        const reason = page.querySelector('[data-move-message]')?.textContent || (response.status === 503 && 'board kept changing; retry the move');
-        message.textContent = ['The card was not moved', response.status === 409 && 'it changed elsewhere', reason].filter(Boolean).join(' — ');
+        const notice = page.querySelector('[data-move-message]');
+        const error = notice?.querySelector('[role=alert]');
+        const reason = response.status === 409 ? 'it changed elsewhere' : error?.textContent ||
+          (response.status === 503 && 'board kept changing; retry the move');
+        message.textContent = ['The card was not moved', reason].filter(Boolean).join(' — ');
+        if (response.status === 409 && body.get('slot') === 'rank' && notice && !notice.querySelector('form')) {
+          error?.remove();
+          const receipt = document.createElement('p');
+          receipt.textContent = notice.textContent;
+          message.append(receipt);
+        }
         return;
       }
       const answer = await response.json();
