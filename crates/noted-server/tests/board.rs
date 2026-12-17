@@ -41,6 +41,18 @@ fn copy_dir(src: &Path, dst: &Path) {
 }
 
 #[tokio::test]
+async fn board_scroll_region_is_a_named_tab_stop_with_keyboard_instructions() {
+    let b = initialized().await;
+    let page = b.get("/board").await;
+    let region = page.select(".board-columns[data-board][tabindex='0'][role=region]");
+    assert_eq!(region.attr("aria-label").as_deref(), Some("Board columns"));
+    assert!(region.select("[data-column]").exists());
+    let hint_id = region.attr("aria-describedby").unwrap();
+    let hint = page.select(&format!("#{hint_id}")).text();
+    assert!(hint.contains("scroll sideways") && hint.contains("arrow keys"));
+}
+
+#[tokio::test]
 async fn fixture_board_is_independent_of_workflow() {
     let dir = tempfile::tempdir().unwrap();
     copy_dir(
