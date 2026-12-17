@@ -61,10 +61,14 @@ async fn page(
     user: SignedIn,
     root: Option<ItemId>,
 ) -> Result<Response, PageError> {
-    let tree = state.blocking(move |store, index| {
-        if root.is_some_and(|id| index.get(&id).is_none()) { return Err(PageError::NotFound); }
-        Ok(browser(index, root, &store.config()?.labels))
-    }).await?;
+    let tree = state
+        .blocking(move |store, index| {
+            if root.is_some_and(|id| index.get(&id).is_none()) {
+                return Err(PageError::NotFound);
+            }
+            Ok(browser(index, root, &store.config()?.labels))
+        })
+        .await?;
     Ok(layout::page(
         &Layout {
             editor: false,

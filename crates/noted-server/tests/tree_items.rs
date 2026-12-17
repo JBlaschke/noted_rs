@@ -943,7 +943,12 @@ async fn issue_relationships_child_creation_tree_rows_and_activity() {
         .map(|li| li.select("time").attr("datetime").unwrap().to_string())
         .collect();
     assert!(times.windows(2).all(|w| w[0] > w[1]));
-    assert!(events.first().text().contains("started Provision Slurm account"));
+    assert!(
+        events
+            .first()
+            .text()
+            .contains("started Provision Slurm account")
+    );
     assert!(events.last().text().contains("created this todo"));
     let tree = b.get("/tree").await;
     let row = tree

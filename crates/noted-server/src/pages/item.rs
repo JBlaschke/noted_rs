@@ -4,8 +4,9 @@
 //! below belong to the work package that implements the handler.
 
 use crate::pages::{
+    activity,
     layout::{escape_nuls, lf},
-    activity, stages,
+    stages,
 };
 use crate::render::{MarkdownPage, RenderCtx, render_markdown};
 use axum::http::StatusCode;
@@ -206,14 +207,14 @@ async fn resource_post(
             Ok(page(false, layout::Tab::Tree, "Deleted item", &user, dashboard.clone(), StatusCode::CONFLICT, html! {
                 p role="alert" {
                     @if added { "Link added before deletion. " }
-                    "This item no longer exists. Copy the submitted data below to recover it."
+                    "This item no longer exists or cannot be read. Copy the submitted data below to recover it."
                 }
                 (action.submitted())
                 input type="hidden" name="hash" value=[raw_hash.as_deref()];
             }))
         };
         let (item, current) = match load(store, id) {
-            Err(PageError::NotFound) => return missing(false),
+            Err(e) if unavailable(&e) => return missing(false),
             result => result?,
         };
         let mut added = false;
@@ -263,11 +264,11 @@ async fn resource_post(
             }
         };
         let (item, hash) = match load(store, id) {
-            Err(PageError::NotFound) => return missing(added),
+            Err(e) if unavailable(&e) => return missing(added),
             result => result?,
         };
         let submitted = match &action {
-            ResourceAction::Add(f) if !added => resource_form(&user, id, hash, f),
+            ResourceAction::Add(f) if !added => resource_form(&user, id, hash, Some(f)),
             _ => action.submitted(),
         };
         Ok(page(false, layout::Tab::Tree, &item.title, &user, dashboard, issue.0, html!{
@@ -278,11 +279,12 @@ async fn resource_post(
     }).await
 }
 
-fn resource_form(user: &SignedIn, id: ItemId, hash: Hash, form: &ResourceForm) -> Html {
+fn resource_form(user: &SignedIn, id: ItemId, hash: Hash, draft: Option<&ResourceForm>) -> Html {
     html! {
-        form method="post" action={"/items/" (id) "/resources"} {
+        form data-unsaved[draft.is_some()] method="post" action={"/items/" (id) "/resources"} {
+            (history_key(&hash.to_string()))
             (layout::version_fields(user, hash))
-            (resource_inputs(form))
+            (resource_inputs(draft.unwrap_or(&ResourceForm::default())))
             button { "Add link" }
         }
     }
@@ -310,7 +312,15 @@ fn redirect(id: ItemId) -> Response {
 }
 
 fn unavailable(error: &PageError) -> bool {
-    matches!(error, PageError::NotFound | PageError::Op(OpError::Unreadable { .. } | OpError::Invalid(_) | OpError::Store(noted_core::StoreError::TooLarge { .. })))
+    matches!(
+        error,
+        PageError::NotFound
+            | PageError::Op(
+                OpError::Unreadable { .. }
+                    | OpError::Invalid(_)
+                    | OpError::Store(noted_core::StoreError::TooLarge { .. })
+            )
+    )
 }
 fn page(
     editor: bool,
@@ -479,7 +489,7 @@ fn move_controls(index: &Index, item: &Item, hash: Hash, user: &SignedIn) -> Htm
     let path = format!("/items/{}", item.id);
     let destination = item.parent.map(|id| id.to_string()).unwrap_or_default();
     html! {
-            details.item-actions data-protect-open { summary { "Move" }
+            details.item-actions id="move-item" data-protect-open { summary { "Move" }
             a href={"/tree/" (item.id)} { "Browse subtree" }
             @for (action, peer) in ["up", "down"].into_iter().zip(peers(index, item)) {
                 @if let Some(peer) = peer {
@@ -492,6 +502,7 @@ fn move_controls(index: &Index, item: &Item, hash: Hash, user: &SignedIn) -> Htm
                 }
             }
             form data-protect-focus method="post" action={(path) "/move"} {
+                (history_key(&hash.to_string()))
                 (layout::version_fields(user, hash))
                 label { "New parent" (parent_select(index, &destination, Some(item.id))) }
                 button name="action" value="to" { "Move" }
@@ -502,7 +513,7 @@ fn move_controls(index: &Index, item: &Item, hash: Hash, user: &SignedIn) -> Htm
 
 fn delete_controls(index: &Index, item: &Item, hash: Hash, user: &SignedIn) -> Html {
     html! {
-        section.item-actions data-item-actions { details data-protect-open { summary { "Delete" }
+        section.item-actions data-item-actions { details id="delete-item" data-protect-open { summary { "Delete" }
             @for (name, mode, caption) in [("subtree", DeleteMode::Subtree, "Delete subtree"), ("reparent", DeleteMode::Reparent, "Delete and reparent children")] {
                 @let ids = affected(index, item.id, mode);
                 section { h3 { (caption) }
@@ -517,14 +528,20 @@ fn delete_controls(index: &Index, item: &Item, hash: Hash, user: &SignedIn) -> H
         } }
     }
 }
-fn resources(store: &Store, item: &Item, hash: Hash, user: &SignedIn, markdown: &MarkdownPage<'_>) -> Result<Html, PageError> {
+fn resources(
+    store: &Store,
+    item: &Item,
+    hash: Hash,
+    user: &SignedIn,
+    markdown: &MarkdownPage<'_>,
+) -> Result<Html, PageError> {
     Ok(html! {
         section.card {
             h2 { "Resources" }
             ul.resources data-resource-list { @for (i, r) in item.resources.iter().enumerate() {
                 li.card id={"resource-" (&r.id)} {
                     @if let Ok(url) = url::Url::parse(&r.url) && matches!(url.scheme(), "http" | "https") {
-                        a href=(url.as_str()) { (r.title.as_deref().unwrap_or(&r.url)) }
+                        a href=(url.as_str()) { (r.title.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&r.url)) }
                         p.resource-meta { (url.host_str().unwrap_or_default()) }
                     } @else { (&r.url) }
                     @if let Some(note) = &r.note { div.markdown {
@@ -541,20 +558,42 @@ fn resources(store: &Store, item: &Item, hash: Hash, user: &SignedIn, markdown: 
                     a href={"/items/" (item.id) "/resources/" (&r.id) "/note"} { "Edit note" }
                 }
             } }
-            details data-protect-open { summary { "Add link" } (resource_form(user,item.id,hash,&ResourceForm::default())) }
+            details data-protect-open { summary { "Add link" } (resource_form(user,item.id,hash,None)) }
         }
     })
 }
-fn activity(store: &Store, item: &Item, index: &Index, defs: &BTreeMap<String, noted_core::LabelDef>) -> Result<Html, PageError> {
+fn activity(
+    store: &Store,
+    item: &Item,
+    index: &Index,
+    defs: &BTreeMap<String, noted_core::LabelDef>,
+) -> Result<Html, PageError> {
     let events = store
         .read(&noted_core::DocPath::events(&item.id))?
         .map(|(b, _)| noted_core::events::parse(&b))
         .unwrap_or_default();
-    Ok(activity::timeline(item, &events, index, defs, &jiff::ZonedDateTime::now()))
+    Ok(activity::timeline(
+        item,
+        &events,
+        index,
+        defs,
+        &jiff::ZonedDateTime::now(),
+    ))
 }
 
-fn label_controls(index: &Index, item: &Item, hash: Hash, user: &SignedIn, defs: &BTreeMap<String, noted_core::LabelDef>) -> Html {
-    let names: BTreeSet<_> = index.labels().into_iter().map(|label| label.name).chain(defs.keys().cloned()).collect();
+fn label_controls(
+    index: &Index,
+    item: &Item,
+    hash: Hash,
+    user: &SignedIn,
+    defs: &BTreeMap<String, noted_core::LabelDef>,
+) -> Html {
+    let names: BTreeSet<_> = index
+        .labels()
+        .into_iter()
+        .map(|label| label.name)
+        .chain(defs.keys().cloned())
+        .collect();
     let path = format!("/items/{}/labels", item.id);
     html! {
         @for name in &item.tags { form method="post" action=(&path) {
@@ -562,6 +601,7 @@ fn label_controls(index: &Index, item: &Item, hash: Hash, user: &SignedIn, defs:
             button.secondary.small name="remove" value=(name) aria-label={"Remove " (name)} { "Remove" }
         } }
         details data-protect-open { summary { "Add label" } form method="post" action=(path) {
+            (history_key(&hash.to_string()))
             (layout::version_fields(user, hash))
             label { "Label" input required name="add" list="label-names"; }
             datalist id="label-names" { @for name in names { option value=(name) {} } }
@@ -643,7 +683,7 @@ fn detail(
                     (resources(store,item,hash,user,&page)?)
                     (activity(store,item,index,defs)?)
                 }
-                aside.attributes.card { h2 { "Attributes" } dl.values data-item-values {
+                aside.attributes.card id="attributes" { h2 { "Attributes" } dl.values data-item-values {
                     @if let Some(todo) = &item.todo { dt { "State" } dd {
                         @if let Some(state) = index.get(&item.id).and_then(layout::work_state) { (layout::state_badge(state)) }
                         form data-state-form method="post" action=(format!("/items/{}/state", item.id)) {
@@ -657,6 +697,7 @@ fn detail(
                         @if todo.due.is_some() { (layout::due_date(todo.due,today)) } @else { "None" }
                     details data-protect-open { summary { "Edit due date" }
                         form method="post" action={"/items/" (item.id)} {
+                            (history_key(&hash.to_string()))
                             (layout::version_fields(user,hash)) input type="hidden" name="intent" value="due";
                             label { "Due date" input type="date" name="due" value=[todo.due]; }
                             button { "Save" } a.btn.secondary href={"/items/" (item.id)} { "Cancel" }
@@ -739,8 +780,7 @@ fn edit_values(item: &Item, hash: Hash) -> ItemForm {
         ..Default::default()
     }
 }
-fn draft_fields(form: &ItemForm, show_due: bool, item: Option<&ItemId>) -> Html {
-    let (value, escaped) = field_text(&form.body, form.escaped_body);
+fn draft_fields(form: &ItemForm, show_due: bool) -> Html {
     html! {
         label { "Title" input name="title" value=(&form.title) required; }
         label { "Labels" input name="tags" value=(&form.tags); }
@@ -748,15 +788,18 @@ fn draft_fields(form: &ItemForm, show_due: bool, item: Option<&ItemId>) -> Html 
             label { "Due date" input type="date" name="due" value=(&form.due); }
             @if !form.due.is_empty() && form.due.parse::<jiff::civil::Date>().is_err() { p.errors { "Submitted date: " (&form.due) } }
         }
-        @if escaped { input type="hidden" name="escaped_body" value="true"; span { (r"Use \0 for NUL and \\ for a backslash.") } }
-        (layout::editor_field(&layout::EditorField { name:"body", label:"Markdown body", value:&value, rows:16, preview:true, item }))
+        @if form.escaped_body || form.body.contains('\0') { input type="hidden" name="escaped_body" value="true"; span { (r"Use \0 for NUL and \\ for a backslash.") } }
     }
 }
 
 fn field_text(value: &str, escaped: bool) -> (String, bool) {
-    if escaped { (value.replace('\0', r"\0"), true) }
-    else if value.contains('\0') { (escape_nuls(value), true) }
-    else { (value.to_owned(), false) }
+    if escaped {
+        (value.replace('\0', r"\0"), true)
+    } else if value.contains('\0') {
+        (escape_nuls(value), true)
+    } else {
+        (value.to_owned(), false)
+    }
 }
 
 // Chromium restores edited controls by form action and leading control names on Back.
@@ -833,7 +876,8 @@ fn editor(
 
                 @if form.child { input type="hidden" name="child" value="true"; }
             }
-            (draft_fields(form, todo, current.map(|(i,_)| &i.id)))
+            (draft_fields(form, todo))
+            (layout::editor_field(&layout::EditorField { name:"body", label:"Markdown body", value:&field_text(&form.body,form.escaped_body).0, rows:16, preview:true, item:current.map(|(i,_)| &i.id) }))
             div.editor-buttons {
                 button type="submit" { @if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) { "Apply to current version" } @else { "Save" } }
                 @if current.is_none() { button.secondary data-kind-options type="submit" name="intent" value="configure" formnovalidate { "Update kind options" } }
@@ -1032,7 +1076,11 @@ fn save_edit(
     let attribute_draft;
     let form = if matches!(form.intent.as_str(), "attributes" | "due") {
         attribute_draft = ItemForm {
-            tags: if form.intent == "due" { item.tags.join(", ") } else { form.tags.clone() },
+            tags: if form.intent == "due" {
+                item.tags.join(", ")
+            } else {
+                form.tags.clone()
+            },
             due: form.due.clone(),
             hash: form.hash.clone(),
             ..edit_values(&item, hash)
@@ -1075,12 +1123,13 @@ pub async fn update(
         .blocking(move |s, index| {
             match save_edit(s,index, id, &form, &user, dashboard.clone()) {
                 Err(e) if unavailable(&e) && form.hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) => {
-                    Ok(page(true, layout::Tab::Tree, "Edit item", &user, dashboard, StatusCode::CONFLICT, html! {
+                    Ok(page(false, layout::Tab::Tree, "Edit item", &user, dashboard, StatusCode::CONFLICT, html! {
                         p role="alert" { "This item no longer exists or cannot be read. Copy your draft below to recover it." }
                         a.btn.secondary href="/tree" { "Back to tree" }
                         fieldset { legend { "Submitted draft" }
                             input type="hidden" name="hash" value=[form.hash.as_deref()];
-                            (draft_fields(&form, true, Some(&id)))
+                            (draft_fields(&form, true))
+                            label { "Markdown body" textarea readonly name="body" rows="16" { "\n" (field_text(&form.body,form.escaped_body).0) } }
                         }
                     }))
                 }
@@ -1157,7 +1206,8 @@ fn save_move(
         };
     let (item, hash) = load(s, id)?;
     let current = html! { dt { "Parent" } dd { (parent_title(index, &item.parent.map(|p| p.to_string()).unwrap_or_default())) } };
-    let draft = html! { form.card method="post" action={"/items/" (id) "/move"} {
+    let draft = html! { form.card data-unsaved method="post" action={"/items/" (id) "/move"} {
+        (history_key(&hash.to_string()))
         (layout::version_fields(user, hash)) p { "Submitted move: " (&form.action) @if !form.neighbour.is_empty() { " " (parent_title(index,&form.neighbour)) } }
         input type="hidden" name="neighbour" value=(&form.neighbour);
         label { "Destination parent" (parent_select(index, &form.parent, Some(id))) }
@@ -1185,8 +1235,8 @@ pub async fn move_item(
     state
         .blocking(
             move |s, index| match save_move(s, index, id, &form, &user, dashboard.clone()) {
-                Err(PageError::NotFound)
-                    if form
+                Err(e)
+                    if unavailable(&e) && form
                         .hash
                         .as_deref()
                         .is_some_and(|h| h.parse::<Hash>().is_ok()) =>
@@ -1199,7 +1249,7 @@ pub async fn move_item(
                         dashboard,
                         StatusCode::CONFLICT,
                         html! {
-                            p role="alert" { "This item no longer exists. The move was not saved." }
+                            p role="alert" { "This item no longer exists or cannot be read. The move was not saved." }
                             h2 { "Submitted move" }
                             input type="hidden" name="hash" value=[form.hash.as_deref()];
                             a.btn.secondary href="/tree" { "Back to tree" }
@@ -1251,7 +1301,7 @@ pub async fn delete(
             };
             let (item, hash) = load(s,id)?;
             let ids = affected(index,id,if form.mode == "subtree" {DeleteMode::Subtree} else {DeleteMode::Reparent});
-            let draft = html! { form.card method="post" action={"/items/" (id) "/delete"} {
+            let draft = html! { form.card data-unsaved method="post" action={"/items/" (id) "/delete"} {
                 (layout::version_fields(&user,hash)) input type="hidden" name="versions" value=(digest(index,&ids));
                 p { "Submitted deletion: " (&form.mode) } div.children { "Affected items:" (links(index,&ids)) }
                 button.danger name="mode" value=(&form.mode) { @if issue.0 == StatusCode::CONFLICT { "Apply to current version" } @else { "Delete" } }
@@ -1269,10 +1319,26 @@ mod activity_tests {
     async fn item_timeline_counts_label_events() {
         let browser = crate::app::dashboard_forms::Browser::new().await;
         let id = id("01M9SY6DNVZS8JAG15ZS5YMNRZ").unwrap();
-        ops::set_labels(&browser.store, &id, &["tested".into()], &[], Expect::Any, "fixture").unwrap();
+        ops::set_labels(
+            &browser.store,
+            &id,
+            &["tested".into()],
+            &[],
+            Expect::Any,
+            "fixture",
+        )
+        .unwrap();
         let doc = browser.get(&format!("/items/{id}")).await;
-        assert_eq!(doc.select("[data-activity-count]").text().as_ref(), "Activity · 5");
-        assert!(doc.select("[data-activity-list] li").first().select("a[href='/labels/tested']").exists());
+        assert_eq!(
+            doc.select("[data-activity-count]").text().as_ref(),
+            "Activity · 5"
+        );
+        assert!(
+            doc.select("[data-activity-list] li")
+                .first()
+                .select("a[href='/labels/tested']")
+                .exists()
+        );
     }
 }
 
@@ -1313,11 +1379,13 @@ pub async fn note_form(
 ) -> Result<Response, PageError> {
     let id = id(&raw)?;
     let dashboard = state.dashboard();
-    state.blocking(move |store, _| {
-        let current = load(store, id)?;
-        current.0.resource(&rid).ok_or(PageError::NotFound)?;
-        Ok(note_page(&user, dashboard, id, &rid, Some(&current), None))
-    }).await
+    state
+        .blocking(move |store, _| {
+            let current = load(store, id)?;
+            current.0.resource(&rid).ok_or(PageError::NotFound)?;
+            Ok(note_page(&user, dashboard, id, &rid, Some(&current), None))
+        })
+        .await
 }
 
 /// Submitted fields for resource note.
@@ -1329,30 +1397,47 @@ pub struct NoteForm {
     pub escaped_text: bool,
 }
 
-fn note_page(user: &SignedIn, dashboard: layout::Dashboard, id: ItemId, rid: &str,
-             snapshot: Option<&(Item, Hash)>, rejected: Option<(&NoteForm, &Issue)>) -> Response {
+fn note_page(
+    user: &SignedIn,
+    dashboard: layout::Dashboard,
+    id: ItemId,
+    rid: &str,
+    snapshot: Option<&(Item, Hash)>,
+    rejected: Option<(&NoteForm, &Issue)>,
+) -> Response {
     let resource = snapshot.and_then(|(item, _)| item.resource(rid));
     let note = resource.and_then(|r| r.note.as_deref()).unwrap_or_default();
-    let (text, escaped) = rejected.map_or_else(|| field_text(note, false), |(f, _)| field_text(&f.text, f.escaped_text));
+    let (text, escaped) = rejected.map_or_else(
+        || field_text(note, false),
+        |(f, _)| field_text(&f.text, f.escaped_text),
+    );
     let status = rejected.map_or(StatusCode::OK, |(_, i)| i.0);
-    let title = snapshot.map_or("Resource note", |(i,_)| &i.title);
+    let title = snapshot.map_or("Resource note", |(i, _)| &i.title);
     let back = format!("/items/{id}#resource-{rid}");
-    page(true, layout::Tab::Tree, title, user, dashboard, status, html! {
-        section.card {
-            @if let Some(resource) = resource { h2 { (resource.title.as_ref().unwrap_or(&resource.url)) } }
-            @else { p { "The current item or resource is unavailable" } }
-            @if let Some((_, issue)) = rejected { p.errors role="alert" { (&issue.1) } }
-            form.item-editor data-draft data-unsaved[rejected.is_some()] method="post" action={"/items/" (id) "/resources/" (rid) "/note"} {
-                @if let Some((_,hash)) = snapshot && resource.is_some() { (history_key(&hash.to_string())) (layout::version_fields(user,*hash)) }
-                @else { (layout::csrf_field(user)) }
-                @if escaped { input type="hidden" name="escaped_text" value="true"; span { (r"Use \0 for NUL and \\ for a backslash.") } }
-                (layout::editor_field(&layout::EditorField {name:"text", value:&text, label:"Resource note", preview:true, item:Some(&id), rows:8}))
-                div.editor-buttons { button disabled[resource.is_none()] { @if status == StatusCode::CONFLICT { "Apply to current version" } @else { "Save" } }
-                    a.btn.secondary data-cancel href=(back) { "Cancel" } }
+    page(
+        true,
+        layout::Tab::Tree,
+        title,
+        user,
+        dashboard,
+        status,
+        html! {
+            section.card {
+                @if let Some(resource) = resource { h2 { (resource.title.as_ref().unwrap_or(&resource.url)) } }
+                @else { p { "The current item or resource is unavailable" } }
+                @if let Some((_, issue)) = rejected { p.errors role="alert" { (&issue.1) } }
+                form.item-editor data-draft data-unsaved[rejected.is_some()] method="post" action={"/items/" (id) "/resources/" (rid) "/note"} {
+                    @if let Some((_,hash)) = snapshot && resource.is_some() { (history_key(&hash.to_string())) (layout::version_fields(user,*hash)) }
+                    @else { (layout::csrf_field(user)) }
+                    @if escaped { input type="hidden" name="escaped_text" value="true"; span { (r"Use \0 for NUL and \\ for a backslash.") } }
+                    (layout::editor_field(&layout::EditorField {name:"text", value:&text, label:"Resource note", preview:true, item:Some(&id), rows:8}))
+                    div.editor-buttons { button disabled[resource.is_none()] { @if status == StatusCode::CONFLICT { "Apply to current version" } @else { "Save" } }
+                        a.btn.secondary data-cancel href=(back) { "Cancel" } }
+                }
+                @if status == StatusCode::CONFLICT && resource.is_some() { h2 { "Current text" } pre { "\n" (field_text(note, false).0) } }
             }
-            @if status == StatusCode::CONFLICT && resource.is_some() { h2 { "Current text" } pre { "\n" (field_text(note, false).0) } }
-        }
-    })
+        },
+    )
 }
 
 /// Resource note page.
@@ -1364,31 +1449,60 @@ pub async fn set_note(
 ) -> Result<Response, PageError> {
     let id = id(&raw)?;
     let dashboard = state.dashboard();
-    state.blocking(move |store, _| {
-        let comparison = || match load(store,id) {
-            Ok(snapshot) => Ok(Some(snapshot)),
-            Err(e) if unavailable(&e) => Ok(None),
-            Err(e) => Err(e),
-        };
-        let mut snapshot = comparison()?;
-        let change = || -> Result<Option<(Hash, String)>, Issue> {
-            let hash: Hash = form.hash.parse().map_err(|_| Issue::invalid("invalid item version"))?;
-            let (item, _) = snapshot.as_ref().filter(|(_,current)| *current == hash).ok_or_else(Issue::stale)?;
-            let resource = item.resource(&rid).ok_or_else(|| Issue::invalid("unknown resource"))?;
-            let text = layout::submitted_text(&form.text, form.escaped_text).map_err(Issue::invalid)?;
-            Ok((text != lf(resource.note.as_deref().unwrap_or_default())).then_some((hash,text)))
-        };
-        let saved = || Redirect::to(&format!("/items/{id}#resource-{rid}")).into_response();
-        let issue = match change() {
-            Ok(None) => return Ok(saved()),
-            Ok(Some((hash,text))) => match ops::set_resource_note(store, &id, &rid, (!text.is_empty()).then_some(text), Expect::Hash(hash), &user.actor) {
-                Ok(_) => return Ok(saved()),
-                Err(e) => { snapshot = comparison()?; Issue::op(e)? }
-            },
-            Err(issue) => issue,
-        };
-        Ok(note_page(&user, dashboard, id, &rid, snapshot.as_ref(), Some((&form, &issue))))
-    }).await
+    state
+        .blocking(move |store, _| {
+            let comparison = || match load(store, id) {
+                Ok(snapshot) => Ok(Some(snapshot)),
+                Err(e) if unavailable(&e) => Ok(None),
+                Err(e) => Err(e),
+            };
+            let mut snapshot = comparison()?;
+            let change = || -> Result<Option<(Hash, String)>, Issue> {
+                let hash: Hash = form
+                    .hash
+                    .parse()
+                    .map_err(|_| Issue::invalid("invalid item version"))?;
+                let (item, _) = snapshot
+                    .as_ref()
+                    .filter(|(_, current)| *current == hash)
+                    .ok_or_else(Issue::stale)?;
+                let resource = item
+                    .resource(&rid)
+                    .ok_or_else(|| Issue::invalid("unknown resource"))?;
+                let text = layout::submitted_text(&form.text, form.escaped_text)
+                    .map_err(Issue::invalid)?;
+                Ok((text != lf(resource.note.as_deref().unwrap_or_default()))
+                    .then_some((hash, text)))
+            };
+            let saved = || Redirect::to(&format!("/items/{id}#resource-{rid}")).into_response();
+            let issue = match change() {
+                Ok(None) => return Ok(saved()),
+                Ok(Some((hash, text))) => match ops::set_resource_note(
+                    store,
+                    &id,
+                    &rid,
+                    (!text.is_empty()).then_some(text),
+                    Expect::Hash(hash),
+                    &user.actor,
+                ) {
+                    Ok(_) => return Ok(saved()),
+                    Err(e) => {
+                        snapshot = comparison()?;
+                        Issue::op(e)?
+                    }
+                },
+                Err(issue) => issue,
+            };
+            Ok(note_page(
+                &user,
+                dashboard,
+                id,
+                &rid,
+                snapshot.as_ref(),
+                Some((&form, &issue)),
+            ))
+        })
+        .await
 }
 
 #[cfg(test)]
@@ -1401,7 +1515,12 @@ mod tests {
         let b = Browser::new().await;
         let path = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/resources/r8c1dn/note";
         for (method, code) in [("GET", 303), ("POST", 401)] {
-            let request = Request::builder().method(method).uri(path).header("host", "localhost").body(Body::empty()).unwrap();
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("host", "localhost")
+                .body(Body::empty())
+                .unwrap();
             assert_eq!(b.app.clone().oneshot(request).await.unwrap().status(), code);
         }
         let doc = b.get(path).await;
