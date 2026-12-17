@@ -229,15 +229,10 @@ fn check_restore_schema(
                 reason: e.to_string(),
             })?
             .schema;
-        // The working marker may be absent or damaged. Leave its final admission
-        // to the store; preflight must not prevent repairing it with a valid copy.
-        if let Some(prior) = live.and_then(|b| StoreConfig::parse(b).ok())
-            && to < prior.schema
+        if let Some(from) = live.and_then(declared_schema)
+            && to < from
         {
-            return Err(StoreError::SchemaDown {
-                from: prior.schema,
-                to,
-            });
+            return Err(StoreError::SchemaDown { from, to });
         }
         to
     } else if required > MIN_SCHEMA {
@@ -249,6 +244,17 @@ fn check_restore_schema(
         return Err(StoreError::NeedsSchema { path: path.clone() });
     }
     Ok(())
+}
+
+// Like the store's locked check, read just the declaration from the observed
+// bytes. Invalid or missing config fields elsewhere do not erase a readable schema.
+fn declared_schema(bytes: &[u8]) -> Option<u32> {
+    #[derive(Deserialize)]
+    struct Header {
+        schema: u32,
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    Some(toml::from_slice::<Header>(bytes).ok()?.schema)
 }
 
 #[derive(Serialize, Deserialize)]
