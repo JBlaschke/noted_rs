@@ -93,7 +93,7 @@ pub async fn list(
             @for entry in index.todos(&filter).iter().filter_map(|id|index.get(id)) {
                 article.card.todo-preview data-item=(entry.id) {
                     (summary(&index, entry, &config, None, false))
-                    @if let Some(todo) = &entry.todo && todo.state == TodoState::Open && let Some(stage) = &todo.current_stage {
+                    @if let Some(todo) = &entry.todo && todo.state == TodoState::Open && todo.waits_for.is_empty() && let Some(stage) = &todo.current_stage {
                         form data-advance-form method="post" action={"/items/" (entry.id) "/advance"} {
                             (layout::version_fields(&user,entry.hash)) input type="hidden" name="next" value=(uri);
                             button.small.secondary title=(stage) { "✓ " (stage) }
@@ -142,8 +142,8 @@ pub(super) fn summary(
         div.todo-meta {
             @if let Some(state) = layout::work_state(entry) && (!board || state != WorkState::NotStarted) { (layout::state_badge(state)) }
             (layout::progress(entry.progress))
-            @if let Some(stage) = &todo.current_stage { span { (stage) } }
-            @else if !todo.waits_for.is_empty() { span { "waiting for " (todo.waits_for.join(", ")) } }
+            @if !todo.waits_for.is_empty() { span { "waiting for " (todo.waits_for.join(", ")) } }
+            @else if let Some(stage) = &todo.current_stage { span { (stage) } }
         }
         div.todo-meta {
             @if let Some(parent) = entry.parent.and_then(|id|index.get(&id)) { a href={"/items/" (parent.id)} { (&parent.title) } }

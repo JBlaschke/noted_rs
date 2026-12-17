@@ -15,7 +15,7 @@ use axum::{
 };
 use maud::{Html, html};
 use noted_core::{
-    Column, DocPath, Expect, Hash, Index, ItemId, Store, StoreError, TodoFilter, TodoState,
+    Column, DocPath, Entry, Expect, Hash, Index, ItemId, Store, StoreError, TodoFilter, TodoState,
     TodoView,
     config::StoreConfig,
     limits::BOARD_COLUMN_CARDS,
@@ -47,19 +47,6 @@ pub async fn board(
     render_board(&state, &user, &uri, query, None).await
 }
 
-// Column names, definitions and the form version must all come from the same bytes.
-fn marker(store: &Store) -> Result<(StoreConfig, Hash), StoreError> {
-    let path = DocPath::config();
-    let (bytes, hash) = store
-        .read(&path)?
-        .ok_or_else(|| StoreError::NotAStore(store.dir().into()))?;
-    let config = StoreConfig::parse(&bytes).map_err(|e| StoreError::Invalid {
-        path,
-        reason: e.to_string(),
-    })?;
-    Ok((config, hash))
-}
-
 struct BoardError<'a> {
     status: StatusCode,
     message: String,
@@ -74,7 +61,7 @@ async fn render_board(
     error: Option<BoardError<'_>>,
 ) -> Result<Response, PageError> {
     let index = state.index().await?;
-    let (config, hash) = state.blocking(|store, _| marker(store)).await?;
+    let (config, hash) = state.blocking(|store, _| ops::load_config(store)).await?;
     let next = clean_path(uri, &[]);
     let page = BoardPage {
         index: &index,
@@ -125,28 +112,30 @@ async fn render_board(
     }
     let status = error.as_ref().map_or(StatusCode::OK, |e| e.status);
     let content = html! {
-        div data-move-message role="status" { @if let Some(err) = &error { p { (&err.message) } } (receipt) }
+        div data-move-message role="status" {
+            @if let Some(err) = &error { p role="alert" { (&err.message) } }
+            (receipt)
+        }
         div data-live="board-controls" {
-        form method="get" action="/board" { (todos::filter_fields(&index,&filter))
-            @if let Some(parent)=parent { input type="hidden" name="parent" value=(parent.id); }
-            button { "Filter" }
-        }
-        @if let Some(parent)=parent {
-            @let params = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()).filter(|(k,_)| k!="parent");
-            @let rest = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(params).finish();
-            p { "Subtree: " (layout::item_ref(&index,parent)) " · " a href={"/board?" (rest)} { "Clear subtree" } }
-        }
-        (page.column_controls(error.as_ref().and_then(|e|e.columns)))
-        @if config.board.columns.is_empty() || setup {
-            form method="post" action="/board/init" {
-                (layout::version_fields(user,hash))
-                @if config.board.columns.is_empty() {
-                    p { "This board has no columns yet" }
-                    p { "Adds the columns todo, doing, blocked and done and puts each todo in the column of its state." }
-                    button { "Set up the board" }
-                } @else { button { "Place unsorted todos by their state" } }
+            form method="get" action="/board" {
+                (todos::filter_fields(&index, &filter))
+                @if let Some(parent) = parent { input type="hidden" name="parent" value=(parent.id); }
+                button { "Filter" }
             }
-        }
+            @if let Some(parent) = parent {
+                p { "Subtree: " (layout::item_ref(&index, parent)) " · " a href=(clean_path(uri, &["parent"])) { "Clear subtree" } }
+            }
+            (page.column_controls(error.as_ref().and_then(|e| e.columns)))
+            @if config.board.columns.is_empty() || setup {
+                form method="post" action="/board/init" {
+                    (layout::version_fields(user, hash))
+                    @if config.board.columns.is_empty() {
+                        p { "This board has no columns yet" }
+                        p { "Adds the columns todo, doing, blocked and done and puts each todo in the column of its state." }
+                        button { "Set up the board" }
+                    } @else { button { "Place unsorted todos by their state" } }
+                }
+            }
         }
         div.board-columns data-live="board" data-board { @for column in &board.columns {
             @if column.label.is_some() || !column.open.is_empty() || !column.closed.is_empty() { (page.column(column)) }
@@ -224,7 +213,11 @@ impl BoardPage<'_> {
     fn column(&self, c: &Column) -> Html {
         let label = c.label.as_deref().unwrap_or_default();
         html! { details.board-column open[!c.open.is_empty()] {
-            summary { @if let Some(label) = &c.label { (layout::linked_label(label,self.config.labels.get(label))) } @else { "Unsorted" } span.column-count { (c.open.len()) } }
+            summary {
+                @if let Some(label) = &c.label { (layout::linked_label(label, self.config.labels.get(label))) }
+                @else { "Unsorted" }
+                " " span.column-count aria-label={(c.open.len()) " open cards"} { (c.open.len()) }
+            }
             div.column-body data-column=(label) { (self.half(c,&c.open,false)) }
             @if !c.closed.is_empty() { details data-closed=(label) {
                 summary { "Closed (" (c.closed.len()) ")" }
@@ -238,24 +231,10 @@ impl BoardPage<'_> {
         html! {
             @for (i,id) in cards.iter().take(BOARD_COLUMN_CARDS).enumerate() {
                 @if let Some(entry) = self.index.get(id) {
-                    article.card.todo-preview data-card=(id) data-hash=(entry.hash) {
+                    article.card.todo-preview data-card=(id) data-hash=(entry.hash) aria-label=(&entry.title) {
                         (todos::summary(self.index,entry,self.config,label,true))
-                        details data-protect-open { summary { "Move to" }
-                            form method="post" action={"/items/" (id) "/card"} data-card-form {
-                                (self.card_fields(entry.hash)) input type="hidden" name="slot" value="top";
-                                @for dest in std::iter::once(None).chain(self.config.board.columns.iter().map(|s|Some(s.as_str()))) {
-                                    @if dest != label { button.secondary name="column" value=(dest.unwrap_or_default()) { (dest.unwrap_or("Unsorted")) } }
-                                }
-                            }
-                            @if !closed {
-                                @for (anchor,slot,caption) in [(i.checked_sub(1).and_then(|p|cards.get(p)),"before","Up"),(cards.get(i+1),"after","Down")] {
-                                    @if let Some(anchor) = anchor { form method="post" action={"/items/" (id) "/card"} {
-                                        (self.card_fields(entry.hash)) input type="hidden" name="column" value=(label.unwrap_or_default());
-                                        input type="hidden" name="anchor" value=(anchor); button.secondary name="slot" value=(slot) { (caption) }
-                                    } }
-                                }
-                            }
-                        }
+                        @let (previous, next) = if closed { (None, None) } else { (cards[..i].last(), cards.get(i+1)) };
+                        (self.move_controls(entry, label, previous, next))
                     }
                 }
             }
@@ -264,6 +243,36 @@ impl BoardPage<'_> {
                 @if let Some(label) = label { a href={"/labels/" (label)} { (more) } } @else { span { (more) } }
             }
         }
+    }
+
+    fn move_controls(
+        &self,
+        entry: &Entry,
+        label: Option<&str>,
+        previous: Option<&ItemId>,
+        next: Option<&ItemId>,
+    ) -> Html {
+        let action = format!("/items/{}/card", entry.id);
+        let fields = self.card_fields(entry.hash);
+        let columns = self.config.board.columns.iter().map(|s| Some(s.as_str()));
+        html! { details data-protect-open {
+            summary { "Move to" }
+            form method="post" action=(&action) data-card-form {
+                (fields) input type="hidden" name="slot" value="top";
+                @for dest in std::iter::once(None).chain(columns).filter(|d| *d != label) {
+                    button.secondary name="column" value=(dest.unwrap_or_default()) { (dest.unwrap_or("Unsorted")) }
+                }
+            }
+            @for (anchor, slot, caption) in [(previous, "before", "Up"), (next, "after", "Down")] {
+                @if let Some(anchor) = anchor {
+                    form method="post" action=(&action) {
+                        (fields) input type="hidden" name="column" value=(label.unwrap_or_default());
+                        input type="hidden" name="anchor" value=(anchor);
+                        button.secondary name="slot" value=(slot) { (caption) }
+                    }
+                }
+            }
+        } }
     }
 
     fn card_fields(&self, hash: Hash) -> Html {
@@ -367,7 +376,7 @@ impl CardForm {
     ) -> Result<CardAnswer, OpError> {
         let hash = shown_hash(&self.hash)?;
         let config_hash = shown_hash(&self.config)?;
-        let (config, current) = marker(store)?;
+        let (config, current) = ops::load_config(store)?;
         if current != config_hash {
             return Err(stale(DocPath::config(), current));
         }
@@ -555,7 +564,7 @@ pub async fn columns(
     let result = state
         .blocking(move |store, _| {
             let hash = shown_hash(&form.hash)?;
-            let (config, current) = marker(store)?;
+            let (config, current) = ops::load_config(store)?;
             if hash != current {
                 return Err(stale(DocPath::config(), current));
             }
@@ -566,7 +575,7 @@ pub async fn columns(
                 let i = columns
                     .iter()
                     .position(|c| c == &form.column)
-                    .ok_or_else(|| OpError::NotAColumn(form.column))?;
+                    .ok_or(OpError::NotAColumn(form.column))?;
                 match form.action.as_str() {
                     "left" if i > 0 => columns.swap(i, i - 1),
                     "right" if i + 1 < columns.len() => columns.swap(i, i + 1),

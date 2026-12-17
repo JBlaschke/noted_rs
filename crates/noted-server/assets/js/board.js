@@ -7,7 +7,45 @@
   const storageKey = 'noted.board.closed';
   let dragged, pressedControl, busy = false;
 
+  function findCard(id) {
+    return main.querySelector(`[data-card="${CSS.escape(id)}"]`);
+  }
+
+  function showReceipt(action, fields, text) {
+    message.textContent = text;
+    const undo = document.createElement('form');
+    undo.method = 'post';
+    undo.action = action;
+    for (const [name, value] of Object.entries(fields)) {
+      const input = document.createElement('input');
+      input.type = 'hidden'; input.name = name; input.value = value; undo.append(input);
+    }
+    const button = document.createElement('button');
+    button.textContent = 'Undo'; undo.append(button); message.append(undo);
+  }
+
+  // Keep a receipt with this history entry on reload, without triggering navigation
+  // (the shared live updater stops refreshing once navigation begins).
+  function remember(receipt) {
+    if (window.navigation?.currentEntry) {
+      navigation.updateCurrentEntry({state: {...navigation.currentEntry.getState(), boardReceipt: receipt}});
+    }
+  }
+
+  const saved = window.navigation?.currentEntry?.getState()?.boardReceipt;
+  if (saved) {
+    const card = findCard(saved.id);
+    if (card?.dataset.hash === saved.hash) {
+      const form = card.querySelector('[data-card-form]');
+      showReceipt(form.action, {csrf: form.elements.csrf.value, config: form.elements.config.value,
+        next: form.elements.next.value, hash: saved.hash, column: saved.from, rank: saved.was, slot: 'rank'}, saved.text);
+    } else {
+      message.textContent = `${saved.text}; it has changed since`;
+    }
+  }
+
   function restore() {
+    if (!dragged?.isConnected) dragged = null;
     for (const card of main.querySelectorAll('[data-board] [data-card]')) card.draggable = pointer.matches;
     try {
       const open = new Set(JSON.parse(sessionStorage.getItem(storageKey) || '[]'));
@@ -17,6 +55,14 @@
   restore();
   pointer.addEventListener('change', restore);
   main.addEventListener('noted:refreshed', restore);
+  main.addEventListener('noted:refreshed', () => {
+    const undo = message.querySelector('form');
+    if (!undo || busy) return;
+    const card = findCard(new URL(undo.action).pathname.split('/')[2]);
+    if (card && card.dataset.hash !== undo.elements.hash.value) {
+      undo.remove(); message.append('; it has changed since');
+    }
+  });
   main.addEventListener('toggle', ({target}) => {
     if (!target.matches('[data-closed]')) return;
     try {
@@ -83,7 +129,7 @@
     event.preventDefault();
     if (busy) return;
     const id = new URL(form.action).pathname.split('/')[2];
-    const card = main.querySelector(`[data-card="${CSS.escape(id)}"]`);
+    const card = findCard(id);
     void submit(form.action, new URLSearchParams(new FormData(form)), card);
   });
 
@@ -91,34 +137,23 @@
     busy = true;
     card?.setAttribute('aria-busy', 'true');
     const id = new URL(action).pathname.split('/')[2];
-    const title = card?.querySelector(`a[href="/items/${CSS.escape(id)}"]`)?.textContent || id;
+    const title = card?.getAttribute('aria-label') || id;
     try {
       const response = await fetch(action, {method: 'POST', body, headers: {Accept: 'application/json'}});
       if (!response.ok) {
         const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-        const reason = page.querySelector('[data-move-message]')?.textContent;
+        const reason = page.querySelector('[data-move-message]')?.textContent || (response.status === 503 && 'board kept changing; retry the move');
         message.textContent = ['The card was not moved', response.status === 409 && 'it changed elsewhere', reason].filter(Boolean).join(' — ');
         return;
       }
       const answer = await response.json();
       if (card) card.dataset.hash = answer.hash;
       place?.();
-      const receipt = {moved: id, hash: answer.hash, from: answer.from || '', was: answer.was || ''};
-      const url = new URL(location.href);
-      for (const [name, value] of Object.entries(receipt)) url.searchParams.set(name, value);
-      history.replaceState(history.state, '', url);
-      message.textContent = `Moved ${title} to ${answer.column || 'Unsorted'}`;
-      const undo = document.createElement('form');
-      undo.method = 'post';
-      undo.action = action;
-      const fields = {csrf: body.get('csrf'), next: body.get('next'), config: body.get('config'),
-        hash: answer.hash, column: receipt.from, rank: receipt.was, slot: 'rank'};
-      for (const [name, value] of Object.entries(fields)) {
-        const input = document.createElement('input');
-        input.type = 'hidden'; input.name = name; input.value = value; undo.append(input);
-      }
-      const button = document.createElement('button');
-      button.textContent = 'Undo'; undo.append(button); message.append(undo);
+      const text = `Moved ${title} to ${answer.column || 'Unsorted'}`;
+      const from = answer.from || '', was = answer.was || '';
+      showReceipt(action, {csrf: body.get('csrf'), next: body.get('next'), config: body.get('config'),
+        hash: answer.hash, column: from, rank: was, slot: 'rank'}, text);
+      remember({id, hash: answer.hash, from, was, text});
     } catch {
       message.textContent = 'The card was not moved — reload to check its position';
     } finally {
