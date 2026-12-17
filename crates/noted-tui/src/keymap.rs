@@ -587,7 +587,12 @@ pub(crate) fn visible_in_help(state: &crate::State, binding: &Binding) -> bool {
     let sync_view = state.view == ViewId::Sync
         || (state.view == ViewId::Help
             && state.back.last().is_some_and(|d| d.view == ViewId::Sync));
-    if sync_view && matches!(binding.action, Action::Open | Action::Restore) {
+    if sync_view
+        && matches!(
+            binding.action,
+            Action::Open | Action::Restore | Action::Delete
+        )
+    {
         return state.sync.can_act_on_selection();
     }
     !(binding.action == Action::SyncNow && state.shared.sync == crate::app::SyncIndicator::NoRemote)

@@ -885,8 +885,23 @@ fn child_todo_and_cancel_use_the_observed_tree_selection() {
     assert!(state.prompt.is_none());
     assert_eq!(store.head_seq(), seq);
     assert!(update(&mut state, key(KeyCode::Char('c'))).is_empty());
+    // Another writer cancels the todo while the original confirmation is on screen.
+    ops::set_cancelled(&store, &id, true, Expect::Hash(hash), "other").unwrap();
+    drive(
+        &mut state,
+        &store,
+        [Msg::Reloaded(Box::new(snapshot(&store).unwrap()))],
+    );
     let effects = update(&mut state, key(KeyCode::Char('y')));
     assert!(
         matches!(effects.as_slice(), [Effect::Op { owner: ViewId::Tree, request }] if **request == OpRequest::SetCancelled { id, expect: Expect::Hash(hash), cancelled: true })
+    );
+    let current = state.shared.index.get(&id).unwrap().hash;
+    assert_ne!(hash, current);
+    assert!(update(&mut state, key(KeyCode::Char('c'))).is_empty());
+    assert!(state.prompt.as_ref().unwrap().title.starts_with("reopen "));
+    let effects = update(&mut state, key(KeyCode::Char('y')));
+    assert!(
+        matches!(effects.as_slice(), [Effect::Op { owner: ViewId::Tree, request }] if **request == OpRequest::SetCancelled { id, expect: Expect::Hash(current), cancelled: false })
     );
 }

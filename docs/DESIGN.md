@@ -6400,7 +6400,13 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     Outside WP-111b’s own snapshot prefixes, it updates only the closed hint row (and that row’s styled cells) of the existing empty, Tree, Item, Todos,
     Sync and Search frames when the contextual entries or width require it. Outside Search
     the suffix uses `:`; Search retains `Ctrl-P commands · F1 help`. Snapshot names, view
-    bodies, status rows and scripted store checks stay the same.
+    bodies, status rows and scripted store checks stay the same. In `architecture.rs`,
+    `view_hints_are_bound_and_survive_messages` keeps its bound-key and message checks with
+    the new suffix. The skeleton test `skeleton_views_offer_their_bound_actions_and_draw_without_effects`
+    now checks the bound actions each view offers in context, with `Palette` left out, and
+    keeps the placeholder checks. In `search_help.rs`, `generated_help_snapshots_cover_every_binding`
+    includes Board and Workflows and still checks every key and help text. Help scrolls by
+    physical rows and `narrow_help_wraps_and_scrolls_through_the_last_binding` checks both ends.
   * WP-112, wave 7: `tests/board.rs` (columns by label, no card button, the moves);
     `tests/todos.rs` where `/todos` gains the advance form. The lines of the opt-in
     `tests/browser.mjs` that use the advance form on `/board` (252–255, 284–301 and 489) move

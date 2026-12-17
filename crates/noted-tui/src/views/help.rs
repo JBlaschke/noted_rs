@@ -3,7 +3,6 @@
 //! `handle` and `draw` follow the rules at the top of `crate::app`.
 
 use crate::widgets::panel::Panel;
-use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -30,17 +29,18 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         Msg::Resize { .. } if state.view == ViewId::Help => {
             state.help.scroll = state.help.scroll.min(last_offset(state));
         }
-        Msg::Key(key) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => {
+        Msg::Key(key) => {
+            let action = keymap::action(ViewId::Help, *key)?;
             let page = usize::from(Panel::inner(crate::app::body_area(state)).height.max(1));
             let last = last_offset(state);
             let scroll = state.help.scroll.min(last);
-            state.help.scroll = match key.code {
-                KeyCode::Up => scroll.saturating_sub(1),
-                KeyCode::Down => (scroll + 1).min(last),
-                KeyCode::PageUp => scroll.saturating_sub(page),
-                KeyCode::PageDown => (scroll + page).min(last),
-                KeyCode::Home => 0,
-                KeyCode::End => last,
+            state.help.scroll = match action {
+                keymap::Action::Up => scroll.saturating_sub(1),
+                keymap::Action::Down => (scroll + 1).min(last),
+                keymap::Action::PageUp => scroll.saturating_sub(page),
+                keymap::Action::PageDown => (scroll + page).min(last),
+                keymap::Action::First => 0,
+                keymap::Action::Last => last,
                 _ => return None,
             };
             return Some(vec![]);

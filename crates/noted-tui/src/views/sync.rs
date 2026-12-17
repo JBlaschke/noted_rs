@@ -3,7 +3,7 @@
 use crate::widgets::panel::Panel;
 use std::time::Duration;
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use jiff::Timestamp;
 use noted_core::limits::AUTO_SYNC_IDLE;
 use noted_sync::{ParkedContent, SyncStatus};
@@ -269,6 +269,9 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
 }
 
 fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
+    if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
+        return None;
+    }
     let area = Panel::inner(crate::app::body_area(state));
     let width = area.width;
     let body_height = usize::from(area.height.max(1));

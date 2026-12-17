@@ -262,11 +262,9 @@ fn generated_help_snapshots_cover_every_binding() {
                     line.trim()
                         .trim_matches('│')
                         .trim()
-                        .rsplit_once(": ")
-                        .is_some_and(|(keys, help)| {
-                            help == binding.help
-                                && keys.split_whitespace().any(|shown| shown == key)
-                        })
+                        .strip_suffix(binding.help)
+                        .and_then(|prefix| prefix.strip_suffix(": "))
+                        .is_some_and(|keys| keys.split_whitespace().any(|shown| shown == key))
                 }),
                 "missing {key}: {}",
                 binding.help
