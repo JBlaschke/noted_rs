@@ -715,10 +715,16 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
   // ---- pointer and touch
   t.mouseTo = async (x, y) => send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y});
   t.click = async (expression, {reveal = true, double = false} = {}) => {
-    if (reveal) await t.reveal(expression);
-    const {x, y, ok, hit, rect} = await t.point(expression);
-    assert.ok(ok, `click on ${expression.slice(0, 100)}: covered by ${hit} (target at ${rect}, scrollY ${await t.js('scrollY')}, viewport ${t.width}x${t.height})`);
-    await t.pointerAt(x, y, double ? 2 : 1);
+    // The target is brought into view and must be what the pointer hits; a layout that is still settling gets a bounded number of frames.
+    let p;
+    for (let attempt = 0; attempt < 8; ++attempt) {
+      if (reveal) await t.reveal(expression);
+      p = await t.point(expression);
+      if (p.ok) break;
+      await t.frames();
+    }
+    assert.ok(p.ok, `click on ${expression.slice(60, 260)}: covered by ${p.hit} (target at ${p.rect}, main ${await t.js(`(() => { const m = document.querySelector('main'); return [m.scrollTop, m.scrollHeight, m.clientHeight].join('/'); })()`)}, viewport ${t.width}x${t.height})`);
+    await t.pointerAt(p.x, p.y, double ? 2 : 1);
   };
   t.pointerAt = async (x, y, count = 1) => {
     if (t.touch) {
@@ -1829,6 +1835,301 @@ await check('board.move-to-live-update-and-stale-form', async () => {
   await boardTab(a);
   const final = await columnOf(a, T4);
   await moveTo(a, T4, home).catch(() => {});
+  bad.done();
+});
+
+// ================================================================ the item page
+const rowOf = id => q(`[data-stage-row="${id}"]`);
+const quickBox = id => `${rowOf(id)}.querySelector('[data-stage-summary] button[role=checkbox]')`;
+const optionsOf = id => `${rowOf(id)}.querySelector('[data-stage-controls]')`;
+const optionsSummary = id => `${optionsOf(id)}.querySelector(':scope > summary')`;
+const renameField = id => `${optionsOf(id)}.querySelector('form input[name=text]')`;
+const statusSelect = id => `${optionsOf(id)}.querySelector('form[data-stage-form] select[name=status]')`;
+const setStatusButton = id => `${optionsOf(id)}.querySelector('form[data-stage-form] button:not([role])')`;
+const buttonIn = (root, name, value) => `[...${root}.querySelectorAll('button')].find(b => b.name === ${j(name)} && b.value === ${j(value)})`;
+const messageText = t => t.js(`${q('[data-message]')}?.textContent.trim() ?? ''`);
+const ticked = (t, id) => t.js(`${quickBox(id)}?.getAttribute('aria-checked')`);
+const trackerLabel = (t, id) => t.js(`${q('[data-tracker]')}?.querySelector('a[href*="stage=${id}"]')?.getAttribute('aria-label') ?? null`);
+const revisionOf = (t, root) => t.js(`[...${root}.querySelectorAll('input[name^=revision-]')].map(i => i.name).join(',')`);
+const comparison = q('[data-comparison]');
+const itemUrl = id => `/items/${id}`;
+
+async function openStageOptions(t, id) {
+  // The entry of next_stage starts open and the others closed; a closed entry is opened by its name.
+  if (!(await t.js(`${rowOf(id)}.open`))) {
+    await t.click(`${rowOf(id)}.querySelector('[data-stage-summary] strong')`);
+    await t.until(`${rowOf(id)}.open`, `the entry of ${id} opened`);
+  }
+  await t.click(optionsSummary(id));
+  await t.until(`${optionsOf(id)}.open`, `Options of ${id} opened`);
+}
+async function typeDraft(t, id, text) {
+  await t.click(renameField(id));
+  await t.key('End');
+  await t.type(text);
+  await t.until(`${renameField(id)}.value.endsWith(${j(text)})`, 'the draft is in the Name field');
+}
+// A checkbox is ticked by a real click or by the keyboard (Space) with the focus reached by Tab.
+async function tick(t, id, {keyboard = false} = {}) {
+  if (keyboard) { await t.tabTo(quickBox(id)); await t.key(' '); } else await t.click(quickBox(id));
+}
+// A select takes its value from the keyboard: focus by Tab, then the option's label typed.
+async function choose(t, select, label) {
+  await t.tabTo(select);
+  await t.type(label);
+  await t.until(`${select}.selectedOptions[0]?.textContent.trim() === ${j(label)}`, `the option "${label}"`);
+}
+async function itemTabs(label, {width = 1280, touch = false, script = true} = {}) {
+  const a = await openTab({origin: origins.item, width, touch, script, label: `${label} A`});
+  const b = await openTab({origin: origins.item, width: 1280, label: `${label} B`});
+  return {a, b};
+}
+
+for (const [width, touch] of [[1280, false], [390, true]]) {
+  await check(`item.options-draft.tick-elsewhere.${width}px.${variant(touch)}`, async () => {
+    const {a, b} = await itemTabs('elsewhere', {width, touch});
+    await a.go(itemUrl(T1)); await b.go(itemUrl(T1));
+    await openStageOptions(a, 's20002');
+    await typeDraft(a, 's20002', ' draft-text');
+    const hashName = await revisionOf(a, optionsOf('s20002'));
+    const before = await ticked(a, 's20001');
+    const labelBefore = await trackerLabel(a, 's20001');
+    await tick(b, 's20001');
+    await eventually(async () => (await ticked(b, 's20001')) !== before, 'tab B shows its own tick').catch(() => {});
+    const bad = collect();
+    await a.until(`${quickBox('s20001')}.getAttribute('aria-checked') !== ${j(before)}`, 'the summary of the ticked stage follows live').catch(() => {});
+    bad.ok((await ticked(a, 's20001')) !== before, `the summary's checkbox follows (was ${before}, is ${await ticked(a, 's20001')})`);
+    bad.ok((await trackerLabel(a, 's20001')) !== labelBefore, `the tracker follows (was ${labelBefore}, is ${await trackerLabel(a, 's20001')})`);
+    bad.ok(await a.js(`${optionsOf('s20002')}.open`), 'the open Options stays open');
+    bad.ok((await a.js(`${renameField('s20002')}.value`)).endsWith('draft-text'), 'the open form keeps its text');
+    bad.eq(await revisionOf(a, optionsOf('s20002')), hashName, 'the open form keeps the version it was opened with');
+    bad.ok(/changed elsewhere/.test(await messageText(a)), `the status says "changed elsewhere": ${j(await messageText(a))}`);
+    // Submitted, the form gets the 409 of its original hash with the typed text.
+    await a.submitted(() => a.click(buttonIn(optionsOf('s20002'), 'action', 'rename')), 'Save name', 409);
+    bad.ok((await a.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`)).endsWith('draft-text'), 'the 409 page shows the typed text');
+    // Another change elsewhere does not replace this page and the status says so.
+    await tick(b, 's20001');
+    await a.until(`/changed elsewhere/.test(${q('[data-message]')}?.textContent ?? '')`, 'the 409 page says "changed elsewhere"').catch(() => {});
+    bad.ok(await a.js(`!!${q('form[data-unsaved]')}`), 'the 409 page is not replaced');
+    bad.ok((await a.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`)).endsWith('draft-text'), 'the typed text is still shown');
+    bad.ok(/changed elsewhere/.test(await messageText(a)), `the 409 page says "changed elsewhere": ${j(await messageText(a))}`);
+    bad.done();
+  });
+}
+
+for (const [width, touch] of [[1280, false], [390, true]]) {
+  await check(`item.options-draft.tick-in-this-tab.${width}px.${variant(touch)}`, async () => {
+    const t = await openTab({origin: origins.item, width, touch, label: 'acknowledged'});
+    await t.go(itemUrl(T1));
+    await openStageOptions(t, 's20002');
+    await typeDraft(t, 's20002', ' ack-draft');
+    const hashName = await revisionOf(t, optionsOf('s20002'));
+    const before = await ticked(t, 's20001');
+    const labelBefore = await trackerLabel(t, 's20001');
+    const other = await t.js(`${statusSelect('s20001')}?.value`);
+    await tick(t, 's20001');
+    const bad = collect();
+    await t.until(`${quickBox('s20001')}.getAttribute('aria-checked') !== ${j(before)}`, 'the ticked checkbox changes');
+    await t.until(`/open forms kept|saved/.test(${q('[data-message]')}.textContent)`, 'the message says the stage was saved').catch(() => {});
+    bad.ok((await trackerLabel(t, 's20001')) !== labelBefore, 'the tracker follows');
+    bad.ok((await t.js(`${statusSelect('s20001')}?.value`)) !== other, 'the stage form without a draft follows (its status select)');
+    bad.ok(await t.js(`${optionsOf('s20002')}.open`), 'the open form is kept open');
+    bad.ok((await t.js(`${renameField('s20002')}.value`)).endsWith('ack-draft'), 'the open form keeps its text');
+    bad.eq(await revisionOf(t, optionsOf('s20002')), hashName, 'the open form keeps its original version');
+    const message = await messageText(t);
+    bad.ok(/stage saved/.test(message), `the status says the stage was saved: ${j(message)}`);
+    await t.submitted(() => t.click(buttonIn(optionsOf('s20002'), 'action', 'rename')), 'Save name', 409);
+    bad.ok((await t.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`)).endsWith('ack-draft'), 'the form, submitted, gets the 409 of its original hash with its text');
+    bad.done();
+  });
+}
+
+await check('item.second-refusal.return-focuses-the-original-control.next-submission-enhanced', async () => {
+  const {a, b} = await itemTabs('second refusal');
+  await a.go(itemUrl(T1)); await b.go(itemUrl(T1));
+  await a.js(`window.__same = 'kept'`);
+  await openStageOptions(a, 's20002');
+  await choose(a, statusSelect('s20002'), 'Blocked');
+  await tick(b, 's20001');
+  await eventually(async () => (await ticked(a, 's20001')) !== null, 'live').catch(() => {});
+  await a.click(setStatusButton('s20002'));
+  const bad = collect();
+  await a.until(`!!${comparison}`, 'the first refusal opens the comparison');
+  bad.ok(await a.js(`document.activeElement === ${comparison}`), 'the comparison has the focus');
+  bad.eq(await a.js(`window.__same`), 'kept', 'the refusal did not navigate');
+  // A second writer, then Apply: refused again, the same comparison.
+  await tick(b, 's20001');
+  await a.click(`${comparison}.querySelector('form[data-unsaved] button')`);
+  await a.until(`/changed|compare/.test(${q('[data-message]')}.textContent) && !${comparison}.hasAttribute('aria-busy')`, 'the second refusal is shown').catch(() => {});
+  bad.eq(await a.js(`${qa('[data-comparison]')}.length`), 1, 'one comparison after a second refusal');
+  // Return: the link back to the open forms.
+  const back = `${comparison}.querySelector('a[href^="#stage-"]')`;
+  bad.ok(await a.js(`!!${back}`), 'the comparison has a link back to the stage');
+  if (await a.js(`!!${back}`)) {
+    await a.click(back);
+    await a.until(`!${comparison}`, 'the comparison closes');
+    bad.ok(await a.js(`document.activeElement === ${setStatusButton('s20002')}`), 'Return focuses the control that opened the comparison (Set status)');
+    // Its next submission stays enhanced: no navigation, and the comparison comes again.
+    await a.key('Enter');
+    await a.until(`!!${comparison}`, 'the next submission stays enhanced and is refused again').catch(() => {});
+    bad.eq(await a.js(`window.__same`), 'kept', 'the next submission did not navigate');
+  }
+  bad.done();
+});
+
+for (const keyboard of [true, false]) {
+  await check(`item.apply.focus-follows-the-quick-checkbox.${keyboard ? 'keyboard' : 'mouse'}`, async () => {
+    const {a, b} = await itemTabs('apply focus');
+    await a.go(itemUrl(T1)); await b.go(itemUrl(T1));
+    await openStageOptions(a, 's20002');
+    await typeDraft(a, 's20002', ' sibling');
+    const sibling = await revisionOf(a, optionsOf('s20002'));
+    await tick(b, 's20001');
+      const before = await ticked(a, 's20001');
+    await tick(a, 's20001', {keyboard});
+    const bad = collect();
+    await a.until(`!!${comparison}`, 'the stale tick is refused with a comparison');
+    await a.click(`${comparison}.querySelector('form[data-unsaved] button')`);
+    await a.until(`!${comparison}`, 'Apply succeeded and the comparison closed');
+    await a.until(`/stage saved/.test(${q('[data-message]')}.textContent)`, 'the status says the stage was saved').catch(() => {});
+    const active = await a.js(`(() => { const e = document.activeElement; return {box: e === ${quickBox('s20001')}, tag: e.tagName, label: e.getAttribute('aria-label'), message: e === ${q('[data-message]')}}; })()`);
+    bad.ok(active.box, `after Apply the focus is on the replaced quick checkbox (the focus is on ${j(active)})`);
+    bad.eq(await revisionOf(a, optionsOf('s20002')), sibling, 'the sibling draft keeps its original hash');
+    bad.ok((await a.js(`${renameField('s20002')}.value`)).endsWith('sibling'), 'the sibling draft keeps its text');
+    bad.done();
+  });
+}
+
+await check('item.stage-node-opens-its-entry-without-javascript', async () => {
+  const t = await openTab({origin: origins.item, width: 390, touch: true, script: false, label: 'node'});
+  await t.go(itemUrl(T1));
+  const node = `${q('[data-tracker]')}.querySelector('a[href*="stage=s20003"]')`;
+  assert.ok(await t.js(`!!${node}`), 'the tracker has a node link for s20003');
+  await t.submitted(() => t.click(node), 'the node link');
+  const bad = collect();
+  bad.ok((await t.page()).includes('stage=s20003'), `the URL names the stage: ${await t.page()}`);
+  bad.ok(await t.js(`${rowOf('s20003')}.open`), 'the entry of the stage is open');
+  bad.ok(await t.js(`location.hash === '#stage-s20003'`), 'the fragment is the stage entry');
+  bad.done();
+});
+
+// ---------------------------------------------------------------- links in the tracker
+async function chooseParent(t, id, label) {
+  await t.go(itemUrl(id));
+  await t.click(`${q('#move-item > summary')}`);
+  await t.until(`${q('#move-item')}.open`, 'Move opened');
+  await choose(t, `${q('#move-item select[name=parent]')}`, label);
+  await t.submitted(() => t.click(`${q('#move-item')}.querySelector('button[name=action][value=to]')`), 'Move', 200);
+}
+await check('item.tracker-links.add-follow-remove-elsewhere', async () => {
+  const {a, b} = await itemTabs('links');
+  await a.go(itemUrl(T5)); await b.go(itemUrl(T5));
+  const bad = collect();
+  bad.ok(await a.js(`!!${q('[data-tracker]')}`), 'a no-needs todo keeps the data-tracker hook');
+  bad.eq(await a.js(`${qa('[data-tracker] a[href^="/items/"]')}.length`), 0, 'no link at first');
+  await a.js(`window.__tracker = ${q('[data-tracker]')}; window.__anchor = ${q('#child-items')}`);
+  await openStageOptions(a, 's60001');
+  await typeDraft(a, 's60001', ' keep');
+  const hash = await revisionOf(a, optionsOf('s60001'));
+  // Add the only link: another tab makes T4 a child of T5.
+  await chooseParent(b, T4, 'Renew the TLS certificate');
+  await a.until(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.length > 0`, 'the tracker gains the child link').catch(() => {});
+  bad.ok(await a.js(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.length > 0`), 'the tracker appears with the added link');
+  bad.ok(await a.js(`window.__tracker === ${q('[data-tracker]')}`), 'the data-tracker hook survives (the same element)');
+  bad.ok(await a.js(`!!${q('#child-items')}`), 'the children anchor survives');
+  // The linked child's title changes elsewhere: graph and link list follow.
+  await b.go(`/items/${T4}/edit`);
+  await b.click(q('form[data-draft] input[name=title]'));
+  await b.selectAll(); await b.type('Order spare disks (renamed)');
+  await b.submitted(() => b.click(`${qa('form[data-draft] button')}.find(x => x.textContent.trim() === 'Save')`), 'Save title', 200);
+  await a.until(`${qa('[data-tracker] a[href]')}.some(x => /renamed/.test(x.getAttribute('aria-label') ?? '') || /renamed/.test(x.textContent))`, 'the link names follow the new title').catch(() => {});
+  const names = await a.js(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.map(x => (x.getAttribute('aria-label') ?? '') + '|' + x.textContent.trim())`);
+  bad.ok(names.length >= 2 && names.every(n => /renamed/.test(n)), `the graph node and the link list follow the title: ${j(names)}`);
+  bad.ok((await a.js(`${renameField('s60001')}.value`)).endsWith('keep'), 'the draft survives');
+  bad.eq(await revisionOf(a, optionsOf('s60001')), hash, 'the original hash survives');
+  // Remove the only link: T4 goes back to the root.
+  await chooseParent(b, T4, 'Root');
+  await a.until(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.length === 0`, 'the link disappears').catch(() => {});
+  bad.eq(await a.js(`${qa(`[data-tracker] a[href="/items/${T4}"]`)}.length`), 0, 'the tracker has no link after the removal');
+  bad.ok(await a.js(`window.__tracker === ${q('[data-tracker]')}`), 'the data-tracker hook survives the removal');
+  bad.ok(await a.js(`window.__anchor === ${q('#child-items')} || !!${q('#child-items')}`), 'the children anchor survives the removal');
+  bad.ok((await a.js(`${renameField('s60001')}.value`)).endsWith('keep'), 'the draft survives the removal');
+  // The title goes back.
+  await b.go(`/items/${T4}/edit`);
+  await b.click(q('form[data-draft] input[name=title]'));
+  await b.selectAll(); await b.type('Order spare disks');
+  await b.submitted(() => b.click(`${qa('form[data-draft] button')}.find(x => x.textContent.trim() === 'Save')`), 'Save title', 200);
+  bad.done();
+});
+
+await check('item.links-by-keyboard-without-javascript.320px', async () => {
+  // Nine children under T5 give one overflow link; each destination is followed by Tab and Enter.
+  const maker = await openTab({origin: origins.item, width: 1280, label: 'maker'});
+  for (let i = 1; i <= 9; ++i) {
+    await maker.go(`/items/new?parent=${T5}&kind=todo`);
+    await maker.click(q('form[data-draft] input[name=title]'));
+    await maker.type(`Child todo ${i}`);
+    await maker.submitted(() => maker.click(`${qa('form[data-draft] button')}.find(x => x.textContent.trim() === 'Save')`), `create ${i}`, 200);
+  }
+  const t = await openTab({origin: origins.item, width: 320, touch: true, script: false, label: 'keyboard links'});
+  await t.go(itemUrl(T5));
+  const bad = collect();
+  const links = await t.js(`(() => { const hrefs = e => [...e.querySelectorAll('a[href]')].map(a => a.getAttribute('href')); return {tracker: hrefs(${q('[data-tracker]')}), children: hrefs(${q('[data-child-items]')})}; })()`);
+  const overflow = links.tracker.find(h => h === `/items/${T5}#child-items`);
+  bad.ok(overflow, `the tracker has the overflow link to #child-items: ${j(links.tracker)}`);
+  const child = links.tracker.find(h => /^\/items\/[0-9A-Z]{26}$/.test(h) && h !== itemUrl(T5));
+  bad.ok(child, 'the tracker has a link to a child');
+  // The overflow destination, by Tab and Enter.
+  if (overflow) {
+    await t.tabTo(`${q('[data-tracker]')}.querySelector('a[href="${overflow}"]')`);
+    await t.key('Enter');
+    await t.until(`location.hash === '#child-items'`, 'the overflow link goes to #child-items');
+    bad.ok(await t.js(`${q('#child-items')}.getBoundingClientRect().top < innerHeight`), 'the children region is in view after the link');
+  }
+  // The child link, by Tab and Enter, then the parent link back from the child.
+  if (child) {
+    await t.go(itemUrl(T5));
+    await t.submitted(async () => { await t.tabTo(`${q('[data-tracker]')}.querySelector('a[href="${child}"]')`); await t.key('Enter'); }, 'child link', 200);
+    bad.eq(await t.page(), child, 'the child link opens the child');
+    const parent = `${q('[data-tracker]')}.querySelector('a[href="${itemUrl(T5)}"]')`;
+    bad.ok(await t.js(`!!${parent}`), 'the child page has the parent link in its tracker');
+    if (await t.js(`!!${parent}`)) {
+      await t.submitted(async () => { await t.tabTo(parent); await t.key('Enter'); }, 'parent link', 200);
+      bad.eq(await t.page(), itemUrl(T5), 'the parent link opens the parent');
+    }
+  }
+  bad.done();
+});
+
+// ---------------------------------------------------------------- a resource card
+await check('resource.card-with-rendered-note-and-a-working-archive-link', async () => {
+  const t = await openTab({origin: origins.basic, width: 390, touch: true, label: 'resource'});
+  await t.go(`/items/01M9SY6DNVZS8JAG15ZS5YMNRZ`);
+  const card = q('#resource-r8c1dn');
+  const bad = collect();
+  bad.ok(await t.js(`!!${card}`), 'the resource card #resource-r8c1dn exists');
+  bad.ok(await t.js(`${card}?.querySelector('a[href^="https://slurm.schedmd.com"]')?.textContent.includes('sacctmgr') ?? false`), 'the title links to the URL');
+  const archive = `${card}?.querySelector('a[href^="/blobs/"]')`;
+  bad.ok(await t.js(`!!${archive}`), 'the card offers the archived copy');
+  if (await t.js(`!!${archive}`)) {
+    const href = await t.js(`${archive}.getAttribute('href')`);
+    bad.eq(href, '/blobs/4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78', 'the archive link names the blob');
+    await t.submitted(() => t.click(archive), 'archive link');
+    bad.eq(await t.page(), href, 'the link opens the local blob');
+    bad.eq(await t.status(), 200, 'the blob answers 200');
+    bad.ok((await t.js(`document.body.innerText.length`)) > 0, 'the blob has content');
+  }
+  bad.done();
+});
+await check('resource.card-note-is-rendered-markdown', async () => {
+  const t = await openTab({origin: origins.item, width: 1280, label: 'resource note'});
+  await t.go(itemUrl(T1));
+  const card = q('[id^="resource-"]');
+  const bad = collect();
+  bad.ok(await t.js(`!!${card}`), 'T1 has a resource card');
+  const note = await t.js(`(() => { const c = ${card}; return {text: c?.innerText ?? '', raw: /[*_\\x60]{1,2}\\w+[*_\\x60]{1,2}/.test(c?.innerText ?? ''), elements: c ? [...c.querySelectorAll('p, em, strong, code, li')].length : 0}; })()`);
+  bad.ok(note.elements > 0, `the note is rendered as elements: ${j(note.text.slice(0, 120))}`);
+  bad.ok(!note.raw, `the note shows no raw Markdown marks: ${j(note.text.slice(0, 120))}`);
   bad.done();
 });
 
