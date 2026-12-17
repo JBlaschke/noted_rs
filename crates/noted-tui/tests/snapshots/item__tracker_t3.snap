@@ -1,0 +1,249 @@
+---
+source: crates/noted-tui/tests/item.rs
+expression: frames
+---
+colour 120x40
+ Rebuild the login node
+ ◐ in progress · Operations · #blocked #doing · simple · 2026-12-01 12:00
+ ╭ Stages 1/3 ────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │   › ● Drain     ╭▶  ○ Test                                                                                         │
+ │     ◐ Reinstall─╯                                                                                                  │
+ │   Cycle: Reinstall needs Test                                                                                      │
+ │                                                                                                                    │
+ │ › ● Drain  done                                                                                                    │
+ │   ◐ Reinstall  in progress waiting ← Test                                                                          │
+ │   ○ Test  not started waiting ← Reinstall                                                                          │
+ │     └ Check the marker: …                                                                                          │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ space tick · s status · n needs · e stage text · : commands · ? help
+ noted  Cluster board  Item · Rebuild the login node
+
+plain 120x40
+ Rebuild the login node
+ ◐ in progress · Operations · #blocked #doing · simple · 2026-12-01 12:00
+ ╭ Stages 1/3 ────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │   › ● Drain     ╭▶  ○ Test                                                                                         │
+ │     ◐ Reinstall─╯                                                                                                  │
+ │   Cycle: Reinstall needs Test                                                                                      │
+ │                                                                                                                    │
+ │ › ● Drain  done                                                                                                    │
+ │   ◐ Reinstall  in progress waiting ← Test                                                                          │
+ │   ○ Test  not started waiting ← Reinstall                                                                          │
+ │     └ Check the marker: …                                                                                          │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ space tick · s status · n needs · e stage text · : commands · ? help
+ noted  Cluster board  Item · Rebuild the login node
+
+ascii 120x40
+ Rebuild the login node
+ [~] in progress | Operations | #blocked #doing | simple | 2026-12-01 12:00
+ + Stages 1/3 --------------------------------------------------------------------------------------------------------+
+ |   > [x] Drain     +>  [ ] Test                                                                                     |
+ |     [~] Reinstall-+                                                                                                |
+ |   Cycle: Reinstall needs Test                                                                                      |
+ |                                                                                                                    |
+ | > [x] Drain  done                                                                                                  |
+ |   [~] Reinstall  in progress waiting <- Test                                                                       |
+ |   [ ] Test  not started waiting <- Reinstall                                                                       |
+ |     `- Check the marker: ~                                                                                         |
+ +--------------------------------------------------------------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ space tick | s status | n needs | e stage text | : commands | ? help
+ noted  Cluster board  Item | Rebuild the login node
+
+colour 80x24
+ Rebuild the login node
+ ◐ in progress · Operations · #blocked #doing · simple · 2026-12-01 12:00
+ ╭ Stages 1/3 ────────────────────────────────────────────────────────────────╮
+ │   › ● Drain     ╭▶  ○ Test                                                 │
+ │     ◐ Reinstall─╯                                                          │
+ │   Cycle: Reinstall needs Test                                              │
+ │                                                                            │
+ │ › ● Drain  done                                                            │
+ │   ◐ Reinstall  in progress waiting ← Test                                  │
+ │   ○ Test  not started waiting ← Reinstall                                  │
+ │     └ Check the marker: …                                                  │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+ space tick · s status · n needs · e stage text · : commands · ? help
+ noted  Cluster board  Item · Rebuild the login node
+
+plain 80x24
+ Rebuild the login node
+ ◐ in progress · Operations · #blocked #doing · simple · 2026-12-01 12:00
+ ╭ Stages 1/3 ────────────────────────────────────────────────────────────────╮
+ │   › ● Drain     ╭▶  ○ Test                                                 │
+ │     ◐ Reinstall─╯                                                          │
+ │   Cycle: Reinstall needs Test                                              │
+ │                                                                            │
+ │ › ● Drain  done                                                            │
+ │   ◐ Reinstall  in progress waiting ← Test                                  │
+ │   ○ Test  not started waiting ← Reinstall                                  │
+ │     └ Check the marker: …                                                  │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+ space tick · s status · n needs · e stage text · : commands · ? help
+ noted  Cluster board  Item · Rebuild the login node
+
+ascii 80x24
+ Rebuild the login node
+ [~] in progress | Operations | #blocked #doing | simple | 2026-12-01 12:00
+ + Stages 1/3 ----------------------------------------------------------------+
+ |   > [x] Drain     +>  [ ] Test                                             |
+ |     [~] Reinstall-+                                                        |
+ |   Cycle: Reinstall needs Test                                              |
+ |                                                                            |
+ | > [x] Drain  done                                                          |
+ |   [~] Reinstall  in progress waiting <- Test                               |
+ |   [ ] Test  not started waiting <- Reinstall                               |
+ |     `- Check the marker: ~                                                 |
+ +----------------------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+ space tick | s status | n needs | e stage text | : commands | ? help
+ noted  Cluster board  Item | Rebuild the login node
+
+colour 40x12
+Rebuild the login node
+◐ in progress · Operations
+#blocked #doing · simple
+2026-12-01 12:00
+╭ Stages 1/3 ──────────────────────────╮
+│     ◐ Reinstall─╯                    │
+│   Cycle: Reinstall needs Test        │
+│                                      │
+│ › ● Drain  done                      │
+╰──────────────────────────────────────╯
+space tick · : commands · ? help
+noted  Cluster board  Item · Rebuild th…
+
+plain 40x12
+Rebuild the login node
+◐ in progress · Operations
+#blocked #doing · simple
+2026-12-01 12:00
+╭ Stages 1/3 ──────────────────────────╮
+│     ◐ Reinstall─╯                    │
+│   Cycle: Reinstall needs Test        │
+│                                      │
+│ › ● Drain  done                      │
+╰──────────────────────────────────────╯
+space tick · : commands · ? help
+noted  Cluster board  Item · Rebuild th…
+
+ascii 40x12
+Rebuild the login node
+[~] in progress | Operations
+#blocked #doing | simple
+2026-12-01 12:00
++ Stages 1/3 --------------------------+
+|     [~] Reinstall-+                  |
+|   Cycle: Reinstall needs Test        |
+|                                      |
+| > [x] Drain  done                    |
++--------------------------------------+
+space tick | : commands | ? help
+noted  Cluster board  Item | Rebuild th~

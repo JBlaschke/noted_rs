@@ -278,7 +278,7 @@ fn other_view_hint_rows_are_unchanged() {
         ),
         (
             Msg::OpenItem(root),
-            " e edit · tab region · o open · esc back · : commands · ? help",
+            " e edit · tab region · esc back · : commands · ? help",
         ),
         (
             Msg::Go(ViewId::Search),

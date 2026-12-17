@@ -12,6 +12,631 @@ use noted_tui::{
 
 const TODO: &str = "01M9SY6DNV";
 const NOTE: &str = "01M6DPMPN2";
+const T1: &str = "01M8RQKSEG";
+const T3: &str = "01M8RQKVD0";
+const T5: &str = "01M8RQKXBG";
+
+fn documents(store: &Store) -> std::collections::BTreeMap<DocPath, noted_core::Hash> {
+    store.list().unwrap().into_iter().collect()
+}
+
+fn journal(dir: &tempfile::TempDir) -> Vec<u8> {
+    std::fs::read(dir.path().join(".noted/changes.jsonl")).unwrap()
+}
+
+fn move_to(state: &mut State, store: &Store, id: ItemId, place: ops::Placement) {
+    ops::move_item(
+        store,
+        &state.shared.index,
+        &id,
+        place,
+        Expect::Hash(state.shared.index.get(&id).unwrap().hash),
+        "fixture",
+    )
+    .unwrap();
+    drive(state, store, [reload(store)]);
+}
+
+fn item_key(state: &mut State, key: &str) -> Option<Vec<Effect>> {
+    noted_tui::views::item::handle(state, &Msg::Key(noted_tui::keymap::press(key).unwrap()))
+}
+
+#[test]
+fn tracker_frames() {
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    for (name, prefix) in [("t1", T1), ("t3", T3), ("linked", T1)] {
+        let id = open(&mut state, &store, prefix);
+        if name == "linked" {
+            let child = state.shared.index.resolve(T5).unwrap();
+            move_to(&mut state, &store, child, ops::Placement::Last(Some(id)));
+        }
+        let mut frames = String::new();
+        for (w, h) in [(120, 40), (80, 24), (40, 12)] {
+            for mode in ["colour", "plain", "ascii"] {
+                state.shared.theme.ascii = mode == "ascii";
+                state.shared.theme.no_color = mode == "plain";
+                drive(
+                    &mut state,
+                    &store,
+                    [Msg::Resize {
+                        width: w,
+                        height: h,
+                    }],
+                );
+                let frame = render_to_string(&state, w, h);
+                let styles = noted_tui::app::render_styled(&state, w, h);
+                if mode == "plain" {
+                    assert!(styles.lines().all(|s| s.contains("Reset/Reset")));
+                }
+                if mode == "ascii" {
+                    assert!(frame.is_ascii());
+                }
+                if name == "t1" && mode == "colour" && w == 120 {
+                    assert!(
+                        styles
+                            .lines()
+                            .any(|s| s.contains("printf") && !s.contains("Reset/Reset")),
+                        "{styles}"
+                    );
+                }
+                frames.push_str(&format!("{mode} {w}x{h}\n{frame}\n\n"));
+            }
+        }
+        insta::assert_snapshot!(format!("tracker_{name}"), frames);
+    }
+}
+
+#[test]
+fn linked_navigation_uses_visible_ids_and_restores_focus() {
+    let (mut state, store, dir) = common::fixture("store-v12");
+    let parent = open(&mut state, &store, T1);
+    let child = state.shared.index.resolve(T5).unwrap();
+    move_to(
+        &mut state,
+        &store,
+        child,
+        ops::Placement::Last(Some(parent)),
+    );
+    keys(&mut state, &store, "k");
+    let other = state.shared.index.resolve(T3).unwrap();
+    move_to(&mut state, &store, other, ops::Placement::Before(child));
+    let before = (documents(&store), journal(&dir));
+    for key in ["Space", "s", "n", "e", "r", "d", "J", "K"] {
+        assert!(item_key(&mut state, key).is_none(), "{key}");
+        let action = noted_tui::keymap::action(
+            noted_tui::ViewId::Item,
+            noted_tui::keymap::press(key).unwrap(),
+        )
+        .unwrap();
+        assert!(!noted_tui::views::item::offers(&state, action));
+    }
+    keys(&mut state, &store, "a\x1b\n");
+    assert_eq!(
+        keys(&mut state, &store, "y"),
+        [Effect::Copy(format!("noted:{child}"))]
+    );
+    keys(&mut state, &store, "j\n");
+    assert_eq!(
+        keys(&mut state, &store, "y"),
+        [Effect::Copy(format!("noted:{parent}"))]
+    );
+    keys(&mut state, &store, "\x1b\x1b\n");
+    assert_eq!(
+        keys(&mut state, &store, "y"),
+        [Effect::Copy(format!("noted:{child}"))]
+    );
+    assert_eq!((documents(&store), journal(&dir)), before);
+}
+
+#[test]
+fn worker_refuses_waiting_and_cycle_and_allows_effective_reset() {
+    let (mut state, store, dir) = common::fixture("store-v12");
+    open(&mut state, &store, T1);
+    let before = (documents(&store), journal(&dir));
+    keys(&mut state, &store, "jj ");
+    assert_eq!(
+        state.shared.message.as_ref().unwrap().text,
+        "stage Send welcome mail waits for Provision Slurm account"
+    );
+    keys(&mut state, &store, "ggn \n");
+    let msg = &state.shared.message.as_ref().unwrap().text;
+    assert!(
+        msg.contains("stage cycle:")
+            && msg.contains("Request Okta PAM OPA")
+            && msg.contains("Provision Slurm account"),
+        "{msg}"
+    );
+    assert_eq!((documents(&store), journal(&dir)), before);
+    assert_eq!(state.prompt.as_ref().unwrap().tag, "needs");
+    keys(&mut state, &store, "\x1b");
+    let id = open(&mut state, &store, T3);
+    keys(&mut state, &store, "jsk\n");
+    assert_eq!(
+        ops::load_item(&store, &id).unwrap().0.todo.unwrap().stages[1].status,
+        StageStatus::NotStarted
+    );
+    let after = documents(&store);
+    assert_eq!(
+        after.keys().collect::<Vec<_>>(),
+        before.0.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        after
+            .iter()
+            .filter(|(p, h)| before.0.get(p) != Some(h))
+            .map(|(p, _)| p.clone())
+            .collect::<std::collections::BTreeSet<_>>(),
+        [DocPath::item(&id), DocPath::events(&id)].into()
+    );
+}
+
+#[test]
+fn edits_use_the_presented_hash_even_after_an_external_write() {
+    use noted_tui::app::{OpRequest, TextTarget};
+    let (mut state, store, dir) = common::fixture("store-v12");
+    let id = open(&mut state, &store, T1);
+    let hash = state.shared.index.get(&id).unwrap().hash;
+    ops::set_stage(
+        &store,
+        &id,
+        "s20002",
+        StageStatus::Done,
+        Expect::Hash(hash),
+        "phone",
+    )
+    .unwrap();
+    let before = (documents(&store), journal(&dir));
+    for (script, expected) in [
+        (
+            "",
+            TextTarget::StageNote {
+                id,
+                stage: "s20001".into(),
+            },
+        ),
+        (
+            "\t",
+            TextTarget::ResourceNote {
+                id,
+                resource: "ref001".into(),
+            },
+        ),
+    ] {
+        keys(&mut state, &store, script);
+        let effects = item_key(&mut state, "e").unwrap();
+        assert!(
+            matches!(&effects[..],[Effect::Msg(msg)] if matches!(&**msg,Msg::OpenText{target,hash:h} if **target==expected && *h==hash))
+        );
+    }
+    keys(&mut state, &store, "gjjn ");
+    let effects = update(
+        &mut state,
+        Msg::Key(noted_tui::keymap::press("Enter").unwrap()),
+    );
+    assert!(
+        matches!(&effects[..],[Effect::Op{request,..}] if matches!(request.as_ref(),OpRequest::EditStages{id:i,expect,edit:ops::StagesEdit::SetNeeds{stage,needs}} if *i==id && *expect==Expect::Hash(hash) && stage=="s20003" && needs==&["s20002"]))
+    );
+    let reply = perform(&store, "test", &effects[0]).unwrap();
+    assert!(matches!(&reply,Msg::OpDone(done) if done.result.is_err()));
+    assert!(update(&mut state, reply).is_empty());
+    assert_eq!((documents(&store), journal(&dir)), before);
+}
+
+#[test]
+fn hidden_selection_falls_back_to_stage_and_overflow_opens_the_ninth_child() {
+    let (mut state, store, dir) = common::fixture("store-v12");
+    let parent = open(&mut state, &store, T1);
+    let child = state.shared.index.resolve(T5).unwrap();
+    move_to(
+        &mut state,
+        &store,
+        child,
+        ops::Placement::Last(Some(parent)),
+    );
+    keys(&mut state, &store, "k");
+    for i in 0..8 {
+        ops::create_item(
+            &store,
+            &state.shared.index,
+            ops::NewItem {
+                title: format!("child {i}"),
+                place: ops::Placement::Before(child),
+                kind: Kind::Todo,
+                workflow: Some("simple".into()),
+                ..Default::default()
+            },
+            "fixture",
+        )
+        .unwrap();
+        drive(&mut state, &store, [reload(&store)]);
+    }
+    let before = (documents(&store), journal(&dir));
+    assert!(
+        matches!(item_key(&mut state,"e").as_deref(),Some([Effect::Msg(msg)]) if matches!(msg.as_ref(),Msg::OpenText{target,..} if matches!(target.as_ref(),noted_tui::app::TextTarget::StageNote{stage,..} if stage=="s20001")))
+    );
+    drive(
+        &mut state,
+        &store,
+        [Msg::Resize {
+            width: 40,
+            height: 12,
+        }],
+    );
+    keys(&mut state, &store, "k");
+    assert!(render_to_string(&state, 40, 12).contains("› +1 more children"));
+    keys(&mut state, &store, "\n");
+    let screen = render_to_string(&state, 40, 12);
+    assert!(
+        screen.contains("Children 9")
+            && screen
+                .lines()
+                .any(|l| l.contains('›') && l.contains("child 0")),
+        "{screen}"
+    );
+    keys(&mut state, &store, "jjjjjjjj\n");
+    assert_eq!(
+        keys(&mut state, &store, "y"),
+        [Effect::Copy(format!("noted:{child}"))]
+    );
+    assert_eq!((documents(&store), journal(&dir)), before);
+}
+
+#[test]
+fn command_section_replays_every_available_binding_on_each_panel() {
+    use noted_tui::{
+        app::available,
+        keymap::{self, Scope},
+        views::item,
+    };
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    open(&mut state, &store, TODO);
+    for _ in ["Stages", "Body", "Children", "Links", "Resources"] {
+        let entries = available(&state);
+        for (i, b) in entries.iter().enumerate() {
+            let key = keymap::available(&state)
+                .into_iter()
+                .find(|(other, _)| std::ptr::eq(*other, *b))
+                .unwrap()
+                .1;
+            let msg = || Msg::Key(keymap::press(key).unwrap());
+            if matches!(b.scope, Scope::Views(_)) {
+                assert!(item::offers(&state, b.action));
+                assert!(item::handle(&mut state.clone(), &msg()).is_some(), "{key}");
+            }
+            let mut direct = state.clone();
+            let expected = update(&mut direct, msg());
+            let mut replay = state.clone();
+            update(&mut replay, Msg::Key(keymap::press(":").unwrap()));
+            for _ in 0..i {
+                update(&mut replay, Msg::Key(keymap::press("Down").unwrap()));
+            }
+            assert_eq!(
+                update(&mut replay, Msg::Key(keymap::press("Enter").unwrap())),
+                expected,
+                "{key}"
+            );
+            assert_eq!(replay.prompt, direct.prompt, "{key}");
+            assert_eq!(
+                render_to_string(&replay, 80, 32),
+                render_to_string(&direct, 80, 32),
+                "{key}"
+            );
+        }
+        keys(&mut state, &store, "\t");
+    }
+}
+
+#[test]
+fn child_todo_cancel_reopen_and_needs_save_use_the_selected_item() {
+    let (mut state, store, dir) = common::fixture("store-v12");
+    let id = open(&mut state, &store, T1);
+    let before = (documents(&store), journal(&dir));
+    keys(&mut state, &store, "cnT\x1b");
+    assert_eq!((documents(&store), journal(&dir)), before);
+    keys(&mut state, &store, "cy");
+    assert_eq!(
+        ops::load_item(&store, &id).unwrap().0.todo.unwrap().state,
+        noted_core::TodoState::Cancelled
+    );
+    keys(&mut state, &store, "cyjjn \n");
+    let todo = ops::load_item(&store, &id).unwrap().0.todo.unwrap();
+    assert_ne!(todo.state, noted_core::TodoState::Cancelled);
+    assert_eq!(todo.stages[2].needs, ["s20002"]);
+    keys(&mut state, &store, "T\nNew child\n");
+    let child = state
+        .shared
+        .index
+        .get(&state.shared.index.children(&id)[0])
+        .unwrap();
+    assert_eq!(
+        (child.kind, child.title.as_str()),
+        (Kind::Todo, "New child")
+    );
+}
+
+#[test]
+fn item_mutations_carry_the_displayed_revision_through_refusal() {
+    use noted_tui::app::OpRequest;
+    let (mut base, store, dir) = common::fixture("store-v12");
+    let id = open(&mut base, &store, T1);
+    let hash = base.shared.index.get(&id).unwrap().hash;
+    let expect = Expect::Hash(hash);
+    ops::set_stage(&store, &id, "s20002", StageStatus::Done, expect, "phone").unwrap();
+    let before = (documents(&store), journal(&dir));
+    let stage = "s20002".to_owned();
+    let edit = |edit| OpRequest::EditStages { id, expect, edit };
+    let status = |status| OpRequest::SetStage {
+        id,
+        expect,
+        stage: stage.clone(),
+        status,
+    };
+    let cases = [
+        ("j", "Space", status(StageStatus::Done)),
+        ("jsk", "Enter", status(StageStatus::NotStarted)),
+        (
+            "jaPlan",
+            "Enter",
+            edit(ops::StagesEdit::Add {
+                name: "Plan".into(),
+                after: Some(stage.clone()),
+            }),
+        ),
+        (
+            "jr new",
+            "Enter",
+            edit(ops::StagesEdit::Rename {
+                stage: stage.clone(),
+                name: "Provision Slurm account new".into(),
+            }),
+        ),
+        (
+            "jd",
+            "y",
+            edit(ops::StagesEdit::Remove {
+                stage: stage.clone(),
+            }),
+        ),
+        (
+            "j",
+            "K",
+            edit(ops::StagesEdit::Move {
+                stage: stage.clone(),
+                to: 0,
+            }),
+        ),
+        (
+            "j",
+            "J",
+            edit(ops::StagesEdit::Move {
+                stage: stage.clone(),
+                to: 2,
+            }),
+        ),
+        (
+            "# review",
+            "Enter",
+            OpRequest::SetLabels {
+                id,
+                expect,
+                add: vec!["review".into()],
+                remove: vec![],
+            },
+        ),
+        (
+            "c",
+            "y",
+            OpRequest::SetCancelled {
+                id,
+                expect,
+                cancelled: true,
+            },
+        ),
+    ];
+    for (script, key, expected) in cases {
+        let mut state = base.clone();
+        keys(&mut state, &store, script);
+        let effects = update(&mut state, Msg::Key(noted_tui::keymap::press(key).unwrap()));
+        assert!(
+            matches!(&effects[..],[Effect::Op{request,..}] if **request==expected),
+            "{script} {key}: {effects:?}"
+        );
+        let reply = perform(&store, "sample", &effects[0]).unwrap();
+        assert!(matches!(&reply,Msg::OpDone(done) if done.result.is_err()));
+        assert!(update(&mut state, reply).is_empty());
+        drive(&mut state, &store, [reload(&store)]);
+        assert_eq!((documents(&store), journal(&dir)), before);
+        if key == "Enter" {
+            assert!(state.prompt.is_some(), "lost draft for {script}");
+        }
+    }
+}
+
+#[test]
+fn tracker_counts_the_bend_and_child_against_the_cap_and_shows_zero_progress() {
+    use noted_core::{Stage, limits::GRAPH_MAX_NODES};
+    let (mut state, store, dir) = common::fixture("store-v12");
+    let parent = open(&mut state, &store, T1);
+    let child = state.shared.index.resolve(T5).unwrap();
+    move_to(
+        &mut state,
+        &store,
+        child,
+        ops::Placement::Last(Some(parent)),
+    );
+    let (mut host, hash) = ops::load_item(&store, &parent).unwrap();
+    let stages = &mut host.todo.as_mut().unwrap().stages;
+    // T1 has one long prerequisite edge. That bend alone fills its final local slot.
+    for i in stages.len()..GRAPH_MAX_NODES - 1 {
+        let mut stage = Stage::new("independent");
+        stage.id = format!("z{i:05}");
+        stages.push(stage);
+    }
+    assert!(noted_core::graph::layout(stages, false, 0).is_some());
+    ops::save_edited_item(&store, &parent, &host.to_bytes(), hash, "sample").unwrap();
+    let (mut stageless, _) = ops::load_item(&store, &child).unwrap();
+    stageless.todo.as_mut().unwrap().stages.clear();
+    std::fs::write(
+        dir.path().join(DocPath::item(&child).as_str()),
+        stageless.to_bytes(),
+    )
+    .unwrap();
+    drop(store);
+    let store = Store::open(dir.path()).unwrap();
+    drive(&mut state, &store, [reload(&store)]);
+    let before = (documents(&store), journal(&dir));
+    let frame = render_to_string(&state, 120, 40);
+    assert!(
+        frame.contains("Too many dependencies to draw; the list shows them all.")
+            && frame
+                .lines()
+                .any(|l| l.contains("Child: Renew the TLS") && l.contains("0/0")),
+        "{frame}"
+    );
+    keys(&mut state, &store, "k\n");
+    let frame = render_to_string(&state, 120, 40);
+    assert!(
+        frame
+            .lines()
+            .any(|l| l.contains("› Parent:") && l.contains(&format!("1/{}", GRAPH_MAX_NODES - 1))),
+        "{frame}"
+    );
+    keys(&mut state, &store, "\n");
+    assert_eq!(
+        keys(&mut state, &store, "y"),
+        [Effect::Copy(format!("noted:{parent}"))]
+    );
+    assert_eq!((documents(&store), journal(&dir)), before);
+}
+
+#[test]
+fn reload_reconciles_the_selected_relation_before_the_detail_reply() {
+    use noted_tui::{keymap::Action, views::item};
+    for becomes_note in [false, true] {
+        let (mut state, store, dir) = common::fixture("store-v12");
+        let parent = open(&mut state, &store, T1);
+        let child = state.shared.index.resolve(T5).unwrap();
+        move_to(
+            &mut state,
+            &store,
+            child,
+            ops::Placement::Last(Some(parent)),
+        );
+        keys(&mut state, &store, "k");
+        let (mut child_item, hash) = ops::load_item(&store, &child).unwrap();
+        if becomes_note {
+            child_item.kind = Kind::Note;
+            child_item.todo = None;
+            ops::save_edited_item(&store, &child, &child_item.to_bytes(), hash, "sample").unwrap();
+        } else {
+            ops::move_item(
+                &store,
+                &state.shared.index,
+                &child,
+                ops::Placement::Last(None),
+                Expect::Hash(hash),
+                "sample",
+            )
+            .unwrap();
+        }
+        let before = (documents(&store), journal(&dir));
+        assert_eq!(
+            update(&mut state, reload(&store)),
+            [Effect::LoadItem(parent)]
+        );
+        let frame = render_to_string(&state, 80, 32);
+        assert!(frame.contains("› ● Request Okta") && !frame.contains("Child:"));
+        assert!(!item::offers(&state, Action::Open) && item::offers(&state, Action::EditNeeds));
+        assert!(keys(&mut state, &store, "\n").is_empty());
+        assert_eq!(
+            keys(&mut state, &store, "y"),
+            [Effect::Copy(format!("noted:{parent}"))]
+        );
+        assert_eq!((documents(&store), journal(&dir)), before);
+    }
+}
+
+#[test]
+fn reversed_rejections_wait_for_the_current_prompt_then_restore_the_original_requests() {
+    let (mut state, store, dir) = common::fixture("store-v12");
+    let id = open(&mut state, &store, T1);
+    let hash = state.shared.index.get(&id).unwrap().hash;
+    ops::set_stage(
+        &store,
+        &id,
+        "s20002",
+        StageStatus::Done,
+        Expect::Hash(hash),
+        "sample",
+    )
+    .unwrap();
+    let enter = || Msg::Key(noted_tui::keymap::press("Enter").unwrap());
+    keys(&mut state, &store, "r first draft");
+    let rename = update(&mut state, enter());
+    keys(&mut state, &store, "# second");
+    let labels = update(&mut state, enter());
+    keys(&mut state, &store, "Achild draft");
+    let child_prompt = state.prompt.clone();
+    drive(&mut state, &store, [reload(&store)]);
+    let before = (documents(&store), journal(&dir));
+    for request in [&labels, &rename] {
+        let reply = perform(&store, "sample", &request[0]).unwrap();
+        assert!(matches!(&reply,Msg::OpDone(d) if d.result.as_ref().unwrap_err().stale));
+        assert!(update(&mut state, reply).is_empty());
+        assert_eq!(state.prompt, child_prompt);
+    }
+    keys(&mut state, &store, "\x1b");
+    for (tag, expected) in [("tags", labels), ("rename", rename)] {
+        assert_eq!(state.prompt.as_ref().unwrap().tag, tag);
+        assert_eq!(update(&mut state, enter()), expected);
+    }
+    assert_eq!((documents(&store), journal(&dir)), before);
+}
+
+#[test]
+fn last_parent_selection_keeps_its_wrapped_progress_in_the_viewport() {
+    let (mut state, store, dir) = common::fixture("store-v12");
+    let parent = open(&mut state, &store, T1);
+    let child = state.shared.index.resolve(T5).unwrap();
+    move_to(
+        &mut state,
+        &store,
+        child,
+        ops::Placement::Last(Some(parent)),
+    );
+    let (mut item, hash) = ops::load_item(&store, &child).unwrap();
+    item.todo
+        .as_mut()
+        .unwrap()
+        .stages
+        .extend((0..8).map(|i| noted_core::Stage::new(&format!("extra {i}"))));
+    ops::save_edited_item(&store, &child, &item.to_bytes(), hash, "sample").unwrap();
+    drive(
+        &mut state,
+        &store,
+        [
+            reload(&store),
+            Msg::Resize {
+                width: 40,
+                height: 12,
+            },
+            Msg::OpenItem(child),
+        ],
+    );
+    let before = (documents(&store), journal(&dir));
+    keys(&mut state, &store, "G");
+    let frame = render_to_string(&state, 40, 12);
+    assert!(
+        frame.contains("› Parent:") && frame.contains("in progress 1/3"),
+        "{frame}"
+    );
+    keys(&mut state, &store, "\n");
+    assert_eq!(
+        keys(&mut state, &store, "y"),
+        [Effect::Copy(format!("noted:{parent}"))]
+    );
+    assert_eq!((documents(&store), journal(&dir)), before);
+}
 
 fn requested_blob(effects: Vec<Effect>) -> (u64, noted_core::Hash) {
     let [Effect::Job(noted_tui::worker::Job::OpenBlob { request, hash })] = effects.as_slice()

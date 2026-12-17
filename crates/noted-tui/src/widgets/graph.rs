@@ -1,5 +1,4 @@
-// Stub of WP-101a: WP-115 implements this file and removes this attribute.
-#![allow(unused_variables, dead_code)]
+//! The bounded, left-to-right todo tracker.
 
 use crate::theme::Theme;
 use noted_core::{
@@ -7,6 +6,22 @@ use noted_core::{
     graph::{Layout, Node, TrackerLinks},
 };
 use ratatui::text::{Line, Span};
+
+pub(crate) fn relation(role: &str, entry: &noted_core::index::Entry) -> String {
+    format!("{role}: {} {}", entry.title, relation_progress(entry))
+}
+
+pub(crate) fn relation_progress(entry: &noted_core::index::Entry) -> String {
+    let state = match noted_core::work_state(entry) {
+        Some(noted_core::WorkState::NotStarted) => "not started",
+        Some(noted_core::WorkState::InProgress) => "in progress",
+        Some(noted_core::WorkState::Blocked) => "blocked",
+        Some(noted_core::WorkState::Done) => "done",
+        Some(noted_core::WorkState::Cancelled) => "cancelled",
+        None => "",
+    };
+    format!("{state} {}/{}", entry.progress.done, entry.progress.total)
+}
 /// Draws stages and linked todos when the layout fits the available width.
 pub fn draw_graph(
     todo: &Todo,
@@ -16,9 +31,171 @@ pub fn draw_graph(
     theme: &Theme,
     width: u16,
 ) -> Option<Vec<Line<'static>>> {
-    todo!()
+    let mut columns = Vec::new();
+    for layer in &layout.layers {
+        let mut column = Vec::new();
+        for &node in layer {
+            let label = match node {
+                Node::Stage(i) => {
+                    let s = todo.stages.get(i)?;
+                    format!("{} {}", theme.stage(s.status), s.name)
+                }
+                Node::Child(i) => relation("Child", links.children.get(i)?),
+                Node::Parent => relation("Parent", links.parent?),
+                Node::MoreChildren(n) => format!("+{n} more children"),
+                Node::Here => "This todo".into(),
+                Node::Bend(_) => if theme.ascii { "-" } else { "─" }.into(),
+            };
+            column.push(if matches!(node, Node::Bend(_)) {
+                Line::from(label)
+            } else {
+                theme.row(Some(node) == selected, Line::from(label))
+            });
+        }
+        columns.push(column);
+    }
+    let mut widths: Vec<_> = columns
+        .iter()
+        .map(|c| c.iter().map(Line::width).max().unwrap_or(0))
+        .collect();
+    let required = widths.iter().sum::<usize>() + columns.len().saturating_sub(1) * 3;
+    // Only abbreviate stage names. Links keep their full destination and progress.
+    let stage_columns: Vec<_> = layout
+        .layers
+        .iter()
+        .map(|nodes| {
+            nodes
+                .iter()
+                .all(|n| matches!(n, Node::Stage(_) | Node::Bend(_)))
+        })
+        .collect();
+    for _ in usize::from(width)..required {
+        let (_, widest) = widths
+            .iter_mut()
+            .enumerate()
+            .filter(|(i, w)| stage_columns[*i] && **w > 16)
+            .max_by_key(|(_, w)| **w)?;
+        *widest -= 1;
+    }
+    for (column, &room) in columns.iter_mut().zip(&widths) {
+        for line in column.iter_mut().filter(|l| l.width() > room) {
+            if let Some(label) = line.spans.last_mut() {
+                label.content = theme
+                    .truncate(&label.content, room.saturating_sub(2))
+                    .into();
+            }
+        }
+    }
+    let height = columns.iter().map(Vec::len).max().unwrap_or(0);
+    let mut gaps = vec![vec![[false; 4]; columns.len()]; height];
+    let mut segment = |(layer, y): (usize, usize), (_, z): (usize, usize)| {
+        gaps[y][layer][0] = true;
+        gaps[z][layer][1] = true;
+        for i in y.min(z)..y.max(z) {
+            gaps[i][layer][3] = true;
+            gaps[i + 1][layer][2] = true;
+        }
+    };
+    for edge in layout.edges.iter().filter(|e| !e.broken) {
+        let mut prev = layout.position(edge.from)?;
+        for pos in edge.bends.iter().copied().chain(layout.position(edge.to)) {
+            segment(prev, pos);
+            prev = pos;
+        }
+    }
+    let position = |node| {
+        layout
+            .layers
+            .iter()
+            .enumerate()
+            .find_map(|(i, col)| Some((i, col.iter().position(|n| *n == node)?)))
+    };
+    for &(from, to) in &layout.link_edges {
+        segment(position(from)?, position(to)?);
+    }
+    let mut lines = Vec::new();
+    for (row, gap_row) in gaps.iter().enumerate() {
+        let mut line = Line::default();
+        for (i, column) in columns.iter().enumerate() {
+            let cell = column.get(row).cloned().unwrap_or_default();
+            let padding = widths[i] - cell.width();
+            line.spans.extend(cell.spans);
+            if i + 1 == columns.len() {
+                break;
+            }
+            let bends = matches!(layout.layers[i].get(row), Some(Node::Bend(_)));
+            line.push_span(
+                if bends {
+                    if theme.ascii { "-" } else { "─" }
+                } else {
+                    " "
+                }
+                .repeat(padding),
+            );
+            let [left, right, up, down] = gap_row[i];
+            let bar = if theme.ascii { '-' } else { '─' };
+            let joint = match (left, right, up, down) {
+                (false, false, false, false) => ' ',
+                (_, _, false, false) => bar,
+                (false, false, _, _) => {
+                    if theme.ascii {
+                        '|'
+                    } else {
+                        '│'
+                    }
+                }
+                _ if theme.ascii => '+',
+                (false, true, true, false) => '╰',
+                (true, false, true, false) => '╯',
+                (false, true, false, true) => '╭',
+                (true, false, false, true) => '╮',
+                (_, _, false, true) => '┬',
+                (_, _, true, false) => '┴',
+                _ => '┼',
+            };
+            line.push_span(Span::styled(
+                format!(
+                    "{}{}{}",
+                    if left { bar } else { ' ' },
+                    joint,
+                    if right && matches!(layout.layers[i + 1].get(row), Some(Node::Bend(_))) {
+                        bar
+                    } else if right {
+                        if theme.ascii { '>' } else { '▶' }
+                    } else {
+                        ' '
+                    }
+                ),
+                theme.dim(),
+            ));
+        }
+        lines.push(line);
+    }
+    Some(lines)
 }
 /// Describes the prerequisites of a stage.
 pub fn needs_suffix(todo: &Todo, stage: usize, theme: &Theme) -> Option<Span<'static>> {
-    todo!()
+    let id = &todo.stages.get(stage)?.id;
+    let needs = noted_core::graph::effective_needs(todo, id);
+    if needs.is_empty() {
+        return None;
+    }
+    let names = needs
+        .iter()
+        .filter_map(|id| {
+            todo.stages
+                .iter()
+                .find(|s| &s.id == id)
+                .map(|s| s.name.as_str())
+        })
+        .collect::<Vec<_>>();
+    Some(Span::styled(
+        format!(
+            " {}{} {}",
+            if todo.is_waiting(id) { "waiting " } else { "" },
+            if theme.ascii { "<-" } else { "←" },
+            names.join(", ")
+        ),
+        theme.dim(),
+    ))
 }

@@ -3,11 +3,12 @@ source: crates/noted-tui/tests/item.rs
 expression: "render_to_string(&state, 80, 32)"
 ---
  Onboard new user: A. Lovelace
- ◐ in progress · Cluster operations / Onboarding · 2026-12-20
+ ◐ in progress · Cluster operations / Onboarding · due 2026-12-20
  #hpc #onboarding · new-user-account · 2026-12-14 10:02
  ╭ Stages 1/4 ────────────────────────────────────────────────────────────────╮
  │ › ● Request Okta PAM OPA  done                                             │
  │   ◐ Provision Slurm account  in progress                                   │
+ │     └ waiting for the project code                                         │
  │   ○ Set storage quota  not started                                         │
  │   ○ Send welcome mail  not started                                         │
  ╰────────────────────────────────────────────────────────────────────────────╯
@@ -29,8 +30,7 @@ expression: "render_to_string(&state, 80, 32)"
  │   [archived locally] sacctmgr manual                                       │
  │     └ archived copy                                                        │
  │   [not archived] https://example.org/hpc/onboarding-checklist              │
+ │     └ internal checklist, not archived                                     │
  ╰────────────────────────────────────────────────────────────────────────────╯
-
-
- e edit · space tick · tab region · o open · esc back · : commands · ? help
+ space tick · s status · n needs · e stage text · : commands · ? help
  noted  Cluster notes  Item · Onboard new user: A. Lovelace

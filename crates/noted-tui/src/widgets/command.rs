@@ -59,13 +59,7 @@ fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
             (Edit, "edit"),
             (Tick, "tick"),
         ],
-        ViewId::Item => &[
-            (Edit, "edit"),
-            (Tick, "tick"),
-            (NextTab, "region"),
-            (OpenLink, "open"),
-            (Back, "back"),
-        ],
+        ViewId::Item => state.item.hint_actions(),
         ViewId::Todos => &[
             (Edit, "edit"),
             (Tick, "tick"),
