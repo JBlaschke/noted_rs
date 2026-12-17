@@ -545,11 +545,10 @@ fn skeleton_views_offer_their_bound_actions_and_draw_without_effects() {
             assert!(app::render_to_string(&state, 80, 24).contains("No board columns yet"));
         }
         if view == Workflows {
-            assert!(noted_tui::update(&mut state, key(KeyCode::Char('j'))).is_empty());
+            let frame = app::render_to_string(&state, 80, 24);
+            assert!(frame.contains("New user account") && frame.contains("Simple"));
             assert!(
-                app::render_to_string(&state, 80, 24)
-                    .lines()
-                    .any(|line| line.trim() == format!("{view:?}"))
+                matches!(noted_tui::update(&mut state,key(KeyCode::Char('j'))).as_slice(), [Effect::LoadWorkflow(slug)] if slug == "simple")
             );
         }
     }

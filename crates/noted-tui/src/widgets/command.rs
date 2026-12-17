@@ -73,7 +73,17 @@ fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
             (UndoMove, "undo"),
             (BoardInit, "set up"),
         ],
-        ViewId::Workflows => &[],
+        ViewId::Workflows => &[
+            (Open, "stages"),
+            (AddStage, "add"),
+            (Rename, "rename"),
+            (Edit, "description"),
+            (EditNeeds, "needs"),
+            (NextTab, "panel"),
+            (ReorderUp, "move up"),
+            (ReorderDown, "move down"),
+            (Delete, "remove"),
+        ],
         ViewId::Search => &[(Open, "open"), (Back, "back")],
         ViewId::Sync => &[
             (SyncNow, "sync"),
