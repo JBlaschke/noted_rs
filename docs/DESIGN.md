@@ -5703,10 +5703,12 @@ as a form post without JavaScript.
     selection as `Backspace` does, without the system's kill ring, as `Ctrl-K` of CodeMirror's
     macOS keymap already does. What is left to the browser over a selection that spans lines,
     and what each does: a composition (neither cancelled nor repeated; Chromium removes the
-    selection by itself before its first composition event, and no report was seen);
-    `insertTab` and `insertBacktab` and `deleteToMark` as editing commands that no key of
-    Chromium sends to a page (the browser edits the text and the policy's report follows); and
-    a drag of the selection (CodeMirror's own handler, which gave no report).
+    selection by itself before its first composition event, and no report was seen); a drag of
+    the selection (CodeMirror's own handler; no report was seen); and the editing commands
+    `insertTab`, `insertBacktab` and `deleteToMark`, which no key of Chromium sends to a page
+    (macOS `Ctrl-W` is the key above) and which edit the text themselves, so that the policy's
+    report follows (four reports in the measured cell); those are the only cells that still
+    report. Every other editing command of macOS that was tried gave no report.
   * **Look.** Markdown, fenced code in its language (the bundle's 18 languages and the aliases of
     §5.7, `md` included, CUDA as C++, the language taken from the info string by the rule of
     `Lang::from_info`, so `{python}` is Python as on the rendered page; others plain), the text
