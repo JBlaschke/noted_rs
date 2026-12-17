@@ -98,21 +98,26 @@ pub(crate) fn stage_controls(
     let fields = layout::version_fields(user, hash);
     let links = graph::tracker_links(ctx.index, &item.id);
     let graph = graph::layout(&todo.stages, links.parent.is_some(), links.child_count);
-    let show_graph = links.parent.is_some()
-        || links.child_count > 0
-        || match &graph {
-            Some(layout) => !layout.edges.is_empty(),
-            None => todo
-                .stages
-                .iter()
-                .any(|s| !s.needs.is_empty() && !graph::effective_needs(todo, &s.id).is_empty()),
-        };
+    let show_graph = ctx
+        .index
+        .get(&item.id)
+        .is_some_and(|entry| entry.todo.is_some())
+        && (links.parent.is_some()
+            || links.child_count > 0
+            || match &graph {
+                Some(layout) => !layout.edges.is_empty(),
+                None => todo.stages.iter().any(|s| {
+                    !s.needs.is_empty() && !graph::effective_needs(todo, &s.id).is_empty()
+                }),
+            });
     let markdown = MarkdownPage::new(*ctx);
     let open = open.or_else(|| todo.next_stage().map(|s| s.id.as_str()));
     html! {
         section.todo-stages data-stages {
             h2 { "Stages" }
-            p { label.progress-label { strong { "This todo:" } (layout::progress(todo.progress())) } }
+            p { label.progress-label { strong { "This todo:" } " "
+                @if todo.stages.is_empty() { span.progress { "0/0" } } @else { (layout::progress(todo.progress())) }
+            } }
             div data-tracker { @if show_graph { (tracker(&item.id,todo,&links,graph.as_ref())) } }
             @for (i, stage) in todo.stages.iter().enumerate() {
                 @let url = format!("{stages}/{}", stage.id);
@@ -131,15 +136,19 @@ pub(crate) fn stage_controls(
                 };
                 details.stage-row id={"stage-" (&stage.id)} data-stage-row=(&stage.id) open[open == Some(&stage.id)] {
                     summary data-stage-summary {
-                    form.stage-status data-stage-form method="post" action=(&url) {
-                        (fields)
-                        @let checked = stage.status == StageStatus::Done;
-                        button name="status" value=(if checked { "not_started" } else { "done" }) disabled[!waits.is_empty()]
-                            class="small secondary" role="checkbox" aria-checked=(checked) aria-label=(&stage.name) { (if checked { "☑" } else { "☐" }) }
-                    }
-                    strong { (&stage.name) } @if !matches!(stage.status, StageStatus::Done | StageStatus::NotStarted) { " " (layout::stage_badge(stage.status)) }
-                    span.stage-excerpt { @if !waits.is_empty() { "waiting for " (waits.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")) }
-                        @else if let Some(line) = stage.note.as_deref().and_then(|n| n.lines().next()) { (line) } }
+                        form.stage-status data-stage-form method="post" action=(&url) {
+                            (fields)
+                            @let checked = stage.status == StageStatus::Done;
+                            button name="status" value=(if checked { "not_started" } else { "done" }) disabled[!waits.is_empty()]
+                                class="small secondary" role="checkbox" aria-checked=(checked) aria-label=(&stage.name)
+                                aria-describedby=[(!waits.is_empty()).then(||format!("stage-hint-{i}"))] { (if checked { "☑" } else { "☐" }) }
+                        }
+                        strong { (&stage.name) }
+                        @if !matches!(stage.status, StageStatus::Done | StageStatus::NotStarted) { " " (layout::stage_badge(stage.status)) }
+                        " " span.stage-excerpt id={"stage-hint-" (i)} {
+                            @if !waits.is_empty() { "waiting for " (waits.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")) }
+                            @else if let Some(line) = stage.note.as_deref().and_then(|n| n.lines().next()) { (line) }
+                        }
                     }
                     @if let Some(note) = &stage.note { div.markdown { (Html::from_already_escaped(markdown.render(note,Some(&format!("stage:{i}"))))) } }
                     p { (needs_line(todo,&needs)) }
@@ -208,6 +217,7 @@ enum Submission {
 }
 enum ChangeOutcome {
     Applied,
+    Added(Option<Hash>),
     AlreadyDone,
 }
 
@@ -361,7 +371,10 @@ impl Submission {
                             ));
                         }
                     };
-                ops::edit_stages(store, id, edit, expect, actor)?;
+                let change = ops::edit_stages(store, id, edit, expect, actor)?;
+                if f.action == "add" {
+                    return Ok(ChangeOutcome::Added(change.hash));
+                }
             }
         }
         Ok(ChangeOutcome::Applied)
@@ -480,6 +493,17 @@ fn submit_change(
     };
     match form.apply(store, item, hash, &user.actor) {
         Ok(ChangeOutcome::Applied) => (),
+        Ok(ChangeOutcome::Added(version)) => {
+            // The op generates the new id and appends the stage. Never redirect to a
+            // different writer's addition if another change raced the response.
+            if let Some((added, observed)) = current(store, &id)?
+                && Some(observed) == version
+                && let Some(stage) = added.todo.as_ref().and_then(|todo| todo.stages.last())
+            {
+                return Ok(Redirect::to(&stage_url(&id, &stage.id)).into_response());
+            }
+            return Ok(Redirect::to(&format!("/items/{id}")).into_response());
+        }
         Ok(ChangeOutcome::AlreadyDone) => {
             return Ok(error(Rejection::AlreadyDone, snapshot.as_ref()));
         }
@@ -530,21 +554,16 @@ fn submit_change(
         return Ok(Redirect::to(f.next.as_deref().unwrap_or("/board")).into_response());
     }
     if let Submission::Stages(f) = form {
-        // A newly added stage gets its id in the op. Only link a stage that still exists.
-        let latest = current(store, &id)?;
-        if let Some(todo) = latest.as_ref().and_then(|(item, _)| item.todo.as_ref()) {
-            let target = if f.action == "add" {
-                todo.stages.iter().find(|s| {
-                    item.todo
-                        .as_ref()
-                        .is_some_and(|old| old.stage(&s.id).is_none())
-                })
-            } else {
-                todo.stage(&f.stage).or_else(|| todo.next_stage())
-            };
-            if let Some(stage) = target {
-                return Ok(Redirect::to(&stage_url(&id, &stage.id)).into_response());
-            }
+        let target = if f.action == "remove" {
+            item.todo
+                .as_ref()
+                .and_then(|todo| todo.stages.iter().find(|s| s.id != f.stage))
+                .map(|s| s.id.as_str())
+        } else {
+            Some(f.stage.as_str())
+        };
+        if let Some(sid) = target {
+            return Ok(Redirect::to(&stage_url(&id, sid)).into_response());
         }
     }
     Ok(Redirect::to(&format!("/items/{id}")).into_response())
@@ -676,7 +695,7 @@ fn note_page(
             (layout::editor_field(&layout::EditorField {name:"text",value:&value,label:"Stage text",preview:true,item:Some(&id),rows:8}))
             div.editor-buttons { button disabled[stage.is_none()] { "Save" } a.btn.secondary data-cancel href=(stage_url(&id,sid)) { "Cancel" } }
         }
-        @if status == StatusCode::CONFLICT && stage.is_some() { h2 { "Current text" } pre { (if note.contains('\0') {layout::escape_nuls(note)} else {note.to_owned()}) } }
+        @if status == StatusCode::CONFLICT && stage.is_some() { h2 { "Current text" } pre.stage-current-text { "\n" (if note.contains('\0') {layout::escape_nuls(note)} else {note.to_owned()}) } }
     } };
     (status, layout::page(&frame, body)).into_response()
 }

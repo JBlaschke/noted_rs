@@ -23,11 +23,16 @@
         const replacement = fresh.querySelector(part);
         if (old && replacement && !holdsDraft(old)) old.replaceWith(replacement);
       }
-      const rows = new Map([...article.querySelectorAll('[data-stage-row]')].map(row => [row.dataset.stageRow, row]));
+      const rows = new Map();
+      for (const row of article.querySelectorAll('[data-stage-row]')) {
+        // A damaged todo can have repeated ids. Consume each rendered row only once.
+        const id = row.dataset.stageRow;
+        if (!rows.has(id)) rows.set(id, []);
+        rows.get(id).push(row);
+      }
       let anchor = article.querySelector('[data-stages] > form');
       for (const current of [...fresh.querySelectorAll('[data-stage-row]')].reverse()) {
-        const row = rows.get(current.dataset.stageRow);
-        rows.delete(current.dataset.stageRow);
+        const row = rows.get(current.dataset.stageRow)?.pop();
         if (!row) {
           anchor.before(current);
           anchor = current;
@@ -49,7 +54,9 @@
           anchor = row;
         }
       }
-      for (const removed of rows.values()) if (!holdsDraft(removed)) removed.remove();
+      for (const group of rows.values()) {
+        for (const removed of group) if (!holdsDraft(removed)) removed.remove();
+      }
       if (!saved) return;
       for (const control of article.querySelectorAll('[data-stages] > form')) {
         const action = control.getAttribute('action');

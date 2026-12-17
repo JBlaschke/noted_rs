@@ -1,17 +1,18 @@
 .stage-row { display: block; }
-.stage-row > summary { cursor: pointer; }
+.stage-row > summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stage-row > summary form { display: inline-flex; margin: 0 .35em 0 0; }
 .stage-row > summary strong { color: var(--fg); }
 .stage-excerpt, .tracker-hint { color: var(--muted); font-size: .85rem; }
 .stage-excerpt { margin-inline-start: .4em; }
 .stage-row .markdown { margin-block: .8rem; }
+.stage-current-text { white-space: pre-wrap; }
 .stage-row fieldset { flex-basis: 100%; min-width: 0; border: 1px solid var(--line); }
 .stage-row fieldset label { display: flex; }
 .tracker-hint { margin: .6rem 0 .25rem; }
 .tracker-scroll { overflow-x: auto; max-width: 100%; padding-block: .4rem; }
 .tracker-scroll svg { display: block; }
 .tracker-scroll rect { fill: var(--card); stroke: var(--tone, var(--muted)); }
-.tracker-scroll text { fill: var(--fg); font: 13px ui-monospace, monospace; }
+.tracker-scroll text { fill: var(--fg); font: 12px ui-monospace, monospace; }
 .tracker-scroll .tracker-detail { fill: var(--muted); font-size: 12px; }
 .tracker-scroll .current rect, .tracker-scroll a:focus-visible rect { stroke-width: 3; }
 .tracker-scroll .waiting rect { stroke-dasharray: 3 2; }

@@ -341,6 +341,7 @@ async fn dependency_edges_disclosures_and_versioned_locks() {
     assert_eq!(page.select("[data-stage-row][open]").length(), 1);
     assert!(page.select(&format!("marker[id='arrow-{T1}']")).exists());
     assert_eq!(page.select("path.tracker-edge").length(), 3);
+    assert_eq!(page.select("path.tracker-edge.s-done").length(), 2);
     assert!(!page.select("[style],script:not([src])").exists());
     let stage_link = page
         .select(&format!("svg a[href='{url}?stage=s20003#stage-s20003']"))
@@ -526,10 +527,8 @@ async fn stage_text_page_requires_session_and_rejects_unknown_targets() {
         .select("[data-stage-row] a[href$='/text']")
         .attr("href")
         .unwrap();
-    let unknown_stage = format!(
-        "{}/absent/text",
-        path.split("/stages/").next().unwrap().to_owned() + "/stages"
-    );
+    let (item, _) = path.split_once("/stages/").unwrap();
+    let unknown_stage = format!("{item}/stages/absent/text");
     for (url, signed_in, status) in [
         (path.as_ref(), false, 303),
         (path.as_ref(), true, 200),
