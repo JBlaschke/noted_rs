@@ -3,6 +3,7 @@
 .editor-field > label { align-content: start; }
 .editor-field textarea { width: 100%; max-height: 70vh; font: 14px/1.5 ui-monospace, monospace; }
 .editor-field textarea + div { min-width: 0; font-weight: normal; letter-spacing: normal; }
+.editor-field :is(textarea, textarea + div) { overflow-anchor: none; }
 .editor-field > [role=group]:not([hidden]) { display: flex; gap: .35rem; flex-wrap: wrap; }
 .editor-field button[aria-pressed=false] { background: var(--card); color: var(--fg); border-color: var(--line); }
 .editor-field button[aria-pressed=true] { text-decoration: underline; text-underline-offset: .2em; }

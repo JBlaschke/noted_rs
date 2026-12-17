@@ -78,6 +78,15 @@ const ownEdit = EditorView.domEventHandlers({
   },
 });
 
+// The height of the textarea's own box (its rows plus padding and border), so that replacing it by
+// the editor does not move what lies below.
+function rowsHeight(textarea) {
+  const style = getComputedStyle(textarea);
+  const edges = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth']
+    .reduce((sum, name) => sum + (parseFloat(style[name]) || 0), 0);
+  return `calc(${textarea.rows * 1.5}em + ${edges}px)`;
+}
+
 /** Enhance one textarea. Its form stays the source of truth for submission and drafts. */
 export function mount(textarea, {vim, insert = false, onSave, onQuit}) {
   const host = document.createElement('div');
@@ -95,7 +104,7 @@ export function mount(textarea, {vim, insert = false, onSave, onQuit}) {
       keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
       editorMarkdown,
       syntaxHighlighting(highlight), EditorView.lineWrapping, theme,
-      EditorView.theme({'&': {minHeight: `min(70vh, ${textarea.rows * 1.5}em)`}}),
+      EditorView.theme({'&': {minHeight: `min(70vh, ${rowsHeight(textarea)})`}}),
       EditorView.contentAttributes.of({
         'aria-label': textarea.labels?.[0]?.textContent.trim() || textarea.name,
         spellcheck: 'true', autocapitalize: 'sentences', autocorrect: 'on',
