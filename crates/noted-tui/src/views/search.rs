@@ -146,12 +146,14 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     );
     if !input.is_empty() {
         let scroll = search.query.visual_scroll(usize::from(input.width - 1));
-        let column = search.query.visual_cursor().saturating_sub(scroll) as u16;
         frame.render_widget(
             Paragraph::new(search.query.value()).scroll((0, scroll as u16)),
             input,
         );
-        frame.set_cursor_position((input.x + column, input.y));
+        if state.prompt.is_none() {
+            let column = search.query.visual_cursor().saturating_sub(scroll) as u16;
+            frame.set_cursor_position((input.x + column, input.y));
+        }
     }
 
     if search.hits.is_empty() {

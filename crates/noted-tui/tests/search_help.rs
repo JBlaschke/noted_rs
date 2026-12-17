@@ -29,6 +29,46 @@ fn reload(state: &mut State, store: &Store) {
 }
 
 #[test]
+fn hidden_commands_owns_the_cursor_until_search_regains_focus() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    drive(
+        &mut state,
+        &store,
+        [Msg::Resize {
+            width: 40,
+            height: 6,
+        }],
+    );
+    type_text(&mut state, &store, "/Runbook");
+    let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+    let draw = |terminal: &mut Terminal<TestBackend>, state: &State| {
+        terminal
+            .draw(|frame| noted_tui::app::view(state, frame))
+            .unwrap();
+    };
+    draw(&mut terminal, &state);
+    assert!(terminal.backend().cursor_visible());
+    drive(
+        &mut state,
+        &store,
+        [Msg::Key(KeyEvent::new(
+            KeyCode::Char('p'),
+            KeyModifiers::CONTROL,
+        ))],
+    );
+    type_text(&mut state, &store, "help");
+    draw(&mut terminal, &state);
+    assert!(!terminal.backend().cursor_visible());
+    assert!(render_to_string(&state, 40, 12).contains(": help"));
+    keys(&mut state, &store, [KeyCode::Esc]);
+    draw(&mut terminal, &state);
+    assert!(terminal.backend().cursor_visible());
+    assert!(render_to_string(&state, 40, 6).contains("/ Runbook"));
+}
+
+#[test]
 fn fixture_search_results_and_item_round_trip() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     type_text(&mut state, &store, "/slurm");

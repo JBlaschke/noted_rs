@@ -1149,6 +1149,7 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
         Msg::Tick(jiff::Timestamp::now()),
     ]);
     let mut tick = Instant::now();
+    let mut drawn_size = None;
     while !state.quit && !term.interrupted() {
         for msg in results.try_iter() {
             if matches!(
@@ -1242,7 +1243,8 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
             });
         }
         if redraw {
-            terminal.draw(|frame| view(&state, frame))?;
+            let area = terminal.draw(|frame| view(&state, frame))?.area;
+            drawn_size = Some((area.width, area.height));
         }
         if event::poll(Duration::from_millis(50))? {
             match event::read()? {
@@ -1254,6 +1256,24 @@ pub fn run(store: Store, opts: TuiOptions) -> anyhow::Result<()> {
                     messages.push_back(Msg::Quit)
                 }
                 Event::Paste(text) => messages.push_back(Msg::Paste(text)),
+                Event::Key(k)
+                    if k.code == KeyCode::Enter
+                        && k.kind != KeyEventKind::Release
+                        && state.prompt.as_ref().is_some_and(|p| p.tag == "palette") =>
+                {
+                    // Input can arrive before the resize event. Only activate a choice in
+                    // the geometry already drawn; otherwise redraw and wait for a fresh Enter.
+                    let size = terminal.size()?;
+                    let current = (size.width, size.height);
+                    if drawn_size == Some(current) && state.shared.size == current {
+                        messages.push_back(Msg::Key(k));
+                    } else {
+                        messages.push_back(Msg::Resize {
+                            width: size.width,
+                            height: size.height,
+                        });
+                    }
+                }
                 Event::Key(k) => messages.push_back(Msg::Key(k)),
                 Event::Resize(width, height) => messages.push_back(Msg::Resize { width, height }),
                 _ => (),
