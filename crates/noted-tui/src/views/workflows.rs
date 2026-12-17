@@ -185,12 +185,12 @@ fn key(state: &mut State, action: Action) -> Vec<Effect> {
     let prompt = match action {
         AddStage => Prompt::line(VIEW, "add", "new stage name", ""),
         Rename => Prompt::line(VIEW, "rename", "rename stage", &def.name),
-        Delete => Prompt::confirm(VIEW, "remove", &format!("remove {}?", def.name)),
+        Delete => Prompt::confirm(VIEW, "remove", &format!("remove {}. {}?", i + 1, def.name)),
         EditNeeds => {
             let mut names = vec![];
             let mut picked = vec![];
             for (j, other) in wf.stages.iter().enumerate().filter(|(j, _)| *j != i) {
-                names.push(other.name.clone());
+                names.push(format!("{}. {}", j + 1, other.name));
                 candidates.push(stage_key(wf, j));
                 picked.push(other.id.as_ref().is_some_and(|id| def.needs.contains(id)));
             }
@@ -328,7 +328,9 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             if done.result.is_err()
                 && let Some(mut d) = draft
             {
-                d.prompt.title = format!("draft retained: {} ({slug})", d.prompt.tag);
+                if !d.prompt.title.ends_with("(draft retained)") {
+                    d.prompt.title = format!("{} — {slug} (draft retained)", d.prompt.title);
+                }
                 w.refused.push(d);
             }
             (w.slug.as_ref() == Some(&slug)).then(|| w.load())
@@ -337,6 +339,8 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     };
     let w = &mut state.workflows;
     if active
+        // The event loop need not redraw for a tick alone.
+        && !matches!(msg, Msg::Tick(_))
         && state.prompt.is_none()
         && let Some(i) = w.refused.iter().position(|d| {
             Some(&d.slug) == w.slug.as_ref()
@@ -413,11 +417,9 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         return;
     };
     let mut lines = vec![];
-    let mut selected = 0;
+    let mut first = 0;
     for (i, stage) in wf.stages.iter().enumerate() {
-        if i == w.stage {
-            selected = lines.len();
-        }
+        let heading = lines.len();
         let mut line = Line::from(format!("{}. {}", i + 1, stage.name));
         if !stage.needs.is_empty() {
             let needs = stage
@@ -446,7 +448,12 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
                 4,
             ));
         }
+        if i == w.stage {
+            first = lines
+                .len()
+                .saturating_sub(usize::from(inner.height))
+                .min(heading);
+        }
     }
-    let first = (selected + 1).saturating_sub(usize::from(inner.height));
     frame.render_widget(Paragraph::new(lines.split_off(first)), inner);
 }

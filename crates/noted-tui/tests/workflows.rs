@@ -546,3 +546,103 @@ fn workflow_frames() {
         key(&mut s, "Tab");
     }
 }
+
+#[test]
+fn idle_tick_leaves_the_drawn_input_target_alone() {
+    let (mut s, store, _dir) = common::fixture("store-v12");
+    enter(&mut s, &store, SLUG);
+    key(&mut s, "a");
+    let invalid = key(&mut s, "Enter");
+    key(&mut s, ":");
+    let before = store.preview_snapshot().unwrap();
+    let reply = app::perform(&store, "fixture", &invalid[0]).unwrap();
+    let read = app::update(&mut s, reply);
+    loaded(&mut s, &store, read, SLUG);
+    key(&mut s, "Esc");
+    assert!(s.prompt.is_none() && !s.animating());
+    let now = s.shared.now;
+    assert!(app::update(&mut s, Msg::Tick(now)).is_empty());
+    assert!(s.prompt.is_none());
+    key(&mut s, "1");
+    assert_eq!(s.view, ViewId::Tree);
+    let read = key(&mut s, "4");
+    loaded(&mut s, &store, read, SLUG);
+    assert!(app::render_to_string(&s, 120, 40).contains("draft retained"));
+    assert_eq!(key(&mut s, "Enter"), invalid);
+    assert_eq!(store.preview_snapshot().unwrap(), before);
+}
+
+#[test]
+fn retained_confirmation_names_the_original_stage() {
+    let (mut s, store, _dir) = common::fixture("store-v12");
+    enter(&mut s, &store, SLUG);
+    key(&mut s, "d");
+    let sent = key(&mut s, "y");
+    key(&mut s, "Down");
+    let [Effect::Op { owner, request }] = sent.as_slice() else {
+        panic!()
+    };
+    let reply = app::OpDone {
+        owner: *owner,
+        request: *request.clone(),
+        result: Err(app::OpFailed {
+            stale: false,
+            message: "temporary failure".into(),
+        }),
+    };
+    let read = app::update(&mut s, Msg::OpDone(Box::new(reply)));
+    loaded(&mut s, &store, read, SLUG);
+    let title = &s.prompt.as_ref().unwrap().title;
+    assert!(title.contains("1. Request Okta PAM OPA") && title.contains("draft retained"));
+    assert_eq!(key(&mut s, "y"), sent);
+}
+
+#[test]
+fn same_named_needs_keep_their_displayed_numbers_and_keys() {
+    let (mut s, store, _dir) = common::fixture("store-v12");
+    let (mut wf, hash) = ops::load_workflow(&store, SLUG).unwrap().unwrap();
+    wf.stages[0].name = "Review".into();
+    wf.stages[1].name = "Review".into();
+    wf.stages[1].id = None;
+    wf.stages[2].needs.clear();
+    ops::save_workflow(&store, SLUG, &wf, Expect::Hash(hash), "fixture").unwrap();
+    let hash = enter(&mut s, &store, SLUG);
+    key(&mut s, "G");
+    key(&mut s, "n");
+    let PromptKind::Pick { options, .. } = &s.prompt.as_ref().unwrap().kind else {
+        panic!()
+    };
+    assert_eq!(options, &["1. Review", "2. Review"]);
+    key(&mut s, "Down");
+    key(&mut s, "Space");
+    check_request(
+        &key(&mut s, "Enter"),
+        SLUG,
+        hash,
+        &WorkflowEdit::SetNeeds {
+            stage: StageKey::Id("mail".into()),
+            needs: vec![StageKey::Row(1)],
+        },
+    );
+}
+
+#[test]
+fn last_stage_details_fit_in_the_narrow_viewport() {
+    let (mut s, store, _dir) = common::fixture("store-v12");
+    let (mut wf, hash) = ops::load_workflow(&store, SLUG).unwrap().unwrap();
+    for n in 4..=16 {
+        let mut stage = wf.stages[1].clone();
+        stage.id = None;
+        stage.name = format!("Provision number {n}");
+        stage.description = Some(format!("Details for {n}"));
+        wf.stages.push(stage);
+    }
+    ops::save_workflow(&store, SLUG, &wf, Expect::Hash(hash), "fixture").unwrap();
+    enter(&mut s, &store, SLUG);
+    key(&mut s, "G");
+    let frame = app::render_to_string(&s, 40, 12);
+    let selected = frame.split_once("16. Provision number 16").unwrap().1;
+    for word in ["Request", "Okta", "PAM", "OPA", "Details for 16"] {
+        assert!(selected.contains(word), "{frame}");
+    }
+}
