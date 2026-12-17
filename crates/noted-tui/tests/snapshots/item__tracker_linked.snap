@@ -1,0 +1,249 @@
+---
+source: crates/noted-tui/tests/item.rs
+expression: frames
+---
+colour 120x40
+ Onboard new user: A. Lovelace
+ ◐ in progress · Operations · #doing #hpc · onboarding · 2026-12-01 12:00
+ ╭ Stages 1/3 ────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │   Child: Renew the TLS certificate not started 0/1                                                                 │
+ │ › ● Request Okta PAM OPA  done                                                                                     │
+ │   Confirm the request.                                                                                             │
+ │                                                                                                                    │
+ │   ```sh                                                                                                            │
+ │   printf approved                                                                                                  │
+ │   ```                                                                                                              │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                                                    │
+ │   Waiting for the project code                                                                                     │
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm account                         │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ╭ Children 1 ────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │   ○ Renew the TLS certificate ▱▱▱▱▱ 0/1                                                                            │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ╭ Resources 1 ───────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │   [not archived] Sample account guide                                                                              │
+ │     └ Read the sample guide.                                                                                       │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ space tick · s status · n needs · e stage text · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+plain 120x40
+ Onboard new user: A. Lovelace
+ ◐ in progress · Operations · #doing #hpc · onboarding · 2026-12-01 12:00
+ ╭ Stages 1/3 ────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │   Child: Renew the TLS certificate not started 0/1                                                                 │
+ │ › ● Request Okta PAM OPA  done                                                                                     │
+ │   Confirm the request.                                                                                             │
+ │                                                                                                                    │
+ │   ```sh                                                                                                            │
+ │   printf approved                                                                                                  │
+ │   ```                                                                                                              │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                                                    │
+ │   Waiting for the project code                                                                                     │
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm account                         │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ╭ Children 1 ────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │   ○ Renew the TLS certificate ▱▱▱▱▱ 0/1                                                                            │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ╭ Resources 1 ───────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │   [not archived] Sample account guide                                                                              │
+ │     └ Read the sample guide.                                                                                       │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ space tick · s status · n needs · e stage text · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+ascii 120x40
+ Onboard new user: A. Lovelace
+ [~] in progress | Operations | #doing #hpc | onboarding | 2026-12-01 12:00
+ + Stages 1/3 --------------------------------------------------------------------------------------------------------+
+ |   Child: Renew the TLS certificate not started 0/1                                                                 |
+ | > [x] Request Okta PAM OPA  done                                                                                   |
+ |   Confirm the request.                                                                                             |
+ |                                                                                                                    |
+ |   ```sh                                                                                                            |
+ |   printf approved                                                                                                  |
+ |   ```                                                                                                              |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                                                 |
+ |   Waiting for the project code                                                                                     |
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm account                      |
+ +--------------------------------------------------------------------------------------------------------------------+
+ + Children 1 --------------------------------------------------------------------------------------------------------+
+ |   [ ] Renew the TLS certificate ..... 0/1                                                                          |
+ +--------------------------------------------------------------------------------------------------------------------+
+ + Resources 1 -------------------------------------------------------------------------------------------------------+
+ |   [not archived] Sample account guide                                                                              |
+ |     `- Read the sample guide.                                                                                      |
+ +--------------------------------------------------------------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ space tick | s status | n needs | e stage text | : commands | ? help
+ noted  Cluster board  Item | Onboard new user: A. Lovelace
+
+colour 80x24
+ Onboard new user: A. Lovelace
+ ◐ in progress · Operations · #doing #hpc · onboarding · 2026-12-01 12:00
+ ╭ Stages 1/3 ────────────────────────────────────────────────────────────────╮
+ │   Child: Renew the TLS certificate not started 0/1                         │
+ │ › ● Request Okta PAM OPA  done                                             │
+ │   Confirm the request.                                                     │
+ │                                                                            │
+ │   ```sh                                                                    │
+ │   printf approved                                                          │
+ │   ```                                                                      │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA            │
+ │   Waiting for the project code                                             │
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA,         │
+ │   Provision Slurm account                                                  │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ ╭ Children 1 ────────────────────────────────────────────────────────────────╮
+ │   ○ Renew the TLS certificate ▱▱▱▱▱ 0/1                                    │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ ╭ Resources 1 ───────────────────────────────────────────────────────────────╮
+ │   [not archived] Sample account guide                                      │
+ │     └ Read the sample guide.                                               │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ space tick · s status · n needs · e stage text · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+plain 80x24
+ Onboard new user: A. Lovelace
+ ◐ in progress · Operations · #doing #hpc · onboarding · 2026-12-01 12:00
+ ╭ Stages 1/3 ────────────────────────────────────────────────────────────────╮
+ │   Child: Renew the TLS certificate not started 0/1                         │
+ │ › ● Request Okta PAM OPA  done                                             │
+ │   Confirm the request.                                                     │
+ │                                                                            │
+ │   ```sh                                                                    │
+ │   printf approved                                                          │
+ │   ```                                                                      │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA            │
+ │   Waiting for the project code                                             │
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA,         │
+ │   Provision Slurm account                                                  │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ ╭ Children 1 ────────────────────────────────────────────────────────────────╮
+ │   ○ Renew the TLS certificate ▱▱▱▱▱ 0/1                                    │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ ╭ Resources 1 ───────────────────────────────────────────────────────────────╮
+ │   [not archived] Sample account guide                                      │
+ │     └ Read the sample guide.                                               │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ space tick · s status · n needs · e stage text · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+ascii 80x24
+ Onboard new user: A. Lovelace
+ [~] in progress | Operations | #doing #hpc | onboarding | 2026-12-01 12:00
+ + Stages 1/3 ----------------------------------------------------------------+
+ |   Child: Renew the TLS certificate not started 0/1                         |
+ | > [x] Request Okta PAM OPA  done                                           |
+ |   Confirm the request.                                                     |
+ |                                                                            |
+ |   ```sh                                                                    |
+ |   printf approved                                                          |
+ |   ```                                                                      |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA         |
+ |   Waiting for the project code                                             |
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA,      |
+ |   Provision Slurm account                                                  |
+ +----------------------------------------------------------------------------+
+ + Children 1 ----------------------------------------------------------------+
+ |   [ ] Renew the TLS certificate ..... 0/1                                  |
+ +----------------------------------------------------------------------------+
+ + Resources 1 ---------------------------------------------------------------+
+ |   [not archived] Sample account guide                                      |
+ |     `- Read the sample guide.                                              |
+ +----------------------------------------------------------------------------+
+ space tick | s status | n needs | e stage text | : commands | ? help
+ noted  Cluster board  Item | Onboard new user: A. Lovelace
+
+colour 40x12
+Onboard new user: A. Lovelace
+◐ in progress · Operations
+#doing #hpc · onboarding
+2026-12-01 12:00
+╭ Stages 1/3 ──────────────────────────╮
+│   Child: Renew the TLS certificate   │
+│   not started 0/1                    │
+│ › ● Request Okta PAM OPA  done       │
+│   Confirm the request.               │
+╰──────────────────────────────────────╯
+space tick · : commands · ? help
+noted  Cluster board  Item · Onboard ne…
+
+plain 40x12
+Onboard new user: A. Lovelace
+◐ in progress · Operations
+#doing #hpc · onboarding
+2026-12-01 12:00
+╭ Stages 1/3 ──────────────────────────╮
+│   Child: Renew the TLS certificate   │
+│   not started 0/1                    │
+│ › ● Request Okta PAM OPA  done       │
+│   Confirm the request.               │
+╰──────────────────────────────────────╯
+space tick · : commands · ? help
+noted  Cluster board  Item · Onboard ne…
+
+ascii 40x12
+Onboard new user: A. Lovelace
+[~] in progress | Operations
+#doing #hpc | onboarding
+2026-12-01 12:00
++ Stages 1/3 --------------------------+
+|   Child: Renew the TLS certificate   |
+|   not started 0/1                    |
+| > [x] Request Okta PAM OPA  done     |
+|   Confirm the request.               |
++--------------------------------------+
+space tick | : commands | ? help
+noted  Cluster board  Item | Onboard ne~

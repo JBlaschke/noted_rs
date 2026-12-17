@@ -30,7 +30,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 
 
 
- e edit · tab region · o open · esc back · : commands · ? help
+ e edit · tab region · esc back · : commands · ? help
  noted  Cluster notes  Item · Onboarding
 
 0:0..1 Reset/Reset NONE ""
@@ -165,15 +165,13 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 28:2..10 Reset/Reset DIM " edit ·"
 28:10..13 Reset/Reset NONE "tab"
 28:13..23 Reset/Reset DIM " region ·"
-28:23..24 Reset/Reset NONE "o"
-28:24..32 Reset/Reset DIM " open ·"
-28:32..35 Reset/Reset NONE "esc"
-28:35..43 Reset/Reset DIM " back ·"
-28:43..44 Reset/Reset NONE ":"
-28:44..56 Reset/Reset DIM " commands ·"
-28:56..57 Reset/Reset NONE "?"
-28:57..62 Reset/Reset DIM " help"
-28:62..100 Reset/Reset NONE ""
+28:23..26 Reset/Reset NONE "esc"
+28:26..34 Reset/Reset DIM " back ·"
+28:34..35 Reset/Reset NONE ":"
+28:35..47 Reset/Reset DIM " commands ·"
+28:47..48 Reset/Reset NONE "?"
+28:48..53 Reset/Reset DIM " help"
+28:53..100 Reset/Reset NONE ""
 29:0..1 Reset/Reset NONE ""
 29:1..6 Cyan/Reset BOLD "noted"
 29:6..21 Reset/Reset DIM "  Cluster notes"

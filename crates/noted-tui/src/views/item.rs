@@ -4,7 +4,7 @@ use crate::widgets::panel::Panel;
 use noted_core::{
     Expect, Hash, ItemId, Kind, StageStatus,
     index::links,
-    ops::{ItemPatch, NewItem, Placement, StagesEdit},
+    ops::{NewItem, Placement, StagesEdit},
 };
 use ratatui::{
     Frame,
@@ -18,7 +18,7 @@ use crate::{
     keymap::{self, Action},
     widgets::{
         progress,
-        prompt::{Answer, Prompt},
+        prompt::{Answer, Prompt, PromptKind},
     },
 };
 
@@ -26,6 +26,7 @@ const OWNER: ViewId = ViewId::Item;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
+    EmptyStages,
     Relation(ItemId),
     Overflow,
     Stage(String),
@@ -59,10 +60,10 @@ struct StagePrompt {
 
 #[derive(Debug, Clone)]
 enum Pending {
-    Needs(StagePrompt, Vec<String>),
+    Needs(StagePrompt, Vec<(String, String)>),
     Cancel(ItemId, Hash, bool),
-    Tags(ItemId, Hash),
-    Stage(StagePrompt),
+    Tags(ItemId, Hash, Vec<String>),
+    Stage(StagePrompt, Prompt),
     Workflow {
         observed: ObservedIndex,
         place: Placement,
@@ -84,7 +85,7 @@ pub struct ItemState {
     cursor: usize,
     return_to: Option<(&'static str, Target)>,
     pending: Option<Pending>,
-    width: u16,
+    submitted: Option<(OpRequest, Pending, Prompt)>,
     loading: bool,
 }
 
@@ -97,6 +98,25 @@ impl ItemState {
 
     fn target(&self) -> Option<&Target> {
         self.rows.get(self.cursor)?.target.as_ref()
+    }
+
+    fn next_row(&self, action: Action) -> Option<usize> {
+        let section = self.rows.get(self.cursor)?.section;
+        let mut choices = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.target.is_some());
+        let (i, _) = match action {
+            Action::First => choices.next(),
+            Action::Last => choices.next_back(),
+            Action::Down => choices.find(|(i, r)| *i > self.cursor && section == r.section),
+            Action::Up => choices.rfind(|(i, r)| *i < self.cursor && section == r.section),
+            Action::NextTab => choices.find(|(i, r)| *i > self.cursor && section != r.section),
+            Action::PrevTab => choices.rfind(|(i, r)| *i < self.cursor && section != r.section),
+            _ => None,
+        }?;
+        (i != self.cursor).then_some(i)
     }
 
     pub(crate) fn hint_actions(&self) -> &'static [(Action, &'static str)] {
@@ -236,28 +256,43 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         }
         Msg::Key(key) => return key_action(state, keymap::action(OWNER, *key)?),
         Msg::PromptDone { tag, answer, .. } => match (state.item.pending.take()?, *tag, answer) {
-            (Pending::Tags(id, hash), "tags", Answer::Text(tags)) => {
-                return Some(op(OpRequest::Update {
+            (Pending::Tags(id, hash, original), "tags", Answer::Text(tags)) => {
+                let wanted: std::collections::BTreeSet<_> =
+                    tags.split_whitespace().map(str::to_owned).collect();
+                let old = original.iter().cloned().collect();
+                let request = OpRequest::SetLabels {
                     id,
                     expect: Expect::Hash(hash),
-                    patch: ItemPatch {
-                        tags: Some(tags.split_whitespace().map(str::to_owned).collect()),
-                        ..Default::default()
-                    },
-                }));
+                    add: wanted.difference(&old).cloned().collect(),
+                    remove: old.difference(&wanted).cloned().collect(),
+                };
+                return Some(submit(
+                    state,
+                    request,
+                    Pending::Tags(id, hash, original),
+                    Prompt::line(OWNER, "tags", "edit labels (space-separated)", tags),
+                ));
             }
             (Pending::Needs(prompt, ids), "needs", Answer::Picked(picked)) => {
-                return Some(op(OpRequest::EditStages {
+                let request = OpRequest::EditStages {
                     id: prompt.item,
                     expect: Expect::Hash(prompt.hash),
                     edit: StagesEdit::SetNeeds {
-                        stage: prompt.stage?,
+                        stage: prompt.stage.clone()?,
                         needs: picked
                             .iter()
-                            .map(|i| ids.get(*i).cloned())
+                            .map(|i| ids.get(*i).map(|(id, _)| id.clone()))
                             .collect::<Option<_>>()?,
                     },
-                }));
+                };
+                let draft = Prompt::pick(
+                    OWNER,
+                    "needs",
+                    "choose stage needs",
+                    ids.iter().map(|(_, name)| name.clone()).collect(),
+                    (0..ids.len()).map(|i| picked.contains(&i)).collect(),
+                );
+                return Some(submit(state, request, Pending::Needs(prompt, ids), draft));
             }
             (Pending::Cancel(id, hash, cancelled), "cancel", Answer::Yes) => {
                 return Some(op(OpRequest::SetCancelled {
@@ -266,8 +301,22 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                     expect: Expect::Hash(hash),
                 }));
             }
-            (Pending::Stage(stage), tag, answer) => {
-                return answer_stage(stage, tag, answer).map(op);
+            (Pending::Stage(stage, mut prompt), tag, answer) => {
+                let request = answer_stage(stage.clone(), tag, answer)?;
+                match (&mut prompt.kind, answer) {
+                    (PromptKind::Line { text, cursor }, Answer::Text(value)) => {
+                        text.clone_from(value);
+                        *cursor = value.chars().count();
+                    }
+                    (PromptKind::Choice { selected, .. }, Answer::Choice(i)) => *selected = *i,
+                    _ => return Some(op(request)),
+                }
+                return Some(submit(
+                    state,
+                    request,
+                    Pending::Stage(stage, prompt.clone()),
+                    prompt,
+                ));
             }
             (
                 Pending::Workflow {
@@ -291,10 +340,29 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             }
             (Pending::Title { observed, mut new }, "title", Answer::Text(title)) => {
                 new.title.clone_from(title);
-                return Some(op(OpRequest::Create(observed, new)));
+                return Some(submit(
+                    state,
+                    OpRequest::Create(observed.clone(), new.clone()),
+                    Pending::Title { observed, new },
+                    Prompt::line(OWNER, "title", "new item title", title),
+                ));
             }
             _ => (),
         },
+        Msg::OpDone(done)
+            if done.owner == OWNER
+                && state
+                    .item
+                    .submitted
+                    .as_ref()
+                    .is_some_and(|(r, _, _)| r == &done.request) =>
+        {
+            let (_, pending, prompt) = state.item.submitted.take()?;
+            if done.result.is_err() && state.view == OWNER && state.prompt.is_none() {
+                state.item.pending = Some(pending);
+                state.prompt = Some(prompt);
+            }
+        }
         _ => return None,
     }
     Some(vec![])
@@ -305,6 +373,11 @@ fn op(request: OpRequest) -> Vec<Effect> {
         owner: OWNER,
         request: Box::new(request),
     }]
+}
+
+fn submit(state: &mut State, request: OpRequest, pending: Pending, draft: Prompt) -> Vec<Effect> {
+    state.item.submitted = Some((request.clone(), pending, draft));
+    op(request)
 }
 
 fn ask_title(state: &mut State, observed: ObservedIndex, new: NewItem) {
@@ -323,21 +396,7 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         | Action::Last
         | Action::NextTab
         | Action::PrevTab => {
-            let section = item.rows.get(item.cursor)?.section;
-            let mut choices = item
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.target.is_some());
-            let next = match action {
-                Action::First => choices.next(),
-                Action::Last => choices.next_back(),
-                Action::Down => choices.find(|(i, _)| *i > item.cursor),
-                Action::Up => choices.rfind(|(i, _)| *i < item.cursor),
-                Action::NextTab => choices.find(|(i, r)| *i > item.cursor && section != r.section),
-                _ => choices.rfind(|(i, r)| *i < item.cursor && section != r.section),
-            };
-            if let Some((i, _)) = next {
+            if let Some(i) = item.next_row(action) {
                 item.cursor = i;
                 rebuild(state);
             }
@@ -425,7 +484,7 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             ));
         }
         Action::EditTags => {
-            item.pending = Some(Pending::Tags(id, detail.hash));
+            item.pending = Some(Pending::Tags(id, detail.hash, detail.item.tags.clone()));
             state.prompt = Some(Prompt::line(
                 OWNER,
                 "tags",
@@ -501,7 +560,10 @@ fn stage_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
                     hash: detail.hash,
                     stage: Some(current.id.clone()),
                 },
-                others.iter().map(|s| s.id.clone()).collect(),
+                others
+                    .iter()
+                    .map(|s| (s.id.clone(), s.name.clone()))
+                    .collect(),
             ));
             return Some(vec![]);
         }
@@ -551,11 +613,14 @@ fn stage_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         }
         _ => return None,
     };
-    state.item.pending = Some(Pending::Stage(StagePrompt {
-        item: id,
-        hash: detail.hash,
-        stage: stage.map(|i| stages[i].id.clone()),
-    }));
+    state.item.pending = Some(Pending::Stage(
+        StagePrompt {
+            item: id,
+            hash: detail.hash,
+            stage: stage.map(|i| stages[i].id.clone()),
+        },
+        prompt.clone(),
+    ));
     state.prompt = Some(prompt);
     Some(vec![])
 }
@@ -604,7 +669,6 @@ fn rebuild(state: &mut State) {
     state.item.return_to = None;
     state.item.rows = rows;
     state.item.cursor = cursor;
-    state.item.width = width;
 }
 
 fn selected_row(item: &ItemState, rows: &[Row]) -> usize {
@@ -754,6 +818,20 @@ fn rows(
             _ => None,
         };
         let content_width = width.saturating_sub(2);
+        if todo.stages.is_empty() && links.parent.is_none() && links.child_count == 0 {
+            push(
+                "Stages",
+                Some(Target::EmptyStages),
+                Line::styled(
+                    if theme.ascii {
+                        "No stages - a adds one"
+                    } else {
+                        "No stages · a adds one"
+                    },
+                    theme.dim(),
+                ),
+            );
+        }
         if (links.parent.is_some()
             || links.child_count > 0
             || todo.stages.iter().any(|s| !s.needs.is_empty()))
@@ -1079,7 +1157,7 @@ pub fn offers(state: &State, action: Action) -> bool {
         | Action::First
         | Action::Last
         | Action::NextTab
-        | Action::PrevTab => target.is_some(),
+        | Action::PrevTab => state.item.next_row(action).is_some(),
         Action::EditTags
         | Action::ExternalEdit
         | Action::CopyLink
