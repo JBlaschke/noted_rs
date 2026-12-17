@@ -935,12 +935,11 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
     let area = content_area(area);
     let theme = &state.shared.theme;
     let open = command::open_prompt(state).is_some();
-    let prompt_height = if open {
+    let mut prompt_height = if open {
         command::height(state, area.height)
     } else {
         0
     };
-    let available = area.height - prompt_height;
     let mut inline = None;
     let mut footer = vec![];
     let mut details = vec![];
@@ -965,7 +964,8 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
         let fits =
             left.width() + line.width() + right.width() + if right.width() > 0 { 4 } else { 2 }
                 <= usize::from(area.width);
-        if fits && available >= 6 && !state.preview.as_ref().is_some_and(|p| p.reading_details()) {
+        if fits && area.height >= 6 && !state.preview.as_ref().is_some_and(|p| p.reading_details())
+        {
             inline = Some(line);
         } else {
             footer = crate::theme::wrap(&line, area.width);
@@ -985,7 +985,11 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
         } else if state.preview.is_none() {
             // Reserve five view rows. With one notice row, keep the status line first,
             // then the hints; only the remaining rows may show more of the message.
-            let spare = available.saturating_sub(5);
+            if !footer.is_empty() {
+                // Leave room for both the notice and the status below the open composer.
+                prompt_height = prompt_height.min(area.height.saturating_sub(7));
+            }
+            let spare = (area.height - prompt_height).saturating_sub(5);
             let limit = usize::from(spare.saturating_sub(2).max(1).min(spare));
             if footer.len() > limit {
                 footer.truncate(limit);
@@ -1000,6 +1004,7 @@ pub(crate) fn frame_parts(state: &State, area: Rect) -> FrameParts<'_> {
             }
         }
     }
+    let available = area.height - prompt_height;
     let message_height = u16::try_from(footer.len())
         .unwrap_or(u16::MAX)
         .min(available);

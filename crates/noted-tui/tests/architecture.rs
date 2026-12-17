@@ -905,3 +905,48 @@ fn child_todo_and_cancel_use_the_observed_tree_selection() {
         matches!(effects.as_slice(), [Effect::Op { owner: ViewId::Tree, request }] if **request == OpRequest::SetCancelled { id, expect: Expect::Hash(current), cancelled: false })
     );
 }
+
+#[test]
+fn loaded_editor_takes_colon_and_ctrl_p_as_editing_keys() {
+    use noted_tui::{keymap, views::editor::unsaved_text};
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    let id = state.shared.index.roots()[0];
+    let hash = state.shared.index.get(&id).unwrap().hash;
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::OpenEditor(id, hash),
+            Msg::Paste("one\ntwo".into()),
+            Msg::Key(keymap::press("Ctrl-P").unwrap()),
+            key(KeyCode::Char(':')),
+        ],
+    );
+    assert!(state.prompt.is_none());
+    assert_eq!(state.view, ViewId::Editor);
+    let body = unsaved_text(&state.editor).unwrap();
+    assert!(body.starts_with("one:\ntwo"), "{body:?}");
+}
+
+#[test]
+fn docked_commands_leave_room_for_the_notice_and_status() {
+    use noted_tui::app::{Message, body_area, render_to_string};
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Resize {
+                width: 40,
+                height: 12,
+            },
+            key(KeyCode::Char(':')),
+        ],
+    );
+    state.shared.message = Some(Message::notice("wrapped ".repeat(20)));
+    let screen = render_to_string(&state, 40, 12);
+    assert_eq!(body_area(&state).height, 5);
+    assert!(screen.lines().nth(5).unwrap().contains("wrapped"));
+    assert!(screen.lines().nth(6).unwrap().contains("Commands"));
+    assert!(screen.lines().last().unwrap().contains("Cluster board"));
+}

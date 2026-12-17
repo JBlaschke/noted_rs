@@ -21,7 +21,7 @@ pub(crate) fn open_prompt(state: &State) -> Option<&Prompt> {
 
 /// Returns the height of the command section given the whole body height.
 pub fn height(state: &State, body: u16) -> u16 {
-    open_prompt(state).map_or(1, |p| p.height().min(body / 2).min(body.saturating_sub(5)))
+    open_prompt(state).map_or(1, |p| p.height().min(body / 2).min(body.saturating_sub(6)))
 }
 
 /// Draws the hint row or its open composer in the allocated section.
