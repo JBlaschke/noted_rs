@@ -3721,6 +3721,28 @@ async function deadKey(t, model, accent, next, composed) {
   await t.insert(composed ?? accent);
   await t.send('Input.dispatchKeyEvent', {type: 'keyUp', key, code: keyCode, windowsVirtualKeyCode: 229});
 }
+// What the editor's content element receives is recorded by a capture-phase listener installed before the keys.
+const DEAD_EVENTS = ['keydown', 'keyup', 'compositionstart', 'compositionupdate', 'compositionend', 'beforeinput', 'input'];
+const recordEvents = t => t.js(`(() => { const c = ${cmContent(0)}; window.__deadSeen = [];
+  if (c.__deadRecorder) return; c.__deadRecorder = true;
+  for (const type of ${j(DEAD_EVENTS)}) c.addEventListener(type, e => window.__deadSeen.push(
+    type === 'keydown' || type === 'keyup' ? type + ':' + e.key + ':' + e.keyCode : type === 'compositionupdate' ? type + ':' + e.data : type.startsWith('composition') ? type : type + ':' + e.inputType + ':' + e.data), true); })()`);
+const recorded = t => t.js('window.__deadSeen');
+// Measured on Chrome 159.0.8154.108 (CDP) in both widths, on the editor of this branch and on the repaired one (the two give the same events), for
+// the ~, ^ and ` cells in Normal mode and in Visual mode (the data of compositionstart is the selected text, so it is not recorded):
+//   keyed:   keydown Dead 229, compositionstart, compositionupdate ACCENT, beforeinput insertCompositionText ACCENT, input insertCompositionText ACCENT,
+//            compositionend, keyup Dead 229, keydown " " 229, beforeinput insertText ACCENT, input insertText ACCENT, keyup " " 229
+//   process: the same, with keydown "Process" 229 for the committing key, a compositionend after the input of insertText, and keyup "Process" 229.
+// The texts differ between the models and are not asserted; the events are what the editor's content received, so they are true only when
+// both keys reached it. Nothing differed between the widths or between the two editors.
+const deadSequence = (model, accent) => [
+  'keydown:Dead:229', 'compositionstart', `compositionupdate:${accent}`, `beforeinput:insertCompositionText:${accent}`,
+  `input:insertCompositionText:${accent}`, 'compositionend', 'keyup:Dead:229',
+  ...(model === 'process'
+    ? ['keydown:Process:229', `beforeinput:insertText:${accent}`, `input:insertText:${accent}`, 'compositionend', 'keyup:Process:229']
+    : ['keydown: :229', `beforeinput:insertText:${accent}`, `input:insertText:${accent}`, 'keyup: :229']),
+];
+const IN_EDITOR = {host: true, content: true};
 const DEAD_CELLS = [
   {name: 'tilde-then-space.normal-mode', sel: 'col4', accent: '~', toggled: true},
   {name: 'tilde-then-space.visual-selection', sel: 'v-within', accent: '~'},
@@ -3741,11 +3763,17 @@ for (const [width, touch] of vimVariants) {
           const {id, base} = await openNote(t);
           await focusEditor(t, 0, {insert: false});
           await selectVim(t, cell.sel);
+          await recordEvents(t);
+          const focusBefore = (await focusOf(t)).state;
           await deadKey(t, model, cell.accent, ' ');
           await t.frames();
+          const focusAfter = (await focusOf(t)).state, seen = await recorded(t);
           const mode = await panelOf(t), shown = await formText(t);
-          console.log(`NOTE vim-dead-key ${cell.name} ${model} ${suffix}: text ${j(shown)}, mode ${j(mode)}`);
+          console.log(`NOTE vim-dead-key ${cell.name} ${model} ${suffix}: text ${j(shown)}, mode ${j(mode)}, events ${j(seen)}`);
           const bad = collect();
+          bad.eq(focusBefore, IN_EDITOR, 'before the dead key the focus is inside the editor\'s content');
+          bad.eq(seen, deadSequence(model, cell.accent), `the editor's content received the dead key and the committing key of the ${model} model, in this order`);
+          bad.eq(focusAfter, IN_EDITOR, 'after the committing key the focus is inside the editor\'s content');
           bad.ok(mode !== '--INSERT--', `the dead key's composition did not start Insert mode (the mode shown is ${j(mode)})`);
           if (cell.toggled) bad.eq(shown[4], 'T', `the key acted: the character the caret stood on (offset 4) is toggled (the form shows ${j(shown)})`);
           bad.eq(await noise(t, {base}), [], 'security policy violations and console errors');
