@@ -1508,7 +1508,9 @@ impl Shared {
 impl State {
     /// Whether the frame needs an animation tick.
     pub fn animating(&self) -> bool {
-        self.shared.sync == SyncIndicator::Syncing || self.fetches > 0
+        self.shared.sync == SyncIndicator::Syncing
+            || self.fetches > 0
+            || (self.view == ViewId::Editor && self.preview.is_none() && self.editor.highlighting())
     }
     /// The first state for a store: the snapshot, the options, every view in its default.
     pub fn new(snapshot: Snapshot, opts: &TuiOptions, has_remote: bool) -> State {

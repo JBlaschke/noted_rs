@@ -1,16 +1,14 @@
 //! Edit the body of the loaded revision. Only the store worker writes the item or a draft.
 
+use crate::editor::{Command, Editor, Outcome, highlight::HighlightCache};
 use crate::widgets::panel::Panel;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use noted_core::limits::HIGHLIGHT_MAX_LINE_BYTES;
 use noted_core::{Expect, Hash, ItemId, ops::ItemPatch};
-use ratatui::{
-    Frame,
-    layout::Rect,
-    style::{Modifier, Style},
-    text::Line,
+use ratatui::{Frame, layout::Rect, text::Line};
+use std::{
+    cell::{Cell, RefCell},
+    fmt,
 };
-use ratatui_textarea::{TextArea, WrapMode};
-use std::cell::RefCell;
 
 use crate::{
     Effect, Msg, State, ViewId,
@@ -33,9 +31,41 @@ enum Save {
 
 #[derive(Debug, Clone)]
 struct Preview {
+    target: ItemId,
+    revision: u64,
+    seq: u64,
     width: u16,
     theme: Theme,
     lines: Vec<Line<'static>>,
+}
+
+struct Source {
+    editor: Editor,
+    cache: RefCell<HighlightCache>,
+}
+
+impl Source {
+    fn new(editor: Editor) -> Self {
+        Self {
+            editor,
+            cache: RefCell::new(HighlightCache::new(HIGHLIGHT_MAX_LINE_BYTES)),
+        }
+    }
+}
+
+// A cloned buffer can acquire a different edit history at the same revision number.
+impl Clone for Source {
+    fn clone(&self) -> Self {
+        Self::new(self.editor.clone())
+    }
+}
+
+impl fmt::Debug for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Source")
+            .field("editor", &self.editor)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The body editor and the revision against which it will save.
@@ -44,49 +74,50 @@ pub struct EditorState {
     target: Option<(ItemId, Hash)>,
     title: String,
     original: String,
-    input: Option<TextArea<'static>>,
-    crlf: bool,
+    input: Option<Source>,
+    page_height: Cell<usize>,
     changed_elsewhere: bool,
-    preview: bool,
+    hide_wide_preview: bool,
+    narrow_preview: bool,
+    source_visible: Cell<bool>,
     rendered: RefCell<Option<Preview>>,
     pub(crate) preview_pending: bool,
     save: Option<Save>,
 }
 
 impl EditorState {
-    fn eol(&self) -> &'static str {
-        if self.crlf { "\r\n" } else { "\n" }
-    }
-
     fn dirty(&self) -> bool {
         self.input.as_ref().is_some_and(|input| {
-            input
-                .lines()
-                .iter()
-                .map(String::as_str)
-                .ne(self.original.split(self.eol()))
+            let buffer = input.editor.buffer();
+            buffer.len() != self.original.len() || buffer.text() != self.original
         })
     }
 
-    fn load(&mut self, body: &str, theme: Theme) {
-        // `lines()` would drop the final empty line. With mixed endings retain the
-        // literal CR on the lines that have it; new lines then use LF.
-        self.crlf = body.contains("\r\n")
-            && body
-                .split_inclusive('\n')
-                .filter(|s| s.ends_with('\n'))
-                .all(|s| s.ends_with("\r\n"));
-        let mut input = TextArea::new(body.split(self.eol()).map(str::to_owned).collect());
-        input.set_wrap_mode(WrapMode::WordOrGlyph);
-        input.set_cursor_line_style(Style::default());
-        input.set_cursor_style(
-            theme
-                .accent()
-                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        );
-        input.set_selection_style(Style::default().add_modifier(Modifier::UNDERLINED));
-        self.input = Some(input);
-        self.original = body.to_owned();
+    pub(crate) fn command_line(&self) -> Option<&str> {
+        self.input.as_ref()?.editor.command_line()
+    }
+
+    pub(crate) fn highlighting(&self) -> bool {
+        self.source_visible.get()
+            && self
+                .input
+                .as_ref()
+                .is_some_and(|input| input.cache.borrow().behind())
+    }
+
+    fn shows_preview(&self, width: u16) -> bool {
+        if width >= 100 {
+            !self.hide_wide_preview
+        } else {
+            self.narrow_preview
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self {
+            hide_wide_preview: self.hide_wide_preview,
+            ..Default::default()
+        };
     }
 
     fn write(&mut self, id: ItemId, hash: Hash, body: String, leave: bool, retry: bool) -> Effect {
@@ -119,7 +150,7 @@ impl EditorState {
     }
 
     fn leave(&mut self) -> Vec<Effect> {
-        *self = Self::default();
+        self.reset();
         vec![Effect::Msg(Box::new(Msg::Back))]
     }
 }
@@ -152,7 +183,8 @@ fn loaded(state: &mut State, reply: &ItemLoaded) -> Vec<Effect> {
         ed.changed_elsewhere = ed.target != Some((reply.id, detail.hash));
         ed.target = Some((reply.id, detail.hash));
         ed.title.clone_from(&detail.item.title);
-        ed.load(&detail.item.body, state.shared.theme);
+        ed.original.clone_from(&detail.item.body);
+        ed.input = Some(Source::new(Editor::new(&ed.original, state.shared.vim)));
     }
     vec![]
 }
@@ -194,39 +226,45 @@ fn saved(state: &mut State, reply: &OpDone) -> Vec<Effect> {
     vec![]
 }
 
-fn key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
+fn outcome(state: &mut State, outcome: Outcome) -> Vec<Effect> {
     let ed = &mut state.editor;
-    match (key.code, key.modifiers) {
-        (KeyCode::Esc, _) if ed.save.is_some() => {
-            state.shared.message = Some(Message::notice("saving body"))
+    match outcome {
+        Outcome::None => (),
+        Outcome::Changed => ed.preview_pending = ed.shows_preview(state.shared.size.0),
+        Outcome::Message(message) => state.shared.message = Some(Message::notice(message)),
+        Outcome::Command(Command::Save) => return ed.submit(false),
+        Outcome::Command(Command::SaveQuit) => return ed.submit(true),
+        Outcome::Command(Command::Draft) => {
+            return unsaved_text(ed)
+                .map(Effect::WriteDraft)
+                .into_iter()
+                .collect();
         }
-        (KeyCode::Esc, _) if ed.dirty() => {
+        Outcome::Command(Command::Preview) => {
+            if state.shared.size.0 >= 100 {
+                ed.hide_wide_preview = !ed.hide_wide_preview;
+            } else {
+                ed.narrow_preview = !ed.narrow_preview;
+            }
+            ed.preview_pending = false;
+        }
+        Outcome::Command(Command::Leave | Command::Quit) if ed.save.is_some() => {
+            state.shared.message = Some(Message::notice("saving body"));
+        }
+        Outcome::Command(Command::Quit) if ed.dirty() => {
+            state.shared.message =
+                Some(Message::notice("unsaved changes · :w saves · :q! discards"));
+        }
+        Outcome::Command(Command::Leave) if ed.dirty() => {
             state.prompt = Some(Prompt::choice(
                 OWNER,
                 LEAVE,
                 "Unsaved body",
                 vec!["Save".into(), "Discard".into(), "Keep editing".into()],
                 2,
-            ))
+            ));
         }
-        (KeyCode::Esc, _) => return ed.leave(),
-        (KeyCode::Char('s'), KeyModifiers::CONTROL) => return ed.submit(false),
-        (KeyCode::Char('o'), KeyModifiers::CONTROL) => {
-            return unsaved_text(ed)
-                .map(Effect::WriteDraft)
-                .into_iter()
-                .collect();
-        }
-        (KeyCode::F(2), _) => {
-            ed.preview = !ed.preview;
-            ed.rendered.take();
-            ed.preview_pending = false;
-        }
-        _ => {
-            if let Some(input) = &mut ed.input {
-                ed.preview_pending |= input.input(key) && ed.preview;
-            }
-        }
+        Outcome::Command(Command::Quit | Command::Leave | Command::ForceQuit) => return ed.leave(),
     }
     vec![]
 }
@@ -236,18 +274,32 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     let ed = &mut state.editor;
     Some(match msg {
         Msg::OpenEditor(id, hash) => {
-            *ed = EditorState {
-                target: Some((*id, *hash)),
-                ..Default::default()
-            };
+            ed.reset();
+            ed.target = Some((*id, *hash));
             vec![Effect::LoadItem(*id)]
         }
         _ if state.view != OWNER => return None,
-        Msg::Key(k) => key(state, *k),
+        Msg::Key(k) => {
+            let Some(input) = &mut ed.input else {
+                return Some(if k.code == crossterm::event::KeyCode::Esc {
+                    ed.leave()
+                } else {
+                    vec![]
+                });
+            };
+            let result = input.editor.key(*k, ed.page_height.get());
+            outcome(state, result)
+        }
         Msg::Paste(text) => {
-            if let Some(input) = &mut ed.input {
-                let text = text.replace("\r\n", "\n").replace('\r', "\n");
-                ed.preview_pending |= input.insert_str(text) && ed.preview;
+            let result = ed
+                .input
+                .as_mut()
+                .map_or(Outcome::None, |input| input.editor.paste(text));
+            outcome(state, result)
+        }
+        Msg::Resize { width, .. } => {
+            if *width >= 100 {
+                ed.narrow_preview = false;
             }
             vec![]
         }
@@ -255,14 +307,12 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             loaded(state, reply)
         }
         Msg::Reloaded(snapshot) => {
-            ed.rendered.take(); // Link labels resolve against the new index.
             if let Some((id, hash)) = ed.target {
                 ed.changed_elsewhere = snapshot.index.get(&id).map(|e| e.hash) != Some(hash);
             }
             vec![]
         }
         Msg::RefreshEditorPreview => {
-            ed.rendered.take();
             ed.preview_pending = false;
             vec![]
         }
@@ -286,7 +336,8 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         Panel::new("Loading body", None, true).draw(&theme, frame, area);
         return;
     };
-    let split = ed.preview && frame.area().width >= 100;
+    let show_preview = ed.shows_preview(frame.area().width);
+    let split = show_preview && frame.area().width >= 100;
     let width = if split { area.width / 2 } else { area.width };
     let pane = Rect { width, ..area };
     let mark = if !ed.dirty() {
@@ -303,21 +354,33 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     };
     let room = usize::from(width).saturating_sub(2 + Line::from(mark).width() + changed.len());
     let title = format!("{}{}{}", theme.truncate(&ed.title, room), mark, changed);
-    let cursor = input.cursor();
-    let position = Line::styled(
-        format!("line {} col {}", cursor.0 + 1, cursor.1 + 1),
-        theme.dim(),
-    )
-    .right_aligned();
-    if !ed.preview || split {
-        let mut panel = Panel::new(&title, None, state.prompt.is_none());
-        panel.bottom = Some(position);
+    let cursor = input.editor.cursor();
+    let buffer = input.editor.buffer();
+    let column = buffer.line(cursor.line)[..cursor.col].chars().count() + 1;
+    let status = input.editor.status();
+    let position = format!("{status} {}:{column}", cursor.line + 1);
+    let focused = state.prompt.is_none();
+    let show_source = !show_preview || split;
+    ed.page_height.set(usize::from(Panel::inner(pane).height));
+    ed.source_visible
+        .set(show_source && !Panel::inner(pane).is_empty());
+    if show_source {
+        let mut panel = Panel::new(&title, None, focused);
+        panel.bottom = Some(Line::styled(position.trim_start(), theme.dim()).right_aligned());
         let inner = panel.draw(&theme, frame, pane);
-        if !inner.is_empty() {
-            frame.render_widget(input, inner);
+        let cursor = crate::widgets::editor::draw(
+            &input.editor,
+            &input.cache,
+            &theme,
+            &mut state.shared.step_budget(),
+            frame,
+            inner,
+        );
+        if focused && let Some(cell) = cursor {
+            frame.set_cursor_position(cell);
         }
     }
-    if ed.preview {
+    if show_preview {
         let preview = if split {
             Rect::new(pane.right(), area.y, area.width - width, area.height)
         } else {
@@ -325,19 +388,30 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         };
         let rows = Panel::new("Preview", None, !split && state.prompt.is_none())
             .draw(&theme, frame, preview);
-        if !rows.is_empty() {
+        if !rows.is_empty()
+            && !ed.preview_pending
+            && let Some((target, _)) = ed.target
+        {
             let mut cache = ed.rendered.borrow_mut();
-            if cache
-                .as_ref()
-                .is_some_and(|p| p.width != rows.width || p.theme != theme)
-            {
+            let revision = buffer.revision();
+            let seq = state.shared.seq;
+            if cache.as_ref().is_some_and(|p| {
+                p.target != target
+                    || p.revision != revision
+                    || p.seq != seq
+                    || p.width != rows.width
+                    || p.theme != theme
+            }) {
                 *cache = None;
             }
             let preview = cache.get_or_insert_with(|| Preview {
+                target,
+                revision,
+                seq,
                 width: rows.width,
                 theme,
                 lines: markdown::render(
-                    &input.lines().join("\n"),
+                    &buffer.text(),
                     &state.shared.index,
                     &theme,
                     rows.width,
@@ -346,7 +420,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             });
             let height = usize::from(rows.height);
             let last = preview.lines.len().saturating_sub(height);
-            let top = cursor.0.saturating_sub(height - 1).min(last);
+            let top = cursor.line.saturating_sub(height - 1).min(last);
             for (y, line) in (rows.y..rows.bottom()).zip(&preview.lines[top..]) {
                 frame.render_widget(
                     line,
@@ -362,7 +436,15 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
 }
 
 /// Editor-specific hint entries, in priority order.
-pub fn hints(_: &State) -> Vec<(&'static str, &'static str)> {
+pub fn hints(state: &State) -> Vec<(&'static str, &'static str)> {
+    if state.shared.vim {
+        return vec![
+            ("ctrl-s", "save"),
+            ("F2", "preview"),
+            ("ctrl-o", "draft"),
+            (":q", "back"),
+        ];
+    }
     vec![
         ("ctrl-s", "save"),
         ("F2", "preview"),
@@ -376,11 +458,10 @@ pub fn hints(_: &State) -> Vec<(&'static str, &'static str)> {
 pub fn unsaved_text(state: &EditorState) -> Option<String> {
     let input = state.input.as_ref()?;
     // Even an undo to the original can be newer than a write still in flight.
-    (state.dirty() || state.save.is_some()).then(|| input.lines().join(state.eol()))
+    (state.dirty() || state.save.is_some()).then(|| input.editor.buffer().text())
 }
 
 /// Whether this view binds the action.
-pub fn offers(_state: &State, action: crate::keymap::Action) -> bool {
-    // v1.1 adapter: WP-116a replaces this body.
-    crate::keymap::BINDINGS.iter().any(|binding| binding.action == action && matches!(binding.scope, crate::keymap::Scope::Views(views) if views.contains(&ViewId::Editor)))
+pub fn offers(_state: &State, _action: crate::keymap::Action) -> bool {
+    false
 }
