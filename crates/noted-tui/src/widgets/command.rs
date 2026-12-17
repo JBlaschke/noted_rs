@@ -21,7 +21,16 @@ pub(crate) fn open_prompt(state: &State) -> Option<&Prompt> {
 
 /// Returns the height of the command section given the whole body height.
 pub fn height(state: &State, body: u16) -> u16 {
-    open_prompt(state).map_or(1, |p| p.height().min(body / 2).min(body.saturating_sub(6)))
+    let Some(prompt) = open_prompt(state) else {
+        return 1;
+    };
+    // The archive destination must remain editable alongside its full-error reader (SEC-5).
+    let cap = if state.preview.is_some() {
+        (body / 2).max(3).min(body)
+    } else {
+        (body / 2).min(body.saturating_sub(6))
+    };
+    prompt.height().min(cap)
 }
 
 /// Draws the hint row or its open composer in the allocated section.
