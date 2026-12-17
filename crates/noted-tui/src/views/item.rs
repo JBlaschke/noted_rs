@@ -1096,7 +1096,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let header = rows.partition_point(|r| r.section == "header");
     let heading_height = u16::try_from(header)
         .unwrap_or(u16::MAX)
-        .min(area.height.saturating_sub(5));
+        .min(area.height.saturating_sub(5).max(1).min(area.height));
     let mut remaining = area;
     frame.render_widget(
         Paragraph::new(
