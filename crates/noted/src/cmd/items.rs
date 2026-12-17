@@ -164,13 +164,46 @@ pub fn show(ctx: &Context, args: &cli::ShowArgs) -> anyhow::Result<()> {
         let (front, body) = noted_core::frontmatter::split(&text)?;
         let mut fields = toml::from_str::<toml::Table>(front)?;
         fields.insert("body".into(), body.into());
+        let mut fields = serde_json::to_value(fields)?;
+        if let Some(todo) = &item.todo {
+            fields["todo"]["rank"] = serde_json::to_value(&todo.rank)?;
+            if let Some(rows) = fields["todo"]["stages"].as_array_mut() {
+                for (row, stage) in rows.iter_mut().zip(&todo.stages) {
+                    row["needs"] = serde_json::to_value(&stage.needs)?;
+                    row["waiting"] = todo.is_waiting(&stage.id).into();
+                }
+            }
+        }
         return json(&fields);
     }
     let ascii = ascii(&store)?;
     println!("{} {}", id, item.title);
     if let Some(todo) = item.todo {
-        for stage in todo.stages {
-            println!("{} {} {}", glyph(stage.status, ascii), stage.id, stage.name);
+        for stage in &todo.stages {
+            let waiting = if todo.is_waiting(&stage.id) {
+                " (waiting)"
+            } else {
+                ""
+            };
+            println!(
+                "{} {} {}{waiting}",
+                glyph(stage.status, ascii),
+                stage.id,
+                stage.name
+            );
+            if !stage.needs.is_empty() {
+                let names: Vec<_> = stage
+                    .needs
+                    .iter()
+                    .map(|id| todo.stage(id).map_or(id.as_str(), |s| s.name.as_str()))
+                    .collect();
+                println!("  needs: {}", names.join(", "));
+            }
+            if let Some(note) = &stage.note {
+                for line in note.lines() {
+                    println!("  {line}");
+                }
+            }
         }
     }
     println!("{}", item.body);

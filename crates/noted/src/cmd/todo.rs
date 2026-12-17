@@ -1,4 +1,4 @@
-//! `noted todo`: `ls`, `set`, `tick`, `cancel`, `reopen`.
+//! Todo listings, stage edits and state changes.
 
 use super::items::{entry, row};
 use crate::{
@@ -7,34 +7,51 @@ use crate::{
     resolve,
 };
 use anyhow::Context as _;
-use noted_core::{Expect, Stage, StageStatus, Todo, TodoFilter, ops};
+use noted_core::{Expect, StageStatus, Store, TodoFilter, ops};
 
-fn stage<'a>(todo: &'a Todo, reference: Option<&str>) -> anyhow::Result<&'a Stage> {
-    let Some(r) = reference else {
-        return todo.next_stage().context("no unfinished stage");
-    };
-    if let Some(s) = todo.stage(r) {
-        return Ok(s);
+pub(super) fn stage_row<'a>(
+    rows: impl Iterator<Item = (Option<&'a str>, &'a str)> + Clone,
+    r: &str,
+) -> anyhow::Result<usize> {
+    if let Some(i) = rows.clone().position(|(id, _)| id == Some(r)) {
+        return Ok(i);
     }
     if let Ok(n) = r.parse::<usize>() {
         return n
             .checked_sub(1)
-            .and_then(|i| todo.stages.get(i))
+            .filter(|i| *i < rows.count())
             .context("stage number out of range");
     }
     let prefix = r.to_lowercase();
-    let mut matches = todo
-        .stages
-        .iter()
-        .filter(|s| !prefix.is_empty() && s.name.to_lowercase().starts_with(&prefix));
-    let first = matches.next().context("no matching stage")?;
+    let mut matches = rows
+        .enumerate()
+        .filter(|(_, (_, name))| !prefix.is_empty() && name.to_lowercase().starts_with(&prefix));
+    let (first, _) = matches.next().context("no matching stage")?;
     anyhow::ensure!(matches.next().is_none(), "ambiguous stage {r:?}");
     Ok(first)
 }
 
+pub(super) fn stage_text(
+    store: &Store,
+    current: Option<&str>,
+    text: Option<&str>,
+    mut save: impl FnMut(Option<String>) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut submit = |text: &str| save((!text.is_empty()).then(|| text.to_owned()));
+    match text {
+        Some(text) => submit(text),
+        None => crate::edit_draft(
+            store,
+            current.unwrap_or_default().as_bytes(),
+            "stage.md",
+            |draft| submit(std::str::from_utf8(draft)?),
+        ),
+    }
+}
+
 /// `noted todo …`.
 pub fn todo(ctx: &Context, args: &cli::TodoArgs) -> anyhow::Result<()> {
-    let (reference, which, status) = match &args.command {
+    let (reference, which) = match &args.command {
         TodoCommand::Ls { view, tag, json } => {
             let (store, index) = ctx.store_and_index()?;
             let filter = TodoFilter {
@@ -54,9 +71,14 @@ pub fn todo(ctx: &Context, args: &cli::TodoArgs) -> anyhow::Result<()> {
             for e in entries {
                 if let Some(t) = &e.todo {
                     println!(
-                        "{}  {}  {}  {}",
+                        "{}  {}{}  {}  {}",
                         row(e, e.progress, ascii),
                         t.current_stage.as_deref().unwrap_or(""),
+                        if t.waits_for.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" (waits for {})", t.waits_for.join(" and "))
+                        },
                         t.due.map(|d| d.to_string()).unwrap_or_default(),
                         e.tags.join(", ")
                     );
@@ -64,15 +86,10 @@ pub fn todo(ctx: &Context, args: &cli::TodoArgs) -> anyhow::Result<()> {
             }
             return Ok(());
         }
-        TodoCommand::Needs { .. } | TodoCommand::Note { .. } => {
-            return Err(crate::not_implemented());
-        }
-        TodoCommand::Set {
-            item,
-            stage,
-            status,
-        } => (item, Some(stage.as_str()), (*status).into()),
-        TodoCommand::Tick { item, stage } => (item, stage.as_deref(), StageStatus::Done),
+        TodoCommand::Needs { item, stage, .. }
+        | TodoCommand::Note { item, stage, .. }
+        | TodoCommand::Set { item, stage, .. } => (item, Some(stage.as_str())),
+        TodoCommand::Tick { item, stage } => (item, stage.as_deref()),
         TodoCommand::Cancel { item } | TodoCommand::Reopen { item } => {
             let (store, index) = ctx.store_and_index()?;
             let id = resolve(&index, item)?;
@@ -89,14 +106,67 @@ pub fn todo(ctx: &Context, args: &cli::TodoArgs) -> anyhow::Result<()> {
     let (store, index) = ctx.store_and_index()?;
     let id = resolve(&index, reference)?;
     let (item, hash) = ops::load_item(&store, &id)?;
-    let s = stage(item.todo.as_ref().context("item is not a todo")?, which)?;
-    ops::set_stage(
-        &store,
-        &id,
-        &s.id,
-        status,
-        Expect::Hash(hash),
-        &ctx.actor(&store)?,
-    )?;
+    let todo = item.todo.as_ref().context("item is not a todo")?;
+    let stage = |r: &str| {
+        stage_row(
+            todo.stages
+                .iter()
+                .map(|s| (Some(s.id.as_str()), s.name.as_str())),
+            r,
+        )
+        .map(|i| &todo.stages[i])
+    };
+    let s = match which {
+        Some(r) => stage(r)?,
+        None => todo.next_stage().context("no unfinished stage")?,
+    };
+    let actor = ctx.actor(&store)?;
+    let edit = |op| -> anyhow::Result<()> {
+        match ops::edit_stages(&store, &id, op, Expect::Hash(hash), &actor) {
+            Err(ops::OpError::StageCycle { stages }) => anyhow::bail!(
+                "stage {} would close a cycle: {}",
+                s.name,
+                stages.join(", ")
+            ),
+            result => {
+                result?;
+                Ok(())
+            }
+        }
+    };
+    let status = match &args.command {
+        TodoCommand::Needs { needed, .. } => {
+            return edit(ops::StagesEdit::SetNeeds {
+                stage: s.id.clone(),
+                needs: needed
+                    .iter()
+                    .map(|r| Ok(stage(r)?.id.clone()))
+                    .collect::<anyhow::Result<_>>()?,
+            });
+        }
+        TodoCommand::Note { text, .. } => {
+            return stage_text(&store, s.note.as_deref(), text.as_deref(), |note| {
+                edit(ops::StagesEdit::SetNote {
+                    stage: s.id.clone(),
+                    note,
+                })
+            });
+        }
+        TodoCommand::Set { status, .. } => (*status).into(),
+        TodoCommand::Tick { .. } => StageStatus::Done,
+        _ => unreachable!("listing and cancellation handled above"),
+    };
+    if status != StageStatus::NotStarted && s.status == status {
+        // The transition check in the op permits an unchanged status on a damaged row.
+        let waits = noted_core::graph::waiting_for(todo, &s.id);
+        if !waits.is_empty() {
+            return Err(ops::OpError::Waiting {
+                stage: s.name.clone(),
+                waits_for: waits.iter().map(|s| s.name.clone()).collect(),
+            }
+            .into());
+        }
+    }
+    ops::set_stage(&store, &id, &s.id, status, Expect::Hash(hash), &actor)?;
     Ok(())
 }
