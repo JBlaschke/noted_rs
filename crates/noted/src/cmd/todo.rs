@@ -136,12 +136,18 @@ pub fn todo(ctx: &Context, args: &cli::TodoArgs) -> anyhow::Result<()> {
     };
     let status = match &args.command {
         TodoCommand::Needs { needed, .. } => {
+            let needs = needed
+                .iter()
+                .map(|r| Ok(stage(r)?.id.clone()))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            anyhow::ensure!(
+                !needs.contains(&s.id),
+                "stage {} cannot need itself",
+                s.name
+            );
             return edit(ops::StagesEdit::SetNeeds {
                 stage: s.id.clone(),
-                needs: needed
-                    .iter()
-                    .map(|r| Ok(stage(r)?.id.clone()))
-                    .collect::<anyhow::Result<_>>()?,
+                needs,
             });
         }
         TodoCommand::Note { text, .. } => {

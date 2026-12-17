@@ -205,6 +205,38 @@ fn workflow_edits_resolve_rows_then_ids_without_changing_existing_todos() {
 }
 
 #[test]
+fn requested_self_need_is_refused_even_when_the_stored_edge_exists() {
+    let dir = fixture("store-v12");
+    let d = dir.path();
+    let path = d.join(format!("items/{T1}.md"));
+    let bytes = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        bytes.replace("needs = [\"s20001\", \"s20002\"]", "needs = [\"s20003\"]"),
+    )
+    .unwrap();
+    let store = Store::open(d).unwrap();
+    let before = store.preview_snapshot().unwrap();
+    let (out, err) = run(
+        d,
+        &["todo", "needs", T1, "Send", "s20003", "Prov"],
+        1,
+        false,
+    );
+    assert!(out.is_empty());
+    assert_eq!(
+        err,
+        "noted: error: stage Send welcome mail cannot need itself\n"
+    );
+    assert_eq!(store.preview_snapshot().unwrap(), before);
+
+    run(d, &["todo", "needs", T1, "3", "Prov"], 0, false);
+    assert_eq!(paths(&store, before.head), [format!("items/{T1}.md")]);
+    let shown = list(d, &["show", T1, "--json"]);
+    assert_eq!(shown["todo"]["stages"][2]["needs"], json!(["s20002"]));
+}
+
+#[test]
 fn setting_needs_on_a_legacy_todo_writes_only_the_item_and_marker() {
     let dir = fixture("store-basic");
     let d = dir.path();
