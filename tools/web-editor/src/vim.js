@@ -1,4 +1,4 @@
-import {EditorView, ViewPlugin} from '@codemirror/view';
+import {EditorView, ViewPlugin, keymap} from '@codemirror/view';
 import {Prec} from '@codemirror/state';
 import {vim, Vim, getCM} from '@replit/codemirror-vim';
 
@@ -174,11 +174,11 @@ const visualClipboard = ViewPlugin.define(view => {
 // flag is set by an input handler ahead of the package's and cleared when the call stack is empty.
 // A soft keyboard's Enter can arrive in that field as a line break of text, which a one-line field
 // drops; the field reads only a key, so it is given the key.
-let readingText = false;
+const readingText = new WeakSet();
 const readsText = Prec.highest(EditorView.inputHandler.of((view, from, to, text) => {
   if (outsideInsert(view) && text.length === 1) {
-    readingText = true;
-    queueMicrotask(() => { readingText = false; });
+    readingText.add(view);
+    queueMicrotask(() => readingText.delete(view));
   }
   return false;
 }));
@@ -186,7 +186,7 @@ const keepPrompt = ViewPlugin.define(view => {
   const focus = view.focus;
   const inPrompt = target => target && target !== view.contentDOM && target.tagName === 'INPUT' && view.dom.contains(target);
   view.focus = () => {
-    if (readingText && inPrompt(view.root.activeElement)) return;
+    if (readingText.has(view) && inPrompt(view.root.activeElement)) return;
     focus.call(view);
   };
   const enter = event => {
@@ -204,7 +204,12 @@ const keepPrompt = ViewPlugin.define(view => {
   }};
 });
 
-export function vimExtension() { return [vimFirst, softEnter, readsText, visualClipboard, composeInInsert, keepPrompt, vim({status: true})]; }
+// The keymaps share one key handler, which stands where the first of them does: this one keeps it
+// ahead of the package's own handler, as the editor's save keymap does with vim off, so that in
+// Insert mode the editor's keys still run before the package's.
+const saveKeys = Prec.highest(keymap.of(['Ctrl-s', 'Meta-s'].map(key => ({key, run: view => { handlers.get(view)?.onSave(); return true; }}))));
+
+export function vimExtension() { return [vimFirst, saveKeys, softEnter, readsText, visualClipboard, composeInInsert, keepPrompt, vim({status: true})]; }
 
 /** Put a freshly mounted Vim editor in Insert mode at its carried selection, which stays selected. */
 export function startInsert(view) {
