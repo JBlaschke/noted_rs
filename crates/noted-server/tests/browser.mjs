@@ -929,6 +929,10 @@ const switchesOf = (i = 0) => `${qa('[role=group][aria-label="Editor settings"]'
 const switchBtn = (name, i = 0) => `[...${switchesOf(i)}.querySelectorAll('button')].find(b => b.textContent.trim() === ${j(name)})`;
 const paneBtn = name => `[...${q('[role=group][aria-label="Editor pane"]')}.querySelectorAll('button')].find(b => b.textContent.trim() === ${j(name)})`;
 const mounted = (i = 0) => `${cmContent(i)} != null`;
+// The editor shows its mode in a panel ("--NORMAL--", "--INSERT--"): wait until a mode is shown and two frames have drawn
+// (the cursor layer is measured on a frame), then read the cursor. The wait resolves on either mode.
+const modeShown = (i = 0) => `/^--[A-Z -]+--$/.test(${vimPanel(i)})`;
+const modeKnown = async (t, i = 0) => { await t.until(modeShown(i), `the mode of editor ${i} is shown`); await t.frames(); };
 
 async function waitForEditor(t, i = 0) {
   await t.until(`${switchesOf(i)} != null`, 'the glue added the switches');
@@ -1340,6 +1344,7 @@ await check('vim.esc-stays-in-the-editor-and-does-not-reach-the-page', async () 
   await focusEditor(t);
   await t.type('abc');
   await t.key('Escape');
+  await modeKnown(t);
   const bad = collect();
   bad.ok(await t.js(inNormal()), 'Esc gives Normal mode');
   bad.eq(await t.js('window.__esc'), 0, 'Escape keydowns that reached the document or the window (with vim on)');
@@ -1404,6 +1409,7 @@ await check('mount.typed-while-the-bundle-loads.starts-in-insert-and-continues',
   await t.click(textareaOf()); await t.selectAll(); await t.type('Check the queue.');
   await t.pass(held); await t.unhold(rule);
   await t.until(mounted(), 'the editor mounted');
+  await modeKnown(t);
   const bad = collect();
   bad.ok(!(await t.js(inNormal())), 'the editor starts in Insert mode after text was typed while it loaded');
   await t.type(' Next word');
@@ -1419,6 +1425,7 @@ await check('mount.only-clicked.starts-in-normal', async () => {
   await t.click(textareaOf());
   await t.pass(held); await t.unhold(rule);
   await t.until(mounted(), 'the editor mounted');
+  await modeKnown(t);
   assert.ok(await t.js(inNormal()), 'a textarea that was only clicked starts in Normal mode');
 });
 await check('mount.vim-switch-later.starts-in-normal', async () => {
@@ -2187,7 +2194,12 @@ for (const [width, touch] of [[1280, false], [390, true]]) await check(`mount.pa
   assert.ok(Math.abs(after - before) <= 2, `the page was scrolled to ${before} and is at ${after} after the editors mounted`);
 });
 
-await check('back.restored-draft-does-not-take-the-new-version', async () => {
+// Measured (40 runs of this scenario): Chrome re-fetches the edit page on Back, so the form shows B's fresh fields with
+// B's version, and Save of that unchanged form is an ordinary save (`update_item` sets `updated`): status 200, the file
+// is rewritten and differs from B's bytes in `updated` alone, whenever the clock has reached a later second.
+const updatedOf = text => /^updated = "(.*)"$/m.exec(text)?.[1];
+const withoutUpdated = text => text.replace(/^updated = ".*"\n/m, '');
+async function backAfterOtherWriter(settle) {
   const id = take('editor');
   const a = await openTab({origin: origins.editor, width: 1280, label: 'back A'});
   const b = await openTab({origin: origins.editor, width: 1280, label: 'back B'});
@@ -2202,13 +2214,28 @@ await check('back.restored-draft-does-not-take-the-new-version', async () => {
   const stored = await readFileOf('editor', `items/${id}.md`);
   await a.back();
   await a.until(`location.pathname === ${j(`/items/${id}/edit`)} && document.readyState === 'complete'`, 'Back to the edit page');
-  const bad = collect();
   const shown = await a.js(`${titleInput}.value`);
+  // `updated` has a resolution of one second: Save in the same second as B's write cannot show a rewrite, so the
+  // clock is waited past B's second, and a rewrite then shows every time.
+  if (settle) await a.until(`Date.now() >= ${Date.parse(updatedOf(stored)) + 1000}`, "the clock is past the second of the other writer's write");
   await a.submitted(() => a.click(saveOf(itemForm)), 'Save after Back');
   const status = await a.status();
   const now = await readFileOf('editor', `items/${id}.md`);
-  bad.ok(status === 409 || now === stored, `a draft restored by Back, saved after another writer's change, is refused with 409 and the stored item stays (status ${status}; the form showed ${j(shown)}; stored title changed: ${now !== stored})`);
+  return {status, shown, stored, now};
+}
+await check('back.restored-draft-does-not-take-the-new-version', async () => {
+  const {status, shown, stored, now} = await backAfterOtherWriter(true);
+  const bad = collect();
+  bad.ok(status === 409 || now === stored, `a draft restored by Back, saved after another writer's change, is refused with 409 and the stored item stays (status ${status}; the form showed ${j(shown)}; stored title changed: ${now !== stored}; updated ${updatedOf(stored)} then ${updatedOf(now)})`);
   bad.ok(now.includes('Changed in B'), "the other writer's title is still stored");
+  bad.done();
+});
+await check('back.restored-draft-never-overwrites-the-other-writers-change', async () => {
+  const {status, shown, stored, now} = await backAfterOtherWriter(false);
+  const bad = collect();
+  bad.ok(status === 409 || status === 200, `Save after Back is refused with 409 or saved (status ${status})`);
+  bad.ok(!now.includes('typed in A'), "the draft typed in A is not stored");
+  bad.eq(withoutUpdated(now), withoutUpdated(stored), "every stored field of the other writer's change is as B wrote it (`updated` aside)");
   bad.done();
 });
 
@@ -2572,6 +2599,7 @@ await check('preview.fenced-code-is-selectable-by-a-mouse-drag-and-equals-its-so
   await t.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1});
   for (let i = 1; i <= 10; ++i) await t.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: from.x + (to.x - from.x) * i / 10, y: from.y + (to.y - from.y) * i / 10, button: 'left', buttons: 1});
   await t.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: to.x, y: to.y, button: 'left', buttons: 0, clickCount: 1});
+  await t.frames();
   const selected = await t.js(`getSelection().toString()`);
   bad.eq(selected.replace(/\n$/, ''), fenceSource, 'the dragged selection equals the source of the fence');
   bad.ok(await t.js(`${pre}.contains(getSelection().anchorNode)`), 'the selection starts inside the block');
@@ -2681,6 +2709,7 @@ await check('mount.late-glue.typed-then-clicked-elsewhere-before-glue-mounts-nor
   bad.eq(await t.js(`${textareaOf()}.value`), 'Typed before the glue', 'the typed text is in the editor');
   // The mode shows as a block cursor only in a focused editor: a real click on the text does not change the mode.
   await t.click(cmContent(0));
+  await modeKnown(t);
   bad.ok(await t.js(inNormal()), 'the editor mounted in Normal mode');
   await t.submitted(() => t.click(saveOf(itemForm)), 'Save', 200);
   bad.eq(await poolBody('editor', id), 'Typed before the glue', 'the stored body');
@@ -2694,6 +2723,7 @@ await check('mount.late-glue.workflow-form-only-the-second-field-typed-and-focus
   await t.click(textareaOf(1)); await t.selectAll(); await t.type('Only the second');
   await t.pass(heldGlue); await t.unhold(glue);
   await waitForEditor(t, 0); await waitForEditor(t, 1);
+  await modeKnown(t, 0); await modeKnown(t, 1);
   const bad = collect();
   bad.ok(!(await t.js(inNormal(1))), 'the second editor starts in Insert');
   bad.ok(await t.js(hostFocused(1)), 'the second editor holds the focus');
@@ -2702,6 +2732,7 @@ await check('mount.late-glue.workflow-form-only-the-second-field-typed-and-focus
   bad.eq(await t.js(`${textareaOf(1)}.value`), 'Only the second and later', 'later keys continue as text in the second field');
   bad.eq(await t.js(`${textareaOf(0)}.value`), first, 'the first field is untouched');
   await t.click(cmContent(0));
+  await modeKnown(t, 0);
   bad.ok(await t.js(inNormal(0)), 'the first editor started in Normal');
   bad.done();
 });
@@ -2720,6 +2751,7 @@ for (const between of [true, false]) {
     const typed = between ? 'Before the glue and while loading' : 'Before the glue';
     await t.pass(heldBundle); await t.unhold(bundleRule);
     await t.until(mounted(), 'the editor mounted');
+    await modeKnown(t);
     const bad = collect();
     bad.ok(!(await t.js(inNormal())), 'the editor starts in Insert');
     await t.type(' end');
@@ -2748,6 +2780,7 @@ await check('mount.409-page-rendered-again-mounts-normal-and-takes-no-focus', as
   bad.ok(!(await a.js(anyEditorFocused)), 'the editor takes no focus');
   bad.ok((await a.js(`${titleInput}.value`)).endsWith('typed in A'), 'the typed title is shown again');
   await a.click(cmContent(0));
+  await modeKnown(a);
   bad.ok(await a.js(inNormal()), 'the editor mounted in Normal');
   bad.done();
 });
