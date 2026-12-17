@@ -129,6 +129,9 @@ async fn start(name: &str, dir: tempfile::TempDir, store: Store) -> Running {
     }
 }
 
+/// Notes made for the input matrix of the CSP checks: one per cell.
+const CSP_NOTES: usize = 300;
+
 /// Every check of `DESIGN.md` §11 "Browser" on copies of `store-v12` and `store-basic`.
 #[tokio::test]
 #[ignore = "requires locally installed headless Chrome and Node with ES modules"]
@@ -138,7 +141,9 @@ async fn browser_m9() {
     let temp = tempfile::tempdir().unwrap();
     let mut servers = Vec::new();
     // One server per group of checks: each has its own store, cookies and `localStorage`.
-    for name in ["layout", "editor", "preview", "board", "item", "nojs"] {
+    for name in [
+        "layout", "editor", "preview", "board", "item", "nojs", "flow", "csp",
+    ] {
         let dir = tempfile::tempdir().unwrap();
         copy_tree(&fixtures.join("store-v12"), dir.path());
         if name == "preview" || name == "layout" {
@@ -162,6 +167,30 @@ async fn browser_m9() {
                     kind: Kind::Note,
                     title: format!("Pool note {i:02}"),
                     body: format!("Pool {i:02} first line.\nSecond line."),
+                    ..ops::NewItem::default()
+                };
+                ops::create_item(&store, &Index::build(&store).unwrap(), note, "test").unwrap();
+            }
+        }
+        if name == "flow" {
+            // Twelve todos with three stages each: the todo list's advance buttons.
+            for i in 1..=12 {
+                let todo = ops::NewItem {
+                    kind: Kind::Todo,
+                    title: format!("Flow todo {i:02}"),
+                    workflow: Some("onboarding".into()),
+                    ..ops::NewItem::default()
+                };
+                ops::create_item(&store, &Index::build(&store).unwrap(), todo, "test").unwrap();
+            }
+        }
+        if name == "csp" {
+            // One note per cell of the input matrix, each with the same three lines.
+            for i in 1..=CSP_NOTES {
+                let note = ops::NewItem {
+                    kind: Kind::Note,
+                    title: format!("Pool note {i:02}"),
+                    body: "one two three\nfour five six\nseven eight nine".into(),
                     ..ops::NewItem::default()
                 };
                 ops::create_item(&store, &Index::build(&store).unwrap(), note, "test").unwrap();

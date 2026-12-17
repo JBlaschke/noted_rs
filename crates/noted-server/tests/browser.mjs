@@ -609,8 +609,8 @@ const COMMAND = process.platform === 'darwin' ? 4 : 2;
 const allTabs = new Set();
 const sessions = [];
 
-async function openTab({origin, width = 1280, height = 844, scheme = 'light', touch = false, script = true, label = ''} = {}) {
-  const {targetId} = await cdp('Target.createTarget', {url: 'about:blank', newWindow: true});
+async function openTab({origin, width = 1280, height = 844, scheme = 'light', touch = false, script = true, label = '', newWindow = true} = {}) {
+  const {targetId} = await cdp('Target.createTarget', {url: 'about:blank', newWindow});
   const {sessionId} = await cdp('Target.attachToTarget', {targetId, flatten: true});
   const send = (method, params) => cdp(method, params, sessionId);
   const requests = [], paused = [], violations = [], problems = [], handlers = new Map();
@@ -630,7 +630,7 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
     for (const fn of handlers.get(method) ?? []) fn(p);
   });
   await Promise.all(['Page.enable', 'Network.enable', 'Runtime.enable', 'Log.enable'].map(m => send(m)));
-  await send('Emulation.setFocusEmulationEnabled', {enabled: true});
+  if (newWindow) await send('Emulation.setFocusEmulationEnabled', {enabled: true});
   // Observation only: a listener that records the violations the page's own policy reports.
   await send('Page.addScriptToEvaluateOnNewDocument', {source: `
     window.__csp = [];
@@ -706,7 +706,7 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
       const h = el.getBoundingClientRect();
       if (h.left < 0 || h.right > innerWidth) el.scrollIntoView({block: 'nearest', inline: 'center', behavior: 'instant'});
       return true; })()`);
-    assert.ok(ok, `no element for ${expression.slice(0, 120)}`);
+    assert.ok(ok, `no element for ${expression.slice(0, 400)}`);
     await t.frames();
   };
   // `free`: the point is one inside the element that no link, button or field covers (a summary that holds a form).
@@ -960,8 +960,8 @@ function cspCount(t) { return t.js('(window.__csp ?? []).length').catch(() => 0)
     }
     return ids;
   };
-  const pools = {editor: await poolOf('editor'), nojs: await poolOf('nojs'), preview: await poolOf('preview')};
-  let nextPool = {editor: 1, nojs: 1};
+  const pools = {editor: await poolOf('editor'), nojs: await poolOf('nojs'), preview: await poolOf('preview'), csp: await poolOf('csp')};
+  let nextPool = {editor: 1, nojs: 1, csp: 1};
   const take = (server) => {
     const title = `Pool note ${String(nextPool[server]++).padStart(2, '0')}`;
     const id = pools[server].get(title);
@@ -2225,6 +2225,307 @@ await check('board.record-scroll-left-on-peer-change.1280px', async () => {
   const after = await a.js(`(() => { let e = ${body('doing')}; while (e && e.scrollWidth <= e.clientWidth + 1) e = e.parentElement; return e?.scrollLeft ?? null; })()`);
   console.log(`NOTE board scroll container ${scroller}: scrollLeft ${left} before the peer change, ${after} after`);
   await moveTo(b, T4, home);
+});
+
+// ================================================================ round 2: live update, reconnect, no JavaScript and the stale form
+// of the card's "Move to" form and of the advance button of /todos, each on its own check.
+const flowTodo = n => `Flow todo ${String(n).padStart(2, '0')}`;
+let nextFlowTodo = 1;
+const todoRow = title => `${qa('[data-live=todos] [data-item]')}.find(r => r.querySelector('h2 a')?.textContent.trim() === ${j(title)})`;
+const todoProgress = (t, title) => t.js(`${todoRow(title)}?.querySelector('progress')?.value ?? null`);
+const advanceButton = title => `${todoRow(title)}.querySelector('[data-advance-form] button')`;
+const advanceHash = (t, title) => t.js(`${todoRow(title)}?.querySelector('[data-advance-form] input[name=hash]')?.value ?? null`);
+async function todosTab(t, title) {
+  await t.go('/todos?view=open');
+  if (!t.noScript) await t.until(`${q('[data-live=todos]')} != null`, 'the todo list');
+  assert.ok(await t.js(`!!${todoRow(title)}`), `${title} is in the list`);
+}
+// Hides a tab by putting another tab of its window in front of it; `show` puts it back.
+async function hideTab(t) {
+  await cdp('Target.activateTarget', {targetId: t.targetId});
+  const {targetId} = await cdp('Target.createTarget', {url: 'about:blank', newWindow: false});
+  await cdp('Target.activateTarget', {targetId});
+  t.cover = targetId;
+  await t.until('document.hidden', 'the tab is hidden');
+}
+async function showTab(t) {
+  await cdp('Target.activateTarget', {targetId: t.targetId});
+  await cdp('Target.closeTarget', {targetId: t.cover}).catch(() => {});
+  await t.until('!document.hidden', 'the tab is shown again');
+}
+const streams = t => t.requests.filter(r => r.path === '/events').length;
+// Lets every held request go and stops holding.
+async function release(t, rule) {
+  // A request the page itself gave up on is no longer there to let go.
+  for (const p of t.paused.splice(0)) await t.pass(p).catch(() => {});
+  await t.unhold(rule);
+}
+// Two columns, neither of them the one the card is in.
+const otherColumns = home => ['done', 'blocked', 'todo', 'doing'].filter(c => c !== home).slice(0, 2);
+const flowTab = (label, o = {}) => openTab({origin: origins.flow, width: 1280, label, ...o});
+
+// ---- live update
+await check('flow.advance.live-update-on-the-todo-list', async () => {
+  const title = flowTodo(nextFlowTodo++);
+  const a = await flowTab('advance live A'), b = await flowTab('advance live B');
+  await todosTab(a, title); await todosTab(b, title);
+  await a.js(`window.__same = 'kept'`);
+  const before = await todoProgress(a, title), hash = await advanceHash(a, title);
+  await b.click(advanceButton(title));
+  const bad = collect();
+  await a.until(`${todoRow(title)}?.querySelector('progress')?.value > ${before}`, 'the row follows the advance made in another tab').catch(() => {});
+  bad.eq(await todoProgress(a, title), before + 1, 'the progress in the first tab');
+  bad.eq(await a.js('window.__same'), 'kept', 'the first tab was not reloaded');
+  bad.ok((await advanceHash(a, title)) !== hash, 'the advance form carries the new version');
+  bad.done();
+});
+await check('flow.move-to.live-update-on-the-board', async () => {
+  const a = await flowTab('move live A'), b = await flowTab('move live B');
+  await boardTab(a); await boardTab(b);
+  await a.js(`window.__same = 'kept'`);
+  const home = await columnOf(a, T2), away = home === 'done' ? 'blocked' : 'done';
+  const hash = await a.js(`${card(T2)}.dataset.hash`);
+  await moveTo(b, T2, away);
+  const bad = collect();
+  await a.until(`${card(T2)}?.closest('[data-column],details[data-closed]') && ${card(T2)}.dataset.hash !== ${j(hash)}`, 'the card follows the move made in another tab').catch(() => {});
+  bad.eq(await columnOf(a, T2), away, 'the column of the card in the first tab');
+  bad.eq(await a.js('window.__same'), 'kept', 'the first tab was not reloaded');
+  bad.ok((await a.js(`${card(T2)}.dataset.hash`)) !== hash, 'the card carries the new version');
+  await moveTo(b, T2, home);
+  bad.done();
+});
+
+// ---- reconnect: the stream is closed while the tab is hidden, and the tab catches up when it returns
+await check('flow.advance.reconnect-after-the-tab-was-hidden', async () => {
+  const title = flowTodo(nextFlowTodo++);
+  const b = await flowTab('advance reconnect B'), a = await flowTab('advance reconnect A', {newWindow: false});
+  await todosTab(a, title); await todosTab(b, title);
+  await eventually(() => streams(a) >= 1, 'the first tab opened its event stream');
+  await a.js(`window.__same = 'kept'`);
+  const before = await todoProgress(a, title), opened = streams(a);
+  await hideTab(a);
+  await b.click(advanceButton(title));
+  await eventually(async () => (await todoProgress(b, title)) === before + 1, 'the second tab shows its own advance');
+  await delay(1200);
+  const bad = collect();
+  bad.eq(await todoProgress(a, title), before, 'the hidden tab shows what it showed (its stream is closed)');
+  bad.eq(streams(a), opened, 'a hidden tab opens no stream');
+  await showTab(a);
+  await a.until(`${todoRow(title)}?.querySelector('progress')?.value > ${before}`, 'the returning tab catches up').catch(() => {});
+  bad.eq(await todoProgress(a, title), before + 1, 'the progress after the tab returned');
+  bad.eq(await a.js('window.__same'), 'kept', 'the returning tab was not reloaded');
+  bad.ok(streams(a) > opened, 'the returning tab opened its stream again');
+  bad.done();
+});
+await check('flow.move-to.reconnect-after-the-tab-was-hidden', async () => {
+  const b = await flowTab('move reconnect B'), a = await flowTab('move reconnect A', {newWindow: false});
+  await boardTab(a); await boardTab(b);
+  await eventually(() => streams(a) >= 1, 'the first tab opened its event stream');
+  await a.js(`window.__same = 'kept'`);
+  const home = await columnOf(a, T3), away = home === 'done' ? 'blocked' : 'done';
+  const opened = streams(a);
+  await hideTab(a);
+  await moveTo(b, T3, away);
+  await eventually(async () => (await columnOf(b, T3)) === away, 'the second tab shows its own move');
+  await delay(1200);
+  const bad = collect();
+  bad.eq(await columnOf(a, T3), home, 'the hidden tab shows what it showed (its stream is closed)');
+  bad.eq(streams(a), opened, 'a hidden tab opens no stream');
+  await showTab(a);
+  await a.until(`${card(T3)}?.closest('[data-column],details[data-closed]')?.dataset.column === ${j(away)} || ${card(T3)}?.closest('details[data-closed]')?.dataset.closed === ${j(away)}`, 'the returning tab catches up').catch(() => {});
+  bad.eq(await columnOf(a, T3), away, 'the column of the card after the tab returned');
+  bad.eq(await a.js('window.__same'), 'kept', 'the returning tab was not reloaded');
+  bad.ok(streams(a) > opened, 'the returning tab opened its stream again');
+  await moveTo(b, T3, home);
+  bad.done();
+});
+
+// ---- use without JavaScript
+await check('flow.advance.without-javascript-on-the-todo-list', async () => {
+  const title = flowTodo(nextFlowTodo++);
+  const t = await flowTab('advance no JS', {script: false, width: 390, touch: true});
+  await todosTab(t, title);
+  const before = await todoProgress(t, title), hash = await advanceHash(t, title);
+  const bad = collect();
+  await t.submitted(() => t.click(advanceButton(title)), 'advance', 200);
+  bad.eq(await t.page(), '/todos?view=open', 'the page comes back to the list it was on');
+  bad.eq(await todoProgress(t, title), before + 1, 'the progress after the advance');
+  bad.ok((await advanceHash(t, title)) !== hash, 'the advance form carries the new version');
+  bad.done();
+});
+// "Move to" without JavaScript, with its redirect and its Undo: `board.move-to.without-javascript.*`.
+
+// ---- the stale form
+await check('flow.advance.stale-form-with-javascript', async () => {
+  const title = flowTodo(nextFlowTodo++);
+  const a = await flowTab('advance stale A'), b = await flowTab('advance stale B');
+  await todosTab(a, title); await todosTab(b, title);
+  const before = await todoProgress(a, title);
+  // The list of the first tab is held back from refreshing: its form shows the old version.
+  const rule = await a.hold('/todos?view=open');
+  await b.click(advanceButton(title));
+  await eventually(async () => (await todoProgress(b, title)) === before + 1, 'the second tab advanced');
+  const refresh = await a.next('/todos?view=open');
+  await a.click(advanceButton(title));
+  const bad = collect();
+  await a.until(`!!${comparison}`, 'the stale advance is refused with a comparison').catch(() => {});
+  bad.ok(await a.js(`!!${comparison}`), 'the stale advance shows the comparison of both versions');
+  bad.ok(/changed|compare/i.test(await messageText(a)), `the status says the stage changed: ${j(await messageText(a))}`);
+  await a.pass(refresh).catch(() => {}); await release(a, rule);
+  await todosTab(b, title);
+  bad.eq(await todoProgress(b, title), before + 1, 'one advance was applied, not two');
+  bad.done();
+});
+await check('flow.advance.stale-form-without-javascript', async () => {
+  const title = flowTodo(nextFlowTodo++);
+  const a = await flowTab('advance stale no JS A', {script: false}), b = await flowTab('advance stale no JS B');
+  await todosTab(a, title); await todosTab(b, title);
+  const before = await todoProgress(a, title);
+  await b.click(advanceButton(title));
+  await eventually(async () => (await todoProgress(b, title)) === before + 1, 'the second tab advanced');
+  const bad = collect();
+  await a.submitted(() => a.click(advanceButton(title)), 'the stale advance');
+  bad.eq(await a.status(), 409, 'the answer to a stale advance');
+  await todosTab(b, title);
+  bad.eq(await todoProgress(b, title), before + 1, 'one advance was applied, not two');
+  bad.done();
+});
+// The "Move to" form posts natively with or without JavaScript; only a drop and Undo go through `fetch`.
+async function staleMove(a, b, {rule} = {}) {
+  const home = await columnOf(b, T3);
+  const [first, second] = otherColumns(home);
+  return {home, first, second};
+}
+for (const script of [true, false]) {
+  await check(`flow.move-to.stale-form-${script ? 'with' : 'without'}-javascript`, async () => {
+    const a = await flowTab('move stale A', {script}), b = await flowTab('move stale B');
+    if (script) await boardTab(a); else await a.go('/board');
+    await boardTab(b);
+    const {home, first, second} = await staleMove(a, b);
+    const rule = script ? await a.hold('/board') : null;
+    try {
+      await moveTo(b, T3, first);
+      await eventually(async () => (await columnOf(b, T3)) === first, 'the second tab moved the card');
+      const refresh = script ? await a.next('/board') : null;
+      const bad = collect();
+      await a.submitted(() => moveTo(a, T3, second), 'the stale move');
+      bad.eq(await a.status(), 409, 'the answer to a stale move');
+      bad.ok(await a.js(`!!${q('[data-board]')}`), 'the answer shows the board');
+      if (refresh) await a.pass(refresh).catch(() => {});
+      await boardTab(b);
+      bad.eq(await columnOf(b, T3), first, 'the card stays where the other tab put it');
+      bad.done();
+    } finally {
+      if (rule) await release(a, rule).catch(() => {});
+      await boardTab(b); if ((await columnOf(b, T3)) !== home) await moveTo(b, T3, home).catch(() => {});
+    }
+  });
+}
+// A drop that is stale is refused through `fetch`, and says so in the move message.
+await check('flow.move-to.stale-drop-says-not-moved-and-changed-elsewhere', async () => {
+  const a = await flowTab('stale drop A'), b = await flowTab('stale drop B');
+  await boardTab(a); await boardTab(b);
+  const home = await columnOf(a, T3);
+  const [first, second] = otherColumns(home);
+  const rule = await a.hold('/board');
+  try {
+    await moveTo(b, T3, first);
+    await eventually(async () => (await columnOf(b, T3)) === first, 'the second tab moved the card');
+    const refresh = await a.next('/board');
+    await a.js(`window.__same = 'kept'`);
+    await a.reveal(body(second));
+    await a.drag(await cardPoint(a, T3), await a.js(`(() => { const r = ${body(second)}.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + Math.min(r.height / 2, 30)}; })()`));
+    const bad = collect();
+    await a.until(`/not moved/i.test(${q('[data-move-message]')}?.textContent ?? '')`, 'the stale drop is refused').catch(() => {});
+    const message = await a.js(`${q('[data-move-message]')}?.textContent.trim() ?? ''`);
+    bad.ok(/The card was not moved/.test(message), `the message says the card was not moved: ${j(message)}`);
+    bad.ok(/changed elsewhere/.test(message), `and that it changed elsewhere: ${j(message)}`);
+    bad.eq(await a.js('window.__same'), 'kept', 'the page was not reloaded');
+    await a.pass(refresh).catch(() => {});
+    await release(a, rule);
+    await boardTab(b);
+    bad.eq(await columnOf(b, T3), first, 'the card stays where the other tab put it');
+    bad.done();
+  } finally {
+    await release(a, rule).catch(() => {});
+    await boardTab(b); if ((await columnOf(b, T3)) !== home) await moveTo(b, T3, home).catch(() => {});
+  }
+});
+
+// ---- Undo within a column, after a reload
+for (const width of [1280, 768]) {
+  await check(`board.undo.within-a-column.${width}px`, async () => {
+    const t = await flowTab('undo within', {width});
+    await boardTab(t);
+    const bad = collect();
+    let column = 'doing', o = await order(t, column);
+    for (const c of ['todo', 'doing', 'blocked', 'done']) { const cards = await order(t, c); if (cards.length > o.length || (o.length < 2 && cards.length >= 2)) { column = c; o = cards; } }
+    bad.ok(o.length >= 2, `a column has two open cards: ${column} ${j(o)}`);
+    const mover = o.at(-1);
+    await t.reveal(card(o[0]));
+    await t.drag(await cardPoint(t, mover), await topOf(t, o[0]));
+    await settle(t, async () => (await order(t, column))[0] === mover, 'the card is first');
+    bad.eq((await order(t, column))[0], mover, 'the card dragged to the top of its column');
+    await settle(t, () => t.js(`!!${undoButton}`), 'an Undo button in the message');
+    bad.ok(await t.js(`!!${undoButton}`), 'the message offers Undo');
+    if (await t.js(`!!${undoButton}`)) {
+      await t.click(undoButton);
+      await settle(t, async () => j(await order(t, column)) === j(o), 'the order is back');
+    }
+    bad.eq(await order(t, column), o, 'the order of the column after Undo');
+    await boardTab(t);
+    bad.eq(await order(t, column), o, 'the order of the column after Undo and a reload');
+    bad.done();
+  });
+}
+
+// ================================================================ a sibling draft after an Apply
+async function siblingDrafts(t) {
+  await openStageOptions(t, 's20002'); await typeDraft(t, 's20002', ' sib-two');
+  await openStageOptions(t, 's20003'); await typeDraft(t, 's20003', ' sib-three');
+  return {two: await revisionOf(t, optionsOf('s20002')), three: await revisionOf(t, optionsOf('s20003'))};
+}
+// The status check goes first: a stage of a fresh item takes "Blocked"; after the other check ticked the first stage it does not.
+await check('item.sibling-draft.after-only-its-siblings-apply.keeps-its-hash-and-gets-the-409-with-its-text', async () => {
+  const t = await flowTab('sibling alone');
+  await t.go(itemUrl(T1));
+  await openStageOptions(t, 's20003'); await typeDraft(t, 's20003', ' alone-three');
+  const hash = await revisionOf(t, optionsOf('s20003'));
+  // The Options of s20002 apply a status through the enhanced form: no second writer, no refusal.
+  await openStageOptions(t, 's20002');
+  await choose(t, statusSelect('s20002'), 'Blocked');
+  await t.click(setStatusButton('s20002'));
+  await t.until(`/stage saved/.test(${q('[data-message]')}?.textContent ?? '')`, 'the status of the sibling was saved').catch(async e => { throw Error(`${e.message}: message ${j(await messageText(t))}, comparison ${await t.js(`!!${comparison}`)}`); });
+  const bad = collect();
+  bad.eq(await revisionOf(t, optionsOf('s20003')), hash, 'the draft keeps its original hash after its sibling was applied');
+  bad.ok((await t.js(`${renameField('s20003')}.value`)).endsWith('alone-three'), 'the draft keeps its text');
+  await t.submitted(() => t.click(buttonIn(optionsOf('s20003'), 'action', 'rename')), 'Save name of the draft', 409);
+  bad.eq(await t.status(), 409, 'the draft submitted after only its sibling was applied gets the 409 of its original hash');
+  bad.ok((await t.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`)).endsWith('alone-three'), 'the 409 page shows the typed text');
+  bad.done();
+});
+// §10.3 "Live stage entries": an open control keeps the version it was opened with and, submitted, gets the 409 of that
+// version with its text, whatever was written to the item since, its own tab's Apply included.
+await check('item.sibling-draft.after-a-second-writer-and-apply.keeps-its-hash-and-gets-the-409-with-its-text', async () => {
+  const a = await flowTab('sibling A'), b = await flowTab('sibling B');
+  await a.go(itemUrl(T1)); await b.go(itemUrl(T1));
+  const drafts = await siblingDrafts(a);
+  // The first tab's page is held back from refreshing, so that its tick is certainly the stale one.
+  const rule = await a.hold(itemUrl(T1));
+  await tick(b, 's20001');
+  const refresh = await a.next(itemUrl(T1));
+  await tick(a, 's20001');
+  await a.until(`!!${comparison}`, 'the stale tick is refused with a comparison');
+  await a.pass(refresh).catch(() => {}); await release(a, rule);
+  await a.click(`${comparison}.querySelector('form[data-unsaved] button')`);
+  await a.until(`!${comparison}`, 'Apply succeeded');
+  const bad = collect();
+  bad.eq(await revisionOf(a, optionsOf('s20003')), drafts.three, 'the sibling draft keeps its original hash after Apply');
+  bad.eq(await revisionOf(a, optionsOf('s20002')), drafts.two, 'the other sibling draft keeps its original hash too');
+  await a.submitted(() => a.click(buttonIn(optionsOf('s20003'), 'action', 'rename')), 'Save name of the sibling', 409);
+  bad.eq(await a.status(), 409, 'the sibling draft submitted after the Apply gets the 409 of its original hash');
+  bad.ok((await a.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`)).endsWith('sib-three'), 'the 409 page shows the typed text of the sibling draft');
+  bad.done();
 });
 
   // ------------------------------------------------------------ summary and teardown
