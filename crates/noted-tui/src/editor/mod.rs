@@ -799,6 +799,81 @@ mod tests {
     }
 
     #[test]
+    fn counted_objects_and_repeat_at_new_cursor() {
+        table(
+            true,
+            &[
+                ("|a b c d e f", "2d2w", "|e f", N, "a b c d "),
+                ("(foo(x)(|yz)!)", "2dib", "(|)", N, "foo(x)(yz)!"),
+                ("'|yz'!", "2di'", "|!", N, "'yz'"),
+                ("|foo\n", "2yip", "|foo\n", N, "=foo\n"),
+                ("|abc\ndef", "2yiw", "|abc\ndef", N, "abc\n"),
+                ("|xy", "3ia<Esc>l2.", "aaaa|axy", N, ""),
+                ("|abc", "i<Tab><Esc>$.", "    ab   | c", N, ""),
+                ("a\n|b", "2oλ<Esc>", "a\nb\nλ\n|λ", N, ""),
+                ("|abcdef", "vlx.", "|ef", N, "cd"),
+                ("|xfoo yfoo", "d/foo<Enter>w.", "foo |foo", N, "y"),
+            ],
+        );
+    }
+
+    #[test]
+    fn nonmodal_aliases_reach_their_destinations() {
+        for (start, aliases, end) in [
+            ("a|bc", &["<C-a>", "<C-A-b>", "<Home>"][..], "|abc"),
+            ("a|bc", &["<C-e>", "<C-A-f>", "<End>"][..], "abc|"),
+            ("a|bc", &["<C-b>", "<Left>"][..], "|abc"),
+            ("a|bc", &["<C-f>", "<Right>"][..], "ab|c"),
+            ("ab\n中|文", &["<C-p>", "<Up>"][..], "ab|\n中文"),
+            ("a|b\n12", &["<C-n>", "<Down>"][..], "ab\n1|2"),
+            ("|a—b ++", &["<C-Right>", "<A-f>"][..], "a—b |++"),
+            ("abc\n|  xyz", &["<C-Left>", "<A-b>"][..], "abc|\n  xyz"),
+            (
+                "λ|b\n\n中文\nz",
+                &["<A-n>", "<C-Down>", "<A-]>"][..],
+                "λb\n\n中|文\nz",
+            ),
+            (
+                "ab\n\n中|文",
+                &["<A-p>", "<C-Up>", "<A-[>"][..],
+                "a|b\n\n中文",
+            ),
+            ("ab\n中|文", &["<A-lt>", "<C-A-p>"][..], "a|b\n中文"),
+            ("a|b\n中文", &["<A-gt>", "<C-A-n>"][..], "ab\n中|文"),
+        ] {
+            for keys in aliases {
+                table(false, &[(start, keys, end, I, "")]);
+            }
+        }
+        table(
+            false,
+            &[
+                ("a\n|bc", "<C-w>", "a|bc", I, "\n"),
+                ("abc|\ndef", "<A-d>", "abc|def", I, "\n"),
+            ],
+        );
+    }
+
+    #[test]
+    fn insert_paste_and_delete_runs_have_separate_undo_groups() {
+        table(
+            true,
+            &[
+                ("|a", "i1<paste>23<Esc>u", "1λ\n\0\nX|a", N, ""),
+                ("|a", "i1<paste>23<Esc>2u", "1|a", N, ""),
+            ],
+        );
+        table(
+            false,
+            &[
+                ("|abc", "<Del><Del><C-u>", "|abc", I, "b"),
+                ("|abc", "<Del><C-d><C-u>", "|bc", I, "b"),
+                ("|a", "12<Enter>x<C-u><C-u>", "12|a", I, ""),
+            ],
+        );
+    }
+
+    #[test]
     fn command_status_outcomes_and_cancel() {
         let mut e = Editor::new("abc", true);
         keys(&mut e, "2d", 1);

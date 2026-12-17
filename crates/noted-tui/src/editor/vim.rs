@@ -117,18 +117,7 @@ impl Editor {
             if key.code == KeyCode::Esc {
                 self.finish_insert();
             } else {
-                if let Some((recipe, _)) = &mut self.modal.inserting {
-                    if let Some(c) = plain_char(key) {
-                        if let Some(Input::Text(s)) = recipe.insert.last_mut() {
-                            s.push(c);
-                        } else {
-                            recipe.insert.push(Input::Text(c.to_string()));
-                        }
-                    } else {
-                        recipe.insert.push(Input::Key(key, page));
-                    }
-                }
-                self.insert_key(key, page);
+                self.vim_insert_key(key, page);
             }
             return Outcome::None;
         }
@@ -266,6 +255,35 @@ impl Editor {
         }
         Outcome::None
     }
+
+    fn vim_insert_key(&mut self, key: KeyEvent, page: usize) {
+        let mut utf8 = [0; 4];
+        let inserted: Option<&str> = match (key.modifiers, key.code) {
+            (KeyModifiers::NONE, KeyCode::Tab) => {
+                Some(&"    "[..4 - display_col(&self.buffer, self.cursor) % 4])
+            }
+            (KeyModifiers::NONE, KeyCode::Enter) => Some("\n"),
+            _ => plain_char(key).map(|c| &*c.encode_utf8(&mut utf8)),
+        };
+        if let Some((recipe, _)) = &mut self.modal.inserting {
+            if let Some(text) = inserted {
+                if let Some(Input::Text(s)) = recipe.insert.last_mut() {
+                    s.push_str(text);
+                } else {
+                    recipe.insert.push(Input::Text(text.to_owned()));
+                }
+            } else if movement(key, page, false).is_some()
+                || matches!(key.code, KeyCode::Backspace | KeyCode::Delete)
+            {
+                recipe.insert.push(Input::Key(key, page));
+            }
+        }
+        if let Some(text) = inserted {
+            self.replace(chars(self.cursor, self.cursor), text);
+        } else {
+            self.insert_key(key, page);
+        }
+    }
     fn prompt_key(&mut self, key: KeyEvent) -> Outcome {
         let Some(s) = self.modal.prompt.as_mut() else {
             return Outcome::None;
@@ -350,6 +368,7 @@ impl Editor {
             Target::Visual(Shape::Lines(rows)) => {
                 self.lines(at.line, at.line.saturating_add(n.saturating_mul(rows) - 1))
             }
+            Target::Visual(Shape::Chars(0)) => chars(at, at),
             Target::Visual(Shape::Chars(width)) => chars(
                 at,
                 motion(b, at, Motion::Right, n.saturating_mul(width), None),
@@ -368,10 +387,11 @@ impl Editor {
             }
             Target::Object(obj) => self.counted_object(obj, n)?,
             Target::Search(m, ref s) => {
-                if motion(b, at, m, n, Some(s)) == at {
+                let found = range(b, at, m, n, Some(s));
+                if found.from == found.to && !found.linewise() {
                     return None;
                 }
-                range(b, at, m, n, Some(s))
+                found
             }
             Target::Motion(Motion::Up) if at.line == 0 => return None,
             Target::Motion(Motion::Down) if at.line == b.end().line => return None,
@@ -397,34 +417,55 @@ impl Editor {
     fn counted_object(&self, obj: TextObject, count: usize) -> Option<Range> {
         let mut r = object(&self.buffer, self.cursor, obj)?;
         for _ in 1..count {
-            let at = match obj {
-                TextObject::InnerParagraph => pos(r.lines?.1 + 1, 0),
-                TextObject::InnerParen => {
-                    let open = self.step(r.from, false);
-                    if open.col == 0 && open.line == 0 {
+            let next = match obj {
+                TextObject::InnerParagraph => {
+                    let line = r.lines?.1 + 1;
+                    if line == self.buffer.line_count() {
                         break;
                     }
-                    self.step(open, false)
+                    object(&self.buffer, pos(line, 0), obj)
                 }
-                TextObject::InnerQuote(_) => self.step(r.to, true),
-                _ => r.to,
+                TextObject::InnerParen => self.outer_paren(r),
+                // In Vim a counted inner quote includes the two quotes themselves.
+                TextObject::InnerQuote(_) => {
+                    return Some(chars(self.step(r.from, false), self.step(r.to, true)));
+                }
+                _ if r.to.col == self.buffer.line(r.to.line).len() && r.to < self.buffer.end() => {
+                    let next = self.step(r.to, true);
+                    if obj == TextObject::InnerWord
+                        && !self.buffer.line(next.line).starts_with(char::is_whitespace)
+                    {
+                        Some(chars(r.to, next))
+                    } else {
+                        object(&self.buffer, next, obj)
+                    }
+                }
+                _ => object(&self.buffer, r.to, obj),
             };
-            if at > self.buffer.end() {
-                break;
-            }
-            let Some(next) = object(&self.buffer, at, obj) else {
-                break;
-            };
-            if next.to <= r.to {
-                break;
-            }
+            let Some(next) = next else { break };
             r = if let (Some((first, _)), Some((_, last))) = (r.lines, next.lines) {
                 self.lines(first, last)
+            } else if next.to <= r.to {
+                break;
             } else {
                 chars(r.from.min(next.from), next.to)
             };
         }
         Some(r)
+    }
+
+    fn outer_paren(&self, inner: Range) -> Option<Range> {
+        let mut open = self.step(inner.from, false);
+        while open != Pos::default() {
+            let before = self.step(open, false);
+            let pair = object(&self.buffer, before, TextObject::InnerParen)?;
+            if pair.to > inner.to {
+                return Some(pair);
+            }
+            // The preceding character can be ')' of an adjacent sibling.
+            open = self.step(pair.from, false);
+        }
+        None
     }
     fn execute(&mut self, recipe: Recipe) {
         let rev = self.buffer.revision();
@@ -464,6 +505,8 @@ impl Editor {
             return;
         };
         if r.from == r.to && !r.linewise() && op != 'c' {
+            self.anchor = None;
+            self.mode = Mode::Normal;
             return;
         }
         let start = if let Some((first, _)) = r.lines {
@@ -575,21 +618,7 @@ impl Editor {
                 && recipe.count > 1
                 && self.buffer.revision() != rev
             {
-                let bytes = recipe
-                    .insert
-                    .iter()
-                    .map(|i| match i {
-                        Input::Text(s) => s.len(),
-                        Input::Key(_, _) => 1,
-                    })
-                    .sum::<usize>()
-                    .max(1);
-                for _ in 1..repeat_count(bytes, recipe.count) {
-                    if matches!(cmd, 'O' | 'o') {
-                        self.open_insert('o');
-                    }
-                    self.play_input(&recipe.insert);
-                }
+                self.repeat_insert(cmd, &recipe);
             }
             if self.buffer.revision() != rev {
                 self.modal.last = Some(recipe);
@@ -599,6 +628,40 @@ impl Editor {
         self.cursor = self.dest(Motion::Left);
         self.wanted = None;
         self.mode = Mode::Normal;
+    }
+
+    fn repeat_insert(&mut self, cmd: char, recipe: &Recipe) {
+        let open_line = matches!(cmd, 'o' | 'O');
+        let bytes = recipe
+            .insert
+            .iter()
+            .map(|i| match i {
+                Input::Text(s) => s.len(),
+                Input::Key(_, _) => 1,
+            })
+            .sum::<usize>()
+            + usize::from(open_line);
+        let extra = repeat_count(bytes, recipe.count) - 1;
+        let text = match recipe.insert.as_slice() {
+            [] => Some(""),
+            [Input::Text(s)] => Some(s.as_str()),
+            _ => None,
+        };
+        if let Some(text) = text {
+            let unit = if open_line {
+                format!("\n{text}")
+            } else {
+                text.to_owned()
+            };
+            self.replace(chars(self.cursor, self.cursor), &unit.repeat(extra));
+        } else {
+            for _ in 0..extra {
+                if open_line {
+                    self.open_insert('o');
+                }
+                self.play_input(&recipe.insert);
+            }
+        }
     }
     fn replay(&mut self, mut recipe: Recipe) {
         let inputs = mem::take(&mut recipe.insert);
