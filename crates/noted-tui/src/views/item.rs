@@ -750,30 +750,38 @@ fn rows(
         line.push_span(format!(" {label}"));
     }
     if !path.is_empty() {
-        metadata.push(path);
+        metadata.push(Line::from(path));
     }
     if let Some(d) = item.todo.as_ref().and_then(|t| t.due) {
-        metadata.push(d.to_string());
+        metadata.push(Line::from(format!("due {d}")));
     }
     if !item.tags.is_empty() {
-        metadata.push(format!("#{}", item.tags.join(" #")));
+        let mut labels = Line::default();
+        for tag in &item.tags {
+            if !labels.spans.is_empty() {
+                labels.push_span(" ");
+            }
+            labels.push_span(Span::styled(
+                format!("#{tag}"),
+                theme.label(state.shared.config.labels.get(tag)),
+            ));
+        }
+        metadata.push(labels);
     }
     if let Some(w) = item.todo.as_ref().and_then(|t| t.workflow.as_ref()) {
-        metadata.push(w.clone());
+        metadata.push(Line::from(w.clone()));
     }
-    metadata.push(
+    metadata.push(Line::from(
         state
             .shared
             .zone
             .to_datetime(item.updated)
             .strftime("%Y-%m-%d %H:%M")
             .to_string(),
-    );
+    ));
     for part in metadata {
         if line.width() > 0 {
-            if line.width()
-                + Line::from(theme.separator()).width()
-                + Line::from(part.as_str()).width()
+            if line.width() + Line::from(theme.separator()).width() + part.width()
                 > usize::from(width)
             {
                 push("header", None, line.style(theme.dim()));
@@ -782,9 +790,7 @@ fn rows(
                 line.push_span(theme.separator());
             }
         }
-        let mut wrapped = crate::theme::wrap(&Line::from(part), width)
-            .into_iter()
-            .peekable();
+        let mut wrapped = crate::theme::wrap(&part, width).into_iter().peekable();
         while let Some(part) = wrapped.next() {
             line.spans.extend(part.spans);
             if wrapped.peek().is_some() {
@@ -832,33 +838,49 @@ fn rows(
                 ),
             );
         }
-        if (links.parent.is_some()
+        if links.parent.is_some()
             || links.child_count > 0
-            || todo.stages.iter().any(|s| !s.needs.is_empty()))
-            && let Some(layout) =
-                graph::layout(&todo.stages, links.parent.is_some(), links.child_count)
+            || todo.stages.iter().any(|s| !s.needs.is_empty())
         {
-            if (!layout.edges.is_empty() || !layout.link_edges.is_empty())
-                && let Some(lines) =
-                    draw_graph(todo, &links, &layout, selected_node, theme, content_width)
+            if let Some(layout) =
+                graph::layout(&todo.stages, links.parent.is_some(), links.child_count)
             {
-                for line in lines {
-                    push("Stages", None, line);
+                let mut graph_drawn = false;
+                if (!layout.edges.is_empty() || !layout.link_edges.is_empty())
+                    && let Some(lines) =
+                        draw_graph(todo, &links, &layout, selected_node, theme, content_width)
+                {
+                    for line in lines {
+                        push("Stages", None, line);
+                    }
+                    graph_drawn = true;
                 }
-                push("Stages", None, Line::default());
-            }
-            for edge in layout.edges.iter().filter(|e| e.broken) {
-                push(
-                    "Stages",
-                    None,
-                    Line::styled(
-                        format!(
-                            "Cycle: {} needs {}",
-                            todo.stages[edge.to].name, todo.stages[edge.from].name
+                for edge in layout.edges.iter().filter(|e| e.broken) {
+                    push(
+                        "Stages",
+                        None,
+                        Line::styled(
+                            format!(
+                                "Cycle: {} needs {}",
+                                todo.stages[edge.to].name, todo.stages[edge.from].name
+                            ),
+                            theme.dim(),
                         ),
+                    );
+                }
+                if graph_drawn {
+                    push("Stages", None, Line::default());
+                }
+            } else {
+                for line in crate::theme::wrap(
+                    &Line::styled(
+                        "Too many dependencies to draw; the list shows them all.",
                         theme.dim(),
                     ),
-                );
+                    content_width,
+                ) {
+                    push("Stages", None, line);
+                }
             }
         }
         let mut wrapped = |target: Target, line: Line<'static>| {
@@ -909,7 +931,14 @@ fn rows(
                     push(
                         "Stages",
                         None,
-                        Line::styled(theme.truncate(first, content_width.into()), theme.dim()),
+                        theme.detail(theme.truncate(
+                            &if note.lines().nth(1).is_some() {
+                                format!("{first} {}", theme.ellipsis())
+                            } else {
+                                first.into()
+                            },
+                            content_width.saturating_sub(4).into(),
+                        )),
                     );
                 }
             }

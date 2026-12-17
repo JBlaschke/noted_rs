@@ -3,12 +3,12 @@ source: crates/noted-tui/tests/item.rs
 expression: "render_to_string(&state, 80, 32)"
 ---
  Onboard new user: A. Lovelace
- ◐ in progress · Cluster operations / Onboarding · 2026-12-20
+ ◐ in progress · Cluster operations / Onboarding · due 2026-12-20
  #hpc #onboarding · new-user-account · 2026-12-14 10:02
  ╭ Stages 1/4 ────────────────────────────────────────────────────────────────╮
  │ › ● Request Okta PAM OPA  done                                             │
  │   ◐ Provision Slurm account  in progress                                   │
- │   waiting for the project code                                             │
+ │     └ waiting for the project code                                         │
  │   ○ Set storage quota  not started                                         │
  │   ○ Send welcome mail  not started                                         │
  ╰────────────────────────────────────────────────────────────────────────────╯

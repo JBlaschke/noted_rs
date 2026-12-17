@@ -37,7 +37,7 @@ pub fn draw_graph(
             let label = match node {
                 Node::Stage(i) => {
                     let s = todo.stages.get(i)?;
-                    format!("{} {}", theme.stage(s.status), theme.truncate(&s.name, 18))
+                    format!("{} {}", theme.stage(s.status), s.name)
                 }
                 Node::Child(i) => relation("Child", links.children.get(i)?),
                 Node::Parent => relation("Parent", links.parent?),
@@ -45,26 +45,54 @@ pub fn draw_graph(
                 Node::Here => "Here".into(),
                 Node::Bend(_) => if theme.ascii { "-" } else { "─" }.into(),
             };
-            column.push(theme.row(Some(node) == selected, Line::from(label)));
+            column.push(if matches!(node, Node::Bend(_)) {
+                Line::from(label)
+            } else {
+                theme.row(Some(node) == selected, Line::from(label))
+            });
         }
         columns.push(column);
     }
-    let widths: Vec<_> = columns
+    let mut widths: Vec<_> = columns
         .iter()
         .map(|c| c.iter().map(Line::width).max().unwrap_or(0))
         .collect();
-    if widths.iter().sum::<usize>() + columns.len().saturating_sub(1) * 3 > usize::from(width) {
-        return None;
+    let required = widths.iter().sum::<usize>() + columns.len().saturating_sub(1) * 3;
+    // Only abbreviate stage names. Links keep their full destination and progress.
+    let stage_columns: Vec<_> = layout
+        .layers
+        .iter()
+        .map(|nodes| {
+            nodes
+                .iter()
+                .all(|n| matches!(n, Node::Stage(_) | Node::Bend(_)))
+        })
+        .collect();
+    for _ in usize::from(width)..required {
+        let (_, widest) = widths
+            .iter_mut()
+            .enumerate()
+            .filter(|(i, w)| stage_columns[*i] && **w > 16)
+            .max_by_key(|(_, w)| **w)?;
+        *widest -= 1;
+    }
+    for (column, &room) in columns.iter_mut().zip(&widths) {
+        for line in column.iter_mut().filter(|l| l.width() > room) {
+            if let Some(label) = line.spans.last_mut() {
+                label.content = theme
+                    .truncate(&label.content, room.saturating_sub(2))
+                    .into();
+            }
+        }
     }
     let height = columns.iter().map(Vec::len).max().unwrap_or(0);
-    let mut gaps = vec![vec![[false; 4]; height]; columns.len()];
+    let mut gaps = vec![vec![[false; 4]; columns.len()]; height];
     let mut segment = |(layer, y): (usize, usize), (_, z): (usize, usize)| {
-        let cells = &mut gaps[layer];
-        cells[y][0] = true;
-        cells[z][1] = true;
+        gaps[y][layer][0] = true;
+        gaps[z][layer][1] = true;
         for i in y.min(z)..y.max(z) {
-            cells[i][3] = true;
-            cells[i + 1][2] = true;
+            gaps[i][layer][3] = true;
+            gaps[i + 1][layer][2] = true;
         }
     };
     for edge in layout.edges.iter().filter(|e| !e.broken) {
@@ -85,7 +113,7 @@ pub fn draw_graph(
         segment(position(from)?, position(to)?);
     }
     let mut lines = Vec::new();
-    for row in 0..height {
+    for (row, gap_row) in gaps.iter().enumerate() {
         let mut line = Line::default();
         for (i, column) in columns.iter().enumerate() {
             let cell = column.get(row).cloned().unwrap_or_default();
@@ -94,8 +122,16 @@ pub fn draw_graph(
             if i + 1 == columns.len() {
                 break;
             }
-            line.push_span(" ".repeat(padding));
-            let [left, right, up, down] = gaps[i][row];
+            let bends = matches!(layout.layers[i].get(row), Some(Node::Bend(_)));
+            line.push_span(
+                if bends {
+                    if theme.ascii { "-" } else { "─" }
+                } else {
+                    " "
+                }
+                .repeat(padding),
+            );
+            let [left, right, up, down] = gap_row[i];
             let bar = if theme.ascii { '-' } else { '─' };
             let joint = match (left, right, up, down) {
                 (false, false, false, false) => ' ',
@@ -121,7 +157,9 @@ pub fn draw_graph(
                     "{}{}{}",
                     if left { bar } else { ' ' },
                     joint,
-                    if right {
+                    if right && matches!(layout.layers[i + 1].get(row), Some(Node::Bend(_))) {
+                        bar
+                    } else if right {
                         if theme.ascii { '>' } else { '▶' }
                     } else {
                         ' '

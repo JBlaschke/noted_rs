@@ -6,8 +6,8 @@ colour 120x40
  Onboard new user: A. Lovelace
  ◐ in progress · Operations · #doing #hpc · onboarding · 2026-12-01 12:00
  ╭ Stages 1/3 ────────────────────────────────────────────────────────────────────────────────────────────────────────╮
- │   › ● Request Okta P…─┬▶  ◐ Provision Slur…─┬▶  ○ Send welcome m…                                                  │
- │                       ╰─────────────────────╯                                                                      │
+ │   › ● Request Okta PAM OPA─┬▶  ◐ Provision Slurm account─┬▶  ○ Send welcome mail                                   │
+ │                            ╰─────────────────────────────╯                                                         │
  │                                                                                                                    │
  │ › ● Request Okta PAM OPA  done                                                                                     │
  │   Confirm the request.                                                                                             │
@@ -16,7 +16,7 @@ colour 120x40
  │   printf approved                                                                                                  │
  │   ```                                                                                                              │
  │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                                                    │
- │   Waiting for the project code                                                                                     │
+ │     └ Waiting for the project code                                                                                 │
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm account                         │
  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
  ╭ Resources 1 ───────────────────────────────────────────────────────────────────────────────────────────────────────╮
@@ -48,8 +48,8 @@ plain 120x40
  Onboard new user: A. Lovelace
  ◐ in progress · Operations · #doing #hpc · onboarding · 2026-12-01 12:00
  ╭ Stages 1/3 ────────────────────────────────────────────────────────────────────────────────────────────────────────╮
- │   › ● Request Okta P…─┬▶  ◐ Provision Slur…─┬▶  ○ Send welcome m…                                                  │
- │                       ╰─────────────────────╯                                                                      │
+ │   › ● Request Okta PAM OPA─┬▶  ◐ Provision Slurm account─┬▶  ○ Send welcome mail                                   │
+ │                            ╰─────────────────────────────╯                                                         │
  │                                                                                                                    │
  │ › ● Request Okta PAM OPA  done                                                                                     │
  │   Confirm the request.                                                                                             │
@@ -58,7 +58,7 @@ plain 120x40
  │   printf approved                                                                                                  │
  │   ```                                                                                                              │
  │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                                                    │
- │   Waiting for the project code                                                                                     │
+ │     └ Waiting for the project code                                                                                 │
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm account                         │
  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
  ╭ Resources 1 ───────────────────────────────────────────────────────────────────────────────────────────────────────╮
@@ -90,8 +90,8 @@ ascii 120x40
  Onboard new user: A. Lovelace
  [~] in progress | Operations | #doing #hpc | onboarding | 2026-12-01 12:00
  + Stages 1/3 --------------------------------------------------------------------------------------------------------+
- |   > [x] Request Okta P~-+>  [~] Provision Slur~-+>  [ ] Send welcome m~                                            |
- |                         +-----------------------+                                                                  |
+ |   > [x] Request Okta PAM OPA-+>  [~] Provision Slurm account-+>  [ ] Send welcome mail                             |
+ |                              +-------------------------------+                                                     |
  |                                                                                                                    |
  | > [x] Request Okta PAM OPA  done                                                                                   |
  |   Confirm the request.                                                                                             |
@@ -100,7 +100,7 @@ ascii 120x40
  |   printf approved                                                                                                  |
  |   ```                                                                                                              |
  |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                                                 |
- |   Waiting for the project code                                                                                     |
+ |     `- Waiting for the project code                                                                                |
  |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm account                      |
  +--------------------------------------------------------------------------------------------------------------------+
  + Resources 1 -------------------------------------------------------------------------------------------------------+
@@ -132,8 +132,8 @@ colour 80x24
  Onboard new user: A. Lovelace
  ◐ in progress · Operations · #doing #hpc · onboarding · 2026-12-01 12:00
  ╭ Stages 1/3 ────────────────────────────────────────────────────────────────╮
- │   › ● Request Okta P…─┬▶  ◐ Provision Slur…─┬▶  ○ Send welcome m…          │
- │                       ╰─────────────────────╯                              │
+ │   › ● Request Okta PAM O…─┬▶  ◐ Provision Slurm a…─┬▶  ○ Send welcome mail │
+ │                           ╰────────────────────────╯                       │
  │                                                                            │
  │ › ● Request Okta PAM OPA  done                                             │
  │   Confirm the request.                                                     │
@@ -142,7 +142,7 @@ colour 80x24
  │   printf approved                                                          │
  │   ```                                                                      │
  │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA            │
- │   Waiting for the project code                                             │
+ │     └ Waiting for the project code                                         │
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA,         │
  │   Provision Slurm account                                                  │
  ╰────────────────────────────────────────────────────────────────────────────╯
@@ -158,8 +158,8 @@ plain 80x24
  Onboard new user: A. Lovelace
  ◐ in progress · Operations · #doing #hpc · onboarding · 2026-12-01 12:00
  ╭ Stages 1/3 ────────────────────────────────────────────────────────────────╮
- │   › ● Request Okta P…─┬▶  ◐ Provision Slur…─┬▶  ○ Send welcome m…          │
- │                       ╰─────────────────────╯                              │
+ │   › ● Request Okta PAM O…─┬▶  ◐ Provision Slurm a…─┬▶  ○ Send welcome mail │
+ │                           ╰────────────────────────╯                       │
  │                                                                            │
  │ › ● Request Okta PAM OPA  done                                             │
  │   Confirm the request.                                                     │
@@ -168,7 +168,7 @@ plain 80x24
  │   printf approved                                                          │
  │   ```                                                                      │
  │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA            │
- │   Waiting for the project code                                             │
+ │     └ Waiting for the project code                                         │
  │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA,         │
  │   Provision Slurm account                                                  │
  ╰────────────────────────────────────────────────────────────────────────────╯
@@ -184,8 +184,8 @@ ascii 80x24
  Onboard new user: A. Lovelace
  [~] in progress | Operations | #doing #hpc | onboarding | 2026-12-01 12:00
  + Stages 1/3 ----------------------------------------------------------------+
- |   > [x] Request Okta P~-+>  [~] Provision Slur~-+>  [ ] Send welcome m~    |
- |                         +-----------------------+                          |
+ |   > [x] Request Okta PA~-+>  [~] Provision Slurm~-+>  [ ] Send welcome ma~ |
+ |                          +------------------------+                        |
  |                                                                            |
  | > [x] Request Okta PAM OPA  done                                           |
  |   Confirm the request.                                                     |
@@ -194,7 +194,7 @@ ascii 80x24
  |   printf approved                                                          |
  |   ```                                                                      |
  |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA         |
- |   Waiting for the project code                                             |
+ |     `- Waiting for the project code                                        |
  |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA,      |
  |   Provision Slurm account                                                  |
  +----------------------------------------------------------------------------+

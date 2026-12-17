@@ -354,6 +354,104 @@ fn child_todo_cancel_reopen_and_needs_save_use_the_selected_item() {
     );
 }
 
+#[test]
+fn item_mutations_carry_the_displayed_revision_through_refusal() {
+    use noted_tui::app::OpRequest;
+    let (mut base, store, dir) = common::fixture("store-v12");
+    let id = open(&mut base, &store, T1);
+    let hash = base.shared.index.get(&id).unwrap().hash;
+    let expect = Expect::Hash(hash);
+    ops::set_stage(&store, &id, "s20002", StageStatus::Done, expect, "phone").unwrap();
+    let before = (documents(&store), journal(&dir));
+    let stage = "s20002".to_owned();
+    let edit = |edit| OpRequest::EditStages { id, expect, edit };
+    let status = |status| OpRequest::SetStage {
+        id,
+        expect,
+        stage: stage.clone(),
+        status,
+    };
+    let cases = [
+        ("j", "Space", status(StageStatus::Done)),
+        ("jsk", "Enter", status(StageStatus::NotStarted)),
+        (
+            "jaPlan",
+            "Enter",
+            edit(ops::StagesEdit::Add {
+                name: "Plan".into(),
+                after: Some(stage.clone()),
+            }),
+        ),
+        (
+            "jr new",
+            "Enter",
+            edit(ops::StagesEdit::Rename {
+                stage: stage.clone(),
+                name: "Provision Slurm account new".into(),
+            }),
+        ),
+        (
+            "jd",
+            "y",
+            edit(ops::StagesEdit::Remove {
+                stage: stage.clone(),
+            }),
+        ),
+        (
+            "j",
+            "K",
+            edit(ops::StagesEdit::Move {
+                stage: stage.clone(),
+                to: 0,
+            }),
+        ),
+        (
+            "j",
+            "J",
+            edit(ops::StagesEdit::Move {
+                stage: stage.clone(),
+                to: 2,
+            }),
+        ),
+        (
+            "# review",
+            "Enter",
+            OpRequest::SetLabels {
+                id,
+                expect,
+                add: vec!["review".into()],
+                remove: vec![],
+            },
+        ),
+        (
+            "c",
+            "y",
+            OpRequest::SetCancelled {
+                id,
+                expect,
+                cancelled: true,
+            },
+        ),
+    ];
+    for (script, key, expected) in cases {
+        let mut state = base.clone();
+        keys(&mut state, &store, script);
+        let effects = update(&mut state, Msg::Key(noted_tui::keymap::press(key).unwrap()));
+        assert!(
+            matches!(&effects[..],[Effect::Op{request,..}] if **request==expected),
+            "{script} {key}: {effects:?}"
+        );
+        let reply = perform(&store, "sample", &effects[0]).unwrap();
+        assert!(matches!(&reply,Msg::OpDone(done) if done.result.is_err()));
+        assert!(update(&mut state, reply).is_empty());
+        drive(&mut state, &store, [reload(&store)]);
+        assert_eq!((documents(&store), journal(&dir)), before);
+        if key == "Enter" {
+            assert!(state.prompt.is_some(), "lost draft for {script}");
+        }
+    }
+}
+
 fn requested_blob(effects: Vec<Effect>) -> (u64, noted_core::Hash) {
     let [Effect::Job(noted_tui::worker::Job::OpenBlob { request, hash })] = effects.as_slice()
     else {

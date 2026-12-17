@@ -8,12 +8,12 @@ colour 120x40
  ╭ Stages 1/3 ────────────────────────────────────────────────────────────────────────────────────────────────────────╮
  │   › ● Drain     ╭▶  ○ Test                                                                                         │
  │     ◐ Reinstall─╯                                                                                                  │
- │                                                                                                                    │
  │   Cycle: Reinstall needs Test                                                                                      │
+ │                                                                                                                    │
  │ › ● Drain  done                                                                                                    │
  │   ◐ Reinstall  in progress waiting ← Test                                                                          │
  │   ○ Test  not started waiting ← Reinstall                                                                          │
- │   Check the marker:                                                                                                │
+ │     └ Check the marker: …                                                                                          │
  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
@@ -50,12 +50,12 @@ plain 120x40
  ╭ Stages 1/3 ────────────────────────────────────────────────────────────────────────────────────────────────────────╮
  │   › ● Drain     ╭▶  ○ Test                                                                                         │
  │     ◐ Reinstall─╯                                                                                                  │
- │                                                                                                                    │
  │   Cycle: Reinstall needs Test                                                                                      │
+ │                                                                                                                    │
  │ › ● Drain  done                                                                                                    │
  │   ◐ Reinstall  in progress waiting ← Test                                                                          │
  │   ○ Test  not started waiting ← Reinstall                                                                          │
- │   Check the marker:                                                                                                │
+ │     └ Check the marker: …                                                                                          │
  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
@@ -92,12 +92,12 @@ ascii 120x40
  + Stages 1/3 --------------------------------------------------------------------------------------------------------+
  |   > [x] Drain     +>  [ ] Test                                                                                     |
  |     [~] Reinstall-+                                                                                                |
- |                                                                                                                    |
  |   Cycle: Reinstall needs Test                                                                                      |
+ |                                                                                                                    |
  | > [x] Drain  done                                                                                                  |
  |   [~] Reinstall  in progress waiting <- Test                                                                       |
  |   [ ] Test  not started waiting <- Reinstall                                                                       |
- |   Check the marker:                                                                                                |
+ |     `- Check the marker: ~                                                                                         |
  +--------------------------------------------------------------------------------------------------------------------+
 
 
@@ -134,12 +134,12 @@ colour 80x24
  ╭ Stages 1/3 ────────────────────────────────────────────────────────────────╮
  │   › ● Drain     ╭▶  ○ Test                                                 │
  │     ◐ Reinstall─╯                                                          │
- │                                                                            │
  │   Cycle: Reinstall needs Test                                              │
+ │                                                                            │
  │ › ● Drain  done                                                            │
  │   ◐ Reinstall  in progress waiting ← Test                                  │
  │   ○ Test  not started waiting ← Reinstall                                  │
- │   Check the marker:                                                        │
+ │     └ Check the marker: …                                                  │
  ╰────────────────────────────────────────────────────────────────────────────╯
 
 
@@ -160,12 +160,12 @@ plain 80x24
  ╭ Stages 1/3 ────────────────────────────────────────────────────────────────╮
  │   › ● Drain     ╭▶  ○ Test                                                 │
  │     ◐ Reinstall─╯                                                          │
- │                                                                            │
  │   Cycle: Reinstall needs Test                                              │
+ │                                                                            │
  │ › ● Drain  done                                                            │
  │   ◐ Reinstall  in progress waiting ← Test                                  │
  │   ○ Test  not started waiting ← Reinstall                                  │
- │   Check the marker:                                                        │
+ │     └ Check the marker: …                                                  │
  ╰────────────────────────────────────────────────────────────────────────────╯
 
 
@@ -186,12 +186,12 @@ ascii 80x24
  + Stages 1/3 ----------------------------------------------------------------+
  |   > [x] Drain     +>  [ ] Test                                             |
  |     [~] Reinstall-+                                                        |
- |                                                                            |
  |   Cycle: Reinstall needs Test                                              |
+ |                                                                            |
  | > [x] Drain  done                                                          |
  |   [~] Reinstall  in progress waiting <- Test                               |
  |   [ ] Test  not started waiting <- Reinstall                               |
- |   Check the marker:                                                        |
+ |     `- Check the marker: ~                                                 |
  +----------------------------------------------------------------------------+
 
 
@@ -213,8 +213,8 @@ Rebuild the login node
 2026-12-01 12:00
 ╭ Stages 1/3 ──────────────────────────╮
 │     ◐ Reinstall─╯                    │
-│                                      │
 │   Cycle: Reinstall needs Test        │
+│                                      │
 │ › ● Drain  done                      │
 ╰──────────────────────────────────────╯
 space tick · : commands · ? help
@@ -227,8 +227,8 @@ Rebuild the login node
 2026-12-01 12:00
 ╭ Stages 1/3 ──────────────────────────╮
 │     ◐ Reinstall─╯                    │
-│                                      │
 │   Cycle: Reinstall needs Test        │
+│                                      │
 │ › ● Drain  done                      │
 ╰──────────────────────────────────────╯
 space tick · : commands · ? help
@@ -241,8 +241,8 @@ Rebuild the login node
 2026-12-01 12:00
 + Stages 1/3 --------------------------+
 |     [~] Reinstall-+                  |
-|                                      |
 |   Cycle: Reinstall needs Test        |
+|                                      |
 | > [x] Drain  done                    |
 +--------------------------------------+
 space tick | : commands | ? help
