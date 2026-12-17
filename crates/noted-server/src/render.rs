@@ -84,7 +84,11 @@ impl<'a> MarkdownPage<'a> {
         let mut after = None;
         match &mut event {
             Event::Start(Tag::Table(_)) => {
-                before = Some(Event::Html(r#"<p class="table-hint">Wide table? Scroll sideways to see all columns.</p><div class="table-scroll" tabindex="0">"#.into()));
+                let opening = concat!(
+                    r#"<p class="table-hint">Wide table? Scroll sideways to see all columns.</p>"#,
+                    r#"<div class="table-scroll" tabindex="0">"#,
+                );
+                before = Some(Event::Html(opening.into()));
             }
             Event::End(TagEnd::Table) => after = Some(Event::Html("</div>".into())),
             Event::Start(Tag::Image { .. }) => image_depth += 1,
@@ -127,13 +131,7 @@ impl<'a> MarkdownPage<'a> {
                 }
             }
             Event::Start(Tag::FootnoteDefinition(name)) | Event::FootnoteReference(name) => {
-                let hash = match region {
-                    None => Hash::of(name.as_bytes()),
-                    // No UTF-8 body label begins with 0xff. Length-prefix the region so
-                    // punctuation in a label or region cannot alias another pair.
-                    Some(key) => Hash::of(&[&[0xff][..], &(key.len() as u64).to_be_bytes(), key.as_bytes(), name.as_bytes()].concat()),
-                };
-                *name = format!("noted-fn-{hash}").into();
+                *name = format!("noted-fn-{}", footnote_hash(region, name)).into();
             }
             _ => {}
         }
@@ -143,6 +141,19 @@ impl<'a> MarkdownPage<'a> {
         html::push_html(&mut rendered, events);
         self.sanitizer.clean(&rendered).to_string()
     }
+}
+
+fn footnote_hash(region: Option<&str>, name: &str) -> Hash {
+    let Some(region) = region else {
+        return Hash::of(name.as_bytes());
+    };
+    // A legacy UTF-8 label cannot start with 0xff. The length separates the key from the label.
+    let mut hash = noted_core::Hasher::new();
+    hash.update(&[0xff]);
+    hash.update(&(region.len() as u64).to_be_bytes());
+    hash.update(region.as_bytes());
+    hash.update(name.as_bytes());
+    hash.finish()
 }
 
 fn sanitizer() -> ammonia::Builder<'static> {

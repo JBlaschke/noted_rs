@@ -210,8 +210,14 @@ fn body_stage_and_resource_share_the_cutoff() {
     );
 }
 
-#[tokio::test]
-async fn resource_markdown_on_item_page_uses_the_body_budget() {
+fn fixture_todo() -> Item {
+    Item::parse(include_bytes!(
+        "../../../tests/fixtures/store-v12/items/01M8RQKSEG0000000000000002.md"
+    ))
+    .unwrap()
+}
+
+async fn item_page(item: &Item) -> Document {
     use axum::{
         body::{Body, to_bytes},
         http::Request,
@@ -220,15 +226,8 @@ async fn resource_markdown_on_item_page_uses_the_body_budget() {
     use tower::ServiceExt;
 
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/store-v12");
-    let id = "01M8RQKSEG0000000000000002";
+    let id = item.id;
     let path = format!("items/{id}.md");
-    let mut item = Item::parse(&fs::read(fixture.join(&path)).unwrap()).unwrap();
-    // Oversize lines spend the page's byte budget without depending on grammar speed.
-    let line = "x".repeat(limits::HIGHLIGHT_MAX_LINE_BYTES + 1) + "\n";
-    let source =
-        line.repeat(limits::HIGHLIGHT_MAX_BYTES.div_ceil(limits::HIGHLIGHT_MAX_LINE_BYTES));
-    item.body = format!("```rust\n{source}```\n");
-    item.resources[0].note = Some(format!("[related](noted:{id})\n\n```rust\nlet n = 1;\n```"));
     let temp = tempfile::tempdir().unwrap();
     fs::create_dir(temp.path().join("items")).unwrap();
     fs::copy(fixture.join("noted.toml"), temp.path().join("noted.toml")).unwrap();
@@ -250,7 +249,20 @@ async fn resource_markdown_on_item_page_uses_the_body_budget() {
     let bytes = to_bytes(response.into_body(), limits::MAX_FORM_BYTES as usize)
         .await
         .unwrap();
-    let page = Document::from(std::str::from_utf8(&bytes).unwrap());
+    Document::from(std::str::from_utf8(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn resource_markdown_on_item_page_uses_the_body_budget() {
+    let mut item = fixture_todo();
+    let id = item.id;
+    // Oversize lines spend the page's byte budget without depending on grammar speed.
+    let line = "x".repeat(limits::HIGHLIGHT_MAX_LINE_BYTES + 1) + "\n";
+    let source =
+        line.repeat(limits::HIGHLIGHT_MAX_BYTES.div_ceil(limits::HIGHLIGHT_MAX_LINE_BYTES));
+    item.body = format!("```rust\n{source}```\n");
+    item.resources[0].note = Some(format!("[related](noted:{id})\n\n```rust\nlet n = 1;\n```"));
+    let page = item_page(&item).await;
     assert_eq!(
         page.select("[data-item-body] pre.syn-code code")
             .text()
@@ -270,6 +282,70 @@ async fn resource_markdown_on_item_page_uses_the_body_budget() {
         "let n = 1;\n"
     );
     assert!(!notes.select("code span").exists());
+}
+
+#[tokio::test]
+async fn identical_resource_notes_have_local_footnotes_and_markdown_lists() {
+    let mut item = fixture_todo();
+    item.body = "Body reference[^1].\n\n[^1]: Body detail".into();
+    let legacy = render(&item.body).select("sup a").attr("href").unwrap();
+    assert_eq!(
+        legacy.as_ref(),
+        format!("#noted-fn-{}", noted_core::Hash::of(b"1"))
+    );
+    item.resources[0].note = Some("- List entry[^1]\n\n[^1]: Note detail".into());
+    let mut second = item.resources[0].clone();
+    second.id = "ref002".into();
+    item.resources.push(second);
+    let page = item_page(&item).await;
+    let regions = page.select("[data-item-body], [data-resource-list] > li > .markdown");
+    assert_eq!(regions.length(), 3);
+    for (i, region) in regions.iter().enumerate() {
+        let href = region.select("sup a").attr("href").unwrap();
+        assert_eq!(page.select(&href).length(), 1, "duplicate target: {href}");
+        let detail = if i == 0 {
+            assert_eq!(href, legacy);
+            "Body detail"
+        } else {
+            assert!(region.select("ul > li > sup a").exists());
+            "Note detail"
+        };
+        assert_eq!(region.select(&href).select("p").text().as_ref(), detail);
+    }
+}
+
+#[tokio::test]
+async fn resource_notes_reuse_the_first_matching_archive() {
+    let mut item = fixture_todo();
+    let first = noted_core::Hash::of(b"first archive");
+    let later = noted_core::Hash::of(b"another archive");
+    let url = item.resources[0].url.clone();
+    let links = format!("[first mention]({url}) and [second mention]({url})");
+    item.resources[0].note = Some("No link in this note".into());
+    for (id, hash) in [("ref002", first), ("ref003", later)] {
+        let mut r = item.resources[0].clone();
+        r.id = id.into();
+        r.archive = Some(hash);
+        r.archived_at = Some(item.updated);
+        r.note = Some(links.clone());
+        item.resources.push(r);
+    }
+    let page = item_page(&item).await;
+    let notes = page.select("[data-resource-list] > li > .markdown");
+    assert_eq!(notes.length(), 3);
+    for (i, note) in notes.iter().enumerate() {
+        if i == 0 {
+            assert_eq!(note.text().as_ref(), "No link in this note\n");
+            assert!(!note.select("a").exists());
+        } else {
+            assert_eq!(
+                note.select(&format!("a[href='{url}'] + a[href='/blobs/{first}']"))
+                    .length(),
+                2
+            );
+            assert!(!note.select(&format!("a[href='/blobs/{later}']")).exists());
+        }
+    }
 }
 
 #[test]
