@@ -365,6 +365,11 @@ async fn receipt_restores_the_shown_rank_and_cannot_undo_another_move() {
         assert_eq!(query[field], value);
     }
     let page = b.get(url).await;
+    assert!(
+        page.select("[data-move-message]")
+            .text()
+            .starts_with(&format!("Moved {} to blocked", before_item.title))
+    );
     let undo = Form::read(page.select("[data-move-message]"), "button");
     assert_eq!(field(&undo, "hash"), hash.to_string());
     assert_eq!(field(&undo, "next"), "/board?q=chapter");
@@ -382,8 +387,75 @@ async fn receipt_restores_the_shown_rank_and_cannot_undo_another_move() {
     external_move(&b.store, CHAPTER, "done", CardSlot::Top);
     for page in [refused(&b, &undo, 409).await, b.get(url).await] {
         let msg = page.select("[data-move-message]");
-        assert!(msg.text().contains("Moved ") && msg.text().contains("it has changed since"));
+        assert!(
+            msg.text()
+                .contains(&format!("{} has changed since the move", before_item.title))
+        );
+        assert!(!msg.text().contains("Moved "));
         assert!(!msg.select("form").exists());
+    }
+    ops::delete_item(
+        &b.store,
+        &Index::build(&b.store).unwrap(),
+        &id,
+        ops::DeleteMode::Subtree,
+        "other",
+    )
+    .unwrap();
+    let before = snapshot(&b.store);
+    let gone = b.get(url).await;
+    let msg = gone.select("[data-move-message]");
+    assert_eq!(
+        msg.text().as_ref(),
+        format!("{id} has changed since the move")
+    );
+    assert!(!msg.select("form").exists());
+    writes(&b.store, before, &[]);
+}
+
+#[tokio::test]
+async fn native_move_and_undo_redirect_keep_submitted_query_and_fragment() {
+    let b = initialized().await;
+    let path = "/board?q=Onboard";
+    let mut form = to(&b.get(path).await, LOVELACE, "blocked");
+    let id = LOVELACE.parse().unwrap();
+    for (slot, from) in [("top", "doing"), ("rank", "blocked")] {
+        assert_eq!(field(&form, "slot"), slot);
+        let old_rank = ops::load_item(&b.store, &id)
+            .unwrap()
+            .0
+            .todo
+            .unwrap()
+            .rank
+            .unwrap()
+            .to_string();
+        form.set("next", 0, "/board?q=Onboard#example");
+        let before = snapshot(&b.store);
+        let response = b.post(&form, 303, false).await;
+        writes(
+            &b.store,
+            before,
+            &[DocPath::item(&id), DocPath::events(&id)],
+        );
+        let (request, fragment) = response.headers()["location"]
+            .to_str()
+            .unwrap()
+            .split_once('#')
+            .unwrap();
+        assert_eq!(fragment, "example");
+        let (route, query) = request.split_once('?').unwrap();
+        assert_eq!(route, "/board");
+        let pairs: BTreeMap<_, _> = url::form_urlencoded::parse(query.as_bytes()).collect();
+        assert_eq!(pairs["q"], "Onboard");
+        assert_eq!(pairs["moved"], LOVELACE);
+        assert_eq!(
+            pairs["hash"],
+            ops::load_item(&b.store, &id).unwrap().1.to_string()
+        );
+        assert_eq!(pairs["from"], from);
+        assert_eq!(pairs["was"], old_rank);
+        let page = b.get(request).await;
+        form = Form::read(page.select("[data-move-message]"), "button");
     }
 }
 

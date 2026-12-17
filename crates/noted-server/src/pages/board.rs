@@ -290,13 +290,17 @@ impl BoardPage<'_> {
         let entry = self.index.get(&id);
         let column = self.index.column_of(&id, &self.config.board.columns);
         let hash = query.hash.as_deref().and_then(|s| s.parse::<Hash>().ok());
-        html! { "Moved " (entry.map_or_else(||id.to_string(),|e|e.title.clone())) " to " (column.as_ref().and_then(|c|c.as_deref()).unwrap_or("Unsorted"))
-            @if let Some(hash) = hash && column.is_some() && entry.is_some_and(|e|e.hash==hash) {
+        html! {
+            @if let (Some(entry), Some(column), Some(hash)) = (entry, column, hash) && entry.hash == hash {
+                "Moved " (&entry.title) " to " (column.as_deref().unwrap_or("Unsorted"))
                 form method="post" action={"/items/" (id) "/card"} {
                     (self.card_fields(hash)) input type="hidden" name="column" value=(query.from.as_deref().unwrap_or_default());
                     input type="hidden" name="slot" value="rank"; input type="hidden" name="rank" value=(query.was.as_deref().unwrap_or_default()); button { "Undo" }
                 }
-            } @else { "; it has changed since" }
+            } @else {
+                @if let Some(entry) = entry { (&entry.title) } @else { (id) }
+                " has changed since the move"
+            }
         }
     }
 }
@@ -474,7 +478,11 @@ pub async fn move_card(
     {
         return Err(PageError::BadRequest("invalid return path".into()));
     }
-    let uri: Uri = next
+    // HTTP request URIs omit fragments. Preserve the submitted suffix separately
+    // while editing only the query portion of this local return address.
+    let (path_query, fragment) = next.split_at(next.find('#').unwrap_or(next.len()));
+    let fragment = fragment.to_owned();
+    let uri: Uri = path_query
         .parse()
         .map_err(|_| PageError::BadRequest("invalid return path".into()))?;
     let mut query: BoardQuery =
@@ -513,6 +521,7 @@ pub async fn move_card(
         .append_pair("was", answer.was.as_deref().unwrap_or_default())
         .finish();
     next.push_str(&receipt);
+    next.push_str(&fragment);
     Ok(Redirect::to(&next).into_response())
 }
 
