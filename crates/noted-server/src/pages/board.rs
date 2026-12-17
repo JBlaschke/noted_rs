@@ -137,7 +137,8 @@ async fn render_board(
                 }
             }
         }
-        div.board-columns data-live="board" data-board { @for column in &board.columns {
+        p id="board-scroll-hint" { "To see more columns, scroll sideways or focus the board and use the left and right arrow keys." }
+        div.board-columns data-live="board" data-board tabindex="0" role="region" aria-label="Board columns" aria-describedby="board-scroll-hint" { @for column in &board.columns {
             @if column.label.is_some() || !column.open.is_empty() || !column.closed.is_empty() { (page.column(column)) }
         } }
     };
