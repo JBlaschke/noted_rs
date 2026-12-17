@@ -280,3 +280,65 @@ pub(crate) fn remove(store: &Store, id: &str) -> Result<(), SyncError> {
     fs::rename(dir, trash.path().join("removed"))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_restore_checks_its_original_intent_before_schema_preflight() {
+        for installed in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let store = Store::init(root.path(), "test").unwrap();
+            let path = DocPath::config();
+            let (before, seen) = store.read(&path).unwrap().unwrap();
+            let mut draft = store.config().unwrap();
+            draft.name = "parked draft".into();
+            let local = draft.to_bytes();
+            let record = Parked {
+                id: ItemId::generate().to_string(),
+                path: path.clone(),
+                at: jiff::Timestamp::now(),
+                base: None,
+                local: Hash::of(&local),
+                remote: seen,
+                conflicts: vec![],
+            };
+            park(&store, &record, &local, &before).unwrap();
+            let dir = directory(&store, &record.id).unwrap();
+            write_atomic(&dir.join("restore.before"), &before).unwrap();
+            state::write_json(
+                &dir.join("restore.json"),
+                &Restore {
+                    before: Some(seen),
+                    since: store.plan_head().unwrap(),
+                },
+            )
+            .unwrap();
+
+            let applied = installed.then(|| {
+                store
+                    .write(&path, &local, Expect::Hash(seen), "restore")
+                    .unwrap()
+            });
+            // Another writer raised the marker while the restore was interrupted.
+            let expected = if installed { record.local } else { seen };
+            noted_core::ops::set_columns(&store, &["work".into()], Expect::Hash(expected), "test")
+                .unwrap();
+            let raised = store.read(&path).unwrap().unwrap();
+            let result = restore_conflict(&store, &record.id, "restore");
+            if let Some(change) = applied {
+                assert_eq!(result.unwrap(), change);
+                assert!(!dir.exists());
+            } else {
+                assert!(
+                    matches!(result, Err(SyncError::Store(StoreError::Stale { current: Some(h), .. })) if h == raised.1)
+                );
+                assert!(!dir.join("restore.json").exists());
+                assert_eq!(fs::read(dir.join("restore.before")).unwrap(), before);
+                assert_eq!(read_conflict(&store, &record.id).unwrap().local, local);
+            }
+            assert_eq!(store.read(&path).unwrap().unwrap(), raised);
+        }
+    }
+}
