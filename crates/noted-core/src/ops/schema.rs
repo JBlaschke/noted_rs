@@ -267,7 +267,10 @@ mod tests {
             )
         };
         let before = store.preview_snapshot().unwrap();
-        assert_eq!(write(bytes.clone()).unwrap().unwrap(), [prior.clone()]);
+        assert_eq!(
+            write(bytes.clone()).unwrap().unwrap(),
+            std::slice::from_ref(&prior)
+        );
         let commented = [bytes.as_slice(), b"# comment\n"].concat();
         assert!(
             matches!(write(commented.clone()),Err(OpError::Invalid(p)) if p[0].key=="board.columns")
