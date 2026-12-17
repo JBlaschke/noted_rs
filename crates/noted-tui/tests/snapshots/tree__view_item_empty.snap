@@ -20,7 +20,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 
 
 
-e edit · tab region · Ctrl-P commands · ? help
+e edit · tab region · o open · : commands · ? help
 noted  Empty  Item
 
 0:0..50 Reset/Reset NONE ""
@@ -47,11 +47,12 @@ noted  Empty  Item
 18:1..9 Reset/Reset DIM " edit ·"
 18:9..12 Reset/Reset NONE "tab"
 18:12..22 Reset/Reset DIM " region ·"
-18:22..28 Reset/Reset NONE "Ctrl-P"
-18:28..40 Reset/Reset DIM " commands ·"
-18:40..41 Reset/Reset NONE "?"
-18:41..46 Reset/Reset DIM " help"
-18:46..50 Reset/Reset NONE ""
+18:22..23 Reset/Reset NONE "o"
+18:23..31 Reset/Reset DIM " open ·"
+18:31..32 Reset/Reset NONE ":"
+18:32..44 Reset/Reset DIM " commands ·"
+18:44..45 Reset/Reset NONE "?"
+18:45..50 Reset/Reset DIM " help"
 19:0..5 Cyan/Reset BOLD "noted"
 19:5..12 Reset/Reset DIM "  Empty"
 19:12..50 Reset/Reset NONE "  Item"

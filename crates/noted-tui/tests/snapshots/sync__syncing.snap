@@ -14,5 +14,5 @@ expression: "render_to_string(&state, 80, 14)"
  │                                                                            │
  │                                                                            │
  ╰────────────────────────────────────────────────────────────────────────────╯
- u sync · esc back · Ctrl-P commands · ? help
+ u sync · esc back · : commands · ? help
  noted  Cluster notes  Sync                                           ⠋ syncing

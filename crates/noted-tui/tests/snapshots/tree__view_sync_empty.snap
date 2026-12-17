@@ -20,7 +20,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 │                                                │
 │                                                │
 ╰────────────────────────────────────────────────╯
-esc back · Ctrl-P commands · ? help
+esc back · : commands · ? help
 noted  Empty  Sync
 
 0:0..2 Cyan/Reset NONE "╭"
@@ -79,11 +79,11 @@ noted  Empty  Sync
 17:0..50 Cyan/Reset NONE "╰────────────────────────────────────────────────╯"
 18:0..3 Reset/Reset NONE "esc"
 18:3..11 Reset/Reset DIM " back ·"
-18:11..17 Reset/Reset NONE "Ctrl-P"
-18:17..29 Reset/Reset DIM " commands ·"
-18:29..30 Reset/Reset NONE "?"
-18:30..35 Reset/Reset DIM " help"
-18:35..50 Reset/Reset NONE ""
+18:11..12 Reset/Reset NONE ":"
+18:12..24 Reset/Reset DIM " commands ·"
+18:24..25 Reset/Reset NONE "?"
+18:25..30 Reset/Reset DIM " help"
+18:30..50 Reset/Reset NONE ""
 19:0..5 Cyan/Reset BOLD "noted"
 19:5..12 Reset/Reset DIM "  Empty"
 19:12..50 Reset/Reset NONE "  Sync"
