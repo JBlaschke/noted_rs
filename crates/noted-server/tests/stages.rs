@@ -237,6 +237,35 @@ async fn native_tracker_links_project_own_progress_and_write_nothing() {
 }
 
 #[tokio::test]
+async fn tracker_eligibility_on_both_ends_uses_the_index_summary() {
+    let f = Fixture::new().await;
+    f.move_under(T5, T1);
+    for kind in [Kind::Note, Kind::Todo] {
+        f.hand_edit(T1, |item| {
+            item.kind = kind;
+            if kind == Kind::Todo {
+                item.todo = None;
+            }
+        });
+        let before = baseline(&f.store);
+        let parent = f.get(&format!("/items/{T1}")).await;
+        assert!(!parent.select("[data-tracker] a").exists());
+        assert!(
+            parent
+                .select(&format!("#child-items a[href='/items/{T5}']"))
+                .exists()
+        );
+        assert!(
+            f.get(&format!("/items/{T5}"))
+                .await
+                .select("[data-tracker]:empty")
+                .exists()
+        );
+        assert_eq!(baseline(&f.store), before);
+    }
+}
+
+#[tokio::test]
 async fn overflow_and_201_node_fallback_reach_the_omitted_child() {
     let f = Fixture::new().await;
     f.move_under(T5, T1);
@@ -342,6 +371,11 @@ async fn dependency_edges_disclosures_and_versioned_locks() {
     assert!(page.select(&format!("marker[id='arrow-{T1}']")).exists());
     assert_eq!(page.select("path.tracker-edge").length(), 3);
     assert_eq!(page.select("path.tracker-edge.s-done").length(), 2);
+    assert_eq!(
+        page.select("svg a > rect.tracker-hit[height='44']")
+            .length(),
+        3
+    );
     assert!(!page.select("[style],script:not([src])").exists());
     let stage_link = page
         .select(&format!("svg a[href='{url}?stage=s20003#stage-s20003']"))
@@ -491,12 +525,22 @@ async fn plain_stage_text_round_trip_and_rejected_drafts() {
 
     // Seed a stored NUL, then use the flag and text from the actual editor.
     f.hand_edit(T1, |item| {
-        item.todo.as_mut().unwrap().stages[0].note = Some("A\0B\\0C".into())
+        item.todo.as_mut().unwrap().stages[0].note = Some("A\0B\\0C\r\nLast\rline".into())
     });
     let page = f.get(&path).await;
-    assert_eq!(page.select("textarea").text().as_ref(), r"A\0B\\0C");
+    assert_eq!(
+        page.select("textarea").text().as_ref(),
+        "A\\0B\\\\0C\nLast\nline"
+    );
     assert!(page.select("input[name=escaped_text][value=true]").exists());
     let mut form = Form::read(page.select("main"), "button");
+    let before = baseline(&f.store);
+    f.post(&form, 303).await;
+    assert_eq!(
+        baseline(&f.store),
+        before,
+        "an unchanged editor field retains the original bytes"
+    );
     form.set("text", 0, r"bad\q");
     let before = baseline(&f.store);
     let invalid = f.post(&form, 422).await;
@@ -679,6 +723,7 @@ async fn stage_edits_state_and_errors() {
         for (action, value, index) in [
             ("add", "Check", 0),
             ("rename", "Review", 1),
+            ("note", "Read twice", 1),
             ("up", "", 1),
             ("down", "", 0),
             ("remove", "", 1),
@@ -691,7 +736,12 @@ async fn stage_edits_state_and_errors() {
             } else {
                 page.select(".stage-row").iter().nth(index).unwrap()
             };
-            let mut form = Form::read(scope, &format!("button[value={action}]"));
+            let mut form = if action == "note" {
+                let href = scope.select("a[href$='/text']").attr("href").unwrap();
+                Form::read(b.get(&href).await.select("main"), "button")
+            } else {
+                Form::read(scope, &format!("button[value={action}]"))
+            };
             if !value.is_empty() {
                 form.set("text", 0, value)
             }
@@ -710,6 +760,11 @@ async fn stage_edits_state_and_errors() {
             let description = match action {
                 "add" => "You added stage",
                 "rename" => "You renamed",
+                "note" => {
+                    assert_eq!(draft.select("textarea").text().as_ref(), value);
+                    assert_eq!(retry.select("textarea").text().as_ref(), value);
+                    "Current text"
+                }
                 "up" | "down" => "You moved",
                 "remove" => "You removed",
                 "cancel" => "You cancelled",
@@ -726,6 +781,12 @@ async fn stage_edits_state_and_errors() {
             match action {
                 "add" => assert_eq!(rows[1], "Check"),
                 "rename" | "down" => assert_eq!(rows[1], "Review"),
+                "note" => assert!(
+                    after
+                        .select(".stage-row .markdown p")
+                        .text()
+                        .contains(value)
+                ),
                 "up" => assert_eq!(rows[0], "Review"),
                 "remove" => assert_eq!(rows.len(), 1),
                 "cancel" => assert!(after.select("button[value=reopen]").exists()),

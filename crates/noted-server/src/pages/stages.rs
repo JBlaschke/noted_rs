@@ -111,7 +111,9 @@ pub(crate) fn stage_controls(
                 }),
             });
     let markdown = MarkdownPage::new(*ctx);
-    let open = open.or_else(|| todo.next_stage().map(|s| s.id.as_str()));
+    let selected = open
+        .and_then(|id| todo.stage(id))
+        .or_else(|| todo.next_stage());
     html! {
         section.todo-stages data-stages {
             h2 { "Stages" }
@@ -134,7 +136,7 @@ pub(crate) fn stage_controls(
                         button { "Set status" }
                     }
                 };
-                details.stage-row id={"stage-" (&stage.id)} data-stage-row=(&stage.id) open[open == Some(&stage.id)] {
+                details.stage-row id={"stage-" (&stage.id)} data-stage-row=(&stage.id) open[selected.is_some_and(|s| std::ptr::eq(s, stage))] {
                     summary data-stage-summary {
                         form.stage-status data-stage-form method="post" action=(&url) {
                             (fields)
@@ -324,53 +326,61 @@ impl Submission {
             }
             Self::Stages(f) => {
                 let stage = f.stage.clone();
-                let edit =
-                    match f.action.as_str() {
-                        "add" => StagesEdit::Add {
-                            name: f.text.clone(),
-                            after: None,
-                        },
-                        "rename" => StagesEdit::Rename {
-                            stage,
-                            name: f.text.clone(),
-                        },
-                        "needs" => StagesEdit::SetNeeds {
-                            stage,
-                            needs: f.need.clone(),
-                        },
-                        "note" => {
-                            let text = layout::submitted_text(&f.text, f.escaped_text)
-                                .map_err(|e| invalid("text", &e))?;
-                            StagesEdit::SetNote {
-                                stage,
-                                note: (!text.is_empty()).then_some(text),
-                            }
+                let edit = match f.action.as_str() {
+                    "add" => StagesEdit::Add {
+                        name: f.text.clone(),
+                        after: None,
+                    },
+                    "rename" => StagesEdit::Rename {
+                        stage,
+                        name: f.text.clone(),
+                    },
+                    "needs" => StagesEdit::SetNeeds {
+                        stage,
+                        needs: f.need.clone(),
+                    },
+                    "note" => {
+                        let text = layout::submitted_text(&f.text, f.escaped_text)
+                            .map_err(|e| invalid("text", &e))?;
+                        // submit_change has checked this snapshot against the posted hash.
+                        // A native textarea normalizes even an untouched note to LF.
+                        if let Some(old) = item.todo.as_ref().and_then(|todo| todo.stage(&stage))
+                            && text == layout::lf(old.note.as_deref().unwrap_or_default())
+                        {
+                            return Ok(ChangeOutcome::Applied);
                         }
-                        "remove" => StagesEdit::Remove { stage },
-                        "up" | "down" => {
-                            let todo = item.todo.as_ref().ok_or(OpError::NotATodo(*id))?;
-                            let i = todo.stages.iter().position(|s| s.id == stage).ok_or_else(
-                                || OpError::UnknownStage {
+                        StagesEdit::SetNote {
+                            stage,
+                            note: (!text.is_empty()).then_some(text),
+                        }
+                    }
+                    "remove" => StagesEdit::Remove { stage },
+                    "up" | "down" => {
+                        let todo = item.todo.as_ref().ok_or(OpError::NotATodo(*id))?;
+                        let i =
+                            todo.stages
+                                .iter()
+                                .position(|s| s.id == stage)
+                                .ok_or_else(|| OpError::UnknownStage {
                                     item: *id,
                                     stage: stage.clone(),
-                                },
-                            )?;
-                            StagesEdit::Move {
-                                stage,
-                                to: if f.action == "up" {
-                                    i.saturating_sub(1)
-                                } else {
-                                    i + 1
-                                },
-                            }
+                                })?;
+                        StagesEdit::Move {
+                            stage,
+                            to: if f.action == "up" {
+                                i.saturating_sub(1)
+                            } else {
+                                i + 1
+                            },
                         }
-                        _ => {
-                            return Err(invalid(
-                                "action",
-                                "the submitted stage action is not recognized",
-                            ));
-                        }
-                    };
+                    }
+                    _ => {
+                        return Err(invalid(
+                            "action",
+                            "the submitted stage action is not recognized",
+                        ));
+                    }
+                };
                 let change = ops::edit_stages(store, id, edit, expect, actor)?;
                 if f.action == "add" {
                     return Ok(ChangeOutcome::Added(change.hash));
@@ -665,17 +675,15 @@ fn note_page(
     let todo = current.and_then(|(item, _)| item.todo.as_ref());
     let stage = todo.and_then(|todo| todo.stage(sid));
     let note = stage.and_then(|s| s.note.as_deref()).unwrap_or_default();
-    let escaped = draft.map_or_else(|| note.contains('\0'), |f| f.escaped_text);
-    let value = draft.map_or_else(
-        || {
-            if escaped {
-                layout::escape_nuls(note)
-            } else {
-                note.to_owned()
-            }
-        },
-        |f| f.text.clone(),
-    );
+    let (raw, already_escaped) = draft.map_or((note, false), |f| (f.text.as_str(), f.escaped_text));
+    let escaped = already_escaped || raw.contains('\0');
+    let value = if already_escaped {
+        raw.replace('\0', r"\0")
+    } else if escaped {
+        layout::escape_nuls(raw)
+    } else {
+        raw.to_owned()
+    };
     let status = issue.map_or(StatusCode::OK, |(code, _)| code);
     let frame = Layout {
         editor: true,

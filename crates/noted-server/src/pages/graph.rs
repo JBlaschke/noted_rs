@@ -64,7 +64,9 @@ fn status_class(status: StageStatus) -> String {
 
 fn node_label(link: &Link, class: &str) -> Html {
     html! { a href=(&link.href) aria-label=(&link.name) class=(class) {
-        title { (&link.name) } rect width="200" height="36" rx="6" {}
+        title { (&link.name) }
+        rect.tracker-hit y="-4" width="200" height="44" {}
+        rect width="200" height="36" rx="6" {}
         svg width="196" height="36" {
             text x="7" y=(if link.detail.is_empty() {23} else {15}) { (&link.caption) }
             @if !link.detail.is_empty() { text.tracker-detail x="7" y="30" { (&link.detail) } }
@@ -73,7 +75,7 @@ fn node_label(link: &Link, class: &str) -> Html {
 }
 
 fn coordinates(layer: usize, row: usize) -> (usize, usize) {
-    (2 + layer * 248, 2 + row * 52)
+    (2 + layer * 248, 4 + row * 52)
 }
 
 fn stage_node(item: &ItemId, stage: &Stage, current: bool, waiting: bool) -> Html {
@@ -133,7 +135,7 @@ fn diagram(item: &ItemId, todo: &Todo, layout: &Layout, relations: &HashMap<Node
     html! {
         p.tracker-hint id={"tracker-hint-" (item)} { "Scroll sideways or use the arrow keys to explore the tracker." }
         div.tracker-scroll role="region" aria-label="Stage tracker" aria-describedby={"tracker-hint-" (item)} tabindex="0" {
-            svg width=(layout.layers.len()*248-44) height=(rows*52-12) {
+            svg width=(layout.layers.len()*248-44) height=(rows*52-8) {
                 defs { marker id=(&marker) viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto" { path d="M0 0L10 5L0 10z" {} } }
                 @for edge in layout.edges.iter().filter(|e| !e.broken) {
                     path class={"tracker-edge " (status_class(todo.stages[edge.from].status))}

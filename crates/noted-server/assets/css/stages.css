@@ -12,6 +12,7 @@
 .tracker-scroll { overflow-x: auto; max-width: 100%; padding-block: .4rem; }
 .tracker-scroll svg { display: block; }
 .tracker-scroll rect { fill: var(--card); stroke: var(--tone, var(--muted)); }
+.tracker-scroll .tracker-hit { fill: transparent; stroke: none; }
 .tracker-scroll text { fill: var(--fg); font: 12px ui-monospace, monospace; }
 .tracker-scroll .tracker-detail { fill: var(--muted); font-size: 12px; }
 .tracker-scroll .current rect, .tracker-scroll a:focus-visible rect { stroke-width: 3; }
