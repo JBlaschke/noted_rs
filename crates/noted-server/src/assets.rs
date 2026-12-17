@@ -82,13 +82,68 @@ pub const ASSETS: [Asset; 6] = [
     },
 ];
 
-/// `GET /static/{name}`: the asset, or 304 when `If-None-Match` holds its ETag, or 404.
+// Explicit codings take precedence over a wildcard, including explicit refusals.
+fn allowed(headers: &HeaderMap, coding: &str) -> bool {
+    let mut explicit = false;
+    let mut wildcard = None;
+    for entry in headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|h| h.to_str().ok())
+        .flat_map(|s| s.split(','))
+    {
+        let mut parts = entry.split(';').map(str::trim);
+        let name = parts.next().unwrap_or_default();
+        let positive = parts.next().is_none_or(|param| {
+            param.split_once('=').is_some_and(|(key, value)| {
+                key.trim().eq_ignore_ascii_case("q")
+                    && value
+                        .trim()
+                        .parse::<f32>()
+                        .is_ok_and(|q| q > 0.0 && q <= 1.0)
+            })
+        });
+        if name.eq_ignore_ascii_case(coding) {
+            if !positive {
+                return false;
+            }
+            explicit = true;
+        }
+        if name == "*" {
+            wildcard = Some(wildcard.unwrap_or(true) && positive);
+        }
+    }
+    explicit || wildcard.unwrap_or(coding == "identity")
+}
+
+/// `GET /static/{name}`: the negotiated asset, or 304 when its validator matches.
 /// Needs no sign-in (the sign-in page uses the stylesheet).
 pub async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Response {
     let Some(asset) = ASSETS.iter().find(|a| a.name == name) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let etag = format!("\"{}\"", noted_core::Hash::of(asset.bytes));
+    let selected = [
+        ("br", asset.br),
+        ("gzip", asset.gzip),
+        ("identity", Some(asset.bytes)),
+    ]
+    .into_iter()
+    .find_map(|(name, bytes)| {
+        bytes
+            .filter(|_| allowed(&headers, name))
+            .map(|bytes| (name, bytes))
+    });
+    let Some((encoding, bytes)) = selected else {
+        return (
+            StatusCode::NOT_ACCEPTABLE,
+            [
+                (header::VARY, "Accept-Encoding"),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+        )
+            .into_response();
+    };
+    let etag = format!("\"{}\"", noted_core::Hash::of(bytes));
     let cached = headers
         .get_all(header::IF_NONE_MATCH)
         .iter()
@@ -99,8 +154,18 @@ pub async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Response {
     let mut res = if cached {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        ([(header::CONTENT_TYPE, asset.media_type)], asset.bytes).into_response()
+        ([(header::CONTENT_TYPE, asset.media_type)], bytes).into_response()
     };
+    if encoding != "identity" {
+        res.headers_mut().insert(
+            header::CONTENT_ENCODING,
+            axum::http::HeaderValue::from_static(encoding),
+        );
+    }
+    res.headers_mut().insert(
+        header::VARY,
+        axum::http::HeaderValue::from_static("Accept-Encoding"),
+    );
     res.headers_mut()
         .insert(header::ETAG, etag.parse().expect("quoted hex"));
     res.headers_mut().insert(

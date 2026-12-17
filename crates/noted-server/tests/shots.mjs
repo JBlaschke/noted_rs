@@ -1,4 +1,6 @@
-// Usage: node shots.mjs URL OUTPUT 'name|/path|width|height[|dark][|touch]' ...
+// Usage: node shots.mjs URL OUTPUT --v12  (signed-in copy of store-v12)
+// Or: node shots.mjs URL OUTPUT 'name|/path|width|height[|dark][|touch][|open=Summary text]' ...
+// Repeat open= to open several named disclosures. open=* opens all disclosures in the main content.
 // Example: node shots.mjs http://127.0.0.1:7890 target/dashboard-screenshots 'tree-phone|/tree|390|844|dark|touch'
 // Use a running loopback noted server on a disposable store. Set CHROME_BIN to override Chrome's location.
 import {join} from 'node:path';
@@ -7,15 +9,28 @@ import {spawn} from 'node:child_process';
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 
 const [origin, out, ...specs] = process.argv.slice(2);
+const t1 = '/items/01M8RQKSEG0000000000000002';
+const fixtureMatrix = specs.length === 1 && specs[0] === '--v12';
+if (fixtureMatrix) {
+  specs.pop();
+  for (const [name, path] of Object.entries({board: '/board', labels: '/labels', label: '/labels/hpc',
+    t1, t3: '/items/01M8RQKVD00000000000000004', stage: `${t1}/stages/s20001/text`, workflow: '/workflows/onboarding'})) {
+    for (const [width, height] of [[320,720], [390,844], [1280,900]]) {
+      for (const tone of ['light','dark']) {
+        specs.push(`${name}-${width}-${tone}|${path}|${width}|${height}|open=*${tone === 'dark' ? '|dark' : ''}${width < 600 ? '|touch' : ''}`);
+      }
+    }
+  }
+}
 if (!out || !specs.length) throw Error('expected URL OUTPUT and at least one shot; see usage at top');
 const shots = specs.map(spec => {
   const [name, path, w, h, ...flags] = spec.split('|');
   const width = Number(w), height = Number(h);
   if (!name || /[/\\]/.test(name) || !path?.startsWith('/') || new URL(path, origin).origin !== new URL(origin).origin ||
-      ![width, height].every(n => Number.isSafeInteger(n) && n > 0) || flags.some(f => !['dark','touch'].includes(f))) {
+      ![width, height].every(n => Number.isSafeInteger(n) && n > 0) || flags.some(f => !['dark','touch'].includes(f) && !/^open=.+$/.test(f))) {
     throw Error(`invalid shot: ${spec}`);
   }
-  return {name, url: new URL(path, origin).href, width, height, dark: flags.includes('dark'), touch: flags.includes('touch')};
+  return {name, url: new URL(path, origin).href, width, height, dark: flags.includes('dark'), touch: flags.includes('touch'), open: flags.filter(f => f.startsWith('open=')).map(f => f.slice(5))};
 });
 await mkdir(out, {recursive: true});
 const profile = await mkdtemp(join(tmpdir(), 'noted-shots-'));
@@ -63,7 +78,8 @@ try {
   const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true});
   const send = (method, params) => call(method, params, sessionId);
   await send('Page.enable');
-  for (const {name, url, width, height, dark, touch} of shots) {
+  const overflow = [];
+  for (const {name, url, width, height, dark, touch, open} of shots) {
     await send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: touch});
     await send('Emulation.setTouchEmulationEnabled', {enabled: touch});
     await send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: dark ? 'dark' : 'light'}]});
@@ -80,16 +96,36 @@ try {
       clearTimeout(timeout);
       loaded = null;
     }
+    const {result, exceptionDetails} = await send('Runtime.evaluate', {returnByValue: true, expression: `(() => {
+      const opened = [];
+      for (const name of ${JSON.stringify(open)}) {
+        const scope = name === '*' ? document.querySelector('main') : document;
+        const matches = [...(scope?.querySelectorAll('details > summary:first-of-type') || [])].filter(s =>
+          name === '*' || s.textContent.trim().replace(/\\s+/g, ' ') === name);
+        if (!matches.length && name !== '*') throw Error('missing disclosure: ' + name);
+        for (const summary of matches) {
+          for (let d = summary.closest('details'); d; d = d.parentElement?.closest('details')) d.open = true;
+          opened.push(summary.textContent.trim());
+        }
+      }
+      return {url: location.href, status: performance.getEntriesByType('navigation')[0].responseStatus, opened};
+    })()`});
+    if (exceptionDetails) throw Error(`${url}: ${exceptionDetails.exception?.description || exceptionDetails.text}`);
+    const requested = new URL(url), landed = new URL(result.value.url);
+    if (landed.origin !== requested.origin || (landed.pathname === '/login' && requested.pathname !== '/login') ||
+        (fixtureMatrix && landed.href !== requested.href)) throw Error(`${url}: redirected to ${landed.href}`);
+    console.log(`${name}: HTTP ${result.value.status}, opened ${JSON.stringify(result.value.opened)}`);
     if (width === 320) {
       const {result} = await send('Runtime.evaluate', {expression: `document.documentElement.scrollWidth === 320 &&
         document.querySelector('main').scrollWidth === document.querySelector('main').clientWidth`});
-      if (!result.value) throw Error(`horizontal scroll at 320px: ${url}`);
+      if (!result.value) overflow.push(name);
     }
     const {data} = await send('Page.captureScreenshot', {format: 'png'});
     const file = join(out, `${name}.png`);
     await writeFile(file, Buffer.from(data, 'base64'));
     console.log(file);
   }
+  if (overflow.length) throw Error(`horizontal scroll at 320px: ${overflow.join(', ')}`);
 } finally {
   chrome.kill();
   await closed;
