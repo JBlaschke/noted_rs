@@ -496,7 +496,13 @@ fn movement(key: KeyEvent, page: usize, aliases: bool) -> Option<(Move, usize)> 
     let mods = key.modifiers - KeyModifiers::SHIFT;
     let c = KeyModifiers::CONTROL;
     let a = KeyModifiers::ALT;
-    let code = key.code;
+    // Enhanced keyboard protocols may report the shifted scalar in a modified chord.
+    let code = match key.code {
+        Char(ch) if aliases && !mods.is_empty() && key.modifiers.contains(KeyModifiers::SHIFT) => {
+            Char(ch.to_ascii_lowercase())
+        }
+        code => code,
+    };
     let m = match (mods, code) {
         (KeyModifiers::NONE, Left) => Move::Step(false),
         (KeyModifiers::NONE, Right) => Move::Step(true),
@@ -850,6 +856,7 @@ mod tests {
             &[
                 ("a\n|bc", "<C-w>", "a|bc", I, "\n"),
                 ("abc|\ndef", "<A-d>", "abc|def", I, "\n"),
+                ("|one two", "<S-A-F><C-x>", "|two", I, "one "),
             ],
         );
     }
