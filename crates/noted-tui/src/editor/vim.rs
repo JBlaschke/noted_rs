@@ -282,14 +282,25 @@ impl Editor {
                 }
             }
         } else {
-            // Home and End can change where the next vertical move lands without moving a byte.
-            let before = (self.cursor, self.wanted, self.buffer.revision());
+            let (cursor, wanted, revision) = (self.cursor, self.wanted, self.buffer.revision());
             self.insert_key(key, page);
-            if (self.cursor, self.wanted, self.buffer.revision()) != before
+            if (self.cursor != cursor
+                || self.buffer.revision() != revision
+                || !self.same_wanted_cell(wanted))
                 && let Some((recipe, _)) = &mut self.modal.inserting
             {
                 recipe.insert.push(Input::Key(key));
             }
+        }
+    }
+
+    // At a stationary cursor, an implicit goal and that cursor's display cell are equivalent.
+    fn same_wanted_cell(&self, before: Option<usize>) -> bool {
+        match (before, self.wanted) {
+            (Some(cell), None) | (None, Some(cell)) => {
+                cell == display_col(&self.buffer, self.cursor)
+            }
+            _ => before == self.wanted,
         }
     }
     fn prompt_key(&mut self, key: KeyEvent, page: usize) -> Outcome {

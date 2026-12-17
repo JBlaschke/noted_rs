@@ -848,6 +848,52 @@ mod tests {
     }
 
     #[test]
+    fn insert_repeat_ignores_clipped_moves_and_equivalent_wanted_cells() {
+        table(
+            true,
+            &[
+                ("|abcd\nwxyz", "2li<Up>X<Esc>2G2l.", "abXcd\nwx|Xyz", N, ""),
+                (
+                    "|abcd\nwxyz",
+                    "2G2li<Down>X<Esc>gg2l.",
+                    "ab|Xcd\nwxXyz",
+                    N,
+                    "",
+                ),
+                (
+                    "|\t猫ab\n\t魚cd",
+                    "2li<PgUp>X<Esc>2G02l.",
+                    "\t猫Xab\n\t魚|Xcd",
+                    N,
+                    "",
+                ),
+                (
+                    "a\n\t猫|z\nx",
+                    "i<Down><PgDn>X<Esc>gg.",
+                    "a\n|X\t猫z\nxX",
+                    N,
+                    "",
+                ),
+                (
+                    "|a\n猫b\nc",
+                    "2GA<End><Down><Down>X<Esc>gg.",
+                    "a\n猫b|X\ncX",
+                    N,
+                    "",
+                ),
+                (
+                    "|猫a\n\tbc",
+                    "i<Down><Home>X<Esc>ggl.",
+                    "猫a\nX|X\tbc",
+                    N,
+                    "",
+                ),
+                ("|a\nb", "2i<Up><Enter>X<Esc>", "\nX\n|Xa\nb", N, ""),
+            ],
+        );
+    }
+
+    #[test]
     fn dot_keeps_insert_moves_that_only_change_the_wanted_column() {
         table(
             true,
