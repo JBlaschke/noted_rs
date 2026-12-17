@@ -3,6 +3,41 @@ pub mod dashboard_forms;
 use dashboard_forms::{Browser, Form};
 
 #[tokio::test]
+async fn label_pills_and_versioned_advance() {
+    let browser = Browser::new().await;
+    let path = "/todos?q=chapter&view=all";
+    let page = browser.get(path).await;
+    assert!(
+        page.select("label:has(select[name=tag])")
+            .text()
+            .starts_with("Label")
+    );
+    assert!(
+        page.select("article a.label[href='/labels/reading']")
+            .exists()
+    );
+    let button = page.select("[data-advance-form] button");
+    assert!(button.text().contains("Done"));
+    let form = Form::read(page.select("article"), "[data-advance-form] button");
+    let id = "01M9FFQXW3BXVFA0N05TY65W3N".parse().unwrap();
+    let (_, hash) = noted_core::ops::load_item(&browser.store, &id).unwrap();
+    assert!(form.fields.contains(&("hash".into(), hash.to_string())));
+    assert_eq!(
+        browser.post(&form, 303, false).await.headers()["location"],
+        path
+    );
+    let done = browser.get(path).await;
+    assert!(done.select("article .badge").text().contains("Done"));
+    assert!(!done.select("[data-advance-form]").exists());
+    let before = (browser.store.head_seq(), browser.store.list().unwrap());
+    browser.post(&form, 409, false).await;
+    assert_eq!(
+        before,
+        (browser.store.head_seq(), browser.store.list().unwrap())
+    );
+}
+
+#[tokio::test]
 async fn filters_and_sort_orders() {
     let browser = Browser::new().await;
     let page = browser.get("/todos").await;
