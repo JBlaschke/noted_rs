@@ -697,6 +697,8 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
     const ok = await t.js(`(() => { const el = ${expression}; if (!el) return false;
       const r = el.getBoundingClientRect();
       if (r.top < 70 || r.bottom > innerHeight - 70) el.scrollIntoView({block: 'center', behavior: 'instant'});
+      const h = el.getBoundingClientRect();
+      if (h.left < 0 || h.right > innerWidth) el.scrollIntoView({block: 'nearest', inline: 'center', behavior: 'instant'});
       return true; })()`);
     assert.ok(ok, `no element for ${expression.slice(0, 120)}`);
     await t.frames();
@@ -1703,6 +1705,132 @@ for (const width of [1280, 768]) {
     bad.done();
   });
 }
+
+// "Move to" by form, with and without JavaScript, by mouse and by touch
+const moveTo = async (t, id, column) => {
+  await t.reveal(card(id));
+  await t.click(`${card(id)}.querySelector('details[data-protect-open] > summary')`);
+  await t.until(`${card(id)}.querySelector('details[data-protect-open]').open`, 'Move to opened').catch(async e => { throw Error(`${e.message}: ${j(await t.js(`(() => { const c = ${card(id)}; const s = c.querySelector('details[data-protect-open] > summary'); const r = s.getBoundingClientRect(); return {col: c.closest('[data-column]')?.dataset.column, closedHalf: c.closest('details[data-closed]')?.open, rect: [r.x, r.y, r.width, r.height], scroll: scrollY, hash: c.dataset.hash}; })()`))}`); });
+  await t.click(`${qa(`[data-card="${id}"] form[data-card-form] button`)}.find(b => b.name === 'column' && b.value === ${j(column)})`);
+};
+for (const [width, touch] of [[1280, false], [390, true]]) for (const script of [false, true]) {
+  await check(`board.move-to.${script ? 'with' : 'without'}-javascript.${width}px.${variant(touch)}`, async () => {
+    const t = await openTab({origin: origins.board, width, touch, script, label: 'move to'});
+    await boardTab(t);
+    const bad = collect();
+    const home = await columnOf(t, T4);
+    const away = home === 'done' ? 'blocked' : 'done';
+    if (script) await moveTo(t, T4, away);
+    else await t.submitted(() => moveTo(t, T4, away), 'Move to', 200);
+    await settle(t, async () => (await columnOf(t, T4)) === away, `T4 in ${away}`);
+    bad.eq(await columnOf(t, T4), away, `T4 after "Move to ${away}"`);
+    const message = await t.js(`${q('[data-move-message]')}?.textContent.trim() ?? ''`);
+    bad.ok(/moved/i.test(message) && /undo/i.test(message), `the message says what moved and offers Undo: ${j(message)}`);
+    if (!script) {
+      const url = await t.page();
+      bad.ok(/moved=/.test(url) && /hash=/.test(url) && /from=/.test(url) && /was=/.test(url), `the redirect carries moved, hash, from and was: ${url}`);
+    }
+    if (await t.js(`!!${undoButton}`)) {
+      if (script) await t.click(undoButton);
+      else await t.submitted(() => t.click(undoButton), 'Undo', 200);
+      await settle(t, async () => (await columnOf(t, T4)) === home, `T4 back in ${home}`);
+    }
+    bad.eq(await columnOf(t, T4), home, 'T4 after Undo');
+    bad.done();
+  });
+}
+await check('board.closed-halves.start-folded-without-javascript', async () => {
+  const t = await openTab({origin: origins.board, width: 1280, script: false, label: 'folded'});
+  await t.go('/board');
+  const open = await t.js(`${qa('details[data-closed]')}.filter(d => d.open).length`);
+  assert.equal(open, 0, 'closed halves open on a load without JavaScript');
+});
+await check('board.closed-half-opened-stays-open-after-refresh-and-reload', async () => {
+  const a = await openTab({origin: origins.board, width: 1280, label: 'closed A'});
+  await boardTab(a);
+  const bad = collect();
+  const column = await a.js(`${qa('details[data-closed]')}[0].dataset.closed`);
+  const half = closedHalf(column);
+  bad.ok(await a.js(`!${half}.open`), 'the closed half starts folded');
+  await a.click(`${half}.querySelector('summary')`);
+  await a.until(`${half}.open`, 'the closed half opened by click');
+  // Another writer moves a card by the page: this tab refreshes live.
+  const b = await openTab({origin: origins.board, width: 1280, label: 'closed B'});
+  await boardTab(b);
+  const home = await columnOf(b, T4);
+  const away = home === 'done' ? 'blocked' : 'done';
+  await moveTo(b, T4, away);
+  await a.until(`${card(T4)}?.closest('[data-column]')?.dataset.column === ${j(away)}`, 'the refresh moved T4 in the first tab');
+  bad.ok(await a.js(`${closedHalf(column)}?.open`), 'the closed half stays open after a live refresh');
+  await boardTab(a);
+  bad.ok(await a.js(`${closedHalf(column)}?.open`), 'the closed half stays open after a reload of the same tab');
+  const stored = await a.js(`sessionStorage.getItem('noted.board.closed')`);
+  bad.ok(stored && stored.includes(column), `sessionStorage "noted.board.closed" names the column: ${j(stored)}`);
+  // A new tab does not share it.
+  const c = await openTab({origin: origins.board, width: 1280, label: 'closed C'});
+  await boardTab(c);
+  bad.ok(await c.js(`!${closedHalf(column)}.open`), 'a new tab starts folded');
+  // Put T4 back.
+  await moveTo(b, T4, home);
+  bad.done();
+});
+await check('board.dragged-closed-card-shows-in-the-targets-closed-half', async () => {
+  const t = await openTab({origin: origins.board, width: 1280, label: 'closed drag'});
+  await boardTab(t);
+  const bad = collect();
+  const info = await t.js(`(() => { const d = ${qa('details[data-closed] [data-card]')}[0]; return d && {id: d.dataset.card, column: d.closest('details[data-closed]').dataset.closed}; })()`);
+  bad.ok(info, 'the fixture has a closed card');
+  if (!info) return bad.done();
+  const target = ['todo', 'doing', 'blocked', 'done'].find(c => c !== info.column && c !== 'doing');
+  await t.click(`${closedHalf(info.column)}.querySelector('summary')`);
+  await t.until(`${closedHalf(info.column)}.open`);
+  await t.reveal(body(target));
+  const to = await t.js(`(() => { const r = ${body(target)}.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + Math.min(r.height / 2, 30)}; })()`);
+  await t.drag(await cardPoint(t, info.id), to);
+  await settle(t, async () => (await closedColumnOf(t, info.id)) === target, `${info.id} in the closed half of ${target}`);
+  bad.eq(await closedColumnOf(t, info.id), target, `the dragged closed card (from "${info.column}") in the closed half of "${target}"`);
+  await boardTab(t);
+  bad.eq(await closedColumnOf(t, info.id), target, 'in the closed half of the target after a reload');
+  bad.done();
+});
+await check('board.touch-has-no-drag.move-to-is-the-way', async () => {
+  const t = await openTab({origin: origins.board, width: 390, touch: true, label: 'touch board'});
+  await boardTab(t);
+  const draggable = await t.js(`${qa('[data-card]')}.filter(c => c.draggable || c.querySelector('[draggable=true]')).length`);
+  assert.equal(draggable, 0, 'cards are draggable with a coarse pointer');
+});
+await check('board.move-to-live-update-and-stale-form', async () => {
+  const a = await openTab({origin: origins.board, width: 1280, label: 'stale A'});
+  const b = await openTab({origin: origins.board, width: 1280, label: 'stale B'});
+  await boardTab(a); await boardTab(b);
+  const bad = collect();
+  const home = await columnOf(a, T4);
+  const [first, second] = home === 'done' ? ['blocked', 'doing'] : ['done', 'blocked'];
+  // A opens the form (a draft: refresh keeps it); B moves the card.
+  await a.reveal(card(T4));
+  await a.click(`${card(T4)}.querySelector('details[data-protect-open] > summary')`);
+  await a.until(`${card(T4)}.querySelector('details[data-protect-open]').open`);
+  await moveTo(b, T4, first);
+  await a.until(`${qa('[data-column]')}.length > 0 && (${card(T4)}?.dataset.hash !== ${j(await a.js(`${card(T4)}.dataset.hash`))} || ${card(T4)}?.closest('[data-column]')?.dataset.column === ${j(first)})`, 'the live refresh reaches A').catch(() => {});
+  // The open form is kept; whatever A submits is judged against the version it showed.
+  const open = await a.js(`${card(T4)}?.querySelector('details[data-protect-open]')?.open`);
+  bad.ok(open, 'A keeps its open "Move to" form across a live refresh');
+  const target = (await a.js(`${qa(`[data-card="${T4}"] form[data-card-form] button`)}.map(b => b.value)`)).find(v => v === second);
+  if (open && target) {
+    await a.reveal(card(T4));
+    await a.click(`${qa(`[data-card="${T4}"] form[data-card-form] button`)}.find(b => b.value === ${j(second)})`);
+    await settle(a, () => a.js(`/changed|elsewhere|refus|not moved/i.test(${q('[data-move-message]')}?.textContent ?? '') || ${card(T4)}?.closest('[data-column]')?.dataset.column === ${j(second)}`), 'an answer');
+    const where = await columnOf(a, T4);
+    const msg = await a.js(`${q('[data-move-message]')}?.textContent.trim() ?? ''`);
+    bad.ok(where === second || where === first, `T4 is in exactly one column after the stale submit (${where})`);
+    bad.eq(await a.js(`${qa(`[data-card="${T4}"]`)}.length`), 1, 'one card for T4');
+    bad.ok(msg.length > 0, 'the message region says what happened');
+  }
+  await boardTab(a);
+  const final = await columnOf(a, T4);
+  await moveTo(a, T4, home).catch(() => {});
+  bad.done();
+});
 
   // ------------------------------------------------------------ summary and teardown
   clearTimeout(watchdog);
