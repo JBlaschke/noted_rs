@@ -1,7 +1,7 @@
 // The editor that enhances the item form's body textarea. Exposed as `NotedEditor` (see build.mjs).
 import {EditorState, Compartment, Prec} from '@codemirror/state';
 import {EditorView, keymap, drawSelection, highlightActiveLine, dropCursor} from '@codemirror/view';
-import {history, defaultKeymap, historyKeymap} from '@codemirror/commands';
+import {history, defaultKeymap, historyKeymap, insertNewlineAndIndent} from '@codemirror/commands';
 import {searchKeymap, highlightSelectionMatches} from '@codemirror/search';
 import {syntaxHighlighting, HighlightStyle} from '@codemirror/language';
 import {tags as t} from '@lezer/highlight';
@@ -56,6 +56,28 @@ const theme = EditorView.theme({
   '.cm-specialChar': {color: 'var(--bad)'},
 });
 
+// Chrome joins the lines of a selection that spans lines by itself and writes a style attribute on
+// the joined line, which the page's policy (`default-src 'self'`) refuses and reports. Such an edit
+// is cancelled and made as the equivalent change of the document.
+const ownEdit = EditorView.domEventHandlers({
+  beforeinput(event, view) {
+    const {state} = view, type = event.inputType;
+    if (!event.cancelable || event.isComposing || view.composing) return false;
+    const {doc} = state;
+    if (!state.selection.ranges.some(r => doc.lineAt(r.from).number !== doc.lineAt(r.to).number)) return false;
+    const text = event.data ?? event.dataTransfer?.getData('text/plain') ?? null;
+    if (type === 'insertText' || type === 'insertFromPaste') {
+      if (text === null) return false;
+      if (!state.readOnly) view.dispatch(state.update(state.replaceSelection(text), {scrollIntoView: true, userEvent: type === 'insertText' ? 'input.type' : 'input.paste'}));
+    } else if (type === 'insertLineBreak' || type === 'insertParagraph') {
+      if (!state.readOnly) insertNewlineAndIndent(view);
+    } else if (type.startsWith('delete')) {
+      if (!state.readOnly) view.dispatch(state.update(state.replaceSelection(''), {scrollIntoView: true, userEvent: 'delete.selection'}));
+    } else return false;
+    return true;
+  },
+});
+
 /** Enhance one textarea. Its form stays the source of truth for submission and drafts. */
 export function mount(textarea, {vim, insert = false, onSave, onQuit}) {
   const host = document.createElement('div');
@@ -69,7 +91,7 @@ export function mount(textarea, {vim, insert = false, onSave, onQuit}) {
     extensions: [
       Prec.highest(keymap.of([{key: 'Ctrl-s', run: save}, {key: 'Meta-s', run: save}])),
       vimSlot.of(vim ? vimExtension() : []),
-      history(), drawSelection(), dropCursor(), highlightActiveLine(), highlightSelectionMatches(),
+      ownEdit, history(), drawSelection(), dropCursor(), highlightActiveLine(), highlightSelectionMatches(),
       keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
       editorMarkdown,
       syntaxHighlighting(highlight), EditorView.lineWrapping, theme,
