@@ -13,12 +13,11 @@ each one, in which order, and where it stands. Only the orchestrator edits this 
 | **L** | `sllm/codex/gpt-6.2-sol#medium` | Tier-L WPs: small parsers, plumbing, documentation |
 | **R** | `sllm/codex/gpt-6.2-sol#high` | Reviews (WP-60) and the second look at H+ WPs: a different model from the one that wrote the code |
 
-**M9 model assignments (2026-12-17):** use Claude through sLLM for the next two subagent
-assignments to spread usage between providers. The next reviews are the corrected TUI command
-search (WP-111b) and dashboard board (WP-112); assign each to `sllm/claude/sonnet#high` when
-its candidate arrives, with the original findings and reproduction cases. Jobs already running
-keep their models. After these two assignments, return to the OpenAI defaults above. Each
-independent review uses a different model and session from the author.
+**M9 model assignments (2026-12-17):** the two Claude assignments requested by the owner
+went to independent reviewers of the dashboard board (WP-112) and TUI command search
+(WP-111b). Each uses `sllm/claude/sonnet#high` and has the original findings and reproduction
+cases. New assignments return to the OpenAI defaults above. Each independent review uses a
+different model and session from the author.
 
 Escalation: a WP that comes back PARTIAL or BLOCKED for a reason other than a missing
 dependency or a contract question is sent again one tier higher, with the first report attached.
@@ -130,7 +129,7 @@ it is merged and the gates pass on `main`.
 | 4 | WP-102c² A#high (S#high, merged) · WP-104 A#high (merged) · WP-105 A#medium (merged) · WP-106a² A#xhigh (S#high, merged) |
 | 5 | WP-106b² A#xhigh (S#high, merged) · WP-107a² A#high (S#high, merged) · WP-107b² A#high (S#high, merged) · WP-107c² A#high (S#high, merged) |
 | 6 | WP-106c² A#xhigh (S#high, merged) · WP-110a A#high (S#high, merged) · WP-110c² A#medium (S#high, merged) · WP-111a A#high (S#high, merged) |
-| 7 | WP-109a A#medium (S#medium, merged) · WP-110b² A#high (S#high, merged) · WP-111b A#high (S#high, returned) · WP-112² A#high (S#high, returned) |
+| 7 | WP-109a A#medium (S#medium, merged) · WP-110b² A#high (S#high, merged) · WP-111b A#high (Claude Sonnet, in review) · WP-112² A#high (Claude Sonnet, in review) |
 | 8 | WP-108c A#high · WP-111c² A#high (S#high) · WP-113a² A#high (S#high) · WP-114² A#high (S#high) |
 | 9 | WP-109b² A#high (S#high) · WP-113b² A#high (S#high) · WP-115 A#medium · WP-117a A#medium |
 | 10 | WP-116a² A#high (S#high) · WP-117b A#medium · WP-118a² A#high (S#high) |
@@ -280,6 +279,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | Date | Decision |
 |---|---|
+| 2026-12-17 | **Claude reviews dispatched.** WP-112 `c8b39938`: pending independent Chromium and native redirect checks. Its native phone Move and offline laptop edit converged in one sync; the held Undo got 409 without a write. All 306 surviving v1.1 forms kept their contracts. WP-111b `168a676f`: pending independent PTY check for Enter arriving before the resize notification, including focus in Search. The actual laptop refused a held confirmation after the phone's edit synced; a fresh confirmation preserved the phone stage. Each candidate accounts for all 953 prior tests and adds 11. |
 | 2026-12-17 | **WP-110b accepted.** `fb332ad6` merged at `be13dd1`: 970 passed, 0 failed, 5 ignored; fmt, locked all-target Clippy and warning-denied rustdoc passed. The merged executable built offline with Rust 1.88.0 and no Node, matched 38 v1.1 CLI reads and passed 58 native Markdown previews. A real offline TUI save and a no-JS phone tick converged in one sync. Both completed branches and their review evidence are retained. |
 | 2026-12-17 | **Commands and board returned.** At WP-111b `a2aac35d`, Enter could run a hidden filtered command after shrinking to 40×8/9. Sol also found two unusable page actions on an empty Sync view and a change to substring matching in ordinary choice prompts. At WP-112 `16ecc11d`, a late GET could replace a newer board; the first refresh could leave stale Undo visible; and small-screen refresh hid an opened Closed list. A valid local redirect lost its fragment. Keep the native move receipt's hash; on a mismatch its four fields cannot tell where the first move went, so the stale message must not describe the current column as the previous destination. In a two-device check, moves to different columns kept both labels and both events, parked the exact files for the rank conflict and restored the chosen laptop version. The two board test transfers (placeholder to native-route guard; twenty newest to per-half bound) retain their old assertions where the product requirement survives. |
 | 2026-12-17 | **Wave 7 CLI accepted; resource notes approved.** WP-109a `ed8608d8` merged at `3d83ba3`. Both heads passed fmt, locked all-target Clippy, tests (962 passed, 0 failed, 5 ignored) and warning-denied rustdoc. Its 14 new tests retain all 953 earlier identities. At WP-110b `fb332ad6`, three Chromium clicks reached the three intended definitions (two notes had identical source); both lists had bullets and indentation. One archive lookup served the body and all notes. With 1,600 archived resources the author's median warm GET fell from 1,392 to 63 ms. Sol closed all three findings. |
