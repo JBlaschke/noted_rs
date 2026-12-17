@@ -136,11 +136,24 @@ fn page(state: &AppState, user: &SignedIn, title: &str, body: Html) -> Html {
         body,
     )
 }
-fn fields(color: &str, description: &str) -> Html {
+fn fields(color: &str, description: &str, picker: bool) -> Html {
     html! {
-        label { "Colour" input type=(if color.parse::<Color>().is_ok(){"color"}else{"text"}) name="color" value=(color); }
-        label { "Description" input name="description" value=(description); }
+        label { "Colour"
+            @if picker && color.parse::<Color>().is_ok() {
+                input type="color" name="color" value=(color);
+            } @else {
+                input name="color" value=(color) placeholder="#rrggbb (blank for neutral)";
+            }
+        }
+        label { "Description"
+            @if description.contains(['\r', '\n']) {
+                textarea name="description" { "\n" (description) }
+            } @else { input name="description" value=(description); }
+        }
     }
+}
+fn quantity(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 fn hidden(user: &SignedIn, hash: &str) -> Html {
     html! {(layout::csrf_field(user)) input type="hidden" name="hash" value=(hash);}
@@ -176,12 +189,25 @@ async fn list_page(
         user,
         "Labels",
         html! {
-            ul.card.label-list { @for (name,(items,todos)) in names { @let def=config.labels.get(&name);
-                li { (layout::linked_label(&name,def)) @if let Some(desc)=def.and_then(|d|d.description.as_ref()) { span {(desc)} }
-                a href={"/labels/" (name)} {(items) " items · " (todos) " todos"} @if config.board.columns.contains(&name){span.badge {"Board column"}} }
-            } }
-            form.card.label-editor method="post" action="/labels" data-draft data-unsaved[draft.is_some()] { h2 {"New label"} @if let Some(reason)=error {p.errors role="alert" {(reason)}}
-                (hidden(user,&f.hash)) label {"Name" input name="name" value=(&f.name) required;} (fields(&f.color,&f.description)) button.btn {"Define label"} }
+            ul.card.label-list {
+                @for (name, (items, todos)) in names {
+                    @let def = config.labels.get(&name);
+                    li {
+                        (layout::linked_label(&name, def))
+                        @if let Some(desc) = def.and_then(|d| d.description.as_ref()) { span { (desc) } }
+                        a href={"/labels/" (name)} { (quantity(items, "item")) " · " (quantity(todos, "todo")) }
+                        @if config.board.columns.contains(&name) { span.badge { "Board column" } }
+                    }
+                }
+            }
+            form.card.label-editor method="post" action="/labels" data-draft data-unsaved[draft.is_some()] {
+                h2 { "New label" }
+                @if let Some(reason) = error { p.errors role="alert" { (reason) } }
+                (hidden(user, &f.hash))
+                label { "Name" input name="name" value=(&f.name) required; }
+                (fields(&f.color, &f.description, true))
+                button.btn { "Define label" }
+            }
         },
     ))
 }
@@ -261,7 +287,7 @@ async fn detail(
     let color = def
         .and_then(|d| d.color)
         .map(|c| c.to_string())
-        .unwrap_or_else(|| "#ededed".into());
+        .unwrap_or_default();
     let path = format!("/labels/{name}");
     let hash = hash.to_string();
     Ok(page(
@@ -269,16 +295,32 @@ async fn detail(
         user,
         name,
         html! {
-            p {(layout::label_pill(name,def,None)) " " (desc) @if column {" " span.badge {"Board column"}}}
-            @if let Some(reason)=reason {p.errors role="alert" {(reason)}}
-            @for action in ["save","rename","delete"] { @let d=draft.filter(|f|f.action==action); @let form=html!{
-                form.label-editor method="post" action=(&path) data-draft data-unsaved[d.is_some()] {
-                    (hidden(user,d.map_or(&hash,|f|&f.hash)))
-                    @match action { "save"=>{(fields(d.map_or(&color,|f|&f.color),d.map_or(desc,|f|&f.description))) button.btn name="action" value="save" {@if def.is_some(){"Save"}@else{"Define"}}},
-                        "rename"=>{p {"Renames it in " (count) " items" @if column {" and on the board"}} label {"New name" input name="name" value=(d.map_or(name,|f|&f.name)) required;} button.btn name="action" value="rename" {"Rename"}},
-                        _=>{p {"Removes it from " (count) " items" @if column {" and from the board"} "; the items stay"} button.btn.danger name="action" value="delete" {"Delete"}} }
-                }};
-                @if action=="save" { section.card {(form)} } @else { details.card open[d.is_some()] { summary {@if action=="rename"{"Rename"}@else{"Delete"}} (form) }}
+            p { (layout::label_pill(name, def, None)) " " (desc) @if column { " " span.badge { "Board column" } } }
+            @if let Some(reason) = reason { p.errors role="alert" { (reason) } }
+            @for action in ["save", "rename", "delete"] {
+                @let d = draft.filter(|f| f.action == action);
+                @let form = html! {
+                    form.label-editor method="post" action=(&path) data-draft data-unsaved[d.is_some()] {
+                        (hidden(user, d.map_or(&hash, |f| &f.hash)))
+                        @match action {
+                            "save" => {
+                                (fields(d.map_or(&color, |f| &f.color), d.map_or(desc, |f| &f.description), false))
+                                button.btn name="action" value="save" { @if def.is_some() { "Save" } @else { "Define" } }
+                            }
+                            "rename" => {
+                                p { "Renames it in " (quantity(count, "item")) @if column { " and on the board" } }
+                                label { "New name" input name="name" value=(d.map_or(name, |f| &f.name)) required; }
+                                button.btn name="action" value="rename" { "Rename" }
+                            }
+                            _ => {
+                                p { "Removes it from " (quantity(count, "item")) @if column { " and from the board" } "; the items stay" }
+                                button.btn.danger name="action" value="delete" { "Delete" }
+                            }
+                        }
+                    }
+                };
+                @if action == "save" { section.card { (form) } }
+                @else { details.card open[d.is_some()] { summary { @if action == "rename" { "Rename" } @else { "Delete" } } (form) } }
             }
             nav.page-actions aria-label="Filtered views" {a href={"/board?tag=" (name)} {"Board"} a href={"/todos?tag=" (name)} {"Todos"}}
             h2 {"Items (" (count) ")"} ul.label-list.card { @for entry in ids.iter().filter_map(|id|index.get(id)){li {(layout::item_ref(&index,entry))}} }

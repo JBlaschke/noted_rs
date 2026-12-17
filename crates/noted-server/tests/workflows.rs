@@ -87,6 +87,40 @@ async fn workflow_chooser_derives_the_slug_and_the_editor_saves_it() {
 }
 
 #[tokio::test]
+async fn workflow_chooser_keeps_slug_only_links_and_typed_name_and_slug() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    let b = Browser::new().await;
+    let get = |path| {
+        b.app.clone().oneshot(
+            Request::get(path)
+                .header("host", "localhost")
+                .header("cookie", &b.cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let legacy = get("/workflows?slug=simple").await.unwrap();
+    assert_eq!(legacy.status(), 303);
+    assert_eq!(legacy.headers()[header::LOCATION], "/workflows/simple");
+    let taken = get("/workflows?slug=simple&name=My+workflow")
+        .await
+        .unwrap();
+    assert_eq!(taken.status(), 422);
+    let page = Document::from(text(taken).await);
+    let draft = page.select("form[data-unsaved]");
+    assert_eq!(
+        draft.select("input[name=name]").attr("value").as_deref(),
+        Some("My workflow")
+    );
+    assert_eq!(
+        draft.select("input[name=slug]").attr("value").as_deref(),
+        Some("simple")
+    );
+}
+
+#[tokio::test]
 async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
     let b = Browser::new().await;
     let path = DocPath::workflow("simple").unwrap();
@@ -352,16 +386,23 @@ async fn workflow_graph_actions_and_template_rows_keep_ids_needs_and_observed_ve
     assert_eq!(installed(&b, slug).0, w);
     let mut add = draft_form(&b.get(&path).await);
     assert_eq!(&field_values(&add, "stage_id")[..ids.len()], ids);
+    // A reordered whole-form submission addresses stages by id, just like a row action.
+    for key in ["stage_id", "stage_name", "stage_description"] {
+        let first = field_values(&add, key)[0].to_owned();
+        let second = field_values(&add, key)[1].to_owned();
+        add.set(key, 0, &second);
+        add.set(key, 1, &first);
+    }
     add.set("stage_name", ids.len(), "New step");
-    add.set("stage_name", 1, "Renamed");
+    add.set("stage_name", 0, "Renamed");
     b.post(&add, 303, false).await;
     let (added, _) = installed(&b, slug);
-    assert_eq!(added.stages[1].id, Some(ids[1].clone()));
-    assert_eq!(added.stages[1].needs, [ids[0].clone()]);
+    assert_eq!(added.stages[0].id, Some(ids[1].clone()));
+    assert_eq!(added.stages[0].needs, [ids[0].clone()]);
     let new_id = added.stages.last().unwrap().id.as_ref().unwrap();
     assert!(!ids.contains(new_id));
     let mut remove = draft_form(&b.get(&path).await);
-    remove.set("stage_name", 0, "");
+    remove.set("stage_name", 1, "");
     b.post(&remove, 303, false).await;
     let (removed, _) = installed(&b, slug);
     assert!(
@@ -376,4 +417,37 @@ async fn workflow_graph_actions_and_template_rows_keep_ids_needs_and_observed_ve
             .collect::<Vec<_>>()
     };
     assert_eq!(items(b.store.list().unwrap()), items(before_items));
+}
+
+#[tokio::test]
+async fn needs_over_the_limit_and_out_of_range_moves_keep_the_submission() {
+    let b = Browser::new().await;
+    let (mut workflow, hash) = installed(&b, "simple");
+    let targets: Vec<_> = (1..=noted_core::limits::MAX_STAGE_NEEDS + 1).collect();
+    for i in &targets {
+        workflow.stages.push(noted_core::StageDef {
+            name: format!("Step {i}"),
+            id: None,
+            description: None,
+            needs: vec![],
+        });
+    }
+    ops::save_workflow(&b.store, "simple", &workflow, Expect::Hash(hash), "fixture").unwrap();
+    let page = b.get("/workflows/simple").await;
+    let mut form = stage_form(&page, 0, "needs", &targets);
+    let before = (b.store.list().unwrap(), b.store.head_seq());
+    for action in ["needs", "up", "down"] {
+        form.set("action", 0, action);
+        if action == "down" {
+            form.set("stage", 0, &targets.len().to_string());
+        }
+        let page = Document::from(text(b.post(&form, 422, false).await).await);
+        let draft = page.select("form[data-unsaved]");
+        assert_eq!(
+            draft.select("input[name=hash]").attr("value").as_deref(),
+            Some(field_values(&form, "hash")[0])
+        );
+        assert_eq!(draft.select("input[name=need]").length(), targets.len());
+        assert_eq!((b.store.list().unwrap(), b.store.head_seq()), before);
+    }
 }

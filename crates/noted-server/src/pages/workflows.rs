@@ -159,7 +159,16 @@ fn editor(
     rejected: bool,
 ) -> Html {
     let path = format!("/workflows/{slug}");
+    // A rejected POST already includes the editor's blank final row.
     let rows = form.stage_name.len().max(form.stage_description.len());
+    let blank_last = rows > 0
+        && form.stage_name.get(rows - 1).is_none_or(String::is_empty)
+        && form
+            .stage_description
+            .get(rows - 1)
+            .is_none_or(String::is_empty)
+        && form.stage_id.get(rows - 1).is_none_or(String::is_empty);
+    let add_row = rows - usize::from(blank_last);
     html! {
         form.card.workflow-editor data-draft data-unsaved[rejected] method="post" action=(&path) {
             (layout::csrf_field(user)) input type="hidden" name="hash" value=(form.hash.as_deref().unwrap_or_default());
@@ -168,12 +177,16 @@ fn editor(
             label { "Name" input name="name" value=(&form.name); }
             label { "Description" textarea name="description" { "\n" (&form.description) } }
             h2 { "Stages" }
-            @for i in 0..=rows {
+            @for i in 0..=add_row {
                 fieldset id={"stage-" (i)} {
-                    legend { @if i==rows {"Add a stage"} @else {"Stage " (i+1)} }
+                    legend { @if i == add_row { "Add a stage" } @else { "Stage " (i + 1) } }
                     input type="hidden" name="stage_id" value=(form.stage_id.get(i).map_or("",String::as_str));
                     label { "Name" input name="stage_name" value=[form.stage_name.get(i)]; }
-                    (layout::editor_field(&layout::EditorField{name:"stage_description",value:form.stage_description.get(i).map_or("", String::as_str),label:"Description",rows:8,preview:false,item:None}))
+                    (layout::editor_field(&layout::EditorField {
+                        name: "stage_description",
+                        value: form.stage_description.get(i).map_or("", String::as_str),
+                        label: "Description", rows: 8, preview: false, item: None,
+                    }))
                     @if let Some(w)=current && let Some(stage)=w.stages.get(i) {
                         @let owner=format!("stage-options-{i}");
                         details { summary {"Stage options"} fieldset {legend {"Needs"}
@@ -189,9 +202,15 @@ fn editor(
             }
             div.page-actions {button.btn type="submit" {"Save workflow"} a.btn.secondary data-cancel href="/workflows" {"Cancel"} }
         }
-        @if let Some(w)=current { @for i in 0..w.stages.len(){form id={"stage-options-" (i)} method="post" action={(&path) "/stages"} {
-            (layout::csrf_field(user)) input type="hidden" name="hash" value=[form.hash.as_ref()];input type="hidden" name="stage" value=(i);
-        }}}
+        @if let Some(w) = current {
+            @for i in 0..w.stages.len() {
+                form id={"stage-options-" (i)} method="post" action={(&path) "/stages"} {
+                    (layout::csrf_field(user))
+                    input type="hidden" name="hash" value=[form.hash.as_ref()];
+                    input type="hidden" name="stage" value=(i);
+                }
+            }
+        }
     }
 }
 fn frame<'a>(user: &'a SignedIn, state: &AppState, title: &'a str) -> Layout<'a> {
@@ -281,7 +300,7 @@ pub async fn list(
         .await?;
     let content = html! {
         div.workflow-overview {
-            form.card.workflow-chooser method="get" action="/workflows" aria-labelledby="new-workflow" {
+            form.card.workflow-chooser method="get" action="/workflows" aria-labelledby="new-workflow" data-unsaved[message.is_some()] {
                 h2 id="new-workflow" { "New workflow" }
                 @if let Some(message) = message { p.errors role="alert" { (message) } }
                 label { "Name" input name="name" value=(name) required; }
@@ -480,6 +499,65 @@ pub struct WorkflowStagesForm {
     pub need: Vec<String>,
 }
 
+impl WorkflowStagesForm {
+    fn apply(
+        &self,
+        store: &noted_core::Store,
+        slug: &str,
+        actor: &str,
+    ) -> Result<usize, ops::OpError> {
+        let invalid = |reason: &str| {
+            ops::OpError::Invalid(vec![noted_core::Problem {
+                key: "stages".into(),
+                message: reason.into(),
+            }])
+        };
+        let shown: Hash = self
+            .hash
+            .parse()
+            .map_err(|_| invalid("invalid workflow version"))?;
+        let (workflow, hash) = ops::load_workflow(store, slug)?
+            .ok_or_else(|| ops::OpError::UnknownWorkflow(slug.to_owned()))?;
+        if shown != hash {
+            return Err(noted_core::StoreError::Stale {
+                path: DocPath::workflow(slug).map_err(|_| invalid("invalid slug"))?,
+                current: Some(hash),
+            }
+            .into());
+        }
+        let stages = &workflow.stages;
+        let row = |s: &str| {
+            s.parse::<usize>()
+                .ok()
+                .filter(|i| *i < stages.len())
+                .ok_or_else(|| invalid("invalid stage row"))
+        };
+        let key = |i: usize| {
+            stages[i]
+                .id
+                .clone()
+                .map_or(ops::StageKey::Row(i), ops::StageKey::Id)
+        };
+        let i = row(&self.stage)?;
+        let stage = key(i);
+        let (edit, destination) = match self.action.as_str() {
+            "up" if i > 0 => (ops::WorkflowEdit::Move { stage, to: i - 1 }, i - 1),
+            "down" if i + 1 < stages.len() => (ops::WorkflowEdit::Move { stage, to: i + 1 }, i + 1),
+            "needs" => {
+                let needs = self
+                    .need
+                    .iter()
+                    .map(|s| row(s).map(key))
+                    .collect::<Result<_, _>>()?;
+                (ops::WorkflowEdit::SetNeeds { stage, needs }, i)
+            }
+            _ => return Err(invalid("invalid stage action")),
+        };
+        ops::edit_workflow(store, slug, edit, Expect::Hash(shown), actor)?;
+        Ok(destination)
+    }
+}
+
 /// Changes prerequisites or order against the stage rows of the displayed version.
 pub async fn edit_stages(
     State(state): State<AppState>,
@@ -489,30 +567,32 @@ pub async fn edit_stages(
 ) -> Result<Response, PageError> {
     validate_slug(&slug)?;
     let dashboard = state.dashboard();
-    state.blocking(move |store,_|{
-        let (workflow,hash)=ops::load_workflow(store,&slug)?.ok_or(PageError::NotFound)?;
-        let invalid=|reason:&str| ops::OpError::Invalid(vec![noted_core::Problem{key:"stages".into(),message:reason.into()}]);
-        let result=(||{
-            let shown=form.hash.parse::<Hash>().map_err(|_|invalid("invalid workflow version"))?;
-            if shown!=hash{return Err(noted_core::StoreError::Stale{path:DocPath::workflow(&slug).map_err(|_|invalid("invalid slug"))?,current:Some(hash)}.into())}
-            let row=|s:&str|s.parse::<usize>().ok().filter(|i|*i<workflow.stages.len()).ok_or_else(||invalid("invalid stage row"));
-            let key=|i:usize|workflow.stages[i].id.clone().map_or(ops::StageKey::Row(i),ops::StageKey::Id);
-            let i=row(&form.stage)?;let stage=key(i);
-            let (edit,to)=match form.action.as_str(){
-                "up" if i>0=>(ops::WorkflowEdit::Move{stage,to:i-1},i-1),
-                "down" if i+1<workflow.stages.len()=>(ops::WorkflowEdit::Move{stage,to:i+1},i+1),
-                "needs"=>{let needs=form.need.iter().map(|s|row(s).map(key)).collect::<Result<_,_>>()?;(ops::WorkflowEdit::SetNeeds{stage,needs},i)},_=>return Err(invalid("invalid stage action"))};
-            ops::edit_workflow(store,&slug,edit,Expect::Hash(shown),&user.actor)?; Ok(to)
-        })();
-        match result { Ok(to)=>Ok(Redirect::to(&format!("/workflows/{slug}#stage-{to}")).into_response()),Err(e)=>{
-            let status=match &e{e if e.is_stale()=>StatusCode::CONFLICT,ops::OpError::Invalid(_)|ops::OpError::StageCycle{..}=>StatusCode::UNPROCESSABLE_ENTITY,_=>return Err(e.into())};
-            let current=ops::load_workflow(store,&slug)?;let path=format!("/workflows/{slug}");
-            let content=html!{p.errors role="alert" {(e)} form.card method="post" action={(&path) "/stages"} data-unsaved {
-                (layout::csrf_field(&user)) input type="hidden" name="hash" value=(&form.hash);
-                label {"Stage row" input name="stage" value=(&form.stage);} @for n in &form.need {label {"Needed row" input name="need" value=(n);}}
-                button.btn name="action" value=(&form.action) {(&form.action)} a.btn.secondary href=(&path) {"Reload workflow"} }
-                (editor(&user,&slug,&WorkflowForm::from_current(current.as_ref()),current.as_ref().map(|(w,_)|w),false))};
-            Ok((status,layout::page(&Layout{editor:true,user:Some(&user),title:&slug,tab:Some(Tab::Workflows),store:dashboard},content)).into_response())
-        }}
+    state.blocking(move |store, _| {
+        let path = format!("/workflows/{slug}");
+        let error = match form.apply(store, &slug, &user.actor) {
+            Ok(to) => return Ok(Redirect::to(&format!("{path}#stage-{to}")).into_response()),
+            Err(error) => error,
+        };
+        let status = match &error {
+            e if e.is_stale() => StatusCode::CONFLICT,
+            ops::OpError::UnknownWorkflow(_) => return Err(PageError::NotFound),
+            ops::OpError::Invalid(_) | ops::OpError::StageCycle { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            _ => return Err(error.into()),
+        };
+        let current = ops::load_workflow(store, &slug)?;
+        let content = html! {
+            p.errors role="alert" { (error) }
+            form.card method="post" action={(&path) "/stages"} data-draft data-unsaved {
+                (layout::csrf_field(&user))
+                input type="hidden" name="hash" value=(&form.hash);
+                label { "Stage row" input name="stage" value=(&form.stage); }
+                @for n in &form.need { label { "Needed row" input name="need" value=(n); } }
+                button.btn name="action" value=(&form.action) { "Retry " (&form.action) }
+                a.btn.secondary href=(&path) { "Reload workflow" }
+            }
+            (editor(&user, &slug, &WorkflowForm::from_current(current.as_ref()), current.as_ref().map(|(w,_)| w), false))
+        };
+        let layout = Layout {editor: true, user: Some(&user), title: &slug, tab: Some(Tab::Workflows), store: dashboard};
+        Ok((status, layout::page(&layout, content)).into_response())
     }).await
 }

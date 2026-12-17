@@ -85,6 +85,7 @@ async fn new_pages_use_native_fields_local_assets_and_the_same_origin_policy() {
     ] {
         let resp = get(&b, path, None).await;
         assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
         assert_eq!(
             resp.headers()[header::CONTENT_SECURITY_POLICY],
             "default-src 'self'"
@@ -128,12 +129,7 @@ async fn define_and_save_validate_against_the_displayed_marker_and_keep_drafts()
         let mut bad = form.clone();
         bad.set(key, 0, text);
         let doc = rejected(&b, &bad, 422).await;
-        assert_eq!(
-            doc.select(&format!("form[data-unsaved] input[name={key}]"))
-                .attr("value")
-                .as_deref(),
-            Some(text)
-        );
+        assert_eq!(value(&Form::read(doc.select("main"), "button"), key), text);
     }
     assert_eq!(
         b.post(&form, 303, false).await.headers()[header::LOCATION],
@@ -168,12 +164,9 @@ async fn define_and_save_validate_against_the_displayed_marker_and_keep_drafts()
     let mut carried = edit_form(&b.get("/labels/slurm").await, "save");
     carried.set("description", 0, "Defined from the carrier page");
     b.post(&carried, 303, false).await;
-    assert!(
-        ops::load_config(&b.store)
-            .unwrap()
-            .0
-            .labels
-            .contains_key("slurm")
+    assert_eq!(
+        ops::load_config(&b.store).unwrap().0.labels["slurm"].color,
+        None
     );
 }
 
@@ -184,10 +177,10 @@ async fn native_bulk_confirmations_include_late_carriers_and_only_change_their_i
     ops::set_columns(s, &["slurm".into(), "empty".into()], Expect::Any, "fixture").unwrap();
     ops::define_label(s, "unused", LabelDef::default(), Expect::Any, "fixture").unwrap();
     let list = b.get("/labels").await;
-    assert!(usage(&list, "slurm").contains("2 items · 1 todos"));
+    assert!(usage(&list, "slurm").contains("2 items · 1 todo"));
     assert!(usage(&list, "unused").contains("0 items · 0 todos"));
     assert!(usage(&list, "empty").contains("Board column"));
-    assert!(usage(&list, "reading").contains("1 items · 1 todos"));
+    assert!(usage(&list, "reading").contains("1 item · 1 todo"));
     assert!(
         b.get("/labels/empty")
             .await
@@ -277,6 +270,30 @@ async fn native_bulk_confirmations_include_late_carriers_and_only_change_their_i
 }
 
 #[tokio::test]
+async fn full_label_table_rejects_the_new_definition_without_writing() {
+    let b = Browser::new().await;
+    for i in 0..noted_core::limits::MAX_LABELS {
+        ops::define_label(
+            &b.store,
+            &format!("label-{i}"),
+            LabelDef::default(),
+            Expect::Any,
+            "fixture",
+        )
+        .unwrap();
+    }
+    let mut new = Form::read(b.get("/labels").await.select("main"), "button");
+    new.set("name", 0, "one-more");
+    let page = rejected(&b, &new, 422).await;
+    assert_eq!(
+        page.select("form[data-unsaved] input[name=name]")
+            .attr("value")
+            .as_deref(),
+        Some("one-more")
+    );
+}
+
+#[tokio::test]
 async fn stylesheet_has_content_validators_for_both_inks_and_a_neutral_default() {
     let b = Browser::new().await;
     for (name, color) in [
@@ -335,6 +352,12 @@ async fn item_labels_redirect_or_keep_the_full_sidebar_form_at_its_observed_vers
         ],
     };
     let head = b.store.head_seq();
+    let log_path = DocPath::events(&id);
+    let previous = b
+        .store
+        .read(&log_path)
+        .unwrap()
+        .map_or(Vec::new(), |(bytes, _)| bytes);
     assert_eq!(
         b.post(&f, 303, false).await.headers()[header::LOCATION],
         item
@@ -342,6 +365,16 @@ async fn item_labels_redirect_or_keep_the_full_sidebar_form_at_its_observed_vers
     assert_eq!(
         changes(&b.store, head),
         BTreeSet::from([DocPath::events(&id), DocPath::item(&id)])
+    );
+    let log = b.store.read(&log_path).unwrap().unwrap().0;
+    let appended = events::parse(log.strip_prefix(previous.as_slice()).unwrap());
+    assert_eq!(appended.len(), 1);
+    assert_eq!(
+        appended[0].kind,
+        EventKind::Labels {
+            added: vec!["typed".into()],
+            removed: vec!["slurm".into()]
+        }
     );
     f.set("add", 0, "bad name");
     for status in [409, 422] {
