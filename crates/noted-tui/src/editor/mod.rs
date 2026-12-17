@@ -303,16 +303,17 @@ impl Editor {
                     self.cursor = self.step(self.cursor, f);
                     self.wanted = None;
                 }
+                Move::Word(forward) => {
+                    self.cursor = self.plain_word(forward, false);
+                    self.wanted = None;
+                }
                 Move::Paragraph(f) => {
-                    self.cursor = self.paragraph(f);
+                    self.cursor = self.same_character_column(self.paragraph_line(f));
                     self.wanted = None;
                 }
                 Move::Edge(last) => {
-                    self.cursor = if last {
-                        self.buffer.end()
-                    } else {
-                        Pos::default()
-                    };
+                    self.cursor =
+                        self.same_character_column(if last { self.buffer.end().line } else { 0 });
                     self.wanted = None;
                 }
             }
@@ -362,9 +363,9 @@ impl Editor {
                     Delete if plain => self.step(self.cursor, true),
                     Char('h') if other && mods == ctrl => self.step(self.cursor, false),
                     Char('d') if other && mods == ctrl => self.step(self.cursor, true),
-                    Char('w') if other && mods == ctrl => self.dest(Motion::WordBack),
-                    Backspace | Char('h') if other && mods == alt => self.dest(Motion::WordBack),
-                    Delete | Char('d') if other && mods == alt => self.word_delete_end(),
+                    Char('w') if other && mods == ctrl => self.plain_word(false, true),
+                    Backspace | Char('h') if other && mods == alt => self.plain_word(false, true),
+                    Delete | Char('d') if other && mods == alt => self.plain_word(true, true),
                     Char('k') if other && mods == ctrl => {
                         let end = self.dest(Motion::LineEnd);
                         if end == self.cursor {
@@ -408,19 +409,68 @@ impl Editor {
             self.history.end();
         }
     }
-    fn word_delete_end(&self) -> Pos {
-        let at = if self.buffer.line(self.cursor.line)[self.cursor.col..]
-            .chars()
-            .next()
-            .is_some_and(|c| !c.is_whitespace())
-        {
-            self.cursor
-        } else {
-            self.dest(Motion::WordNext)
+    // The nonmodal table uses v1.1 word boundaries: ASCII punctuation other than '_'
+    // is a class of its own, and a deletion crosses a break only from the line edge.
+    fn plain_word(&self, forward: bool, deleting: bool) -> Pos {
+        #[derive(PartialEq, Copy, Clone)]
+        enum Part {
+            Space,
+            Punctuation,
+            Word,
+        }
+        let part = |c: char| {
+            if c.is_whitespace() {
+                Part::Space
+            } else if c.is_ascii_punctuation() && c != '_' {
+                Part::Punctuation
+            } else {
+                Part::Word
+            }
         };
-        motion::object(&self.buffer, at, motion::TextObject::InnerWord).map_or(at, |r| r.to)
+        let at = self.cursor;
+        let line = self.buffer.line(at.line);
+        if forward {
+            let mut iter = line[at.col..].char_indices();
+            if let Some((_, c)) = iter.next() {
+                let mut prev = part(c);
+                for (offset, c) in iter {
+                    let next = part(c);
+                    if prev != next && (if deleting { prev } else { next }) != Part::Space {
+                        return pos(at.line, at.col + offset);
+                    }
+                    prev = next;
+                }
+                if deleting {
+                    return pos(at.line, line.len());
+                }
+            }
+            self.step(pos(at.line, line.len()), true)
+        } else {
+            let prefix = line[..at.col].trim_end();
+            if let Some(c) = prefix.chars().next_back() {
+                let kind = part(c);
+                return pos(at.line, prefix.trim_end_matches(|c| part(c) == kind).len());
+            }
+            if deleting && at.col > 0 {
+                pos(at.line, 0)
+            } else {
+                self.step(pos(at.line, 0), false)
+            }
+        }
     }
-    fn paragraph(&self, forward: bool) -> Pos {
+    fn same_character_column(&self, line: usize) -> Pos {
+        let column = self.buffer.line(self.cursor.line)[..self.cursor.col]
+            .chars()
+            .count();
+        let text = self.buffer.line(line);
+        pos(
+            line,
+            text.char_indices()
+                .nth(column)
+                .map_or(text.len(), |(offset, _)| offset),
+        )
+    }
+    fn paragraph_line(&self, forward: bool) -> usize {
         let line = self.cursor.line;
         let head = |l: usize| {
             !self.buffer.line(l).is_empty() && (l == 0 || self.buffer.line(l - 1).is_empty())
@@ -428,18 +478,16 @@ impl Editor {
         if forward {
             (line + 1..self.buffer.line_count())
                 .find(|&l| head(l))
-                .map_or(self.buffer.end(), |l| pos(l, 0))
+                .unwrap_or(self.buffer.end().line)
         } else {
-            (0..=line)
-                .rev()
-                .find(|&l| pos(l, 0) < self.cursor && head(l))
-                .map_or(Pos::default(), |l| pos(l, 0))
+            (0..line).rev().find(|&l| head(l)).unwrap_or(0)
         }
     }
 }
 enum Move {
     Motion(Motion),
     Step(bool),
+    Word(bool),
     Paragraph(bool),
     Edge(bool),
 }
@@ -472,13 +520,8 @@ fn movement(key: KeyEvent, page: usize, aliases: bool) -> Option<(Move, usize)> 
         } else {
             Motion::LineEnd
         }),
-        (m, Left) if m == c => Move::Motion(Motion::WordBack),
-        (m, Right) if m == c => Move::Motion(Motion::WordNext),
-        (m, Char('b' | 'f')) if m == a => Move::Motion(if code == Char('b') {
-            Motion::WordBack
-        } else {
-            Motion::WordNext
-        }),
+        (m, Left | Right) if m == c => Move::Word(code == Right),
+        (m, Char('b' | 'f')) if m == a => Move::Word(code == Char('f')),
         (m, Up | Down) if m == c => Move::Paragraph(code == Down),
         (m, Char('p' | '[' | 'n' | ']')) if m == a => {
             Move::Paragraph(matches!(code, Char('n' | ']')))
@@ -490,4 +533,369 @@ fn movement(key: KeyEvent, page: usize, aliases: bool) -> Option<(Move, usize)> 
         _ => return None,
     };
     Some((m, 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Mode::{Insert as I, Normal as N, Visual as V, VisualLine as VL};
+
+    // A bar marks a UTF-8 insertion position, even in the empty line after a final break.
+    fn marked(text: &str) -> (String, Pos) {
+        let (left, right) = text.split_once('|').expect("missing cursor");
+        let whole = format!("{left}{right}");
+        let line = left.bytes().filter(|b| *b == b'\n').count();
+        let col = left.rsplit('\n').next().unwrap().len();
+        (whole, pos(line, col))
+    }
+    fn special(s: &str) -> KeyEvent {
+        use KeyCode::*;
+        let mut parts = s.split('-');
+        let mut mods = KeyModifiers::NONE;
+        let name = parts.next_back().unwrap();
+        for m in parts {
+            mods |= match m {
+                "C" => KeyModifiers::CONTROL,
+                "A" => KeyModifiers::ALT,
+                "S" => KeyModifiers::SHIFT,
+                _ => panic!("unknown modifier {m}"),
+            };
+        }
+        let code = match name {
+            "Left" => Left,
+            "Right" => Right,
+            "Down" => Down,
+            "Up" => Up,
+            "PgDn" => PageDown,
+            "PgUp" => PageUp,
+            "Home" => Home,
+            "End" => End,
+            "Enter" => Enter,
+            "BS" => Backspace,
+            "Del" => Delete,
+            "Esc" => Esc,
+            "Tab" => Tab,
+            "F2" => F(2),
+            "lt" => Char('<'),
+            "gt" => Char('>'),
+            s if s.chars().count() == 1 => Char(s.chars().next().unwrap()),
+            _ => panic!("unknown key {name}"),
+        };
+        KeyEvent::new(code, mods)
+    }
+    fn keys(e: &mut Editor, mut s: &str, page: usize) -> Outcome {
+        let mut out = Outcome::None;
+        while !s.is_empty() {
+            if let Some(rest) = s.strip_prefix('<') {
+                let (name, rest) = rest.split_once('>').unwrap();
+                out = if name == "paste" {
+                    e.paste("λ\r\n\0\rX")
+                } else {
+                    e.key(special(name), page)
+                };
+                s = rest;
+            } else {
+                let c = s.chars().next().unwrap();
+                out = e.key(KeyEvent::from(KeyCode::Char(c)), page);
+                s = &s[c.len_utf8()..];
+            }
+        }
+        out
+    }
+    // Expected register: leading '=' denotes whole logical lines (so '=' alone is an empty line).
+    type Row<'a> = (&'a str, &'a str, &'a str, Mode, &'a str);
+    fn table(vim: bool, rows: &[Row<'_>]) {
+        for &(start, input, end, mode, register) in rows {
+            let (text, at) = marked(start);
+            let mut e = Editor::new(&text, vim);
+            e.cursor = at;
+            keys(&mut e, input, 10);
+            let expected = marked(end);
+            assert_eq!(
+                (
+                    e.buffer().text(),
+                    e.cursor(),
+                    e.mode(),
+                    e.register.text.as_str(),
+                    e.register.linewise
+                ),
+                (
+                    expected.0,
+                    expected.1,
+                    mode,
+                    register.strip_prefix('=').unwrap_or(register),
+                    register.starts_with('=')
+                ),
+                "from {start:?} with {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn vim_key_table() {
+        table(
+            true,
+            &[
+                ("a|bc\nz\nabc", "jkjj", "abc\nz\na|bc", N, ""),
+                ("|abc", "hl<Right><Left>", "a|bc", N, ""),
+                ("a|bc\nx", "<Down><Up>", "a|bc\nx", N, ""),
+                ("|one two", "web", "one |two", N, ""),
+                ("  a|bc", "0^$<Home><End>", "  ab|c", N, ""),
+                ("|a\n  b\n", "G", "a\n  b\n|", N, ""),
+                ("|a\n  b\n", "Ggg2G", "a\n  |b\n", N, ""),
+                ("|abcdef", "12l", "abcde|f", N, ""),
+                (" |a", "i123<Esc>", " 12|3a", N, ""),
+                (" |a", "a1<Esc>", " a|1", N, ""),
+                ("  a|b", "I1<Esc>", "  |1ab", N, ""),
+                ("  |ab", "A1<Esc>", "  ab|1", N, ""),
+                ("a\n|", "o", "a\n\n|", I, ""),
+                ("|a", "O", "|\na", I, ""),
+                ("|λa", "x", "|a", N, "λ"),
+                ("a\n|", "dd", "|a", N, "="),
+                ("|a", "dd", "|", N, "=a"),
+                ("a\n|bc", "ccX<Esc>", "a\n|X", N, "=bc"),
+                ("|a\nb", "ccX<Esc>", "|X\nb", N, "=a"),
+                ("a|bc", "D", "|a", N, "bc"),
+                ("a|bc", "C1<Esc>", "a|1", N, "bc"),
+                ("|one two three", "dw", "|two three", N, "one "),
+                ("|abc", "d$", "|", N, "abc"),
+                ("|a\nb\nc", "dG", "|", N, "=a\nb\nc"),
+                ("|a\nb\nc", "2d2d", "|", N, "=a\nb\nc"),
+                ("|a b cc dd", "cwX<Esc>", "|X b cc dd", N, "a"),
+                ("|a b cc dd", "c2wX<Esc>", "|X cc dd", N, "a b"),
+                ("|a b cc dd", "ceX<Esc>", "|X cc dd", N, "a b"),
+                ("ca|t bat song", "cwX<Esc>", "ca|X bat song", N, "t"),
+                ("a|  b", "cwX<Esc>", "a|Xb", N, "  "),
+                ("head\n|tail\n", "yw", "head\n|tail\n", N, "tail"),
+                ("head\n|tail\n", "y2w", "head\n|tail\n", N, "=tail"),
+                ("head\n|tail\n", "d2w", "head\n|", N, "=tail"),
+                ("|a  ", "yiwldaw", "a|  ", N, "a"),
+                ("a\n|b\n", "de", "a\n|", N, "b\n"),
+                ("a\n|b\n", "ye", "a\n|b\n", N, "b\n"),
+                ("a\n|b\n", "ce", "a\n|", I, "b\n"),
+                ("a |word b", "daw", "a |b", N, "word "),
+                ("a|  b", "diw", "a|b", N, "  "),
+                ("a\n |b\n\nc", "dip", "|\nc", N, "=a\n b"),
+                ("a\n|", "yyP", "a\n|\n", N, "="),
+                ("|a\n", "yyGp", "a\n\n|a", N, "=a"),
+                ("|ab", "ylp", "a|ab", N, "a"),
+                ("|ab", "ylP", "|aab", N, "a"),
+                ("|abc", "xu<C-r>", "|bc", N, "a"),
+                ("|abcde", "2x1.", "|de", N, "c"),
+                ("|one two", "ciw1<Esc>w.", "1 |1", N, "two"),
+                ("|abc", "vl", "a|bc", V, ""),
+                ("|a\nb", "vVj", "a\n|b", VL, ""),
+                ("|abc", "vld", "|c", N, "ab"),
+                ("|abc", "vlx", "|c", N, "ab"),
+                ("|abc", "vlc1<Esc>", "|1c", N, "ab"),
+                ("|a\nb\n", "Vjy", "|a\nb\n", N, "=a\nb"),
+                ("|abc", "vVvvV<Esc>", "|abc", N, ""),
+                ("|λbanana", "3/ana<Enter>2nN", "λban|ana", N, ""),
+                ("|a cat b cat", "2d/cat<Enter>", "|cat", N, "a cat b "),
+                ("|abc", "23d<Esc>l", "a|bc", N, ""),
+                ("|abc", "23dzl", "a|bc", N, ""),
+                (
+                    "|abc",
+                    "i<Tab>1<BS><Del><End><Enter>z<Home><Right><Left><Up><Down>",
+                    "    bc\n|z",
+                    I,
+                    "",
+                ),
+                ("|ab", "<paste>", "aλ\n\0\n|Xb", N, ""),
+                ("|ab", "vl<paste>", "abλ\n\0\n|X", N, ""),
+                ("|ab", "i<paste>", "λ\n\0\nX|ab", I, ""),
+                (
+                    "|a",
+                    ":w<Enter>:q<Enter>:wq<Enter>:x<Enter>:q!<Enter>:x<Esc>",
+                    "|a",
+                    N,
+                    "",
+                ),
+                ("|a", "<C-s><C-o><F2>", "|a", N, ""),
+            ],
+        );
+        for (start, key, end) in [
+            ("\"|ok\"", "di\"", "\"|\""),
+            ("'|ok'", "di'", "'|'"),
+            ("`|ok`", "di`", "`|`"),
+            ("(|ok)", "di(", "(|)"),
+            ("(|ok)", "di)", "(|)"),
+            ("(|ok)", "dib", "(|)"),
+        ] {
+            table(true, &[(start, key, end, N, "ok")]);
+        }
+    }
+
+    #[test]
+    fn nonmodal_key_table() {
+        table(
+            false,
+            &[
+                ("|a", "q1/<Enter><C-m><Tab>", "q1/\n\n    |a", I, ""),
+                (
+                    "|a\nb",
+                    "<Right><C-b><C-f><Down><C-p><C-n><Up><Left>",
+                    "|a\nb",
+                    I,
+                    "",
+                ),
+                ("a|b", "<Home><End><C-a><C-e><C-A-b><C-A-f>", "ab|", I, ""),
+                ("|one two", "<C-Right><A-b><A-f><C-Left>", "|one two", I, ""),
+                (
+                    "|a\n\nb",
+                    "<C-Down><C-Up><A-n><A-p><A-]><A-[>",
+                    "|a\n\nb",
+                    I,
+                    "",
+                ),
+                ("|a\nb", "<A-gt><A-lt><C-A-n><C-A-p>", "|a\nb", I, ""),
+                ("|123", "<S-Right><S-Right>x<C-u>", "|3", I, "12"),
+                ("|123", "<S-Right><S-Right>x<C-u><C-u>", "12|3", I, "12"),
+                ("a|bcd", "<BS><Del><C-d><Right><C-h>", "|", I, "d"),
+                ("one |two", "<C-w>", "|two", I, "one "),
+                ("one |two", "<A-h>", "|two", I, "one "),
+                ("one |two", "<A-BS>", "|two", I, "one "),
+                ("|one two", "<A-d>", "| two", I, "one"),
+                ("|one two", "<A-Del>", "| two", I, "one"),
+                ("a|bc\nz", "<C-k>", "a|\nz", I, "bc"),
+                ("ab|c", "<C-j>", "|c", I, "ab"),
+                (
+                    "|abcd",
+                    "<S-Right><S-Right><C-x><End><C-y>",
+                    "cdab|",
+                    I,
+                    "ab",
+                ),
+                ("|abc", "λz<Left>中<C-u>", "λ|zabc", I, ""),
+                ("|abc", "λz<Left>中<C-u><C-u>", "|abc", I, ""),
+                ("|abc", "x<C-u><C-r>", "x|abc", I, ""),
+                ("|a", "<C-s><C-o><F2><Esc>", "|a", I, ""),
+                ("a|\r\nb", "<paste>", "aλ\r\n\0\r\nX|\r\nb", I, ""),
+            ],
+        );
+    }
+
+    #[test]
+    fn pages_use_the_supplied_height() {
+        let text = "a\n".repeat(70);
+        for (vim, setup, down, up, mode) in [
+            (true, "", "<PgDn>", "<PgUp>", N),
+            (true, "i", "<PgDn>", "<PgUp>", I),
+            (false, "", "<PgDn>", "<PgUp>", I),
+            (false, "", "<C-v>", "<A-v>", I),
+        ] {
+            for page in [10, 30] {
+                let mut e = Editor::new(&text, vim);
+                keys(&mut e, setup, page);
+                keys(&mut e, down, page);
+                assert_eq!(e.cursor(), pos(page, 0));
+                keys(&mut e, up, page);
+                assert_eq!(
+                    (e.cursor(), e.mode(), e.buffer.text(), e.register.text),
+                    (Pos::default(), mode, text.clone(), String::new())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn command_status_outcomes_and_cancel() {
+        let mut e = Editor::new("abc", true);
+        keys(&mut e, "2d", 1);
+        assert_eq!(e.status(), "NORMAL 2d");
+        keys(&mut e, "<Esc>:wq", 1);
+        assert_eq!(e.command_line(), Some(":wq"));
+        keys(&mut e, "<Esc>", 1);
+        assert_eq!(e.command_line(), None);
+        for (s, c) in [
+            (":w", Command::Save),
+            (":q", Command::Quit),
+            (":q!", Command::ForceQuit),
+            (":x", Command::SaveQuit),
+            (":wq", Command::SaveQuit),
+        ] {
+            keys(&mut e, s, 1);
+            assert_eq!(keys(&mut e, "<Enter>", 1), Outcome::Command(c));
+        }
+        assert_eq!(
+            keys(&mut e, ":why<Enter>", 1),
+            Outcome::Message("not an editor command: why".into())
+        );
+        keys(&mut e, "/ab", 1);
+        assert_eq!(e.command_line(), Some("/ab"));
+        keys(&mut e, "<Esc>", 1);
+        for (vim, setup, status) in [
+            (true, "", "NORMAL"),
+            (true, "V", "V-LINE"),
+            (true, "v", "VISUAL"),
+            (true, "i", "INSERT"),
+            (false, "", ""),
+        ] {
+            let mut e = Editor::new("", vim);
+            keys(&mut e, setup, 1);
+            assert_eq!(e.status(), status);
+            for (s, c) in [
+                ("<C-s>", Command::Save),
+                ("<C-o>", Command::Draft),
+                ("<F2>", Command::Preview),
+            ] {
+                assert_eq!(keys(&mut e, s, 1), Outcome::Command(c));
+            }
+            if !vim {
+                assert_eq!(keys(&mut e, "<Esc>", 1), Outcome::Command(Command::Leave));
+            }
+        }
+    }
+    #[test]
+    fn counted_line_edits_once_and_undo_once() {
+        let text = "a\r\n".repeat(1200);
+        let mut e = Editor::new(&text, true);
+        keys(&mut e, "1000dd", 1);
+        assert_eq!(e.buffer.revision(), 1);
+        assert_eq!(e.buffer.text(), "a\r\n".repeat(200));
+        keys(&mut e, "u", 1);
+        assert_eq!(e.buffer.text(), text);
+        assert!(!e.history.can_undo());
+        let rev = e.buffer.revision();
+        keys(&mut e, "G3p", 1);
+        assert_eq!(e.buffer.revision(), rev + 1);
+        assert_eq!(e.buffer.line_count(), 4201);
+    }
+    #[test]
+    fn blocked_vertical_keeps_redo_and_register() {
+        let mut e = Editor::new("a\nb", true);
+        keys(&mut e, "xudk", 1);
+        let rev = e.buffer.revision();
+        keys(&mut e, "dkGdj", 1);
+        assert_eq!(e.buffer.revision(), rev);
+        assert_eq!(e.register.text, "a");
+        assert!(!e.register.linewise);
+        assert!(!e.history.can_undo());
+        assert!(e.history.can_redo());
+    }
+    #[test]
+    fn dot_after_history_eviction() {
+        let mut e = Editor::new("first next", true);
+        e.history = History::with_limits(1, 1);
+        keys(&mut e, "ciw文字<Esc>", 1);
+        assert!(!e.history.can_undo());
+        keys(&mut e, "w.", 1);
+        assert_eq!(e.buffer.text(), "文字 文字");
+    }
+    #[test]
+    fn sticky_display_cells_and_line_ends() {
+        table(
+            true,
+            &[
+                (
+                    "\t中e\u{301}|z\nx\n1234567890",
+                    "jj",
+                    "\t中e\u{301}z\nx\n1234567|890",
+                    N,
+                    "",
+                ),
+                ("|a\nlong\nx\nlonger", "$jjj", "a\nlong\nx\nlonge|r", N, ""),
+            ],
+        );
+    }
 }
