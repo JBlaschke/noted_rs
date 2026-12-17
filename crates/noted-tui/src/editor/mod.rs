@@ -858,6 +858,36 @@ mod tests {
     }
 
     #[test]
+    fn dot_replaces_logical_jump_and_page_counts() {
+        table(
+            true,
+            &[
+                ("|a\nb\nc\nd", "dGu2.", "|c\nd", N, "=a\nb"),
+                ("a\nb\nc\n|d", "dggu2.", "|a", N, "=b\nc\nd"),
+                ("a\nb\n|c\nd", "d1Gu1.", "|d", N, "=a\nb\nc"),
+            ],
+        );
+        let source = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj";
+        for (command, replay, count, remaining) in [
+            ("d<PgDn>", "2.", "2", "h\ni\nj"),
+            ("d2<PgDn>", ".", "2", "h\ni\nj"),
+            ("d2<PgDn>", "1.", "1", "e\nf\ng\nh\ni\nj"),
+        ] {
+            let mut e = Editor::new(source, true);
+            keys(&mut e, command, 1);
+            keys(&mut e, "u", 1);
+            keys(&mut e, replay, 3);
+            let mut direct = Editor::new(source, true);
+            keys(&mut direct, &format!("d{count}<PgDn>"), 3);
+            assert_eq!(e.buffer.text(), remaining);
+            assert_eq!(
+                (e.buffer, e.cursor, e.register.text),
+                (direct.buffer, direct.cursor, direct.register.text)
+            );
+        }
+    }
+
+    #[test]
     fn visual_yank_resets_wanted_cell_and_empty_change_keeps_register() {
         table(
             true,

@@ -71,6 +71,7 @@ impl Grammar {
 enum Target {
     Lines,
     Motion(Motion),
+    Page(Motion),
     Search(Motion, String),
     Object(TextObject),
     Visual(Shape),
@@ -91,7 +92,7 @@ enum Change {
 #[derive(Clone, Debug)]
 enum Input {
     Text(String),
-    Key(KeyEvent, usize),
+    Key(KeyEvent),
 }
 #[derive(Clone, Debug)]
 struct Recipe {
@@ -111,11 +112,11 @@ impl Recipe {
 impl Editor {
     pub(super) fn modal_key(&mut self, key: KeyEvent, page: usize) -> Outcome {
         if self.modal.prompt.is_some() {
-            return self.prompt_key(key);
+            return self.prompt_key(key, page);
         }
         if self.mode == Mode::Insert {
             if key.code == KeyCode::Esc {
-                self.finish_insert();
+                self.finish_insert(page);
             } else {
                 self.vim_insert_key(key, page);
             }
@@ -132,9 +133,9 @@ impl Editor {
                 } else {
                     Motion::FirstLine
                 };
-                self.address(p, Target::Motion(m));
+                self.address(p, Target::Motion(m), page);
             } else if let Some(obj) = text_object(prefix, c) {
-                self.address(p, Target::Object(obj));
+                self.address(p, Target::Object(obj), page);
             }
             return Outcome::None;
         }
@@ -152,8 +153,9 @@ impl Editor {
             self.modal.pending = p;
             return Outcome::None;
         }
-        if let Some((m, mult)) = normal_motion(key, page) {
+        if let Some(m) = normal_motion(key) {
             let target = match m {
+                _ if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) => Target::Page(m),
                 Motion::LastLine if p.before != 0 || p.after != 0 => {
                     Target::Motion(Motion::Line(count))
                 }
@@ -162,16 +164,12 @@ impl Editor {
                 }
                 _ => Target::Motion(m),
             };
-            if mult != 1 {
-                p.before = count.saturating_mul(mult);
-                p.after = 0;
-            }
-            self.address(p, target);
+            self.address(p, target, page);
             return Outcome::None;
         }
         if let Some(op) = p.op {
             if c == Some(op) {
-                self.address(p, Target::Lines);
+                self.address(p, Target::Lines, page);
             }
             return Outcome::None;
         }
@@ -243,15 +241,24 @@ impl Editor {
                 if let Some(mut recipe) = self.modal.last.clone() {
                     if p.before != 0 {
                         recipe.count = count;
+                        if let Change::Operate(
+                            _,
+                            Target::Motion(
+                                m @ (Motion::FirstLine | Motion::LastLine | Motion::Line(_)),
+                            ),
+                        ) = &mut recipe.change
+                        {
+                            *m = Motion::Line(count);
+                        }
                     }
-                    self.replay(recipe);
+                    self.replay(recipe, page);
                 }
                 None
             }
             _ => None,
         };
         if let Some(change) = change {
-            self.execute(Recipe::new(change, count));
+            self.execute(Recipe::new(change, count), page);
         }
         Outcome::None
     }
@@ -280,11 +287,11 @@ impl Editor {
             if (self.cursor, self.buffer.revision()) != before
                 && let Some((recipe, _)) = &mut self.modal.inserting
             {
-                recipe.insert.push(Input::Key(key, page));
+                recipe.insert.push(Input::Key(key));
             }
         }
     }
-    fn prompt_key(&mut self, key: KeyEvent) -> Outcome {
+    fn prompt_key(&mut self, key: KeyEvent, page: usize) -> Outcome {
         let Some(s) = self.modal.prompt.as_mut() else {
             return Outcome::None;
         };
@@ -303,7 +310,11 @@ impl Editor {
                 let p = mem::take(&mut self.modal.pending);
                 if let Some(search) = line.strip_prefix('/') {
                     self.modal.search = Some(search.to_owned());
-                    self.address(p, Target::Search(Motion::SearchNext, search.to_owned()));
+                    self.address(
+                        p,
+                        Target::Search(Motion::SearchNext, search.to_owned()),
+                        page,
+                    );
                 } else {
                     return match line.as_str() {
                         ":w" => Outcome::Command(Command::Save),
@@ -336,10 +347,12 @@ impl Editor {
             self.mode = mode;
         }
     }
-    fn address(&mut self, p: Pending, t: Target) {
+    fn address(&mut self, p: Pending, t: Target, page: usize) {
         let count = p.count();
         if let Some(op) = p.op {
-            self.execute(Recipe::new(Change::Operate(op, t), count));
+            self.execute(Recipe::new(Change::Operate(op, t), count), page);
+        } else if let Target::Page(m) = t {
+            self.travel(m, count.saturating_mul(page));
         } else if let Target::Search(m, _) | Target::Motion(m) = t {
             self.travel(m, count);
         }
@@ -360,7 +373,7 @@ impl Editor {
             }
         }
     }
-    fn resolve(&self, op: char, t: &Target, n: usize) -> Option<Range> {
+    fn resolve(&self, op: char, t: &Target, n: usize, page: usize) -> Option<Range> {
         let b = &self.buffer;
         let at = self.cursor;
         Some(match *t {
@@ -393,8 +406,13 @@ impl Editor {
                 }
                 found
             }
-            Target::Motion(Motion::Up) if at.line == 0 => return None,
-            Target::Motion(Motion::Down) if at.line == b.end().line => return None,
+            Target::Motion(Motion::Up) | Target::Page(Motion::Up) if at.line == 0 => return None,
+            Target::Motion(Motion::Down) | Target::Page(Motion::Down)
+                if at.line == b.end().line =>
+            {
+                return None;
+            }
+            Target::Page(m) => range(b, at, m, n.saturating_mul(page), None),
             Target::Motion(Motion::WordNext)
                 if op == 'c'
                     && b.line(at.line)[at.col..]
@@ -410,7 +428,6 @@ impl Editor {
                     chars(at, range(b, end, Motion::WordEnd, n - 1, None).to)
                 }
             }
-            Target::Motion(Motion::Line(_)) => range(b, at, Motion::Line(n), 1, None),
             Target::Motion(m) => range(b, at, m, n, None),
         })
     }
@@ -467,11 +484,11 @@ impl Editor {
         }
         None
     }
-    fn execute(&mut self, recipe: Recipe) {
+    fn execute(&mut self, recipe: Recipe, page: usize) {
         let rev = self.buffer.revision();
         match &recipe.change {
             Change::Operate(op, t) => {
-                if let Some(r) = self.resolve(*op, t, recipe.count) {
+                if let Some(r) = self.resolve(*op, t, recipe.count, page) {
                     self.execute_range(recipe, r);
                 }
                 return;
@@ -607,21 +624,21 @@ impl Editor {
         }
         self.cursor = normal_pos(&self.buffer, self.cursor);
     }
-    fn play_input(&mut self, inputs: &[Input]) {
+    fn play_input(&mut self, inputs: &[Input], page: usize) {
         for input in inputs {
             match input {
                 Input::Text(s) => self.replace(chars(self.cursor, self.cursor), s),
-                Input::Key(k, page) => self.insert_key(*k, *page),
+                Input::Key(k) => self.insert_key(*k, page),
             }
         }
     }
-    fn finish_insert(&mut self) {
+    fn finish_insert(&mut self, page: usize) {
         if let Some((recipe, rev)) = self.modal.inserting.take() {
             if let Change::Insert(cmd) = recipe.change
                 && recipe.count > 1
                 && self.buffer.revision() != rev
             {
-                self.repeat_insert(cmd, &recipe);
+                self.repeat_insert(cmd, &recipe, page);
             }
             if self.buffer.revision() != rev {
                 self.modal.last = Some(recipe);
@@ -633,14 +650,14 @@ impl Editor {
         self.mode = Mode::Normal;
     }
 
-    fn repeat_insert(&mut self, cmd: char, recipe: &Recipe) {
+    fn repeat_insert(&mut self, cmd: char, recipe: &Recipe, page: usize) {
         let open_line = matches!(cmd, 'o' | 'O');
         let bytes = recipe
             .insert
             .iter()
             .map(|i| match i {
                 Input::Text(s) => s.len(),
-                Input::Key(_, _) => 1,
+                Input::Key(_) => 1,
             })
             .sum::<usize>()
             + usize::from(open_line);
@@ -662,19 +679,19 @@ impl Editor {
                 if open_line {
                     self.open_insert('o');
                 }
-                self.play_input(&recipe.insert);
+                self.play_input(&recipe.insert, page);
             }
         }
     }
-    fn replay(&mut self, mut recipe: Recipe) {
+    fn replay(&mut self, mut recipe: Recipe, page: usize) {
         let inputs = mem::take(&mut recipe.insert);
-        self.execute(recipe);
+        self.execute(recipe, page);
         if self.mode == Mode::Insert {
-            self.play_input(&inputs);
+            self.play_input(&inputs, page);
             if let Some((recipe, _)) = &mut self.modal.inserting {
                 recipe.insert = inputs;
             }
-            self.finish_insert();
+            self.finish_insert(page);
         }
     }
     pub(super) fn modal_paste(&mut self, text: &str) {
@@ -687,7 +704,7 @@ impl Editor {
                 Some((Recipe::new(Change::Insert('i'), 1), self.buffer.revision()));
         } else {
             self.mode = Mode::Normal;
-            self.execute(Recipe::new(Change::Paste(text.to_owned()), 1));
+            self.execute(Recipe::new(Change::Paste(text.to_owned()), 1), 1);
         }
     }
 }
@@ -708,7 +725,7 @@ fn text_object(prefix: char, c: Option<char>) -> Option<TextObject> {
         _ => return None,
     })
 }
-fn normal_motion(key: KeyEvent, page: usize) -> Option<(Motion, usize)> {
+fn normal_motion(key: KeyEvent) -> Option<Motion> {
     use Motion::*;
     let m = match plain_char(key) {
         Some('h') => Left,
@@ -731,11 +748,11 @@ fn normal_motion(key: KeyEvent, page: usize) -> Option<(Motion, usize)> {
             KeyCode::Right => Right,
             KeyCode::Home => LineStart,
             KeyCode::End => LineEnd,
-            KeyCode::PageUp => return Some((Up, page)),
-            KeyCode::PageDown => return Some((Down, page)),
+            KeyCode::PageUp => Up,
+            KeyCode::PageDown => Down,
             _ => return None,
         },
         _ => return None,
     };
-    Some((m, 1))
+    Some(m)
 }
