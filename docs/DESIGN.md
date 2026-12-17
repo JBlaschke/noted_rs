@@ -5665,18 +5665,41 @@ as a form post without JavaScript.
     `insert: true` exactly when the user typed into this textarea (a trusted `input` event)
     since the current `configure` began waiting for the bundle and the textarea still holds the
     focus at the mount: the text typed while the bundle loaded is thus never run as vim
-    commands. Without such typing (a textarea only focused or clicked, a mount asked for by the
-    "Editor" switch with the focus on that button, vim turned on later by the "Vim" switch) the
+    commands. It also passes `insert: true` when, at its first `configure` of a textarea in
+    this page life, the textarea holds the focus and its `value` differs from its
+    `defaultValue` (text typed before the glue could listen, or a restored draft that holds the
+    focus: no page sets `autofocus`, and browsers do not restore the focus with form state, so
+    in practice only typing gives this) and it still holds the focus at the mount; its text is
+    then kept as it is. Without such typing (a textarea only focused or clicked, a mount asked for by the
+    "Editor" switch with the focus on that button, vim turned on later by the "Vim" switch, a
+    409 or 422 page whose text equals `defaultValue`, a restored draft that does not hold the
+    focus, or a field typed in and then left for another) the
     editor starts in Normal mode, the default of a vim editor; with vim off, `insert` has no
-    effect. The editor's undo history starts at the mount, so `u` never removes text typed
+    effect. Of several editors on one page (the stage descriptions of a workflow), only the
+    focused, edited one starts in Insert. The editor's undo history starts at the mount, so `u` never removes text typed
     before it. A composition in progress at the mount is committed as typed by the focus move,
-    not lost or repeated.
+    not lost or repeated. A mount does not move what the user looks at: the editor's box is as
+    high as the textarea's own (its rows plus padding and border), the replaced textarea and
+    the editor's host take no part in scroll anchoring (`overflow-anchor: none`, so that the
+    browser does not keep a node in place that is about to leave the layout), and the glue
+    never writes a scroll position. The one legitimate difference is a text longer than the
+    rows: the editor then grows to its text (up to the limit of "Look") where the textarea
+    would scroll, and only what lies below it moves, by that growth. The same holds when the
+    "Editor" switch turns the editor off and on. The controls that the glue itself adds
+    (the switch row, and on a narrow screen the Write/Preview tabs) are new content above the
+    field and push it down by their height; the topmost content in view stays.
+    Text typed, pasted or deleted over a selection that spans lines (a cancelable `beforeinput`
+    outside a composition) is made by the editor as the same change of the document, because
+    the browser's own edit joins the lines and writes a `style` attribute that the page's
+    policy refuses and reports; a composition is left to the browser and is neither cancelled nor
+    repeated.
   * **Look.** Markdown, fenced code in its language (the bundle's 18 languages and the aliases of
     §5.7, `md` included, CUDA as C++, the language taken from the info string by the rule of
     `Lang::from_info`, so `{python}` is Python as on the rendered page; others plain), the text
     of a list item plain and its bullet or number as a mark, as in §5.7,
     lines wrapped, no line numbers, the textarea's font: monospace 14 px, 16 px where the
-    pointer is coarse. At least as high as the textarea's rows, it grows with the text up to
+    pointer is coarse. At least as high as the textarea's box with its rows (the same height as
+    the textarea, to the pixel), it grows with the text up to
     70 % of the window's height and then scrolls. Every colour is a `var(--…)` of `base.css` or
     a `--tok-*` of `syntax.css`, so the editor, the preview and the saved page share one
     palette in light and dark (D32): a keyword, a string, a comment, a number and a heading
