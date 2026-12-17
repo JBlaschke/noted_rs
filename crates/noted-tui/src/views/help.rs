@@ -3,10 +3,9 @@
 //! `handle` and `draw` follow the rules at the top of `crate::app`.
 
 use crate::widgets::panel::Panel;
-use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::app::{Effect, Msg, State, ViewId};
@@ -30,17 +29,18 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         Msg::Resize { .. } if state.view == ViewId::Help => {
             state.help.scroll = state.help.scroll.min(last_offset(state));
         }
-        Msg::Key(key) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => {
+        Msg::Key(key) => {
+            let action = keymap::action(ViewId::Help, *key)?;
             let page = usize::from(Panel::inner(crate::app::body_area(state)).height.max(1));
             let last = last_offset(state);
             let scroll = state.help.scroll.min(last);
-            state.help.scroll = match key.code {
-                KeyCode::Up => scroll.saturating_sub(1),
-                KeyCode::Down => (scroll + 1).min(last),
-                KeyCode::PageUp => scroll.saturating_sub(page),
-                KeyCode::PageDown => (scroll + page).min(last),
-                KeyCode::Home => 0,
-                KeyCode::End => last,
+            state.help.scroll = match action {
+                keymap::Action::Up => scroll.saturating_sub(1),
+                keymap::Action::Down => (scroll + 1).min(last),
+                keymap::Action::PageUp => scroll.saturating_sub(page),
+                keymap::Action::PageDown => (scroll + page).min(last),
+                keymap::Action::First => 0,
+                keymap::Action::Last => last,
                 _ => return None,
             };
             return Some(vec![]);
@@ -116,18 +116,42 @@ fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
         }
     }
     let bindings = keymap::bindings_for(origin);
+    let controls = keymap::bindings_for(ViewId::Help);
+    let key_width = bindings
+        .iter()
+        .chain(&controls)
+        .filter_map(|b| keymap::usable_keys(origin, b))
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let binding_row = |lines: &mut Vec<Line<'static>>, keys: &str, help: &str| {
+        if width < 32 {
+            push_wrapped(lines, &format!("{keys}: {help}"), width);
+        } else {
+            let prefix = format!("{keys:>key_width$}: ");
+            let help_width = width.saturating_sub(prefix.len() as u16 + 2);
+            for (i, mut line) in crate::theme::wrap(&Line::from(help), help_width)
+                .into_iter()
+                .enumerate()
+            {
+                let lead = if i == 0 {
+                    prefix.clone()
+                } else {
+                    " ".repeat(prefix.len())
+                };
+                line.spans.insert(0, Span::styled(lead, theme.dim()));
+                lines.push(theme.row(false, line));
+            }
+        }
+    };
     let first_global = bindings.partition_point(|binding| binding.scope != keymap::Scope::Global);
     for (i, binding) in bindings.iter().enumerate() {
         if i == first_global {
             lines.push(Line::default());
             lines.push(theme.heading("Help controls", None, false));
-            for control in keymap::bindings_for(ViewId::Help) {
-                if control.scope != keymap::Scope::Global && !bindings.contains(&control) {
-                    push_wrapped(
-                        &mut lines,
-                        &format!("{}: {}", control.keys, control.help),
-                        width,
-                    );
+            for control in &controls {
+                if control.scope != keymap::Scope::Global && !bindings.contains(control) {
+                    binding_row(&mut lines, control.keys, control.help);
                 }
             }
             lines.push(Line::default());
@@ -136,24 +160,22 @@ fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
         if !keymap::visible_in_help(state, binding) {
             continue;
         }
-        if origin == ViewId::Item && !state.item.shows_binding(binding.action) {
+        if origin == ViewId::Item
+            && (!state.item.shows_binding(binding.action)
+                || (binding.action == keymap::Action::EditNeeds
+                    && !state.item.shows_binding(keymap::Action::Rename)))
+        {
             continue;
         }
-        let keys = binding
-            .keys
-            .split_whitespace()
-            .filter(|key| origin != ViewId::Search || (key.chars().count() > 1 && *key != "Space"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !keys.is_empty() {
-            push_wrapped(&mut lines, &format!("{keys}: {}", binding.help), width);
+        if let Some(keys) = keymap::usable_keys(origin, binding) {
+            binding_row(&mut lines, keys, binding.help);
         }
     }
     lines
 }
 
 /// Whether this view binds the action.
-pub fn offers(_state: &State, action: crate::keymap::Action) -> bool {
-    // v1.1 adapter: WP-111b replaces this body.
-    crate::keymap::BINDINGS.iter().any(|binding| binding.action == action && matches!(binding.scope, crate::keymap::Scope::Views(views) if views.contains(&ViewId::Help)))
+pub fn offers(_state: &State, action: keymap::Action) -> bool {
+    use keymap::Action::*;
+    matches!(action, Up | Down | First | Last | PageUp | PageDown)
 }

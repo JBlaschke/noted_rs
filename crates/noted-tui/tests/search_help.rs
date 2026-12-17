@@ -29,6 +29,46 @@ fn reload(state: &mut State, store: &Store) {
 }
 
 #[test]
+fn hidden_commands_owns_the_cursor_until_search_regains_focus() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    drive(
+        &mut state,
+        &store,
+        [Msg::Resize {
+            width: 40,
+            height: 6,
+        }],
+    );
+    type_text(&mut state, &store, "/Runbook");
+    let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+    let draw = |terminal: &mut Terminal<TestBackend>, state: &State| {
+        terminal
+            .draw(|frame| noted_tui::app::view(state, frame))
+            .unwrap();
+    };
+    draw(&mut terminal, &state);
+    assert!(terminal.backend().cursor_visible());
+    drive(
+        &mut state,
+        &store,
+        [Msg::Key(KeyEvent::new(
+            KeyCode::Char('p'),
+            KeyModifiers::CONTROL,
+        ))],
+    );
+    type_text(&mut state, &store, "help");
+    draw(&mut terminal, &state);
+    assert!(!terminal.backend().cursor_visible());
+    assert!(render_to_string(&state, 40, 12).contains(": help"));
+    keys(&mut state, &store, [KeyCode::Esc]);
+    draw(&mut terminal, &state);
+    assert!(terminal.backend().cursor_visible());
+    assert!(render_to_string(&state, 40, 6).contains("/ Runbook"));
+}
+
+#[test]
 fn fixture_search_results_and_item_round_trip() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     type_text(&mut state, &store, "/slurm");
@@ -179,6 +219,8 @@ fn generated_help_snapshots_cover_every_binding() {
     let mut frames = Vec::new();
     for origin in [
         ViewId::Tree,
+        ViewId::Board,
+        ViewId::Workflows,
         ViewId::Todos,
         ViewId::Item,
         ViewId::Sync,
@@ -211,11 +253,11 @@ fn generated_help_snapshots_cover_every_binding() {
             type_text(&mut state, &store, "?");
         }
         assert_eq!(state.view, ViewId::Help);
-        let frame = render_to_string(&state, 70, 48);
+        let frame = render_to_string(&state, 70, 64);
         let body = frame
             .lines()
             .skip(1)
-            .take(44)
+            .take(60)
             .map(|l| l.trim().trim_matches('│').trim())
             .filter(|line| !line.is_empty())
             .collect::<Vec<_>>();
@@ -233,7 +275,10 @@ fn generated_help_snapshots_cover_every_binding() {
             if origin != ViewId::Search {
                 assert_eq!(
                     origin_keys.contains(&format!("{}: {}", binding.keys, binding.help).as_str()),
-                    applies
+                    applies,
+                    "{origin:?} {}: {}\n{frame}",
+                    binding.keys,
+                    binding.help
                 );
             }
         }
@@ -243,7 +288,7 @@ fn generated_help_snapshots_cover_every_binding() {
             assert!(
                 !body
                     .iter()
-                    .any(|line| line.starts_with(['q', '?', '/', '1', '2', 'j', 'k']))
+                    .any(|line| line.starts_with(['q', '?', '/', '1', '2', '3', '4', 'j', 'k']))
             );
         }
         frames.push(frame);
@@ -257,11 +302,9 @@ fn generated_help_snapshots_cover_every_binding() {
                     line.trim()
                         .trim_matches('│')
                         .trim()
-                        .split_once(": ")
-                        .is_some_and(|(keys, help)| {
-                            help == binding.help
-                                && keys.split_whitespace().any(|shown| shown == key)
-                        })
+                        .strip_suffix(binding.help)
+                        .and_then(|prefix| prefix.strip_suffix(": "))
+                        .is_some_and(|keys| keys.split_whitespace().any(|shown| shown == key))
                 }),
                 "missing {key}: {}",
                 binding.help
@@ -293,6 +336,11 @@ fn narrow_help_wraps_and_scrolls_through_the_last_binding() {
         .map(|l| l.trim_matches('│').trim())
         .collect::<Vec<_>>();
     assert_eq!(content, ["down", "k Up: move", "up"]);
+    keys(&mut state, &store, [KeyCode::PageUp]);
+    let top = render_to_string(&state, 14, 7);
+    assert!(top.contains("Up/Down:"));
+    keys(&mut state, &store, [KeyCode::Down, KeyCode::Home]);
+    assert_eq!(render_to_string(&state, 14, 7), top);
     keys(&mut state, &store, [KeyCode::End]);
     let bottom = render_to_string(&state, 14, 7);
     assert!(bottom.contains("q: quit"));
@@ -350,4 +398,30 @@ fn help_omits_manual_sync_without_a_remote_in_every_view() {
         );
         keys(&mut state, &store, [KeyCode::Esc]);
     }
+}
+
+#[test]
+fn search_owns_colon_and_digits_but_not_commands_or_help() {
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    type_text(&mut state, &store, "/:cTn34");
+    let frame = render_to_string(&state, 80, 24);
+    assert!(frame.contains("/ :cTn34"));
+    assert!(
+        frame
+            .lines()
+            .nth_back(1)
+            .unwrap()
+            .ends_with("Ctrl-P commands · F1 help")
+    );
+    drive(
+        &mut state,
+        &store,
+        [Msg::Key(noted_tui::keymap::press("Ctrl-P").unwrap())],
+    );
+    let commands = render_to_string(&state, 80, 24);
+    assert!(commands.contains("Commands ") && commands.contains("/ :cTn34"));
+    keys(&mut state, &store, [KeyCode::Esc, KeyCode::F(1)]);
+    assert_eq!(state.view, ViewId::Help);
+    keys(&mut state, &store, [KeyCode::Esc]);
+    assert_eq!(render_to_string(&state, 80, 24), frame);
 }

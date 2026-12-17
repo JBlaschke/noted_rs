@@ -1,10 +1,11 @@
-//! The modal prompts: a one-line text field, a yes/no question and a choice from a list.
+//! The modal prompts: a one-line text field, a yes/no question and single- or multiple-choice lists.
 
+use super::panel::Panel;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::ViewId;
@@ -70,32 +71,50 @@ pub enum Answer {
 impl Prompt {
     /// Opens a multiple-choice prompt.
     pub fn pick(
-        _owner: ViewId,
-        _tag: &'static str,
-        _title: &str,
-        _options: Vec<String>,
-        _picked: Vec<bool>,
+        owner: ViewId,
+        tag: &'static str,
+        title: &str,
+        options: Vec<String>,
+        mut picked: Vec<bool>,
     ) -> Prompt {
-        todo!()
+        picked.resize(options.len(), false);
+        Prompt {
+            owner,
+            tag,
+            title: title.into(),
+            kind: PromptKind::Pick {
+                options,
+                picked,
+                selected: 0,
+            },
+            filter: String::new(),
+            keys: vec![],
+        }
     }
-    /// A choice composer whose right column shows the key each action executes.
+
+    /// A choice composer whose right column shows the keys each action accepts.
     pub fn commands(state: &crate::State) -> Self {
-        // v1.1 adapter: WP-111b replaces this body.
-        let actions = crate::keymap::available(state);
+        let actions = crate::app::available(state);
         let mut prompt = Self::choice(
             state.view,
             "palette",
-            "Command palette",
-            actions.iter().map(|(b, _)| b.help.to_owned()).collect(),
+            "Commands",
+            actions.iter().map(|b| b.help.to_owned()).collect(),
             0,
         );
-        prompt.keys = actions.iter().map(|(_, key)| *key).collect();
+        prompt.keys = actions
+            .iter()
+            .filter_map(|b| crate::keymap::usable_keys(state.view, b))
+            .collect();
         prompt
     }
 
     pub(crate) fn chosen_key(&self, answer: &Answer) -> Option<KeyEvent> {
         if let Answer::Choice(index) = answer {
-            self.keys.get(*index).and_then(|k| crate::keymap::press(k))
+            self.keys
+                .get(*index)
+                .and_then(|k| k.split_whitespace().next())
+                .and_then(crate::keymap::press)
         } else {
             None
         }
@@ -117,18 +136,21 @@ impl Prompt {
                 value.insert_str(at, &text);
                 *cursor += text.chars().count();
             }
-            PromptKind::Choice { selected, .. } => {
+            PromptKind::Choice { selected, .. } | PromptKind::Pick { selected, .. } => {
                 self.filter.push_str(&text);
                 *selected = 0;
             }
-            PromptKind::Pick { .. } => todo!(),
             PromptKind::Confirm => (),
         }
     }
 
     pub(crate) fn height(&self) -> u16 {
         let choices = match &self.kind {
-            PromptKind::Choice { options, .. } => matching(options, &self.filter).len(),
+            PromptKind::Choice { options, .. } | PromptKind::Pick { options, .. } => {
+                matching(options, &self.filter, &self.keys)
+                    .len()
+                    .max(if self.tag == "palette" { 3 } else { 1 })
+            }
             _ => 0,
         };
         u16::try_from(choices + 3).unwrap_or(u16::MAX)
@@ -189,6 +211,7 @@ pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
     if key.code == KeyCode::Esc {
         return Some(Answer::Cancelled);
     }
+    let is_pick = matches!(prompt.kind, PromptKind::Pick { .. });
     match &mut prompt.kind {
         PromptKind::Line { text, cursor } => {
             let len = text.chars().count();
@@ -218,7 +241,7 @@ pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
                 _ => (),
             }
         }
-        PromptKind::Pick { .. } => todo!(),
+
         PromptKind::Confirm => {
             return match key.code {
                 KeyCode::Char('y' | 'Y') => Some(Answer::Yes),
@@ -226,20 +249,49 @@ pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
                 _ => None,
             };
         }
-        PromptKind::Choice { options, selected } => {
-            let visible = matching(options, &prompt.filter);
+        PromptKind::Pick { picked, .. } if key.code == KeyCode::Enter => {
+            return Some(Answer::Picked(
+                picked
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &mark)| mark.then_some(i))
+                    .collect(),
+            ));
+        }
+        PromptKind::Pick {
+            options,
+            selected,
+            picked,
+        } if key.code == KeyCode::Char(' ') => {
+            let visible = matching(options, &prompt.filter, &prompt.keys);
+            let index = *visible.get(*selected)?;
+            let mark = picked.get_mut(index)?;
+            *mark = !*mark;
+        }
+        PromptKind::Choice { options, selected }
+        | PromptKind::Pick {
+            options, selected, ..
+        } => {
+            let visible = matching(options, &prompt.filter, &prompt.keys);
             let last = visible.len().saturating_sub(1);
             match key.code {
-                KeyCode::Char('k') if prompt.keys.is_empty() && prompt.filter.is_empty() => {
+                KeyCode::Char('k')
+                    if prompt.tag != "palette" && !is_pick && prompt.filter.is_empty() =>
+                {
                     *selected = selected.saturating_sub(1)
                 }
                 KeyCode::Up => *selected = selected.saturating_sub(1),
-                KeyCode::Char('j') if prompt.keys.is_empty() && prompt.filter.is_empty() => {
+                KeyCode::Char('j')
+                    if prompt.tag != "palette" && !is_pick && prompt.filter.is_empty() =>
+                {
                     *selected = selected.saturating_add(1).min(last)
                 }
                 KeyCode::Down => *selected = selected.saturating_add(1).min(last),
                 KeyCode::Home => *selected = 0,
                 KeyCode::End => *selected = last,
+                KeyCode::Backspace if prompt.filter.is_empty() && prompt.tag == "palette" => {
+                    return Some(Answer::Cancelled);
+                }
                 KeyCode::Backspace => {
                     prompt.filter.pop();
                     *selected = 0;
@@ -258,46 +310,138 @@ pub fn handle_key(prompt: &mut Prompt, key: KeyEvent) -> Option<Answer> {
     None
 }
 
-fn matching(options: &[String], filter: &str) -> Vec<usize> {
+fn matching(options: &[String], filter: &str, keys: &[&str]) -> Vec<usize> {
     let needle = filter.to_lowercase();
     options
         .iter()
         .enumerate()
-        .filter(|(_, o)| o.to_lowercase().contains(&needle))
+        .filter(|(i, option)| {
+            let text = option.to_lowercase();
+            if keys.is_empty() {
+                return text.contains(&needle);
+            }
+            needle.split_whitespace().all(|word| {
+                text.contains(word)
+                    || keys.get(*i).is_some_and(|keys| {
+                        keys.split_whitespace()
+                            .any(|key| key.eq_ignore_ascii_case(word))
+                    })
+            })
+        })
         .map(|(i, _)| i)
         .collect()
 }
 
-/// Draw the composer directly above the hint row, keeping the cursor and selection visible.
+// With fewer than six rows the borders would take room needed for the choices and input.
+const PANEL_HEIGHT: u16 = 6;
+
+fn command_content(area: Rect) -> Rect {
+    if area.height >= PANEL_HEIGHT {
+        Panel::inner(area)
+    } else {
+        let heading = u16::from(area.height >= 3);
+        Rect::new(area.x, area.y + heading, area.width, area.height - heading)
+    }
+}
+
+/// Whether the command list can show the selection mark and label above the filter.
+pub(crate) fn can_run_command(area: Rect) -> bool {
+    let content = command_content(area);
+    content.height >= 2 && content.width >= 3
+}
+
+/// Draw the docked composer, keeping its cursor and selection visible.
 pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
+    let commands = prompt.tag == "palette";
     let visible = match &prompt.kind {
-        PromptKind::Choice { options, .. } => matching(options, &prompt.filter),
+        PromptKind::Choice { options, .. } | PromptKind::Pick { options, .. } => {
+            matching(options, &prompt.filter, &prompt.keys)
+        }
         _ => vec![],
     };
-    let height = prompt.height().min(area.height);
-    let panel = Rect::new(area.x, area.bottom() - height, area.width, height);
-    frame.render_widget(Clear, panel);
-    let block = theme.composer(&prompt.title);
-    let inner = block.inner(panel);
-    frame.render_widget(block, panel);
+    let count = commands.then(|| format!("{} of {}", visible.len(), prompt.keys.len()));
+
+    let keys = if commands {
+        if theme.ascii {
+            "enter run | up/down choose | esc close"
+        } else {
+            "enter run · ↑/↓ choose · esc close"
+        }
+    } else if matches!(prompt.kind, PromptKind::Confirm) {
+        if theme.ascii {
+            "y yes | enter/n no | esc cancel"
+        } else {
+            "y yes · enter/n no · esc cancel"
+        }
+    } else if theme.ascii {
+        "enter accept | esc cancel"
+    } else {
+        "enter accept · esc cancel"
+    };
+    let inner = if commands && area.height < PANEL_HEIGHT {
+        if area.height >= 3 {
+            frame.render_widget(theme.heading(&prompt.title, count, true), area);
+        }
+        command_content(area)
+    } else {
+        let mut panel = Panel::new(&prompt.title, count, true);
+        panel.bottom = Some(Line::styled(keys, theme.dim()).right_aligned());
+        panel.draw(theme, frame, area)
+    };
     if inner.is_empty() {
         return;
     }
     let count = usize::from(inner.height.saturating_sub(1));
     let (text, cursor) = match &prompt.kind {
-        PromptKind::Pick { .. } => todo!(),
         PromptKind::Confirm => ("[y] yes   [n/Enter] no", None),
         PromptKind::Line { text, cursor } => (text.as_str(), Some(*cursor)),
-        PromptKind::Choice { options, selected } => {
+        PromptKind::Choice { options, selected }
+        | PromptKind::Pick {
+            options, selected, ..
+        } => {
+            if visible.is_empty() && count > 0 {
+                frame.render_widget(
+                    Line::styled(
+                        if commands {
+                            "no command matches"
+                        } else {
+                            "no matches"
+                        },
+                        theme.dim(),
+                    ),
+                    inner,
+                );
+            }
             let start = (selected + 1).saturating_sub(count);
             for (y, &i) in visible.iter().skip(start).take(count).enumerate() {
                 let row = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
-                let key = prompt.keys.get(i).copied().unwrap_or("");
-                let line = theme.row(start + y == *selected, Line::from(options[i].as_str()));
+                // On narrow screens keep space for the mark and the action name before aliases.
+                let key = prompt
+                    .keys
+                    .get(i)
+                    .copied()
+                    .filter(|key| {
+                        usize::from(row.width) >= 3 + options[i].width().min(8) + key.width()
+                    })
+                    .unwrap_or("");
+                let mut text = Line::default();
+                if let PromptKind::Pick { picked, .. } = &prompt.kind {
+                    text.push_span(if picked.get(i) == Some(&true) {
+                        "[x] "
+                    } else {
+                        "[ ] "
+                    });
+                }
+                text.push_span(options[i].as_str());
+                let line = theme.row(start + y == *selected, text);
                 frame.render_widget(
                     line,
                     Rect {
-                        width: row.width.saturating_sub((key.len() + 1) as u16),
+                        width: row.width.saturating_sub(if key.is_empty() {
+                            0
+                        } else {
+                            key.len() as u16 + 1
+                        }),
                         ..row
                     },
                 );
@@ -307,7 +451,14 @@ pub fn draw(prompt: &Prompt, theme: &Theme, frame: &mut Frame, area: Rect) {
         }
     };
     let row = Rect::new(inner.x, inner.bottom() - 1, inner.width, 1);
-    frame.render_widget(Line::from(theme.mark(true)), row);
+    frame.render_widget(
+        if commands {
+            Line::from(": ")
+        } else {
+            Line::from(theme.mark(true))
+        },
+        row,
+    );
     let input = Rect::new(row.x + 2, row.y, row.width.saturating_sub(2), 1);
     if input.is_empty() {
         return;
@@ -362,6 +513,28 @@ mod tests {
         assert_eq!(
             key(&mut line, KeyCode::Enter),
             Some(Answer::Text("二".into()))
+        );
+    }
+
+    #[test]
+    fn pick_retains_filtered_selections_in_original_order() {
+        let mut prompt = Prompt::pick(
+            ViewId::Item,
+            "needs",
+            "needs",
+            vec!["Alpha".into(), "Beta".into(), "Kappa".into()],
+            vec![false, true],
+        );
+        key(&mut prompt, KeyCode::Char('k'));
+        key(&mut prompt, KeyCode::Char(' '));
+        key(&mut prompt, KeyCode::Backspace);
+        prompt.paste("ALP");
+        key(&mut prompt, KeyCode::Char(' '));
+        prompt.paste("missing");
+        key(&mut prompt, KeyCode::Char(' '));
+        assert_eq!(
+            key(&mut prompt, KeyCode::Enter),
+            Some(Answer::Picked(vec![0, 1, 2]))
         );
     }
 }

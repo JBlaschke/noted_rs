@@ -8,9 +8,9 @@ expression: "render_to_string(&state, 40, 12)"
 │     ○ Read the "Slurm ac… ▱▱▱▱▱ 0/1  │
 │                                      │
 │                                      │
+│                                      │
 ╰──────────────────────────────────────╯
-╭Title─────────────────────────────────╮
-│› old                                 │
-╰──────────────────────────────────────╯
-enter accept · esc cancel
+╭ Title ───────────────────────────────╮
+│ › old                                │
+╰─────────────enter accept · esc cancel╯
 noted  Cluster notes  Tree

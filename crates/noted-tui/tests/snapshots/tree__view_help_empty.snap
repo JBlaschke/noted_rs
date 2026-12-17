@@ -4,23 +4,23 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
 ╭ Help: Tree ────────────────────────────────────╮
 │   Up/Down: scroll                              │
-│   j Down: move down                            │
-│   k Up: move up                                │
-│   g Home: first row                            │
-│   G End: last row                              │
-│   h Left: collapse, or go to the parent        │
-│   l Right: expand                              │
-│   Enter: open                                  │
-│   a: add a note after this one                 │
-│   A: add a note below this one                 │
-│   t: add a todo (asks for a workflow)          │
-│   r: rename                                    │
-│   e: edit body                                 │
-│   E: edit in $EDITOR                           │
-│   Space: tick the stage, or the next open      │
-│   stage                                        │
+│     j Down: move down                          │
+│       k Up: move up                            │
+│     g Home: first row                          │
+│      G End: last row                           │
+│     h Left: collapse, or go to the parent      │
+│    l Right: expand                             │
+│      Enter: open                               │
+│          a: add a note after this one          │
+│          A: add a note below this one          │
+│          t: add a todo (asks for a workflow)   │
+│          T: add a todo below this one          │
+│          c: cancel or reopen the todo          │
+│          r: rename                             │
+│          e: edit body                          │
+│          E: edit in $EDITOR                    │
 ╰────────────────────────────────────────────────╯
-down scroll · esc back · Ctrl-P commands · ? help
+down scroll · esc back · : commands · ? help
 noted  Empty  Help
 
 0:0..2 Cyan/Reset NONE "╭"
@@ -34,88 +34,103 @@ noted  Empty  Help
 2:0..1 Cyan/Reset NONE "│"
 2:1..2 Reset/Reset NONE ""
 2:2..4 Cyan/Reset NONE ""
-2:4..49 Reset/Reset NONE "j Down: move down"
+2:4..14 Reset/Reset DIM "  j Down:"
+2:14..49 Reset/Reset NONE "move down"
 2:49..50 Cyan/Reset NONE "│"
 3:0..1 Cyan/Reset NONE "│"
 3:1..2 Reset/Reset NONE ""
 3:2..4 Cyan/Reset NONE ""
-3:4..49 Reset/Reset NONE "k Up: move up"
+3:4..14 Reset/Reset DIM "    k Up:"
+3:14..49 Reset/Reset NONE "move up"
 3:49..50 Cyan/Reset NONE "│"
 4:0..1 Cyan/Reset NONE "│"
 4:1..2 Reset/Reset NONE ""
 4:2..4 Cyan/Reset NONE ""
-4:4..49 Reset/Reset NONE "g Home: first row"
+4:4..14 Reset/Reset DIM "  g Home:"
+4:14..49 Reset/Reset NONE "first row"
 4:49..50 Cyan/Reset NONE "│"
 5:0..1 Cyan/Reset NONE "│"
 5:1..2 Reset/Reset NONE ""
 5:2..4 Cyan/Reset NONE ""
-5:4..49 Reset/Reset NONE "G End: last row"
+5:4..14 Reset/Reset DIM "   G End:"
+5:14..49 Reset/Reset NONE "last row"
 5:49..50 Cyan/Reset NONE "│"
 6:0..1 Cyan/Reset NONE "│"
 6:1..2 Reset/Reset NONE ""
 6:2..4 Cyan/Reset NONE ""
-6:4..49 Reset/Reset NONE "h Left: collapse, or go to the parent"
+6:4..14 Reset/Reset DIM "  h Left:"
+6:14..49 Reset/Reset NONE "collapse, or go to the parent"
 6:49..50 Cyan/Reset NONE "│"
 7:0..1 Cyan/Reset NONE "│"
 7:1..2 Reset/Reset NONE ""
 7:2..4 Cyan/Reset NONE ""
-7:4..49 Reset/Reset NONE "l Right: expand"
+7:4..14 Reset/Reset DIM " l Right:"
+7:14..49 Reset/Reset NONE "expand"
 7:49..50 Cyan/Reset NONE "│"
 8:0..1 Cyan/Reset NONE "│"
 8:1..2 Reset/Reset NONE ""
 8:2..4 Cyan/Reset NONE ""
-8:4..49 Reset/Reset NONE "Enter: open"
+8:4..14 Reset/Reset DIM "   Enter:"
+8:14..49 Reset/Reset NONE "open"
 8:49..50 Cyan/Reset NONE "│"
 9:0..1 Cyan/Reset NONE "│"
 9:1..2 Reset/Reset NONE ""
 9:2..4 Cyan/Reset NONE ""
-9:4..49 Reset/Reset NONE "a: add a note after this one"
+9:4..14 Reset/Reset DIM "       a:"
+9:14..49 Reset/Reset NONE "add a note after this one"
 9:49..50 Cyan/Reset NONE "│"
 10:0..1 Cyan/Reset NONE "│"
 10:1..2 Reset/Reset NONE ""
 10:2..4 Cyan/Reset NONE ""
-10:4..49 Reset/Reset NONE "A: add a note below this one"
+10:4..14 Reset/Reset DIM "       A:"
+10:14..49 Reset/Reset NONE "add a note below this one"
 10:49..50 Cyan/Reset NONE "│"
 11:0..1 Cyan/Reset NONE "│"
 11:1..2 Reset/Reset NONE ""
 11:2..4 Cyan/Reset NONE ""
-11:4..49 Reset/Reset NONE "t: add a todo (asks for a workflow)"
+11:4..14 Reset/Reset DIM "       t:"
+11:14..49 Reset/Reset NONE "add a todo (asks for a workflow)"
 11:49..50 Cyan/Reset NONE "│"
 12:0..1 Cyan/Reset NONE "│"
 12:1..2 Reset/Reset NONE ""
 12:2..4 Cyan/Reset NONE ""
-12:4..49 Reset/Reset NONE "r: rename"
+12:4..14 Reset/Reset DIM "       T:"
+12:14..49 Reset/Reset NONE "add a todo below this one"
 12:49..50 Cyan/Reset NONE "│"
 13:0..1 Cyan/Reset NONE "│"
 13:1..2 Reset/Reset NONE ""
 13:2..4 Cyan/Reset NONE ""
-13:4..49 Reset/Reset NONE "e: edit body"
+13:4..14 Reset/Reset DIM "       c:"
+13:14..49 Reset/Reset NONE "cancel or reopen the todo"
 13:49..50 Cyan/Reset NONE "│"
 14:0..1 Cyan/Reset NONE "│"
 14:1..2 Reset/Reset NONE ""
 14:2..4 Cyan/Reset NONE ""
-14:4..49 Reset/Reset NONE "E: edit in $EDITOR"
+14:4..14 Reset/Reset DIM "       r:"
+14:14..49 Reset/Reset NONE "rename"
 14:49..50 Cyan/Reset NONE "│"
 15:0..1 Cyan/Reset NONE "│"
 15:1..2 Reset/Reset NONE ""
 15:2..4 Cyan/Reset NONE ""
-15:4..49 Reset/Reset NONE "Space: tick the stage, or the next open"
+15:4..14 Reset/Reset DIM "       e:"
+15:14..49 Reset/Reset NONE "edit body"
 15:49..50 Cyan/Reset NONE "│"
 16:0..1 Cyan/Reset NONE "│"
 16:1..2 Reset/Reset NONE ""
 16:2..4 Cyan/Reset NONE ""
-16:4..49 Reset/Reset NONE "stage"
+16:4..14 Reset/Reset DIM "       E:"
+16:14..49 Reset/Reset NONE "edit in $EDITOR"
 16:49..50 Cyan/Reset NONE "│"
 17:0..50 Cyan/Reset NONE "╰────────────────────────────────────────────────╯"
 18:0..4 Reset/Reset NONE "down"
 18:4..14 Reset/Reset DIM " scroll ·"
 18:14..17 Reset/Reset NONE "esc"
 18:17..25 Reset/Reset DIM " back ·"
-18:25..31 Reset/Reset NONE "Ctrl-P"
-18:31..43 Reset/Reset DIM " commands ·"
-18:43..44 Reset/Reset NONE "?"
-18:44..49 Reset/Reset DIM " help"
-18:49..50 Reset/Reset NONE ""
+18:25..26 Reset/Reset NONE ":"
+18:26..38 Reset/Reset DIM " commands ·"
+18:38..39 Reset/Reset NONE "?"
+18:39..44 Reset/Reset DIM " help"
+18:44..50 Reset/Reset NONE ""
 19:0..5 Cyan/Reset BOLD "noted"
 19:5..12 Reset/Reset DIM "  Empty"
 19:12..50 Reset/Reset NONE "  Help"

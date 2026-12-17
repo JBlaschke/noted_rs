@@ -197,10 +197,18 @@ fn palette_replays_view_keys_and_the_editor_owns_input() {
     use noted_tui::{app::render_to_string, keymap};
     let (mut state, store, _dir) = common::fixture("store-basic");
     let id = state.shared.index.roots()[0];
+    drive(
+        &mut state,
+        &store,
+        [Msg::Resize {
+            width: 50,
+            height: 15,
+        }],
+    );
     for (view, filter, direct) in [
         (ViewId::Tree, "rename", 'r'),
-        (ViewId::Todos, "filter by tag", '#'),
-        (ViewId::Item, "edit item tags", '#'),
+        (ViewId::Todos, "filter by label", '#'),
+        (ViewId::Item, "edit labels", '#'),
     ] {
         let dest = if view == ViewId::Item {
             Msg::OpenItem(id)
@@ -210,10 +218,14 @@ fn palette_replays_view_keys_and_the_editor_owns_input() {
         drive(&mut state, &store, [dest]);
         let mut expected = state.clone();
         drive(&mut expected, &store, [key(KeyCode::Char(direct))]);
-        let actions: Vec<_> = keymap::available(&state)
+        let actions: Vec<_> = noted_tui::app::available(&state)
             .into_iter()
-            .map(|(b, k)| {
-                assert!(keymap::press(k).is_some());
+            .map(|b| {
+                assert!(
+                    b.keys
+                        .split_whitespace()
+                        .all(|k| keymap::press(k).is_some())
+                );
                 b.help
             })
             .collect();
@@ -245,6 +257,7 @@ fn palette_replays_view_keys_and_the_editor_owns_input() {
         assert_eq!(state.view, ViewId::Editor);
         for msg in [
             key(KeyCode::Char('q')),
+            key(KeyCode::Char(':')),
             key(KeyCode::Char('/')),
             key(KeyCode::Char('1')),
             Msg::Key(keymap::press("Ctrl-P").unwrap()),
@@ -437,7 +450,7 @@ fn view_hints_are_bound_and_survive_messages() {
             assert!(hint.ends_with(if view == ViewId::Search {
                 "Ctrl-P commands · F1 help"
             } else {
-                "Ctrl-P commands · ? help"
+                ": commands · ? help"
             }));
             for entry in hint.split(" · ") {
                 let (shown, _) = entry.split_once(' ').unwrap();
@@ -511,10 +524,19 @@ fn skeleton_views_offer_their_bound_actions_and_draw_without_effects() {
             let bound = keymap::bindings_for(view)
                 .iter()
                 .any(|b| b.action == action && matches!(b.scope, Scope::Views(_)));
-            assert_eq!(offers(&state, action), bound, "{view:?}: {action:?}");
+            let offered = offers(&state, action);
+            assert!(!offered || bound, "{view:?}: {action:?}");
+            assert_eq!(
+                app::available(&state)
+                    .iter()
+                    .any(|b| matches!(b.scope, Scope::Views(_)) && b.action == action),
+                offered,
+                "{view:?}: {action:?}"
+            );
         }
         let legacy: Vec<_> = keymap::available(&state)
             .into_iter()
+            .filter(|(b, _)| b.action != Action::Palette)
             .map(|(binding, _)| binding)
             .collect();
         assert_eq!(app::available(&state), legacy);
@@ -788,4 +810,297 @@ fn narrow_editor_switch_keeps_the_insertion_point() {
     assert_eq!(render_to_string(&state, 40, 12), text);
     drive(&mut state, &store, [key(KeyCode::Char('!'))]);
     assert!(unsaved_text(&state.editor).unwrap().starts_with("ab!cd"));
+}
+
+#[test]
+fn command_filter_chooses_the_first_match_and_keeps_the_row_on_screen() {
+    use noted_tui::app::{available, render_to_string};
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    let all = available(&state);
+    let count = all.len();
+    let last = all.last().unwrap();
+    drive(
+        &mut state,
+        &store,
+        [key(KeyCode::Char(':')), key(KeyCode::End)],
+    );
+    let frame = render_to_string(&state, 80, 24);
+    assert!(frame.lines().next().unwrap().contains("Tree"));
+    assert!(frame.lines().last().unwrap().contains("noted"));
+    assert!(
+        frame.contains(&format!("Commands {count} of {count}"))
+            && frame.contains(&format!("› {}", last.help))
+    );
+    drive(&mut state, &store, [Msg::Paste("rOw   hOmE".into())]);
+    let frame = render_to_string(&state, 80, 24);
+    assert!(frame.contains(&format!("Commands 1 of {count}")) && frame.contains("› first row"));
+    drive(&mut state, &store, [key(KeyCode::Char('!'))]);
+    assert!(render_to_string(&state, 80, 24).contains("no command matches"));
+    drive(
+        &mut state,
+        &store,
+        [
+            key(KeyCode::Esc),
+            key(KeyCode::Char(':')),
+            key(KeyCode::Backspace),
+        ],
+    );
+    assert!(state.prompt.is_none());
+    for (code, dest) in [('3', ViewId::Board), ('4', ViewId::Workflows)] {
+        drive(&mut state, &store, [key(KeyCode::Char(code))]);
+        assert_eq!(state.view, dest);
+    }
+}
+
+#[test]
+fn child_todo_and_cancel_use_the_observed_tree_selection() {
+    use noted_tui::{app::available, keymap::Action, update};
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    let root = state.shared.index.roots()[0];
+    assert!(
+        !available(&state)
+            .iter()
+            .any(|b| b.action == Action::CancelReopen)
+    );
+    drive(
+        &mut state,
+        &store,
+        [
+            key(KeyCode::Char('T')),
+            key(KeyCode::Enter),
+            Msg::Paste("Child todo".into()),
+            key(KeyCode::Enter),
+        ],
+    );
+    let child = state
+        .shared
+        .index
+        .entries()
+        .into_iter()
+        .find(|e| e.title == "Child todo")
+        .unwrap();
+    assert_eq!(child.parent, Some(root));
+    assert!(child.todo.is_some());
+    let (id, hash) = (child.id, child.hash);
+    assert!(
+        available(&state)
+            .iter()
+            .any(|b| b.action == Action::CancelReopen)
+    );
+    let seq = store.head_seq();
+    assert!(update(&mut state, key(KeyCode::Char('c'))).is_empty());
+    assert!(update(&mut state, key(KeyCode::Char('n'))).is_empty());
+    assert!(state.prompt.is_none());
+    assert_eq!(store.head_seq(), seq);
+    assert!(update(&mut state, key(KeyCode::Char('c'))).is_empty());
+    // Another writer cancels the todo while the original confirmation is on screen.
+    ops::set_cancelled(&store, &id, true, Expect::Hash(hash), "other").unwrap();
+    drive(
+        &mut state,
+        &store,
+        [Msg::Reloaded(Box::new(snapshot(&store).unwrap()))],
+    );
+    let effects = update(&mut state, key(KeyCode::Char('y')));
+    assert!(
+        matches!(effects.as_slice(), [Effect::Op { owner: ViewId::Tree, request }] if **request == OpRequest::SetCancelled { id, expect: Expect::Hash(hash), cancelled: true })
+    );
+    let current = state.shared.index.get(&id).unwrap().hash;
+    assert_ne!(hash, current);
+    assert!(update(&mut state, key(KeyCode::Char('c'))).is_empty());
+    assert!(state.prompt.as_ref().unwrap().title.starts_with("reopen "));
+    let effects = update(&mut state, key(KeyCode::Char('y')));
+    assert!(
+        matches!(effects.as_slice(), [Effect::Op { owner: ViewId::Tree, request }] if **request == OpRequest::SetCancelled { id, expect: Expect::Hash(current), cancelled: false })
+    );
+}
+
+#[test]
+fn loaded_editor_takes_colon_and_ctrl_p_as_editing_keys() {
+    use noted_tui::{keymap, views::editor::unsaved_text};
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    let id = state.shared.index.roots()[0];
+    let hash = state.shared.index.get(&id).unwrap().hash;
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::OpenEditor(id, hash),
+            Msg::Paste("one\ntwo".into()),
+            Msg::Key(keymap::press("Ctrl-P").unwrap()),
+            key(KeyCode::Char(':')),
+        ],
+    );
+    assert!(state.prompt.is_none());
+    assert_eq!(state.view, ViewId::Editor);
+    let body = unsaved_text(&state.editor).unwrap();
+    assert!(body.starts_with("one:\ntwo"), "{body:?}");
+}
+
+#[test]
+fn docked_commands_leave_room_for_the_notice_and_status() {
+    use noted_tui::app::{Message, body_area, render_to_string};
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Resize {
+                width: 40,
+                height: 12,
+            },
+            key(KeyCode::Char(':')),
+        ],
+    );
+    state.shared.message = Some(Message::notice("wrapped ".repeat(20)));
+    let screen = render_to_string(&state, 40, 12);
+    assert_eq!(body_area(&state).height, 5);
+    assert!(screen.lines().nth(5).unwrap().contains("wrapped"));
+    assert!(screen.lines().nth(6).unwrap().contains("Commands"));
+    for (row, action) in screen
+        .lines()
+        .skip(7)
+        .zip(["move down", "move up", "first row"])
+    {
+        assert!(row.contains(action), "{screen}");
+    }
+    assert!(
+        screen
+            .lines()
+            .nth(10)
+            .unwrap()
+            .trim_start()
+            .starts_with(':')
+    );
+    assert!(screen.lines().last().unwrap().contains("Cluster board"));
+}
+
+#[test]
+fn parent_choice_filters_by_a_literal_case_insensitive_substring() {
+    use noted_tui::app::render_to_string;
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    for (filter, matches) in [("disk Order", false), ("DER sPaRe", true)] {
+        drive(
+            &mut state,
+            &store,
+            [key(KeyCode::Char('m')), Msg::Paste(filter.into())],
+        );
+        let frame = render_to_string(&state, 80, 24);
+        let (_, prompt) = frame.split_once("new parent").unwrap();
+        assert!(prompt.contains(filter));
+        assert_eq!(prompt.contains("Order spare disks"), matches);
+        assert_eq!(prompt.contains("no matches"), !matches);
+        if !matches {
+            assert!(noted_tui::update(&mut state, key(KeyCode::Enter)).is_empty());
+            assert!(state.prompt.is_some());
+        }
+        drive(&mut state, &store, [key(KeyCode::Esc)]);
+    }
+}
+
+#[test]
+fn commands_replay_only_a_visible_selection_across_live_resizes() {
+    use noted_tui::app::render_to_string;
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    let resize = |width, height| Msg::Resize { width, height };
+    drive(
+        &mut state,
+        &store,
+        [
+            resize(80, 24),
+            key(KeyCode::Char(':')),
+            Msg::Paste("quit".into()),
+        ],
+    );
+    for (width, height) in [(40, 5), (40, 7), (2, 12), (0, 0)] {
+        drive(
+            &mut state,
+            &store,
+            [resize(width, height), key(KeyCode::Enter)],
+        );
+        assert!(!state.quit && state.prompt.is_some(), "{width}×{height}");
+    }
+    for height in [8, 9, 12] {
+        drive(&mut state, &store, [resize(40, height)]);
+        let frame = render_to_string(&state, 40, height);
+        assert!(
+            frame.contains("› quit") && frame.contains(": quit"),
+            "{frame}"
+        );
+        let mut shown = state.clone();
+        drive(&mut shown, &store, [key(KeyCode::Enter)]);
+        assert!(shown.quit && shown.prompt.is_none());
+    }
+}
+
+#[test]
+fn sync_offers_only_pages_that_can_scroll_and_replays_the_same_distance() {
+    use noted_tui::{
+        app::{available, render_to_string},
+        keymap::Action,
+    };
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    let frame = |s: &State| render_to_string(s, 40, 12);
+    let offers = |s: &State, action| available(s).iter().any(|b| b.action == action);
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Resize {
+                width: 40,
+                height: 12,
+            },
+            Msg::Go(ViewId::Sync),
+        ],
+    );
+    assert!(!offers(&state, Action::PageUp) && !offers(&state, Action::PageDown));
+    let empty = frame(&state);
+    drive(
+        &mut state,
+        &store,
+        [key(KeyCode::PageDown), key(KeyCode::PageUp)],
+    );
+    assert_eq!(frame(&state), empty);
+    drive(
+        &mut state,
+        &store,
+        [
+            key(KeyCode::Char(':')),
+            Msg::Paste("page".into()),
+            key(KeyCode::Enter),
+        ],
+    );
+    assert!(frame(&state).contains("no command matches"));
+    drive(&mut state, &store, [key(KeyCode::Esc)]);
+
+    let mut status = noted_sync::status(&store).unwrap();
+    status.remote = Some("https://notes.example".into());
+    status.pending = (0..18)
+        .map(|i| noted_core::DocPath::workflow(&format!("flow-{i}")).unwrap())
+        .collect();
+    drive(&mut state, &store, [Msg::SyncStatus(Box::new(Ok(status)))]);
+    assert!(!offers(&state, Action::PageUp) && offers(&state, Action::PageDown));
+    for (name, code) in [
+        ("next page", KeyCode::PageDown),
+        ("previous page", KeyCode::PageUp),
+    ] {
+        let before = frame(&state);
+        let mut direct = state.clone();
+        drive(&mut direct, &store, [key(code)]);
+        drive(
+            &mut state,
+            &store,
+            [
+                key(KeyCode::Char(':')),
+                Msg::Paste(name.into()),
+                key(KeyCode::Enter),
+            ],
+        );
+        assert!(state.prompt.is_none());
+        assert_eq!(frame(&state), frame(&direct));
+        assert_ne!(frame(&state), before);
+    }
+    for _ in 0..5 {
+        drive(&mut state, &store, [key(KeyCode::PageDown)]);
+    }
+    assert!(offers(&state, Action::PageUp) && !offers(&state, Action::PageDown));
 }

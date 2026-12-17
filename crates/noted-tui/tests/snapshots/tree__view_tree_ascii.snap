@@ -30,7 +30,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
  |                                                ||                                              |
  |                                                ||                                              |
  +------------------------------------------------++----------------------------------------------+
- a add | t todo | e edit | space tick | / search | Ctrl-P commands | ? help
+ a add | t todo | T child todo | e edit | space tick | : commands | ? help
  noted  Cluster notes  Tree
 
 0:0..1 Reset/Reset NONE ""
@@ -325,17 +325,17 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 28:2..9 Reset/Reset DIM " add |"
 28:9..10 Reset/Reset NONE "t"
 28:10..18 Reset/Reset DIM " todo |"
-28:18..19 Reset/Reset NONE "e"
-28:19..27 Reset/Reset DIM " edit |"
-28:27..32 Reset/Reset NONE "space"
-28:32..40 Reset/Reset DIM " tick |"
-28:40..41 Reset/Reset NONE "/"
-28:41..51 Reset/Reset DIM " search |"
-28:51..57 Reset/Reset NONE "Ctrl-P"
-28:57..69 Reset/Reset DIM " commands |"
-28:69..70 Reset/Reset NONE "?"
-28:70..75 Reset/Reset DIM " help"
-28:75..100 Reset/Reset NONE ""
+28:18..19 Reset/Reset NONE "T"
+28:19..33 Reset/Reset DIM " child todo |"
+28:33..34 Reset/Reset NONE "e"
+28:34..42 Reset/Reset DIM " edit |"
+28:42..47 Reset/Reset NONE "space"
+28:47..55 Reset/Reset DIM " tick |"
+28:55..56 Reset/Reset NONE ":"
+28:56..68 Reset/Reset DIM " commands |"
+28:68..69 Reset/Reset NONE "?"
+28:69..74 Reset/Reset DIM " help"
+28:74..100 Reset/Reset NONE ""
 29:0..1 Reset/Reset NONE ""
 29:1..6 Cyan/Reset BOLD "noted"
 29:6..21 Reset/Reset DIM "  Cluster notes"

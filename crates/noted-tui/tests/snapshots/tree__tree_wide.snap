@@ -30,5 +30,5 @@ expression: wide
  │                                                ││                                              │
  │                                                ││                                              │
  ╰────────────────────────────────────────────────╯╰──────────────────────────────────────────────╯
- a add · t todo · e edit · space tick · / search · Ctrl-P commands · ? help
+ a add · t todo · T child todo · e edit · space tick · : commands · ? help
  noted  Cluster notes  Tree

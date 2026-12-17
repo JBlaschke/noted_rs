@@ -20,7 +20,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 │                                                │
 │                                                │
 ╰────────────────────────────────────────────────╯
-u sync · esc back · Ctrl-P commands · ? help
+u sync · esc back · : commands · ? help
 noted  Cluster notes  Sync             ↑ 1 pending
 
 0:0..2 Cyan/Reset NONE "╭"
@@ -98,11 +98,11 @@ noted  Cluster notes  Sync             ↑ 1 pending
 18:1..9 Reset/Reset DIM " sync ·"
 18:9..12 Reset/Reset NONE "esc"
 18:12..20 Reset/Reset DIM " back ·"
-18:20..26 Reset/Reset NONE "Ctrl-P"
-18:26..38 Reset/Reset DIM " commands ·"
-18:38..39 Reset/Reset NONE "?"
-18:39..44 Reset/Reset DIM " help"
-18:44..50 Reset/Reset NONE ""
+18:20..21 Reset/Reset NONE ":"
+18:21..33 Reset/Reset DIM " commands ·"
+18:33..34 Reset/Reset NONE "?"
+18:34..39 Reset/Reset DIM " help"
+18:39..50 Reset/Reset NONE ""
 19:0..5 Cyan/Reset BOLD "noted"
 19:5..20 Reset/Reset DIM "  Cluster notes"
 19:20..50 Reset/Reset NONE "  Sync             ↑ 1 pending"

@@ -7,10 +7,10 @@ expression: "render_to_string(&state, 40, 12)"
 │   ▸ • Reading list                   │
 │     ○ Read the "Slurm ac… ▱▱▱▱▱ 0/1  │
 ╰──────────────────────────────────────╯
-╭Command palette───────────────────────╮
-│› move down                          j│
-│  move up                            k│
-│  first row                          g│
-│›                                     │
-╰──────────────────────────────────────╯
+╭ Commands 26 of 26 ───────────────────╮
+│ › move down                   j Down │
+│   move up                       k Up │
+│   first row                   g Home │
+│ :                                    │
+╰────enter run · ↑/↓ choose · esc close╯
 noted  Cluster notes  Tree

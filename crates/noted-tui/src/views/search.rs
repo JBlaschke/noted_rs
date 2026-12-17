@@ -146,12 +146,14 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     );
     if !input.is_empty() {
         let scroll = search.query.visual_scroll(usize::from(input.width - 1));
-        let column = search.query.visual_cursor().saturating_sub(scroll) as u16;
         frame.render_widget(
             Paragraph::new(search.query.value()).scroll((0, scroll as u16)),
             input,
         );
-        frame.set_cursor_position((input.x + column, input.y));
+        if state.prompt.is_none() {
+            let column = search.query.visual_cursor().saturating_sub(scroll) as u16;
+            frame.set_cursor_position((input.x + column, input.y));
+        }
     }
 
     if search.hits.is_empty() {
@@ -239,7 +241,11 @@ fn result_row(
 }
 
 /// Whether this view binds the action.
-pub fn offers(_state: &State, action: crate::keymap::Action) -> bool {
-    // v1.1 adapter: WP-111b replaces this body.
-    crate::keymap::BINDINGS.iter().any(|binding| binding.action == action && matches!(binding.scope, crate::keymap::Scope::Views(views) if views.contains(&ViewId::Search)))
+pub fn offers(state: &State, action: Action) -> bool {
+    match action {
+        Action::ViewHelp => true,
+        Action::Open => state.search.selected_row().is_some(),
+        Action::Up | Action::Down | Action::First | Action::Last => !state.search.hits.is_empty(),
+        _ => false,
+    }
 }

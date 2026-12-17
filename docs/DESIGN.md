@@ -4306,7 +4306,10 @@ reference.
     on an empty input, close it. With no match the list says `no command matches`, dim.
   * The section is at most half of the body high and shows at least three rows of actions; it
     scrolls to keep the chosen row in view. The panels above get the rest of the height;
-    nothing is drawn over a panel.
+    nothing is drawn over a panel. With fewer than six rows for Commands, it omits the border
+    so the options and filter keep their rows. With two rows it shows just the selection and
+    filter. If the selection cannot be shown, Enter does nothing; resizing keeps the filter,
+    selection and focus. The five-row view and archive error reader keep their space.
   * The list is built from the keymap, so it cannot name an action that a key does not have,
     and every action of the view can be found in it.
 * **Prompts.** A one-line input, a confirmation, a choice and (v1.2) a pick list open in the
@@ -6400,6 +6403,24 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     and single-binding checks; `no_view_binds_a_key_twice` stays as it is.
     `palette_replays_view_keys_and_the_editor_owns_input` (`tests/architecture.rs`) keeps what
     it checks with the command section in place of the palette; the composers open in it.
+    Outside WP-111b’s own snapshot prefixes, it updates only the closed hint row (and that
+    row’s styled cells) of the existing empty, Tree, Item, Todos, Sync and Search frames when the contextual entries or width require it. Outside Search
+    the suffix uses `:`; Search retains `Ctrl-P commands · F1 help`. Snapshot names, view
+    bodies, status rows and scripted store checks stay the same. In `architecture.rs`,
+    `view_hints_are_bound_and_survive_messages` keeps its bound-key and message checks with
+    the new suffix. The skeleton test `skeleton_views_offer_their_bound_actions_and_draw_without_effects`
+    now checks the bound actions each view offers in context, with `Palette` left out, and
+    keeps the placeholder checks. In `search_help.rs`, `generated_help_snapshots_cover_every_binding`
+    includes Board and Workflows and still checks every key and help text. Help scrolls by
+    physical rows and `narrow_help_wraps_and_scrolls_through_the_last_binding` checks both ends.
+    In `noted-tui/tests/sync.rs`, `sync_hints_follow_the_selected_row` retains its no-remote,
+    parked-conflict and recovery-row checks in the hints, Commands and Help; its non-Search
+    suffix changes from `Ctrl-P commands · ? help` to `: commands · ? help`.
+    `other_view_hint_rows_are_unchanged` still checks the four complete rows: the same new
+    suffix outside Search, contextual entries instead of unconditional ones, and the existing
+    `Ctrl-P commands · F1 help` in Search. `other_view_palettes_keep_their_executable_entries`
+    checks the opened Commands list against `app::available` in keymap order instead of every
+    scoped binding; executable examples remain, and `Palette` and unavailable actions are absent.
   * WP-112, wave 7: `tests/board.rs` (columns by label, no card button, the moves);
     `tests/todos.rs` where `/todos` gains the advance form. In `tests/stages.rs`,
     `advance_versions_events_and_local_return` reads the native advance form and the todo's

@@ -178,7 +178,11 @@ fn sync_hints_follow_the_selected_row() {
     };
     let check_help = |state: &State, can_open: bool| {
         let options = palette_entries(state);
-        for action in ["open", "restore the parked version"] {
+        for action in [
+            "open",
+            "restore the parked version",
+            "drop the parked version (asks first)",
+        ] {
             assert_eq!(options.iter().any(|entry| entry == action), can_open);
         }
         let mut state = state.clone();
@@ -187,8 +191,9 @@ fn sync_hints_follow_the_selected_row() {
         assert!(help.contains("Help: Sync"));
         assert_eq!(help.contains("Enter: open"), can_open);
         assert_eq!(help.contains("R: restore the parked version"), can_open);
+        assert_eq!(help.contains("d: drop the parked version"), can_open);
     };
-    assert_eq!(hints(&state), "esc back · Ctrl-P commands · ? help");
+    assert_eq!(hints(&state), "esc back · : commands · ? help");
     check_help(&state, false);
     fake.status.remote = Some("https://notes.example".into());
     state.shared.sync = SyncIndicator::Unknown;
@@ -196,7 +201,7 @@ fn sync_hints_follow_the_selected_row() {
     fake.send(&mut state, Msg::Go(ViewId::Sync));
     assert_eq!(
         hints(&state),
-        "u sync · enter show · R restore · esc back · Ctrl-P commands · ? help"
+        "u sync · enter show · R restore · esc back · : commands · ? help"
     );
     check_help(&state, true);
     fake.result = Ok(SyncReport {
@@ -205,17 +210,18 @@ fn sync_hints_follow_the_selected_row() {
     });
     fake.send(&mut state, ch('u'));
     fake.send(&mut state, key(KeyCode::Down));
-    assert_eq!(
-        hints(&state),
-        "u sync · esc back · Ctrl-P commands · ? help"
-    );
+    assert_eq!(hints(&state), "u sync · esc back · : commands · ? help");
     check_help(&state, false);
 }
 
 fn palette_entries(state: &State) -> Vec<String> {
-    use noted_tui::widgets::prompt::{Prompt, PromptKind};
-    let PromptKind::Choice { options, .. } = Prompt::commands(state).kind else {
-        panic!("expected the command palette");
+    use noted_tui::{keymap, widgets::prompt::PromptKind};
+    let mut state = state.clone();
+    assert!(update(&mut state, Msg::Key(keymap::press("Ctrl-P").unwrap())).is_empty());
+    let prompt = state.prompt.unwrap();
+    assert_eq!(prompt.title, "Commands");
+    let PromptKind::Choice { options, .. } = prompt.kind else {
+        panic!("expected command choices");
     };
     options
 }
@@ -231,18 +237,29 @@ fn other_view_palettes_keep_their_executable_entries() {
         Msg::Go(ViewId::Search),
     ] {
         drive(&mut state, &store, [msg]);
-        let expected: Vec<_> = noted_tui::keymap::bindings_for(state.view)
+        let available = noted_tui::app::available(&state);
+        let ordered: Vec<_> = noted_tui::keymap::bindings_for(state.view)
             .into_iter()
-            .filter(|binding| {
-                state.view != ViewId::Search
-                    || binding
-                        .keys
-                        .split_whitespace()
-                        .any(|key| key.len() > 1 && key != "Space")
-            })
-            .map(|binding| binding.help)
+            .filter(|b| available.contains(b))
             .collect();
-        assert_eq!(palette_entries(&state), expected, "{:?}", state.view);
+        assert_eq!(available, ordered, "{:?}: order", state.view);
+        let expected: Vec<_> = available.iter().map(|b| b.help).collect();
+        let options = palette_entries(&state);
+        assert_eq!(options, expected, "{:?}", state.view);
+        let (offered, absent) = match state.view {
+            ViewId::Tree => ("rename", "cancel or reopen the todo"),
+            ViewId::Todos => ("filter by label", "move to a new parent"),
+            ViewId::Item => ("edit labels", "change the sort order"),
+            ViewId::Search => ("help", "open"),
+            _ => unreachable!(),
+        };
+        assert!(options.iter().any(|entry| entry == offered), "{offered}");
+        for disabled in [absent, "commands", "sync now"] {
+            assert!(!options.iter().any(|entry| entry == disabled), "{disabled}");
+        }
+        if state.view == ViewId::Search {
+            assert!(!options.iter().any(|entry| entry == "quit"));
+        }
     }
 }
 
@@ -253,19 +270,19 @@ fn other_view_hint_rows_are_unchanged() {
     for (msg, expected) in [
         (
             Msg::Go(ViewId::Tree),
-            " a add · t todo · e edit · space tick · / search · Ctrl-P commands · ? help",
+            " a add · t todo · T child todo · e edit · : commands · ? help",
         ),
         (
             Msg::Go(ViewId::Todos),
-            " e edit · space tick · tab next tab · z sort · # filter · Ctrl-P commands · ? help",
+            " e edit · space tick · tab next tab · z sort · # filter · : commands · ? help",
         ),
         (
             Msg::OpenItem(root),
-            " e edit · tab region · o open · esc back · Ctrl-P commands · ? help",
+            " e edit · tab region · o open · esc back · : commands · ? help",
         ),
         (
             Msg::Go(ViewId::Search),
-            " enter open · esc back · Ctrl-P commands · F1 help",
+            " esc back · Ctrl-P commands · F1 help",
         ),
     ] {
         drive(&mut state, &store, [msg]);

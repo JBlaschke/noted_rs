@@ -3,7 +3,7 @@
 use crate::widgets::panel::Panel;
 use std::time::Duration;
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use jiff::Timestamp;
 use noted_core::limits::AUTO_SYNC_IDLE;
 use noted_sync::{ParkedContent, SyncStatus};
@@ -269,10 +269,25 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
 }
 
 fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
+    if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
+        return None;
+    }
     let area = Panel::inner(crate::app::body_area(state));
     let width = area.width;
     let body_height = usize::from(area.height.max(1));
-    let page = body_height.saturating_sub(1).max(1);
+    if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+        if let Some((next, first)) = page_target(state, area, key.code == KeyCode::PageDown) {
+            let sync = &mut state.sync;
+            sync.scroll = next;
+            if let Some(first) = first {
+                // Keep the selection on screen when paging into read-only recovery paths.
+                sync.selected = (first + sync.selected)
+                    .clamp(next, next + body_height - 1)
+                    .saturating_sub(first);
+            }
+        }
+        return Some(vec![]);
+    }
     let sync = &mut state.sync;
     match key.code {
         KeyCode::Esc if sync.detail.take().is_some() => {
@@ -285,30 +300,6 @@ fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
         }
         KeyCode::Left if sync.detail.is_some() => {
             sync.column = sync.column.saturating_sub(state.shared.size.0 / 2);
-            return Some(vec![]);
-        }
-        KeyCode::PageUp | KeyCode::PageDown => {
-            let down = key.code == KeyCode::PageDown;
-            if sync.detail.is_some() {
-                sync.scroll = if down {
-                    sync.scroll.saturating_add(page)
-                } else {
-                    sync.scroll.saturating_sub(page)
-                };
-            } else {
-                let (lines, first) = overview(sync, state.shared.sync, width);
-                let last_scroll = lines.len().saturating_sub(body_height);
-                let scroll = sync.scroll.min(last_scroll);
-                sync.scroll = if down {
-                    (scroll + page).min(last_scroll)
-                } else {
-                    scroll.saturating_sub(page)
-                };
-                // Keep the selection on screen when paging from conflicts into read-only paths.
-                sync.selected = (first + sync.selected)
-                    .clamp(sync.scroll, sync.scroll + body_height - 1)
-                    .saturating_sub(first);
-            }
             return Some(vec![]);
         }
         _ => (),
@@ -336,7 +327,7 @@ fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
             };
             return Some(sync.conflict(id, action));
         }
-        Action::Delete => {
+        Action::Delete if sync.can_act_on_selection() => {
             let id = sync.selected_id()?.to_owned();
             state.prompt = Some(Prompt::confirm(
                 ViewId::Sync,
@@ -355,56 +346,23 @@ fn handle_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
 pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let area =
         Panel::new("Sync", None, state.prompt.is_none()).draw(&state.shared.theme, frame, area);
+    let theme = &state.shared.theme;
     let sync = &state.sync;
     if let Some(c) = &sync.detail {
-        let mut lines = Vec::new();
-        lines.push(format!("{}  {}", c.meta.path, c.meta.id));
-        lines.push(format!("Parked at: {}", c.meta.at));
-        lines.push(format!(
-            "Base: {}",
-            c.meta
-                .base
-                .map_or_else(|| "absent".into(), |h| h.to_string())
-        ));
-        lines.push(format!("Local: {}", c.meta.local));
-        lines.push(format!("Remote: {}", c.meta.remote));
-        for field in &c.meta.conflicts {
-            lines.push(format!(
-                "{}: {} {} {}",
-                field.key,
-                field.local.as_deref().unwrap_or("(removed)"),
-                if state.shared.theme.ascii {
-                    "->"
-                } else {
-                    "→"
-                },
-                field.remote.as_deref().unwrap_or("(removed)")
-            ));
-        }
-        lines.push(format!(
-            "Local (parked):\n{}",
-            String::from_utf8_lossy(&c.local)
-        ));
-        lines.push(format!(
-            "Remote (winner):\n{}",
-            String::from_utf8_lossy(&c.remote)
-        ));
-        let text = lines.join("\n");
+        let text = detail_text(c, theme.ascii);
         let last = text
             .lines()
             .count()
             .saturating_sub(usize::from(area.height));
-        let scroll = u16::try_from(sync.scroll.min(last)).unwrap_or(u16::MAX);
-        frame.render_widget(Paragraph::new(text).scroll((scroll, sync.column)), area);
+        let rows: Vec<_> = text
+            .lines()
+            .skip(sync.scroll.min(last))
+            .take(usize::from(area.height))
+            .map(Line::raw)
+            .collect();
+        frame.render_widget(Paragraph::new(rows).scroll((0, sync.column)), area);
     } else {
-        let theme = &state.shared.theme;
-        if sync.recovery.is_empty()
-            && state.shared.sync == SyncIndicator::NoRemote
-            && sync
-                .status
-                .as_ref()
-                .is_none_or(|s| s.remote.is_none() && s.pending.is_empty() && s.parked.is_empty())
-        {
+        if empty_overview(sync, state.shared.sync) {
             theme.empty(frame, area, "No remote configured - Esc goes back");
             return;
         }
@@ -441,6 +399,76 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             .collect();
         frame.render_widget(Paragraph::new(rows), area);
     }
+}
+
+fn empty_overview(sync: &SyncState, indicator: SyncIndicator) -> bool {
+    sync.recovery.is_empty()
+        && indicator == SyncIndicator::NoRemote
+        && sync
+            .status
+            .as_ref()
+            .is_none_or(|s| s.remote.is_none() && s.pending.is_empty() && s.parked.is_empty())
+}
+
+fn detail_text(c: &ParkedContent, ascii: bool) -> String {
+    let mut lines = Vec::new();
+    lines.push(format!("{}  {}", c.meta.path, c.meta.id));
+    lines.push(format!("Parked at: {}", c.meta.at));
+    lines.push(format!(
+        "Base: {}",
+        c.meta
+            .base
+            .map_or_else(|| "absent".into(), |h| h.to_string())
+    ));
+    lines.push(format!("Local: {}", c.meta.local));
+    lines.push(format!("Remote: {}", c.meta.remote));
+    for field in &c.meta.conflicts {
+        lines.push(format!(
+            "{}: {} {} {}",
+            field.key,
+            field.local.as_deref().unwrap_or("(removed)"),
+            if ascii { "->" } else { "→" },
+            field.remote.as_deref().unwrap_or("(removed)")
+        ));
+    }
+    lines.push(format!(
+        "Local (parked):\n{}",
+        String::from_utf8_lossy(&c.local)
+    ));
+    lines.push(format!(
+        "Remote (winner):\n{}",
+        String::from_utf8_lossy(&c.remote)
+    ));
+    lines.join("\n")
+}
+
+// Where this key would actually scroll, and the first selectable overview row if present.
+fn page_target(state: &State, area: Rect, down: bool) -> Option<(usize, Option<usize>)> {
+    let sync = &state.sync;
+    if area.is_empty() {
+        return None;
+    }
+    let (lines, first) = if let Some(c) = &sync.detail {
+        (
+            detail_text(c, state.shared.theme.ascii).lines().count(),
+            None,
+        )
+    } else if empty_overview(sync, state.shared.sync) {
+        return None;
+    } else {
+        let (rows, first) = overview(sync, state.shared.sync, area.width);
+        (rows.len(), Some(first))
+    };
+    let height = usize::from(area.height);
+    let last = lines.saturating_sub(height);
+    let current = sync.scroll.min(last);
+    let step = (height - 1).max(1);
+    let next = if down {
+        (current + step).min(last)
+    } else {
+        current.saturating_sub(step)
+    };
+    (current != next).then_some((next, first))
 }
 
 // The first selectable row starts the parked list. The same physical rows drive
@@ -503,7 +531,54 @@ fn overview(sync: &SyncState, indicator: SyncIndicator, width: u16) -> (Vec<Stri
 }
 
 /// Whether this view binds the action.
-pub fn offers(_state: &State, action: crate::keymap::Action) -> bool {
-    // v1.1 adapter: WP-111b replaces this body.
-    crate::keymap::BINDINGS.iter().any(|binding| binding.action == action && matches!(binding.scope, crate::keymap::Scope::Views(views) if views.contains(&ViewId::Sync)))
+pub fn offers(state: &State, action: Action) -> bool {
+    let sync = &state.sync;
+    match action {
+        Action::Open | Action::Restore | Action::Delete => sync.can_act_on_selection(),
+        Action::PanLeft | Action::PanRight => sync.detail.is_some(),
+        Action::PageUp | Action::PageDown => page_target(
+            state,
+            Panel::inner(crate::app::body_area(state)),
+            action == Action::PageDown,
+        )
+        .is_some(),
+        Action::Up | Action::Down | Action::First | Action::Last => {
+            sync.status.as_ref().is_some_and(|s| !s.parked.is_empty()) || !sync.recovery.is_empty()
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use noted_core::{DocPath, Hash};
+
+    #[test]
+    fn paging_a_long_parked_version_reaches_its_last_line() {
+        let mut state = State::default();
+        crate::update(&mut state, Msg::Go(ViewId::Sync));
+        state.shared.size = (40, 12);
+        let local = b"line\n".repeat(usize::from(u16::MAX));
+        let remote = b"last conflict line".to_vec();
+        state.sync.detail = Some(Box::new(ParkedContent {
+            meta: noted_sync::Parked {
+                id: "conflict".into(),
+                path: DocPath::config(),
+                at: Timestamp::UNIX_EPOCH,
+                base: None,
+                local: Hash::of(&local),
+                remote: Hash::of(&remote),
+                conflicts: vec![],
+            },
+            local,
+            remote,
+        }));
+        state.sync.scroll = usize::from(u16::MAX);
+        assert!(offers(&state, Action::PageDown));
+        assert!(!crate::app::render_to_string(&state, 40, 12).contains("last conflict line"));
+        handle_key(&mut state, keymap::press("PgDn").unwrap());
+        assert!(crate::app::render_to_string(&state, 40, 12).contains("last conflict line"));
+        assert!(!offers(&state, Action::PageDown));
+    }
 }
