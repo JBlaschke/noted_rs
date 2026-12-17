@@ -43,6 +43,7 @@ pub enum Outcome {
 #[derive(Debug, Clone)]
 pub struct Editor {
     buffer: Buffer,
+    crlf: bool,
     cursor: Pos,
     mode: Mode,
     vim: bool,
@@ -86,8 +87,12 @@ fn plain_char(key: KeyEvent) -> Option<char> {
 impl Editor {
     /// Starts an editor on the supplied text.
     pub fn new(text: &str, vim: bool) -> Editor {
+        let buffer = Buffer::new(text);
+        // The first logical line ends at the separator Buffer chose for this session.
+        let crlf = text.as_bytes().get(buffer.line(0).len()) == Some(&b'\r');
         Self {
-            buffer: Buffer::new(text),
+            buffer,
+            crlf,
             cursor: Pos::default(),
             mode: if vim { Mode::Normal } else { Mode::Insert },
             vim,
@@ -898,6 +903,41 @@ mod tests {
                 ("|abc", "yyiZ<Esc>uc0<Esc>l.", "a|Zbc", N, "=abc"),
             ],
         );
+    }
+
+    #[test]
+    fn repeat_budget_counts_serialized_breaks() {
+        let limit = noted_core::limits::MAX_DOC_BYTES as usize;
+        let many = "9".repeat(40);
+        for br in ["\n", "\r\n"] {
+            for (yank, breaks) in [("2yy", 2), ("vjy", 1)] {
+                let first = "x".repeat(limit / 2 - 1 - breaks);
+                let source = format!("{first}{br}y{br}");
+                let unit = first.len() + 1 + breaks * br.len();
+                for put in ['p', 'P'] {
+                    let mut e = Editor::new(&source, true);
+                    keys(&mut e, &format!("{yank}{many}{put}"), 1);
+                    assert_eq!(e.buffer.len() - source.len(), unit * (limit / unit));
+                    keys(&mut e, "u", 1);
+                    assert_eq!(e.buffer.text(), source);
+                }
+            }
+            // Both the break made by `o` and the typed Enter belong to each copy.
+            let source = format!("a{br}b");
+            let mut e = Editor::new(&source, true);
+            let word = "Ω".repeat(510);
+            keys(&mut e, &format!("{many}o{word}<Enter>x<Esc>"), 1);
+            let unit = word.len() + 1 + 2 * br.len();
+            assert_eq!(e.buffer.len() - source.len(), unit * (limit / unit));
+        }
+        // Crossing the limit by an ordinary paste or typing is still editable and undoable.
+        let mut e = Editor::new("a\r\n", true);
+        let large = "x".repeat(limit + 1);
+        assert_eq!(e.paste(&large), Outcome::Changed);
+        keys(&mut e, "iZ<Esc>", 1);
+        assert_eq!(e.buffer.len(), 3 + large.len() + 1);
+        keys(&mut e, "2u", 1);
+        assert_eq!(e.buffer.text(), "a\r\n");
     }
 
     #[test]
