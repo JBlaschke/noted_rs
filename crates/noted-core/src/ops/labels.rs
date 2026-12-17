@@ -2,9 +2,7 @@ use super::*;
 use crate::config::StoreConfig;
 use crate::item::is_tag;
 use crate::label::LabelDef;
-use crate::limits::{
-    MAX_BOARD_COLUMNS, MAX_LABEL_DESCRIPTION_CHARS, MAX_LABELS, MAX_PLAN_ATTEMPTS,
-};
+use crate::limits::{MAX_LABEL_DESCRIPTION_CHARS, MAX_PLAN_ATTEMPTS};
 
 fn valid_name(name: &str) -> Result<(), OpError> {
     if !is_tag(name) {
@@ -59,27 +57,10 @@ pub fn define_label(
         ));
     }
     config.labels.insert(name.to_owned(), def);
-    check_config_counts(&config)?;
     let doc = write_doc(DocPath::config(), Some(hash), config.to_bytes())?;
     apply(store, vec![doc], actor)?
         .pop()
         .ok_or_else(|| StoreError::Io(std::io::Error::other("missing config change")).into())
-}
-
-fn check_config_counts(config: &StoreConfig) -> Result<(), OpError> {
-    if config.labels.len() > MAX_LABELS {
-        return Err(invalid(
-            "labels",
-            format!("at most {MAX_LABELS} definitions"),
-        ));
-    }
-    if config.board.columns.len() > MAX_BOARD_COLUMNS {
-        return Err(invalid(
-            "board.columns",
-            format!("at most {MAX_BOARD_COLUMNS} columns"),
-        ));
-    }
-    Ok(())
 }
 
 /// Renames a label in its definition, columns and carriers.
@@ -121,7 +102,7 @@ fn edit_carriers(
             }
         }
 
-        let plan = plan_carriers(store, config, &bytes, hash, from, to, actor);
+        let plan = plan_carriers(store, config, hash, from, to, actor);
         #[cfg(test)]
         tests::after_plan();
         let docs = match plan {
@@ -133,11 +114,11 @@ fn edit_carriers(
                 return Err(error);
             }
         };
-        match store.apply_batch(Some(head), &docs, actor) {
+        match commit(store, Some(head), docs, Some(&bytes), actor) {
             Ok(Some(changes)) => return Ok(changes),
             Ok(None) => continue,
-            Err(StoreError::Stale { path: stale, .. }) if stale != path => continue,
-            Err(e) => return Err(e.into()),
+            Err(OpError::Store(StoreError::Stale { path: stale, .. })) if stale != path => continue,
+            Err(e) => return Err(e),
         }
     }
     store.apply_batch(None, &[dependency(path.clone(), *shown)], actor)?;
@@ -151,7 +132,6 @@ fn edit_carriers(
 fn plan_carriers(
     store: &Store,
     mut config: StoreConfig,
-    observed: &[u8],
     hash: Hash,
     from: &str,
     to: Option<&str>,
@@ -222,11 +202,6 @@ fn plan_carriers(
             actor,
             None,
         )?);
-    }
-    schema::raise(store, &mut docs, Some(observed))?;
-    // A schema raise can promote the marker's Check to a Write even on a carrier-only edit.
-    if matches!(docs[0].action, BatchAction::Write(_)) {
-        check_config_counts(&config)?;
     }
     Ok(docs)
 }

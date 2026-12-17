@@ -155,9 +155,10 @@ fn define_replaces_optional_fields_and_checks_bounds() {
     store
         .write(&DocPath::config(), &config.to_bytes(), Expect::Any, "setup")
         .unwrap();
+    def.description = Some("updated".into());
     assert!(matches!(
         refused(&store, || define(&store, "lab", def)),
-        OpError::Invalid(_)
+        OpError::Invalid(problems) if problems.len() == 1 && problems[0].key == "board.columns"
     ));
 }
 
