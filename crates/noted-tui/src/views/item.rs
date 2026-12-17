@@ -26,6 +26,8 @@ const OWNER: ViewId = ViewId::Item;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
+    Relation(ItemId),
+    Overflow,
     Stage(String),
     Body(usize),
     Url(String),
@@ -57,11 +59,13 @@ struct StagePrompt {
 
 #[derive(Debug, Clone)]
 enum Pending {
+    Needs(StagePrompt, Vec<String>),
+    Cancel(ItemId, Hash, bool),
     Tags(ItemId, Hash),
     Stage(StagePrompt),
     Workflow {
         observed: ObservedIndex,
-        anchor: ItemId,
+        place: Placement,
         choices: Vec<String>,
     },
     Title {
@@ -96,7 +100,22 @@ impl ItemState {
     }
 
     pub(crate) fn hint_actions(&self) -> &'static [(Action, &'static str)] {
-        // v1.1 adapter: WP-115 replaces this body.
+        if matches!(self.target(), Some(Target::Stage(_))) {
+            return &[
+                (Action::Tick, "tick"),
+                (Action::SetStatus, "status"),
+                (Action::EditNeeds, "needs"),
+                (Action::Edit, "stage text"),
+            ];
+        }
+        if matches!(self.target(), Some(Target::Resource(_) | Target::Copy(..))) {
+            return &[
+                (Action::Edit, "note"),
+                (Action::Archive, "archive"),
+                (Action::OpenLink, "open"),
+                (Action::NextTab, "region"),
+            ];
+        }
         &[
             (Action::Edit, "edit"),
             (Action::Tick, "tick"),
@@ -109,7 +128,8 @@ impl ItemState {
     pub(crate) fn shows_binding(&self, action: Action) -> bool {
         match action {
             Action::AddStage => self.detail.as_ref().is_some_and(|d| d.item.todo.is_some()),
-            Action::Rename
+            Action::EditNeeds
+            | Action::Rename
             | Action::Delete
             | Action::ReorderUp
             | Action::ReorderDown
@@ -226,13 +246,33 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                     },
                 }));
             }
+            (Pending::Needs(prompt, ids), "needs", Answer::Picked(picked)) => {
+                return Some(op(OpRequest::EditStages {
+                    id: prompt.item,
+                    expect: Expect::Hash(prompt.hash),
+                    edit: StagesEdit::SetNeeds {
+                        stage: prompt.stage?,
+                        needs: picked
+                            .iter()
+                            .map(|i| ids.get(*i).cloned())
+                            .collect::<Option<_>>()?,
+                    },
+                }));
+            }
+            (Pending::Cancel(id, hash, cancelled), "cancel", Answer::Yes) => {
+                return Some(op(OpRequest::SetCancelled {
+                    id,
+                    cancelled,
+                    expect: Expect::Hash(hash),
+                }));
+            }
             (Pending::Stage(stage), tag, answer) => {
                 return answer_stage(stage, tag, answer).map(op);
             }
             (
                 Pending::Workflow {
                     observed,
-                    anchor,
+                    place,
                     choices,
                 },
                 "workflow",
@@ -243,7 +283,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                     observed,
                     NewItem {
                         kind: Kind::Todo,
-                        place: Placement::After(anchor),
+                        place,
                         workflow: Some(choices.get(*i)?.clone()),
                         ..Default::default()
                     },
@@ -299,6 +339,7 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             };
             if let Some((i, _)) = next {
                 item.cursor = i;
+                rebuild(state);
             }
         }
         Action::AddChild => ask_title(
@@ -310,7 +351,7 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
                 ..Default::default()
             },
         ),
-        Action::AddTodo => {
+        Action::AddTodo | Action::AddChildTodo => {
             let choices: Vec<_> = state
                 .shared
                 .workflows
@@ -334,23 +375,61 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             ));
             item.pending = Some(Pending::Workflow {
                 observed: ObservedIndex(state.shared.index.clone()),
-                anchor: id,
+                place: if action == Action::AddChildTodo {
+                    Placement::Last(Some(id))
+                } else {
+                    Placement::After(id)
+                },
                 choices,
             });
         }
         Action::Edit => {
+            use crate::app::TextTarget;
+            let target = match item.target() {
+                Some(Target::Relation(_) | Target::Overflow) => return None,
+                Some(Target::Stage(stage)) => Some(TextTarget::StageNote {
+                    id,
+                    stage: stage.clone(),
+                }),
+                Some(Target::Resource(resource) | Target::Copy(resource, _)) => {
+                    Some(TextTarget::ResourceNote {
+                        id,
+                        resource: resource.clone(),
+                    })
+                }
+                _ => None,
+            };
+            if let Some(target) = target {
+                return Some(vec![Effect::Msg(Box::new(Msg::OpenText {
+                    target: Box::new(target),
+                    hash: detail.hash,
+                }))]);
+            }
             return Some(vec![Effect::Msg(Box::new(Msg::OpenEditor(
                 id,
                 detail.hash,
             )))]);
         }
         Action::ExternalEdit => return Some(vec![Effect::Edit(id, detail.hash)]),
+        Action::CancelReopen => {
+            let cancel = detail.item.todo.as_ref()?.state != noted_core::TodoState::Cancelled;
+            item.pending = Some(Pending::Cancel(id, detail.hash, cancel));
+            state.prompt = Some(Prompt::confirm(
+                OWNER,
+                "cancel",
+                if cancel {
+                    "cancel this todo?"
+                } else {
+                    "reopen this todo?"
+                },
+            ));
+        }
         Action::EditTags => {
             item.pending = Some(Pending::Tags(id, detail.hash));
             state.prompt = Some(Prompt::line(
                 OWNER,
                 "tags",
-                "edit tags (space-separated)",
+                "edit labels (space-separated)",
                 &detail.item.tags.join(" "),
             ));
         }
@@ -367,7 +446,17 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         }
         Action::Open | Action::OpenLink => {
             let effect = match item.target()? {
-                Target::Item(id) | Target::Backlink(id) if state.shared.index.get(id).is_some() => {
+                Target::Overflow if action == Action::Open => {
+                    item.cursor = item
+                        .rows
+                        .iter()
+                        .position(|r| r.section == "Children" && r.target.is_some())?;
+                    rebuild(state);
+                    return Some(vec![]);
+                }
+                Target::Relation(id) | Target::Item(id) | Target::Backlink(id)
+                    if state.shared.index.get(id).is_some() =>
+                {
                     Effect::Msg(Box::new(Msg::OpenItem(*id)))
                 }
                 Target::Url(url) => Effect::OpenUrl(url.clone()),
@@ -392,6 +481,30 @@ fn stage_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
     let id = detail.item.id;
     let expect = Expect::Hash(detail.hash);
     let prompt = match action {
+        Action::EditNeeds => {
+            let current = &stages[stage?];
+            let others: Vec<_> = stages.iter().filter(|s| s.id != current.id).collect();
+            let needs = noted_core::graph::effective_needs(detail.item.todo.as_ref()?, &current.id);
+            state.prompt = Some(Prompt::pick(
+                OWNER,
+                "needs",
+                "choose stage needs",
+                others.iter().map(|s| s.name.clone()).collect(),
+                others
+                    .iter()
+                    .map(|s| needs.contains(&s.id.as_str()))
+                    .collect(),
+            ));
+            state.item.pending = Some(Pending::Needs(
+                StagePrompt {
+                    item: id,
+                    hash: detail.hash,
+                    stage: Some(current.id.clone()),
+                },
+                others.iter().map(|s| s.id.clone()).collect(),
+            ));
+            return Some(vec![]);
+        }
         Action::AddStage => Prompt::line(OWNER, "add", "new stage name", ""),
         Action::Rename => Prompt::line(OWNER, "rename", "rename stage", &stages[stage?].name),
         Action::Delete => Prompt::confirm(
@@ -510,6 +623,10 @@ fn selected_row(item: &ItemState, rows: &[Row]) -> usize {
                 r.section == section && r.target.as_ref() == Some(target)
             })
         })
+        .or_else(|| {
+            rows.iter()
+                .position(|r| matches!(r.target, Some(Target::Stage(_))))
+        })
         .or_else(|| rows.iter().position(|r| r.target.is_some()))
         .unwrap_or_default()
 }
@@ -531,13 +648,6 @@ fn rows(
     };
     let mut rows = Vec::new();
     let mut push = |section, target: Option<Target>, line| {
-        if section != "header" && target.is_none() {
-            rows.push(Row {
-                section,
-                target: None,
-                line: Line::default(),
-            });
-        }
         rows.push(Row {
             section,
             target,
@@ -620,34 +730,120 @@ fn rows(
     }
     push("header", None, line.style(theme.dim()));
     if let Some(todo) = &item.todo {
-        let p = todo.progress();
-        push(
-            "Stages",
-            None,
-            Line::from(format!(
-                "{} {}",
-                progress::label(p),
-                progress::bar(p, progress::CELLS, theme)
-            )),
-        );
-        for stage in &todo.stages {
-            push(
-                "Stages",
-                Some(Target::Stage(stage.id.clone())),
-                Line::styled(
-                    format!(
-                        "{} {}  {}",
-                        theme.stage(stage.status),
-                        stage.name,
-                        stage.status.to_string().replace('_', " ")
+        use crate::widgets::graph::{draw_graph, needs_suffix, relation};
+        use noted_core::graph::{self, Node};
+        let links = graph::tracker_links(index, &item.id);
+        let selected = state.item.target();
+        let selected_node = match selected {
+            Some(Target::Relation(id)) if links.parent.is_some_and(|e| e.id == *id) => {
+                Some(Node::Parent)
+            }
+            Some(Target::Relation(id)) => links
+                .children
+                .iter()
+                .position(|e| e.id == *id)
+                .map(Node::Child),
+            Some(Target::Overflow) => {
+                Some(Node::MoreChildren(links.child_count - links.children.len()))
+            }
+            Some(Target::Stage(id)) => todo
+                .stages
+                .iter()
+                .position(|s| s.id == *id)
+                .map(Node::Stage),
+            _ => None,
+        };
+        let content_width = width.saturating_sub(2);
+        if (links.parent.is_some()
+            || links.child_count > 0
+            || todo.stages.iter().any(|s| !s.needs.is_empty()))
+            && let Some(layout) =
+                graph::layout(&todo.stages, links.parent.is_some(), links.child_count)
+        {
+            if (!layout.edges.is_empty() || !layout.link_edges.is_empty())
+                && let Some(lines) =
+                    draw_graph(todo, &links, &layout, selected_node, theme, content_width)
+            {
+                for line in lines {
+                    push("Stages", None, line);
+                }
+                push("Stages", None, Line::default());
+            }
+            for edge in layout.edges.iter().filter(|e| e.broken) {
+                push(
+                    "Stages",
+                    None,
+                    Line::styled(
+                        format!(
+                            "Cycle: {} needs {}",
+                            todo.stages[edge.to].name, todo.stages[edge.from].name
+                        ),
+                        theme.dim(),
                     ),
-                    theme.status(stage.status),
-                ),
+                );
+            }
+        }
+        let mut wrapped = |target: Target, line: Line<'static>| {
+            let mut first = Some(target);
+            for line in crate::theme::wrap(&line, content_width) {
+                push("Stages", first.take(), line);
+            }
+        };
+        for child in &links.children {
+            wrapped(
+                Target::Relation(child.id),
+                Line::from(relation("Child", child)),
             );
+        }
+        let hidden = links.child_count - links.children.len();
+        if hidden > 0 {
+            wrapped(
+                Target::Overflow,
+                Line::from(format!("+{hidden} more children")),
+            );
+        }
+        for (i, stage) in todo.stages.iter().enumerate() {
+            let mut line = Line::styled(
+                format!(
+                    "{} {}  {}",
+                    theme.stage(stage.status),
+                    stage.name,
+                    stage.status.to_string().replace('_', " ")
+                ),
+                theme.status(stage.status),
+            );
+            if let Some(suffix) = needs_suffix(todo, i, theme) {
+                line.push_span(suffix);
+            }
+            let target = Target::Stage(stage.id.clone());
+            let mut first = Some(target.clone());
+            for line in crate::theme::wrap(&line, content_width) {
+                push("Stages", first.take(), line);
+            }
+            if let Some(note) = &stage.note {
+                if selected == Some(&target) {
+                    for line in
+                        crate::widgets::markdown::render(note, index, theme, content_width, budget)
+                    {
+                        push("Stages", None, line);
+                    }
+                } else if let Some(first) = note.lines().next() {
+                    push(
+                        "Stages",
+                        None,
+                        Line::styled(theme.truncate(first, content_width.into()), theme.dim()),
+                    );
+                }
+            }
+        }
+        if let Some(parent) = links.parent {
+            let mut first = Some(Target::Relation(parent.id));
+            for line in crate::theme::wrap(&Line::from(relation("Parent", parent)), content_width) {
+                push("Stages", first.take(), line);
+            }
         }
     }
     if !item.body.is_empty() {
-        push("Body", None, Line::from("Body"));
         for (n, line) in crate::widgets::markdown::render(
             &item.body,
             index,
@@ -696,15 +892,11 @@ fn rows(
     };
     let children = index.children(&item.id);
     if !children.is_empty() {
-        push("Children", None, Line::from("Children"));
         for id in children {
             push("Children", Some(Target::Item(*id)), related_row(id, false));
         }
     }
     let links = links::extract(&item.body);
-    if !links.items.is_empty() || !links.urls.is_empty() || !index.backlinks(&item.id).is_empty() {
-        push("Links", None, Line::from("Links"));
-    }
     for url in links.urls {
         push(
             "Links",
@@ -721,9 +913,6 @@ fn rows(
     for id in index.backlinks(&item.id) {
         push("Links", Some(Target::Backlink(*id)), related_row(id, true));
     }
-    if !item.resources.is_empty() {
-        push("Resources", None, Line::from("Resources"));
-    }
     for resource in &item.resources {
         let archive = match resource.archive {
             None => "not archived",
@@ -736,6 +925,13 @@ fn rows(
             Some(Target::Resource(resource.id.clone())),
             Line::from(format!("[{archive}] {label}")),
         );
+        if let Some(first) = resource.note.as_deref().and_then(|n| n.lines().next()) {
+            push(
+                "Resources",
+                None,
+                theme.detail(theme.truncate(first, width.saturating_sub(4).into())),
+            );
+        }
         if let Some(hash) = resource.archive {
             push(
                 "Resources",
@@ -764,16 +960,12 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     };
     let width = Panel::inner(area).width.max(1);
     let rows = rows(state, detail, width, &mut state.shared.budget());
-    let cursor = if item.width == width {
-        item.cursor
-    } else {
-        selected_row(item, &rows)
-    };
+    let cursor = selected_row(item, &rows);
     let theme = &state.shared.theme;
     let header = rows.partition_point(|r| r.section == "header");
     let heading_height = u16::try_from(header)
         .unwrap_or(u16::MAX)
-        .min(area.height.saturating_sub(3));
+        .min(area.height.saturating_sub(5));
     let mut remaining = area;
     frame.render_widget(
         Paragraph::new(
@@ -797,7 +989,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
             frame.area().width >= crate::widgets::panel::NARROW || Some(group[0].section) == current
         })
         .collect();
-    let height = |group: &[Row]| group.iter().filter(|r| r.target.is_some()).count() + 2;
+    let height = |group: &[Row]| group.len() + 2;
     if let Some(focus) = sections
         .iter()
         .position(|group| Some(group[0].section) == current)
@@ -839,7 +1031,7 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         };
         let inner =
             Panel::new(name, count, focused && state.prompt.is_none()).draw(theme, frame, pane);
-        let content: Vec<_> = group.iter().filter(|r| r.target.is_some()).collect();
+        let content: Vec<_> = group.iter().collect();
         let selected = rows
             .get(cursor)
             .and_then(|r| content.iter().position(|other| std::ptr::eq(*other, r)));
@@ -858,7 +1050,42 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
 }
 
 /// Whether this view binds the action.
-pub fn offers(_state: &State, action: crate::keymap::Action) -> bool {
-    // v1.1 adapter: WP-115 replaces this body.
-    crate::keymap::BINDINGS.iter().any(|binding| binding.action == action && matches!(binding.scope, crate::keymap::Scope::Views(views) if views.contains(&ViewId::Item)))
+pub fn offers(state: &State, action: Action) -> bool {
+    let Some(detail) = &state.item.detail else {
+        return false;
+    };
+    let target = state.item.target();
+    match action {
+        Action::Edit => !matches!(target, Some(Target::Relation(_) | Target::Overflow)),
+        Action::AddStage | Action::CancelReopen => detail.item.todo.is_some(),
+        Action::EditNeeds
+        | Action::Rename
+        | Action::Delete
+        | Action::SetStatus
+        | Action::Tick
+        | Action::ReorderUp
+        | Action::ReorderDown => matches!(target, Some(Target::Stage(_))),
+        Action::Archive => matches!(target, Some(Target::Resource(_) | Target::Copy(..))),
+        Action::Open | Action::OpenLink => match target {
+            Some(Target::Resource(_) | Target::Copy(..) | Target::Url(_)) => true,
+            Some(Target::Relation(id) | Target::Item(id) | Target::Backlink(id)) => {
+                state.shared.index.get(id).is_some()
+            }
+            Some(Target::Overflow) => action == Action::Open,
+            _ => false,
+        },
+        Action::Down
+        | Action::Up
+        | Action::First
+        | Action::Last
+        | Action::NextTab
+        | Action::PrevTab => target.is_some(),
+        Action::EditTags
+        | Action::ExternalEdit
+        | Action::CopyLink
+        | Action::AddChild
+        | Action::AddTodo
+        | Action::AddChildTodo => true,
+        _ => false,
+    }
 }
