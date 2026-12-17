@@ -2846,7 +2846,7 @@ New and moved page handlers (same form as the table above):
 | | `note_form` | `GET /items/{id}/resources/{rid}/note` | `Path<(String, String)>` |
 | | `set_note` | `POST /items/{id}/resources/{rid}/note` | `Path<(String, String)>`, `CsrfForm<NoteForm>` (`hash`, `text`, default-false `escaped_text`) |
 | `pages::preview` | `preview` | `POST /preview` | `Query<PreviewQuery>` (`item`), `CsrfForm<PreviewForm>` (`body`, `escaped_body`) |
-| `pages::workflows` | `save` | `POST /workflows/{slug}` | as before; `WorkflowForm` gains repeated `stage_id`, parallel to `stage_name` |
+| `pages::workflows` | `save` | `POST /workflows/{slug}` | as before; `WorkflowForm` gains repeated `stage_id`, parallel to `stage_name`, and a default-false `bool` `escaped_text` for the workflow and stage descriptions |
 | | `edit_stages` | `POST /workflows/{slug}/stages` | `Path<String>`, `CsrfForm<WorkflowStagesForm>` (`hash`, `action` = `needs`, `up` or `down`, `stage`, repeated `need`) |
 
 `pages::todos` keeps `list`. Status codes and answers of the new routes are in §10.2. `ops`
@@ -5395,7 +5395,11 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
   unpaired records visible without attributing a consequence. Cancellation and reopening from
   cancellation are never attributed to a stage. Unknown types are skipped, as in §4.6.
 * **Workflows.** The page of a workflow keeps its form (name, description, a row per stage) with
-  the row's id hidden; each stage description is an editor field (8 rows, no preview). Under
+  the row's id hidden; each stage description is an editor field (8 rows, no preview). If any
+  description contains NUL, the form sends `escaped_text=true` and escapes the workflow
+  description and every stage description with `layout::escape_nuls`. On submit, all those
+  fields use `layout::submitted_text` with that flag; when absent, backslashes are literal.
+  A rejected form keeps the typed fields and their submitted escape mode. Under
   each row of an existing stage: "Needs" (one checkbox per other stage, "Save needs") and "Up"
   and "Down", posted to `POST /workflows/{slug}/stages`. The list of workflows shows per stage
   its needs, muted, after its name ("← A, B").
@@ -6161,7 +6165,9 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     `/label-colors.css` with `Color::ink`, an ETag and a 304, neutral for a label without a
     colour; workflow rows by `stage_id`, a new row's id, a removed row leaving every `needs`,
     an id-less row keeping its draft on 409, needs/up/down with their 409 and 422; todos made
-    from the workflow unchanged; search hits with pills;
+    from the workflow unchanged; a form with NUL in one description and a literal `\0` in
+    another saves both, a missing escape flag keeps a literal `\0`, and a bad escape returns
+    422 with the typed descriptions and no write; search hits with pills;
   * WP-118a (`tests/preview.rs`): `POST /preview` 200 with `no-store`; 401 without a session,
     403 without CSRF or from another site, 415 for another content type, 413 for an encoded
     body over the limit, 422 for a bad `\0` escape; with `escaped_body=true` a NUL (sent as

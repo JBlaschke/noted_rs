@@ -31,6 +31,9 @@ pub struct WorkflowForm {
     /// The stage descriptions, parallel to `stage_name`.
     #[serde(default)]
     pub stage_description: Vec<String>,
+    /// Whether the workflow and stage descriptions use the form's NUL and backslash escapes.
+    #[serde(default)]
+    pub escaped_text: bool,
 }
 
 use axum::{
@@ -58,6 +61,7 @@ impl WorkflowForm {
                 .iter()
                 .map(|s| s.description.clone().unwrap_or_default())
                 .collect(),
+            escaped_text: false,
         }
     }
     fn workflow(&self) -> Workflow {
