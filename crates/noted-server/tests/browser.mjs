@@ -3522,6 +3522,227 @@ else {
   }
 }
 
+// ================================================================ round 4, item 5: the prompts, dead keys and Vim's keys outside Insert mode
+// Every check runs on a fresh note of the `csp` group in the rich editor, Vim on, and asserts: no security policy
+// violation, no console error, a mode that is shown exactly, and a text that is exact (the caret is probed by one `x`).
+
+// ---- 1. the focus returns to the editor when a prompt closes
+const focusOf = async t => {
+  const state = await t.js(`(() => { const host = ${textareaOf()}.nextElementSibling, root = host.shadowRoot;
+    return {host: document.activeElement === host, content: root.activeElement === root.querySelector('.cm-content')}; })()`);
+  const where = await t.js(`(() => { const a = document.activeElement, i = a?.shadowRoot?.activeElement; return (a?.tagName ?? 'none') + (i ? ' > ' + i.tagName + '.' + i.className : ''); })()`);
+  return {state, where};
+};
+const searchOpen = t => t.js(`!!${cmRoot(0)}?.querySelector('.cm-search')`);
+const exHard = async (t, command) => { await t.type(command); await t.key('Enter'); };
+const exSoft = async (t, command) => { await softType(t, command); await softKey(t, '\n'); };
+const findThenEscape = enter => async t => {
+  await t.chord('f', COMMAND);
+  await t.until(`!!${cmRoot(0)}?.querySelector('.cm-search')`, 'the search panel opens', 2000).catch(() => {});
+  if (enter) await t.key('Enter');
+  await t.key('Escape');
+};
+const SUBSTITUTED = CSP_BASE.replace('one', 'ONE');
+const SUBSTITUTED_ALL = CSP_BASE.replace(/e/g, 'E');
+// Measured on the unrepaired editor: after :%s the caret stands on the last substituted match (the last character here), not on
+// the first non-blank of the last line as in Vim; the check pins the focus, so it takes the package's caret.
+const FOCUS_CELLS = {
+  'hard.ex-s': {run: t => exHard(t, ':s/one/ONE/'), want: SUBSTITUTED, caret: 0},
+  'hard.ex-percent-s-g': {run: t => exHard(t, ':%s/e/E/g'), want: SUBSTITUTED_ALL, caret: SUBSTITUTED_ALL.length - 1},
+  'hard.find-then-escape': {run: findThenEscape(false), want: CSP_BASE, caret: 4, find: true},
+  'hard.find-enter-escape': {run: findThenEscape(true), want: CSP_BASE, caret: 4, find: true},
+  'soft.ex-s': {run: t => exSoft(t, ':s/one/ONE/'), want: SUBSTITUTED, caret: 0},
+  'soft.ex-percent-s-g': {run: t => exSoft(t, ':%s/e/E/g'), want: SUBSTITUTED_ALL, caret: SUBSTITUTED_ALL.length - 1},
+};
+for (const [width, touch] of vimVariants) {
+  const suffix = suffixOf(width, touch);
+  let tab = null;
+  try {
+    for (const [cell, spec] of Object.entries(FOCUS_CELLS)) {
+      const name = `vim-focus.after-prompt.${cell}.${suffix}`;
+      if (only && !only.test(name)) continue;
+      tab ??= await vimTab(width, touch);
+      await check(name, async () => {
+        const t = tab;
+        const {id, base} = await openNote(t);
+        await focusEditor(t, 0, {insert: false});
+        await selectVim(t, 'col4');
+        await spec.run(t);
+        await t.frames();
+        const bad = collect();
+        const {state, where} = await focusOf(t);
+        bad.eq(state, {host: true, content: true}, `the editor's content has the focus after the prompt closed (the active element is ${where})`);
+        if (spec.find) bad.ok(!(await searchOpen(t)), 'the search panel is closed');
+        bad.eq(await formText(t), spec.want, 'the form after the prompt');
+        await t.type('x'); await t.frames();
+        bad.eq(await formText(t), dropAt(spec.want, spec.caret), 'the form after one x: the character under the caret is deleted');
+        await t.type('u'); await t.frames();
+        bad.eq(await formText(t), spec.want, 'one u undoes the x and nothing else');
+        bad.eq(await noise(t, {base}), [], 'security policy violations and console errors');
+        bad.eq(await saveNote(t, id), spec.want, 'the stored text');
+        bad.done();
+      });
+    }
+  } finally { await tab?.close(); }
+}
+
+// ---- 2. a dead key is a key, not a composition
+// The CDP calls, as macOS gives them for a dead key: rawKeyDown key "Dead" with keyCode 229; Input.imeSetComposition with the
+// accent; keyUp "Dead" 229. The next key commits: rawKeyDown of that key with keyCode 229, Input.insertText with the committed
+// text (the accent itself after a space, the composed letter where one exists), keyUp 229. After a letter that does not
+// combine, the letter then arrives as an ordinary key (t.type). Chromium only; no real layout is involved.
+const DEAD = {'~': {code: 'Backquote', mods: 8}, '`': {code: 'Backquote', mods: 0}, '^': {code: 'Digit6', mods: 8}};
+async function deadKey(t, accent, next, composed) {
+  const {code, mods} = DEAD[accent];
+  await t.send('Input.dispatchKeyEvent', {type: 'rawKeyDown', key: 'Dead', code, windowsVirtualKeyCode: 229, modifiers: mods});
+  await t.send('Input.imeSetComposition', {text: accent, selectionStart: 1, selectionEnd: 1});
+  await t.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Dead', code, windowsVirtualKeyCode: 229, modifiers: mods});
+  const nextCode = next === ' ' ? 'Space' : `Key${next.toUpperCase()}`;
+  await t.send('Input.dispatchKeyEvent', {type: 'rawKeyDown', key: next, code: nextCode, windowsVirtualKeyCode: 229});
+  await t.insert(composed ?? accent);
+  await t.send('Input.dispatchKeyEvent', {type: 'keyUp', key: next, code: nextCode, windowsVirtualKeyCode: 229});
+  if (!composed && next !== ' ') await t.type(next);
+}
+const DEAD_CELLS = [
+  {name: 'tilde-then-space.normal-mode', sel: 'col4', run: t => deadKey(t, '~', ' '), want: CSP_BASE.replace('two', 'Two'), caret: 5},
+  {name: 'tilde-then-space.visual-selection', sel: 'v-within', run: t => deadKey(t, '~', ' '), want: CSP_BASE.replace('two', 'TWo'), caret: 4},
+  {name: 'backtick-then-a.jumps-to-the-mark', sel: 'col4', run: async t => { await t.type('maG'); await deadKey(t, '`', 'a'); }, want: CSP_BASE, caret: 4},
+  {name: 'circumflex-then-space.moves-to-the-first-non-blank', sel: 'col4', run: t => deadKey(t, '^', ' '), want: CSP_BASE, caret: 0},
+  {name: 'control.insert-mode-composes-circumflex-e', sel: 'col4', run: async t => { await t.type('i'); await deadKey(t, '^', 'e', 'ê'); }, want: CSP_BASE.slice(0, 4) + 'ê' + CSP_BASE.slice(4), mode: '--INSERT--'},
+];
+for (const [width, touch] of vimVariants) {
+  const suffix = suffixOf(width, touch);
+  let tab = null;
+  try {
+    for (const cell of DEAD_CELLS) {
+      const name = `vim-dead-key.${cell.name}.${suffix}`;
+      if (only && !only.test(name)) continue;
+      tab ??= await vimTab(width, touch);
+      await check(name, async () => {
+        const t = tab;
+        const {id, base} = await openNote(t);
+        await focusEditor(t, 0, {insert: false});
+        await selectVim(t, cell.sel);
+        await cell.run(t);
+        await t.frames();
+        const bad = collect();
+        bad.eq(await panelOf(t), cell.mode ?? '--NORMAL--', 'the mode shown afterwards');
+        bad.eq(await formText(t), cell.want, 'the form: the dead key is a key, nothing it names is stored');
+        if (cell.caret !== undefined) {
+          await t.type('x'); await t.frames();
+          bad.eq(await formText(t), dropAt(cell.want, cell.caret), 'the form after one x: the caret is where the key left it');
+        }
+        const shown = await formText(t);
+        bad.eq(await noise(t, {base}), [], 'security policy violations and console errors');
+        bad.eq(await saveNote(t, id), shown, 'the stored text equals the form');
+        bad.done();
+      });
+    }
+  } finally { await tab?.close(); }
+}
+
+// ---- 3. a cut followed by a key at once gives what `d` followed by the same key gives
+const AT_ONCE = {
+  wvj: {keys: 'wvj', then: 'x'},
+  wvl: {keys: 'wvl', then: 'x'},
+  V: {keys: 'V', then: 'ia', esc: true},
+};
+async function atOnce(t, how, spec) {
+  const {id, base} = await openNote(t);
+  await writeClipboard(t, 'SENTINEL');
+  await focusEditor(t, 0, {insert: false});
+  await t.key('Escape'); await t.type('gg0'); await t.type(spec.keys);
+  await t.frames();
+  if (how === 'cut') await cutOp(t); else await t.type('d');
+  await t.type(spec.then);
+  if (spec.esc) await t.key('Escape');
+  await t.frames();
+  const shown = await formText(t), mode = await panelOf(t), dirty = await noise(t, {base});
+  return {shown, mode, dirty, stored: await saveNote(t, id)};
+}
+for (const [width, touch] of vimVariants) {
+  const suffix = suffixOf(width, touch);
+  let tab = null;
+  try {
+    for (const [cell, spec] of Object.entries(AT_ONCE)) {
+      const name = `vim-clipboard.cut.${cell}.then-key-at-once.${suffix}`;
+      if (only && !only.test(name)) continue;
+      tab ??= await vimTab(width, touch);
+      await check(name, async () => {
+        const t = tab;
+        const viaD = await atOnce(t, 'd', spec);
+        const viaCut = await atOnce(t, 'cut', spec);
+        const bad = collect();
+        bad.ok(viaD.stored !== CSP_BASE, 'oracle: d and the key changed the text, so that the comparison is not between two untouched texts');
+        bad.eq(viaCut.shown, viaD.shown, `the form after a cut and "${spec.then}" at once, against d and "${spec.then}" (d gave ${j(viaD.shown)})`);
+        bad.eq(viaCut.stored, viaD.stored, 'the stored text, cut against d');
+        bad.eq(viaCut.mode, viaD.mode, 'the mode shown afterwards, cut against d');
+        bad.eq(viaCut.stored, viaCut.shown, 'the stored text equals the form');
+        bad.eq(viaCut.dirty, [], 'cut: security policy violations and console errors');
+        bad.eq(viaD.dirty, [], 'd: security policy violations and console errors');
+        bad.done();
+      });
+    }
+  } finally { await tab?.close(); }
+}
+
+// ---- 4. Vim's keys outside Insert mode do not edit the text (hardware keys)
+const KEY_CELLS = [
+  {name: 'normal-mode.enter-moves-to-the-next-line-and-adds-no-line-break', sel: 'col4', run: t => t.key('Enter'), want: CSP_BASE, caret: 14},
+  {name: 'normal-mode.backspace-moves-left-and-deletes-nothing', sel: 'col4', run: t => t.key('Backspace'), want: CSP_BASE, caret: 3},
+  {name: 'visual-mode.backspace-changes-no-text', sel: 'v-within', run: t => t.key('Backspace'), want: CSP_BASE, mode: '--VISUAL--'},
+  {name: 'visual-mode.enter-changes-no-text', sel: 'v-within', run: t => t.key('Enter'), want: CSP_BASE, mode: '--VISUAL--'},
+  {name: 'control.insert-mode-enter-inserts-one-line-break', sel: 'col4', run: async t => { await t.type('i'); await t.key('Enter'); }, want: CSP_BASE.slice(0, 4) + '\n' + CSP_BASE.slice(4), mode: '--INSERT--'},
+  {name: 'control.insert-mode-backspace-deletes-one-character', sel: 'col4', run: async t => { await t.type('i'); await t.key('Backspace'); }, want: CSP_BASE.slice(0, 3) + CSP_BASE.slice(4), mode: '--INSERT--'},
+];
+async function normalKeysRun(t, cell) {
+  const {id, base} = await openNote(t);
+  await focusEditor(t, 0, {insert: false});
+  await selectVim(t, cell.sel);
+  await cell.run(t);
+  await t.frames();
+  const bad = collect();
+  bad.eq(await panelOf(t), cell.mode ?? '--NORMAL--', 'the mode shown afterwards');
+  bad.eq(await formText(t), cell.want, 'the form');
+  if (cell.caret !== undefined) {
+    await t.type('x'); await t.frames();
+    bad.eq(await formText(t), dropAt(cell.want, cell.caret), 'the form after one x: the caret is where the key left it');
+  }
+  const shown = await formText(t);
+  bad.eq(await noise(t, {base}), [], 'security policy violations and console errors');
+  bad.eq(await saveNote(t, id), shown, 'the stored text equals the form');
+  bad.done();
+}
+for (const [width, touch] of vimVariants) {
+  const suffix = suffixOf(width, touch);
+  let tab = null;
+  try {
+    for (const cell of KEY_CELLS) {
+      const name = `vim-normal-keys.${cell.name}.${suffix}`;
+      if (only && !only.test(name)) continue;
+      tab ??= await vimTab(width, touch);
+      await check(name, () => normalKeysRun(tab, cell));
+    }
+  } finally { await tab?.close(); }
+}
+// macOS only: Ctrl-D and Ctrl-O are editing keys of the system there (delete forward; open a line)
+if (process.platform !== 'darwin') console.log('SKIP vim-normal-keys.mac.*: Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' + process.platform);
+else {
+  const MAC_CELLS = [
+    {name: 'mac.ctrl-d', run: t => t.chord('d', 2, ['deleteForward'])},
+    {name: 'mac.ctrl-o', run: t => t.chord('o', 2, ['insertNewline', 'moveBackward'])},
+  ];
+  let tab = null;
+  try {
+    for (const cell of MAC_CELLS) {
+      const name = `vim-normal-keys.${cell.name}`;
+      if (only && !only.test(name)) continue;
+      tab ??= await vimTab(1280, false);
+      await check(name, () => normalKeysRun(tab, {sel: 'col4', run: cell.run, want: CSP_BASE}));
+    }
+  } finally { await tab?.close(); }
+}
+
   // ------------------------------------------------------------ summary and teardown
   clearTimeout(watchdog);
   for (const t of [...allTabs]) await t.close();
