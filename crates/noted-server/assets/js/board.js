@@ -57,25 +57,36 @@
     for (const card of main.querySelectorAll('[data-board] [data-card]')) card.draggable = pointer.matches;
     try {
       const open = new Set(JSON.parse(sessionStorage.getItem(storageKey) || '[]'));
-      for (const section of main.querySelectorAll('[data-closed]')) section.open = open.has(section.dataset.closed);
+      for (const section of main.querySelectorAll('[data-closed]')) {
+        section.open = open.has(section.dataset.closed);
+        if (section.open) section.parentElement.open = true;
+      }
     } catch { /* Native disclosures also work without storage. */ }
   }
   restore();
   pointer.addEventListener('change', restore);
   main.addEventListener('noted:refreshed', restore);
-  main.addEventListener('noted:refreshed', () => {
+  function reconcileReceipt() {
     const undo = message.querySelector('form');
-    if (!undo || busy) return;
+    if (!undo) return;
     const card = findCard(new URL(undo.action).pathname.split('/')[2]);
     if (card && card.dataset.hash !== undo.elements.hash.value) {
       undo.remove(); message.append('; it has changed since');
     }
-  });
+  }
+  main.addEventListener('noted:refreshed', reconcileReceipt);
   main.addEventListener('toggle', ({target}) => {
-    if (!target.matches('[data-closed]')) return;
+    let section = target;
+    if (!section.matches('[data-closed]')) {
+      // Folding the enclosing column explicitly also dismisses its visible closed cards.
+      section = target.querySelector(':scope > [data-closed]');
+      if (target.open || !section?.open) return;
+      section.open = false;
+    }
+    if (section.open) section.parentElement.open = true;
     try {
       const open = new Set(JSON.parse(sessionStorage.getItem(storageKey) || '[]'));
-      if (target.open) open.add(target.dataset.closed); else open.delete(target.dataset.closed);
+      if (section.open) open.add(section.dataset.closed); else open.delete(section.dataset.closed);
       sessionStorage.setItem(storageKey, JSON.stringify([...open]));
     } catch { /* Storage is optional. */ }
   }, true);
@@ -127,7 +138,7 @@
     body.set('slot', above && !closed ? 'after' : 'top');
     if (above && !closed) body.set('anchor', above.dataset.card);
     void submit(form.action, body, card, () => {
-      if (!closed) list.insertBefore(card, below || null);
+      if (!closed && list.isConnected && card.isConnected) list.insertBefore(card, below || null);
     });
   });
 
@@ -141,7 +152,7 @@
     void submit(form.action, new URLSearchParams(new FormData(form)), card);
   });
 
-  async function refreshBoard(id, next) {
+  async function refreshBoard(next) {
     // The shared refresher leaves a page with a draft alone. A completed board
     // request still needs its new counts, adjacent buttons and closed cards.
     if (location.pathname === '/board' && !window.noted.holdsDraft(main) && !main.querySelector('[role=alert]')) {
@@ -150,22 +161,24 @@
     }
     const url = new URL(next, location.origin);
     if (url.origin !== location.origin || url.pathname !== '/board') return;
+    const current = main.querySelector('[data-board]');
     const response = await fetch(url, {cache: 'no-store'});
     if (!response.ok || response.redirected) return;
     const page = new DOMParser().parseFromString(await response.text(), 'text/html');
     const fresh = page.querySelector('[data-board]');
-    if (!fresh) return;
-    const current = main.querySelector('[data-board]');
+    // A live GET may already have installed another snapshot while this GET
+    // was in flight. Only replace the board this request set out to refresh.
+    if (!fresh || main.querySelector('[data-board]') !== current) return;
+    const active = document.activeElement;
+    const hadFocus = current.contains(active);
     for (const controls of current.querySelectorAll('[data-protect-open][open]')) {
       const card = controls.closest('[data-card]');
       const replacement = fresh.querySelector(`[data-card="${CSS.escape(card.dataset.card)}"] [data-protect-open]`);
-      if (replacement) {
-        if (card.dataset.card === id) replacement.open = true;
-        else replacement.replaceWith(controls);
-      }
+      if (replacement) replacement.replaceWith(controls);
     }
     current.replaceWith(fresh);
     main.dispatchEvent(new Event('noted:refreshed'));
+    if (hadFocus && active.isConnected) active.focus({preventScroll: true});
   }
 
   async function submit(action, body, card, place) {
@@ -173,6 +186,7 @@
     card?.setAttribute('aria-busy', 'true');
     const id = new URL(action).pathname.split('/')[2];
     const title = card?.getAttribute('aria-label') || id;
+    const originalMessage = message.querySelector('form')?.previousSibling?.textContent;
     try {
       const response = await fetch(action, {method: 'POST', body, headers: {Accept: 'application/json'}});
       if (!response.ok) {
@@ -185,7 +199,7 @@
         if (response.status === 409 && body.get('slot') === 'rank' && notice && !notice.querySelector('form')) {
           error?.remove();
           const receipt = document.createElement('p');
-          receipt.textContent = notice.textContent;
+          receipt.textContent = originalMessage ? `${originalMessage}; it has changed since` : notice.textContent;
           message.append(receipt);
         }
         return;
@@ -198,14 +212,17 @@
       showReceipt(action, {csrf: body.get('csrf'), next: body.get('next'), config: body.get('config'),
         hash: answer.hash, column: from, rank: was, slot: 'rank'}, text);
       remember({id, hash: answer.hash, from, was, text});
+      const shown = findCard(id);
+      if (shown && shown.dataset.hash !== body.get('hash')) reconcileReceipt();
     } catch {
       message.textContent = 'The card was not moved — reload to check its position';
     } finally {
-      try { await refreshBoard(id, body.get('next')); }
+      try { await refreshBoard(body.get('next')); }
       catch { message.append(' — reload to see the current board'); }
       finally {
         card?.removeAttribute('aria-busy');
         busy = false;
+        reconcileReceipt();
       }
     }
   }
