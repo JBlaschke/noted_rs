@@ -1200,6 +1200,127 @@ for (const kind of ['network error', 'status 500', 'not javascript']) {
   });
 }
 
+// ---------------------------------------------------------------- Vim commands and Esc
+async function vimEditPage(t, server, id, {vim = 'on', preview = 'off', path} = {}) {
+  await t.go('/board');
+  await setPrefs(t, {rich: 'on', vim, preview});
+  await t.go(path ?? `/items/${id}/edit`);
+  assert.ok(await waitForEditor(t), 'the editor mounted');
+}
+// Escape, then an Ex command; the panel text is what vim shows afterwards.
+async function ex(t, command) { await t.key('Escape'); await t.type(command); await t.key('Enter'); }
+const titleInput = q('form[data-draft] input[name=title]');
+
+for (const command of [':w', ':wq', ':x']) {
+  await check(`vim.${command.slice(1)}.saves-like-the-save-button`, async () => {
+    const t = await openTab({origin: origins.editor, width: 1280, label: 'ex save'});
+    // The Save button, by a real click: the names of the fields the server gets.
+    const clicked = take('editor');
+    await vimEditPage(t, 'editor', clicked);
+    await focusEditor(t); await t.selectAll(); await t.type(TYPED);
+    await t.submitted(() => t.click(saveOf(itemForm)), 'Save click', 200);
+    const clickedPost = hasPost(t, `/items/${clicked}`).at(-1);
+    const id = take('editor');
+    await vimEditPage(t, 'editor', id);
+    await focusEditor(t); await t.selectAll(); await t.type(TYPED);
+    const before = hasPost(t, `/items/${id}`).length;
+    await t.submitted(() => ex(t, command), `${command}`, 200);
+    const posts = hasPost(t, `/items/${id}`);
+    const bad = collect();
+    bad.eq(posts.length - before, 1, `POSTs of ${command}`);
+    bad.eq(formNames(posts.at(-1)?.body), formNames(clickedPost?.body), `fields of the POST after ${command} against a click on Save`);
+    bad.eq(await poolBody('editor', id), TYPED, 'the stored body');
+    bad.eq(await t.page(), `/items/${id}`, 'the page after the save (it leaves the editor)');
+    bad.done();
+  });
+}
+
+await check('vim.q.leaves-when-clean', async () => {
+  const id = take('editor');
+  const t = await openTab({origin: origins.editor, width: 1280, label: ':q clean'});
+  await vimEditPage(t, 'editor', id);
+  await focusEditor(t, 0, {insert: false});
+  await t.submitted(() => ex(t, ':q'), ':q', 200);
+  assert.equal(await t.page(), `/items/${id}`, ':q followed Cancel');
+});
+
+await check('vim.q.refused-when-only-the-title-changed.then-q!-leaves', async () => {
+  const id = take('editor');
+  const t = await openTab({origin: origins.editor, width: 1280, label: ':q title'});
+  await vimEditPage(t, 'editor', id);
+  await t.click(titleInput);
+  await t.type(' changed');
+  await focusEditor(t, 0, {insert: false});
+  await ex(t, ':q');
+  await t.until(`${vimPanel()}.includes('unsaved changes')`, 'vim says "unsaved changes"').catch(() => {});
+  const panel = await t.js(vimPanel());
+  const bad = collect();
+  bad.ok(/unsaved changes/.test(panel) && /:w saves/.test(panel) && /:q! discards/.test(panel), `the command line says "unsaved changes · :w saves · :q! discards"; it says ${j(panel)}`);
+  bad.eq(await t.page(), `/items/${id}/edit`, 'still on the edit page after :q');
+  const stored = await readFileOf('editor', `items/${id}.md`);
+  await t.submitted(() => ex(t, ':q!'), ':q!', 200);
+  bad.eq(await t.page(), `/items/${id}`, ':q! leaves for the cancel link');
+  bad.eq(await readFileOf('editor', `items/${id}.md`), stored, ':q! leaves the stored item as it was');
+  bad.done();
+});
+
+await check('vim.q.refused-on-a-409-page.then-q!-leaves', async () => {
+  const id = take('editor');
+  const a = await openTab({origin: origins.editor, width: 1280, label: '409 A'});
+  await vimEditPage(a, 'editor', id);
+  await focusEditor(a, 0, {insert: false});
+  // Another writer, by the page itself: the title changes in a second tab.
+  const b = await openTab({origin: origins.editor, width: 1280, label: '409 B'});
+  await b.go(`/items/${id}/edit`);
+  await b.until(`${titleInput} != null`);
+  await b.click(titleInput); await b.selectAll(); await b.type('Changed elsewhere');
+  await b.submitted(() => b.click(saveOf(itemForm)), 'B save', 200);
+  // A types in its editor and saves: the stale hash gets a 409 that shows the typed text.
+  await focusEditor(a, 0); await a.selectAll(); await a.type('Typed in A');
+  await a.submitted(() => a.click(saveOf(itemForm)), 'A save', 409);
+  assert.ok(await waitForEditor(a), 'the 409 page mounts the editor');
+  await focusEditor(a, 0, {insert: false});
+  await ex(a, ':q');
+  await a.until(`${vimPanel()}.includes('unsaved')`, 'vim refuses').catch(() => {});
+  const bad = collect();
+  const panel = await a.js(vimPanel());
+  bad.ok(/unsaved changes/.test(panel), `:q on the 409 page says "unsaved changes"; it says ${j(panel)}`);
+  bad.eq(await a.status(), 409, 'still on the 409 page');
+  bad.ok(await a.js(`!!document.querySelector('form[data-unsaved]')`), 'the form carries data-unsaved');
+  bad.eq(await a.js(`${textareaOf()}.value`), 'Typed in A', 'the typed text is shown again');
+  await a.submitted(() => ex(a, ':q!'), ':q!', 200);
+  bad.eq(await a.page(), `/items/${id}`, ':q! leaves');
+  bad.done();
+});
+
+for (const mode of ['vim-on', 'vim-off']) {
+  await check(`editor.ctrl-or-cmd-s-saves.${mode}`, async () => {
+    const id = take('editor');
+    const t = await openTab({origin: origins.editor, width: 1280, label: 'ctrl-s'});
+    await vimEditPage(t, 'editor', id, {vim: mode === 'vim-on' ? 'on' : 'off'});
+    await focusEditor(t); await t.selectAll(); await t.type(TYPED);
+    await t.submitted(() => t.chord('s', COMMAND), 'Cmd-S', 200);
+    assert.equal(await poolBody('editor', id), TYPED);
+  });
+}
+
+await check('vim.esc-stays-in-the-editor-and-does-not-reach-the-page', async () => {
+  const id = take('editor');
+  const t = await openTab({origin: origins.editor, width: 1280, label: 'esc'});
+  await vimEditPage(t, 'editor', id);
+  await t.js(`window.__esc = 0; document.addEventListener('keydown', e => { if (e.key === 'Escape') __esc++; });
+    window.addEventListener('keydown', e => { if (e.key === 'Escape') __esc++; })`);
+  await focusEditor(t);
+  await t.type('abc');
+  await t.key('Escape');
+  const bad = collect();
+  bad.ok(await t.js(inNormal()), 'Esc gives Normal mode');
+  bad.eq(await t.js('window.__esc'), 0, 'Escape keydowns that reached the document or the window (with vim on)');
+  bad.ok(await t.js(`!!${cmRoot()}?.activeElement`), 'the focus stays in the editor');
+  // With vim off the page may see Escape; that is not asserted.
+  bad.done();
+});
+
   // ------------------------------------------------------------ summary and teardown
   clearTimeout(watchdog);
   for (const t of [...allTabs]) await t.close();
