@@ -1,7 +1,7 @@
 // The editor that enhances the item form's body textarea. Exposed as `NotedEditor` (see build.mjs).
 import {EditorState, Compartment, Prec} from '@codemirror/state';
 import {EditorView, keymap, drawSelection, highlightActiveLine, dropCursor} from '@codemirror/view';
-import {history, defaultKeymap, historyKeymap} from '@codemirror/commands';
+import {history, defaultKeymap, historyKeymap, deleteCharBackward, insertNewlineAndIndent} from '@codemirror/commands';
 import {searchKeymap, highlightSelectionMatches} from '@codemirror/search';
 import {syntaxHighlighting, HighlightStyle} from '@codemirror/language';
 import {tags as t} from '@lezer/highlight';
@@ -82,10 +82,18 @@ const ownEdit = EditorView.domEventHandlers({
     if (state.readOnly) return true;
     const {from, to} = state.selection.main;
     const change = () => state.update(state.replaceSelection(text), {scrollIntoView: true, userEvent});
-    if (!state.facet(EditorView.inputHandler).some(handle => handle(view, from, to, text, change))) view.dispatch(change());
+    if (state.facet(EditorView.inputHandler).some(handle => handle(view, from, to, text, change))) return true;
+    if (type === 'insertLineBreak' || type === 'insertParagraph') insertNewlineAndIndent(view);
+    else view.dispatch(change());
     return true;
   },
 });
+
+// macOS Ctrl-W ("delete to mark") removes a selection by itself and sends no beforeinput that could
+// be cancelled, so a selection over several lines would reach the page's policy as above. The
+// editor makes the same change itself. Like Ctrl-K of CodeMirror's macOS keymap it does not use the
+// system's kill ring.
+const killSelection = view => !view.state.selection.main.empty && deleteCharBackward(view);
 
 // The height of the textarea's own box (its rows plus padding and border), so that replacing it by
 // the editor does not move what lies below.
@@ -110,7 +118,7 @@ export function mount(textarea, {vim, insert = false, onSave, onQuit}) {
       Prec.highest(keymap.of([{key: 'Ctrl-s', run: save}, {key: 'Meta-s', run: save}])),
       vimSlot.of(vim ? vimExtension() : []),
       ownEdit, history(), drawSelection(), dropCursor(), highlightActiveLine(), highlightSelectionMatches(),
-      keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+      keymap.of([{mac: 'Ctrl-w', run: killSelection}, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
       editorMarkdown,
       syntaxHighlighting(highlight), EditorView.lineWrapping, theme,
       EditorView.theme({'&': {minHeight: `min(70vh, ${rowsHeight(textarea)})`}}),

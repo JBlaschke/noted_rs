@@ -9,8 +9,11 @@ Vim.noremap('S', 'R', 'visual');
 
 // A text composition (an IME, or a soft keyboard that composes) outside Insert mode would be read by
 // Vim as commands while the browser has already put its steps into the text. It starts Insert mode
-// first, as `c` does over a Visual selection and as `i` does otherwise, and then runs as it does in
-// Insert mode. A command that waits for its next key (`r`, `d`) keeps its own handling.
+// first, as `c` does over a Visual selection (`R` over whole lines: the package's `c` there joins
+// the line that follows) and as `i` does otherwise, and then runs as it does in Insert mode. A command
+// that waits for its next key (`r`, `d`) keeps its own handling. Over a selection that spans lines
+// the browser has removed the text before this event, so the selection is already empty while Vim
+// still holds its Visual one: Visual mode is left at the caret and nothing is changed again.
 const composeInInsert = EditorView.domEventHandlers({
   compositionstart(event, view) {
     const cm = getCM(view), state = cm?.state.vim;
@@ -18,7 +21,14 @@ const composeInInsert = EditorView.domEventHandlers({
     const pending = state.inputState.keyBuffer.length > 0;
     if (pending && state.visualMode) return false;
     if (pending) Vim.handleKey(cm, '<Esc>', 'user');
-    Vim.handleKey(cm, state.visualMode ? 'c' : 'i', 'user');
+    if (state.visualMode && view.state.selection.main.empty) {
+      const {head} = view.state.selection.main;
+      Vim.exitVisualMode(cm);
+      Vim.handleKey(cm, 'i', 'user');
+      view.dispatch({selection: {anchor: head}});
+      return false;
+    }
+    Vim.handleKey(cm, state.visualLine ? 'R' : state.visualMode ? 'c' : 'i', 'user');
     return false;
   },
 });
