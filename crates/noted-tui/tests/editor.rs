@@ -722,3 +722,89 @@ fn dismissed_save_reply_does_not_complete_a_new_write() {
     assert!(unsaved_text(&s.ui.editor).is_none());
     assert_eq!(s.body(), new);
 }
+
+fn ex(s: &mut Session, command: &str) -> Vec<Effect> {
+    s.send(command.chars().map(typed));
+    update(&mut s.ui, key(KeyCode::Enter))
+}
+
+fn journal_paths(s: &Session, since: u64) -> Vec<DocPath> {
+    s.store
+        .changes_since(since, noted_core::limits::MAX_CHANGE_PAGE)
+        .unwrap()
+        .changes
+        .into_iter()
+        .map(|change| change.path)
+        .collect()
+}
+
+#[test]
+fn explicit_save_while_writing_uses_only_the_requested_text() {
+    for (command, edit, keep_typing) in [
+        (":wq", false, false),
+        (":x", false, true),
+        (":x", true, false),
+        (":wq", true, true),
+        (":w", true, true),
+        ("ctrl-s", true, false),
+    ] {
+        let mut s = vim("base");
+        let seq = s.store.head_seq();
+        s.send([typed('i'), typed('X'), key(KeyCode::Esc)]);
+        let first = ex(&mut s, ":w");
+        if edit {
+            s.send([typed('i'), typed('Y'), key(KeyCode::Esc)]);
+        }
+        let pending = if command == "ctrl-s" {
+            update(&mut s.ui, ctrl('s'))
+        } else {
+            ex(&mut s, command)
+        };
+        assert!(pending.is_empty());
+        if keep_typing {
+            s.send([typed('i'), typed('Z'), key(KeyCode::Esc)]);
+        }
+        s.send([perform(&s.store, "fixture", &first[0]).unwrap()]);
+        assert_eq!(s.store.head_seq(), seq + 1 + u64::from(edit));
+        assert_eq!(journal_paths(&s, seq), [DocPath::item(&s.id)]);
+        let expected = if edit { "YXbase" } else { "Xbase" };
+        assert_eq!(s.body(), expected);
+        assert_eq!(
+            s.ui.view == ViewId::Tree,
+            !keep_typing && matches!(command, ":wq" | ":x")
+        );
+        assert_eq!(
+            unsaved_text(&s.ui.editor),
+            keep_typing.then(|| format!("Z{expected}"))
+        );
+    }
+}
+
+#[test]
+fn unconfirmed_write_drops_pending_saves_and_keeps_the_draft() {
+    for failure in ["body conflict", "error", "missing hash"] {
+        let mut s = vim("base");
+        s.send([typed('i'), typed('X'), key(KeyCode::Esc)]);
+        let first = ex(&mut s, ":w");
+        s.send([typed('i'), typed('Y'), key(KeyCode::Esc)]);
+        assert!(ex(&mut s, ":x").is_empty());
+        replace_body(&s.store, s.id, "peer");
+        let seq = s.store.head_seq();
+        let bytes = s.bytes();
+        let mut reply = perform(&s.store, "fixture", &first[0]).unwrap();
+        let Msg::OpDone(ref mut done) = reply else {
+            panic!()
+        };
+        match failure {
+            "error" => done.result.as_mut().unwrap_err().stale = false,
+            "missing hash" => done.result = Ok(Default::default()),
+            _ => (),
+        }
+        s.send([reply]);
+        assert_eq!(s.ui.view, ViewId::Editor);
+        assert_eq!(unsaved_text(&s.ui.editor).as_deref(), Some("YXbase"));
+        assert!(s.ui.shared.message.as_ref().unwrap().error);
+        assert_eq!(s.bytes(), bytes);
+        assert!(journal_paths(&s, seq).is_empty());
+    }
+}

@@ -7,6 +7,7 @@ use noted_core::{Expect, Hash, ItemId, ops::ItemPatch};
 use ratatui::{Frame, layout::Rect, text::Line};
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     fmt,
 };
 
@@ -34,6 +35,12 @@ enum Save {
         leave: bool,
         submitted: String,
     },
+}
+
+#[derive(Debug, Clone)]
+struct SaveIntent {
+    text: String,
+    leave: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +97,7 @@ pub struct EditorState {
     rendered: RefCell<Option<Preview>>,
     pub(crate) preview_pending: bool,
     save: Option<Save>,
+    following: VecDeque<SaveIntent>,
 }
 
 impl EditorState {
@@ -152,6 +160,14 @@ impl EditorState {
             return vec![];
         };
         if self.save.is_some() {
+            if let Some(input) = &self.input {
+                let text = input.editor.buffer().text();
+                if let Some(last) = self.following.back_mut().filter(|last| last.text == text) {
+                    last.leave |= leave;
+                } else {
+                    self.following.push_back(SaveIntent { text, leave });
+                }
+            }
             return vec![];
         }
         match unsaved_text(self) {
@@ -176,6 +192,7 @@ fn loaded(state: &mut State, reply: &ItemLoaded) -> Vec<Effect> {
         Ok(detail) => detail,
         Err(error) => {
             ed.save = None;
+            ed.following.clear();
             state.shared.message = Some(Message::error(error));
             return if ed.input.is_none() {
                 ed.leave()
@@ -188,6 +205,7 @@ fn loaded(state: &mut State, reply: &ItemLoaded) -> Vec<Effect> {
         if detail.item.body == ed.original {
             return vec![ed.write(reply.id, detail.hash, submitted, leave, true)];
         }
+        ed.following.clear();
         state.shared.message = Some(Message::error(
             "body changed elsewhere; text kept here (ctrl-o writes a draft)",
         ));
@@ -225,15 +243,30 @@ fn saved(state: &mut State, reply: &OpDone) -> Vec<Effect> {
     };
     match &reply.result {
         Ok(ok) => {
-            if let Some(hash) = ok.changes.first().and_then(|change| change.hash) {
-                ed.target = Some((*id, hash));
-                ed.original.clone_from(body);
-                ed.changed_elsewhere = false;
-                state.shared.message = Some(Message::info("body saved"));
-                // Typing can continue while the worker is saving.
-                if leave && !ed.dirty() {
-                    return ed.leave();
+            let hash = match ok.changes.as_slice() {
+                [change] if change.path == noted_core::DocPath::item(id) => change.hash,
+                _ => None,
+            };
+            let Some(hash) = hash else {
+                ed.following.clear();
+                state.shared.message = Some(Message::error(
+                    "save not confirmed; text kept here (ctrl-o writes a draft)",
+                ));
+                return vec![];
+            };
+            ed.target = Some((*id, hash));
+            ed.original.clone_from(body);
+            ed.changed_elsewhere = false;
+            state.shared.message = Some(Message::info("body saved"));
+            let mut leave = leave;
+            while let Some(next) = ed.following.pop_front() {
+                if next.text != *body {
+                    return vec![ed.write(*id, hash, next.text, next.leave, false)];
                 }
+                leave |= next.leave;
+            }
+            if leave && !ed.dirty() {
+                return ed.leave();
             }
         }
         Err(err) if err.stale && !retry => {
@@ -244,7 +277,10 @@ fn saved(state: &mut State, reply: &OpDone) -> Vec<Effect> {
             });
             return vec![Effect::LoadItem(*id)];
         }
-        Err(err) => state.shared.message = Some(Message::error(&err.message)),
+        Err(err) => {
+            ed.following.clear();
+            state.shared.message = Some(Message::error(&err.message));
+        }
     }
     vec![]
 }
