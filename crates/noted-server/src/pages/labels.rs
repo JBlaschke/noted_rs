@@ -273,10 +273,10 @@ async fn detail(
             @if let Some(reason)=reason {p.errors role="alert" {(reason)}}
             @for action in ["save","rename","delete"] { @let d=draft.filter(|f|f.action==action); @let form=html!{
                 form.label-editor method="post" action=(&path) data-draft data-unsaved[d.is_some()] {
-                    (hidden(user,d.map_or(&hash,|f|&f.hash))) input type="hidden" name="action" value=(action);
-                    @match action { "save"=>{(fields(d.map_or(&color,|f|&f.color),d.map_or(desc,|f|&f.description))) button.btn {@if def.is_some(){"Save"}@else{"Define"}}},
-                        "rename"=>{p {"Renames it in " (count) " items" @if column {" and on the board"}} label {"New name" input name="name" value=(d.map_or(name,|f|&f.name)) required;} button.btn {"Rename"}},
-                        _=>{p {"Removes it from " (count) " items" @if column {" and from the board"} "; the items stay"} button.btn {"Delete"}} }
+                    (hidden(user,d.map_or(&hash,|f|&f.hash)))
+                    @match action { "save"=>{(fields(d.map_or(&color,|f|&f.color),d.map_or(desc,|f|&f.description))) button.btn name="action" value="save" {@if def.is_some(){"Save"}@else{"Define"}}},
+                        "rename"=>{p {"Renames it in " (count) " items" @if column {" and on the board"}} label {"New name" input name="name" value=(d.map_or(name,|f|&f.name)) required;} button.btn name="action" value="rename" {"Rename"}},
+                        _=>{p {"Removes it from " (count) " items" @if column {" and from the board"} "; the items stay"} button.btn.danger name="action" value="delete" {"Delete"}} }
                 }};
                 @if action=="save" { section.card {(form)} } @else { details.card open[d.is_some()] { summary {@if action=="rename"{"Rename"}@else{"Delete"}} (form) }}
             }

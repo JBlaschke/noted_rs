@@ -74,7 +74,7 @@ async fn workflow_chooser_derives_the_slug_and_the_editor_saves_it() {
         page.select("main form code").text().as_ref(),
         "audit-review-2026"
     );
-    let mut editor = Form::read(page.select("main"), "button");
+    let mut editor = Form::read(page.select("main"), "button[type=submit]");
     assert_eq!(editor.action, "/workflows/audit-review-2026");
     editor.set("stage_name", 0, "Review");
     let response = b.post(&editor, 303, false).await;
@@ -101,7 +101,7 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
         .unwrap();
     let template = "/workflows/simple";
     let page = b.get(template).await;
-    let initial = Form::read(page.select("main"), "button");
+    let initial = Form::read(page.select("main"), "button[type=submit]");
     let mut invalid_version = initial.clone();
     invalid_version.set("hash", 0, "invalid");
     assert!(
@@ -136,18 +136,23 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
         Some("Check twice")
     );
     assert_eq!(ops::load_item(&b.store, &id).unwrap(), old);
-    let stale = text(b.post(&initial, 409, false).await).await;
+    let mut draft = initial.clone();
+    draft.set("stage_description", 0, "Typed for the old row");
+    let before = (b.store.list().unwrap(), b.store.head_seq());
+    let stale = text(b.post(&draft, 409, false).await).await;
+    assert_eq!(before, (b.store.list().unwrap(), b.store.head_seq()));
     assert!(stale.contains("Review") && stale.contains("Submitted workflow"));
     let comparison = Document::from(stale);
     assert!(
         comparison
-            .select("main button")
+            .select("form[data-unsaved] textarea[name=stage_description]")
             .text()
-            .contains("Apply to current version")
+            .contains("Typed for the old row")
     );
     let observed = comparison.select("input[name=hash]").attr("value").unwrap();
+    assert_eq!(observed.as_ref(), Hash::of(&bytes).to_string());
     assert!(!comparison.select("main").text().contains(observed.as_ref()));
-    let mut invalid = Form::read(page.select("main"), "button");
+    let mut invalid = Form::read(page.select("main"), "button[type=submit]");
     invalid.set("name", 0, "");
     assert!(
         text(b.post(&invalid, 422, false).await)
@@ -155,7 +160,7 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
             .contains("must not be empty")
     );
     let page = b.get("/workflows/fresh").await;
-    let mut new = Form::read(page.select("main"), "button");
+    let mut new = Form::read(page.select("main"), "button[type=submit]");
     new.set("name", 0, "Fresh");
     new.set("stage_name", 0, "First");
     b.post(&new, 303, false).await;
