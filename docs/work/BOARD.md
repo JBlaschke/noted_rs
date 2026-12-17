@@ -19,6 +19,14 @@ went to independent reviewers of the dashboard board (WP-112) and TUI command se
 cases. New assignments return to the OpenAI defaults above. Each independent review uses a
 different model and session from the author.
 
+**Claude models from wave 10's closures on (2026-12-17):** the Codex usage limit was reached
+while WP-116a's author and WP-118a's closure reviewer were running, and the owner asked for
+Claude models. Until the owner says otherwise: reviews and closures of code that an OpenAI
+model wrote use `sllm/claude/claude-opus-5-5#high`; new authoring uses
+`sllm/claude/claude-sonnet-5-5` at the tier's effort (`#xhigh` for H+), reviewed by
+`sllm/claude/claude-opus-5-5#high` in a separate session. The author and its reviewer are
+still never the same model.
+
 Escalation: a WP that comes back PARTIAL or BLOCKED for a reason other than a missing
 dependency or a contract question is sent again one tier higher, with the first report attached.
 A WP is never sent to a lower tier than listed.
@@ -132,7 +140,7 @@ it is merged and the gates pass on `main`.
 | 7 | WP-109a A#medium (S#medium, merged) · WP-110b² A#high (S#high, merged) · WP-111b A#high (Claude Sonnet, merged) · WP-112² A#high (Claude Sonnet, merged) |
 | 8 | WP-108c A#high (S#high, merged) · WP-111c² A#high (S#high, merged) · WP-113a² A#high (S#high, merged) · WP-114² A#high (S#high, merged) |
 | 9 | WP-109b² A#high (S#high, merged `ac1311d`) · WP-113b² A#high (S#high, merged `b337c95`) · WP-115 A#medium (S#medium, merged `a4e0144`) · WP-117a A#medium (S#medium, merged `a490667`) |
-| 10 | WP-116a² A#high (assigned; S#high review) · WP-117b A#medium (assigned; S#medium review) · WP-118a² A#high (assigned; S#high review) |
+| 10 | WP-116a² A#high (S#high returned `30cc2a8`; closure of `264a5de` by Claude Opus#high) · WP-117b A#medium (S, merged `af412ad`) · WP-118a² A#high (S#high returned `45dd0d5`; closure of `869d94f` by Claude Opus#high) |
 | 11 | WP-116b² A#high (S#high) · WP-118b A#high |
 | 12 | WP-119 S#high (data path) · WP-120 S#high (front ends), in independent review sessions |
 | 13 | WP-121: M, or H for a finding on the data path; independent second reviews as above and a closure check by a run that fixed nothing |
@@ -279,6 +287,7 @@ States: `todo`, `running`, `review`, `sent back`, `merged`, `blocked`.
 
 | Date | Decision |
 |---|---|
+| 2026-12-17 | **Workflows merged at `af412ad`; both editors resubmitted; reviews move to Claude.** WP-117b `05e2e9d` and its merge each passed 1,114 tests, 0 failed, 5 ignored, with all 1,102 earlier identities kept and 17 added; fmt, locked Clippy, rustdoc and the offline Rust 1.88.0 build passed. Sol returned the TUI body editor `30cc2a8` for three findings: a later `:w`/`:wq` was dropped while an earlier write was pending; an obsolete read could take over a reopened editor of the same item (also when the Item view's own read was still queued: `target/m9-wave10/foreign_editor_read.rs`); and PgDn used the height of a source pane that was not drawn. For the second one WP-116a may observe `Effect::LoadItem` at `app.rs::route_message`; no public signature changes, and WP-116b extends the pairing to `LoadWorkflow`. The author committed the fixes as `264a5de` (its own last run: 1,113 passed, 5 ignored) before the Codex usage limit ended its session without a report. The browser editor `869d94f` (focus after a delayed mount, proportional phone Preview) passed the pinned branch checks: 1,100 passed, 5 ignored, three tests added, the preview route check transferred. Both closures are assigned to `sllm/claude/claude-opus-5-5#high`. With `30cc2a8` and `45dd0d5`, a phone title change synced under an open laptop draft was kept by the laptop's `:w`, and a phone body change made `:w` refuse with the draft recoverable (`target/m9-wave10/30cc2a81-45dd0d58-held-{title,body}.log`). |
 | 2026-12-17 | **The two rich editors passed the one-sync body check.** The TUI at `30cc2a8` and the touch CodeMirror editor at `45dd0d5` edited different lines of one Julia fence with the server stopped during the laptop edit. One sync combined them and the phone displayed both; no other document or event log changed. For a same-line edit, sync reported the `body` field, kept the phone line live and parked the exact two files. Explicit restore recovered the laptop file. Logs: `target/m9-wave10/30cc2a81-45dd0d58-{separate,same}-body.log`. Sol approved Workflows `05e2e9d` after all ten original and three additional tests passed. The older Board prompt issue below also reproduced twice in a real 120×40 terminal: `phone_laptop.py … --idle-board-input --observe`. |
 | 2026-12-17 | **Browser editor `45dd0d5` returned for two Chromium fixes.** If the initial bundle was slow and the user was already typing in the focused textarea, mounting kept the text but sent focus to the page body. At 320 px touch, switching from Write at 72% to Preview opened the preview at the top with both the textarea and CodeMirror; the desktop split followed correctly. Sol verified Save through the actual form owner, draft/version pairing on Back, unchanged vs stale writes, preview request ordering and light/dark token parity. WP-118a has the reproductions; WP-118b should retain both cases in its integrated browser test. Safari and Firefox were not run. |
 | 2026-12-17 | **Idle-tick prompt recovery also affects Board, Todos and Item.** A public update/worker drive on wave-nine code submitted an empty column name, todo title or stage name and opened Commands before the refusal arrived. Esc drew the view without a prompt. With auto-sync configured, an idle tick restored the prompt without a redraw: `1` typed into it instead of choosing Tree, and Enter wrote the column or renamed the todo or stage. On each individual disposable copy exactly one new entry was journalled (`noted.toml` or the selected item). Probe: `target/m9-wave11/idle_draft.rs`, result `8e962c72-idle-draft-observe.log`. WP-120/WP-121 should reproduce this routing problem across the three already-merged views and verify that recovered input is visible before it can receive a key. |
