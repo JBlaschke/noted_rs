@@ -1,8 +1,14 @@
-//! Opt-in dashboard checks using the same server and fixture as a local deployment.
+//! Opt-in browser checks: Chromium over the DevTools protocol against real servers on copies of
+//! the fixtures, started here. `dashboard_screenshots` runs the v1.1 checks of WP-84 and
+//! `browser_m9` the named checks of `DESIGN.md` §11 "Browser"; both are `browser.mjs`.
+//!
+//! Set `CHROME_BIN` to use another Chromium than Google Chrome on macOS. Set `BROWSER_ONLY` to a
+//! regular expression to run only the `browser_m9` checks whose names match it.
 use std::{fs, path::Path, process::Command};
 
 use noted_core::{Index, Kind, Store, ops};
 use noted_server::{ServeConfig, ServerConfig};
+use serde_json::json;
 
 fn copy_tree(src: &Path, dest: &Path) {
     fs::create_dir_all(dest).unwrap();
@@ -81,4 +87,119 @@ async fn dashboard_screenshots() {
     .unwrap();
     server.shutdown().await.unwrap();
     assert!(status.success());
+}
+
+struct Running {
+    name: String,
+    origin: String,
+    dir: tempfile::TempDir,
+    server: noted_server::RunningServer,
+}
+
+/// Starts a server on `store`, reached as `NAME.localhost:PORT` so that every server has its own
+/// cookies and its own `localStorage` in the one browser profile.
+async fn start(name: &str, dir: tempfile::TempDir, store: Store) -> Running {
+    let server = noted_server::start(ServeConfig {
+        store,
+        bind: "127.0.0.1:0".into(),
+        config: ServerConfig {
+            users: vec![noted_server::config::UserEntry {
+                name: "browser".into(),
+                password_hash: noted_server::auth::hash_password("fake-test-password").unwrap(),
+            }],
+            ..ServerConfig::default()
+        },
+        allow_hosts: vec![],
+        open_browser: false,
+    })
+    .await
+    .unwrap();
+    let port = server
+        .url()
+        .trim_end_matches('/')
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .to_string();
+    Running {
+        name: name.into(),
+        origin: format!("http://{name}.localhost:{port}"),
+        dir,
+        server,
+    }
+}
+
+/// Every check of `DESIGN.md` §11 "Browser" on copies of `store-v12` and `store-basic`.
+#[tokio::test]
+#[ignore = "requires locally installed headless Chrome and Node with ES modules"]
+async fn browser_m9() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixtures = root.join("../../tests/fixtures");
+    let temp = tempfile::tempdir().unwrap();
+    let mut servers = Vec::new();
+    // One server per group of checks: each has its own store, cookies and `localStorage`.
+    for name in ["layout", "editor", "preview", "board", "item", "nojs"] {
+        let dir = tempfile::tempdir().unwrap();
+        copy_tree(&fixtures.join("store-v12"), dir.path());
+        if name == "preview" || name == "layout" {
+            // A NUL in a stage note: the textarea shows it as `\0`, the preview as U+FFFD.
+            let path = dir.path().join("items/01M8RQKSEG0000000000000002.md");
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains("note = \"Waiting for the project code\""));
+            fs::write(
+                &path,
+                text.replace(
+                    "note = \"Waiting for the project code\"",
+                    "note = \"Before\\u0000after\"",
+                ),
+            )
+            .unwrap();
+        }
+        let store = Store::open(dir.path()).unwrap();
+        if name == "editor" || name == "nojs" {
+            for i in 1..=24 {
+                let note = ops::NewItem {
+                    kind: Kind::Note,
+                    title: format!("Pool note {i:02}"),
+                    body: format!("Pool {i:02} first line.\nSecond line."),
+                    ..ops::NewItem::default()
+                };
+                ops::create_item(&store, &Index::build(&store).unwrap(), note, "test").unwrap();
+            }
+        }
+        servers.push(start(name, dir, store).await);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    copy_tree(&fixtures.join("store-basic"), dir.path());
+    let store = Store::open(dir.path()).unwrap();
+    servers.push(start("basic", dir, store).await);
+
+    let output = root.join("../../target/wp118b");
+    fs::create_dir_all(&output).unwrap();
+    let config = json!({
+        "mode": "m9",
+        "servers": servers
+            .iter()
+            .map(|s| (s.name.clone(), json!({"origin": s.origin, "store": s.dir.path()})))
+            .collect::<serde_json::Map<_, _>>(),
+        "output": fs::canonicalize(&output).unwrap(),
+        "profile": temp.path().join("profile"),
+        "only": std::env::var("BROWSER_ONLY").unwrap_or_default(),
+    });
+    let config_path = temp.path().join("browser-config.json");
+    fs::write(&config_path, config.to_string()).unwrap();
+    let ok = tokio::task::spawn_blocking(move || {
+        Command::new("node")
+            .arg(root.join("tests/browser.mjs"))
+            .arg(config_path)
+            .status()
+            .unwrap()
+            .success()
+    })
+    .await
+    .unwrap();
+    for running in servers {
+        running.server.shutdown().await.unwrap();
+    }
+    assert!(ok, "browser checks failed; see the list of failed checks above");
 }

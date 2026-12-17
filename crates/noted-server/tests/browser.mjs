@@ -1,10 +1,25 @@
-// Chrome's pipe transport uses NUL-delimited DevTools messages on descriptors 3 and 4.
+// WP-118b: the browser checks of M9. Chromium over the DevTools pipe, no npm, no network.
+// Usage: node browser.mjs CONFIG.json (written by browser.rs: the `browser_m9` checks), or
+// node browser.mjs ORIGIN PROFILE OUTPUT BODY_ID BODY_FILE (the v1.1 checks of `dashboard_screenshots`).
+//
+// Rules of this file:
+//  * Every check is named and independent; a failure is collected and reported at the end, so one
+//    failure does not hide another. A check asserts the contract of DESIGN.md §10.3 and §11, not
+//    what the pages happen to do.
+//  * What a check tests is driven with real input (key, mouse, touch, drag, insertText over the
+//    protocol). Evaluating script in the page only reads state or sets a viewport.
+//  * Markup is found by data- hooks, roles, labels and form names; the only classes used are
+//    CodeMirror's own (`cm-`) inside the editor's shadow root.
+//  * Waits are on conditions, never on a fixed time. A slow or failing asset or response is made
+//    with Fetch interception, not with a changed server.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 
-const [origin, profile, output, bodyId, bodyFile] = process.argv.slice(2);
+
+async function legacyV11(origin, profile, output, bodyId, bodyFile) {
+
 const chrome = spawn(process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
   '--headless', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--disable-background-networking',
   '--no-first-run', '--disable-component-update', '--disable-sync', '--no-proxy-server',
@@ -521,3 +536,686 @@ try {
   await rm(profile, {recursive:true, force:true, maxRetries:8, retryDelay:100});
 }
 assert.equal(failures.size, 0, [...failures].join('\n'));
+
+}
+
+async function m9(config) {
+const {mode, servers, output, profile} = config;
+const only = config.only ? new RegExp(config.only) : null;
+await mkdir(output, {recursive: true});
+const chrome = spawn(process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
+  '--headless', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--disable-background-networking',
+  '--no-first-run', '--disable-component-update', '--disable-sync', '--no-proxy-server',
+  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE *.localhost', 'about:blank',
+], {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']});
+const chromeClosed = new Promise(resolve => chrome.once('close', resolve));
+const pending = new Map(), listeners = new Map();
+let serial = 0, remainder = '';
+function disconnected(error) {
+  for (const settle of pending.values()) settle({error: {message: error.message}});
+}
+chrome.on('error', disconnected);
+chrome.stdio[3].on('error', disconnected);
+chrome.on('exit', () => disconnected(Error('Chrome exited')));
+chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
+  const parts = (remainder + chunk).split('\0');
+  remainder = parts.pop();
+  for (const raw of parts) {
+    const m = JSON.parse(raw);
+    if (m.id) pending.get(m.id)?.(m);
+    else listeners.get(m.sessionId)?.(m.method, m.params);
+  }
+});
+function cdp(method, params = {}, sessionId) {
+  const id = ++serial;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pending.delete(id); reject(Error(`CDP timeout: ${method}`)); }, 20000);
+    pending.set(id, r => { clearTimeout(timer); pending.delete(id); r.error ? reject(Error(`${method}: ${r.error.message}`)) : resolve(r.result); });
+    chrome.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + '\0');
+  });
+}
+const j = JSON.stringify;
+const watchdog = setTimeout(() => { console.error('watchdog: the browser checks ran for 40 minutes'); chrome.kill(); process.exit(2); }, 40 * 60 * 1000);
+
+async function eventually(fn, what, deadline = 10000) {
+  const stop = Date.now() + deadline;
+  let last;
+  do {
+    try { const o = await fn(); if (o) return o; } catch (e) { last = e; if (!/context|detached|Target closed|navigat/i.test(String(e))) throw e; }
+    await delay(30);
+  } while (Date.now() < stop);
+  throw Error(`timeout: ${what}${last ? ` (${String(last).slice(0, 120)})` : ''}`);
+}
+
+// ---------------------------------------------------------------- expressions for the page
+const q = sel => `document.querySelector(${j(sel)})`;
+const qa = sel => `[...document.querySelectorAll(${j(sel)})]`;
+const withText = (sel, text, exact = true) =>
+  `${qa(sel)}.find(e => ${exact ? `e.textContent.trim() === ${j(text)}` : `e.textContent.includes(${j(text)})`})`;
+const summaryOf = text => `${qa('summary')}.find(e => e.textContent.trim().startsWith(${j(text)}))`;
+
+// ---------------------------------------------------------------- tabs and real input
+const KEYS = {
+  Escape: [27, 'Escape'], Enter: [13, 'Enter'], Tab: [9, 'Tab'], Backspace: [8, 'Backspace'], Delete: [46, 'Delete'],
+  ArrowLeft: [37, 'ArrowLeft'], ArrowUp: [38, 'ArrowUp'], ArrowRight: [39, 'ArrowRight'], ArrowDown: [40, 'ArrowDown'],
+  Home: [36, 'Home'], End: [35, 'End'], PageDown: [34, 'PageDown'], PageUp: [33, 'PageUp'], ' ': [32, 'Space'],
+};
+const PUNCT = {'.': [190, 'Period'], ',': [188, 'Comma'], ':': [186, 'Semicolon', 8], ';': [186, 'Semicolon'], '-': [189, 'Minus'],
+  '!': [49, 'Digit1', 8], '/': [191, 'Slash'], '#': [51, 'Digit3', 8], '*': [56, 'Digit8', 8], '"': [222, 'Quote', 8], "'": [222, 'Quote'],
+  '=': [187, 'Equal'], '[': [219, 'BracketLeft'], ']': [221, 'BracketRight'], '`': [192, 'Backquote'], '(': [57, 'Digit9', 8], ')': [48, 'Digit0', 8],
+  '{': [219, 'BracketLeft', 8], '}': [221, 'BracketRight', 8], '_': [189, 'Minus', 8], '+': [187, 'Equal', 8], '<': [188, 'Comma', 8], '>': [190, 'Period', 8],
+  '?': [191, 'Slash', 8], '\\': [220, 'Backslash'], '|': [220, 'Backslash', 8], '$': [52, 'Digit4', 8], '%': [53, 'Digit5', 8], '&': [55, 'Digit7', 8], '@': [50, 'Digit2', 8], '~': [192, 'Backquote', 8], '^': [54, 'Digit6', 8]};
+const COMMAND = process.platform === 'darwin' ? 4 : 2;
+const allTabs = new Set();
+const sessions = [];
+
+async function openTab({origin, width = 1280, height = 844, scheme = 'light', touch = false, script = true, label = ''} = {}) {
+  const {targetId} = await cdp('Target.createTarget', {url: 'about:blank', newWindow: true});
+  const {sessionId} = await cdp('Target.attachToTarget', {targetId, flatten: true});
+  const send = (method, params) => cdp(method, params, sessionId);
+  const requests = [], paused = [], violations = [], problems = [], handlers = new Map();
+  let dragData;
+  listeners.set(sessionId, (method, p) => {
+    if (method === 'Network.requestWillBeSent') {
+      const u = new URL(p.request.url);
+      requests.push({method: p.request.method, path: u.pathname + u.search, body: p.request.postData, id: p.requestId, type: p.type, at: Date.now()});
+    }
+    if (method === 'Fetch.requestPaused') paused.push(p);
+    if (method === 'Input.dragIntercepted') dragData = p.data;
+    if (method === 'Runtime.exceptionThrown') problems.push({kind: 'exception', text: p.exceptionDetails?.exception?.description || p.exceptionDetails?.text});
+    if (method === 'Log.entryAdded' && /Content Security Policy|Refused to (apply|execute|load|connect|create)/.test(p.entry.text)) {
+      violations.push({text: p.entry.text.slice(0, 240), url: p.entry.url});
+    }
+    if (method === 'Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog', {accept: true}).catch(() => {});
+    for (const fn of handlers.get(method) ?? []) fn(p);
+  });
+  await Promise.all(['Page.enable', 'Network.enable', 'Runtime.enable', 'Log.enable'].map(m => send(m)));
+  await send('Emulation.setFocusEmulationEnabled', {enabled: true});
+  // Observation only: a listener that records the violations the page's own policy reports.
+  await send('Page.addScriptToEvaluateOnNewDocument', {source: `
+    window.__csp = [];
+    document.addEventListener('securitypolicyviolation', e => {
+      const el = e.composedPath?.()[0] ?? e.target;
+      __csp.push({directive: e.violatedDirective, sample: e.sample, tag: el?.tagName, line: e.lineNumber});
+    }, true);`});
+  await send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: touch});
+  await send('Emulation.setTouchEmulationEnabled', {enabled: touch, maxTouchPoints: touch ? 5 : 1});
+  await send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: scheme}]});
+  if (!script) await send('Emulation.setScriptExecutionDisabled', {value: true});
+
+  const t = {origin, width, height, scheme, touch, send, requests, paused, violations, problems, targetId, label};
+  t.on = (method, fn) => { handlers.set(method, [...(handlers.get(method) ?? []), fn]); };
+  t.js = async expression => {
+    const {result, exceptionDetails} = await send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
+    if (exceptionDetails) throw Error(exceptionDetails.exception?.description || exceptionDetails.text);
+    return result.value;
+  };
+  t.until = (expression, what, ms) => eventually(() => t.js(expression), what ?? expression, ms);
+  t.frames = () => t.js('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+  t.status = () => t.js(`performance.getEntriesByType('navigation')[0]?.responseStatus`);
+  t.page = () => t.js('location.pathname + location.search');
+  t.enableScript = async on => send('Emulation.setScriptExecutionDisabled', {value: !on});
+  t.viewport = async (w, h = height) => {
+    t.width = w; t.height = h;
+    await send('Emulation.setDeviceMetricsOverride', {width: w, height: h, deviceScaleFactor: 1, mobile: t.touch});
+  };
+  t.emulate = async (o = {}) => {
+    if (o.scheme) { t.scheme = o.scheme; await send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: o.scheme}]}); }
+    if (o.touch !== undefined) {
+      t.touch = o.touch;
+      await send('Emulation.setTouchEmulationEnabled', {enabled: o.touch, maxTouchPoints: o.touch ? 5 : 1});
+    }
+    await send('Emulation.setDeviceMetricsOverride', {width: o.width ?? t.width, height: o.height ?? t.height, deviceScaleFactor: 1, mobile: t.touch});
+    if (o.width) t.width = o.width;
+  };
+  t.go = async (path, expectStatus = 200) => {
+    const nav = await send('Page.navigate', {url: origin + path});
+    assert.ok(!nav.errorText, `${origin}${path}: ${nav.errorText}`);
+    await t.until(`document.readyState === 'complete' && location.href !== 'about:blank'`, `load of ${path}`);
+    if (expectStatus) assert.equal(await t.status(), expectStatus, `status of ${path}`);
+  };
+  // Navigates and keeps waiting while the browser is still on the old document.
+  t.submitted = async (trigger, what = 'navigation', expectStatus) => {
+    const old = await t.js('performance.timeOrigin');
+    await trigger();
+    await t.until(`performance.timeOrigin !== ${old} && document.readyState === 'complete'`, `${what}: a new document`);
+    if (expectStatus) assert.equal(await t.status(), expectStatus, `${what}: status`);
+  };
+  t.csp = async () => {
+    const reports = await t.js('window.__csp ?? []').catch(() => []);
+    return {logged: violations.slice(), reported: reports};
+  };
+  t.cspCount = () => violations.length;
+
+  // ---- geometry
+  t.rect = async expression => t.js(`(() => { const el = ${expression}; if (!el) return null; const r = el.getBoundingClientRect();
+    return {x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom}; })()`);
+  t.reveal = async expression => {
+    const ok = await t.js(`(() => { const el = ${expression}; if (!el) return false;
+      const r = el.getBoundingClientRect();
+      if (r.top < 70 || r.bottom > innerHeight - 70) el.scrollIntoView({block: 'center', behavior: 'instant'});
+      return true; })()`);
+    assert.ok(ok, `no element for ${expression.slice(0, 120)}`);
+    await t.frames();
+  };
+  t.point = async expression => {
+    const p = await t.js(`(() => { const el = ${expression};
+      const r = el.getBoundingClientRect(); const x = r.x + Math.min(r.width / 2, 60), y = r.y + Math.min(r.height / 2, 14);
+      let hit = document.elementFromPoint(x, y); while (hit?.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(x, y); if (!inner || inner === hit) break; hit = inner; }
+      return {x, y, rect: [r.x, r.y, r.width, r.height].map(Math.round).join(','), ok: !!hit && (el === hit || el.contains(hit) || hit.contains(el) || el.getRootNode().host === hit),
+        hit: hit && (hit.tagName + ' ' + (hit.getAttribute('aria-label') || hit.textContent.trim().slice(0, 30)))}; })()`);
+    return p;
+  };
+
+  // ---- pointer and touch
+  t.mouseTo = async (x, y) => send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y});
+  t.click = async (expression, {reveal = true, double = false} = {}) => {
+    if (reveal) await t.reveal(expression);
+    const {x, y, ok, hit, rect} = await t.point(expression);
+    assert.ok(ok, `click on ${expression.slice(0, 100)}: covered by ${hit} (target at ${rect}, scrollY ${await t.js('scrollY')}, viewport ${t.width}x${t.height})`);
+    await t.pointerAt(x, y, double ? 2 : 1);
+  };
+  t.pointerAt = async (x, y, count = 1) => {
+    if (t.touch) {
+      for (let i = 0; i < count; ++i) {
+        await send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}]});
+        await send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+      }
+    } else {
+      await send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y});
+      for (let i = 1; i <= count; ++i) {
+        await send('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', clickCount: i});
+        await send('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', clickCount: i});
+      }
+    }
+  };
+  // A real wheel (mouse) or touch scroll gesture; the page decides what moves.
+  t.scroll = async (x, y, dy) => {
+    if (t.touch) await send('Input.synthesizeScrollGesture', {x, y, yDistance: -dy, gestureSourceType: 'touch', speed: 4000});
+    else await send('Input.dispatchMouseEvent', {type: 'mouseWheel', x, y, deltaX: 0, deltaY: dy});
+    await t.frames();
+  };
+  // Drags with the mouse. Chromium reports the drag instead of starting a native one; it is then
+  // dropped with the protocol's drag events, the way Puppeteer's `dragAndDrop` does it.
+  t.drag = async (from, to, {hover = []} = {}) => {
+    dragData = undefined;
+    await send('Input.setInterceptDrags', {enabled: true});
+    try {
+      await send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: from.x, y: from.y});
+      await send('Input.dispatchMouseEvent', {type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1});
+      const steps = 8;
+      for (let i = 1; i <= steps && !dragData; ++i) {
+        const x = from.x + (to.x - from.x) * i / steps, y = from.y + (to.y - from.y) * i / steps;
+        await send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y, button: 'left', buttons: 1});
+        await delay(10);
+      }
+      await eventually(() => dragData, 'the browser starts a drag (dragIntercepted)', 3000);
+      const data = dragData;
+      for (const type of ['dragEnter', 'dragOver']) await send('Input.dispatchDragEvent', {type, x: to.x, y: to.y, data});
+      for (const p of hover) await send('Input.dispatchDragEvent', {type: 'dragOver', x: p.x, y: p.y, data});
+      await send('Input.dispatchDragEvent', {type: 'drop', x: to.x, y: to.y, data});
+      await send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: to.x, y: to.y, button: 'left', buttons: 0, clickCount: 1});
+    } finally {
+      await send('Input.setInterceptDrags', {enabled: false}).catch(() => {});
+    }
+  };
+
+  // ---- keyboard
+  const describe = ch => {
+    if (/^[a-z]$/.test(ch)) return {code: `Key${ch.toUpperCase()}`, vk: ch.toUpperCase().charCodeAt(0), mods: 0};
+    if (/^[A-Z]$/.test(ch)) return {code: `Key${ch}`, vk: ch.charCodeAt(0), mods: 8};
+    if (/^[0-9]$/.test(ch)) return {code: `Digit${ch}`, vk: ch.charCodeAt(0), mods: 0};
+    if (KEYS[ch]) return {code: KEYS[ch][1], vk: KEYS[ch][0], mods: 0};
+    const [vk, code, mods = 0] = PUNCT[ch] ?? [0, '', 0];
+    return {code, vk, mods};
+  };
+  t.key = async (name, {mods = 0, repeat = 1, commands} = {}) => {
+    const [vk, code] = KEYS[name] ?? [0, name];
+    for (let i = 0; i < repeat; ++i) {
+      await send('Input.dispatchKeyEvent', {type: 'keyDown', key: name, code, windowsVirtualKeyCode: vk, modifiers: mods, ...(name === 'Enter' ? {text: '\r'} : {}), ...(commands ? {commands} : {})});
+      await send('Input.dispatchKeyEvent', {type: 'keyUp', key: name, code, windowsVirtualKeyCode: vk, modifiers: mods});
+    }
+  };
+  // One key event per character, so that a keydown handler (Vim, the page) sees each of them.
+  t.type = async text => {
+    for (const ch of text) {
+      if (ch === '\n') { await t.key('Enter'); continue; }
+      const {code, vk, mods} = describe(ch);
+      await send('Input.dispatchKeyEvent', {type: 'keyDown', key: ch, code, windowsVirtualKeyCode: vk, modifiers: mods, text: ch, unmodifiedText: ch});
+      await send('Input.dispatchKeyEvent', {type: 'keyUp', key: ch, code, windowsVirtualKeyCode: vk, modifiers: mods});
+    }
+  };
+  t.insert = text => send('Input.insertText', {text});
+  t.chord = async (letter, mods = COMMAND, commands) => {
+    const code = `Key${letter.toUpperCase()}`, vk = letter.toUpperCase().charCodeAt(0);
+    await send('Input.dispatchKeyEvent', {type: 'keyDown', key: letter, code, windowsVirtualKeyCode: vk, modifiers: mods, ...(commands ? {commands} : {})});
+    await send('Input.dispatchKeyEvent', {type: 'keyUp', key: letter, code, windowsVirtualKeyCode: vk, modifiers: mods});
+  };
+  t.selectAll = () => t.chord('a', COMMAND, ['selectAll']);
+  // Moves the focus with the Tab key until `expression` is the active element.
+  t.tabTo = async (expression, {max = 400, back = false} = {}) => {
+    for (let n = 0; n <= max; ++n) {
+      if (await t.js(`(() => { let a = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; const el = ${expression}; return !!el && (a === el || el.contains(a)); })()`)) return n;
+      await t.key('Tab', {mods: back ? 8 : 0});
+    }
+    throw Error(`Tab did not reach ${expression.slice(0, 140)} in ${max} presses`);
+  };
+
+  // ---- Fetch interception (slow, late or failing responses)
+  const rules = [];
+  const arm = async () => {
+    if (rules.length) await send('Fetch.enable', {patterns: rules.map(r => ({urlPattern: r.pattern, requestStage: r.stage}))});
+    else await send('Fetch.disable');
+  };
+  t.hold = async (pattern, stage = 'Request') => { const r = {pattern: `${origin}${pattern}`, stage, held: []}; rules.push(r); await arm(); return r; };
+  t.unhold = async rule => { rules.splice(rules.indexOf(rule), 1); await arm(); };
+  t.next = (pattern, ms = 10000) => eventually(() => {
+    const i = paused.findIndex(p => p.request.url.includes(pattern));
+    return i >= 0 ? paused.splice(i, 1)[0] : null;
+  }, `a held request for ${pattern}`, ms);
+  t.pass = p => send(p.responseStatusCode || p.responseErrorReason ? 'Fetch.continueResponse' : 'Fetch.continueRequest', {requestId: p.requestId});
+  t.fulfill = (p, status, body, type = 'text/plain') => send('Fetch.fulfillRequest', {requestId: p.requestId, responseCode: status, responseHeaders: [{name: 'Content-Type', value: type}], body: Buffer.from(body).toString('base64')});
+  t.failRequest = (p, reason = 'Failed') => send('Fetch.failRequest', {requestId: p.requestId, errorReason: reason});
+
+  t.shot = async name => {
+    const {data} = await send('Page.captureScreenshot', {format: 'png'});
+    await writeFile(`${output}/${name}.png`, Buffer.from(data, 'base64'));
+    return data.length;
+  };
+  t.close = async () => {
+    allTabs.delete(t);
+    sessions.push({label, violations: violations.slice(), problems: problems.slice()});
+    await cdp('Target.closeTarget', {targetId}).catch(() => {});
+  };
+  allTabs.add(t);
+  return t;
+}
+
+// ---------------------------------------------------------------- the named checks
+const results = [];
+const failedNames = [];
+async function check(name, run, {timeout = 120000} = {}) {
+  if (only && !only.test(name)) return;
+  const started = Date.now();
+  const before = new Set(allTabs);
+  let outcome;
+  try {
+    await Promise.race([run(), delay(timeout).then(() => { throw Error(`the check took longer than ${timeout / 1000} s`); })]);
+    outcome = {name, ok: true};
+    console.log(`PASS ${name} (${Date.now() - started} ms)`);
+  } catch (e) {
+    const message = String(e.message ?? e).split('\n').slice(0, 12).join('\n    ');
+    outcome = {name, ok: false, error: message};
+    failedNames.push(name);
+    console.log(`FAIL ${name}\n    ${message}`);
+  }
+  for (const t of [...allTabs]) if (!before.has(t)) await t.close();
+  outcome.ms = Date.now() - started;
+  results.push(outcome);
+}
+// Several assertions in one check: all are evaluated and listed together when any fails.
+function collect() {
+  const bad = [];
+  return {
+    bad,
+    ok(cond, message) { if (!cond) bad.push(typeof message === 'function' ? message() : message); },
+    eq(actual, expected, message) { if (JSON.stringify(actual) !== JSON.stringify(expected)) bad.push(`${message}: expected ${j(expected)}, saw ${j(actual)}`); },
+    done() { if (bad.length) throw Error(bad.join('\n')); },
+  };
+}
+
+const origins = Object.fromEntries(Object.entries(servers).map(([k, v]) => [k, v.origin]));
+async function signIn(server) {
+  const t = await openTab({origin: origins[server], label: `login ${server}`});
+  try {
+    await t.go('/login');
+    await t.click(q('[name=name]')); await t.type('browser');
+    await t.click(q('[name=password]')); await t.type('fake-test-password');
+    await t.key('Enter');
+    await t.until(`location.pathname !== '/login' && document.readyState === 'complete'`, `sign-in to ${server}`);
+  } finally { await t.close(); }
+}
+const readFileOf = (server, rel) => readFile(`${servers[server].store}/${rel}`, 'utf8');
+const bodyOf = text => { const i = text.indexOf('\n+++\n'); const b = text.slice(i + 5); return b.startsWith('\n') ? b.slice(1) : b; };
+
+// ================================================================ M9: store-v12 checks
+const N1 = '01M8RQKRF80000000000000001', T1 = '01M8RQKSEG0000000000000002', T2 = '01M8RQKTDR0000000000000003',
+  T3 = '01M8RQKVD00000000000000004', T4 = '01M8RQKWC80000000000000005', T5 = '01M8RQKXBG0000000000000006',
+  T6 = '01M8RQKYAR0000000000000007', T7 = '01M8RQKZA00000000000000008', N2 = '01M8RQM0980000000000000009';
+const WIDTHS = [320, 390, 768, 1280];
+const SCHEMES = ['light', 'dark'];
+const variant = (touch) => (touch ? 'touch' : 'mouse');
+
+const plainPages = ['/board', '/todos', '/todos?view=open', '/tree', '/labels', '/labels/hpc', '/search?q=slurm', '/workflows',
+  `/items/${T1}`, `/items/${T3}`, `/items/${N2}`, `/items/${N1}`, `/tree/${T1}`];
+const editorPages = [`/items/${T1}/edit`, `/items/${N2}/edit`, '/items/new?kind=note', '/items/new?kind=todo',
+  `/items/${T1}/stages/s20001/text`, `/items/${T1}/resources/ref001/note`, '/workflows/onboarding'];
+
+const setPrefs = (t, prefs) => t.js(`localStorage.clear(); ${Object.entries(prefs).map(([k, v]) => `localStorage.setItem('noted.editor.${k}', '${v}')`).join(';')}`);
+const cmRoot = (i = 0) => `${qa('textarea[data-editor]')}[${i}]?.nextElementSibling?.shadowRoot`;
+const cmContent = (i = 0) => `${cmRoot(i)}?.querySelector('.cm-content')`;
+const cmScroller = (i = 0) => `${cmRoot(i)}?.querySelector('.cm-scroller')`;
+const inNormal = (i = 0) => `!!${cmRoot(i)}?.querySelector('.cm-fat-cursor')`;
+const vimPanel = (i = 0) => `(${cmRoot(i)}?.querySelector('.cm-vim-panel')?.textContent ?? '').trim()`;
+const textareaOf = (i = 0) => `${qa('textarea[data-editor]')}[${i}]`;
+const switchesOf = (i = 0) => `${qa('[role=group][aria-label="Editor settings"]')}[${i}]`;
+const switchBtn = (name, i = 0) => `[...${switchesOf(i)}.querySelectorAll('button')].find(b => b.textContent.trim() === ${j(name)})`;
+const paneBtn = name => `[...${q('[role=group][aria-label="Editor pane"]')}.querySelectorAll('button')].find(b => b.textContent.trim() === ${j(name)})`;
+const mounted = (i = 0) => `${cmContent(i)} != null`;
+
+async function waitForEditor(t, i = 0) {
+  await t.until(`${switchesOf(i)} != null`, 'the glue added the switches');
+  const rich = await t.js(`${switchBtn('Editor', i)}.getAttribute('aria-pressed')`);
+  if (rich === 'true') await t.until(mounted(i), 'the editor mounted');
+  await t.frames();
+  return rich === 'true';
+}
+// Real focus by click, then Insert mode when Vim starts in Normal mode.
+async function focusEditor(t, i = 0, {insert = true} = {}) {
+  if (await t.js(mounted(i))) {
+    await t.click(cmContent(i));
+    if (insert && await t.js(inNormal(i))) await t.type('i');
+  } else await t.click(textareaOf(i));
+}
+const pageValue = (t, i = 0) => t.js(`${textareaOf(i)}.value`);
+
+const cspKinds = new Map();
+function cspCount(t) { return t.js('(window.__csp ?? []).length').catch(() => 0).then(n => Math.max(n, t.violations.length)); }
+
+  for (const server of Object.keys(servers)) await signIn(server);
+  const poolOf = async server => {
+    const {readdir} = await import('node:fs/promises');
+    const ids = new Map();
+    for (const name of await readdir(`${servers[server].store}/items`)) {
+      if (!name.endsWith('.md')) continue;
+      const text = await readFile(`${servers[server].store}/items/${name}`, 'utf8');
+      const title = /^title = "(.*)"$/m.exec(text)?.[1];
+      if (title) ids.set(title, name.slice(0, -3));
+    }
+    return ids;
+  };
+  const pools = {editor: await poolOf('editor'), nojs: await poolOf('nojs'), preview: await poolOf('preview')};
+  let nextPool = {editor: 1, nojs: 1};
+  const take = (server) => {
+    const title = `Pool note ${String(nextPool[server]++).padStart(2, '0')}`;
+    const id = pools[server].get(title);
+    assert.ok(id, `no pool note ${title} on ${server}`);
+    return id;
+  };
+
+  // ------------------------------------------------------------ CSP: every page, every input
+  for (const width of WIDTHS) for (const scheme of SCHEMES) for (const touch of [false, true]) for (const editor of ['off', 'on']) {
+    await check(`csp.${width}px.${scheme}.${variant(touch)}.editor-${editor}`, async () => {
+      const t = await openTab({origin: origins.layout, width, scheme, touch, label: 'csp'});
+      await t.go('/board');
+      await setPrefs(t, {rich: editor});
+      const bad = collect();
+      for (const page of editor === 'on' ? editorPages : [...plainPages, ...editorPages]) {
+        const before = await cspCount(t);
+        await t.go(page);
+        await t.frames();
+        if (editor === 'on' && page.includes('/edit')) await waitForEditor(t);
+        const after = await cspCount(t);
+        bad.ok(after === before, `loading ${page}: ${after - before} violation(s): ${j(t.violations.slice(before).map(v => v.text.slice(0, 130)))}`);
+      }
+      // Real input in the editor field of an item, kind by kind; each kind is counted on its own.
+      await t.go(`/items/${N2}/edit`);
+      const rich = await waitForEditor(t);
+      const kinds = [];
+      const input = async (kind, run) => {
+        const before = await cspCount(t);
+        await run();
+        await t.frames();
+        const delta = (await cspCount(t)) - before;
+        kinds.push([kind, delta]);
+        bad.ok(delta === 0, `input "${kind}": ${delta} violation(s) ${j(t.violations.slice(-delta || undefined).map(v => v.text.slice(0, 110)))}`);
+      };
+      await input('focus-by-click', () => focusEditor(t));
+      await input('typed-keys', () => t.type('Typed words here'));
+      await input('enter-adds-lines', async () => { for (const l of ['one', 'two', 'three']) { await t.key('Enter'); await t.type(l); } });
+      await input('insertText-short', () => t.insert(' abc'));
+      await input('insertText-multiline', () => t.insert('\nx\ny\nz'));
+      await input('select-all-insertText-multiline', async () => { await t.selectAll(); await t.insert('AAA\nBBB\nCCC\nDDD\nEEE'); });
+      await input('backspace-lines', async () => { await t.key('Backspace', {repeat: 12}); });
+      if (rich && await t.js(`!!${cmRoot()}?.querySelector('.cm-vim-panel') || true`)) {
+        await input('vim-normal-keys', async () => { await t.key('Escape'); await t.type('ggdGu'); });
+      }
+      cspKinds.set(`${width}/${scheme}/${variant(touch)}/editor-${editor}`, kinds.filter(([, n]) => n).map(([k, n]) => `${k}×${n}`));
+      bad.done();
+    });
+  }
+
+  // ------------------------------------------------------------ no horizontal scroll at 320 px
+  const measureOverflow = `(() => {
+    const main = document.querySelector('main');
+    const offenders = [...document.querySelectorAll('body *')].filter(el => el.checkVisibility() && !el.closest('svg') &&
+      el.getBoundingClientRect().right > innerWidth + 1 && !el.closest('[tabindex="0"]')).slice(0, 4)
+      .map(el => el.tagName + (el.getAttribute('aria-label') ? '[' + el.getAttribute('aria-label') + ']' : '') + ' ' + Math.round(el.getBoundingClientRect().right));
+    return {page: document.documentElement.scrollWidth - innerWidth, main: main ? main.scrollWidth - main.clientWidth : 0, offenders};
+  })()`;
+  async function openAllDisclosures(t) {
+    for (let i = 0; i < 80; ++i) {
+      const idx = await t.js(`(() => { const s = ${qa('main details:not([open]) > summary')}.filter(el => el.checkVisibility());
+        return s.length ? ${qa('main summary')}.indexOf(s[0]) : -1; })()`);
+      if (idx < 0) return;
+      await t.click(`${qa('main summary')}[${idx}]`);
+      await t.until(`${qa('main summary')}[${idx}].parentElement.open`, 'a disclosure opened by click');
+    }
+  }
+  for (const scheme of SCHEMES) for (const touch of [false, true]) for (const editor of ['off', 'on']) {
+    await check(`layout.no-hscroll.320px.${scheme}.${variant(touch)}.editor-${editor}`, async () => {
+      const t = await openTab({origin: origins.layout, width: 320, scheme, touch, label: 'hscroll'});
+      await t.go('/board');
+      await setPrefs(t, {rich: editor});
+      const bad = collect();
+      for (const page of [...plainPages, ...editorPages]) {
+        await t.go(page);
+        if (page.includes('/edit') || page.includes('/new') || page.includes('/text') || page.includes('/note') || page.includes('/workflows/')) await waitForEditor(t).catch(() => {});
+        await openAllDisclosures(t);
+        await t.frames();
+        const m = await t.js(measureOverflow);
+        bad.ok(m.page <= 0 && m.main <= 0, `${page}: the page scrolls sideways (document +${m.page}px, main +${m.main}px; wide: ${j(m.offenders)})`);
+      }
+      bad.done();
+    });
+  }
+
+  // ------------------------------------------------------------ the sidebar of the item page
+  const sidebar = `${q('main aside')}`;
+  const stackedFields = `(() => {
+    const aside = ${sidebar}; const box = aside.getBoundingClientRect(), cs = getComputedStyle(aside);
+    const inner = box.width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - parseFloat(cs.borderLeftWidth) - parseFloat(cs.borderRightWidth);
+    const fields = [...aside.querySelectorAll('input, select, textarea')].filter(el => el.checkVisibility() && !['hidden', 'checkbox', 'radio'].includes(el.type))
+      .map(el => { const r = el.getBoundingClientRect(); return {name: el.name || el.type, x: r.x, y: r.y, w: r.width, bottom: r.bottom, right: r.right}; });
+    return {width: box.width, inner, fields, scroll: aside.scrollWidth - aside.clientWidth, left: box.left, right: box.right};
+  })()`;
+  async function openSidebarControls(t) {
+    for (const name of ['Move', 'Add label', 'Delete']) {
+      const s = summaryOf(name);
+      await t.click(s);
+      await t.until(`${s}.parentElement.open`, `${name} opened by click`);
+    }
+    await t.frames();
+  }
+  const expectedSidebar = w => (w >= 1200 ? 360 : w >= 900 ? 320 : null);
+  for (const width of [899, 900, 1100, 1199, 1200, 1280, 1600]) for (const scheme of SCHEMES) for (const touch of [false, true]) {
+    if ((width !== 900 && width !== 1200) && (scheme === 'dark' || touch)) continue;
+    await check(`sidebar.${width}px.${scheme}.${variant(touch)}.move-label-delete-open`, async () => {
+      const t = await openTab({origin: origins.layout, width, scheme, touch, label: 'sidebar'});
+      await t.go(`/items/${T1}`);
+      await openSidebarControls(t);
+      const m = await t.js(stackedFields);
+      const bad = collect();
+      const want = expectedSidebar(width);
+      if (want) bad.ok(Math.abs(m.width - want) <= 1, `the sidebar is ${m.width}px wide at ${width}px, expected ${want}px`);
+      else bad.ok(m.width > width * 0.6, `below 900px the attributes are stacked under the body; the box is ${m.width}px at ${width}px`);
+      bad.ok(m.fields.length >= 2, `expected the parent select and the label input among the fields, saw ${j(m.fields.map(f => f.name))}`);
+      for (const f of m.fields) {
+        bad.ok(f.w >= m.inner - 8, `field ${f.name} is ${Math.round(f.w)}px wide in a sidebar with ${Math.round(m.inner)}px of room (not stacked across the width)`);
+        bad.ok(f.x >= m.left - 1 && f.right <= m.right + 1, `field ${f.name} leaves the sidebar (${Math.round(f.x)}..${Math.round(f.right)} in ${Math.round(m.left)}..${Math.round(m.right)})`);
+      }
+      const sorted = [...m.fields].sort((a, b) => a.y - b.y);
+      for (let i = 1; i < sorted.length; ++i) bad.ok(sorted[i].y >= sorted[i - 1].bottom - 1, `fields ${sorted[i - 1].name} and ${sorted[i].name} share a row`);
+      bad.ok(m.scroll <= 0, `the sidebar scrolls sideways by ${m.scroll}px`);
+      const o = await t.js(measureOverflow);
+      bad.ok(o.page <= 0, `the page scrolls sideways by ${o.page}px with the controls open`);
+      if (width === 1200 || width === 900) await t.shot(`sidebar-open-${width}-${scheme}-${variant(touch)}`);
+      bad.done();
+    });
+  }
+  for (const scheme of SCHEMES) {
+    await check(`sidebar.shot-390px.${scheme}.touch`, async () => {
+      const t = await openTab({origin: origins.layout, width: 390, scheme, touch: true, label: 'sidebar shot'});
+      await t.go(`/items/${T1}`);
+      await openSidebarControls(t);
+      await t.js(`(${sidebar}).scrollIntoView({block: 'start', behavior: 'instant'})`);
+      await t.frames();
+      const bytes = await t.shot(`sidebar-390-${scheme}`);
+      const m = await t.js(stackedFields);
+      const o = await t.js(measureOverflow);
+      const bad = collect();
+      bad.ok(bytes > 2000, `the 390px shot of the open sidebar is empty (${bytes} bytes)`);
+      bad.ok(o.page <= 0, `the page scrolls sideways by ${o.page}px at 390px with the sidebar controls open`);
+      for (const f of m.fields) bad.ok(f.w >= m.inner - 8, `field ${f.name} is ${Math.round(f.w)}px of ${Math.round(m.inner)}px at 390px`);
+      bad.done();
+    });
+  }
+
+
+// ================================================================ M9: the editor
+const TYPED = 'First line\nSecond `code` and *em*\n\n# Heading\nLast word';
+const saveOf = form => `[...${form}.querySelectorAll('button')].find(b => b.textContent.trim() === 'Save')`;
+const itemForm = q('form[data-draft]');
+const hasPost = (t, path) => t.requests.filter(r => r.method === 'POST' && r.path === path);
+const formNames = body => [...new URLSearchParams(body ?? '').keys()].filter(k => !k.startsWith('revision-')).sort();
+const wideVariants = [[320, true], [390, true], [768, true], [768, false], [1280, false], [1280, true]];
+const poolBody = async (server, id) => bodyOf(await readFileOf(server, `items/${id}.md`));
+const editorStatus = (t, i = 0) => t.js(`({disabled: ${switchesOf(i)}.querySelector('button').disabled, mounted: ${mounted(i)}})`);
+
+for (const [width, touch] of wideVariants) for (const vim of ['on', 'off']) {
+  await check(`editor.stored-as-typed.${width}px.${variant(touch)}.vim-${vim}`, async () => {
+    const id = take('editor');
+    const t = await openTab({origin: origins.editor, width, touch, label: 'typed'});
+    await t.go('/board');
+    await setPrefs(t, {rich: 'on', vim, preview: 'off'});
+    await t.go(`/items/${id}/edit`);
+    assert.ok(await waitForEditor(t), 'the editor mounted');
+    await focusEditor(t);
+    await t.selectAll();
+    await t.type(TYPED);
+    await t.until(`${textareaOf()}.value === ${j(TYPED)}`, 'the textarea holds the typed text');
+    await t.submitted(() => t.click(saveOf(itemForm)), 'Save', 200);
+    assert.equal(await poolBody('editor', id), TYPED, 'the stored body');
+  });
+}
+for (const [width, touch] of wideVariants) {
+  await check(`editor.stored-as-typed.textarea.${width}px.${variant(touch)}`, async () => {
+    const id = take('editor');
+    const t = await openTab({origin: origins.editor, width, touch, label: 'typed textarea'});
+    await t.go('/board');
+    await setPrefs(t, {rich: 'off', preview: 'off'});
+    await t.go(`/items/${id}/edit`);
+    await t.until(`${switchesOf()} != null`);
+    assert.equal(await t.js(mounted()), false, 'the editor is off');
+    await t.click(textareaOf());
+    await t.selectAll();
+    await t.type(TYPED);
+    await t.submitted(() => t.click(saveOf(itemForm)), 'Save', 200);
+    assert.equal(await poolBody('editor', id), TYPED, 'the stored body');
+  });
+}
+
+// ---------------------------------------------------------------- the three switches
+for (const touch of [false, true]) {
+  await check(`editor.switches-and-remembered-choice.${variant(touch)}`, async () => {
+    const id = take('editor');
+    const t = await openTab({origin: origins.editor, width: touch ? 390 : 1280, touch, label: 'switches'});
+    await t.go('/board');
+    await t.js('localStorage.clear()');
+    await t.go(`/items/${id}/edit`);
+    await t.until(`${switchesOf()} != null`);
+    const state = () => t.js(`(() => { const g = ${switchesOf()}; const b = n => [...g.querySelectorAll('button')].find(x => x.textContent.trim() === n);
+      return {editor: b('Editor')?.getAttribute('aria-pressed'), vim: b('Vim')?.getAttribute('aria-pressed') ?? 'absent', vimShown: !!b('Vim')?.checkVisibility(),
+        preview: b('Preview')?.getAttribute('aria-pressed'), mounted: ${mounted()},
+        stored: ['rich', 'vim', 'preview'].map(k => localStorage.getItem('noted.editor.' + k))}; })()`);
+    const bad = collect();
+    const first = await state();
+    bad.eq([first.editor, first.preview], touch ? ['false', 'true'] : ['true', 'true'], 'default Editor and Preview');
+    bad.eq(first.vim === 'true' && first.vimShown, !touch, 'default Vim (on where the pointer is fine, off elsewhere)');
+    bad.eq(first.mounted, !touch, 'default: editor mounted only where the pointer is fine');
+    // Change each switch by a real click; the choice is kept across a load.
+    await t.click(switchBtn('Editor'));
+    await t.until(`${switchBtn('Editor')}.getAttribute('aria-pressed') === ${touch ? "'true'" : "'false'"}`);
+    if (touch) await t.until(mounted(), 'the editor mounts after the Editor switch');
+    await t.click(switchBtn('Preview'));
+    await t.until(`${switchBtn('Preview')}.getAttribute('aria-pressed') === 'false'`);
+    if (await t.js(`!!${switchBtn('Vim')}?.checkVisibility()`)) await t.click(switchBtn('Vim'));
+    const changed = await state();
+    await t.go(`/items/${id}/edit`);
+    await t.until(`${switchesOf()} != null`);
+    const kept = await state();
+    bad.eq(kept.stored, changed.stored, 'localStorage keeps the choices');
+    bad.eq([kept.editor, kept.preview, kept.vim], [changed.editor, changed.preview, changed.vim], 'the switches after a load');
+    bad.ok(kept.stored.every(v => v === null || v === 'on' || v === 'off'), `stored values are "on" or "off": ${j(kept.stored)}`);
+    // A kept choice wins over the default; turning the editor off keeps the text and the focus.
+    await setPrefs(t, {rich: 'on', vim: 'off', preview: 'on'});
+    await t.go(`/items/${id}/edit`);
+    await t.until(mounted(), 'a kept "on" wins on a coarse pointer too');
+    await focusEditor(t);
+    await t.type('kept');
+    await t.click(switchBtn('Editor'));
+    await t.until(`!${mounted()} && ${switchBtn('Editor')}.getAttribute('aria-pressed') === 'false'`);
+    bad.ok((await pageValue(t)).includes('kept'), 'the textarea shows the text after the editor is turned off');
+    bad.done();
+  });
+}
+
+// ---------------------------------------------------------------- a bundle that does not load
+for (const kind of ['network error', 'status 500', 'not javascript']) {
+  await check(`editor.bundle-fails.${kind.replace(/ /g, '-')}.textarea-editable`, async () => {
+    const id = take('editor');
+    const t = await openTab({origin: origins.editor, width: 1280, label: 'bundle fails'});
+    await t.go('/board');
+    await setPrefs(t, {rich: 'on', vim: 'on', preview: 'off'});
+    const rule = await t.hold('/static/editor.js');
+    await t.go(`/items/${id}/edit`, 0).catch(() => {});
+    const held = await t.next('/static/editor.js');
+    if (kind === 'network error') await t.failRequest(held);
+    else if (kind === 'status 500') await t.fulfill(held, 500, 'broken');
+    else await t.fulfill(held, 200, 'this is not javascript (', 'text/javascript');
+    await t.until(`${switchesOf()} != null`, 'the glue added the switches');
+    await t.until(`${switchesOf()}.querySelector('button').textContent.includes('Editor not loaded')`, 'the switch reads "Editor not loaded"');
+    const s = await editorStatus(t);
+    const bad = collect();
+    bad.eq(s.mounted, false, 'no editor is mounted');
+    bad.eq(s.disabled, true, 'the Editor switch is disabled');
+    bad.ok(await t.js(`${textareaOf()}.checkVisibility() && !${textareaOf()}.disabled && !${textareaOf()}.readOnly`), 'the textarea is visible and editable');
+    await t.unhold(rule);
+    await t.click(textareaOf());
+    await t.selectAll();
+    await t.type(TYPED);
+    await t.submitted(() => t.click(saveOf(itemForm)), 'Save', 200);
+    bad.eq(await poolBody('editor', id), TYPED, 'the typed text is stored');
+    bad.done();
+  });
+}
+
+  // ------------------------------------------------------------ summary and teardown
+  clearTimeout(watchdog);
+  for (const t of [...allTabs]) await t.close();
+  chrome.kill();
+  await chromeClosed;
+  await rm(profile, {recursive: true, force: true, maxRetries: 8, retryDelay: 100});
+  if (cspKinds.size) {
+    console.log('CSP table: real inputs that produced a violation (size/scheme/pointer/editor)');
+    for (const [k, v] of cspKinds) if (v.length) console.log(`  ${k}: ${v.join(', ')}`);
+  }
+  const passed = results.filter(r => r.ok).length;
+  console.log(`${passed} of ${results.length} checks passed; ${failedNames.length} failed`);
+  for (const n of failedNames) console.log(`  FAILED ${n}`);
+  process.exit(failedNames.length ? 1 : 0);
+
+}
+
+if (process.argv[2].endsWith('.json')) await m9(JSON.parse(await readFile(process.argv[2], 'utf8')));
+else await legacyV11(...process.argv.slice(2));
