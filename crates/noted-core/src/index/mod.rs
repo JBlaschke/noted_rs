@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 
 pub mod board;
 pub use board::{Board, Column, LabelUse};
+pub mod items;
+pub use items::{DueFilter, ItemFilter, ItemRow, ItemRows, ItemSort, ItemState, Preset};
 pub mod links;
 pub mod search;
 pub mod todos;
