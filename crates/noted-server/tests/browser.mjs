@@ -715,7 +715,7 @@ async function openTab({origin, width = 1280, height = 844, scheme = 'light', to
     if (expectStatus) assert.equal(await t.status(), expectStatus, `${what}: status${await t.diagnose(expectStatus)}`);
   };
   t.csp = async () => {
-    const reports = await t.js('window.__csp ?? []').catch(() => []);
+    const reports = await t.js('window.__csp ?? []');
     return {logged: violations.slice(), reported: reports};
   };
   t.cspCount = () => violations.length;
@@ -990,7 +990,7 @@ async function focusEditor(t, i = 0, {insert = true} = {}) {
 const pageValue = (t, i = 0) => t.js(`${textareaOf(i)}.value`);
 
 const cspKinds = new Map();
-function cspCount(t) { return t.js('(window.__csp ?? []).length').catch(() => 0).then(n => Math.max(n, t.violations.length)); }
+function cspCount(t) { return t.js('(window.__csp ?? []).length').then(n => Math.max(n, t.violations.length)); }
 
   for (const server of Object.keys(servers)) await signIn(server);
   const poolOf = async server => {
@@ -2024,14 +2024,14 @@ for (const [width, touch] of [[1280, false], [390, true]]) {
     await tick(t, 's20001');
     const bad = collect();
     await t.until(`${quickBox('s20001')}.getAttribute('aria-checked') !== ${j(before)}`, 'the ticked checkbox changes');
-    await t.until(`/open forms kept|saved/.test(${q('[data-message]')}.textContent)`, 'the message says the stage was saved').catch(() => {});
+    const SAVED = 'stage saved — open forms kept their original versions';
+    await t.until(`${q('[data-message]')}.textContent === ${j(SAVED)}`, `the message says the stage was saved and the open form kept its version (exact text ${j(SAVED)})`).catch(async e => { throw Error(`${e.message}: the message is ${j(await messageText(t))}`); });
     bad.ok((await trackerLabel(t, 's20001')) !== labelBefore, 'the tracker follows');
     bad.ok((await t.js(`${statusSelect('s20001')}?.value`)) !== other, 'the stage form without a draft follows (its status select)');
     bad.ok(await t.js(`${optionsOf('s20002')}.open`), 'the open form is kept open');
     bad.eq(await t.js(`${renameField('s20002')}.value`), draftOf(t, 's20002'), 'the open form keeps its text');
     bad.eq(await revisionOf(t, optionsOf('s20002')), hashName, 'the open form keeps its original version');
-    const message = await messageText(t);
-    bad.ok(/stage saved/.test(message), `the status says the stage was saved: ${j(message)}`);
+    bad.eq(await messageText(t), SAVED, 'the status says the stage was saved');
     await t.submitted(() => t.click(buttonIn(optionsOf('s20002'), 'action', 'rename')), 'Save name', 409);
     bad.eq(await t.js(`${q('form[data-unsaved] input[name=text]')}?.value ?? ''`), draftOf(t, 's20002'), 'the form, submitted, gets the 409 of its original hash with its text');
     bad.done();
@@ -2461,13 +2461,16 @@ await check('flow.advance.reconnect-after-the-tab-was-hidden', async () => {
   await eventually(async () => (await todoProgress(witness, title)) === before + 1, 'a visible third tab received the change through its stream');
   await delay(300);
   const bad = collect();
-  bad.eq(await todoProgress(a, title), before, 'the hidden tab shows what it showed (its stream is closed)');
-  bad.eq(streams(a), opened, 'a hidden tab opens no stream');
+  // The text is read 300 ms after a visible tab had the change: a hidden tab that kept its stream open could still be behind, and one
+  // that is connected and slow would pass. Only the stream counts show the disconnect and the reconnect (core.js closes the stream on
+  // `hidden` and opens a new one on return), the last one below is the assertion that shows a missed reconnect.
+  bad.eq(await todoProgress(a, title), before, 'the hidden tab shows what it showed 300 ms after a visible tab had the change (supporting only; it passes for a slow connected tab)');
+  bad.eq(streams(a), opened, 'a hidden tab opens no new stream (a tab that reopened a stream while hidden fails here)');
   await showTab(a);
   await a.until(`${todoRow(title)}?.querySelector('progress')?.value > ${before}`, 'the returning tab catches up').catch(() => {});
   bad.eq(await todoProgress(a, title), before + 1, 'the progress after the tab returned');
   bad.eq(await a.js('window.__same'), 'kept', 'the returning tab was not reloaded');
-  bad.ok(streams(a) > opened, 'the returning tab opened its stream again');
+  bad.ok(streams(a) > opened, 'the returning tab opened its stream again (this is the assertion that shows a missed reconnect: a tab whose stream stayed open while hidden passes the text assertions)');
   bad.done();
 });
 await check('flow.move-to.reconnect-after-the-tab-was-hidden', async () => {
@@ -2486,13 +2489,14 @@ await check('flow.move-to.reconnect-after-the-tab-was-hidden', async () => {
   await eventually(async () => (await columnOf(witness, T3)) === away, 'a visible third tab received the change through its stream');
   await delay(300);
   const bad = collect();
-  bad.eq(await columnOf(a, T3), home, 'the hidden tab shows what it showed (its stream is closed)');
-  bad.eq(streams(a), opened, 'a hidden tab opens no stream');
+  // See the advance check: the text after 300 ms is supporting only, the stream counts show the disconnect and the reconnect.
+  bad.eq(await columnOf(a, T3), home, 'the hidden tab shows what it showed 300 ms after a visible tab had the change (supporting only; it passes for a slow connected tab)');
+  bad.eq(streams(a), opened, 'a hidden tab opens no new stream (a tab that reopened a stream while hidden fails here)');
   await showTab(a);
   await a.until(`${card(T3)}?.closest('[data-column],details[data-closed]')?.dataset.column === ${j(away)} || ${card(T3)}?.closest('details[data-closed]')?.dataset.closed === ${j(away)}`, 'the returning tab catches up').catch(() => {});
   bad.eq(await columnOf(a, T3), away, 'the column of the card after the tab returned');
   bad.eq(await a.js('window.__same'), 'kept', 'the returning tab was not reloaded');
-  bad.ok(streams(a) > opened, 'the returning tab opened its stream again');
+  bad.ok(streams(a) > opened, 'the returning tab opened its stream again (this is the assertion that shows a missed reconnect: a tab whose stream stayed open while hidden passes the text assertions)');
   await moveTo(b, T3, home);
   bad.done();
 });
@@ -3345,6 +3349,7 @@ for (const [width, touch] of vimVariants) {
         if (command === 'q') {
           bad.eq(soft.shown, EX_TYPED, 'the form keeps the typed text: no ":", no command letter and no added line break');
           bad.ok(/unsaved changes/.test(soft.panel ?? ''), `soft keys: :q is refused; the panel says ${j(soft.panel)}`);
+          bad.ok(/unsaved changes/.test(hard.panel ?? ''), `hardware keys: :q is refused; the panel says ${j(hard.panel)}`);
         }
         bad.ok(!soft.stored.includes(':') && !(soft.shown ?? '').includes(':'), 'neither the stored text nor the form contains a ":" (the text has none of its own)');
         bad.eq(soft.dirty, [], 'soft keys: security policy violations and console errors');
