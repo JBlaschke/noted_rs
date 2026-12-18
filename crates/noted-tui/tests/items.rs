@@ -948,3 +948,39 @@ fn the_status_line_names_the_filter_only_when_it_is_not_the_default() {
     keys(&mut state, &store, "0");
     assert!(status(&state).ends_with("Items"));
 }
+
+#[test]
+fn the_due_column_shows_the_date_and_turns_red_when_overdue() {
+    let (mut state, store, _dir) = fixture("store-basic", 160, 45);
+    state.shared.theme.no_color = false;
+    keys(&mut state, &store, "2");
+    // The fixture's todo is due on 20 December; the tick of the test is 21 December.
+    let frame = render_to_string(&state, 160, 45);
+    let row = frame
+        .lines()
+        .find(|l| l.contains("20 Dec"))
+        .unwrap_or_else(|| panic!("a due column: {frame}"));
+    assert!(row.chars().count() > 20, "{row}");
+    let styled = render_styled(&state, 160, 45);
+    let run = styled
+        .lines()
+        .find(|l| l.contains("\"20 Dec\""))
+        .unwrap_or_else(|| panic!("a run for the date: {styled}"));
+    assert!(run.contains("Red/Reset"), "overdue: {run}");
+    // On the day itself the date is not red.
+    drive(
+        &mut state,
+        &store,
+        [Msg::Tick("2026-12-20T00:00:00Z".parse().unwrap())],
+    );
+    let styled = render_styled(&state, 160, 45);
+    let run = styled
+        .lines()
+        .find(|l| l.contains("\"20 Dec\""))
+        .unwrap_or_else(|| panic!("a run for the date: {styled}"));
+    assert!(!run.contains("Red/Reset"), "due today: {run}");
+    // A list without a dated row has no column for it.
+    let (mut other, other_store, _other_dir) = fixture("store-v12", 160, 45);
+    keys(&mut other, &other_store, "2");
+    assert!(!render_to_string(&other, 160, 45).contains(" Dec"));
+}
