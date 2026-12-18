@@ -582,6 +582,9 @@ function cdp(method, params = {}, sessionId) {
     chrome.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + '\0');
   });
 }
+// The browser's name and version, printed once: some cells assert what this browser does (the dead-key event sequence).
+const browserProduct = (await cdp('Browser.getVersion')).product;
+console.log(`NOTE browser: ${browserProduct}`);
 const j = JSON.stringify;
 const watchdog = setTimeout(() => { console.error('watchdog: the browser checks ran for 40 minutes'); chrome.kill(); process.exit(2); }, 40 * 60 * 1000);
 
@@ -894,9 +897,10 @@ const results = [];
 const failedNames = [];
 // Cells that were not run on purpose: each prints a SKIP line, and a BROWSER_ONLY filter that matches only these is not a typo.
 const skipped = [];
-function skipLine(label, probe, reason) {
+// `names` are the names of the skipped cells: a BROWSER_ONLY that matches one of them selects a skipped cell, not a typo.
+function skipLine(label, names, reason) {
   console.log(`SKIP ${label}: ${reason}`);
-  if (!only || only.test(probe)) skipped.push(label);
+  if (!only || names.some(n => only.test(n))) skipped.push(label);
 }
 // BROWSER_REPEAT=N runs each selected check N times in this process (named "name #i"), to hunt a flake; checks that use a
 // single-use fixture (a pool note, a flow todo) need that many of them. Unset (or empty), every check runs once under its own
@@ -3630,7 +3634,7 @@ const S_EXPECT = {
 // ---- 6. Ctrl-Y (yank from the kill ring) over a selection, on macOS
 // The kill ring is the browser's, filled by Ctrl-K in a native field: probing showed that Ctrl-K inside the editor
 // deletes the text but leaves the ring empty (CodeMirror takes the deletion), so the ring is filled in the title field.
-if (process.platform !== 'darwin') skipLine('csp-input.ctrl-y-yank.*', 'csp-input.ctrl-y-yank.', 'the kill ring is a macOS editing command (Ctrl-K, Ctrl-Y); this run is on ' + process.platform);
+if (process.platform !== 'darwin') skipLine('csp-input.ctrl-y-yank.*', ['across-lines-forward', 'across-lines-backward', 'whole-text'].map(s => `csp-input.ctrl-y-yank.${s}.vim-off.1280px.mouse`), 'the kill ring is a macOS editing command (Ctrl-K, Ctrl-Y); this run is on ' + process.platform);
 else {
   let tab = null;
   try {
@@ -3835,7 +3839,7 @@ for (const [width, touch] of vimVariants) {
           console.log(`NOTE vim-dead-key ${cell.name} ${model} ${suffix}: text ${j(shown)}, mode ${j(mode)}, events ${j(seen)}`);
           const bad = collect();
           bad.eq(focusBefore, IN_EDITOR, 'before the dead key the focus is inside the editor\'s content');
-          bad.eq(seen, deadSequence(model, cell.accent), `the editor's content received the dead key and the committing key of the ${model} model, in this order`);
+          bad.eq(seen, deadSequence(model, cell.accent), `the editor's content received the dead key and the committing key of the ${model} model, in this order (the sequence was measured on Chrome 159.0.8154.108; this run is on ${browserProduct})`);
           bad.eq(focusAfter, IN_EDITOR, 'after the committing key the focus is inside the editor\'s content');
           bad.ok(mode !== '--INSERT--', `the dead key's composition did not start Insert mode (the mode shown is ${j(mode)})`);
           if (cell.toggled) bad.eq(shown[4], 'T', `the key acted: the character the caret stood on (offset 4) is toggled (the form shows ${j(shown)})`);
@@ -3952,7 +3956,7 @@ for (const [width, touch] of vimVariants) {
   } finally { await tab?.close(); }
 }
 // macOS only: Ctrl-D and Ctrl-O are editing keys of the system there (delete forward; open a line)
-if (process.platform !== 'darwin') skipLine('vim-normal-keys.mac.*', 'vim-normal-keys.mac.', 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' + process.platform);
+if (process.platform !== 'darwin') skipLine('vim-normal-keys.mac.*', ['vim-normal-keys.mac.ctrl-d', 'vim-normal-keys.mac.ctrl-o'], 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' + process.platform);
 else {
   const MAC_CELLS = [
     {name: 'mac.ctrl-d', run: t => t.chord('d', 2, ['deleteForward'])},
@@ -3998,6 +4002,8 @@ const offsetOf = (text, line, col) => text.split('\n').slice(0, line).reduce((n,
 // the harness sends them with those editing commands, and they run on macOS only.
 const PEND_KEYS = {
   enter: t => t.key('Enter'),
+  // A soft keyboard's Enter: rawKeyDown Unidentified/229, insertText "\n", keyUp 229 (`softKey` of the soft-key cells).
+  'soft-enter': t => softKey(t, '\n'),
   backspace: t => t.key('Backspace'),
   delete: t => t.key('Delete'),
   'ctrl-d': t => t.chord('d', 2, ['deleteForward']),
@@ -4099,7 +4105,8 @@ async function runPendingFamily(family, group, cells, skipReason) {
       }
     } finally { await tab?.close(); }
   }
-  if (process.platform !== 'darwin' && cells.some(c => MAC_ONLY_KEYS.has(c.key))) skipLine(`vim-pending.${family}.* with ctrl-d or ctrl-o (${group})`, `vim-pending.${family}.`, skipReason);
+  const macCells = cells.filter(c => MAC_ONLY_KEYS.has(c.key));
+  if (process.platform !== 'darwin' && macCells.length) skipLine(`vim-pending.${family}.* with ctrl-d or ctrl-o (${group})`, macCells.map(c => `vim-pending.${family}.${c.label}.${suffixOf(1280, false)}`), skipReason);
 }
 const MAC_REASON = 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' + process.platform;
 
@@ -4108,6 +4115,7 @@ const MAC_REASON = 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' +
   const cells = [];
   for (const cmd of ['r', 'f', 'F', 't', 'T']) for (const key of ['backspace', 'delete', 'ctrl-d', 'ctrl-o']) cells.push({label: `${cmd}.${key}`, key, cmd, to: 'gg0llll', start: 4, follow: 'x'});
   for (const cmd of ['r', 'f', 'F', 't', 'T']) cells.push({label: `${cmd}.enter`, key: 'enter', cmd, to: 'gg0llll', start: 4, follow: 'x'});
+  for (const cmd of ['r', 'f']) cells.push({label: `${cmd}.soft-enter`, key: 'soft-enter', cmd, to: 'gg0llll', start: 4, follow: 'x'});
   await runPendingFamily('literal', 'character awaited', cells, MAC_REASON);
 }
 
@@ -4119,8 +4127,8 @@ const MAC_REASON = 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' +
     V: {pre: 'V', mode: '--VISUAL LINE--'},
     block: {pre: async t => { await t.chord('v', 2); await t.type('jl'); }, mode: '--VISUAL BLOCK--'},
   };
-  for (const [kind, v] of Object.entries(visual)) for (const key of ['backspace', 'delete', 'enter', 'ctrl-d', 'ctrl-o']) {
-    if (kind === 'block' && !['enter', 'delete'].includes(key)) continue;
+  for (const [kind, v] of Object.entries(visual)) for (const key of ['backspace', 'delete', 'enter', 'soft-enter', 'ctrl-d', 'ctrl-o']) {
+    if (kind === 'block' && !['enter', 'soft-enter', 'delete'].includes(key)) continue;
     cells.push({label: `visual-r.${kind}.${key}`, key, cmd: 'r', to: 'gg0llll', start: 4, visual: true, ...v});
   }
   await runPendingFamily('literal', 'visual r', cells, MAC_REASON);
@@ -4131,7 +4139,7 @@ const MAC_REASON = 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' +
   const op = (label, cmd, key) => ({label: `${label}.${key}`, key, cmd, body: LONG_BODY, to: 'gg14j0llll', start: LONG_CARET, follow: 'x'});
   const cells = [];
   for (const [label, cmd] of [['d', 'd'], ['c', 'c'], ['y', 'y'], ['shift-right', '>'], ['g-tilde', 'g~']]) for (const key of ['delete', 'ctrl-d']) cells.push(op(label, cmd, key));
-  for (const key of ['enter', 'ctrl-f', 'ctrl-u', 'ctrl-o', 'ctrl-b', 'ctrl-e', 'ctrl-y']) cells.push(op('d', 'd', key));
+  for (const key of ['enter', 'soft-enter', 'ctrl-f', 'ctrl-u', 'ctrl-o', 'ctrl-b', 'ctrl-e', 'ctrl-y']) cells.push(op('d', 'd', key));
   for (const key of ['delete', 'ctrl-d']) { cells.push(op('count-2-d', '2d', key)); cells.push(op('d-count-2', 'd2', key)); }
   cells.push(op('register-a-d', '"ad', 'delete'));
   await runPendingFamily('operator', 'operator pending', cells, MAC_REASON);
