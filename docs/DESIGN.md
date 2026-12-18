@@ -8202,7 +8202,7 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     archive` skips a file resource; `noted doctor` lists a file whose blob or description is
     missing, exits as it does for any other diagnostic and refuses no write; the commands are in
     `noted --help` and in the README's commands (`readme_commands.rs` reads them).
-  * **WP-148, the TUI** (`noted-tui/tests/{item,files}.rs`): `f` prompts for a path and then a title and
+  * **WP-148, the TUI** (`noted-tui/tests/files.rs`, new, with its snapshots `item_files_*`): `f` prompts for a path and then a title and
     sends `AttachFile` with the typed path **unchanged** and the item's hash as drawn (the case uses
     a path that does not exist: `update` never reads the file system); the worker, given a
     temporary directory as home, expands `~` and `~/x`, a relative path, one pair of quotes and
