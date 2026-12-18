@@ -41,19 +41,21 @@ There is one set of URLs and one markup. The width decides the layout.
 | under 900 px | compact | The v1.2 layout, **kept as it is** (bottom tab bar, one column, Write/Preview tabs). Not polished now. |
 | 900–1279 px | desktop | Top-bar navigation; the page uses the full width; two columns where a page has a side column; a third pane folds into a button. |
 | 1280–1919 px | wide | The layouts of §4: up to three panes side by side. This is the look we design for. |
-| 1920 px and up | extra | The same layouts with more air: gutters 32 px, side column 360 px, board columns up to 380 px. Nothing new appears. |
+| 1920 px and up | extra | The same layouts with more air: side column 360 px (`--side`). The gutter is already 32 px from 1280 px and board columns are at most `--col-max` (380 px). Nothing new appears. |
 
-* **Gutter** 24 px at desktop and wide (so the page header, the content and the top bar share one
-  left and one right edge), 32 px at extra. The 1280 px cap on page width goes.
+* **Gutter** (`--gutter`) 16 px compact, 24 px from 900 px and 32 px from 1280 px, so the page
+  header, the content and the top bar share one left and one right edge. The 1280 px cap on page
+  width goes. The names and values of every token are those of `DESIGN.md` §10.3 "Tokens", which
+  wins where this file differs.
 * **Reading width:** rendered Markdown (descriptions, comments, previews) is at most **76
-  characters** wide (`--prose`), left-aligned in its pane. Lists, tables, the board and the editor
+  characters** wide (`--measure`), left-aligned in its pane. Lists, tables, the board and the editor
   text are not capped.
 * **How CSS and markup keep the two apart** (these are rules, and a test checks the first two):
   1. Compact rules are the ones **outside** any media query. Desktop rules are only inside
      `@media (min-width: 900px | 1280px | 1920px)` and sit at the end of each stylesheet under
      one comment `/* desktop */`. There is no `max-width` query and no other breakpoint.
-  2. Widths are numbers in `base.css` only (`--gutter`, `--side`, `--prose`, `--pane`,
-     `--board-col`); a page's stylesheet says `var(--side)`, never `320px`.
+  2. Widths are numbers in `base.css` only (`--gutter`, `--side`, `--measure`, `--col-min`,
+     `--col-max`); a page's stylesheet says `var(--side)`, never `320px`.
   3. The markup is written once, in the order that reads well when compact (main part first, side
      column after). Wide layouts place it with CSS grid. No content is duplicated and hidden.
   4. What exists only wide (drag handles, DAG gestures, the Items preview pane, side-by-side

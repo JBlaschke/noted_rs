@@ -6450,7 +6450,8 @@ form post without JavaScript.
 * **Tokens (`base.css`).** Space `--s1` … `--s6` = 4, 8, 12, 16, 24, 32 px. `--gutter` 16 px,
   24 px from 900 px, 32 px from 1280 px. `--header-h` 52 px. `--control-h` 32 px (44 px where
   the pointer is coarse). `--measure` 76 ch (rendered Markdown and descriptions). `--side` the
-  side column: 300 px, 340 px from 1280 px, 360 px from 1920 px. `--col-min` 264 px and
+  side column: 300 px, 340 px from 1280 px, 360 px from 1920 px (the item page's side column, the
+  editor page's details column and its drawer). `--col-min` 264 px and
   `--col-max` 380 px (the board's columns). Added to the colour tokens, light and dark:
   `--hover` (`#eef1f6`, `#232831`), `--selected` (`#e3ecfb`, `#1f2e48`) and `--shadow`
   (`0 6px 24px rgb(0 0 0 / .14)`, `0 6px 24px rgb(0 0 0 / .5)`); `--fg` on `--hover` and on
@@ -6575,7 +6576,7 @@ form post without JavaScript.
   Columns `<details class="board-settings">` and its `data-protect-open`, and the Todos tab
   row. Every other hook of v1.1 and v1.2 keeps its meaning (D41).
 * **Looking at it.** A page of v1.3 is looked at first at 1280 and 1920 px, in light and dark,
-  with its controls open; 900 and 1024 px for the desktop layout's edges; 390 and 320 px only
+  with its controls open; 900 and 1100 px for the desktop layout's edges; 390 and 320 px only
   to see that every action is still reachable (the compact layout is polished later, with the
   owner). The Chromium suite's default window is 1280 px wide (§11).
 

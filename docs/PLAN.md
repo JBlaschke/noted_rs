@@ -1882,8 +1882,9 @@ frame of every signed-in page; scripts in the signed-in origin) · wave 1 · Aft
     `intent=due` and `intent=attributes` branches and their redraw) move to `item_edit.rs`
     unchanged, and `tests/tree_items.rs` is split the same way (every test still runs and passes,
     with its name). WP-135 changes the due and attributes lines in `item_edit.rs` in wave 2.
-  * **The common look** of `ui-rework-1.md` §1 and §2 in `base.css`: the tokens (`--gutter`,
-    `--side`, `--prose`, `--pane`, `--board-col`, `--s1…--s6`), the breakpoints 900 / 1280 /
+  * **The common look** of `ui-rework-1.md` §1 and §2 in `base.css`: the tokens, with the names and values
+    of `DESIGN.md` §10.3 "Tokens" (`--gutter` 16, 24 and 32 px at compact, 900 and 1280 px, `--side`,
+    `--measure`, `--col-min`, `--col-max`, `--header-h`, `--control-h`, `--s1…--s6`), the breakpoints 900 / 1280 /
     1920 as the only media queries, the one control height, the four buttons and the rule
     that buttons which belong together sit side by side, `details.pop`, the toast, the side
     column, the table and list rows, the focus ring, light and dark.
@@ -1904,8 +1905,8 @@ frame of every signed-in page; scripts in the signed-in origin) · wave 1 · Aft
   * `/items`, `/items/ID/peek` and `POST /workflows/{slug}/preview` are in the route table and require a
     session, CSRF and the same origin as their siblings (`server_security.rs` lists them);
   * a test reads every stylesheet and shows that every `@media` is `min-width` 900, 1280 or
-    1920, that no stylesheet but `base.css` has a pixel width for the side column, the pane
-    or the prose, and that the rules outside a query are those of M9 (a hash of the compact
+    1920, that no stylesheet but `base.css` has a pixel width for the side column, the reading measure
+    or a board column, and that the rules outside a query are those of M9 (a hash of the compact
     part, given in the report, so WP-143 can check it again);
   * the item page, editor page and board at 390 px have every control they had;
   * each script passes `node --check` and names no class of the stylesheets;
@@ -1961,7 +1962,7 @@ and column writes against other writers; `board.js` in the signed-in origin) · 
 After: WP-131
 * Owns: `noted-server/src/pages/board.rs`, `assets/css/board.css`, `assets/js/board.js`,
   `tests/board.rs`.
-* Do: `ui-rework-1.md` §4.1: the full-width board with the columns at `--board-col`, the one-row
+* Do: `ui-rework-1.md` §4.1: the full-width board with the columns between `--col-min` and `--col-max`, the one-row
   filter bar, the Undo toast (`data-move-message` keeps its meaning and gets `data-toast`;
   the redirect `/board?moved&hash&from&was` and its "has changed since" receipt are kept, and
   with a script the four values leave the address), the column header menus (change label, add,
