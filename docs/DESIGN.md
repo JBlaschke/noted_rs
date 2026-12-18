@@ -4429,6 +4429,12 @@ outcome alongside an existing error without replacing its recovery path.
 **Changed (v1.2):** "tags" in this table reads "labels" (D27). Item shows the stage graph and
 the stage texts, and edits needs, stage texts and resource notes ("Item" below).
 
+**Changed (v1.3, D39, D40):** Tree (`1`), Todos (`2`) and Search (`/`) are one view, **Items**
+("Items" below): `1` and `/` open it, `2` opens it with the Todos preset. `ViewId::Items`
+replaces `Tree`, `Todos` and `Search`, and wherever this document says "Tree", "Todos" or
+"Search" for a view, an item of the table or a panel, it now means Items with that filter. Every
+view has a wide layout from 120×28 ("Size classes" below); the compact layouts are v1.2's.
+
 **Changed:** (UI-4) Search keeps printable characters, including `?`, in the query. `F1`
 opens Search Help; the Search footer lists its own shortcuts and `Esc` from Help resumes the query.
 The initial hint follows the view. **Changed (v1.1):** the hint row is independent of the last
@@ -4865,6 +4871,144 @@ Editor, 100×16, vim on, the preview beside the text:
   every stage an id (§4.4). Editing a template changes no todo made from it. Creating a
   template stays with `noted workflow new` and the dashboard.
 
+**Size classes (v1.3, D39).** `Shared::class()` (§5.6 "v1.3") is `Compact` under 120 columns
+*or* under 28 rows, `Wide` from 120 columns and 28 rows, and `Extra` from 180 columns and 28
+rows. It is a pure function of `Shared::size`, so a test sets any size.
+
+* **Compact is v1.2's frame and layouts, kept as they are**, with their own rules: one panel
+  below `NARROW` (60 columns), the Tree's preview from 70 columns, the editor's preview from
+  100. A short terminal is compact whatever its width (160×24 is compact). Nothing in this
+  section changes a compact frame except Items, which replaces Tree, Todos and Search, and the
+  Board's `f` and `r`, which work in both classes.
+* **Wide** draws the layouts of this section. **Extra** draws the same panels with other
+  ratios (the preview gets 50 % instead of 45 %, and the stage list of Workflows 40 columns);
+  it adds no panel and no content.
+* A view draws from `Shared::class()` and, within a class, from the width of its own area; it
+  compares no width with a literal except the three rules above. The frame (§9 "Frame": the
+  panels, the command section, the status line) is the same in every class; the command section
+  is at most half of the body (D36). `Editor` has no wide layout: its preview beside the text
+  from 100 columns and `F2` are unchanged.
+* The look rules of D36 hold in every class: panels by `widgets::panel::Panel`, no reversed
+  cell, no background colour, the sixteen named colours, `NO_COLOR` and `ui.ascii` variants.
+* A resize keeps the selection, the filter, the focus and the open prompt, and draws the new
+  class (the frames at 120×40, 160×45 and 200×50 are the ones that tests snapshot).
+
+**Items (v1.3, D40).** `1` and `/` show the items; it replaces the Tree, Todos and Search views.
+
+* **State.** `ItemsState` holds the `ItemFilter` (§5.4), the text of the filter line, the
+  folded branches (a set of ids, kept for the run), the selection by id, the preview's scroll
+  and the focus (`Filter`, `List`, `Preview`). Every draw takes its rows from
+  `Shared::index.items(&filter, today, ITEMS_LIMIT)` with `today` the date of `Shared::now` in
+  `Shared::zone`; the view builds no rows of its own and decides nothing about a filter. The
+  selection is kept by item id across a reload, as the Tree kept it.
+* **Wide.** Panels from top to bottom and left to right: `Filter` across the width (three
+  rows: one input line), then `Items` on the left and the preview on the right, named with the
+  selected item's title; the preview has 45 % of the width (50 % when Extra), at least 40
+  columns, and never takes the keys. Its content is the Tree's preview of v1.2 (state line,
+  labels, rendered body, and for a todo its stages, as a graph where it fits).
+  ```
+  ╭ Filter ───────────────────────────────────────────────────────────────────────────────────╮
+  │ / slurm_            kind:todo  state:open  #hpc  due:any  sort:tree               12 of 31 │
+  ╰───────────────────────────────────────────────────────────────────────────────────────────╯
+  ╭ Items 4 ───────────────────────────────────────────╮╭ Onboard new user: A. Lovelace ───────╮
+  │ › ▾ • Operations                      ▰▰▱▱▱ 2/9    ││ ◐ in progress · onboarding · 2 Jan   │
+  │   › ◐ Onboard new user: A. Lov…  doing  2 Jan  1/3  ││ #doing #hpc                          │
+  ╰────────────────────────────────────────────────────╯╰──────────────────────────────────────╯
+  ```
+* **The filter line** is one line of words: free text and `kind:note|todo`, `state:open`,
+  `#label`, `workflow:SLUG`, `due:overdue|week|dated|none`, `sort:tree|best|due|updated|title`
+  (`ItemFilter::from_words` and `to_words`). Every key of "Keys (v1.3)" that sets a filter
+  changes the same `ItemFilter`, and the line shows the canonical words. At the right of the
+  line, dim: `12 of 31` (matches of total; `12+ of 31` when truncated). Typing re-reads the
+  words and redraws at once.
+* **The list** is `ItemRows`. With `sort:tree` it is the tree: fold marker, kind glyph (the
+  state glyph for a todo), title, indented by `depth`. A row with `matched` false is dim.
+  A folded branch hides its rows unless `open` is set (a match is below it). With any other
+  sort it is flat: the title and, dim, the parent's title (`in Operations`), and the `Next
+  stage` of Todos is `Space` as before. Columns after the title appear only while the title
+  keeps 24 columns, in this order: progress (`▰▱▱ 1/3`), due date (`2 Jan`), the state word
+  (`todo`, `doing`, `blocked`, `done`, `cancelled`, none for a note), the labels (`#hpc`,
+  cut with `…`).
+* **Compact** (under 120×28): the Tree's layout of v1.2 with the filter as one row above the
+  list, in a panel named `Items` whose first row is the filter line; the preview from 70
+  columns, one panel under 60. Rows are the Tree's (glyph, title, `done/total`); in a flat list
+  below 80 columns the selected row's stage, due date and labels are shown below the list in up
+  to three dim lines when there is room (UI-8).
+* **Rows the view does not draw:** an unreadable file (§4.2); a lost item and its subtree are
+  drawn after the others under a dim row `Lost and found`.
+* The status line says `Items` and, after ` · `, the filter's words when it is not the default.
+* The actions of the Tree and Todos stay as the "Keys (v1.3)" table says: they act on the
+  selected row, with the hash of the version drawn.
+
+**Board (v1.3, D28).**
+
+* **Wide.** The columns share the width: each is `(width − 2) / n` columns wide but at least 26
+  and at most 40; with fewer columns than that fills, the rest of the row stays empty. Columns
+  that do not fit are named in the dim line under the panels as in v1.2, and the focused one
+  is always drawn. A card is two or three lines: the title (wrapped to two lines, the second
+  cut with `…`), then, dim, the labels other than the column's, the progress and the due
+  date. Compact keeps v1.2's two-line card.
+* **Selected panel.** From 34 rows, a panel `Selected` of eight rows is drawn across the width
+  above the command section: the focused card's title in bold, its state, workflow and due
+  date, its labels, and its stages (glyph and name, up to four, then `+N more`). It never takes
+  the keys. With no card it says `No card selected`.
+* **Columns in place.** The keys of v1.2 stay (`<`, `>`, `N`, `D`, `C`, `I`, `U`), and two are
+  new, in both classes: `f` asks which label the focused column is (a choice prompt of the
+  defined labels and the labels an item carries that are not columns; a name that does not
+  exist can be typed and is offered as new) and saves `SetColumns` with the columns changed in
+  place; `r` renames the column's label: it asks for the new name, then asks `Rename doing to
+  active on 3 items?` (the number is `Index::labelled(label).len()`, information only), and
+  sends `OpRequest::RenameLabel { from, to, config }` with `Shared::config_hash`. Each of the
+  two is one write that carries the `config` hash the view drew; a stale one writes nothing and
+  says so. On Unsorted they say `Unsorted is not a column`, and `offers` is false there.
+* `I` stays in the command section, behind its question. `U` undo and its one-line message
+  are unchanged.
+
+**Item (v1.3).**
+
+* **Wide.** Two columns below the title line: on the left (58 %) the panels Stages and Body, on
+  the right (42 %) Details, Resources, Children and Links, each as high as its content, the
+  view scrolling as a whole as in v1.2. The line under the title that v1.2 drew (state, path,
+  due, labels, workflow, last change) becomes the panel **Details**, one row each: `State`,
+  `Labels`, `Due`, `Workflow`, `Parent` (its path), `Progress`, `Changed`. Details has no keys of
+  its own: the item-wide keys (`#`, `c`, `y`) work in it as in every panel, and `Tab` visits it
+  between Stages and Resources. A panel with nothing in it is left out, as in v1.2.
+* **The tracker's lines** are drawn by the rule of §10.3 "Connectors" in box-drawing
+  characters: a line leaves the right of its prerequisite and enters the left of its
+  dependent; between neighbouring layers it bends inside the gap (`─╮`, `╰─▶`); a line that
+  skips layers runs through the empty bend cells, never through a node. `ui.ascii` keeps
+  `- + ' |` and `>`. When the graph does not fit, the list says the same, as in v1.2.
+* UI3-1: `offers` for `Space` on a stage that is already done is false (the key does nothing
+  there, and the command section and Help do not list it).
+* Compact is v1.2's.
+
+**Workflows (v1.3).**
+
+* **Wide.** Three columns: `Workflows` (28 columns), `Stages` (50; 40 when Extra), and the
+  right column with the rest, holding three panels: `Graph` (the layout of §5.2 `graph::layout`
+  for the selected template, drawn by `widgets::graph` as the Item's tracker is, at most 40 % of
+  the body, at least six rows), `Options` (the selected stage: `Name`, and `Needs` as a
+  checklist of every other stage, always visible, no key to open it), and `Description` (the
+  selected stage's description rendered, a preview that never takes the keys). Compact is v1.2's
+  two panels.
+* **Selection.** The stage list, the graph and Options share one selection: `h`/`l` and
+  `j`/`k` in Graph move between nodes in layer and row order, and `Enter` there focuses Options.
+  `Tab` and `Shift-Tab` visit Workflows, Stages, Graph and Options.
+* **Editing the DAG.** In Options, `j`/`k` move over the checklist and `Space` ticks or unticks
+  a prerequisite. Each tick is one `OpRequest::EditWorkflow` (`SetNeeds`) with the hash of the
+  loaded file; the graph is drawn again from the answer. A tick that closes a cycle is refused
+  with the stages of the cycle (`StageCycle`) and nothing is written; a stale hash writes
+  nothing and says so. `n` on a stage (v1.2) keeps working and does the same in one pick list.
+  The TUI has no draft: there is nothing to save or lose (D42).
+* `e` opens the description in the editor view, which shows its preview beside the text from
+  100 columns (D34, kept).
+
+**Sync and Help (v1.3).** Wide Sync: the list of parked conflicts on the left (40 columns) and
+the selected one's detail on the right, with `Left`/`Right` panning as before; the retained
+recovery paths stay under the list. Wide Help: the key groups in two columns instead of one
+long list; `Up`/`Down`/`PgUp`/`PgDn` scroll the whole of it, and the scroll keys are offered
+only where there is something to scroll (UI3-5).
+
 **Changed (v1.2, D34): Editor.** `e` opens the body of an item in the editor view as in v1.1
 (Tree, Todos, Board, Item). In Item it opens instead the selected stage's note or resource's
 note when that panel has the focus, and in Workflows the selected stage's description
@@ -5178,6 +5322,45 @@ version shown (CONF-2).
 
 **Changed:** (UI-6) A confirmation accepts only `y`/`Y` as affirmative; `Enter`, `Esc` and
 `n`/`N` cancel. The prompt shows that `Enter` means no.
+
+**Keys (v1.3, D39, D40).** `keymap::BINDINGS` holds the table of v1.2 with exactly the changes
+below, and Help and the command section are built from it. "Lists" now are Items, Board, Item,
+Workflows and Sync. **One meaning per key in a view, and a key that changes meaning between
+views is listed here.** The routing of v1.2 is unchanged (the open prompt or command section,
+then the editor, then the view by its focused panel, then the global keys), with `Items` in the
+place of `Search`: **when the filter line has the focus it takes every printable character**,
+`:`, `?`, `#`, `/`, `[`, `]` and digits included, and there `Ctrl-P` opens the command section
+and `F1` Help, as in Search. This is decision 3 of the WP-120 review.
+
+| Keys | Where | v1.3 | Was (v1.2) |
+|---|---|---|---|
+| `/` | everywhere | go to Items and focus the filter line | opened the Search view |
+| `Enter` | filter line | apply, and move the focus to the list | (Search) run |
+| `Esc` | filter line | leave the line, keep the filter | (Search) back |
+| `Esc` | Items list | clear the filter if it is not the default; otherwise back | back |
+| `1` | everywhere | Items (its filter as it was) | Tree |
+| `2` | everywhere | Items with the Todos preset (`kind:todo state:open sort:due`) | Todos |
+| `3` `4` | everywhere | Board, Workflows | the same |
+| `Tab`, `S-Tab` | Items | next, previous panel: filter, list, preview | Todos: next, previous tab |
+| `[` `]` | Items | previous, next state: open, active, blocked, done, cancelled, all (round) | unused |
+| `f` | Items | kind: any, note, todo | unused |
+| | Board | change which label the column is | unused |
+| `z` | Items | sort: tree, best match (only with a text), due, updated, title | Todos: due, updated, tree |
+| `0` | Items | clear every filter | unused |
+| `#` | Items | filter by label (a one-line prompt, labels separated by spaces) | Todos: the same; Tree: edit labels |
+| `r` | Items | rename the item | Tree, Todos: rename |
+| | Board | rename the column's label (asks first) | unused |
+| `h` `Left`, `l` `Right`, `J`, `K`, `m` | Items, tree sort | collapse, expand, move up or down, move to a parent | Tree: the same; they act only in the tree sort (`offers`) |
+| `s` | Items, on a todo | choose a stage status | Todos: the same |
+| `a` `A` `t` `T` `e` `E` `Space` `c` `d` `o` `y` | Items | as in the Tree | the same |
+
+Everything else of the v1.2 table is unchanged, with "Tree", "Todos" and "Search" in its
+**Where** column reading "Items". In Item and Board `#` still edits the labels (the saved
+difference carries the hash of the version shown, CONF-2); in Items it filters, and `Help`
+says which. The v1.1 keys `1`, `2` and `/` keep working: they land in Items. The keys `[` `]`
+`f` `z` `0` are not text outside the filter line; with the line focused they are text.
+
+**Changed (v1.3):** the status glyphs and the rules after the table are unchanged.
 
 * Status glyphs: `○` not started, `◐` in progress, `⊘` blocked, `●` done, `⊖` skipped;
   progress `▰▰▰▱▱`. With `ui.ascii` or `--ascii`: `[ ] [~] [!] [x] [-]` and `###..`.

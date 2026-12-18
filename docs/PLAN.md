@@ -1798,8 +1798,11 @@ these hold for every WP of this milestone:
 * **What is unfrozen, and only this** (the lists are `DESIGN.md` D40 and D41): three routes and
   four redirects; one public query in the core (`ItemFilter`, `Index::items`); the modules
   `pages/{dag,items,item_edit}.rs`, `index/items.rs` and `views/items.rs`; the files
-  `css/{items,workflows}.css` and `js/{ui,items,dag}.js` and their lines in `ASSETS`; the hooks
-  that D41 lists as new, changed or gone; and the ownership of the shared files below. Every
+  `css/{items,workflows}.css` and `js/{ui,items,dag}.js` and their lines in `ASSETS`;
+  `pages::layout::Tab` and the new helpers of `layout.rs`; the TUI's `ViewId` (`Items` replaces
+  `Tree`, `Todos`, `Search`), `SizeClass` and `OpRequest::RenameLabel`; the hooks that D41
+  lists as new, changed or gone; and the ownership of the shared files below (the full list is
+  `DESIGN.md` §3 "what M10 unfreezes"). Every
   other declaration, dependency, `Cargo.toml` and `Cargo.lock` stays frozen, as does
   `js/core.js` and `window.noted`. WP-131 and WP-132 make the declarations; a later WP that
   finds one wrong stops and reports it.
@@ -2000,8 +2003,11 @@ After: WP-131
 **WP-136 — TUI: size classes, frame and the Items view** · Tier **H** · second review (key
 routing) · wave 2 (may start in wave 1) · After: WP-132
 * Owns: `noted-tui/src/{app,theme,keymap}.rs`, `views/{items,tree,todos,search}.rs`,
-  `tests/{architecture,tree,todos,search_help}.rs` (search lines), their snapshots (above), and
-  in `widgets/{panel,prompt}.rs` only the lines that the filter line forces.
+  `tests/{architecture,tree,todos,search_help}.rs` (search lines), their snapshots (above), in
+  `widgets/{panel,prompt,command}.rs` only the lines that the filter line forces, and in every
+  other file of `noted-tui` (`views/{help,board,item,sync,workflows,editor}.rs`, `worker.rs`,
+  `tests/{board,editor,sync,workflows}.rs`) only the lines that name `ViewId::Tree`,
+  `ViewId::Todos` or `ViewId::Search`: a rename to `ViewId::Items`, nothing else.
 * Do: `size_class` and `SizeClass` (`Compact | Wide | Extra`, D39, §5.6 "v1.3") in the frame; the Items view of
   `ui-rework-1.md` §5.2 and `DESIGN.md` §9 "Items" (filter line, list with columns, preview),
   built on `Index::items`; the keys of the table there, `Ctrl-P` kept in the filter line;
