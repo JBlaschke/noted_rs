@@ -1854,6 +1854,8 @@ browser suite green again, the other pages and the README).
 | `css/editor.css`, `editor-glue.js`, `pages/preview.rs`, `tests/preview.rs` | WP-137 |
 | `pages/{labels,sync,login,blobs}.rs`, `css/{pages,labels}.css`, `tests/{labels,sync_page}.rs` | WP-143 |
 | `tests/browser.mjs`, `tests/shots.mjs`, `tests/browser.rs` | WP-142 alone; others only report which cells they expect to change |
+| `tests/{frame,server_security}.rs` | WP-131 (the navigation, the new routes) → WP-138 (the lines that request `/tree`, `/todos` or `/search`) → WP-142 (the cross-page lines of the browser suite) |
+| `tests/{stages,board,labels,sync_page}.rs` | their page's WP (WP-135, WP-134, WP-143, WP-143); WP-138 only the lines that request `/tree`, `/todos` or `/search` |
 | `noted-core/src/index/{items,mod}.rs` | WP-132 |
 | `noted-tui/src/{app,theme,keymap}.rs`, `tests/architecture.rs` | WP-136 → WP-140 (its keys) → WP-141 (its keys) |
 | `noted-tui/src/views/{tree,todos,search,items}.rs` | WP-136 |
@@ -1883,8 +1885,10 @@ frame of every signed-in page; scripts in the signed-in origin) · wave 1 · Aft
     that buttons which belong together sit side by side, `details.pop`, the toast, the side
     column, the table and list rows, the focus ring, light and dark.
   * **The frame** of §2: top-bar navigation Board, Items, Workflows, Labels, Sync, the search
-    form (`GET /items?q=`), the user pop-over with Sign out; the compact bar keeps Board, Items,
-    Workflows and More (Labels, Sync, Sign out). The 1280 px cap goes.
+    form (`GET /items?q=`), the user pop-over with Sign out; the compact frame is v1.2's: More
+    (Workflows, Labels, Sync, Sign out) in the header and the bottom bar Board, Items, New. The
+    1280 px cap goes. The breadcrumb's "Tree" is "Items" (`/items`), and the pages of Tree,
+    Todos and Search (still pages until WP-138) mark Items.
   * **Helpers in `layout.rs`:** `pop`, `picker` (with its `was` field), `toast`,
     `side_row`, `button_row`, so that later pages write no markup of their own for these.
   * **`ui.js`:** `data-pop` (one open at a time, Esc and outside click close, focus returns to
@@ -1906,8 +1910,8 @@ frame of every signed-in page; scripts in the signed-in origin) · wave 1 · Aft
 * Tests that change: `frame.rs` (navigation words and links: the invariant is that every v1.2
   destination is still one click away), `assets.rs` (the asset list and sizes).
 * Look at it: the frame on `store-v12` at 1280 and 1920 px, light and dark, with the user pop-over
-  open and a picker open on a test page; at 390 px only that the bar still reaches Board, Items,
-  Workflows and More.
+  open and a picker open on a test page; at 390 px only that the bars still reach Board, Items, New
+  and, through More, Workflows, Labels, Sync and Sign out.
 * Size: **7 h**. It gates wave 2; its first commit may be merged alone so that WP-132's
   neighbours can start.
 
@@ -1983,8 +1987,9 @@ After: WP-131
   `assets/js/item.js`, `tests/{stages,item_page}.rs`.
 * Do: `ui-rework-1.md` §4.2: two columns with the sticky side column; its rows State, Labels,
   Due and Parent as pop-overs, **each its own native form with the item `hash`** (a 409 draws
-  the page with that panel open and `data-unsaved`); Delete in the `⋯` pop-over; "Open in
-  Items"; the stage options as a grid; the changed-elsewhere notice as a toast. The picker for
+  the page with that panel open and `data-unsaved`); Delete in the `⋯` pop-over (its redirect
+  and the links of `item.rs` that name `/tree` go to `/items`, `DESIGN.md` §10.2 "Links the
+  server writes"); "Open in Items"; the stage options as a grid; the changed-elsewhere notice as a toast. The picker for
   labels posts to `POST /items/{id}/labels` with `label` and `was` (D41); the old fields
   still work. The page renders its body with the one renderer the editor's preview uses (UI3-3:
   a NUL in the body shows as the preview shows it).
@@ -2035,7 +2040,8 @@ field that moves beside the text) · wave 3 · After: WP-131, WP-135
   `editor_field` (the pane tabs, UI3-4).
 * Do: `ui-rework-1.md` §4.4: the page as tall as the window, text | preview | details at 1280 px
   and up, the details drawer from 900 px, title, kind, workflow, labels, due and parent as
-  fields of the one form (each with its byte rule), Save and Cancel in the bar, the three
+  fields of the one form (each with its byte rule; the cancel path and "Back to Items" of
+  `item_edit.rs` go to `/items`), Save and Cancel in the bar, the three
   switches as quiet toggles, the alignment rules of 7.1 (same top, height, padding and font
   metrics; scroll sync by fraction; the grid of the frame), the pane tabs renamed Write and
   Read and shown only under 900 px (UI3-4); the stage text and resource note pages use the
@@ -2055,8 +2061,11 @@ field that moves beside the text) · wave 3 · After: WP-131, WP-135
 
 **WP-138 — Items in the browser** · Tier **M** · wave 3 · After: WP-131, WP-132, WP-135
 * Owns: `noted-server/src/pages/{items,tree,todos,search}.rs`, `assets/css/{items,tree}.css`,
-  `assets/js/items.js`, `tests/{items_tree,todos,search}.rs`, and in `assets/js/item.js` one line
-  (`data-live="todos"` → `"items"`).
+  `assets/js/items.js`, `tests/{items_tree,todos,search}.rs`, in `assets/js/item.js` one line
+  (`data-live="todos"` → `"items"`), and in `tests/{frame,server_security,stages,board,labels,sync_page}.rs`
+  only the lines that request `/tree`, `/todos` or `/search` to get a signed-in page that
+  answers 200: they request the `/items` address that `to_query` makes of it, every
+  assertion unchanged (`DESIGN.md` §11 "Changed (v1.3)").
 * Do: `ui-rework-1.md` §4.3: `GET /items` from `Index::items` (filter bar, chips, presets, tree
   or flat list, "Next stage" column), `GET /items/{id}/peek` (the fragment), the redirects of
   D40 (`/tree`, `/tree/ID`, `/todos`, `/search`), the live region `data-live="items"`, `/`
@@ -2153,7 +2162,7 @@ After: WP-138, WP-139
   `tests/{labels,sync_page}.rs`, `README.md`, `tests/fixtures/README.md` (only if a count
   changes), and the lines of the shared stylesheets that the last shots show to be wrong.
 * Do: `ui-rework-1.md` §4.6 (Labels as a table with the new-label pop-over, one label with its
-  items as an Items list, Sync's two columns, the stage text page); the README's pictures and
+  items as an Items list and its "Back to Items", Sync's two columns, the stage text page); the README's pictures and
   text for the new Items view, the Board, the editor and the keys that changed
   (`ui-rework-1.md` §5.2), "Upgrading" unchanged; a look at every page of the server at 1280
   and 1920 px, light and dark, and at 390 px; the compact hash of WP-131 checked again.
