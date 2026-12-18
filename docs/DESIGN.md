@@ -322,7 +322,9 @@ keep the real module and its tests. §5.6 gives the reviewed declarations.
 list below may change, and WP-131 and WP-132 make the changes in code as declarations that
 the rest of M10 then takes as frozen, as WP-101a to WP-101c did: (1) the routes `GET /items`,
 `GET /items/{id}/peek` and `POST /workflows/{slug}/preview`, and the answers of `/tree`,
-`/tree/{id}`, `/todos` and `/search`, which become redirects (§10.2); (2) one public query of
+`/tree/{id}`, `/todos` and `/search`, which become redirects (§10.2), and the actions and
+fields that §10.2 adds to `POST /board/columns`, `POST /items/{id}/labels` and
+`POST /workflows/{slug}`; (2) one public query of
 `noted-core`: `ItemFilter`, `ItemRow`, `ItemRows`, `ItemState`, `DueFilter`, `ItemSort`,
 `Preset`, `Index::items` and the constant `limits::MAX_ITEM_ROWS` (§5.4); (3) the modules `pages/{item_edit,items,dag}.rs`,
 `index/items.rs` and `views/items.rs` (WP-136 may fold `views/{tree,todos,search}.rs` into it
@@ -330,8 +332,8 @@ and remove their declarations), the files `css/{items,workflows}.css` and `js/{u
 and their lines in `ASSETS` and in the two `concat!` of `assets.rs`;
 (4) `pages::layout::Tab`, which becomes `Board, Items, Workflows, Labels, Sync, Add`, and the
 new helpers of `pages/layout.rs` (§5.6 "v1.3"); (5) `ViewId` of the TUI, whose `Items` replaces
-`Tree`, `Todos` and `Search` (`ViewId::ALL` has seven entries) and a `SizeClass` in the frame
-(§5.6 "v1.3"); (6) the `data-` hooks that D41 lists as new, changed or gone; (7) who owns
+`Tree`, `Todos` and `Search` (`ViewId::ALL` has seven entries), a `SizeClass` in the frame and
+`OpRequest::RenameLabel` (§5.6 "v1.3"); (6) the `data-` hooks that D41 lists as new, changed or gone; (7) who owns
 which shared file at which time (PLAN.md M10). A body gets its inputs through its signature as
 before. Every other dependency, module declaration, route, public item of §5, signature,
 `Cargo.toml` and `Cargo.lock` stays frozen, and so do `js/core.js`, `window.noted` and
