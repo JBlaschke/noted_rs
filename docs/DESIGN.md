@@ -4058,6 +4058,19 @@ noted server [--config FILE] hash-password | token create NAME | token revoke NA
   and all other characters are literal. The draft path is appended as one argument; no shell runs.
 * `archive` without a flag archives every link of the item that has no archived copy; `--url`
   only that link; `--all` every link again.
+* `attach REF FILE [--title TEXT]` (v1.3, D44) reads the item's hash first (as `link` does),
+  runs `ops::import_file` and then `ops::attach_file` with that hash, and prints
+  `attached r2k9vd: Kickoff slides.pptx (application/vnd.openxmlformats-officedocument.presentationml.presentation, 2.4 MB)`.
+  A stale hash (the item changed while a large file was copied) exits 1 with "the item changed
+  while the file was copied; the file is stored, run the command again": the second run finds
+  the same blob. A file that is missing, a directory, empty or over 64 MiB exits 1 with the
+  message of the op. `unlink REF RESOURCE` runs `ops::remove_resource` for the id that `show`
+  prints (no prefix matching) and, for a file, adds "the file stays in the store". `show`
+  lists a file resource as `ID file TITLE TYPE SIZE` and, with `--json`, as an object with
+  `file` (the hash), `media_type`, `size` and no `url`; `ls --json` is unchanged. `link`
+  refuses nothing new; `archive` skips file resources. Both new commands are one line of
+  `cli.rs` and one function of `cmd/items.rs`, and are not in the TUI or web (they are
+  there as keys and forms, D43).
 * `conflicts` without a subcommand is `conflicts list`.
 * Global flags, accepted before or after the command: `--store DIR`, `-q` (errors only), `-v`
   (repeatable; not together with `-q`). `--json` exists on the listing commands shown above.
@@ -4673,6 +4686,40 @@ anything that is not HTML, an image, PDF or plain text is sent as a download.
 
 ---------------------------------------------------------------------------------------------------
 
+### Files (v1.3, D44, D45)
+
+A file resource (§4.2) is a blob that a person put there, not one that the archiver fetched,
+and §8's rules for the archiver (hosts, redirects, `archive.max_bytes`) do not apply to it: no
+address is resolved and nothing is fetched. What applies:
+
+* **Bound and cost.** A file is at most `limits::MAX_BLOB_BYTES` (64 MiB; Q22), the same bound
+  sync uses, so no file that the dashboard accepts is one that sync refuses. At most
+  `MAX_BLOB_UPLOADS` uploads run at once and one takes at most `BLOB_UPLOAD_TIMEOUT`; the
+  bytes are written to a temporary file of the store while they arrive, hashed on the way, and
+  renamed into `blobs/` only when complete (`BlobWriter`). Nothing is kept in memory but a chunk.
+* **Not examined.** The bytes are not scanned, converted or unpacked; the server makes no
+  thumbnail and no text index of them. The type is chosen from the name and the first bytes
+  (§4.6), never from what the client claims.
+* **Serving** is `GET /blobs/{sha256}` as §8's SEC-4 says, with two changes. The name of the
+  file is sent: `Content-Disposition: inline; filename*=UTF-8''NAME` for a type that is shown,
+  `attachment; filename*=UTF-8''NAME` for the rest, with the ASCII fallback of §4.6. **Which
+  types are shown in the browser** (Q24): `application/pdf`, `image/png`, `image/jpeg`,
+  `image/gif`, `image/webp`, `text/plain` and `text/html`, always under
+  `Content-Security-Policy: sandbox` and `nosniff`. Everything else is a download:
+  `image/svg+xml` (an image format that can carry script), every Office and OpenDocument
+  type, archives and `application/octet-stream`, and so is a file that is called `.pdf` or
+  `.png` but whose first bytes disagree (its stored type is `application/octet-stream`).
+  Whether Chromium's PDF viewer draws a PDF under `sandbox` is not known from reading; the
+  package that builds the route looks, and if it does not, sends a PDF as a download and says
+  so in its report.
+* **Who can read it.** A person with a session of the dashboard, a token of the API or the
+  files of the store. A file is as private as the item that names it and no more: another
+  item that attaches the same bytes shares the blob, and a link to `/blobs/{sha256}` works for
+  everyone who is signed in.
+* **Delete** removes the reference and not the bytes (D44, Q23). The disk cost of a removed
+  attachment stays until a clean-up exists that can tell, across devices, that nothing refers
+  to it; none exists, and the confirmation says "the file stays in the store".
+
 ## 9. Terminal UI
 
 `noted tui` opens the store, builds the index, and redraws when the store reports a change.
@@ -5258,6 +5305,40 @@ rows. It is a pure function of `Shared::size`, so a test sets any size.
   there, and the command section and Help do not list it).
 * Compact is v1.2's.
 
+**Resources (v1.3, D43, D44; the keys act when the Resources panel has the focus).** Add, edit
+and delete are in the TUI as they are in the browser. The panel is **always drawn**, also with
+no resource, because it is where the actions are (the rule "a panel with nothing in it is left
+out" does not apply to it): its empty line says `No resources. a adds a link, f attaches a
+file.` The keys follow the routing of §9 "Keys (v1.2)" (the panel that has the focus decides;
+`a`, `r` and `s` mean add, rename and choose a status for a stage while Stages has it), and
+they are added to `keymap::BINDINGS` by WP-140 (the link keys) and WP-148 (the file keys);
+this paragraph, and not the table "Keys (v1.3)", lists them:
+
+| Key | Does | Request (every one carries the item's hash as drawn) |
+|---|---|---|
+| `a` | add a link: a prompt for the address, then for the title (empty: none) | `OpRequest::AddResource` |
+| `f` | attach a file: a prompt for its path, then for the title (empty: the file's name) | `OpRequest::AttachFile` (`Job::AttachFile`: `ops::import_file`, `ops::attach_file`) |
+| `r` | edit the selected resource: for a link the address, then the title, each prefilled; for a file the title | `OpRequest::EditResource` |
+| `e` | edit the note, as in v1.2 | `OpRequest::SetResourceNote` |
+| `d` | delete the selected resource, asks first (`y` only, as every confirmation): "remove link TITLE?"; for a file "remove file TITLE? The file stays in the store." | `OpRequest::RemoveResource` |
+| `o` | a link: the address in the system browser, as today. A file whose type is `text/*`, `application/json` or `application/xml`: the verified text preview that archives have, with `s` to save. Any other type: the message "PDF, 1.2 MB: O opens it, s saves a copy" | `Effect::OpenUrl`, `Effect::OpenBlob` |
+| `O` | a file: open it with the system viewer through a copy in a private temporary directory (`Effect::OpenFile`, "Resources in the TUI" in §5.6); the copy goes when the TUI exits | `Job::OpenFile` |
+| `s` | a file: save a copy; the prompt is prefilled with `./NAME`; an existing path is refused, never overwritten | `Job::SaveBlob`, as the preview's `s` |
+| `x` | archive the selected link, as in v1.2; `offers` is false on a file | `Job::Archive` |
+
+Rules. A prompt is one line, `Esc` cancels, and nothing is written before the last answer. The
+path of `f` is read by the worker, never by `update` (§5.6). A missing, empty or too large file
+is a message in the status line and the prompt stays open with what was typed. A stale hash
+(`OpFailed::stale`) reloads the item and says "changed meanwhile"; for `f` it says that the
+file is stored and `f` again attaches it without a second copy. A resource whose blob is not in the
+store is listed as "TITLE (file, not here yet)", and `o`, `O` and `s` say so instead of failing;
+`offers` is true for `r`, `d` and `e`. Every row shows the kind (`link` or `file`), the
+title, and for a file its type and size (`PDF 1.2 MB`), the way the browser's card does (§10.2).
+Each key is an entry of the command section only while its `offers` is true. A drag of a file
+onto the terminal pastes its path and works as a typed path. Rejected: a file picker widget
+(a directory browser for one path is more code than the prompt and slower for a person who
+knows the path or has dropped it); a `$EDITOR` handshake for the title (one line).
+
 **Workflows (v1.3).**
 
 * **Wide.** Three columns: `Workflows` (28 columns), `Stages` (40; 50 when Extra), and the
@@ -5752,6 +5833,7 @@ allow_private = false
 | `POST /items/{id}/stages` | add, rename, reorder, remove stages |
 | `POST /items/{id}/state` | cancel or reopen |
 | `POST /items/{id}/resources`, `POST /items/{id}/resources/{rid}/archive` | add a link; archive it |
+| `POST /items/{id}/resources/{rid}`, `POST /items/{id}/resources/{rid}/delete`, `POST /items/{id}/files` | v1.3 (D44, D45): edit a link or a file's title; delete a resource; attach a file (multipart) |
 | `GET /todos?view=&tag=&workflow=&q=&sort=` | todo list with progress bars |
 | `GET /search?q=` | search |
 | `GET /workflows`, `GET /workflows/{slug}`, `POST /workflows/{slug}` | define stage templates |
@@ -5883,9 +5965,37 @@ fields do not fit); the table gives the other answers. "Redirect" is 303 to a se
 | `GET /items/{id}/stages/{sid}/text` | | 200: the stage text page; 404 unknown item or stage |
 | `GET /items/{id}/resources/{rid}/note` | | 200: the resource note page; 404 unknown item or resource |
 | `POST /items/{id}/resources/{rid}/note` | `hash`, `text`, `escaped_text` | `ops::set_resource_note` (empty text removes the note). Redirect to `/items/{id}#resource-{rid}`. 409 stale: the page with the typed text next to the current note; 422 too long |
+| `POST /items/{id}/resources/{rid}` | `hash`, `url` (a link only), `title` | v1.3. `ops::edit_resource`. Redirect to `/items/{id}#resource-{rid}`. Changing the address of an archived link removes its archived copy (§5.4), and the Edit pop-over says so before it is saved. 409 stale and 422 (not an `http(s)` address, a `url` for a file, a title over the bound): the item page again with that resource's Edit pop-over open, the typed values and `data-unsaved` |
+| `POST /items/{id}/resources/{rid}/delete` | `hash` | v1.3. `ops::remove_resource`. Redirect to `/items/{id}#resources`. 409 stale: the item page again with that resource's Delete pop-over open and "the item changed; look again and delete". The pop-over's text says, for a file, "The file stays in the store" |
+| `POST /items/{id}/files` | `multipart/form-data`: `csrf`, `hash`, `title` (optional), then `file` | v1.3. §5.6 "Upload": `ops::seal_file`, then `ops::attach_file` with `hash`. 303 to `/items/{id}#resource-{rid}`. 409 stale: the page again with the Attach pop-over open, the typed title, `data-unsaved` and "choose the file again" (the bytes are stored; the second try finds them); 413 too large: the same, "larger than 64 MiB"; 422 no file or empty file; 503 busy; 400 a field after the file |
 | `POST /preview` | query `item` (optional), `body`, `escaped_body` | 200 `text/html; charset=utf-8`, `Cache-Control: no-store`: the fragment `render_markdown` makes of `body` with `page_budget()`, its `noted:` links resolved against the index and, with `item`, that item's archived resources; no page frame. 422 a bad `\0` escape, with the reason as a fragment. An unknown `item` renders as if none was given |
 | `POST /workflows/{slug}` | v1.2: repeated `stage_id`, parallel to `stage_name` | check the submitted workflow hash first. Preserve ids and needs using the row rules below; a stage whose row is gone is removed from every `needs` |
 | `POST /workflows/{slug}/stages` | `hash`, `action` (`needs`, `up`, `down`), `stage` (0-based), repeated `need` (0-based) | `ops::edit_workflow`. Redirect to `/workflows/{slug}#stage-{n}`. 409 stale, 422 a cycle or more than `MAX_STAGE_NEEDS`, with the workflow page and the reason |
+
+**Resources (v1.3, D43 to D45).** The item page's Resources panel (`ui-rework-1.md` §4.2, built
+by WP-135 for links and WP-147 for files) lists one card per resource (`id="resource-{rid}"`)
+and is always drawn, so that its two add buttons are always there. A card shows, from the left:
+a kind word (`Link` or `File`), the name (a link's title or host; a file's title, else the name
+in its description), muted under it for a link the host and for a file the type and size
+(`PDF · 2.4 MB`, from the description; "not here yet" when the blob or the description is
+missing), the note rendered as Markdown, and the buttons **side by side in one row**: for a
+link *Open* (the address, `rel="noopener noreferrer"`, in a new tab), *Archive* or *Archived
+copy*, *Note*, *Edit*, *Delete*; for a file *Open* (`/blobs/{sha256}`; the browser shows or
+downloads it by §8), *Download* (the same address with the `download` attribute), *Note*,
+*Edit*, *Delete*. *Edit* and *Delete* are pop-overs (`data-pop`, the helper `layout::pop`),
+**each with its own form and its own `hash`**, so that a pop-over works without a script and a
+409 draws the page with that pop-over open. *Edit* holds the address (links only) and the title
+and, for a link that has an archived copy, the sentence "Changing the address removes the
+archived copy." *Delete* holds one sentence ("Remove this link?" or "Remove this file? The
+file stays in the store.") and a button. Under the cards two more pop-overs: *Add link* (the
+form of v1.1) and *Attach file*, a form with `method="post"`, `enctype="multipart/form-data"`
+and the fields in this order: hidden `csrf`, hidden `hash`, `title` (optional, "Name; empty:
+the file's name"), `<input type="file" name="file" required>`, and the hint "Up to 64 MiB". The
+order is the contract (D45): a browser sends the fields in document order. **Hooks (D41's
+list gains two):** `data-file` on a file's card (its value the hash), `data-upload` on the
+Attach form. A script finds markup only by them; the first cut has none for uploads (no
+progress bar), and the form is complete without one. Safari and Firefox are the owner's
+check (Q13) for the file input and the pop-overs.
 
 The query fields `tag` of `/board` and `/todos` keep their name, so v1.1 links still work; the
 pages call them "Label". The item form keeps its field `tags`, labelled "Labels".
