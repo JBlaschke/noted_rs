@@ -269,3 +269,81 @@ No finding. What was tried (`e14_canonical.py`, `e14.log`; `e14b_damage.py`, `e1
   and writes the `needs` it keeps sorted and without repeats (`["nosuch", "s60001"]`). As
   §4.3 says, it does not drop a dangling or self need it did not touch.
 - **Forbidden transitions**: see area 2. **Schema order**: see area 1 (and M9D-1).
+
+## Area 6: timing of one TUI editor draw while typing in a 4 KiB line
+
+No finding. A draw is late against `HIGHLIGHT_STEP_TIME` (8 ms), as DESIGN §5.6
+`HighlightCache` and §5.7 `Budget` say it can be. It is not noticeably late.
+
+- **Method.** This was the one `--release` build: `cargo build --release --offline --locked -p
+  noted-tui`, 1 min 34 s. `target/wp119/t1_draw.rs` is linked against the release rlibs of
+  `noted_tui`, `noted_core`, `ratatui` and `crossterm` by `target/wp119/link_release.py`.
+  It works on a copy of `store-basic`. For each case it sets the body of "Cluster operations"
+  through `ops::update_item` and opens the editor with `drive` (`Msg::Reloaded`, then
+  `Msg::OpenEditor`). It sets `shared.timed = true`, so the real `step_budget` and its 8 ms
+  deadline apply. It then times
+  `Terminal<TestBackend>::draw(|f| view(&ui, f))` after each of 40 typed characters (every
+  fifth a space), first at the end of the long line and then at its middle (column 2000).
+  Each timed draw is followed by a second draw with no edit, which shows whether work is left
+  over. Command:
+  `LINE=4000 python3 target/wp119/link_release.py . target/wp119/t1_draw.rs noted_core,noted_tui,ratatui,crossterm STORE_COPY`.
+  The log is `target/wp119/t1.log`. Each line starts at 4,000 bytes and stays under the
+  4 KiB limit while the 80 characters are typed. Apple Silicon (aarch64), macOS, rustc 1.100.1.
+- **Results** (µs per draw after one typed character, over 40 characters):
+
+  | case | size | at | min | median | p90 | max | DESIGN (dev profile) |
+  |---|---|---|---|---|---|---|---|
+  | prose paragraph, Markdown with `*em*` and `` `code` `` | 120×40 | end | 21,540 | 22,527 | 22,842 | 22,918 | 62–77 ms |
+  | | 120×40 | middle | 21,873 | 22,971 | 23,630 | 23,796 | |
+  | | 80×24 | end | 20,908 | 22,427 | 23,114 | 23,363 | |
+  | | 80×24 | middle | 22,105 | 22,894 | 23,278 | 23,486 | |
+  | minified JS in a `js` fence | 120×40 | end | 12,448 | 13,032 | 14,046 | 14,448 | 55 ms (3.8 KB) |
+  | | 120×40 | middle | 12,584 | 13,100 | 13,656 | 15,804 | |
+  | | 80×24 | end | 12,676 | 12,877 | 13,107 | 13,566 | |
+  | | 80×24 | middle | 12,660 | 13,013 | 13,402 | 13,814 | |
+  | 4,000 backticks | 120×40 | end / middle | 78 / 480 | 81 / 541 | 84 / 578 | 198 / 587 | up to 0.7 s (through `block`) |
+  | | 80×24 | end / middle | 48 / 482 | 48 / 492 | 51 / 504 | 55 / 571 | |
+
+  Opening the editor (the first draw) took 22–31 ms for prose and 13–56 ms for JS. No
+  redraw without an edit took more than 2 ms in any case (0 of 40 each time), so a typed
+  character's work finishes in its own draw. At 80×24 the preview is not shown, and the
+  times match 120×40, where it is. So the time is the source highlighting of the one long
+  line, not the preview, which waits for its debounce.
+- **Reading.** Each character makes the cache highlight the whole changed line again. One
+  line is not divided, so one draw costs one line. In release that is about 2.8× the step
+  time for prose (about 23 ms) and 1.6× for JS (about 13 ms). Prose is slightly over one
+  60 Hz frame (16.7 ms), and far under the 50–100 ms at which typing latency is felt. Key
+  repeat (about 30 per second, one key per 33 ms) keeps up. The pathological backtick line
+  does not reach `block` in the editor: `DocState` reads it as a fence line, as §5.7 says,
+  and it costs under 0.6 ms. With `LINE` unset (4,096 bytes), the first typed character
+  takes the line past `HIGHLIGHT_MAX_LINE_BYTES`. It is then drawn plain, at about 80 µs
+  per draw (first run, not kept in the log). That matches "a line longer than max_line is a
+  completed plain line".
+- **DESIGN.** The §5.6 and §5.7 sentences ("at most one line past its deadline … tens of
+  milliseconds") hold in release. Their figures are dev-profile figures, and in release
+  they are about 3–4 times smaller. A note of the release figures beside them would help a
+  reader, but it is not required.
+
+## Known issues, classified
+
+These were given as known. They were not investigated again.
+
+| issue | class | why |
+|---|---|---|
+| A browser Save of an unchanged form rewrites the file and moves `updated` | Low | No content is lost; one extra version and a sync round trip. Matches no "nothing written" promise of §10.3 that I found tested. |
+| On a full disk the Save answers a 500 page; the typed text survives only through Back | Medium | Recoverable but a wrong state against §10.3's "a failed save keeps the typed text" spirit; only 409/422 re-render the form (AGENTS "Server pages"). |
+| `ops::move_card` refuses a stale move independently of the page | Correct (not a defect) | It is the one mutation path checking the observed index, `seq` and `config` hash (e10 confirmed refusals under interleaved moves). |
+| CONF-7 deferred | Not ours | Out of WP-119's scope by assignment. |
+| Times are whole seconds, so two writes in one second can have the same bytes and hash | Low | An `Expect::Hash` check cannot tell the two apart, but they are byte-identical, so nothing written is lost; an ABA within one second is the residual risk. |
+| Q10: the upgrade rule is not fenced | Medium (accepted) | §4.7 says so plainly; M9D-2 and M9D-3 are the concrete consequences found; the README procedure (WP-122) is the mitigation. |
+
+## Not reviewed
+
+- The browser editor's Vim keys (WP-120), and `wp/118a-r3` and `wp/118b`: out of scope.
+- `MAX_PLAN_ATTEMPTS` exhaustion in the bulk ops: the code was read, but five consecutive
+  losing plans were not provoked.
+- The TUI's routing of a stale save, and the web pages' look: not data-path, not run.
+  No browser was run; Firefox and Safari were not run either (Q13).
+- Sync over TLS and the archive fetcher: no network, not run.
+- Timing in a real terminal (the probe uses `TestBackend`, without terminal output cost), and
+  on other machines.
