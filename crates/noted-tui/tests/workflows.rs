@@ -564,7 +564,7 @@ fn idle_tick_leaves_the_drawn_input_target_alone() {
     assert!(app::update(&mut s, Msg::Tick(now)).is_empty());
     assert!(s.prompt.is_none());
     key(&mut s, "1");
-    assert_eq!(s.view, ViewId::Tree);
+    assert_eq!(s.view, ViewId::Items);
     let read = key(&mut s, "4");
     loaded(&mut s, &store, read, SLUG);
     assert!(app::render_to_string(&s, 120, 40).contains("draft retained"));

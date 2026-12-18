@@ -60,19 +60,15 @@ pub struct TuiOptions {
 /// The views of §9.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ViewId {
-    /// The item tree with the preview.
+    /// The items: tree, todos and search in one list, with the filter line and the preview.
     #[default]
-    Tree,
-    /// The todo table.
-    Todos,
+    Items,
     /// The board view.
     Board,
     /// One item.
     Item,
     /// Body editor.
     Editor,
-    /// Search.
-    Search,
     /// The workflows view.
     Workflows,
     /// Sync state and parked conflicts.
@@ -83,17 +79,45 @@ pub enum ViewId {
 
 impl ViewId {
     /// Every view, in the order in which `update` offers messages to them.
-    pub const ALL: [ViewId; 9] = [
-        ViewId::Tree,
-        ViewId::Todos,
+    pub const ALL: [ViewId; 7] = [
+        ViewId::Items,
         ViewId::Board,
         ViewId::Item,
         ViewId::Editor,
-        ViewId::Search,
         ViewId::Workflows,
         ViewId::Sync,
         ViewId::Help,
     ];
+}
+
+/// The layout class of the terminal (D39): a pure function of its size, see [`size_class`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SizeClass {
+    /// Under [`WIDE_COLS`] columns or under [`WIDE_ROWS`] rows: the layouts of v1.2.
+    Compact,
+    /// From 120 columns and 28 rows.
+    Wide,
+    /// From [`EXTRA_COLS`] columns (and 28 rows): the wide panels with other ratios.
+    Extra,
+}
+
+/// The least number of columns of a wide terminal.
+pub const WIDE_COLS: u16 = 120;
+/// The least number of rows of a wide terminal.
+pub const WIDE_ROWS: u16 = 28;
+/// The least number of columns of an extra wide terminal.
+pub const EXTRA_COLS: u16 = 180;
+
+/// The class of a terminal of `size` (columns, rows).
+pub fn size_class(size: (u16, u16)) -> SizeClass {
+    let (columns, rows) = size;
+    if columns < WIDE_COLS || rows < WIDE_ROWS {
+        SizeClass::Compact
+    } else if columns >= EXTRA_COLS {
+        SizeClass::Extra
+    } else {
+        SizeClass::Wide
+    }
 }
 
 /// A Back destination, including the selected row when leaving an item.
@@ -126,16 +150,12 @@ pub struct State {
     pub board: views::board::BoardState,
     /// State of the Workflows view.
     pub workflows: views::workflows::WorkflowsState,
-    /// State of the Tree view.
-    pub tree: views::tree::TreeState,
-    /// State of the Todos view.
-    pub todos: views::todos::TodosState,
+    /// State of the Items view.
+    pub items: views::items::ItemsState,
     /// State of the Item view.
     pub item: views::item::ItemState,
     /// State of the body editor.
     pub editor: views::editor::EditorState,
-    /// State of the Search view.
-    pub search: views::search::SearchState,
     /// State of the Sync view.
     pub sync: views::sync::SyncState,
     /// State of the Help view.
@@ -875,9 +895,16 @@ fn global_key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
         }
         Some(Action::ViewBoard) => Msg::Go(ViewId::Board),
         Some(Action::ViewWorkflows) => Msg::Go(ViewId::Workflows),
-        Some(Action::ViewTree) => Msg::Go(ViewId::Tree),
-        Some(Action::ViewTodos) => Msg::Go(ViewId::Todos),
-        Some(Action::ViewSearch) => Msg::Go(ViewId::Search),
+        Some(action @ (Action::ViewItems | Action::ViewTodos | Action::ViewFilter)) => {
+            let via = match action {
+                Action::ViewItems => views::items::Via::Items,
+                Action::ViewTodos => views::items::Via::Todos,
+                _ => views::items::Via::Filter,
+            };
+            let mut effects = views::items::show(state, via);
+            effects.push(Effect::Msg(Box::new(Msg::Go(ViewId::Items))));
+            return effects;
+        }
         Some(Action::ViewHelp) => Msg::Go(ViewId::Help),
         Some(Action::ViewSync) => Msg::Go(ViewId::Sync),
         Some(Action::Quit) => Msg::Quit,
@@ -895,10 +922,8 @@ fn handle(id: ViewId, state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     let handler = match id {
         ViewId::Board => views::board::handle,
         ViewId::Workflows => views::workflows::handle,
-        ViewId::Tree => views::tree::handle,
-        ViewId::Todos => views::todos::handle,
+        ViewId::Items => views::items::handle,
         ViewId::Item => views::item::handle,
-        ViewId::Search => views::search::handle,
         ViewId::Sync => views::sync::handle,
         ViewId::Help => views::help::handle,
         ViewId::Editor => views::editor::handle,
@@ -911,19 +936,15 @@ pub trait Placeholder {
     /// Implemented views shadow this with an inherent `pub(crate) const READY: bool = true`.
     const READY: bool = false;
 }
-impl Placeholder for views::tree::TreeState {}
-impl Placeholder for views::todos::TodosState {}
+impl Placeholder for views::items::ItemsState {}
 impl Placeholder for views::item::ItemState {}
-impl Placeholder for views::search::SearchState {}
 impl Placeholder for views::sync::SyncState {}
 impl Placeholder for views::help::HelpState {}
 
 fn draw_body(state: &State, frame: &mut Frame, area: Rect) {
     let draw = match state.view {
-        ViewId::Tree if views::tree::TreeState::READY => views::tree::draw,
-        ViewId::Todos if views::todos::TodosState::READY => views::todos::draw,
+        ViewId::Items if views::items::ItemsState::READY => views::items::draw,
         ViewId::Item if views::item::ItemState::READY => views::item::draw,
-        ViewId::Search if views::search::SearchState::READY => views::search::draw,
         ViewId::Sync if views::sync::SyncState::READY => views::sync::draw,
         ViewId::Board => views::board::draw,
         ViewId::Workflows => views::workflows::draw,
@@ -1105,7 +1126,7 @@ fn status_parts(state: &State, width: u16) -> (Line<'static>, Line<'static>) {
     }
     left.push_span("  ");
     let location = match state.view {
-        ViewId::Todos => format!("Todos{}{:?}", theme.separator(), state.todos.tab()),
+        ViewId::Items => views::items::location(state),
         ViewId::Board => views::board::focused_column(state)
             .map_or(name, |column| format!("Board{}{column}", theme.separator())),
         ViewId::Item => state.item.title().map_or_else(
@@ -1515,6 +1536,11 @@ impl Shared {
     /// Today at the last tick in the display zone.
     pub fn today(&self) -> jiff::civil::Date {
         noted_core::todo::date_in_zone(self.now, &self.zone)
+    }
+
+    /// The layout class of the terminal.
+    pub fn class(&self) -> SizeClass {
+        size_class(self.size)
     }
 }
 
@@ -1985,7 +2011,7 @@ mod tests {
         };
         turn(&mut state, VecDeque::new());
         reading.recv_timeout(Duration::from_secs(5)).unwrap();
-        for (key, view) in [('2', ViewId::Todos), ('q', ViewId::Todos)] {
+        for (key, view) in [('2', ViewId::Items), ('q', ViewId::Items)] {
             let msg = Msg::Key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
             assert!(turn(&mut state, VecDeque::from([msg])));
             assert_eq!(state.view, view);

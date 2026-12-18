@@ -21,12 +21,12 @@ fn script_switches_views_answers_prompt_and_quits() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let send = |s: &mut State, code| assert!(drive(s, &store, [key(code)]).is_empty());
     send(&mut state, KeyCode::Char('2'));
-    assert_eq!(state.view, ViewId::Todos);
+    assert_eq!(state.view, ViewId::Items);
     send(&mut state, KeyCode::Char('?'));
     assert_eq!(state.view, ViewId::Help);
     send(&mut state, KeyCode::Esc);
-    assert_eq!(state.view, ViewId::Todos);
-    state.prompt = Some(Prompt::line(ViewId::Todos, "test", "title", "é"));
+    assert_eq!(state.view, ViewId::Items);
+    state.prompt = Some(Prompt::line(ViewId::Items, "test", "title", "é"));
     send(&mut state, KeyCode::Left);
     send(&mut state, KeyCode::Char('q'));
     assert!(!state.quit);
@@ -98,7 +98,7 @@ fn tree_actions_keep_the_index_that_prompted_the_choice() {
         },
     ] {
         let effect = Effect::Op {
-            owner: ViewId::Tree,
+            owner: ViewId::Items,
             request: Box::new(request),
         };
         let Some(Msg::OpDone(done)) = perform(&store, &state.shared.actor, &effect) else {
@@ -122,7 +122,7 @@ fn frame_sizes_and_styles() {
     );
     state.shared.sync = SyncIndicator::Pending(3);
     state.shared.message = Some(Message::info("saved"));
-    for (width, height) in [(120, 40), (80, 24), (40, 12)] {
+    for (width, height) in [(200, 50), (160, 45), (120, 40), (80, 24), (40, 12)] {
         for (mode, ascii, no_color) in [
             ("color", false, false),
             ("ascii", true, false),
@@ -133,7 +133,9 @@ fn frame_sizes_and_styles() {
             let text = render_to_string(&state, width, height);
             let styles = render_styled(&state, width, height);
             let status = text.lines().last().unwrap();
-            assert!(status.contains("noted  Cluster notes  Tree") && status.ends_with("3 pending"));
+            assert!(
+                status.contains("noted  Cluster notes  Items") && status.ends_with("3 pending")
+            );
             assert!(text.lines().nth_back(1).unwrap().ends_with("? help"));
             if width >= 60 {
                 assert!(status.contains("saved"));
@@ -153,6 +155,81 @@ fn frame_sizes_and_styles() {
                 format!("{text}\n\n{styles}")
             );
         }
+    }
+}
+
+#[test]
+fn size_class_is_a_function_of_the_terminal_size() {
+    use noted_tui::app::{EXTRA_COLS, SizeClass::*, WIDE_COLS, WIDE_ROWS, size_class};
+    assert_eq!((WIDE_COLS, WIDE_ROWS, EXTRA_COLS), (120, 28, 180));
+    for (size, class) in [
+        ((119, 40), Compact),
+        ((120, 27), Compact),
+        ((120, 28), Wide),
+        ((179, 40), Wide),
+        ((180, 40), Extra),
+        ((200, 27), Compact),
+        ((180, 28), Extra),
+        ((0, 0), Compact),
+        ((u16::MAX, u16::MAX), Extra),
+    ] {
+        assert_eq!(size_class(size), class, "{size:?}");
+    }
+    let (mut state, store, _dir) = common::fixture("store-basic");
+    for ((width, height), class) in [
+        ((80, 24), Compact),
+        ((120, 40), Wide),
+        ((200, 50), Extra),
+        ((119, 50), Compact),
+    ] {
+        drive(&mut state, &store, [Msg::Resize { width, height }]);
+        assert_eq!(state.shared.class(), class);
+    }
+}
+
+#[test]
+fn resizing_across_a_class_keeps_selection_filter_focus_and_the_open_prompt() {
+    use noted_tui::app::render_to_string;
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    let send = |state: &mut State, text: &str| {
+        for c in text.chars() {
+            let code = match c {
+                '\n' => KeyCode::Enter,
+                c => KeyCode::Char(c),
+            };
+            drive(state, &store, [key(code)]);
+        }
+    };
+    drive(
+        &mut state,
+        &store,
+        [Msg::Resize {
+            width: 160,
+            height: 45,
+        }],
+    );
+    send(&mut state, "2jj");
+    let filter = state.items.filter().clone();
+    let selected = state.items.selected();
+    assert!(selected.is_some());
+    send(&mut state, "r");
+    assert!(state.prompt.is_some());
+    for (width, height) in [(80, 24), (200, 50), (119, 40), (120, 28)] {
+        drive(&mut state, &store, [Msg::Resize { width, height }]);
+        assert_eq!(state.items.filter(), &filter);
+        assert_eq!(state.items.selected(), selected);
+        assert!(state.prompt.is_some());
+        assert!(render_to_string(&state, width, height).contains("rename item"));
+    }
+    drive(&mut state, &store, [key(KeyCode::Esc)]);
+    assert!(state.prompt.is_none());
+    send(&mut state, "/");
+    assert_eq!(state.items.focus(), noted_tui::views::items::Focus::Filter);
+    for (width, height) in [(80, 24), (200, 50)] {
+        drive(&mut state, &store, [Msg::Resize { width, height }]);
+        assert_eq!(state.items.focus(), noted_tui::views::items::Focus::Filter);
+        assert_eq!(state.items.filter(), &filter);
+        assert_eq!(state.items.selected(), selected);
     }
 }
 
@@ -206,8 +283,8 @@ fn palette_replays_view_keys_and_the_editor_owns_input() {
         }],
     );
     for (view, filter, direct) in [
-        (ViewId::Tree, "rename", 'r'),
-        (ViewId::Todos, "filter by label", '#'),
+        (ViewId::Items, "rename", 'r'),
+        (ViewId::Items, "filter by label", '#'),
         (ViewId::Item, "edit labels", '#'),
     ] {
         let dest = if view == ViewId::Item {
@@ -447,11 +524,7 @@ fn view_hints_are_bound_and_survive_messages() {
         let frame = render_to_string(&state, 120, 40);
         let hint = frame.lines().nth_back(1).unwrap().trim();
         if view != ViewId::Editor {
-            assert!(hint.ends_with(if view == ViewId::Search {
-                "Ctrl-P commands · F1 help"
-            } else {
-                ": commands · ? help"
-            }));
+            assert!(hint.ends_with(": commands · ? help"));
             for entry in hint.split(" · ") {
                 let (shown, _) = entry.split_once(' ').unwrap();
                 assert!(
@@ -503,19 +576,15 @@ fn skeleton_views_offer_their_bound_actions_and_draw_without_effects() {
     let (mut state, _store, _dir) = common::fixture("store-basic");
     assert_eq!(
         ViewId::ALL,
-        [
-            Tree, Todos, Board, Item, Editor, Search, Workflows, Sync, Help
-        ]
+        [Items, Board, Item, Editor, Workflows, Sync, Help]
     );
     for view in ViewId::ALL {
         state.view = view;
         let offers: fn(&State, Action) -> bool = match view {
-            Tree => views::tree::offers,
-            Todos => views::todos::offers,
+            Items => views::items::offers,
             Board => views::board::offers,
             Item => views::item::offers,
             Editor => views::editor::offers,
-            Search => views::search::offers,
             Workflows => views::workflows::offers,
             Sync => views::sync::offers,
             Help => views::help::offers,
@@ -1104,7 +1173,7 @@ fn command_filter_chooses_the_first_match_and_keeps_the_row_on_screen() {
         [key(KeyCode::Char(':')), key(KeyCode::End)],
     );
     let frame = render_to_string(&state, 80, 24);
-    assert!(frame.lines().next().unwrap().contains("Tree"));
+    assert!(frame.lines().next().unwrap().contains("Items"));
     assert!(frame.lines().last().unwrap().contains("noted"));
     assert!(
         frame.contains(&format!("Commands {count} of {count}"))
@@ -1376,7 +1445,7 @@ fn child_todo_and_cancel_use_the_observed_tree_selection() {
     );
     let effects = update(&mut state, key(KeyCode::Char('y')));
     assert!(
-        matches!(effects.as_slice(), [Effect::Op { owner: ViewId::Tree, request }] if **request == OpRequest::SetCancelled { id, expect: Expect::Hash(hash), cancelled: true })
+        matches!(effects.as_slice(), [Effect::Op { owner: ViewId::Items, request }] if **request == OpRequest::SetCancelled { id, expect: Expect::Hash(hash), cancelled: true })
     );
     let current = state.shared.index.get(&id).unwrap().hash;
     assert_ne!(hash, current);
@@ -1384,7 +1453,7 @@ fn child_todo_and_cancel_use_the_observed_tree_selection() {
     assert!(state.prompt.as_ref().unwrap().title.starts_with("reopen "));
     let effects = update(&mut state, key(KeyCode::Char('y')));
     assert!(
-        matches!(effects.as_slice(), [Effect::Op { owner: ViewId::Tree, request }] if **request == OpRequest::SetCancelled { id, expect: Expect::Hash(current), cancelled: false })
+        matches!(effects.as_slice(), [Effect::Op { owner: ViewId::Items, request }] if **request == OpRequest::SetCancelled { id, expect: Expect::Hash(current), cancelled: false })
     );
 }
 

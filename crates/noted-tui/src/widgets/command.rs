@@ -57,7 +57,8 @@ fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
     let available = keymap::available(state);
     use Action::*;
     let priority: &[(Action, &str)] = match state.view {
-        ViewId::Tree => &[
+        ViewId::Items if views::items::typing(state) => &[],
+        ViewId::Items => &[
             (AddSibling, "add"),
             (AddTodo, "todo"),
             (AddChildTodo, "child todo"),
@@ -65,13 +66,6 @@ fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
             (Tick, "tick"),
         ],
         ViewId::Item => state.item.hint_actions(),
-        ViewId::Todos => &[
-            (Edit, "edit"),
-            (Tick, "tick"),
-            (NextTab, "next tab"),
-            (Sort, "sort"),
-            (FilterTag, "filter"),
-        ],
         ViewId::Board => &[
             (Move, "move to"),
             (ToggleClosed, "closed"),
@@ -89,7 +83,6 @@ fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
             (ReorderDown, "move down"),
             (Delete, "remove"),
         ],
-        ViewId::Search => &[(Open, "open"), (Back, "back")],
         ViewId::Sync => &[
             (SyncNow, "sync"),
             (Open, "show"),
@@ -107,6 +100,8 @@ fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
     };
     let mut hints = if state.view == ViewId::Board {
         board_directions(key_for)
+    } else if state.view == ViewId::Items && views::items::typing(state) {
+        vec![("enter", "apply"), ("esc", "done")]
     } else {
         Vec::new()
     };

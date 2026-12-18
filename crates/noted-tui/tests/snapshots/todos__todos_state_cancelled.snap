@@ -1,0 +1,16 @@
+---
+source: crates/noted-tui/tests/todos.rs
+expression: "render_to_string(&s, 112, 12)"
+---
+ ╭ Items 1 ───────────────────────────────────────╮╭ Order a replacement PSU ─────────────────────────────────╮
+ │ / kind:todo state:cancelled sort:due   1 of 12 ││ ○ Done                                                   │
+ │ ›   ⊖ Order a replacement PSU ▱▱▱▱▱ 0/1        ││                                                          │
+ │                                                ││ Cancelled: the vendor replaced the unit under warranty.  │
+ │                                                ││                                                          │
+ │                                                ││                                                          │
+ │   └ Stage: Done                                ││                                                          │
+ │   └ Due: -                                     ││                                                          │
+ │   └ Labels:                                    ││                                                          │
+ ╰────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
+ a add · t todo · T child todo · e edit · : commands · ? help
+ noted  Cluster notes  Items · kind:todo state:cancelled sort:due
