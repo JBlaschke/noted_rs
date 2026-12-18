@@ -23,7 +23,7 @@ or consistency issue.
 
 ## Findings at a glance
 
-New: **0 high, 0 medium, 4 low** (UI3-1 … UI3-4, below in their areas). Carried items are
+New: **0 high, 0 medium, 5 low** (UI3-1 … UI3-5, below in their areas). Carried items are
 UI3-C1 … UI3-C28 (section 7 and the appendix). Those that were re-checked are as described
 or better; none is worse than its note and none became high. No break of browser Vim
 guarantee 1 or 4 was seen.
@@ -34,6 +34,7 @@ guarantee 1 or 4 was seen.
 | UI3-2 | low (document) | `DESIGN.md` 5377 says a NUL never turns into U+FFFD on a preview; 6401 and the code show U+FFFD |
 | UI3-3 | low | The item page drops a body's NUL silently; the preview of the same text shows U+FFFD |
 | UI3-4 | low (document) | On a phone two adjacent buttons are both named "Preview" (the switch and the pane tab) |
+| UI3-5 | low | TUI Help lists `scroll up`, `first line`, `previous page` at its first line, where they do nothing |
 
 Not run, by anyone in this review: **Safari and Firefox** (Q13 is the owner's check), a real
 phone, a physical keyboard on a phone, a real input method or dead-key layout, a true
@@ -166,6 +167,14 @@ No findings in this area.
   `submitted_text`); an unchanged stage text save writes nothing; a bad escape in a preview
   gives a 422 fragment with the rule.
 * The plain Preview button works without JavaScript (`preview.plain-button-without-javascript`).
+* **Every action has a native path** (`logs/nojs_forms.log`, the forms of the item page,
+  board, todos, a workflow, labels, tree and search without JavaScript): on T1 every button
+  is inside a form, 0 outside; stage tick and status, name, needs, order, add; child note and
+  todo; resource archive and add; cancel; label add and remove; due date; move; delete with
+  its confirmation. Board: filter with a Filter button, column order/remove/add, "Place
+  unsorted todos by their state", a card form per card with one button per column and
+  Up/Down. Todos: advance. Workflow: the stage-options buttons sit inside the workflow form
+  and post their own form through `form="stage-options-N"`.
 * Native board move, Undo and the stale receipt (area 1).
 
 ### Findings
@@ -230,7 +239,27 @@ No findings in this area.
 * **Todos tabs** cycle Active → Blocked → Open → Done → All with `Tab`; the view opens on
   Open. `DESIGN.md` 4231 names the tabs but no first tab, so this is not a finding.
 
-Not checked here: the `#`, `s`, `c` confirmations (`y` only) and every key of the Vim set.
+* **Confirmations and prompts** (`logs/confirm.log`): in Todos `c` asks `cancel todo?` with
+  `[y] yes   [n/Enter] no`; `n` and `Enter` write nothing, `y` cancels (`state =
+  "cancelled"`) and the row leaves the Open tab; in Item `#` opens `edit labels
+  (space-separated)` prefilled, `s` on a stage opens the five-status choice with the current
+  one selected. In Todos `#` is the label filter, as its hint row says.
+* **Sync and Help command sections** (`logs/confirm.log`): Sync lists `back` and the global
+  actions only (9 of 9); Help lists its scroll actions, `back` and the globals (15 of 15).
+
+Not checked here: every key of the Vim set.
+
+### Findings
+
+#### UI3-5 (low): Help offers scroll actions that do nothing at the top
+
+* **Expected:** the command section lists only what a key would do now (§9 4302–4304); the
+  other views drop their movement entries at the ends (Tree's first row has no `move up`).
+* **Observed:** Help opened at its first line lists `scroll up Up`, `first line Home` and
+  `previous page PgUp`, which do nothing there.
+* **Where:** the Help view's `offers`.
+* **Reproduce:** copy `store-v12`, `noted tui` at 120×40, `?`, `:`.
+* **Evidence:** `logs/confirm.log`, "Help commands".
 
 ## 5. The look: pages and frames
 
@@ -323,16 +352,78 @@ None of these blocks; WP-121 fixes them in one batch or documents them as residu
 | UI3-C27 | Decided differences from Vim 9.1 (not findings): `r<CR>` cancels; `d<C-d>`, `d<CR>`, `d<Del>` cancel; `"a<Del>` fills `a`; block `c` at column 0 types on the first line only; a replayed macro goes on after a recorded cancel | — | decided |
 | UI3-C28 | The Vim package's own oddities: Visual `C` and line-wise `c`/`s` eat the line break; block `c`/`I` type on the first line only, block `d` acts on the main range only; `dk` on the last line leaves a trailing line break; two undo steps per change; `r`/`f` + a composition inserts text; stray text after a dead key outside Insert mode; an image paste over Visual does nothing; the caret after `:%s`; `jVj` cut leaves an empty last line; Ctrl-O's jumplist after a touch click; `y` Backspace says "1 lines yanked"; `@"` with a whole yanked line throws a page exception | low (the `@"` page exception: medium) | not re-checked |
 
+## Known from the owner (2026-12-18)
+
+Given by the owner after this review started; the M10 desktop-first rework starts from them.
+They are not findings of this review and were not looked for again.
+
+1. The pages try to be desktop and phone at once; the desktop must use the whole screen (two layouts, desktop first).
+2. The workflow editor is long and narrow; the DAG should be seen and edited directly with a live preview; stage options open, the description editor collapsed, with a live preview; the same in the TUI.
+3. Tree, Search and Todos become one interactive view with a filter bar.
+4. The Board's Undo message is huge and jumps to the top.
+5. The Board's column settings, "Place unsorted todos by their state" and filter are clunky; columns to be edited, added, removed and dragged in place.
+6. Item page: jagged straight graph connectors; label, due date and Move controls clunky; compact values with searchable drop-downs in a side column wanted.
+7. The editor page stacks the fields above the text (want them to the side); the editor and the live preview are not aligned.
+8. The TUI wastes horizontal space on a big terminal (the small-terminal layouts are fine).
+
+Phone and small-terminal looks are postponed. From this point the review stopped looking at the
+look at 320/390 px and at 40×12 and 80×24; what was written before (area 5, UI3-4) stays.
+
+## For the rework
+
+What the desktop-first redesign should know so that it keeps what is true today.
+
+* **Hooks.** `data-live` (every page), `data-editor`, `data-preview`, `data-editor-preview`,
+  `data-unsaved`, `data-draft`, `data-move-message`, `data-card`/`data-card-form`/`data-hash`,
+  `data-advance-form`, `data-protect-focus`/`data-protect-open` are what `core.js`,
+  `item.js`, `board.js` and the glue find; markup moved to a side column must keep them
+  (§10.3; `logs/nojs_forms.log` lists them per page).
+* **Every write is a native form carrying its version.** Item values are separate forms, each
+  with the item `hash` (labels add/remove, due, move, state, stages); a combined side panel
+  with drop-downs must keep a stale check per change and the 409 re-render with the typed
+  values and `data-unsaved` (`logs/stale.log`).
+* **Board Undo without JavaScript** lives in the redirect `/board?moved=ID&hash=H&from=COL&was=RANK`
+  and its receipt ("has changed since", no Undo when stale). Moving the message (owner point 4)
+  must keep this route state.
+* **Columns edited in place** (owner 5) must still send the `config` hash like `POST
+  /board/columns`; a dragged card posts the same fields as the native card form (`hash`,
+  `config`, `next`, `slot`, `column`).
+* **The workflow form is one decision.** One `hash`, one Save for the name and every
+  description; `:w`/`:q` in any of its editors act on the whole form (§10.3); the stage
+  options post their own forms through `form="stage-options-N"` from inside it. A direct DAG
+  editor (owner 2) that splits it changes these rules and needs a DESIGN change, not only CSS.
+* **Byte rules travel with every field.** Moving title, labels and due date beside the text
+  (owner 7) must keep the form-wide `escaped_body`/`escaped_text` decision and
+  `lf`/`escape_nuls`/`submitted_text`; a title-only save keeps CRLF and NUL in the body today.
+* **One renderer for page and preview.** The item page and the preview treat a NUL differently
+  (UI3-3); aligning editor and preview (owner 7) is the moment to use one path.
+* **Narrow-only controls.** The Write/Preview pane tabs exist only below 900 px; from 900 px
+  only the "Preview" switch hides the preview. When the phone look is redone the tabs must
+  stay reachable, and their name should not repeat the switch's (UI3-4).
+* **TUI: keys that change meaning by view.** In Search `:` is text, so the command section
+  opens with `Ctrl-P`; in Todos `Tab` cycles the tabs and `#` is the label filter, while in
+  Item `#` edits labels. A merged Tree/Search/Todos view with a filter bar (owner 3) must
+  choose one meaning and keep `Ctrl-P`.
+* **TUI `offers` that are wrong today:** UI3-1 (`Space` on a done stage), UI3-5 (Help scroll at
+  the top). A wider layout (owner 8) re-routes focus between more panels; `offers` by focused
+  panel is the place these go wrong.
+* **TUI editor width rules.** The preview appears beside the text from 100 columns and `F2`
+  toggles it; the command section takes at most half the body. A wide layout should keep
+  both rules rather than add a third.
+* **Unchanged saves write.** A browser Save of an unchanged form (UI3-C1) and TUI `Space` on a
+  done stage (UI3-1) rewrite the item and move `updated`, which orders closed cards. Autosave
+  or extra Save buttons in the rework would multiply this.
+
 ## Not reviewed
 
 * Browser: drag and drop by mouse and by touch was not re-run (only the native move and the
   `board.move-to` cell); the live refresh between two tabs beyond the board cell; the label
   and workflow pages' JavaScript paths beyond `flow.advance.stale`; every carried Vim row
   except UI3-C16.
-* TUI: the `#`, `s`, `c` confirmations; the command sections of Sync and Help, and the
-  command section at 80×24 and 40×12 in views other than Tree and Board; the Vim key set
-  beyond the stale and leave paths; the archive error reader; a real conflict parked by sync
-  in the TUI.
+* TUI: the command section at 80×24 and 40×12 in views other than Tree and Board (the small
+  looks are postponed by the owner); the Vim key set beyond the stale and leave paths; the
+  archive error reader; a real conflict parked by sync in the TUI.
+* The owner's eight points (above) were not reviewed as findings.
 * Environments not run: Safari, Firefox (Q13, the owner's check), a real phone, a physical
   keyboard, a real IME or dead-key layout, a true bfcache restore, a visible Chrome, any
   terminal other than tmux 3 with `TERM=xterm-256color` (no Terminal.app, iTerm2, Linux
