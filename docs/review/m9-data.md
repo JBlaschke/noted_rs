@@ -221,3 +221,51 @@ No finding. What was tried (each with three rounds):
   labels.
 - The refusal on exhausted plans (`MAX_PLAN_ATTEMPTS` = 5) did not occur under this load.
   It was read, not provoked (`ops/labels.rs`, `ops/board.rs` `retry_plan`).
+
+## Area 4: the v1.1 binary and server
+
+Findings M9D-2 and M9D-3 above belong here as well. The version matrix (v1.1 client against a
+v1.2 server and the reverse, a v1.1 binary on a schema 2 store, a retained v1.1 server's PUT of
+`noted.toml` and of a workflow) is in "Area 1: tested and found correct". Also tried:
+
+- **A retained v1.1 server's PUT of items** (`e11_v11_items.py`, `e11.log`; a copy of
+  `store-basic`, a v1.1 server started at schema 1, then `board init` by v1.2). The PUT accepts
+  an item whose second stage gains `needs` and is started (200; v1.1 keeps `needs` as an
+  unknown key). It also accepts a changed tag set (200), with no `labels` event, because a PUT
+  is a raw install, not an op. It refuses a stage note of two lines (`expected one line`), which
+  is the v1.1 rule. Afterwards v1.2 `doctor` finds no problem: a valid v1.1 write leaves the
+  store consistent. This is what §4.7 says a retained v1.1 process can do ("can overwrite
+  schema 2 files with valid v1.1 bytes"). The upgrade rule is the only guard (Q10, known).
+- **Is §4.7 true?** Yes for every sentence that was tested, apart from the repair order of the
+  retained-server paragraph (M9D-2) and the claim that a v1.1 binary "writes nothing" (M9D-3,
+  `.noted/lock` on a store without `.noted/`).
+
+## Area 5: canonical forms and the classes of §4.2
+
+No finding. What was tried (`e14_canonical.py`, `e14.log`; `e14b_damage.py`, `e14b.log`):
+
+- `noted init --name "Johannes' notes"` writes exactly the schema 2 bytes of §4.5, with the
+  new store's id in place.
+- `label define zed --color #ABCDEF` stores `color = "#abcdef"`. A definition with neither key
+  is written as an empty `[labels.bare]` table, and `[labels.*]` tables come in bytewise name
+  order after `[board]`. `--color red`, a description of 201 characters and a description of
+  two lines are refused. Deleting every label, the four columns included, leaves the file
+  ending at `[archive]`: no empty `[board]` and no empty `[labels]`. A hand-written
+  `noted.toml` with an upper-case colour is read, and the next op writes it in lower case.
+- `todo needs T2 s30003 s30002 s30001 s30002` stores `needs = ["s30001", "s30002"]` (sorted,
+  no repeats). `todo needs T2 s30003` with nothing removes the key. `board mv` writes
+  `rank = "U"` and one column label.
+- **First class** (refused everywhere). Through the server's PUT, a stage `needs = "x"` and a
+  `rank = "!!"` answer 422 `invalid`. A hand-written `rank = "!!"` on disk is read
+  tolerantly: `ls` works, `doctor` names the key, and ops cannot address the item (`no item
+  matches`), as for any unreadable item in v1.1. A `noted.toml` with `color = "red"` makes the
+  store unopenable for every command, `doctor` included, with
+  `noted.toml is not valid: labels.blocked.color: expected #rrggbb` (as v1.1 did for an
+  unknown key in `noted.toml`; §4.5 says so).
+- **Diagnostics** (never refused). Through the PUT, a self need, a dangling need, a repeated
+  need and two column labels are each accepted (200) and listed by `doctor`. The store-v12
+  fixture with its four diagnostics clones and converges (e7). A merge result with a cycle and
+  a started waiting stage is installed (e7). An ordinary op on the diagnosed todo succeeds
+  and writes the `needs` it keeps sorted and without repeats (`["nosuch", "s60001"]`). As
+  §4.3 says, it does not drop a dangling or self need it did not touch.
+- **Forbidden transitions**: see area 2. **Schema order**: see area 1 (and M9D-1).
