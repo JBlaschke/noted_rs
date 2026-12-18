@@ -543,6 +543,14 @@ async function m9(config) {
 const {mode, servers, output, profile} = config;
 const only = config.only ? new RegExp(config.only) : null;
 await mkdir(output, {recursive: true});
+const repeatText = process.env.BROWSER_REPEAT ?? '';
+if (repeatText !== '' && !(/^[1-9][0-9]{0,2}$/.test(repeatText) && Number(repeatText) <= 100)) {
+  console.log(`FAILED: BROWSER_REPEAT ${JSON.stringify(repeatText)} is not a whole number from 1 to 100`);
+  process.exit(1);
+}
+const REPEAT = repeatText === '' ? 1 : Number(repeatText);
+if (REPEAT > 1) console.log(`NOTE BROWSER_REPEAT=${REPEAT}: every selected check runs ${REPEAT} times, named "name #i"`);
+
 const chrome = spawn(process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
   '--headless', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--disable-background-networking',
   '--no-first-run', '--disable-features=BackForwardCache', '--disable-component-update', '--disable-sync', '--no-proxy-server',
@@ -1943,6 +1951,21 @@ async function staleDiagnostic(a, b, id) {
   return `A sent ${j(posts)} and made ${gets} refresh read(s); aria-checked A ${j(await ticked(a, id))}, B ${j(await ticked(b, id))}; focus in A on ${active}; A says ${j(await messageText(a))}; B shows a comparison: ${await b.js(`!!${comparison}`)}`;
 }
 
+// Tab B writes the quick checkbox twice, awaiting each (its page shows each value), so that the stored value is `before` again.
+// The item's times are whole seconds: two writes in the second of the one before them store the same bytes, and then A's version
+// would not be stale. B therefore writes its pair again until the version its page shows is not A's (`versionOf(t)` reads it from
+// a form that follows a refresh); if no pair gets there, the scenario cannot be built and the check says so.
+async function secondWriterRestores(b, id, before, aVersion, versionOf) {
+  for (let pair = 1; pair <= 10; ++pair) {
+    await tick(b, id);
+    await eventually(async () => (await ticked(b, id)) !== before, 'tab B shows its first tick (its write is stored)');
+    await tick(b, id);
+    await eventually(async () => (await ticked(b, id)) === before, 'tab B shows its second tick, the value of `before` again (its write is stored)');
+    if ((await versionOf(b)) !== aVersion) return pair;
+  }
+  throw Error(`timeout: ten pairs of writes by tab B left the version of the item that tab A shows (${aVersion}): the stored bytes are the same, so A's tick would not be stale`);
+}
+
 async function openStageOptions(t, id) {
   // The entry of next_stage starts open and the others closed; a closed entry is opened by its name.
   if (!(await t.js(`${rowOf(id)}.open`))) {
@@ -2089,10 +2112,7 @@ for (const keyboard of [true, false]) {
     // B ticks twice, so the stored value is `before` again (under a newer version) when A's stale tick is refused: A's tick asks
     // for the opposite of `before`, and only an Apply that stores it can bring that value back.
     const rule = await a.hold(itemUrl(T1));
-    await tick(b, 's20001');
-    await eventually(async () => (await ticked(b, 's20001')) !== before, 'tab B shows its first tick (its write is stored)');
-    await tick(b, 's20001');
-    await eventually(async () => (await ticked(b, 's20001')) === before, 'tab B shows its second tick, the value of `before` again (its write is stored)');
+    await secondWriterRestores(b, 's20001', before, sibling, t => revisionOf(t, optionsOf('s20002')));
     const refresh = await a.next(itemUrl(T1));
     assert.equal(await ticked(a, 's20001'), before, 'tab A still shows the old value while its refresh is held');
     await tick(a, 's20001', {keyboard});
@@ -2110,7 +2130,9 @@ for (const keyboard of [true, false]) {
     // A showed `before` when it ticked, so it asked for the other value; B had stored `before` again, so only Apply can have stored the other value.
     bad.eq(bBeforeApply, before, `tab B showed the value of \`before\` just before Apply (A's stale tick asks for the other one)`);
     bad.eq(after, before === 'true' ? 'false' : 'true', `aria-checked of the quick checkbox after Apply, the page refreshed (it was ${j(before)} when A ticked and in B's tab it is ${j(await ticked(b, 's20001'))})`);
-    bad.eq(await ticked(b, 's20001'), after, 'tab B shows the same value');
+    // B's page follows by its own live refresh, which may still be on its way: wait for it, then assert what B shows.
+    await eventually(async () => (await ticked(b, 's20001')) === after, 'tab B shows the value that Apply stored').catch(() => {});
+    bad.eq(await ticked(b, 's20001'), after, 'tab B shows the same value (its live refresh has reached it)');
     bad.eq(await revisionOf(a, optionsOf('s20002')), sibling, 'the sibling draft keeps its original hash');
     bad.eq(await a.js(`${renameField('s20002')}.value`), draftOf(a, 's20002'), 'the sibling draft keeps its text');
     bad.done();
@@ -2718,10 +2740,7 @@ await check('item.sibling-draft.after-a-second-writer-and-apply.keeps-its-hash-a
   // stored value is `shown` again and only an Apply that stores A's tick can change it.
   const shown = await ticked(a, 's20001');
   const rule = await a.hold(itemUrl(T1));
-  await tick(b, 's20001');
-  await eventually(async () => (await ticked(b, 's20001')) !== shown, 'tab B shows its first tick (its write is stored)');
-  await tick(b, 's20001');
-  await eventually(async () => (await ticked(b, 's20001')) === shown, 'tab B shows its second tick, the value A showed (its write is stored)');
+  await secondWriterRestores(b, 's20001', shown, drafts.three, t => revisionOf(t, optionsOf('s20003')));
   const refresh = await a.next(itemUrl(T1));
   await tick(a, 's20001');
   await a.until(`!!${comparison}`, 'the stale tick is refused with a comparison');
@@ -2732,7 +2751,8 @@ await check('item.sibling-draft.after-a-second-writer-and-apply.keeps-its-hash-a
   await a.until(`${q('[data-message]')}.textContent === ${j(SAVED)}`, `the refresh after Apply was rendered (exact message ${j(SAVED)})`).catch(async e => { throw Error(`${e.message}: the message is ${j(await messageText(a))}`); });
   const bad = collect();
   bad.eq(await ticked(a, 's20001'), shown === 'true' ? 'false' : 'true', `aria-checked of the quick checkbox after Apply (A showed ${j(shown)} when it ticked and B had stored that value again, so Apply stored the other)`);
-  bad.eq(await ticked(b, 's20001'), shown === 'true' ? 'false' : 'true', 'tab B shows the value that Apply stored');
+  await eventually(async () => (await ticked(b, 's20001')) === (shown === 'true' ? 'false' : 'true'), 'tab B shows the value that Apply stored').catch(() => {});
+  bad.eq(await ticked(b, 's20001'), shown === 'true' ? 'false' : 'true', 'tab B shows the value that Apply stored (its live refresh has reached it)');
   bad.eq(await revisionOf(a, optionsOf('s20003')), drafts.three, 'the sibling draft keeps its original hash after Apply');
   bad.eq(await revisionOf(a, optionsOf('s20002')), drafts.two, 'the other sibling draft keeps its original hash too');
   await a.submitted(() => a.click(buttonIn(optionsOf('s20003'), 'action', 'rename')), 'Save name of the sibling', 409);
