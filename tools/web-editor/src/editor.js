@@ -1,12 +1,12 @@
 // The editor that enhances the item form's body textarea. Exposed as `NotedEditor` (see build.mjs).
 import {EditorState, Compartment, Prec} from '@codemirror/state';
 import {EditorView, keymap, drawSelection, highlightActiveLine, dropCursor} from '@codemirror/view';
-import {history, defaultKeymap, historyKeymap} from '@codemirror/commands';
+import {history, defaultKeymap, historyKeymap, deleteCharBackward, insertNewlineAndIndent} from '@codemirror/commands';
 import {searchKeymap, highlightSelectionMatches} from '@codemirror/search';
 import {syntaxHighlighting, HighlightStyle} from '@codemirror/language';
 import {tags as t} from '@lezer/highlight';
 import {editorMarkdown} from './langs.js';
-import {handlers, startInsert, vimExtension} from './vim.js';
+import {handlers, startInsert, vimExtension, outsideInsert} from './vim.js';
 
 // Colours come from custom properties that the page stylesheet defines for light and dark.
 const highlight = HighlightStyle.define([
@@ -56,6 +56,54 @@ const theme = EditorView.theme({
   '.cm-specialChar': {color: 'var(--bad)'},
 });
 
+// Chrome joins the lines of a selection that spans lines by itself and writes a style attribute on
+// the joined line, which the page's policy (`default-src 'self'`) refuses and reports. Such an edit
+// is cancelled and made as the change that CodeMirror would have read back from the DOM: the text
+// goes first to the input handlers (Vim reads its commands from a soft keyboard there) and replaces
+// the selection only when none takes it. It changes who writes the DOM, never what the input means.
+const ownEdit = EditorView.domEventHandlers({
+  beforeinput(event, view) {
+    const {state} = view, type = event.inputType;
+    if (!event.cancelable || event.isComposing || view.composing) return false;
+    const {doc} = state;
+    if (!state.selection.ranges.some(r => doc.lineAt(r.from).number !== doc.lineAt(r.to).number)) return false;
+    let text, userEvent;
+    if (type === 'insertText' || type === 'insertFromPaste' || type === 'insertFromYank') {
+      text = event.data || event.dataTransfer?.getData('text/plain') || event.data;
+      if (text == null) return false;
+      userEvent = type === 'insertFromPaste' ? 'input.paste' : 'input.type';
+    } else if (type === 'insertLineBreak' || type === 'insertParagraph') {
+      text = '\n';
+      userEvent = 'input.type';
+    } else if (type.startsWith('delete') && type !== 'deleteByDrag') {
+      text = '';
+      userEvent = 'delete.selection';
+    } else return false;
+    if (state.readOnly) return true;
+    const {from, to} = state.selection.main;
+    const change = () => state.update(state.replaceSelection(text), {scrollIntoView: true, userEvent});
+    if (state.facet(EditorView.inputHandler).some(handle => handle(view, from, to, text, change))) return true;
+    if (type === 'insertLineBreak' || type === 'insertParagraph') insertNewlineAndIndent(view);
+    else view.dispatch(change());
+    return true;
+  },
+});
+
+// macOS Ctrl-W ("delete to mark") removes a selection by itself and sends no beforeinput that could
+// be cancelled, so a selection over several lines would reach the page's policy as above. The
+// editor makes the same change itself. Like Ctrl-K of CodeMirror's macOS keymap it does not use the
+// system's kill ring. Vim outside Insert mode has no such key, so there it does nothing.
+const killSelection = view => outsideInsert(view) || (!view.state.selection.main.empty && deleteCharBackward(view));
+
+// The height of the textarea's own box (its rows plus padding and border), so that replacing it by
+// the editor does not move what lies below.
+function rowsHeight(textarea) {
+  const style = getComputedStyle(textarea);
+  const edges = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth']
+    .reduce((sum, name) => sum + (parseFloat(style[name]) || 0), 0);
+  return `calc(${textarea.rows * 1.5}em + ${edges}px)`;
+}
+
 /** Enhance one textarea. Its form stays the source of truth for submission and drafts. */
 export function mount(textarea, {vim, insert = false, onSave, onQuit}) {
   const host = document.createElement('div');
@@ -67,13 +115,13 @@ export function mount(textarea, {vim, insert = false, onSave, onQuit}) {
     doc: textarea.value,
     selection: {anchor: textarea.selectionStart, head: textarea.selectionEnd},
     extensions: [
-      Prec.highest(keymap.of([{key: 'Ctrl-s', run: save}, {key: 'Meta-s', run: save}])),
       vimSlot.of(vim ? vimExtension() : []),
-      history(), drawSelection(), dropCursor(), highlightActiveLine(), highlightSelectionMatches(),
-      keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+      Prec.highest(keymap.of([{key: 'Ctrl-s', run: save}, {key: 'Meta-s', run: save}])),
+      ownEdit, history(), drawSelection(), dropCursor(), highlightActiveLine(), highlightSelectionMatches(),
+      keymap.of([{mac: 'Ctrl-w', run: killSelection}, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
       editorMarkdown,
       syntaxHighlighting(highlight), EditorView.lineWrapping, theme,
-      EditorView.theme({'&': {minHeight: `min(70vh, ${textarea.rows * 1.5}em)`}}),
+      EditorView.theme({'&': {minHeight: `min(70vh, ${rowsHeight(textarea)})`}}),
       EditorView.contentAttributes.of({
         'aria-label': textarea.labels?.[0]?.textContent.trim() || textarea.name,
         spellcheck: 'true', autocapitalize: 'sentences', autocorrect: 'on',
