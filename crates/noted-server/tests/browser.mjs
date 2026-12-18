@@ -891,8 +891,8 @@ function skipLine(label, probe, reason) {
   if (!only || only.test(probe)) skipped.push(label);
 }
 // BROWSER_REPEAT=N runs each selected check N times in this process (named "name #i"), to hunt a flake; checks that use a
-// single-use fixture (a pool note, a flow todo) need that many of them. Unset, every check runs once under its own name.
-const REPEAT = Math.max(1, Number(process.env.BROWSER_REPEAT) || 1);
+// single-use fixture (a pool note, a flow todo) need that many of them. Unset (or empty), every check runs once under its own
+// name. Only a whole number from 1 to 100 is accepted; anything else fails the run before Chrome starts.
 async function check(name, run, options) {
   if (only && !only.test(name)) return;
   for (let i = 1; i <= REPEAT; ++i) await checkOnce(REPEAT > 1 ? `${name} #${i}` : name, run, options);
@@ -2086,15 +2086,20 @@ for (const keyboard of [true, false]) {
     // A's live refresh is held back, so that A's tick is certainly the stale one: the summary of a stage follows a refresh
     // (`item.options-draft.tick-elsewhere`), and a tick made after that carries the fresh version and is accepted. The refresh
     // is A's answer to the server's "changed" event, which the server sends after it has stored B's write; and B shows its tick.
+    // B ticks twice, so the stored value is `before` again (under a newer version) when A's stale tick is refused: A's tick asks
+    // for the opposite of `before`, and only an Apply that stores it can bring that value back.
     const rule = await a.hold(itemUrl(T1));
     await tick(b, 's20001');
-    await eventually(async () => (await ticked(b, 's20001')) !== before, 'tab B shows its own tick (its write is stored)');
+    await eventually(async () => (await ticked(b, 's20001')) !== before, 'tab B shows its first tick (its write is stored)');
+    await tick(b, 's20001');
+    await eventually(async () => (await ticked(b, 's20001')) === before, 'tab B shows its second tick, the value of `before` again (its write is stored)');
     const refresh = await a.next(itemUrl(T1));
     assert.equal(await ticked(a, 's20001'), before, 'tab A still shows the old value while its refresh is held');
     await tick(a, 's20001', {keyboard});
     const bad = collect();
     await a.until(`!!${comparison}`, 'the stale tick is refused with a comparison').catch(async e => { throw Error(`${e.message}: ${await staleDiagnostic(a, b, 's20001')}`); });
     await a.pass(refresh).catch(() => {}); await release(a, rule);
+    const bBeforeApply = await ticked(b, 's20001');
     await a.click(`${comparison}.querySelector('form[data-unsaved] button')`);
     await a.until(`!${comparison}`, 'Apply succeeded and the comparison closed');
     // The panel goes before the refresh that replaces the checkbox: what the checks below read is the page after that refresh.
@@ -2102,7 +2107,8 @@ for (const keyboard of [true, false]) {
     const active = await a.js(`(() => { const e = document.activeElement; return {box: e === ${quickBox('s20001')}, tag: e.tagName, label: e.getAttribute('aria-label'), message: e === ${q('[data-message]')}}; })()`);
     bad.ok(active.box, `after Apply the focus is on the replaced quick checkbox (the focus is on ${j(active)})`);
     const after = await ticked(a, 's20001');
-    // A showed `before` when it ticked, so it asked for the other value; B stored that same value; Apply stores it again on the fresh version.
+    // A showed `before` when it ticked, so it asked for the other value; B had stored `before` again, so only Apply can have stored the other value.
+    bad.eq(bBeforeApply, before, `tab B showed the value of \`before\` just before Apply (A's stale tick asks for the other one)`);
     bad.eq(after, before === 'true' ? 'false' : 'true', `aria-checked of the quick checkbox after Apply, the page refreshed (it was ${j(before)} when A ticked and in B's tab it is ${j(await ticked(b, 's20001'))})`);
     bad.eq(await ticked(b, 's20001'), after, 'tab B shows the same value');
     bad.eq(await revisionOf(a, optionsOf('s20002')), sibling, 'the sibling draft keeps its original hash');
@@ -2374,13 +2380,16 @@ async function todosTab(t, title) {
 // Where a window is, as `left,top widthxheight state`.
 const windowOf = async id => (await cdp('Browser.getWindowForTarget', {targetId: id})).windowId;
 const boundsOf = async windowId => { const {bounds: b} = await cdp('Browser.getWindowBounds', {windowId}); return `${b.left},${b.top} ${b.width}x${b.height} ${b.windowState}`; };
-// The browser places each new window one step further down a cascade of three positions, and a window that the cascade puts at
-// the third one does not hide its tab when another tab of the window is brought in front of it (measured: the cover tab is in the
-// window and visible, the tab stays visible, in every third run and only in it). The witness and the window of the tab that is
-// hidden are therefore put where they do not overlap, in every run.
+// The browser places each new window one step further down a cascade of three positions, and a tab whose window the cascade puts
+// at the third one (44,44) does not become hidden when another tab of its window is brought in front of it (measured: the cover
+// tab is in the window and visible, the tab stays visible, in every third run and only in it). It is the position, not overlap:
+// the review put the window at 44,44 in 7 of 7 runs and the check failed every time, and at 400,300 overlapping the witness in
+// 3 of 3 and it passed. The browser's mechanism is not explained; the witness and the window of the tab that is hidden are put
+// at fixed positions (0,0 and 400,300) in every run.
+// Chrome raises the requested 300x200 to its minimum, 500x200.
 async function placeWindows(witness, t) {
-  await cdp('Browser.setWindowBounds', {windowId: await windowOf(witness.targetId), bounds: {left: 0, top: 0, width: 300, height: 200}});
-  await cdp('Browser.setWindowBounds', {windowId: await windowOf(t.targetId), bounds: {left: 400, top: 300, width: 300, height: 200}});
+  await cdp('Browser.setWindowBounds', {windowId: await windowOf(witness.targetId), bounds: {left: 0, top: 0, width: 500, height: 200}});
+  await cdp('Browser.setWindowBounds', {windowId: await windowOf(t.targetId), bounds: {left: 400, top: 300, width: 500, height: 200}});
 }
 // Hides a tab by putting another tab of its window in front of it; `show` puts it back.
 async function hideTab(t) {
@@ -2705,18 +2714,25 @@ await check('item.sibling-draft.after-a-second-writer-and-apply.keeps-its-hash-a
   const a = await flowTab('sibling A'), b = await flowTab('sibling B');
   await a.go(itemUrl(T1)); await b.go(itemUrl(T1));
   const drafts = await siblingDrafts(a);
-  // The first tab's page is held back from refreshing, so that its tick is certainly the stale one.
+  // The first tab's page is held back from refreshing, so that its tick is certainly the stale one. B ticks twice, so that the
+  // stored value is `shown` again and only an Apply that stores A's tick can change it.
   const shown = await ticked(a, 's20001');
   const rule = await a.hold(itemUrl(T1));
   await tick(b, 's20001');
-  await eventually(async () => (await ticked(b, 's20001')) !== shown, 'tab B shows its own tick (its write is stored)');
+  await eventually(async () => (await ticked(b, 's20001')) !== shown, 'tab B shows its first tick (its write is stored)');
+  await tick(b, 's20001');
+  await eventually(async () => (await ticked(b, 's20001')) === shown, 'tab B shows its second tick, the value A showed (its write is stored)');
   const refresh = await a.next(itemUrl(T1));
   await tick(a, 's20001');
   await a.until(`!!${comparison}`, 'the stale tick is refused with a comparison');
   await a.pass(refresh).catch(() => {}); await release(a, rule);
   await a.click(`${comparison}.querySelector('form[data-unsaved] button')`);
   await a.until(`!${comparison}`, 'Apply succeeded');
+  const SAVED = 'stage saved — open forms kept their original versions';
+  await a.until(`${q('[data-message]')}.textContent === ${j(SAVED)}`, `the refresh after Apply was rendered (exact message ${j(SAVED)})`).catch(async e => { throw Error(`${e.message}: the message is ${j(await messageText(a))}`); });
   const bad = collect();
+  bad.eq(await ticked(a, 's20001'), shown === 'true' ? 'false' : 'true', `aria-checked of the quick checkbox after Apply (A showed ${j(shown)} when it ticked and B had stored that value again, so Apply stored the other)`);
+  bad.eq(await ticked(b, 's20001'), shown === 'true' ? 'false' : 'true', 'tab B shows the value that Apply stored');
   bad.eq(await revisionOf(a, optionsOf('s20003')), drafts.three, 'the sibling draft keeps its original hash after Apply');
   bad.eq(await revisionOf(a, optionsOf('s20002')), drafts.two, 'the other sibling draft keeps its original hash too');
   await a.submitted(() => a.click(buttonIn(optionsOf('s20003'), 'action', 'rename')), 'Save name of the sibling', 409);
@@ -3933,7 +3949,10 @@ else {
 // exactly the one character under the caret the command started from. Every text below is a literal computed by hand
 // from the body and the keys, not read from a build, except those of the block cells (see BLOCK_WANT); the caret is read
 // from the editor's own selection.
-// Not asserted on purpose: r then Enter, in Normal and in Visual mode (an open point of the decisions).
+// Round 10 (the repair's §10.3, commit 7ab700c: "r then Enter is not vim's r<CR>; it cancels"): r then Enter is asserted like the
+// other keys, in Normal mode and over a Visual selection, and over a block; a Visual selection stays selected in the mode it was
+// (the mode line and the selected text before r are read in the same cell); and a command that is part-typed in another
+// way (g, z, "a) is cancelled by Delete or Enter, which then do nothing else.
 
 const caretJs = `(() => { const root = ${cmRoot(0)}; const s = root.getSelection ? root.getSelection() : getSelection();
   const lines = [...root.querySelectorAll('.cm-line')];
@@ -3971,8 +3990,10 @@ async function setBody(t, body) {
 
 // One cell. `to` puts the caret where `start` says; `cmd` is typed; `key` is the key under test; then `want` is the text
 // and `caret` the caret. `follow: 'x'`: the next x removes the character under the caret the command started from (`start`),
-// then u restores. `follow: 'u'`: one u restores. `visual`: the mode is not Insert, the text is unchanged, and the mode that
-// is left is printed (it is the repair's to say).
+// then u restores; `register: 'a'` adds a put from that register after the x (it must put nothing: the x did not go into it).
+// `follow: 'u'`: one u restores. `visual`: `pre` selects (keys or a function), `mode` is the mode line before and after the
+// command and the key, `selected` the selected text before it (when the cell knows it): the text is unchanged, the mode and the
+// selection are the same as before.
 async function pendingRun(t, cell, name) {
   const {id, base} = await openNote(t);
   await focusEditor(t, 0, {insert: false});
@@ -3980,6 +4001,7 @@ async function pendingRun(t, cell, name) {
   if (cell.body) await setBody(t, cell.body);
   await t.key('Escape'); await t.type(cell.to); await t.frames();
   const seen = {text: await formText(t), start: await caretOf(t), mode: await panelOf(t)};
+  if (cell.pre) { await (typeof cell.pre === 'string' ? t.type(cell.pre) : cell.pre(t)); await t.frames(); seen.preMode = await panelOf(t); seen.preSelection = (await t.js(caretJs)).text; }
   await t.type(cell.cmd); await t.frames();
   seen.pending = await panelOf(t);
   await PEND_KEYS[cell.key](t); await t.frames();
@@ -3987,7 +4009,11 @@ async function pendingRun(t, cell, name) {
   if (cell.follow === 'x') {
     await t.type('x'); await t.frames();
     seen.afterX = await formText(t);
-    await t.type('u'); await t.frames();
+    if (cell.register) {
+      await t.type(`"${cell.register}p`); await t.frames();
+      seen.afterPut = await formText(t);
+      await t.type('uu'); await t.frames();
+    } else { await t.type('u'); await t.frames(); }
     seen.afterU = await formText(t);
   } else if (cell.follow === 'u') {
     await t.type('u'); await t.frames();
@@ -4003,14 +4029,18 @@ async function pendingRun(t, cell, name) {
   const want = cell.want ?? body;
   if (cell.visual) {
     bad.eq(seen.after.text, body, `after ${cell.cmd} and ${cell.key}: the text (the selection is not deleted and nothing is inserted)`);
+    bad.eq(seen.preMode, cell.mode, `before ${cell.cmd}: the mode line`);
+    if (cell.selected !== undefined) bad.eq(seen.preSelection, cell.selected, `before ${cell.cmd}: the selected text`);
     bad.ok(!/INSERT/.test(seen.after.mode), `after ${cell.cmd} and ${cell.key}: the mode is not Insert (the mode line says ${j(seen.after.mode)})`);
-    console.log(`NOTE ${name}: after ${cell.key} the mode line says ${j(seen.after.mode)}, the selection is ${j(seen.after.selection)} (the repair's to say; not asserted)`);
+    bad.eq(seen.after.mode, cell.mode, `after ${cell.cmd} and ${cell.key}: the mode line is the Visual mode it was (a command that was cancelled leaves the selection)`);
+    bad.eq(seen.after.selection, seen.preSelection, `after ${cell.cmd} and ${cell.key}: the selected text is the one from before ${cell.cmd}`);
   } else {
     bad.eq(seen.after.text, want, `after ${cell.cmd} and ${cell.key} (the command was ${j(seen.pending)} when the key came): the text`);
     bad.eq(seen.after.caret, cell.caret ?? cell.start, `after ${cell.cmd} and ${cell.key}: the caret`);
     bad.eq(seen.after.mode, '--NORMAL--', `after ${cell.cmd} and ${cell.key}: the mode line (nothing pending, not Insert)`);
     if (cell.follow === 'x') {
       bad.eq(seen.afterX, dropAt(body, cell.start), 'after one x: the character under the caret the command started from is removed, and only it');
+      if (cell.register) bad.eq(seen.afterPut, seen.afterX, `after "${cell.register}p: nothing is put, the x did not go into register ${cell.register}`);
       bad.eq(seen.afterU, body, 'after u: the text of the start');
     }
     if (cell.follow === 'u') bad.eq(seen.afterU, body, 'after one u: the text of the start');
@@ -4045,14 +4075,22 @@ const MAC_REASON = 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' +
 {
   const cells = [];
   for (const cmd of ['r', 'f', 'F', 't', 'T']) for (const key of ['backspace', 'delete', 'ctrl-d', 'ctrl-o']) cells.push({label: `${cmd}.${key}`, key, cmd, to: 'gg0llll', start: 4, follow: 'x'});
-  for (const cmd of ['f', 'F', 't', 'T']) cells.push({label: `${cmd}.enter`, key: 'enter', cmd, to: 'gg0llll', start: 4, follow: 'x'});
+  for (const cmd of ['r', 'f', 'F', 't', 'T']) cells.push({label: `${cmd}.enter`, key: 'enter', cmd, to: 'gg0llll', start: 4, follow: 'x'});
   await runPendingFamily('literal', 'character awaited', cells, MAC_REASON);
 }
 
 // ---- B. Visual r: v over two characters ("tw", offsets 4 and 5) and V over the first line
 {
   const cells = [];
-  for (const [mode, cmd] of [['v', 'vlr'], ['V', 'Vr']]) for (const key of ['backspace', 'delete', 'ctrl-d', 'ctrl-o']) cells.push({label: `visual-r.${mode}.${key}`, key, cmd, to: 'gg0llll', start: 4, visual: true});
+  const visual = {
+    v: {pre: 'vl', mode: '--VISUAL--', selected: 'tw'},
+    V: {pre: 'V', mode: '--VISUAL LINE--'},
+    block: {pre: async t => { await t.chord('v', 2); await t.type('jl'); }, mode: '--VISUAL BLOCK--'},
+  };
+  for (const [kind, v] of Object.entries(visual)) for (const key of ['backspace', 'delete', 'enter', 'ctrl-d', 'ctrl-o']) {
+    if (kind === 'block' && !['enter', 'delete'].includes(key)) continue;
+    cells.push({label: `visual-r.${kind}.${key}`, key, cmd: 'r', to: 'gg0llll', start: 4, visual: true, ...v});
+  }
   await runPendingFamily('literal', 'visual r', cells, MAC_REASON);
 }
 
@@ -4077,6 +4115,38 @@ const MAC_REASON = 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' +
     {label: '3d.backspace-is-3dh', key: 'backspace', cmd: '3d', to: 'gg0llll', start: 4, want: 'otwo three\nfour five six\nseven eight nine', caret: 1, follow: 'u'},
   ];
   await runPendingFamily('kept', 'kept', cells, MAC_REASON);
+}
+
+// ---- F. a command that is part-typed in another way (g, z, a register prefix): Delete and Enter cancel it and do nothing else
+{
+  const cells = [];
+  for (const [label, cmd] of [['g', 'g'], ['z', 'z'], ['register-a', '"a']]) for (const key of ['delete', 'enter']) cells.push({label: `${label}.${key}`, key, cmd, to: 'gg0llll', start: 4, follow: 'x', register: cmd === '"a' ? 'a' : undefined});
+  await runPendingFamily('prefix', 'prefix', cells, MAC_REASON);
+  // The control for the put above: the editor does keep a named register, so an x that went into it would have been put.
+  for (const [width, touch] of vimVariants) {
+    const name = `vim-pending.prefix.register-a.control-yank-then-put.${suffixOf(width, touch)}`;
+    if (only && !only.test(name)) continue;
+    const t = await vimTab(width, touch);
+    try {
+      await check(name, async () => {
+        const {id, base} = await openNote(t);
+        await focusEditor(t, 0, {insert: false});
+        await t.key('Escape'); await t.type('gg0llll'); await t.frames();
+        const start = await formText(t);
+        await t.type('"ayl'); await t.frames();
+        const yanked = await formText(t);
+        await t.type('"ap'); await t.frames();
+        const put = await formText(t), dirty = await noise(t, {base}), stored = await saveNote(t, id);
+        const bad = collect();
+        bad.eq(start, CSP_BASE, 'before the keys: the text');
+        bad.eq(yanked, CSP_BASE, 'after "ayl: the text is unchanged');
+        bad.eq(put, 'one ttwo three\nfour five six\nseven eight nine', 'after "ap: the yanked character is put after the caret (the register is readable by a put)');
+        bad.eq(dirty, [], 'security policy violations and console errors');
+        bad.eq(stored, put, 'the stored text equals the form');
+        bad.done();
+      });
+    } finally { await t.close(); }
+  }
 }
 
 // ---- E. a composition over a block selection (Ctrl-V, then j and l: two lines, two columns)
@@ -4160,6 +4230,7 @@ for (const [width, touch] of vimVariants) {
     for (const [k, v] of cspKinds) if (v.length) console.log(`  ${k}: ${v.join(', ')}`);
   }
   console.log(`NOTE pool notes used: editor ${nextPool.editor - 1} of ${pools.editor.size}, nojs ${nextPool.nojs - 1} of ${pools.nojs.size}, csp ${nextPool.csp - 1} of ${pools.csp.size}`);
+  if (REPEAT > 1) console.log(`NOTE BROWSER_REPEAT=${REPEAT}: every selected check ran ${REPEAT} times, named "name #i"`);
   const passed = results.filter(r => r.ok).length;
   console.log(`${passed} of ${results.length} checks passed; ${failedNames.length} failed`);
   for (const n of failedNames) console.log(`  FAILED ${n}`);
