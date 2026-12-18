@@ -1,8 +1,12 @@
 //! The shared page frame, the error page and the widgets that several pages use (§10.3).
 //!
-//! Frame: `.top-bar`, `.desktop-nav`, `.more`, `.tab-bar`, `.page-content`.
-//! Components: `.card`, `.badge`, `.btn` (`.secondary`, `.danger`, `.small`), `.filters`,
-//! `.values`, `.msgbox`, `.errors`, `.flash`, `.progress`, `.tags`, `.item-ref`, and tables.
+//! Frame: `.top-bar`, `.desktop-nav`, `.desktop-actions` (the search and user pop-overs), `.more`,
+//! `.tab-bar`, `.page-content`.
+//! Components: `.card`, `.badge`, `.btn` (`.secondary`, `.quiet`, `.danger`, `.small`),
+//! `.button-row`, `.filters`, `.values`, `.msgbox`, `.errors`, `.flash`, `.progress`, `.tags`,
+//! `.item-ref`, and tables (`.rows`).
+//! Common parts (v1.3): `data-pop` (a pop-over), `data-pick`, `data-pick-search`,
+//! `data-pick-list` and `data-pick-count` (the picker), `data-toast` and `data-side`.
 //! Enhancement hooks: `data-live` (refreshable region), `data-draft` (protected form),
 //! `data-stage-form`, `data-advance-form`, `data-autosubmit`, and `data-tree-node`.
 //! Give independent live regions stable, unique names. `data-item` is the item id,
@@ -115,19 +119,31 @@ fn document(layout: &Layout<'_>, content: Html, live: bool, heading: bool) -> Ht
                 header.top-bar {
                     div.brand { strong { "noted" } span { (layout.store.name.as_ref()) } }
                     @if let Some(user) = layout.user {
-                        @let account = html! {
-                            span.account { (&user.actor) }
+                        @let logout = html! {
                             form method="post" action="/logout" { (csrf_field(user)) button.secondary { "Sign out" } }
+                        };
+                        @let search = html! {
+                            form method="get" action="/items" role="search" {
+                                input type="search" name="q" aria-label="Search items" placeholder="Search items" autocomplete="off";
+                                button.secondary { "Search" }
+                            }
                         };
                         nav.desktop-nav aria-label="Dashboard" { (primary) (more) }
                         div.desktop-actions {
+                            div.header-search {
+                                (pop(html! { span aria-hidden="true" { "⌕" } span.sr-only { "Search items" } }, search, false))
+                            }
                             a.btn href="/items/new" aria-current=[(layout.tab == Some(Tab::Add)).then_some("page")] { "New item" }
-                            (account)
+                            div.user-pop {
+                                (pop(html! { span.sr-only { "Account " } span.account { (&user.actor) } span aria-hidden="true" { " ▾" } }, logout.clone(), false))
+                            }
                         }
-                        details.more { summary { "More" } nav aria-label="More" { (more) (account) } }
+                        details.more { summary { "More" } nav aria-label="More" {
+                            (more) span.account { (&user.actor) } (logout)
+                        } }
                     }
                 }
-                main.page-content.board-width[layout.tab == Some(Tab::Board)] data-live=[live.then_some("page")] {
+                main.page-content data-live=[live.then_some("page")] {
                     @if heading { h1 { (layout.title) } }
                     (content)
                 }
