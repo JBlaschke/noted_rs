@@ -2,7 +2,7 @@
 //!
 //! It replaces the Tree, Todos and Search views. `handle` and `draw` follow the rules at the top
 //! of `crate::app`. The rows come from `Shared::index.items`; the view decides nothing about a
-//! filter and keeps only what the run needs: the folded branches, the selection and the focus.
+//! filter and keeps only what the run needs: the expanded branches, the selection and the focus.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
@@ -93,12 +93,12 @@ struct Tick {
     submitted: bool,
 }
 
-/// The filter, the folded branches, the selection, the preview and the prompt in flight.
+/// The filter, the expanded branches, the selection, the preview and the prompt in flight.
 #[derive(Debug, Clone, Default)]
 pub struct ItemsState {
     filter: ItemFilter,
     line: Input,
-    folded: HashSet<ItemId>,
+    expanded: HashSet<ItemId>,
     selected: Option<ItemId>,
     scroll: usize,
     focus: Focus,
@@ -133,9 +133,9 @@ impl ItemsState {
         self.selected
     }
 
-    /// The folded branches.
-    pub fn folded(&self) -> &HashSet<ItemId> {
-        &self.folded
+    /// The branches that are open; every other branch starts folded, as the Tree's did.
+    pub fn expanded(&self) -> &HashSet<ItemId> {
+        &self.expanded
     }
 
     /// The first line of the preview that is shown.
@@ -187,9 +187,9 @@ pub(crate) struct Visible {
     pub(crate) fold: Option<bool>,
 }
 
-/// Applies the folds to the rows of `Index::items`. A branch that holds a match (`open`) is
-/// never hidden; the rows below a folded branch are dropped.
-pub(crate) fn visible(rows: &[ItemRow], folded: &HashSet<ItemId>) -> Vec<Visible> {
+/// Applies the folds to the rows of `Index::items`: a branch is open when it is in `expanded` or
+/// holds a match (`open`); the rows below a folded branch are dropped.
+pub(crate) fn visible(rows: &[ItemRow], expanded: &HashSet<ItemId>) -> Vec<Visible> {
     let mut out = Vec::with_capacity(rows.len());
     let mut hidden: Option<usize> = None;
     for (at, row) in rows.iter().enumerate() {
@@ -200,7 +200,7 @@ pub(crate) fn visible(rows: &[ItemRow], folded: &HashSet<ItemId>) -> Vec<Visible
             hidden = None;
         }
         let below = rows.get(at + 1).is_some_and(|next| next.depth > row.depth);
-        let fold = below.then(|| row.open || !folded.contains(&row.id));
+        let fold = below.then(|| row.open || expanded.contains(&row.id));
         if fold == Some(false) {
             hidden = Some(row.depth);
         }
@@ -245,7 +245,7 @@ impl Listing {
                 .shared
                 .index
                 .items(&state.items.filter, state.shared.today(), MAX_ITEM_ROWS);
-        let rows = visible(&found.rows, &state.items.folded);
+        let rows = visible(&found.rows, &state.items.expanded);
         let at = state
             .items
             .selected
@@ -339,6 +339,12 @@ fn select(state: &mut State, id: Option<ItemId>) -> Vec<Effect> {
         state.items.scroll = 0;
     }
     state.items.selected = id;
+    if let Some(id) = id
+        && !is_flat(&state.items.filter)
+    {
+        // Whatever is selected is shown.
+        state.items.expanded.extend(state.shared.index.ancestors(&id));
+    }
     sync_detail(state)
 }
 
@@ -441,20 +447,12 @@ fn handle_message(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
 fn reloaded(state: &mut State) -> Vec<Effect> {
     let index = state.shared.index.clone();
     let items = &mut state.items;
-    items.folded.retain(|id| index.get(id).is_some());
+    items.expanded.retain(|id| index.get(id).is_some());
     items.selected = items.selected.filter(|id| index.get(id).is_some());
     let current = |id: &ItemId, hash: Hash| index.get(id).is_some_and(|entry| entry.hash == hash);
     items.ticks.retain(|id, tick| current(id, tick.hash));
     items.status_lookup = items.status_lookup.filter(|(id, hash)| current(id, *hash));
-    let listing = Listing::new(state);
-    let id = listing.id();
-    if let Some(id) = id {
-        // Whatever is selected is shown, also when it was folded or only just made.
-        for ancestor in index.ancestors(&id) {
-            state.items.folded.remove(&ancestor);
-        }
-    }
-    let id = Listing::new(state).id();
+    let id = state.items.selected.or_else(|| Listing::new(state).id());
     select(state, id)
 }
 
@@ -919,14 +917,14 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
     let expect = Expect::Hash(hash);
     match action {
         Action::Expand => {
-            state.items.folded.remove(&id);
+            state.items.expanded.insert(id);
         }
         Action::Collapse => {
             if listing
                 .row()
                 .is_some_and(|row| row.fold == Some(true) && !row.open)
             {
-                state.items.folded.insert(id);
+                state.items.expanded.remove(&id);
             } else if let Some(parent) = listing.parent() {
                 return select(state, Some(parent));
             }
@@ -1930,31 +1928,32 @@ mod tests {
     }
 
     #[test]
-    fn folds_hide_the_rows_below_a_branch() {
+    fn a_branch_starts_folded_and_hides_the_rows_below_it() {
         let rows = [
             row(1, 0, false),
             row(2, 1, false),
             row(3, 2, false),
             row(4, 0, false),
         ];
-        let all = visible(&rows, &HashSet::new());
-        assert_eq!(all.len(), 4);
-        assert_eq!(all[0].fold, Some(true));
-        assert_eq!(all[2].fold, None);
-        let folded: HashSet<_> = [rows[1].id].into();
-        let ids: Vec<_> = visible(&rows, &folded).iter().map(|r| r.id).collect();
+        let folded = visible(&rows, &HashSet::new());
+        let ids: Vec<_> = folded.iter().map(|r| r.id).collect();
+        assert_eq!(ids, [rows[0].id, rows[3].id]);
+        assert_eq!(folded[0].fold, Some(false));
+        assert_eq!(folded[1].fold, None);
+        let expanded: HashSet<_> = [rows[0].id].into();
+        let ids: Vec<_> = visible(&rows, &expanded).iter().map(|r| r.id).collect();
         assert_eq!(ids, [rows[0].id, rows[1].id, rows[3].id]);
-        let folded: HashSet<_> = [rows[0].id].into();
-        let shown = visible(&rows, &folded);
-        assert_eq!(shown.len(), 2);
-        assert_eq!(shown[0].fold, Some(false));
+        let expanded: HashSet<_> = [rows[0].id, rows[1].id].into();
+        let shown = visible(&rows, &expanded);
+        assert_eq!(shown.len(), 4);
+        assert_eq!(shown[1].fold, Some(true));
+        assert_eq!(shown[2].fold, None);
     }
 
     #[test]
     fn an_open_branch_is_never_hidden() {
         let rows = [row(1, 0, true), row(2, 1, false)];
-        let folded: HashSet<_> = [rows[0].id].into();
-        let shown = visible(&rows, &folded);
+        let shown = visible(&rows, &HashSet::new());
         assert_eq!(shown.len(), 2);
         assert_eq!(shown[0].fold, Some(true));
     }
