@@ -344,6 +344,9 @@ the list answers at once.
 * **Old addresses keep working** (a redirect, 302): `/tree` → `/items`, `/tree/ID` →
   `/items?root=ID`, `/todos?view=&tag=&workflow=&q=&sort=` → the same filters on `/items` with
   `kind=todo` (and today's defaults, `state=open`, `sort=due`), `/search?q=X` → `/items?q=X&sort=best` (the old order).
+  The links that the server's own pages wrote to them (the breadcrumb's "Tree", "Browse subtree",
+  "Back to tree", the redirect after a delete) point to `/items` from now on, each changed by the
+  package that owns the page; the login's default destination stays `/tree` and redirects.
 * **The query is shared:** the web page and the TUI both call one pure function in `noted-core`
   (`ItemFilter` and `Index::items`, WP-132), so they cannot disagree about what a filter means.
 
@@ -680,17 +683,20 @@ Sizes are agent hours of one worker (reading, building, looking, the gates), not
 
 | Batch | You see | Packages (hours) |
 |---|---|---|
-| **1** | the new frame and look, the Board with in-place columns and the small Undo, the item page with the side column and curved connectors; the TUI's Items view on a big terminal | WP-131 shell (4) → then in parallel WP-133 connectors (4), WP-134 Board (6), WP-135 item page (6), WP-136 TUI frame and Items (6); WP-132 Items query (2.5) runs beside WP-131 |
-| **2** | the editor page, Items in the browser, the workflow editor with the live DAG; the TUI Board and Item on a big terminal | WP-137 editor (5), WP-138 Items (5), WP-139 workflow editor (7), WP-140 TUI Board and Item (5) |
-| **3** | the TUI workflow editor, Sync and Help wide; the browser suite green again; polish and README pictures | WP-141 TUI Workflows, Sync, Help (5), WP-142 browser suite (8), WP-143 final look and docs (3) |
+| **1** | the new frame and look, the Board with in-place columns and the small Undo, the item page with the side column and curved connectors; the TUI's Items view on a big terminal | WP-131 shell (7) → then in parallel WP-133 connectors (4), WP-134 Board (7), WP-135 item page (8), WP-136 TUI frame and Items (8); WP-132 Items query (3) runs beside WP-131 |
+| **2** | the editor page, Items in the browser, the workflow editor with the live DAG; the TUI Board and Item on a big terminal | WP-137 editor (6), WP-138 Items (6), WP-139 workflow editor (8), WP-140 TUI Board and Item (6) |
+| **3** | the TUI workflow editor, Sync and Help wide; the browser suite green again; polish and README pictures | WP-141 TUI Workflows, Sync, Help (6), WP-142 browser suite (10), WP-143 final look and docs (5) |
 
-**Total about 66 agent hours.** With four workers at a time, three batches: about 10 hours to the
-end of batch 1, 7 for batch 2, 8 for batch 3, plus your reviews between them. Phone and small
-terminal come after batch 3, with you.
+**Total about 84 agent hours** (the plan, `docs/PLAN.md` M10, has the sizes; the first estimate
+here was 66 and the work packages turned out larger once the test damage was counted). With
+four workers at a time, three batches: about 15 hours to the end of batch 1, 8 for batch 2 and
+10 for batch 3, plus your reviews between them. Phone and small terminal come after batch 3,
+with you.
 
 ## 8. Questions for the owner
 
-Each has a default; I build the default unless you say otherwise.
+Each has a default; I build the default unless you say otherwise. They are Q15 to Q21 of
+`docs/DESIGN.md` §12, in this order (1 is Q15, … 7 is Q21).
 
 1. **7.1 is cut off after "not alinged with the …".** Which did you mean: the other pane, the
    scroll, the page grid, or the item page? *Default: all four (§4.4).*

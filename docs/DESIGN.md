@@ -7586,6 +7586,9 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     `move`, the picker filters and keeps a ticked option, the DAG's gestures, Items' live filter
     and the preview pane, text and preview and details the same height at 1280 and 1920 px,
     the drawer at 1100 px, the Write/Read tabs at 390 px, `U` undoes a move;
+  * the suite's default window stays 1280 × 844 px (`openTab`), the wide layout; the cells that
+    look at a layout that differs from 1920 px run there too, and `shots.mjs` gains 1920 px
+    and the 1100 px drawer;
   * the default `cargo test --workspace` is unchanged by this package (no test of the default
     run starts Node or a browser).
 * **The other pages** (WP-143; `noted-server/tests/{labels,sync_page}.rs` and the README):
