@@ -41,19 +41,21 @@ There is one set of URLs and one markup. The width decides the layout.
 | under 900 px | compact | The v1.2 layout, **kept as it is** (bottom tab bar, one column, Write/Preview tabs). Not polished now. |
 | 900–1279 px | desktop | Top-bar navigation; the page uses the full width; two columns where a page has a side column; a third pane folds into a button. |
 | 1280–1919 px | wide | The layouts of §4: up to three panes side by side. This is the look we design for. |
-| 1920 px and up | extra | The same layouts with more air: gutters 32 px, side column 360 px, board columns up to 380 px. Nothing new appears. |
+| 1920 px and up | extra | The same layouts with more air: side column 360 px (`--side`). The gutter is already 32 px from 1280 px and board columns are at most `--col-max` (380 px). Nothing new appears. |
 
-* **Gutter** 24 px at desktop and wide (so the page header, the content and the top bar share one
-  left and one right edge), 32 px at extra. The 1280 px cap on page width goes.
+* **Gutter** (`--gutter`) 16 px compact, 24 px from 900 px and 32 px from 1280 px, so the page
+  header, the content and the top bar share one left and one right edge. The 1280 px cap on page
+  width goes. The names and values of every token are those of `DESIGN.md` §10.3 "Tokens", which
+  wins where this file differs.
 * **Reading width:** rendered Markdown (descriptions, comments, previews) is at most **76
-  characters** wide (`--prose`), left-aligned in its pane. Lists, tables, the board and the editor
+  characters** wide (`--measure`), left-aligned in its pane. Lists, tables, the board and the editor
   text are not capped.
 * **How CSS and markup keep the two apart** (these are rules, and a test checks the first two):
   1. Compact rules are the ones **outside** any media query. Desktop rules are only inside
      `@media (min-width: 900px | 1280px | 1920px)` and sit at the end of each stylesheet under
      one comment `/* desktop */`. There is no `max-width` query and no other breakpoint.
-  2. Widths are numbers in `base.css` only (`--gutter`, `--side`, `--prose`, `--pane`,
-     `--board-col`); a page's stylesheet says `var(--side)`, never `320px`.
+  2. Widths are numbers in `base.css` only (`--gutter`, `--side`, `--measure`, `--col-min`,
+     `--col-max`); a page's stylesheet says `var(--side)`, never `320px`.
   3. The markup is written once, in the order that reads well when compact (main part first, side
      column after). Wide layouts place it with CSS grid. No content is duplicated and hidden.
   4. What exists only wide (drag handles, DAG gestures, the Items preview pane, side-by-side
@@ -324,7 +326,10 @@ the list answers at once.
   Search). *Kind* (note, todo), *State* (open, active, blocked, done, cancelled, all; a state
   leaves out notes), *Label* (a picker, several allowed, all must match), *Due* (overdue, this
   week, has a date, none), *Sort* (tree, best match, due, updated, title). Chips under the bar show
-  what is on, each with ✕; "Clear all" resets.
+  what is on, each with ✕; "Clear all" resets. **There is no Workflow control** in the bar:
+  `workflow` is a filter of the address (the old `/todos?workflow=`, a link, the TUI's
+  `workflow:SLUG`). It shows as a chip "Workflow: NAME ✕" with a hidden field in the form, so
+  that the other filters keep it (`DESIGN.md` §10.2 "Items"). The Board's bar has a workflow picker.
 * **Presets** are links that set the same fields: *All*, *Open todos* (`kind=todo`, `state=open`,
   `sort=due`: today's Todos), *Blocked*, *Overdue*, *Done*. "Todos" as a page is gone.
 * **The list:** with `sort=tree` (the default) it is the collapsible tree. A filter shows the
@@ -358,28 +363,39 @@ the list answers at once.
 │ Write                            │ Preview                          │ Details                     │ 36 px headers,
 ├──────────────────────────────────┼──────────────────────────────────┤ Title                       │ same height
 │ 1  ## Request                    │ Request                          │ [Onboard new user: A. Lov…] │
-│ 2                                │ ────────                         │ Kind        (•) note ( ) todo│
+│ 2                                │ ────────                         │ Kind        todo            │
 │ 3  Confirm the request.          │ Confirm the request.             │ Labels      (doing) (hpc) ✎ │
-│ 4                                │                                  │ Due         2 Jan 2027    ✎ │
-│ 5  ```sh                         │ printf approved                  │ Workflow    [New user acc ▾] │
+│ 4                                │                                  │ Due         [2 Jan 2027]    │
+│ 5  ```sh                         │ printf approved                  │ Workflow    New user access │
 │ 6  printf approved               │                                  │ Parent      Operations    ✎ │
 │ 7  ```                           │                                  │                              │
 │                                  │                                  │ NORMAL  Ln 3, Col 1  ·  12 words │
 └──────────────────────────────────┴──────────────────────────────────┴─────────────────────────────┘
         both panes scroll on their own; the window itself does not scroll
+        (an item that exists: Kind and Workflow are values; on the new-item page they are controls)
 ```
 
 * **The page is as tall as the window.** Under the top bar, a 48 px bar, then three panes down to
   the bottom edge. Only the panes scroll.
-* **Text | preview | details** at 1280 px and up: text and preview share what the 300 px
-  details column (340 px from 1920) leaves, half each. At 900–1279 px the details column becomes a
+* **Text | preview | details** at 1280 px and up: text and preview share what the details column
+  leaves, half each; the column is as wide as the item page's side column (`--side`: 340 px from
+  1280, 360 px from 1920; the drawer below 1280 is 300 px). At 900–1279 px the details column becomes a
   **Details** button in the bar that opens it as a drawer over the preview; text and preview stay
   side by side. Under 900 px the page is today's: stacked, with the Write/Preview tabs (renamed
   **Write** and **Read**, so no two buttons are both called "Preview"; UI3-4).
-* **Title, kind, workflow, labels, due, parent** are in the details column. Labels, due and
-  parent are the pickers of §3, now part of the form: no separate saves. The title is a plain field,
-  kind a radio pair, workflow a select (a picker when it has more than 8 entries). On the new-item
-  page workflow shows only for a todo.
+* **Title, kind, workflow, labels, due, parent** are in the details column. **Kind and workflow
+  are create-only** (no op changes either of an item that exists): on the new-item page kind is a
+  radio pair and workflow a select that shows only for a todo; on the edit page both are plain
+  values, as the item page shows them. Labels and parent are the pickers of §3, now part of the
+  form and **script-only and unnamed**: they write into the `tags` text field and the `parent`
+  `<select>`, which are what the page posts and what it shows without a script. Due is a date
+  field. The title is a plain field. No separate saves.
+* **The parent is part of the one save.** When the submitted `parent` is the item's own, the save
+  is `update_item`; when it differs, it is **one** `ops::save_edited_item` with the item's `hash`
+  (never two writes, no new op). That op does not compute a place: the item keeps its `position`
+  key under the new parent, so it lands wherever that key sorts among its new siblings, not last;
+  the item page's Parent row (`↑`, `↓`) is the way to a chosen place. A cycle or an unknown parent
+  is a 422 with the typed text (`DESIGN.md` §10.2 "Editor pages").
 * **One form, one Save** as today: the item `hash`, the title, the body and the side fields go
   together; the byte rules (`escaped_body`, `escaped_text`, `lf`, `escape_nuls`, `submitted_text`)
   apply to every field that moves beside the text. A title-only save keeps CRLF and NULs in the
@@ -411,6 +427,7 @@ The list `/workflows` gets the table component (name, slug, stages, todos using 
 ```
 Workflows / New user account                                      ● unsaved    [Save] [Cancel]
 Name [New user account                ]    Slug onboarding    Used by 2 todos
+Description [Everything a new person needs in their first week              ]
 ┌ Stages (list) ─────────────────────────────────┐ ┌ Graph (live) ─────────────────────────────────┐
 │ ┌ 1 ──────────────────────────────────────────┐│ │                                               │
 │ │ Name [Request Okta PAM OPA     ] [↑][↓][✕]  ││ │  ┌───────────┐     ┌────────────┐   ┌──────┐ │
@@ -427,6 +444,11 @@ Name [New user account                ]    Slug onboarding    Used by 2 todos
 │ [+ Add stage]                                   │
 └─────────────────────────────────────────────────┘
 ```
+
+**The workflow's own description** is a field of the same form (`description`, v1.2's text area,
+kept, with no editor and no live preview) under the name. It is saved by the same Save, under the
+same `hash`, and it follows the form's byte rule for descriptions (`escaped_text`), like every
+stage description.
 
 **Width.** Two columns at 1280 px and up: the stage list takes 45 % and the graph column 55 %,
 sticky and as tall as the window (list scrolls, graph stays). At 900–1279 px the graph sits above
@@ -559,7 +581,7 @@ section** (kept); everywhere else `:` and `Ctrl-P` open it.
  h l column · H L move card · N add · < > move column · f label · r rename · D remove · U undo · : commands
 ```
 
-* Column width = the window split between the columns, 24 to 40 characters; more columns than fit
+* Column width = the window split between the columns, 26 to 40 characters (`DESIGN.md` §9 "Board"); more columns than fit
   scroll one column at a time. Cards are two or three lines (title wrapped, then labels, progress,
   due) instead of title and a label line. The **Selected** panel (8 rows) appears from 34 rows.
 * **Columns in place** (item 5): `N` add (a label prompt with the list), `<` `>` move the column,
@@ -607,7 +629,7 @@ offer on a stage that is already done is dropped (UI3-1, folded into WP-140).
 ╰────────────────────╯╰─────────────────────────────────────╯╰──────────────────────────────────────────╯
 ```
 
-* Widths: list 28, stages 50, the rest for the right column (graph on top, options, description
+* Widths: list 28, stages 40 (50 from 180 columns, the Extra class), the rest for the right column (graph on top, options, description
   preview). The **options are always visible** (not behind a key); `e` opens the description in
   the editor view, which shows its preview beside the text from 100 columns (kept).
 * **The DAG in the TUI is edited through the options:** focus Options (`Tab`), `Space` ticks or
@@ -680,6 +702,11 @@ six helper functions. The Rust tests stay green throughout; the opt-in run is re
 ## 7. Order of work and size
 
 Sizes are agent hours of one worker (reading, building, looking, the gates), not elapsed time.
+The owner sees **batches**; the plan and the contract name the same work as **waves**:
+batch 1 = waves 1 and 2 (WP-131 and WP-132, then WP-133 to WP-136), batch 2 = wave 3 (WP-137 to
+WP-140), batch 3 = wave 4 (WP-141 to WP-143). `docs/PLAN.md` M10 has the table and the order, and
+`DESIGN.md` §11 "Changed (v1.3)" names each package's tests by its wave; where they differ from
+this file, they win.
 
 | Batch | You see | Packages (hours) |
 |---|---|---|

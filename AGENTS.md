@@ -233,7 +233,8 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
   schema 2", "Fixtures", "Server pages" and "TUI views" hold except where it says otherwise.
   * **Unfrozen, and only this.** Three routes (`GET /items`, `GET /items/{id}/peek`,
     `POST /workflows/{slug}/preview`) and the four 302 redirects `/tree`, `/tree/{id}`, `/todos`,
-    `/search`; the actions `change`, `move` and `rename` of `POST /board/columns`, the fields
+    `/search`; the actions `change`, `move` and `rename` of `POST /board/columns` (with the field
+    `new` of `change`), the fields
     `label`, `was`, `new` of `POST /items/{id}/labels` and `stage_key`, `needs_present`, `need` of
     `POST /workflows/{slug}`; `ItemFilter`, `ItemRows`, `Index::items` and `limits::MAX_ITEM_ROWS`
     (`noted-core`, `index/items.rs`); the modules `pages/{dag,items,item_edit}.rs` and

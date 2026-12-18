@@ -4885,7 +4885,7 @@ rows. It is a pure function of `Shared::size`, so a test sets any size.
   section changes a compact frame except Items, which replaces Tree, Todos and Search, and the
   Board's `f` and `r`, which work in both classes.
 * **Wide** draws the layouts of this section. **Extra** draws the same panels with other
-  ratios (the preview gets 50 % instead of 45 %, and the stage list of Workflows 40 columns);
+  ratios (the preview gets 50 % instead of 45 %, and the stage list of Workflows 50 columns instead of 40);
   it adds no panel and no content.
 * A view draws from `Shared::class()` and, within a class, from the width of its own area; it
   compares no width with a literal except the three rules above. The frame (§9 "Frame": the
@@ -4988,7 +4988,7 @@ rows. It is a pure function of `Shared::size`, so a test sets any size.
 
 **Workflows (v1.3).**
 
-* **Wide.** Three columns: `Workflows` (28 columns), `Stages` (50; 40 when Extra), and the
+* **Wide.** Three columns: `Workflows` (28 columns), `Stages` (40; 50 when Extra), and the
   right column with the rest, holding three panels: `Graph` (the layout of §5.2 `graph::layout`
   for the selected template, drawn by `widgets::graph` as the Item's tracker is, at most 40 % of
   the body, at least six rows), `Options` (the selected stage: `Name`, and `Needs` as a
@@ -5351,12 +5351,17 @@ and `F1` Help, as in Search. This is decision 3 of the WP-120 review.
 | | Board | change which label the column is | unused |
 | `z` | Items | sort: tree, best match (only with a text), due, updated, title | Todos: due, updated, tree |
 | `0` | Items | clear every filter | unused |
-| `#` | Items | filter by label (a one-line prompt, labels separated by spaces) | Todos: the same; Tree: edit labels |
+| `#` | Items | filter by label (a one-line prompt, labels separated by spaces) | Todos: the same; Tree: unused (v1.2 binds `EditTags` in Item and Board only, `keymap.rs`) |
 | `r` | Items | rename the item | Tree, Todos: rename |
 | | Board | rename the column's label (asks first) | unused |
 | `h` `Left`, `l` `Right`, `J`, `K`, `m` | Items, tree sort | collapse, expand, move up or down, move to a parent | Tree: the same; they act only in the tree sort (`offers`) |
 | `s` | Items, on a todo | choose a stage status | Todos: the same |
 | `a` `A` `t` `T` `e` `E` `Space` `c` `d` `o` `y` | Items | as in the Tree | the same |
+| `Tab`, `S-Tab` | Workflows (Wide) | next, previous panel: Workflows, Stages, Graph, Options | Tab: next tab or section (two panels) |
+| `h` `l`, `j` `k` | Workflows, Graph | move between the graph's nodes in layer and row order; the stage list and Options follow | unused there (there was no Graph panel) |
+| `Enter` | Workflows, Graph | focus Options, on the selected stage | Workflows: open (`Action::Open`) |
+| `j` `k` | Workflows, Options | move over the Needs checklist | unused there (there was no Options panel) |
+| `Space` | Workflows, Options | tick or untick the prerequisite: one `OpRequest::EditWorkflow` (`SetNeeds`) with the hash drawn | unused in Workflows |
 
 Everything else of the v1.2 table is unchanged, with "Tree", "Todos" and "Search" in its
 **Where** column reading "Items". In Item and Board `#` still edits the labels (the saved
@@ -5824,7 +5829,7 @@ carry `Cache-Control: no-store`.
 | `GET /items` | query `q`, `kind` (`note`, `todo`), `state` (`open`, `active`, `blocked`, `done`, `cancelled`, `all`), `label` (repeated), `workflow`, `due` (`overdue`, `week`, `dated`, `none`), `sort` (`tree`, `best`, `due`, `updated`, `title`), `root` (an item id), `open` (an item id: the preview pane) | 200: the Items page (below). The filter is `ItemFilter::from_query` of the query: an unknown key, value or label is dropped, never a 422, and the page is drawn for what is left. A `root` or `open` that names no item gives the page and the line "No such item", never a 404 |
 | `GET /items/{id}/peek` | | 200 `text/html; charset=utf-8`: the fragment of the preview pane (below), rendered with `page_budget()`. 404 an unknown item, with a fragment that says so |
 | `GET /tree`, `GET /tree/{id}`, `GET /todos`, `GET /search` | the old query | 302 to a server-built `/items` address made by `ItemFilter::to_query` (rules below); no page |
-| `POST /board/columns` | `hash` (of `noted.toml`), `action`, `column`, and by action `to`, `anchor` | `ops::set_columns` with `Expect::Hash(hash)`, except `rename`. Actions: `add` (append `column`), `left`, `right`, `remove` as in v1.2; **new** `change` (the column `column` becomes the label `to`, in the same place; a `to` without a definition is allowed, a `to` that is already a column is 422), `move` (the column goes before the column `anchor`, at the end when `anchor` is empty; `Unsorted` is no column and cannot be named) and `rename` (`ops::rename_label(column, to, hash)`: the label is renamed on every item and on the board; 422 `LabelExists`). Redirect to `/board`. 409 a stale `noted.toml`; 422 a bad name, a repeated column, more than `MAX_BOARD_COLUMNS`, an unknown column or a missing `to`. Both show the board as it is now with the reason and the menu of that column open with the typed values (`data-protect-open`) |
+| `POST /board/columns` | `hash` (of `noted.toml`), `action`, `column`, and by action `to`, `new`, `anchor` | `ops::set_columns` with `Expect::Hash(hash)`, except `rename`. Actions: `add` (append `column`), `left`, `right`, `remove` as in v1.2; **new** `change` (the column `column` becomes the label `to`, or the label named in `new` when the picker's "Create label" was used, in the same place; exactly one of `to` and `new` is set, and each is a single value, never repeated; a label without a definition is allowed, one that is already a column is 422), `move` (the column goes before the column `anchor`, at the end when `anchor` is empty; `Unsorted` is no column and cannot be named) and `rename` (`ops::rename_label(column, to, hash)`: the label is renamed on every item and on the board; 422 `LabelExists`). Redirect to `/board`. 409 a stale `noted.toml`; 422 a bad name, a repeated column, more than `MAX_BOARD_COLUMNS`, an unknown column, or neither of `to` and `new` (or both) for `change`, or a missing `to` for `rename`. Both show the board as it is now with the reason and the menu of that column open with the typed values (`data-protect-open`) |
 | `POST /items/{id}/labels` | `hash`, repeated `add`, repeated `remove`, `next`; **new:** repeated `label` (the set ticked in a picker), repeated `was` (the set the picker showed), `new` (one label name typed in "New label", or empty) | `ops::set_labels`. The names added are `add`, the names of `label` that are not in `was`, and `new`; the names removed are `remove` and the names of `was` that are not in `label`. A form with no `label`, `was` or `new` is v1.2's. A name both added and removed is 422. Redirect to `next`, default the item. 409 stale, 422 a bad name: the item page with the reason, the input, and the Labels panel open |
 | `POST /workflows/{slug}/preview` | the fields of `POST /workflows/{slug}` below, `hash` included and not checked | 200 `text/html; charset=utf-8`: the graph fragment (`dag::svg`, `editable` true, with the line "Cycle: A needs C" under it when the draft has one) of the stages in the draft's order and with the draft's needs. **Writes nothing**: no op is called and nothing is read from the store but the index for `noted:` links. A draft that would not save because of a cycle is still drawn; 422 only for a field that cannot be read (a bad `\0` escape), with the reason as a fragment. The slug may be one that does not exist yet |
 | `POST /workflows/{slug}` | v1.3: `stage_key` (parallel to `stage_name`), `needs_present` (`1`), repeated `need` | **one write, `ops::save_workflow` with `Expect::Hash(hash)`** (D42). Every row has a `stage_key` that is unique in the form: the stage's id when it has one, else a key the page made (`row-N`, `new-N`); the add row has the key `new`. Each `need` is `KEY:KEY2`, meaning the row `KEY` needs the row `KEY2`. With `needs_present` the form carries every need, and a row without a `need` has none; without it the needs stay as they are (v1.2). A `need` with an unknown key, the same key on both sides or a repeat, or more than `MAX_STAGE_NEEDS` for a row, is 422; a `need` that names a row with an empty name (ignored, as the row is) is dropped; a cycle is 422 with the stages of the cycle (`StageCycle`). 409 and 422 draw the form again with the typed fields, needs and order, and `data-unsaved` |
@@ -5874,7 +5879,8 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
     (`data-column-menu`: a `<details class="pop">` that is also `data-protect-open`). The menu
     of a column holds, each a form with the `hash` of the `noted.toml` the page showed: **Label**
     (a picker with one choice and, for a name that has no match, "Create label NAME"; Save =
-    `change`), **Rename label…** (a text field, the count "3 items carry it", [Rename]
+    `change`; the chosen label is posted as `to`, and a name typed for "Create label" is posted
+    in a field of its own, `new`, never as a second `to`), **Rename label…** (a text field, the count "3 items carry it", [Rename]
     [Cancel] = `rename`), **Colour and description…** (a link to `/labels/NAME`), **Move left**
     and **Move right** (`left`, `right`) and **Remove column** (asks inside the panel: "The
     label and its items stay", [Remove] [Cancel] = `remove`). The menu of Unsorted holds only
@@ -5943,7 +5949,12 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
     todos, Blocked, Overdue, Done: `ItemFilter::preset`), chips for what is set, each with ✕,
     and "Clear all". It is a `GET /items` form (`data-filter`) with an "Apply" button without a
     script; with a script it applies 250 ms after the last change, and the list is replaced
-    (the live region `data-live="items"`, `data-items`).
+    (the live region `data-live="items"`, `data-items`). **There is no Workflow control:**
+    `workflow` is a filter of the address only (the redirect of `/todos?workflow=W`, a link, the
+    TUI's `workflow:SLUG`), drawn as the chip "Workflow: NAME ✕" while it is set (the slug as
+    written when no workflow has it, and then the list is empty). The chip holds a hidden field
+    `workflow` in the form, so that changing another filter keeps it; its ✕ is a link to the same
+    query without it, and "Clear all" drops it too.
   * **The list.** The rows of `Index::items(filter, today, MAX_ITEM_ROWS)`. Under `sort=tree`:
     the tree with fold markers (`data-tree-node`, kept, folds remembered in `localStorage` as
     in v1.1) and, for a filter, the matches with their ancestors (muted) and the branches that
@@ -5964,15 +5975,53 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
   as tall as the window from 900 px: a bar of 48 px (back link and breadcrumb, "● unsaved",
   the three switches, **Save** and **Cancel** side by side), then the panes down to the bottom
   edge, each scrolling by itself, the window not at all: **text | preview | details** from 1280
-  px. The details column (300 px; 340 from 1920) holds the form fields: **Title** (a text
-  field), **Kind** (a radio pair; on a new item), **Labels** (the field `tags`: with a script
-  its summary is the pills and the picker of §10.3 edits its value, without it the text field
-  of v1.2), **Due** (`due`, a date field), **Workflow** (a `<select>`, for a todo only) and
-  **Parent** (`parent`; a one-choice picker, or v1.2's `<select>` without a script), in the
-  order of the item page's side column. It is
-  **one form with one `hash`** (the item's): the title, the labels, the due date, the parent
-  and the body are one write, as in v1.2, with the fields `title`, `tags`, `due`, `parent`,
-  `kind`, `workflow`, `body`, `escaped_body`, `hash` and `intent`; no field is added or renamed.
+  px. The details column is as wide as the item page's side column (`--side`, §10.3: 300 px,
+  340 px from 1280, 360 px from 1920) and holds the form fields: **Title** (a text field),
+  **Kind** and **Workflow**, **Labels** (the field `tags`), **Due** (`due`, a date field) and
+  **Parent** (`parent`), in the order of the item page's side column. **Kind and Workflow are
+  create-only** (`ItemForm.kind` and `workflow` are "Create only" in v1.2, and no op changes
+  either of an item that exists): on `/items/new` they are controls (a radio pair; a `<select>`
+  for a todo only); on `/items/{id}/edit` they are plain values, with no input and no name, as
+  the item page shows them. **The Labels and Parent pickers are script-only and unnamed:** with
+  a script the Labels summary is the pills and its picker (§10.3 "Picker") writes into the
+  value of the `tags` text field, and the Parent summary is the parent's title and its picker
+  (one choice) sets the `parent` `<select>`; without a script the text field and the `<select>`
+  of v1.2 are the controls. The picker's own inputs carry no `name` here, so the only fields
+  that are posted are the ones listed next. The page is **one form with one `hash`** (the
+  item's), with the fields `title`, `tags`, `due`, `parent`, `kind`, `workflow`, `body`,
+  `escaped_body`, `hash` and `intent`; no field is added or renamed (`kind` and `workflow` are
+  posted by the create page only).
+  **The save is one write.** On an edit page the title, labels, due date and body are applied to
+  the stored item as v1.2 applied them (`patch`), and then:
+  * **`parent` absent, or equal to the item's parent** (an empty value is the root): the save is
+    `ops::update_item(ItemPatch)` with `Expect::Hash(hash)`, as in v1.2 (`ItemPatch` has no
+    parent, and none is added).
+  * **`parent` differs:** the save is **one** `ops::save_edited_item(store, id,
+    &edited.to_bytes(), hash, actor)` with `hash` the form's, where `edited` is the stored item
+    with the same title, labels, due date and body applied and `parent` set. The op checks the
+    item against `hash`, checks the parent against the live index, and writes the item, the
+    `moved` event and, if the labels changed, the `labels` event in one batch, with the new
+    parent and its ancestors as dependencies of that batch: never two writes, and a stale save
+    writes nothing. No op is added and `ItemPatch` is not changed. The edit page's `<select>`
+    (v1.2 draws it on `/items/new` only) keeps the item's present parent selected (an unknown
+    one as "Unavailable parent") and leaves out the item and its descendants (`parent_select`
+    with `exclude`), so a save that does not touch it is no move.
+  * **The item's place among its new siblings.** `save_edited_item` calls `prepare` with no
+    placement window and never computes a `position`: `edited` carries the `position` key the
+    item had, so the item keeps that key, byte for byte, under the new parent (`ops.rs`,
+    `save_edited_item`: `prepare(..., None)`; `move_item` is the op that calls `gap(...)`). Its
+    place is where `(position, id)` sorts it among the new siblings, the order the index uses:
+    first, in the middle or last, by chance of the old key. It is not "last", which is what
+    `ops::move_item` with `Placement::Last` gives and what the item page's Parent row uses.
+    That is the rule, and not a defect to hide: whoever wants a place on purpose uses the item
+    page's Parent row and its `↑` and `↓`.
+  * **Refusals.** The item's hash not being the form's is `StoreError::Stale`: **409**. A parent
+    that is the item or one of its descendants (`OpError::Cycle`), a parent that is not an item
+    (`OpError::NotFound`), a field that is not valid (`OpError::Invalid`, `StoreError::TooLarge`)
+    and a stage rule of §4.3 "The lock" (`OpError::Waiting`, `StageCycle`: the edit page changes
+    no stage, so only a stored todo that already breaks it can cause one) are **422**. Both 409
+    and 422 draw the editor again with every typed field, `data-unsaved` and nothing written
+    (`Issue::op`); every other store error is a `PageError`, as for any save.
   The byte rules of §10.3 "Bytes" apply to the body as before, and a save that changes only
   the title, labels, due date or parent keeps the body's CR LF, lone CR, final newline and NUL
   as v1.2 did (`lf`/`submitted_text`). A 409 shows the form again with the typed text and the
@@ -6406,7 +6455,8 @@ form post without JavaScript.
 * **Tokens (`base.css`).** Space `--s1` … `--s6` = 4, 8, 12, 16, 24, 32 px. `--gutter` 16 px,
   24 px from 900 px, 32 px from 1280 px. `--header-h` 52 px. `--control-h` 32 px (44 px where
   the pointer is coarse). `--measure` 76 ch (rendered Markdown and descriptions). `--side` the
-  side column: 300 px, 340 px from 1280 px, 360 px from 1920 px. `--col-min` 264 px and
+  side column: 300 px, 340 px from 1280 px, 360 px from 1920 px (the item page's side column, the
+  editor page's details column and its drawer). `--col-min` 264 px and
   `--col-max` 380 px (the board's columns). Added to the colour tokens, light and dark:
   `--hover` (`#eef1f6`, `#232831`), `--selected` (`#e3ecfb`, `#1f2e48`) and `--shadow`
   (`0 6px 24px rgb(0 0 0 / .14)`, `0 6px 24px rgb(0 0 0 / .5)`); `--fg` on `--hover` and on
@@ -6531,7 +6581,7 @@ form post without JavaScript.
   Columns `<details class="board-settings">` and its `data-protect-open`, and the Todos tab
   row. Every other hook of v1.1 and v1.2 keeps its meaning (D41).
 * **Looking at it.** A page of v1.3 is looked at first at 1280 and 1920 px, in light and dark,
-  with its controls open; 900 and 1024 px for the desktop layout's edges; 390 and 320 px only
+  with its controls open; 900 and 1100 px for the desktop layout's edges; 390 and 320 px only
   to see that every action is still reachable (the compact layout is polished later, with the
   owner). The Chromium suite's default window is 1280 px wide (§11).
 
@@ -7424,8 +7474,9 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     WP-142 and by WP-134 once) shows that no card or header moves by a pixel when the toast
     appears or goes;
   * each column's menu holds the forms of §10.2 with the `hash` of `noted.toml`; `change`
-    writes one `set_columns` batch with the column in the same place; `change` to a name that
-    is a column, `add` of a repeat, a 16th column and an unknown column are 422 with the
+    writes one `set_columns` batch with the column in the same place, with the label in `to` or
+    the typed name in `new` (the form's picker has no input that is also named `to`; both set, or
+    neither, is 422 with the typed value kept); `change` to a name that is a column, `add` of a repeat, a 16th column and an unknown column are 422 with the
     board drawn, that column's menu open (`data-protect-open`) and the typed value kept;
     a stale `hash` is 409 with the same drawing and nothing written;
   * `rename` shows the count "N items carry it", writes through `ops::rename_label` once with
@@ -7445,9 +7496,13 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     open, the typed values and `data-unsaved`, and the other panels closed; with a bad value
     (a label of 33 characters, a due date that is not a date) each answers 422 the same way;
   * Labels: a post with `label`, `was` and `new` adds what is in `label` and not in `was`, and
-    the new name, and removes what is in `was` and not in `label`, in one `ops::set_labels`; a
-    label that another writer added after the page was drawn (not in `was`, not in `label`) is
-    not removed (the test adds one through the store between the GET and the POST); the v1.2
+    the new name, and removes what is in `was` and not in `label`, in one `ops::set_labels`.
+    Another writer's label is checked twice, and the hash check is never loosened for it (the
+    write is `Expect::Hash`, never `Expect::Any`, in `set_labels` of `pages/labels.rs`): (1) the
+    test adds a label through the store between the GET and the POST, and a post with the page's
+    stale `hash` is 409 and writes nothing (the item's bytes and its log are unchanged); (2) a post
+    with the current `hash`, and a `was` that lacks that other label, adds and removes only the
+    difference, and the other writer's label stays; the v1.2
     forms with `add` and `remove` give the same bytes; a name both added and removed is 422; the
     event of a write is one `labels` event;
   * the same posts work with no script (the tests post the form fields as a browser does);
@@ -7486,16 +7541,36 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     `Task laptop ..... 0/1` unless the compact text changed, and then only those two lines
     change, in this package.
 * **The editor page** (WP-137; `noted-server/tests/{preview,item_edit}.rs`):
-  * one form with one `hash`: a save with a changed title, labels, due date, parent and body
-    writes once with `Expect::Hash(hash)`; a stale save is 409 and shows every typed field and
-    the body with `data-unsaved` and the current version beside it; a 422 shows the reason
-    and every typed field; nothing is written in either case;
+  * one form with one `hash`: a save with a changed title, labels, due date and body writes once
+    with `Expect::Hash(hash)` (`ops::update_item`; no `moved` event); a stale save is 409 and
+    shows every typed field and the body with `data-unsaved` and the current version beside it;
+    a 422 shows the reason and every typed field; nothing is written in either case;
+  * the parent (§10.2 "Editor pages"): a save whose `parent` is the item's own writes through
+    `ops::update_item` and no `moved` event; a save whose `parent` differs, with a new title and
+    a new label beside it, is **one** `ops::save_edited_item` with the form's `hash`: the test
+    counts the paths written (the item, its log, nothing else of the item's), the log has the
+    `moved` event and the one `labels` event, and a second write is never made. **The place:** the
+    item keeps its `position` key byte for byte under the new parent, so its place among the new
+    siblings is where `(position, id)` sorts it: the test makes one parent whose children have
+    keys before and after the item's and asserts both places, and that it is not last as
+    `ops::move_item` with `Placement::Last` would put it. A forged `parent` that is the item or
+    one of its descendants is 422 (`OpError::Cycle`), an id that is no item is 422
+    (`OpError::NotFound`): each draws the editor with every typed field and `data-unsaved`, and
+    the store is unchanged byte for byte; a stale `hash` with a changed `parent` is 409 and
+    writes nothing; the edit page's `<select>` offers neither the item nor a descendant and keeps
+    an unknown present parent as "Unavailable parent";
+  * Kind and Workflow are create-only: the HTML of `/items/{id}/edit` has no control named
+    `kind` or `workflow` (the values are text), the HTML of `/items/new` has both, and a post to
+    an item that exists with `kind` or `workflow` changes neither;
   * a save that changes only the title, the labels, the due date or the parent keeps the
     body's CR LF, lone CR, final newline and NUL exactly (`lf`, `escape_nuls`,
     `submitted_text`), including when the body is posted escaped (`escaped_body`); the details
     fields add no field that needs a byte rule of their own (`tags`, `due`, `parent` and
     `title` are single-line values, a line break or NUL in one is a 422, never written);
-  * a labels change beside the text through the picker's value in `tags` writes once; `:w`
+  * the pickers of Labels and Parent are script-only and unnamed: the form's controls that have a
+    `name` are exactly `title`, `tags`, `due`, `parent`, `body`, `hash`, `intent` and, on
+    `/items/new`, `kind` and `workflow` (the test reads the page's HTML); a labels change beside the
+    text through the picker's value in `tags` writes once; `:w`
     saves the whole form and `:q` leaves only when the whole form is clean (`node` test of
     `editor-glue.js` with a stub editor);
   * the pane tabs are "Write" and "Read" (there is no tab called "Preview", UI3-4), the switch is
@@ -7513,7 +7588,9 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
   * `GET /items` draws `Index::items` of the filter in the query: the rows of the old Tree for
     no filter, the rows of the old Todos for each view and sort, the hits of the old Search for
     `q` with `sort=best`; the chips, the presets and "Clear all" carry the filter and no other
-    key; an unknown value is dropped and the page is drawn;
+    key; `workflow` has a chip with a hidden field and no control (a request with
+    `workflow=simple&kind=todo` draws the chip, and its ✕ links to the query that keeps
+    `kind=todo` and has no `workflow`); an unknown value is dropped and the page is drawn;
   * `/tree` → `/items`, `/tree/ID` → `/items?root=ID`, `/todos?view=blocked&tag=hpc&workflow=simple&sort=updated`
     → `/items?kind=todo&state=blocked&label=hpc&workflow=simple&sort=updated`, `/todos` →
     `/items?kind=todo&state=open&sort=due`, `/search?q=slurm` → `/items?q=slurm&sort=best`, each
@@ -7634,7 +7711,10 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     `search.rs` (lines 124 and 218) `nav a[href='/search'][aria-current='page']` becomes
     `nav a[href='/items'][aria-current='page']`, the frame forcing it; every other assertion of
     those cases stays. `server_security.rs` lists the three new routes. The pure move of
-    `item.rs` and `tree_items.rs` changes no assertion.
+    `item.rs` and `tree_items.rs` changes no assertion. The adapter uses nothing of its query, so
+    the frame's search `q` and the item page's "Open in Items" (`root`) have no effect before
+    WP-138, and **no test of waves 1 and 2 asserts what `/items` shows for a `q` or a `root`**:
+    each asserts the `href` or `Location` its page writes, and WP-138 asserts the page.
   * WP-133, wave 2: none (the tracker's classes stay); a test that reads the old polyline's `d`
     attribute, if the search finds one, changes in this package to read the path's end points.
   * WP-134, wave 2: `board.rs` `columns_round_trip_and_refusals` keeps its posts and gains the
