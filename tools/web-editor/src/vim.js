@@ -36,10 +36,18 @@ Vim.vimKeyFromEvent = (event, vimState) => (given.has(event) ? undefined : keyFr
 // operator takes as the package does (`d<BS>` is `dh`).
 const takenKey = event => event.ctrlKey ? /^[abdefnopruvy]$/i.test(event.key) : ['Enter', 'Backspace', 'Delete'].includes(event.key);
 const motionKey = event => event.key === 'Backspace' || (event.ctrlKey && /^[np]$/i.test(event.key));
+// A command that waits for a register or a mark name (`"`, `@`, `q`, `m`, `'`, backtick, with a count
+// before it) is half-typed as well; a complete register prefix (`"a`) is not, and neither is `z`, whose
+// `z<CR>` is a command of its own. The package keeps no list of these that it exports.
+const waitsForName = state => state.expectLiteralNext || /^\d*["@qm'`]$/.test(state.inputState.keyBuffer.join(''));
+// A cancel made while a macro is recorded is recorded as the `<Esc>` that ends the command in the
+// package, so that the macro replays it as a cancel; the package does not see the key itself.
 const cancelPending = cm => {
   const state = cm.state.vim;
   state.inputState = new state.inputState.constructor();
   state.expectLiteralNext = false;
+  const macro = Vim.getVimGlobalState_().macroModeState;
+  if (macro.isRecording && !macro.isPlaying) Vim.getRegisterController().getRegister(macro.latestRegister).pushText('<Esc>');
   CodeMirror.signal(cm, 'vim-command-done');
 };
 
@@ -48,7 +56,7 @@ const vimFirst = Prec.highest(EditorView.domEventHandlers({keydown(event, view) 
   if (!state || !plugin || state.insertMode || event.isComposing) return false;
   if (event.altKey || event.metaKey || ['Dead', 'Process', 'Unidentified'].includes(event.key)) return false;
   if (event.ctrlKey && event.key.toLowerCase() === 's') return false;
-  if (takenKey(event) && (state.expectLiteralNext || (state.inputState.operator && !motionKey(event)))) {
+  if (takenKey(event) && (waitsForName(state) || (state.inputState.operator && !motionKey(event)))) {
     cancelPending(cm);
     event.preventDefault();
     return true;
@@ -74,7 +82,7 @@ const vimFirst = Prec.highest(EditorView.domEventHandlers({keydown(event, view) 
 const enterKey = view => {
   const cm = getCM(view);
   if (!outsideInsert(view)) return false;
-  if (cm.state.vim.expectLiteralNext || cm.state.vim.inputState.operator) cancelPending(cm);
+  if (waitsForName(cm.state.vim) || cm.state.vim.inputState.operator) cancelPending(cm);
   else Vim.handleKey(cm, '<CR>', 'user');
   return true;
 };
