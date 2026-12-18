@@ -1337,7 +1337,7 @@ is the first 8 KiB. The two functions are pure and give the same answer on every
   unreadable (v1.1's `url` is required), does not rewrite what it cannot read, and refuses to
   install it on a pull, so nothing is lost silently; a v1.1 server answers a v1.2 client's PUT
   of such an item 422 (`Item::validate`). What the v1.1 binary prints is a question that only
-  a run answers (§11 "File resources"; the report of WP-146 says what it printed). (c) **A
+  a run answers (§11 "Resources and files", WP-146; its report says what the binary printed). (c) **A
   pre-release v1.2 build** from before WP-146 reads the same item as unreadable, the first
   class of damage; such builds have no stores that matter. (d) **Merge** (§7.3) matches
   resources by `id`; `file` is a scalar like `url`, and since the author can never change a
@@ -8070,17 +8070,17 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
   made with `set_len`, or a streamed body that is never held whole), and calls `ops::import_file`
   and `ops::attach_file`; no file of the repository is the bytes of an attachment, and no test
   needs the network.
-  * **WP-145** (`noted-core/tests/resources.rs` new, `noted/tests/v12_commands.rs` lines):
+  * **WP-145** (`noted-core/tests/resources.rs` new):
     `edit_resource` changes the address and the title in one write with the hash seen; a stale
     hash is `is_stale` and writes nothing; an unknown id is `UnknownResource`; an address that is
     not an `http` or `https` URL (a space, a control character, `javascript:`) is `Invalid` with
     the key `resources[n].url` and writes nothing; a patch that equals the stored values returns
     `Ok(None)` and the file's bytes and `updated` are as they were; a new address removes
     `archive` and `archived_at` and leaves the blob; `title: Some(None)` and `Some(Some("  "))` remove
-    the title; exactly one path is written (the item) and no event line; `noted unlink REF RID`
-    removes the resource, prints it, exits 1 for an unknown id and touches no other item.
+    the title; exactly one path is written (the item) and no event line; no other resource of the
+    item and no other item changes.
   * **WP-146** (`noted-core/tests/{item_format,files,merge_items,schema}.rs`,
-    `noted-sync/tests/{files,schema}.rs`, `noted/tests/files_commands.rs` new):
+    `noted-sync/tests/{files,schema}.rs`):
     * *Format:* the third block of §4.2 "File resources" parses, validates to `[]` and
       `to_bytes()` equals it, as the two blocks that `item_format.rs` reads today; a resource with
       `url` and `file`, with neither, with `file` and `archive`, and with `file = "md5:…"` or
@@ -8128,12 +8128,6 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
       neighbours): the v1.1 binary on a store that holds a file resource refuses it at open and no
       file of the store has changed (a hash over every file before and after); the report says what
       it printed. This case is the owner's check that a v1.1 process does not lose the reference.
-    * *Doctor and CLI:* `noted doctor` lists a file whose blob or description is missing, exits as
-      it does for any other diagnostic and refuses no write; `noted attach` prints the line of §6,
-      `--title` sets the title, a missing file, a directory, an empty file and a file over 64 MiB
-      exit 1 with the op's message, and `noted show --json` of a file has `file`, `media_type`,
-      `size` and no `url`; `noted archive` skips a file resource; the commands are in
-      `noted --help` and in the README's commands (`readme_commands.rs` reads them).
   * **WP-135, the link part** (`noted-server/tests/item_page.rs`):
     * the Resources panel is drawn with no resource and has *Add link*; with one it has a card
       with the buttons in one row, `id="resource-{rid}"` and the note rendered once;
@@ -8183,7 +8177,15 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
       `clippy` pass; `refresh.sh --check` and `editor_bundle.rs` are untouched.
     * *Hooks:* `data-file` carries the hash on the card of a file and `data-upload` is on the
       form; the markup has no class named in a script.
-  * **WP-148** (`noted-tui/tests/{item,files}.rs`): `f` prompts for a path and then a title and
+  * **WP-148, the CLI** (`noted/tests/files_commands.rs` new): `noted attach` prints the line of
+    §6, `--title` sets the title, a missing file, a directory, an empty file and a file over 64 MiB
+    exit 1 with the op's message and write nothing; `noted unlink REF RID` removes a link or a
+    file resource, prints it, exits 1 for an unknown id, touches no other item and leaves the
+    blob; `noted show --json` of a file has `file`, `media_type`, `size` and no `url`; `noted
+    archive` skips a file resource; `noted doctor` lists a file whose blob or description is
+    missing, exits as it does for any other diagnostic and refuses no write; the commands are in
+    `noted --help` and in the README's commands (`readme_commands.rs` reads them).
+  * **WP-148, the TUI** (`noted-tui/tests/{item,files}.rs`): `f` prompts for a path and then a title and
     sends `AttachFile` with the typed path **unchanged** and the item's hash as drawn (the case uses
     a path that does not exist: `update` never reads the file system); the worker, given a
     temporary directory as home, expands `~` and `~/x`, a relative path, one pair of quotes and
@@ -8207,9 +8209,12 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
   `ViewId::Search`, `Tab::Todos`, `Tab::Tree`, `Tab::Search`, `board-settings`, `data-live="todos"`,
   `"Preview"` and the stylesheet and script names.
   * *Unchanged, on purpose.* `item_format.rs` and `config.rs` read §4.2, the schema 2 block and the
-    TOML examples of `DESIGN.md`, which M10 does not edit; `sync_api.rs`, `restart.rs`,
+    TOML examples of `DESIGN.md`, which M10 does not edit except that D44 adds a third example
+    to §4.2 (the two that the tests read are byte for byte as before, and WP-146 adds the third
+    comparison); `sync_api.rs`, `restart.rs`,
     `blobs.rs`, `activity.rs`, `render.rs`, `editor_bundle.rs`, every test of `noted-core`
-    (but `items_query.rs`, which is new) and of `noted-sync`, `noted/tests/local.rs`,
+    (but `items_query.rs`, which is new, and the cases that "Resources and files" below lists)
+    and of `noted-sync` (the same), `noted/tests/local.rs`,
     `sync_commands.rs` and `server_commands.rs`; the v1.2 forms of `POST /items/{id}/labels`
     and `POST /workflows/{slug}`, which keep working (D42, §10.2); `stages.rs`'s tracker cases
     (the classes stay, WP-133); `preview.rs`'s three codec cases.
