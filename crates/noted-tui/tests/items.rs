@@ -1,0 +1,950 @@
+mod common;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use noted_core::{ItemFilter, ItemSort, ItemState, Kind, Preset, Store, TodoFilter, TodoView};
+use noted_tui::{
+    Effect, Msg, State, ViewId,
+    app::{drive, render_styled, render_to_string, update},
+    keymap::{Action, BINDINGS, Scope, available, press},
+    views::items::Focus,
+};
+
+const TODAY: &str = "2026-12-21T00:00:00Z";
+
+/// Sends a script: `\t` is Tab, `\u{2}` Shift-Tab, `\n` Enter, `\x1b` Esc, `\u{1}` F1.
+fn keys(state: &mut State, store: &Store, script: &str) -> Vec<Effect> {
+    drive(
+        state,
+        store,
+        script.chars().map(|c| {
+            Msg::Key(match c {
+                '\u{2}' => KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+                '\t' => KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+                '\n' => KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                '\x1b' => KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+                '\u{1}' => KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE),
+                c => KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+            })
+        }),
+    )
+}
+
+/// The effects of one key, not carried out.
+fn effects_of(state: &mut State, key: KeyEvent) -> Vec<Effect> {
+    update(state, Msg::Key(key))
+}
+
+fn plain(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+}
+
+fn resize(state: &mut State, store: &Store, width: u16, height: u16) {
+    drive(
+        state,
+        store,
+        [
+            Msg::Resize { width, height },
+            Msg::Tick(TODAY.parse().unwrap()),
+        ],
+    );
+}
+
+fn fixture(name: &str, width: u16, height: u16) -> (State, Store, tempfile::TempDir) {
+    let (mut state, store, dir) = common::fixture(name);
+    resize(&mut state, &store, width, height);
+    (state, store, dir)
+}
+
+fn words(state: &State) -> String {
+    state.items.filter().to_words()
+}
+
+fn selected(state: &mut State, store: &Store) -> noted_core::ItemId {
+    let effects = keys(state, store, "y");
+    let [Effect::Copy(link)] = effects.as_slice() else {
+        panic!("no item is selected: {effects:?}")
+    };
+    link.strip_prefix("noted:").unwrap().parse().unwrap()
+}
+
+fn title_of(state: &State, id: &noted_core::ItemId) -> String {
+    state.shared.index.get(id).unwrap().title.clone()
+}
+
+/// The titles of the rows of the list, top to bottom, found in the left `width` columns.
+fn listed(frame: &str, state: &State, width: usize, ids: &[noted_core::ItemId]) -> Vec<usize> {
+    let lines: Vec<String> = frame
+        .lines()
+        .map(|l| l.chars().take(width).collect())
+        .collect();
+    ids.iter()
+        .map(|id| {
+            let title = title_of(state, id);
+            let prefix: String = title.chars().take(24).collect();
+            lines
+                .iter()
+                .position(|l| l.contains(&prefix) && !l.contains('╭'))
+                .unwrap_or_else(|| panic!("{title} is not listed:\n{frame}"))
+        })
+        .collect()
+}
+
+/// The state that a key can change, as far as the view and the frame hold it.
+fn observed(state: &State) -> String {
+    let mut open: Vec<_> = state
+        .items
+        .expanded()
+        .iter()
+        .map(|id| id.to_string())
+        .collect();
+    open.sort();
+    format!(
+        "{:?} {:?} {:?} {:?} {} {open:?} prompt:{} view:{:?} back:{} {:?}",
+        state.items.filter(),
+        state.items.line(),
+        state.items.focus(),
+        state.items.selected(),
+        state.items.scroll(),
+        state.prompt.is_some(),
+        state.view,
+        state.back.len(),
+        state.shared.message.is_some(),
+    )
+}
+
+#[test]
+fn the_entry_keys_land_in_items() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    assert_eq!(state.view, ViewId::Items);
+    for (from, name) in [('3', "Board"), ('4', "Workflows"), ('S', "Sync")] {
+        keys(&mut state, &store, &from.to_string());
+        assert_ne!(state.view, ViewId::Items, "{name}");
+        keys(&mut state, &store, "/");
+        assert_eq!(state.view, ViewId::Items, "/ from {name}");
+        assert_eq!(state.items.focus(), Focus::Filter, "/ from {name}");
+        keys(&mut state, &store, "\x1b");
+        assert_eq!(state.items.focus(), Focus::List);
+    }
+
+    // `1` keeps the filter as it was; `2` is the Todos preset; `3` and `4` are the same.
+    keys(&mut state, &store, "/hpc\n3");
+    assert_eq!(state.view, ViewId::Board);
+    keys(&mut state, &store, "1");
+    assert_eq!(state.view, ViewId::Items);
+    assert!(words(&state).contains("hpc"), "{}", words(&state));
+    keys(&mut state, &store, "4");
+    assert_eq!(state.view, ViewId::Workflows);
+    keys(&mut state, &store, "2");
+    assert_eq!(state.view, ViewId::Items);
+    assert_eq!(
+        *state.items.filter(),
+        ItemFilter::preset(Preset::OpenTodos),
+        "{}",
+        words(&state)
+    );
+    assert_eq!(words(&state), "kind:todo state:open sort:due");
+    assert!(state.items.selected().is_some());
+    keys(&mut state, &store, "3");
+    assert_eq!(state.view, ViewId::Board);
+    // From an open item the same keys leave it.
+    keys(&mut state, &store, "2\n");
+    assert_eq!(state.view, ViewId::Item);
+    keys(&mut state, &store, "/");
+    assert_eq!(state.view, ViewId::Items);
+    assert_eq!(state.items.focus(), Focus::Filter);
+    keys(&mut state, &store, "\x1b2");
+    assert_eq!(state.items.focus(), Focus::List);
+    assert_eq!(words(&state), "kind:todo state:open sort:due");
+    keys(&mut state, &store, "\n1");
+    assert_eq!(state.view, ViewId::Items);
+}
+
+#[test]
+fn the_filter_line_takes_every_character_and_the_list_takes_commands() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    let text = ":#?/[]0123fzjkhlqSu rd";
+    assert!(keys(&mut state, &store, &format!("/{text}")).is_empty());
+    assert_eq!(state.view, ViewId::Items);
+    assert_eq!(state.items.focus(), Focus::Filter);
+    assert!(state.prompt.is_none());
+    assert_eq!(state.items.line(), text);
+    assert!(!state.quit);
+    // `Ctrl-P` and `F1` still work there.
+    drive(&mut state, &store, [Msg::Key(press("Ctrl-P").unwrap())]);
+    assert!(state.prompt.is_some());
+    assert_eq!(state.items.line(), text);
+    keys(&mut state, &store, "\x1b");
+    assert!(state.prompt.is_none());
+    keys(&mut state, &store, "\u{1}");
+    assert_eq!(state.view, ViewId::Help);
+    keys(&mut state, &store, "\x1b");
+    assert_eq!(state.view, ViewId::Items);
+    assert_eq!(state.items.focus(), Focus::Filter);
+
+    // In the list the same characters are commands: `:` opens the command section, `?` Help,
+    // `#` the label filter, and no character reaches the line.
+    keys(&mut state, &store, "\x1b");
+    assert_eq!(state.items.focus(), Focus::List);
+    keys(&mut state, &store, ":");
+    assert!(state.prompt.is_some());
+    keys(&mut state, &store, "\x1b#");
+    assert!(
+        render_to_string(&state, 160, 45).contains("filter by label"),
+        "{}",
+        render_to_string(&state, 160, 45)
+    );
+    keys(&mut state, &store, "\x1b?");
+    assert_eq!(state.view, ViewId::Help);
+}
+
+#[test]
+fn enter_and_escape_move_between_the_line_and_the_list() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "/state:blocked");
+    // Typing applies at once; Enter moves on to the list.
+    assert!(words(&state).contains("state:blocked"));
+    keys(&mut state, &store, "\n");
+    assert_eq!(state.items.focus(), Focus::List);
+    keys(&mut state, &store, "/");
+    assert_eq!(state.items.focus(), Focus::Filter);
+    keys(&mut state, &store, "\x1b");
+    assert_eq!(state.items.focus(), Focus::List);
+    assert!(
+        words(&state).contains("state:blocked"),
+        "Esc keeps the filter"
+    );
+    // In the list Esc clears a filter that is not the default; otherwise it goes back.
+    keys(&mut state, &store, "\x1b");
+    assert!(state.items.filter().is_default());
+    assert_eq!(state.view, ViewId::Items);
+    keys(&mut state, &store, "3");
+    keys(&mut state, &store, "1");
+    assert_eq!(state.view, ViewId::Items);
+    keys(&mut state, &store, "\x1b");
+    assert_eq!(state.view, ViewId::Board, "back from a default filter");
+    keys(&mut state, &store, "1]");
+    assert_eq!(state.items.filter().state, ItemState::Open);
+    keys(&mut state, &store, "\x1b");
+    assert_eq!(state.view, ViewId::Items);
+    assert!(state.items.filter().is_default());
+}
+
+#[test]
+fn tab_visits_filter_list_and_preview() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    assert_eq!(state.items.focus(), Focus::List);
+    for want in [Focus::Preview, Focus::Filter, Focus::List] {
+        keys(&mut state, &store, "\t");
+        assert_eq!(state.items.focus(), want);
+    }
+    for want in [Focus::Filter, Focus::Preview, Focus::List] {
+        keys(&mut state, &store, "\u{2}");
+        assert_eq!(state.items.focus(), want);
+    }
+    // Without a preview there are two panels: under 70 columns a compact frame has none.
+    resize(&mut state, &store, 65, 24);
+    for want in [Focus::Filter, Focus::List, Focus::Filter] {
+        keys(&mut state, &store, "\t");
+        assert_eq!(state.items.focus(), want);
+    }
+    // The focused panel decides what a letter does: in the line it is text.
+    resize(&mut state, &store, 160, 45);
+    assert_eq!(state.items.focus(), Focus::Filter);
+    keys(&mut state, &store, "j");
+    assert_eq!(state.items.line(), "j");
+}
+
+#[test]
+fn state_kind_sort_and_clear_keys_change_one_word_each() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    assert!(state.items.filter().is_default());
+    // `]` and `[` go round open, active, blocked, done, cancelled, all.
+    let mut seen = vec![];
+    for _ in 0..6 {
+        keys(&mut state, &store, "]");
+        seen.push(state.items.filter().state);
+    }
+    assert_eq!(
+        seen,
+        [
+            ItemState::Open,
+            ItemState::Active,
+            ItemState::Blocked,
+            ItemState::Done,
+            ItemState::Cancelled,
+            ItemState::All,
+        ]
+    );
+    keys(&mut state, &store, "[");
+    assert_eq!(state.items.filter().state, ItemState::Cancelled);
+    keys(&mut state, &store, "]");
+    assert_eq!(state.items.filter().state, ItemState::All);
+
+    // `f`: any, note, todo, any.
+    let mut seen = vec![];
+    for _ in 0..3 {
+        keys(&mut state, &store, "f");
+        seen.push(state.items.filter().kind);
+    }
+    assert_eq!(seen, [Some(Kind::Note), Some(Kind::Todo), None]);
+
+    // `z` without a text: tree, due, updated, title; the best match only with a text.
+    let mut seen = vec![];
+    for _ in 0..5 {
+        keys(&mut state, &store, "z");
+        seen.push(state.items.filter().sort);
+    }
+    assert_eq!(
+        seen,
+        [
+            ItemSort::Due,
+            ItemSort::Updated,
+            ItemSort::Title,
+            ItemSort::Tree,
+            ItemSort::Due
+        ]
+    );
+    keys(&mut state, &store, "0");
+    assert!(state.items.filter().is_default());
+    keys(&mut state, &store, "/slurm\n");
+    let mut seen = vec![];
+    for _ in 0..6 {
+        keys(&mut state, &store, "z");
+        seen.push(state.items.filter().sort);
+    }
+    assert_eq!(
+        seen,
+        [
+            ItemSort::Best,
+            ItemSort::Due,
+            ItemSort::Updated,
+            ItemSort::Title,
+            ItemSort::Tree,
+            ItemSort::Best
+        ]
+    );
+    // `0` clears the text and the words together.
+    keys(&mut state, &store, "f]0");
+    assert!(state.items.filter().is_default());
+    assert_eq!(state.items.line(), "");
+    assert!(
+        !available(&state)
+            .iter()
+            .any(|(b, _)| b.action == Action::ClearFilter)
+    );
+    keys(&mut state, &store, "f");
+    assert!(
+        available(&state)
+            .iter()
+            .any(|(b, _)| b.action == Action::ClearFilter)
+    );
+}
+
+#[test]
+fn hash_filters_in_items_and_edits_labels_in_item_and_board() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "#");
+    let frame = render_to_string(&state, 160, 45);
+    assert!(frame.contains("filter by label"), "{frame}");
+    keys(&mut state, &store, "hpc\n");
+    assert_eq!(state.items.filter().labels, ["hpc"]);
+    assert!(words(&state).contains("hpc"), "{}", words(&state));
+    // Item and Board still edit labels.
+    keys(&mut state, &store, "0\n");
+    assert_eq!(state.view, ViewId::Item);
+    keys(&mut state, &store, "#");
+    let frame = render_to_string(&state, 160, 45);
+    assert!(
+        frame.contains("labels") && !frame.contains("filter by label"),
+        "{frame}"
+    );
+    keys(&mut state, &store, "\x1b");
+    assert!(state.prompt.is_none());
+    keys(&mut state, &store, "3#");
+    assert_eq!(state.view, ViewId::Board);
+    assert!(state.prompt.is_some());
+    assert!(!render_to_string(&state, 160, 45).contains("filter by label"));
+    keys(&mut state, &store, "\x1b");
+    // `#` is bound twice in BINDINGS, to different views.
+    let scopes: Vec<_> = BINDINGS
+        .iter()
+        .filter(|b| b.keys == "#")
+        .map(|b| (b.action, b.scope))
+        .collect();
+    assert_eq!(scopes.len(), 2);
+    assert!(
+        scopes.iter().any(|(a, s)| *a == Action::FilterTag
+            && matches!(s, Scope::Views(v) if *v == [ViewId::Items]))
+    );
+    assert!(scopes.iter().any(|(a, s)| *a == Action::EditTags
+        && matches!(s, Scope::Views(v) if v.contains(&ViewId::Item) && !v.contains(&ViewId::Items))));
+}
+
+#[test]
+fn tree_keys_act_only_in_the_tree_sort() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    let root = selected(&mut state, &store);
+    assert_eq!(title_of(&state, &root), "Operations");
+    for (key, action) in [
+        ("l", Action::Expand),
+        ("Right", Action::Expand),
+        ("h", Action::Collapse),
+        ("Left", Action::Collapse),
+        ("J", Action::ReorderDown),
+        ("K", Action::ReorderUp),
+        ("m", Action::Move),
+    ] {
+        let listed = |state: &State| {
+            available(state)
+                .iter()
+                .any(|(b, _)| b.action == action && b.keys.split(' ').any(|k| k == key))
+        };
+        // Tree sort, on the first root: it has a fold and a sibling below it.
+        let acts = match action {
+            Action::Expand | Action::Move | Action::ReorderDown => true,
+            _ => false,
+        };
+        assert_eq!(listed(&state), acts, "{key} in the tree sort");
+        // Every other sort: nothing is offered and the key does nothing.
+        keys(&mut state, &store, "z");
+        assert!(
+            !listed(&state),
+            "{key} in the {:?} sort",
+            state.items.filter().sort
+        );
+        let before = observed(&state);
+        let effects = effects_of(&mut state, press(key).unwrap());
+        assert!(effects.is_empty());
+        assert_eq!(observed(&state), before, "{key}");
+        keys(&mut state, &store, "0");
+    }
+    // `l` opens the branch, `j` goes in, `h` goes back to the parent and folds it.
+    keys(&mut state, &store, "l");
+    assert!(state.items.expanded().contains(&root));
+    keys(&mut state, &store, "j");
+    let child = selected(&mut state, &store);
+    assert_ne!(child, root);
+    keys(&mut state, &store, "h");
+    assert_eq!(selected(&mut state, &store), root);
+    keys(&mut state, &store, "h");
+    assert!(!state.items.expanded().contains(&root));
+    // `J` and `K` ask for a move with the version that was drawn.
+    let effects = effects_of(&mut state, plain('J'));
+    assert!(
+        matches!(effects.as_slice(), [Effect::Op { .. }]),
+        "{effects:?}"
+    );
+    // `m` asks for the new parent.
+    keys(&mut state, &store, "m");
+    assert!(
+        render_to_string(&state, 160, 45).contains("new parent"),
+        "{}",
+        render_to_string(&state, 160, 45)
+    );
+}
+
+#[test]
+fn the_keys_of_the_tree_still_mean_what_they_meant() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "2");
+    let todo = selected(&mut state, &store);
+    // `s` on a todo asks for the stage first; on a note it does nothing.
+    assert_eq!(effects_of(&mut state, plain('s')), [Effect::LoadItem(todo)]);
+    keys(&mut state, &store, "0");
+    keys(&mut state, &store, "G");
+    let note = selected(&mut state, &store);
+    assert!(state.shared.index.get(&note).unwrap().todo.is_none());
+    assert!(effects_of(&mut state, plain('s')).is_empty());
+    keys(&mut state, &store, "2");
+    // `Space` ticks the next stage of the selected todo.
+    assert!(matches!(
+        effects_of(&mut state, plain(' ')).as_slice(),
+        [Effect::LoadItem(_)]
+    ));
+    for (key, what) in [
+        ("a", "create"),
+        ("A", "create"),
+        ("t", "workflow"),
+        ("T", "workflow"),
+        ("c", "cancel"),
+        ("d", "delete"),
+        ("r", "rename"),
+    ] {
+        let c = key.chars().next().unwrap();
+        assert!(effects_of(&mut state, plain(c)).is_empty(), "{key}");
+        assert!(state.prompt.is_some(), "{key} opens a prompt");
+        assert_eq!(state.prompt.as_ref().unwrap().tag, what, "{key}");
+        keys(&mut state, &store, "\x1b");
+        assert!(state.prompt.is_none());
+    }
+    let id = selected(&mut state, &store);
+    let hash = state.shared.index.get(&id).unwrap().hash;
+    assert_eq!(effects_of(&mut state, plain('E')), [Effect::Edit(id, hash)]);
+    // `e` opens the editor and `Enter` the item, each with a read of it.
+    for (key, view) in [
+        (plain('e'), ViewId::Editor),
+        (
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            ViewId::Item,
+        ),
+    ] {
+        let (mut fresh, _fresh_store, _d) = fixture("store-v12", 160, 45);
+        keys(&mut fresh, &store, "2");
+        assert_eq!(selected(&mut fresh, &store), id);
+        assert_eq!(effects_of(&mut fresh, key), [Effect::LoadItem(id)]);
+        assert_eq!(fresh.view, view);
+    }
+    assert_eq!(
+        keys(&mut state, &store, "y"),
+        [Effect::Copy(format!("noted:{id}"))]
+    );
+}
+
+#[test]
+fn offers_is_exactly_what_a_key_does() {
+    let scenarios: [(&str, &str, u16, u16); 12] = [
+        ("tree, on a collapsed branch", "", 160, 45),
+        ("tree, on a stage-carrying todo", "lj", 160, 45),
+        ("due sort, on a todo", "2", 160, 45),
+        ("title sort, on a note", "zzzG", 160, 45),
+        ("blocked todos", "2]]", 160, 45),
+        ("filter line", "/", 160, 45),
+        ("filter line with text", "/slurm", 160, 45),
+        ("the preview", "\t", 160, 45),
+        ("no match", "/zzzzzz\n", 160, 45),
+        ("compact, tree", "l", 80, 24),
+        ("compact, preview-less", "2", 65, 24),
+        ("compact, filter line", "/", 80, 24),
+    ];
+    let mut tried = 0;
+    for (name, script, width, height) in scenarios {
+        let (mut state, store, _dir) = fixture("store-v12", width, height);
+        keys(&mut state, &store, script);
+        assert_eq!(state.view, ViewId::Items, "{name}");
+        let offered: Vec<_> = available(&state)
+            .iter()
+            .map(|(b, _)| (b.action, b.keys))
+            .collect();
+        for binding in BINDINGS {
+            let Scope::Views(views) = binding.scope else {
+                continue;
+            };
+            if !views.contains(&ViewId::Items) {
+                continue;
+            }
+            for key in binding.keys.split(' ') {
+                // The command section and Help read the same list: a binding is in it
+                // exactly when the view offers it, minus the keys a line takes as text.
+                let Some(event) = press(key) else { continue };
+                let (mut fresh, fresh_store, _d) = fixture("store-v12", width, height);
+                keys(&mut fresh, &fresh_store, script);
+                let typing = fresh.items.focus() == Focus::Filter;
+                let before = observed(&fresh);
+                let effects = effects_of(&mut fresh, event);
+                let changed = observed(&fresh) != before || !effects.is_empty();
+                let acts_on_a_line = matches!(
+                    binding.action,
+                    Action::Down
+                        | Action::Up
+                        | Action::PageDown
+                        | Action::PageUp
+                        | Action::NextTab
+                        | Action::PrevTab
+                        | Action::ViewHelp
+                );
+                let listed = offered.contains(&(binding.action, binding.keys));
+                if typing && matches!(key, "Enter" | "Esc") {
+                    // The line's own keys: the hint row of the command section names them.
+                    continue;
+                }
+                if typing && !acts_on_a_line {
+                    // Every printable key is text there; a named key is not offered.
+                    assert!(
+                        !listed || key.len() > 1,
+                        "{name}: {key} is listed in the filter line"
+                    );
+                    continue;
+                }
+                tried += 1;
+                if !listed {
+                    assert!(
+                        !changed,
+                        "{name}: {key} ({:?}) is not offered but acts",
+                        binding.action
+                    );
+                } else if !matches!(
+                    binding.action,
+                    Action::Up
+                        | Action::Down
+                        | Action::First
+                        | Action::Last
+                        | Action::PageUp
+                        | Action::PageDown
+                ) {
+                    assert!(
+                        changed,
+                        "{name}: {key} ({:?}) is offered but does nothing",
+                        binding.action
+                    );
+                }
+            }
+        }
+    }
+    assert!(tried > 200, "{tried}");
+}
+
+#[test]
+fn each_todo_state_shows_the_rows_of_the_old_todo_view() {
+    let (mut state, store, _dir) = fixture("store-v12", 200, 50);
+    let total = state.shared.index.entries().len();
+    let mut blocked = 0;
+    for (word, view) in [
+        ("open", TodoView::Open),
+        ("active", TodoView::Active),
+        ("blocked", TodoView::Blocked),
+        ("done", TodoView::Done),
+        ("cancelled", TodoView::Cancelled),
+        ("all", TodoView::All),
+    ] {
+        keys(
+            &mut state,
+            &store,
+            &format!("0/kind:todo state:{word} sort:due\n"),
+        );
+        assert_eq!(state.items.focus(), Focus::List, "{word}");
+        // The words are those of `from_words`.
+        assert_eq!(
+            *state.items.filter(),
+            ItemFilter::from_words(&format!("kind:todo state:{word} sort:due"))
+        );
+        let ids = state.shared.index.todos(&TodoFilter {
+            view,
+            ..Default::default()
+        });
+        if view == TodoView::Blocked {
+            blocked = ids.len();
+        }
+        let frame = render_to_string(&state, 200, 50);
+        assert!(
+            frame.contains(&format!("{} of {total}", ids.len())),
+            "{word}\n{frame}"
+        );
+        let rows = listed(&frame, &state, 100, &ids);
+        assert!(
+            rows.windows(2).all(|w| w[0] < w[1]),
+            "{word}: {rows:?}\n{frame}"
+        );
+    }
+    assert!(blocked > 0, "the fixture has a blocked todo");
+}
+
+#[test]
+fn the_best_sort_with_a_text_is_the_order_of_the_search() {
+    let (mut state, store, _dir) = fixture("store-basic", 200, 50);
+    let total = state.shared.index.entries().len();
+    keys(&mut state, &store, "/slurm sort:best\n");
+    let hits: Vec<_> = state
+        .shared
+        .index
+        .search("slurm", usize::MAX)
+        .iter()
+        .map(|h| h.id)
+        .collect();
+    assert!(hits.len() > 1);
+    let frame = render_to_string(&state, 200, 50);
+    let rows = listed(&frame, &state, 100, &hits);
+    assert!(rows.windows(2).all(|w| w[0] < w[1]), "{rows:?}\n{frame}");
+    assert!(
+        frame.contains(&format!("{} of {total}", hits.len())),
+        "{frame}"
+    );
+    // With a text the `z` key reaches the best match and leaves it again.
+    keys(&mut state, &store, "z");
+    assert_eq!(state.items.filter().sort, ItemSort::Due);
+}
+
+#[test]
+fn a_match_under_a_collapsed_branch_is_shown_with_its_ancestors() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    let child = state
+        .shared
+        .index
+        .entries()
+        .into_iter()
+        .find(|e| e.title.starts_with("Onboard new user: A."))
+        .unwrap();
+    let (child, parent) = (child.id, child.parent.unwrap());
+    // The branch is folded: only the root shows without a filter.
+    let frame = render_to_string(&state, 160, 45);
+    assert!(
+        frame.contains("Operations") && !frame.contains("A. Lovelace in"),
+        "{frame}"
+    );
+    keys(&mut state, &store, "/Lovelace\n");
+    let frame = render_to_string(&state, 160, 45);
+    let rows = listed(&frame, &state, 80, &[parent, child]);
+    assert_eq!(rows[0] + 1, rows[1], "{frame}");
+    assert!(frame.contains("1 of 9"), "{frame}");
+    // The ancestor is dimmed (it does not match), the match is not, and the match is selected.
+    let styled = render_styled(&state, 160, 45);
+    let line = |row: usize| -> Vec<&str> {
+        styled
+            .lines()
+            .filter(|l| l.starts_with(&format!("{row}:")))
+            .collect()
+    };
+    assert!(
+        line(rows[0])
+            .iter()
+            .any(|l| l.contains("DIM") && l.contains("Operations")),
+        "{:?}",
+        line(rows[0])
+    );
+    assert!(
+        !line(rows[1])
+            .iter()
+            .any(|l| l.contains("DIM") && l.contains("Lovelace")),
+        "{:?}",
+        line(rows[1])
+    );
+    assert_eq!(selected(&mut state, &store), child);
+    // The ancestors' fold is not the user's: clearing the filter folds the branch again.
+    keys(&mut state, &store, "0");
+    assert!(!render_to_string(&state, 160, 45).contains("A. Lovelace in"));
+    assert_eq!(selected(&mut state, &store), child);
+}
+
+fn wide_frame(state: &State, width: u16, height: u16) -> (String, String) {
+    (
+        render_to_string(state, width, height),
+        render_styled(state, width, height),
+    )
+}
+
+#[test]
+fn wide_frames_with_a_filter_and_the_preview() {
+    for (width, height) in [(120, 40), (160, 45), (200, 50)] {
+        let (mut state, store, _dir) = fixture("store-v12", width, height);
+        keys(&mut state, &store, "/kind:todo state:open sort:due\n");
+        let (colour, colour_styles) = wide_frame(&state, width, height);
+        assert!(
+            colour.contains("Filter") && colour.contains("5 of 9"),
+            "{colour}"
+        );
+        // The preview is named with the selected item and never has the focus by itself.
+        let id = selected(&mut state, &store);
+        let title = title_of(&state, &id);
+        assert!(
+            colour
+                .lines()
+                .any(|l| l.contains('╭') && l.contains(&title) && l.matches('╭').count() == 2),
+            "{colour}"
+        );
+        assert!(
+            colour
+                .lines()
+                .last()
+                .unwrap()
+                .contains("Items · kind:todo state:open sort:due")
+        );
+        insta::assert_snapshot!(
+            format!("items_wide_{width}x{height}"),
+            format!("{colour}\n\n{colour_styles}")
+        );
+
+        state.shared.theme.ascii = true;
+        let (ascii, ascii_styles) = wide_frame(&state, width, height);
+        assert!(ascii.is_ascii(), "{ascii}");
+        assert!(!ascii_styles.contains("REVERSED"));
+        insta::assert_snapshot!(format!("items_wide_{width}x{height}_ascii"), ascii);
+
+        state.shared.theme.ascii = false;
+        state.shared.theme.no_color = true;
+        let (mono, mono_styles) = wide_frame(&state, width, height);
+        assert_eq!(mono, colour, "NO_COLOR changes no character");
+        assert!(mono_styles.lines().all(|l| l.contains(" Reset/Reset ")));
+        for styles in [&colour_styles, &ascii_styles, &mono_styles] {
+            assert!(!styles.contains("REVERSED"));
+            assert!(
+                styles
+                    .lines()
+                    .all(|l| l.split_whitespace().nth(1).unwrap().ends_with("/Reset"))
+            );
+        }
+    }
+}
+
+#[test]
+fn every_class_has_its_own_layout_and_the_same_selection() {
+    let (mut state, store, _dir) = fixture("store-v12", 200, 50);
+    keys(&mut state, &store, "2jj");
+    let id = selected(&mut state, &store);
+    let title = title_of(&state, &id);
+    let mut panels = vec![];
+    for (width, height) in [
+        (200, 50),
+        (160, 45),
+        (120, 40),
+        (119, 40),
+        (80, 24),
+        (40, 12),
+    ] {
+        resize(&mut state, &store, width, height);
+        assert_eq!(selected(&mut state, &store), id);
+        let frame = render_to_string(&state, width, height);
+        assert!(
+            width < 80 || frame.contains("kind:todo state:open sort:due"),
+            "{frame}"
+        );
+        panels.push((width, frame.matches('╭').count()));
+        if width >= 80 {
+            assert!(frame.contains(&title[..20]), "{width}: {frame}");
+        }
+    }
+    // A Wide and an Extra frame have a filter panel, the list and the preview.
+    assert_eq!(panels[0].1, 3);
+    assert_eq!(panels[1].1, 3);
+    assert_eq!(panels[2].1, 3);
+    // A compact frame has the list (with the filter in its first row) and, from 70 columns,
+    // the preview; under 60 one panel.
+    assert_eq!(panels[3].1, 2);
+    assert_eq!(panels[4].1, 2);
+    assert_eq!(panels[5].1, 1);
+}
+
+#[test]
+fn a_resize_keeps_the_open_prompt_and_the_line() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "/slurm");
+    for (width, height) in [(119, 40), (200, 50), (120, 27), (40, 12), (160, 45)] {
+        resize(&mut state, &store, width, height);
+        assert_eq!(state.items.line(), "slurm");
+        assert_eq!(state.items.focus(), Focus::Filter);
+    }
+    keys(&mut state, &store, "\n");
+    keys(&mut state, &store, "r");
+    for (width, height) in [(80, 24), (200, 50)] {
+        resize(&mut state, &store, width, height);
+        assert!(render_to_string(&state, width, height).contains("rename item"));
+    }
+}
+
+#[test]
+fn frames_at_every_size_have_no_reversed_cell_and_no_background() {
+    for (width, height) in [(200, 50), (160, 45), (120, 40), (80, 24), (40, 12)] {
+        for (name, script) in [
+            ("default", ""),
+            ("filtered", "/kind:todo state:open\n"),
+            ("line", "/slurm"),
+            ("preview", "2\t"),
+            ("commands", ":"),
+            ("rename", "2r"),
+            ("no match", "/zzzzzz\n"),
+        ] {
+            for (ascii, no_color) in [(false, false), (true, false), (false, true)] {
+                let (mut state, store, _dir) = fixture("store-v12", width, height);
+                state.shared.theme.ascii = ascii;
+                state.shared.theme.no_color = no_color;
+                keys(&mut state, &store, script);
+                let text = render_to_string(&state, width, height);
+                let styles = render_styled(&state, width, height);
+                let context = format!("{name} {width}x{height} ascii:{ascii} mono:{no_color}");
+                assert!(!ascii || text.is_ascii(), "{context}\n{text}");
+                assert!(!styles.contains("REVERSED"), "{context}");
+                assert!(
+                    styles.lines().all(|l| l
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap()
+                        .ends_with("/Reset")),
+                    "{context}"
+                );
+                assert!(
+                    !no_color || styles.lines().all(|l| l.contains(" Reset/Reset ")),
+                    "{context}"
+                );
+                assert_eq!(text.lines().count(), usize::from(height), "{context}");
+                assert!(
+                    text.lines()
+                        .all(|l| unicode_width::UnicodeWidthStr::width(l) <= usize::from(width)),
+                    "{context}\n{text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn wide_rows_have_columns_while_the_title_keeps_its_width() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "2");
+    let frame = render_to_string(&state, 160, 45);
+    let row = |title: &str| {
+        frame
+            .lines()
+            .find(|l| l.contains(title) && !l.contains('╭'))
+            .unwrap()
+            .chars()
+            .take(85)
+            .collect::<String>()
+    };
+    let lovelace = row("A. Lovelace");
+    assert!(
+        lovelace.contains("▰▱▱▱▱ 1/3") && lovelace.contains("doing"),
+        "{lovelace}"
+    );
+    assert!(lovelace.contains("#doing #hpc"), "{lovelace}");
+    assert!(
+        lovelace.contains(" in Ope"),
+        "a flat sort names the parent: {lovelace}"
+    );
+    let disks = row("Order spare disks");
+    assert!(
+        disks.contains("blocked") && disks.contains("0/2"),
+        "{disks}"
+    );
+    // The columns go before the title gets under 24 columns.
+    resize(&mut state, &store, 120, 28);
+    let narrow = render_to_string(&state, 120, 28);
+    for line in narrow.lines().filter(|l| l.contains("Onboard new user")) {
+        assert!(line.contains("Onboard new user: "), "{line}");
+    }
+    // A note shows no state word; the tree sort shows no parent.
+    keys(&mut state, &store, "0");
+    let tree = render_to_string(&state, 160, 45);
+    resize(&mut state, &store, 160, 45);
+    assert!(
+        tree.lines()
+            .filter(|l| l.contains("Operations") && !l.contains('╭'))
+            .all(|l| !l.contains(" in ")),
+        "{tree}"
+    );
+    let runbook = tree
+        .lines()
+        .find(|l| l.contains("Runbook: Slurm") && !l.contains('╭'))
+        .unwrap();
+    let runbook: String = runbook.chars().take(85).collect();
+    assert!(
+        !["todo", "doing", "blocked", "done", "cancelled", "note"]
+            .iter()
+            .any(|word| runbook.contains(word)),
+        "a note has no state word: {runbook}"
+    );
+}
+
+#[test]
+fn the_status_line_names_the_filter_only_when_it_is_not_the_default() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    let status = |state: &State| {
+        render_to_string(state, 160, 45)
+            .lines()
+            .last()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(status(&state).ends_with("Items"), "{}", status(&state));
+    keys(&mut state, &store, "2");
+    assert!(status(&state).contains("Items · kind:todo state:open sort:due"));
+    keys(&mut state, &store, "0");
+    assert!(status(&state).ends_with("Items"));
+}

@@ -355,9 +355,9 @@ fn select(state: &mut State, id: Option<ItemId>) -> Vec<Effect> {
 }
 
 /// Changes the filter. The line shows the canonical words when `canonical`; the selection stays
-/// when the list still shows it (and the text did not change), else it is the first match.
+/// when the list still shows it (and no new text was typed), else it is the first match.
 fn refilter(state: &mut State, filter: ItemFilter, canonical: bool) -> Vec<Effect> {
-    let text_changed = state.items.filter.text != filter.text;
+    let text_changed = state.items.filter.text != filter.text && has_text(&filter);
     state.items.filter = filter;
     if canonical {
         state.items.line = Input::new(state.items.filter.to_words());
@@ -672,9 +672,6 @@ fn is_plain(key: KeyEvent) -> bool {
 
 fn key_pressed(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
     state.items.status_lookup = None;
-    if key.code == KeyCode::F(1) && key.modifiers.is_empty() {
-        return Some(vec![Effect::Msg(Box::new(Msg::Go(ViewId::Help)))]);
-    }
     if state.items.focus == Focus::Filter {
         return filter_key(state, key);
     }
