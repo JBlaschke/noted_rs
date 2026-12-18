@@ -2300,8 +2300,8 @@ schema rule, what an old binary does with the store, what a push sends) · besid
 After: WP-145
 * Owns: the files that the table above gives to WP-146: `noted-core/src/{item,limits}.rs`,
   `store/mod.rs` (the classifier of `required_schema` only), `merge/item.rs`, `ops/files.rs`
-  (new), the lines of `ops.rs` and `ops/labels.rs` named there, `noted-core/tests/{item_format,
-  files,merge_items,schema}.rs`, `noted-sync/src/engine.rs` (the lines that collect a push's
+  (new), the lines of `ops.rs` and `ops/labels.rs` named there, `noted-core/tests/item_format.rs`,
+  `files.rs`, `merge_items.rs` and `schema.rs`, `noted-sync/src/engine.rs` (the lines that collect a push's
   blobs only) and `noted-sync/tests/{files,schema,sync}.rs`; of `docs/DESIGN.md` only what tier H
   allows, listed in the report.
 * Do:
@@ -2372,9 +2372,8 @@ package: the first slot that frees · After: WP-135, WP-146
 person types, a file handed to a system program) · wave 4 · After: WP-140, WP-146
 * Owns: `noted-tui/src/views/item.rs` (the lines of the Resources panel for files), the lines of
   `app.rs`, `keymap.rs` and `worker.rs` that the table above names, `noted-tui/tests/files.rs`
-  (new) with its snapshots `item_files_*`; `crates/noted/src/{cli.rs,cmd/items.rs,cmd/doctor.rs,
-  cmd/archive.rs}`, `crates/noted/tests/files_commands.rs` (new); of `README.md` only the commands
-  block.
+  (new) with its snapshots `item_files_*`; `crates/noted/src/cli.rs`, `cmd/items.rs`, `cmd/doctor.rs` and `cmd/archive.rs`,
+  `crates/noted/tests/files_commands.rs` (new); of `README.md` only the commands block.
 * Do: `DESIGN.md` §5.7 "Resources in the TUI", §6, §9 "Resources", `ui-rework-1.md` §9.2 and §9.3.
   * **The TUI:** `f` asks for a path and then a title and sends `OpRequest::AttachFile` with the
     path as typed and the hash as drawn; the worker (`Job::AttachFile`) expands `~`, runs
