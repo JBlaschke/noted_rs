@@ -8,12 +8,12 @@ use crate::pages::{
     layout::{escape_nuls, lf},
     stages,
 };
-use crate::render::{MarkdownPage, RenderCtx, render_markdown};
+use crate::render::{MarkdownPage, RenderCtx};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect};
 use maud::{Html, html};
 use noted_core::{
-    Expect, Hash, Index, Item, ItemId, Kind, Store,
+    Expect, Hash, Index, Item, ItemId, Store,
     ops::{self, DeleteMode, OpError, Placement},
 };
 
@@ -24,56 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::app::AppState;
 use crate::auth::{CsrfForm, SignedIn};
+use crate::pages::item_edit::{WorkflowOptions, due_form, field_text};
 use crate::pages::layout::{self, PageError};
-
-/// The query of `GET /items/new`.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct NewQuery {
-    /// The id of the parent; absent or empty = a root item.
-    #[serde(default)]
-    pub parent: Option<String>,
-    /// `note` (default) or `todo`.
-    #[serde(default)]
-    pub kind: Option<String>,
-}
-
-/// The form of `POST /items` and `POST /items/{id}`.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ItemForm {
-    /// Preview the body without saving.
-    #[serde(default)]
-    pub intent: String,
-    /// Return an inline creation to its parent.
-    #[serde(default)]
-    pub child: bool,
-    /// Edit only: the hash of the item the form was made from.
-    #[serde(default)]
-    pub hash: Option<String>,
-    /// Create only: the id of the parent.
-    #[serde(default)]
-    pub parent: Option<String>,
-    /// Create only: `note` or `todo`.
-    #[serde(default)]
-    pub kind: Option<String>,
-    /// Create only, todos: the workflow slug.
-    #[serde(default)]
-    pub workflow: Option<String>,
-    /// The title.
-    #[serde(default)]
-    pub title: String,
-    /// The tags, separated by spaces or commas.
-    #[serde(default)]
-    pub tags: String,
-    /// Todos: the due date `YYYY-MM-DD`, or empty.
-    #[serde(default)]
-    pub due: String,
-    /// The Markdown body.
-    #[serde(default)]
-    pub body: String,
-    /// The textarea uses visible escapes for NUL and backslash.
-    #[serde(default)]
-    pub escaped_body: bool,
-}
 
 /// The form of `POST /items/{id}/move`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -297,20 +249,20 @@ fn resource_inputs(form: &ResourceForm) -> Html {
     }
 }
 
-fn id(raw: &str) -> Result<ItemId, PageError> {
+pub(super) fn id(raw: &str) -> Result<ItemId, PageError> {
     raw.parse().map_err(|_| PageError::NotFound)
 }
-fn load(store: &Store, id: ItemId) -> Result<(Item, Hash), PageError> {
+pub(super) fn load(store: &Store, id: ItemId) -> Result<(Item, Hash), PageError> {
     ops::load_item(store, &id).map_err(|e| match e {
         OpError::NotFound(_) => PageError::NotFound,
         e => e.into(),
     })
 }
-fn redirect(id: ItemId) -> Response {
+pub(super) fn redirect(id: ItemId) -> Response {
     Redirect::to(&format!("/items/{id}")).into_response()
 }
 
-fn unavailable(error: &PageError) -> bool {
+pub(super) fn unavailable(error: &PageError) -> bool {
     matches!(
         error,
         PageError::NotFound
@@ -321,7 +273,7 @@ fn unavailable(error: &PageError) -> bool {
             )
     )
 }
-fn page(
+pub(super) fn page(
     editor: bool,
     tab: layout::Tab,
     title: &str,
@@ -345,18 +297,18 @@ fn page(
     )
         .into_response()
 }
-struct Issue(StatusCode, String);
+pub(super) struct Issue(pub(super) StatusCode, pub(super) String);
 impl Issue {
-    fn invalid(msg: impl ToString) -> Self {
+    pub(super) fn invalid(msg: impl ToString) -> Self {
         Self(StatusCode::UNPROCESSABLE_ENTITY, msg.to_string())
     }
-    fn stale() -> Self {
+    pub(super) fn stale() -> Self {
         Self(
             StatusCode::CONFLICT,
             "This item or its tree changed since the page was loaded".into(),
         )
     }
-    fn op(e: OpError) -> Result<Self, PageError> {
+    pub(super) fn op(e: OpError) -> Result<Self, PageError> {
         if e.is_stale() {
             Ok(Self::stale())
         } else if matches!(
@@ -373,7 +325,7 @@ impl Issue {
         }
     }
 }
-fn expected(raw: &Option<String>, current: Hash) -> Result<Hash, Issue> {
+pub(super) fn expected(raw: &Option<String>, current: Hash) -> Result<Hash, Issue> {
     let submitted = raw
         .as_deref()
         .unwrap_or("")
@@ -385,7 +337,7 @@ fn expected(raw: &Option<String>, current: Hash) -> Result<Hash, Issue> {
         Err(Issue::stale())
     }
 }
-fn parent(raw: &str) -> Result<Option<ItemId>, Issue> {
+pub(super) fn parent(raw: &str) -> Result<Option<ItemId>, Issue> {
     if raw.is_empty() {
         Ok(None)
     } else {
@@ -452,7 +404,7 @@ fn parent_title<'a>(index: &'a Index, raw: &str) -> &'a str {
         .and_then(|id| index.get(&id))
         .map_or("Unavailable item", |entry| entry.title.as_str())
 }
-fn parent_select(index: &Index, selected: &str, exclude: Option<ItemId>) -> Html {
+pub(super) fn parent_select(index: &Index, selected: &str, exclude: Option<ItemId>) -> Html {
     let selected_id = selected.parse().ok();
     let mut pending: Vec<_> = index
         .roots()
@@ -782,424 +734,6 @@ pub(super) async fn render_item(
         .await
 }
 
-fn edit_values(item: &Item, hash: Hash) -> ItemForm {
-    let escaped_body = item.body.contains('\0');
-    ItemForm {
-        title: item.title.clone(),
-        body: if escaped_body {
-            escape_nuls(&item.body)
-        } else {
-            item.body.clone()
-        },
-        escaped_body,
-        tags: item.tags.join(", "),
-        due: item
-            .todo
-            .as_ref()
-            .and_then(|t| t.due)
-            .map(|d| d.to_string())
-            .unwrap_or_default(),
-        hash: Some(hash.to_string()),
-        ..Default::default()
-    }
-}
-fn draft_fields(form: &ItemForm, show_due: bool) -> Html {
-    html! {
-        label { "Title" input name="title" value=(&form.title) required; }
-        label { "Labels" input name="tags" value=(&form.tags); }
-        @if show_due || !form.due.is_empty() {
-            label { "Due date" input type="date" name="due" value=(&form.due); }
-            @if !form.due.is_empty() && form.due.parse::<jiff::civil::Date>().is_err() { p.errors { "Submitted date: " (&form.due) } }
-        }
-        @if form.escaped_body || form.body.contains('\0') { input type="hidden" name="escaped_body" value="true"; span { (r"Use \0 for NUL and \\ for a backslash.") } }
-    }
-}
-
-fn field_text(value: &str, escaped: bool) -> (String, bool) {
-    if escaped {
-        (value.replace('\0', r"\0"), true)
-    } else if value.contains('\0') {
-        (escape_nuls(value), true)
-    } else {
-        (value.to_owned(), false)
-    }
-}
-
-struct WorkflowOptions {
-    templates: Vec<(String, noted_core::Workflow)>,
-    config: noted_core::config::StoreConfig,
-}
-impl WorkflowOptions {
-    fn load(store: &Store) -> Result<Self, PageError> {
-        Ok(Self {
-            templates: ops::list_workflows(store)?,
-            config: store.config()?,
-        })
-    }
-    fn select(&self, selected: Option<&str>) -> Html {
-        let value = selected.unwrap_or("");
-        let default_slug = self.config.todo.default_workflow.as_str();
-        let default = self
-            .templates
-            .iter()
-            .find(|(slug, _)| slug == default_slug)
-            .map_or(default_slug, |(_, w)| w.name.as_str());
-        html! { label { "Workflow" select name="workflow" { option value="" selected[value.is_empty()] { "Default (" (default) ")" }
-            @for (slug,w) in &self.templates { option value=(slug) selected[slug==value] { (&w.name) } }
-            @if !value.is_empty() && !self.templates.iter().any(|(slug,_)|slug==value) { option value=(value) selected { (value) } }
-        } } }
-    }
-}
-fn editor(
-    form: &ItemForm,
-    current: Option<(&Item, Hash)>,
-    user: &SignedIn,
-    index: &Index,
-    workflows: Option<&WorkflowOptions>,
-    issue: Option<&Issue>,
-) -> Html {
-    let target = current.map_or_else(|| "/items".into(), |(i, _)| format!("/items/{}", i.id));
-    let kind = form.kind.as_deref().unwrap_or("note");
-    let parent = form.parent.as_deref().unwrap_or("");
-    let cancel = current
-        .map(|(i, _)| i.id)
-        .or_else(|| parent.parse().ok())
-        .map_or_else(|| "/tree".to_string(), |id| format!("/items/{id}"));
-    let todo = current.map_or(kind == "todo", |(i, _)| i.kind == Kind::Todo);
-    let version = current.map(|(_, hash)| {
-        if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) {
-            hash.to_string()
-        } else {
-            form.hash.clone().unwrap_or_default()
-        }
-    });
-    html! {
-        @if let Some(issue) = issue {
-            p role="alert" { (&issue.1) }
-            @if issue.0 == StatusCode::CONFLICT && let Some((item, _)) = current {
-                (current_version(item, html! {}))
-                h2 { "Submitted draft" }
-            }
-        }
-        form.item-editor.card data-draft data-unsaved[issue.is_some() || !form.intent.is_empty()] action=(target) method="post" {
-            (layout::csrf_field(user))
-            @if let Some(version) = version { (layout::version_field(&version, None)) }
-            @else {
-                label { "Kind" select name="kind" {
-                    @for (value,label) in [("note", "Note"), ("todo", "Todo")] { option selected[kind == value] value=(value) { (label) } }
-                    @if !matches!(kind, "note" | "todo") { option selected value=(kind) { (kind) } }
-                } }
-                label { "Parent" (parent_select(index, parent, None)) }
-                @if let Some(options) = workflows && (kind == "todo" || form.workflow.as_deref().is_some_and(|v| !v.is_empty())) { (options.select(form.workflow.as_deref())) }
-
-                @if form.child { input type="hidden" name="child" value="true"; }
-            }
-            (draft_fields(form, todo))
-            (layout::editor_field(&layout::EditorField { name:"body", label:"Markdown body", value:&field_text(&form.body,form.escaped_body).0, rows:16, preview:true, item:current.map(|(i,_)| &i.id) }))
-            div.editor-buttons {
-                button type="submit" { @if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) { "Apply to current version" } @else { "Save" } }
-                @if current.is_none() { button.secondary data-kind-options type="submit" name="intent" value="configure" formnovalidate { "Update kind options" } }
-                span.editor-secondary { button.secondary type="submit" name="intent" value="preview" formnovalidate { "Preview" }
-                a.btn.secondary data-cancel href=(cancel) { "Cancel" }
-                }
-            }
-        }
-        @if form.intent == "preview" && let Ok(body) = submitted_body(form) { section.card.markdown { h2 { "Preview" }
-            (Html::from_already_escaped(render_markdown(&body, &RenderCtx{budget:&std::cell::RefCell::new(crate::render::page_budget()),index,resources:current.map_or(&[],|(item,_)|item.resources.as_slice())})))
-        } }
-    }
-}
-/// Display a new item form.
-pub async fn new_form(
-    State(state): State<AppState>,
-    user: SignedIn,
-    Query(q): Query<NewQuery>,
-) -> Result<Response, PageError> {
-    let index = state.index().await?;
-    let workflows = state.blocking(|s, _| WorkflowOptions::load(s)).await?;
-    let form = ItemForm {
-        parent: q.parent,
-        kind: q.kind,
-        ..Default::default()
-    };
-    Ok(page(
-        true,
-        layout::Tab::Add,
-        "New item",
-        &user,
-        state.dashboard(),
-        StatusCode::OK,
-        editor(&form, None, &user, &index, Some(&workflows), None),
-    ))
-}
-/// Display the edit form for the current version.
-pub async fn edit_form(
-    State(state): State<AppState>,
-    user: SignedIn,
-    Path(raw): Path<String>,
-) -> Result<Response, PageError> {
-    let id = id(&raw)?;
-    let (item, hash) = state.blocking(move |s, _| load(s, id)).await?;
-    Ok(page(
-        true,
-        layout::Tab::Items,
-        "Edit item",
-        &user,
-        state.dashboard(),
-        StatusCode::OK,
-        editor(
-            &edit_values(&item, hash),
-            Some((&item, hash)),
-            &user,
-            &*state.index().await?,
-            None,
-            None,
-        ),
-    ))
-}
-fn tags(s: &str) -> Vec<String> {
-    s.split(|c: char| c == ',' || c.is_whitespace())
-        .filter(|t| !t.is_empty())
-        .map(String::from)
-        .collect()
-}
-fn submitted_body(form: &ItemForm) -> Result<String, Issue> {
-    layout::submitted_text(&form.body, form.escaped_body).map_err(Issue::invalid)
-}
-fn parse_due(raw: &str) -> Result<jiff::civil::Date, Issue> {
-    raw.parse()
-        .map_err(|_| Issue::invalid(format!("due date: {raw} is not a date (use YYYY-MM-DD)")))
-}
-
-fn due_form(user: &SignedIn, id: ItemId, version: &str, due: &str, issue: Option<&Issue>) -> Html {
-    html! {
-        form method="post" action={"/items/" (id)} data-unsaved[issue.is_some()] {
-            (layout::csrf_field(user)) (layout::version_field(version, None))
-            input type="hidden" name="intent" value="due";
-            label { "Due date" input type="date" name="due" value=(due); }
-            @if !due.is_empty() && parse_due(due).is_err() { p.errors { "Submitted date: " (due) } }
-            button { @if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) { "Apply to current version" } @else { "Save" } }
-            a.btn.secondary href={"/items/" (id)} { "Cancel" }
-        }
-    }
-}
-fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
-    if form.kind.as_deref().unwrap_or("note") == "note"
-        && (!form.due.is_empty() || form.workflow.as_deref().is_some_and(|s| !s.is_empty()))
-    {
-        return Err(Issue::invalid("only a todo has a due date or workflow"));
-    }
-    Ok(ops::NewItem {
-        title: form.title.clone(),
-        tags: tags(&form.tags),
-        body: submitted_body(form)?,
-        kind: match form.kind.as_deref().unwrap_or("note") {
-            "note" => Kind::Note,
-            "todo" => Kind::Todo,
-            _ => return Err(Issue::invalid("invalid kind")),
-        },
-        place: Placement::Last(parent(form.parent.as_deref().unwrap_or(""))?),
-        workflow: form.workflow.clone().filter(|s| !s.is_empty()),
-        due: if form.due.is_empty() {
-            None
-        } else {
-            Some(parse_due(&form.due)?)
-        },
-    })
-}
-/// Create an item and redirect to its page.
-pub async fn create(
-    State(state): State<AppState>,
-    user: SignedIn,
-    CsrfForm(form): CsrfForm<ItemForm>,
-) -> Result<Response, PageError> {
-    let dashboard = state.dashboard();
-    state
-        .blocking(move |s, index| {
-            if matches!(form.intent.as_str(), "preview" | "configure") {
-                let issue = submitted_body(&form).err();
-                return Ok(page(
-                    true,
-                    layout::Tab::Add,
-                    "New item",
-                    &user,
-                    dashboard,
-                    issue.as_ref().map_or(StatusCode::OK, |i| i.0),
-                    editor(
-                        &form,
-                        None,
-                        &user,
-                        index,
-                        Some(&WorkflowOptions::load(s)?),
-                        issue.as_ref(),
-                    ),
-                ));
-            }
-            let issue = match new_item(&form) {
-                Ok(new) => match ops::create_item(s, index, new, &user.actor) {
-                    Ok((id, _)) => {
-                        return Ok(redirect(if form.child {
-                            form.parent
-                                .as_deref()
-                                .and_then(|p| p.parse().ok())
-                                .unwrap_or(id)
-                        } else {
-                            id
-                        }));
-                    }
-                    Err(e) => Issue::op(e)?,
-                },
-                Err(e) => e,
-            };
-            Ok(page(
-                true,
-                layout::Tab::Add,
-                "New item",
-                &user,
-                dashboard,
-                issue.0,
-                editor(
-                    &form,
-                    None,
-                    &user,
-                    index,
-                    Some(&WorkflowOptions::load(s)?),
-                    Some(&issue),
-                ),
-            ))
-        })
-        .await
-}
-fn patch(form: &ItemForm, item: &Item) -> Result<ops::ItemPatch, Issue> {
-    if form.intent == "due" {
-        if item.todo.is_none() {
-            return Err(Issue::invalid("only a todo has a due date"));
-        }
-        let date = if form.due.is_empty() {
-            None
-        } else {
-            Some(parse_due(&form.due)?)
-        };
-        return Ok(ops::ItemPatch {
-            due: Some(date),
-            ..Default::default()
-        });
-    }
-    let body = submitted_body(form)?;
-    Ok(ops::ItemPatch {
-        title: Some(form.title.clone()),
-        tags: (form.tags != item.tags.join(", ")).then(|| tags(&form.tags)),
-        body: (lf(&item.body) != body).then_some(body),
-        due: if form.due.is_empty() {
-            (item.kind == Kind::Todo).then_some(None)
-        } else {
-            Some(Some(parse_due(&form.due)?))
-        },
-    })
-}
-fn save_edit(
-    s: &Store,
-    index: &Index,
-    id: ItemId,
-    form: &ItemForm,
-    user: &SignedIn,
-    dashboard: layout::Dashboard,
-) -> Result<Response, PageError> {
-    let (item, hash) = load(s, id)?;
-    if form.intent == "preview" {
-        let issue = submitted_body(form).err();
-        return Ok(page(
-            true,
-            layout::Tab::Items,
-            "Edit item",
-            user,
-            dashboard,
-            issue.as_ref().map_or(StatusCode::OK, |i| i.0),
-            editor(form, Some((&item, hash)), user, index, None, issue.as_ref()),
-        ));
-    }
-    let attribute_draft;
-    let form = if form.intent == "attributes" {
-        attribute_draft = ItemForm {
-            tags: form.tags.clone(),
-            due: form.due.clone(),
-            hash: form.hash.clone(),
-            ..edit_values(&item, hash)
-        };
-        &attribute_draft
-    } else {
-        form
-    };
-    let issue = match expected(&form.hash, hash).and_then(|h| Ok((h, patch(form, &item)?))) {
-        Ok((hash, patch)) => {
-            match ops::update_item(s, &id, patch, Expect::Hash(hash), &user.actor) {
-                Ok(_) => return Ok(redirect(id)),
-                Err(e) => Issue::op(e)?,
-            }
-        }
-        Err(e) => e,
-    };
-    let (item, hash) = load(s, id)?;
-    if form.intent == "due" {
-        let version = if issue.0 == StatusCode::CONFLICT {
-            hash.to_string()
-        } else {
-            form.hash.clone().unwrap_or_default()
-        };
-        return Ok(page(
-            false,
-            layout::Tab::Items,
-            &item.title,
-            user,
-            dashboard,
-            issue.0,
-            html! {
-                p.errors role="alert" { (&issue.1) }
-                @if issue.0 == StatusCode::CONFLICT { (current_version(&item, html! {})) }
-                (due_form(user,id,&version,&form.due,Some(&issue)))
-            },
-        ));
-    }
-    Ok(page(
-        true,
-        layout::Tab::Items,
-        "Edit item",
-        user,
-        dashboard,
-        issue.0,
-        editor(form, Some((&item, hash)), user, index, None, Some(&issue)),
-    ))
-}
-
-/// Save an edit with its original version precondition.
-pub async fn update(
-    State(state): State<AppState>,
-    user: SignedIn,
-    Path(raw): Path<String>,
-    CsrfForm(form): CsrfForm<ItemForm>,
-) -> Result<Response, PageError> {
-    let id = id(&raw)?;
-    let dashboard = state.dashboard();
-    state
-        .blocking(move |s, index| {
-            match save_edit(s,index, id, &form, &user, dashboard.clone()) {
-                Err(e) if unavailable(&e) && form.hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) => {
-                    Ok(page(false, layout::Tab::Items, "Edit item", &user, dashboard, StatusCode::CONFLICT, html! {
-                        p role="alert" { "This item no longer exists or cannot be read. Copy your draft below to recover it." }
-                        a.btn.secondary href="/tree" { "Back to tree" }
-                        fieldset { legend { "Submitted draft" }
-                            input type="hidden" name="hash" value=[form.hash.as_deref()];
-                            (draft_fields(&form, true))
-                            label { "Markdown body" textarea readonly name="body" rows="16" { "\n" (field_text(&form.body,form.escaped_body).0) } }
-                        }
-                    }))
-                }
-                result => result,
-            }
-        })
-        .await
-}
-
 fn placement(index: &Index, item: &Item, form: &MoveForm) -> Result<Placement, Issue> {
     match form.action.as_str() {
         "to" => Ok(Placement::Last(parent(&form.parent)?)),
@@ -1225,7 +759,7 @@ fn placement(index: &Index, item: &Item, form: &MoveForm) -> Result<Placement, I
         _ => Err(Issue::invalid("invalid move action")),
     }
 }
-fn current_version(item: &Item, attributes: Html) -> Html {
+pub(super) fn current_version(item: &Item, attributes: Html) -> Html {
     html! {
         section.card {
             h2 { "Current version" }

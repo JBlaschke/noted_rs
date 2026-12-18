@@ -15,7 +15,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::ServerConfig;
 use crate::pages::{
-    blobs, board, item, items, labels, login, preview, search, stages, sync, todos, tree, workflows,
+    blobs, board, item, item_edit, items, labels, login, preview, search, stages, sync, todos,
+    tree, workflows,
 };
 use crate::{ServeConfig, api, assets, events};
 
@@ -394,11 +395,11 @@ fn page_routes(has_remote: bool) -> Router<AppState> {
         .route("/items/{id}/advance", post(stages::advance))
         .route("/tree", get(tree::tree))
         .route("/tree/{id}", get(tree::subtree))
-        .route("/items", get(items::list).post(item::create))
-        .route("/items/new", get(item::new_form))
+        .route("/items", get(items::list).post(item_edit::create))
+        .route("/items/new", get(item_edit::new_form))
         .route("/items/{id}/peek", get(items::peek))
-        .route("/items/{id}", get(item::show).post(item::update))
-        .route("/items/{id}/edit", get(item::edit_form))
+        .route("/items/{id}", get(item::show).post(item_edit::update))
+        .route("/items/{id}/edit", get(item_edit::edit_form))
         .route("/items/{id}/move", post(item::move_item))
         .route("/items/{id}/delete", post(item::delete))
         .route("/items/{id}/resources", post(item::add_resource))
