@@ -355,7 +355,7 @@ op* (`edit_resource`, `attach_file`, `seal_file`, `import_file` and the pure `cl
 and `media_type_for` of §5.4 "Resources (v1.3)"), *file formats untouched* (the key `file` of
 §4.2, with its rule in §4.7) and *no dependency change* (the feature `multipart` of `axum`, which
 adds `multer` to `Cargo.lock`, nothing else) and *§4.7 is not edited* (the bullets "File resources"
-in §4.7 are written by D44's own package and no other line of it changes). They are lifted for these packages and these items
+in §4.7 are written by WP-144 and no other line of it changes). They are lifted for these packages and these items
 only: (1) `Resource::file`, `Item::needs_schema_2` and the byte classifier of
 `store::required_schema`, the merge of `file` (`merge/item.rs`) and the blobs that a push
 collects (`noted-sync`, §5.5); (2) the module `ops/files.rs`, which `ops.rs` declares and
