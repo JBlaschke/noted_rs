@@ -130,7 +130,7 @@ async fn start(name: &str, dir: tempfile::TempDir, store: Store) -> Running {
 }
 
 /// Notes made for the input matrix of the CSP checks: one per cell (`take('csp')` in `browser.mjs`, once for
-/// each `csp-input.*` check that runs). A whole run of 616 checks takes 555 of them (measured; `browser.mjs`
+/// each `csp-input.*` check that runs). A whole run of 728 checks takes 683 of them (measured; `browser.mjs`
 /// prints the count at the end as `NOTE pool notes used`). When they run out, every later cell fails with
 /// "the pool of notes that browser.rs made on csp is used up … raise the note count of that server in browser.rs"; raise this
 /// number when the matrix grows.

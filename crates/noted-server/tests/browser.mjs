@@ -4023,7 +4023,7 @@ async function pendingRun(t, cell, name) {
 
 // The cells of one family for one variant; the macOS-only keys run in the first variant (1280 px, mouse) only, as the
 // `vim-normal-keys.mac.*` cells do.
-async function runPendingFamily(family, cells, skipReason) {
+async function runPendingFamily(family, group, cells, skipReason) {
   for (const [width, touch] of vimVariants) {
     const suffix = suffixOf(width, touch);
     let tab = null;
@@ -4037,7 +4037,7 @@ async function runPendingFamily(family, cells, skipReason) {
       }
     } finally { await tab?.close(); }
   }
-  if (process.platform !== 'darwin' && cells.some(c => MAC_ONLY_KEYS.has(c.key))) skipLine(`vim-pending.${family}.*.ctrl-d, ctrl-o`, `vim-pending.${family}.`, skipReason);
+  if (process.platform !== 'darwin' && cells.some(c => MAC_ONLY_KEYS.has(c.key))) skipLine(`vim-pending.${family}.* with ctrl-d or ctrl-o (${group})`, `vim-pending.${family}.`, skipReason);
 }
 const MAC_REASON = 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' + process.platform;
 
@@ -4046,14 +4046,14 @@ const MAC_REASON = 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' +
   const cells = [];
   for (const cmd of ['r', 'f', 'F', 't', 'T']) for (const key of ['backspace', 'delete', 'ctrl-d', 'ctrl-o']) cells.push({label: `${cmd}.${key}`, key, cmd, to: 'gg0llll', start: 4, follow: 'x'});
   for (const cmd of ['f', 'F', 't', 'T']) cells.push({label: `${cmd}.enter`, key: 'enter', cmd, to: 'gg0llll', start: 4, follow: 'x'});
-  await runPendingFamily('literal', cells, MAC_REASON);
+  await runPendingFamily('literal', 'character awaited', cells, MAC_REASON);
 }
 
 // ---- B. Visual r: v over two characters ("tw", offsets 4 and 5) and V over the first line
 {
   const cells = [];
   for (const [mode, cmd] of [['v', 'vlr'], ['V', 'Vr']]) for (const key of ['backspace', 'delete', 'ctrl-d', 'ctrl-o']) cells.push({label: `visual-r.${mode}.${key}`, key, cmd, to: 'gg0llll', start: 4, visual: true});
-  await runPendingFamily('literal', cells, MAC_REASON);
+  await runPendingFamily('literal', 'visual r', cells, MAC_REASON);
 }
 
 // ---- C. an operator is pending: forty lines, the caret on line 15, column 4
@@ -4064,7 +4064,7 @@ const MAC_REASON = 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' +
   for (const key of ['enter', 'ctrl-f', 'ctrl-u', 'ctrl-o', 'ctrl-b', 'ctrl-e', 'ctrl-y']) cells.push(op('d', 'd', key));
   for (const key of ['delete', 'ctrl-d']) { cells.push(op('count-2-d', '2d', key)); cells.push(op('d-count-2', 'd2', key)); }
   cells.push(op('register-a-d', '"ad', 'delete'));
-  await runPendingFamily('operator', cells, MAC_REASON);
+  await runPendingFamily('operator', 'operator pending', cells, MAC_REASON);
 }
 
 // ---- D. what must stay: the motions keep their meaning, and a count alone is not half-typed
@@ -4076,7 +4076,7 @@ const MAC_REASON = 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' +
     {label: '3.delete-is-3x', key: 'delete', cmd: '3', to: 'gg0llll', start: 4, want: 'one  three\nfour five six\nseven eight nine', caret: 4, follow: 'u'},
     {label: '3d.backspace-is-3dh', key: 'backspace', cmd: '3d', to: 'gg0llll', start: 4, want: 'otwo three\nfour five six\nseven eight nine', caret: 1, follow: 'u'},
   ];
-  await runPendingFamily('kept', cells, MAC_REASON);
+  await runPendingFamily('kept', 'kept', cells, MAC_REASON);
 }
 
 // ---- E. a composition over a block selection (Ctrl-V, then j and l: two lines, two columns)
