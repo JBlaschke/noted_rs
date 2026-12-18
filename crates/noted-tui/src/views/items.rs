@@ -154,7 +154,6 @@ pub fn show(state: &mut State, via: Via) -> Vec<Effect> {
         }
         Via::Todos => {
             state.items.focus = Focus::List;
-            state.items.selected = None;
             refilter(state, ItemFilter::preset(Preset::OpenTodos), true)
         }
         Via::Filter => {
@@ -672,6 +671,7 @@ fn is_plain(key: KeyEvent) -> bool {
 }
 
 fn key_pressed(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
+    state.items.status_lookup = None;
     if key.code == KeyCode::F(1) && key.modifiers.is_empty() {
         return Some(vec![Effect::Msg(Box::new(Msg::Go(ViewId::Help)))]);
     }
@@ -1264,12 +1264,17 @@ fn draw_line(state: &State, listing: &Listing, frame: &mut Frame, area: Rect) {
         );
         frame.render_widget(Paragraph::new(hint).style(theme.dim()), input);
     }
+    if !typing(state) {
+        let text = theme.truncate(line.value(), usize::from(input.width));
+        frame.render_widget(Paragraph::new(text), input);
+        return;
+    }
     let scroll = line.visual_scroll(usize::from(input.width.saturating_sub(1)));
     frame.render_widget(
         Paragraph::new(line.value()).scroll((0, u16::try_from(scroll).unwrap_or(u16::MAX))),
         input,
     );
-    if typing(state) && state.prompt.is_none() {
+    if state.prompt.is_none() {
         let column = line.visual_cursor().saturating_sub(scroll);
         let column = u16::try_from(column).unwrap_or(u16::MAX);
         frame.set_cursor_position((input.x + column.min(input.width.saturating_sub(1)), input.y));
@@ -1540,11 +1545,18 @@ fn columns(state: &State, rows: &[Visible], width: usize) -> Columns {
     }
     columns.progress = true;
     used += GAP + progress_width();
-    if used + GAP + DUE_WIDTH > room {
-        return columns;
+    // A column that no row fills is not drawn.
+    let dated = rows
+        .iter()
+        .filter_map(|row| state.shared.index.get(&row.id))
+        .any(|e| e.todo.as_ref().is_some_and(|todo| todo.due.is_some()));
+    if dated {
+        if used + GAP + DUE_WIDTH > room {
+            return columns;
+        }
+        columns.due = true;
+        used += GAP + DUE_WIDTH;
     }
-    columns.due = true;
-    used += GAP + DUE_WIDTH;
     if used + GAP + STATE_WIDTH > room {
         return columns;
     }

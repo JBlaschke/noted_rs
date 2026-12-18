@@ -1,0 +1,16 @@
+---
+source: crates/noted-tui/tests/todos.rs
+expression: "render_to_string(&s, 112, 12)"
+---
+ ╭ Items 1 ───────────────────────────────────────╮╭ Onboard new user: G. Hopper ─────────────────────────────╮
+ │ / kind:todo state:blocked sort:due     1 of 12 ││ ● Request Okta PAM OPA                                   │
+ │ ›   ⊘ Onboard new user: G. Hopper ▰▰▱▱▱ 2/4 o… ││ ● Provision Slurm account                                │
+ │                                                ││ ⊘ Set storage quota                                      │
+ │                                                ││ ○ Send welcome mail                                      │
+ │                                                ││                                                          │
+ │   └ Stage: Set storage quota                   ││ Second account for the compiler group.                   │
+ │   └ Due: -                                     ││                                                          │
+ │   └ Labels: onboarding                         ││                                                          │
+ ╰────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
+ a add · t todo · T child todo · e edit · space tick · : commands · ? help
+ noted  Cluster notes  Items · kind:todo state:blocked sort:due
