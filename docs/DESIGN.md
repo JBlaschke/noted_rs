@@ -5742,7 +5742,9 @@ as a form post without JavaScript.
     `defaultChecked`, `defaultSelected`), this editor's text and every other field of the form
     alike; so a title typed elsewhere in the form, or a 409 page that shows typed text, makes
     `:q` refuse. With vim on, `Esc` stays in the editor and never reaches the page. With vim on
-    or off, `Ctrl-S` and `⌘-S` save the form.
+    or off, `Ctrl-S` and `⌘-S` save the form, except while the focus is in vim's command line,
+    its search prompt or the editor's `⌘-F` field: there the key goes to that field and does
+    not save (the same on the base; WP-120).
     * **Vim outside Insert mode.** A composition (an IME, or a soft keyboard that composes) that
       starts with vim on and outside Insert mode puts the editor in Insert mode first and then
       runs as in Insert mode: over a Visual selection as `c` does (as `R` does over whole lines
@@ -5778,17 +5780,45 @@ as a form post without JavaScript.
       (CodeMirror's keymaps share one key handler, which stands where the first of them does, so
       its default keymap used to run first). Measured on macOS in Normal and Visual mode, these
       are vim's: `Enter` (`<CR>`, the line below at its first non-blank character; `+` in Visual
-      mode), `Backspace` (`<BS>`, one character back), `Delete` (`<Del>`, `x`), and `Ctrl-A`,
+      mode), `Backspace` (`<BS>`, one character back), `Delete` (`<Del>`, `x`; with an operator
+      pending it cancels the operator, below), and `Ctrl-A`,
       `Ctrl-B`, `Ctrl-D`, `Ctrl-E`, `Ctrl-F`, `Ctrl-N`, `Ctrl-O`, `Ctrl-P`, `Ctrl-R`, `Ctrl-U`,
       `Ctrl-V` and `Ctrl-Y`, so that `Ctrl-D` scrolls half a page where the editor deleted a
       character, `Ctrl-O` jumps back where it split the line, and `Ctrl-V` starts block Visual
-      mode. A soft keyboard's Enter, which arrives as the text "\n", is the same `<CR>`. A named
-      or control key that ends a half-typed command (`d` then `Enter`) cancels it and does
-      nothing else. These keys keep the editor's meaning because vim does not bind them
-      outside Insert mode: `Ctrl-H`, `Ctrl-K` and `Ctrl-T` still edit the text (deleting a
+      mode. A soft keyboard's Enter, which arrives as the text "\n", is the same `<CR>`.
+      A key of this list that arrives while a command is half-typed does not edit, in two
+      states. While a command waits for a character (`r`, `f`, `F`, `t`, `T`, and `r` in every
+      Visual mode) the key cancels the command and does nothing else: no text changes, nothing
+      stays pending (the next `x` deletes one character) and the mode is the one before the
+      command; a Visual selection stays selected, and `Esc` then leaves Visual mode as it
+      does without a pending command. `r` then `Enter` is not vim's `r<CR>`; it cancels. While
+      an operator is pending (`d`, `c`, `y`, `<`, `>`, `g~`, `gu`, `gU`, with or without a
+      count or a register: `2d`, `d2`, `"ad`) the three keys that are motions in vim keep that
+      meaning, `Backspace` is `h`, `Ctrl-N` is `j` and `Ctrl-P` is `k` (`d` then `Backspace` is
+      `dh`), and every other key of the list (`Enter`, `Delete`, `Ctrl-A`, `Ctrl-B`, `Ctrl-D`,
+      `Ctrl-E`, `Ctrl-F`, `Ctrl-O`, `Ctrl-R`, `Ctrl-U`, `Ctrl-V`, `Ctrl-Y`) cancels the
+      operator and does nothing else, so `d` then `Delete`, `d` then `Ctrl-D` and `c` then
+      `Ctrl-D` delete nothing. A count alone is not half-typed: `3` then `Delete` is `3x` and
+      `3` then `Ctrl-D` scrolls. A command that is only part-typed in another way (`g`, `z`, `"`)
+      is cancelled by such a key, which then does nothing else. These keys keep the editor's
+      meaning because vim does not bind them outside Insert mode: `Ctrl-H`, `Ctrl-K` and `Ctrl-T` still edit the text (deleting a
       character, deleting to the end of the line, transposing), `Tab`, every key with `Alt` or `⌘`
       (`⌘-Z`, `⌘-F`, the `Alt`-arrows), and `Ctrl-S` and `⌘-S`, which save. Outside Insert mode
-      `Ctrl-W` does nothing. In Insert mode and with vim off no key changed.
+      `Ctrl-W` does nothing. In Insert mode and with vim off no key changed, with one
+      exception: `Ctrl-W` over a selection (also with vim off) is removed by the editor itself
+      (`killSelection`) as `Backspace` removes it, so a selection over several lines never
+      reaches the page's policy; the text that is left is the same as before.
+      Not every key that edits is covered: outside Insert mode these still edit, because vim
+      does not bind them or the package does not take them: `Ctrl-H`, `Ctrl-K`, `Ctrl-T`,
+      `⌘-Enter`, `Alt-Backspace`, `⌘-Backspace`, `Alt-Up` and `Alt-Down` (moving lines), and a
+      soft keyboard's Backspace and Delete over a Visual selection, which remove the selection.
+      Known residuals, accepted for this version and left to WP-120: with vim off a bare `Tab`,
+      `Shift-Tab` and `Ctrl-W` act on the text as before (`insertTab`, `insertBacktab`,
+      `deleteToMark`); in Visual-block mode `c`, `I`, `d` and a cut act on one line only; `r` or
+      `f` followed by a composition is not read as vim reads it; an image pasted over a Visual
+      selection is not handled as a paste of text. The list of keys was measured with emulated input in Chromium
+      (hardware key events and the soft-keyboard events of the browser's test interface), not
+      with a physical keyboard, a real input method or a real dead-key layout.
       A dead key (a keydown with the key `Dead` before the composition) is a key: it does not
       put the editor in Insert mode, and the package reads the composed character as it did
       before (so `^`, `~` and the backtick act as commands, and `ê` is read by the package as
