@@ -330,12 +330,12 @@ These were given as known. They were not investigated again.
 
 | issue | class | why |
 |---|---|---|
-| A browser Save of an unchanged form rewrites the file and moves `updated` | Low | No content is lost; one extra version and a sync round trip. Matches no "nothing written" promise of §10.3 that I found tested. |
-| On a full disk the Save answers a 500 page; the typed text survives only through Back | Medium | Recoverable but a wrong state against §10.3's "a failed save keeps the typed text" spirit; only 409/422 re-render the form (AGENTS "Server pages"). |
+| A browser Save of an unchanged form rewrites the file and moves `updated` | Low | No content is lost. The cost is one extra version, a moved `updated` and one sync transfer. DESIGN promises "writes nothing" for a byte-identical whole-file save (§5.4, and line ~730) and for the TUI editor ("saving text that equals the stored text writes nothing", §9). I found no such sentence for a browser form Save; if one is wanted, it belongs in §10. |
+| On a full disk the Save answers a 500 page; the typed text survives only through Back | Low | Nothing stored is lost or changed. Only 409 and 422 render the form again with the typed text (AGENTS "Server pages"), and an I/O error is a `PageError` by that rule. The typed text is at risk only if the user leaves the page some other way than Back. |
 | `ops::move_card` refuses a stale move independently of the page | Correct (not a defect) | It is the one mutation path checking the observed index, `seq` and `config` hash (e10 confirmed refusals under interleaved moves). |
 | CONF-7 deferred | Not ours | Out of WP-119's scope by assignment. |
 | Times are whole seconds, so two writes in one second can have the same bytes and hash | Low | An `Expect::Hash` check cannot tell the two apart, but they are byte-identical, so nothing written is lost; an ABA within one second is the residual risk. |
-| Q10: the upgrade rule is not fenced | Medium (accepted) | §4.7 says so plainly; M9D-2 and M9D-3 are the concrete consequences found; the README procedure (WP-122) is the mitigation. |
+| Q10: the upgrade rule is not fenced | Accepted risk (documented) | D37 and §4.7 state it plainly. M9D-2 and M9D-3 are the concrete consequences this review found. The mitigation is the README procedure (WP-122). |
 
 ## Not reviewed
 
