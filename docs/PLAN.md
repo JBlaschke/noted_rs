@@ -1845,17 +1845,18 @@ browser suite green again, the other pages and the README).
 |---|---|
 | `noted-server/src/{lib,app,assets}.rs` | WP-131 alone |
 | `pages/layout.rs`, `assets/css/base.css`, `js/ui.js` | WP-131; then only WP-137 (the `editor_field` tabs, UI3-4) and WP-143 (what the shots of the last wave show) |
-| `pages/item.rs` (1,692 lines), `tests/tree_items.rs` (1,516 lines) | WP-131 splits each by a pure move (no line of behaviour changes; the tests into `items_tree.rs`, `item_page.rs` and `item_edit.rs`, by the page each case draws, with `copy` and `document` shared through `tests/dashboard_forms/`) → WP-135 (`item.rs`, `item_page.rs`) |
-| `pages/item_edit.rs`, `tests/item_edit.rs` | WP-131 (receives the edit, create and save code and its cases) → WP-137 |
+| `pages/item.rs` (1,692 lines), `tests/tree_items.rs` (1,516 lines) | WP-131 splits each by a pure move (no line of behaviour changes; the tests into `items_tree.rs`, `item_page.rs` and `item_edit.rs`, by the page each case draws, with `copy` and `document` shared through `tests/dashboard_forms/`; `save_edit` moves **whole**, with its `intent=due` and `intent=attributes` branches and the redraw they use, so `item.rs` keeps no write of the edit form) → WP-135 (`item.rs`, `item_page.rs`) |
+| `pages/item_edit.rs`, `tests/item_edit.rs` | WP-131 (receives the edit, create and save code and its cases, a pure move) → **WP-135 in wave 2, only** the lines of the `intent=due` and `intent=attributes` branches of `save_edit`, the redraw they use (the item page with that row's panel open) and their cases → WP-137 (the files) |
 | `pages/{stages,graph}.rs`, `css/{item,stages}.css`, `js/item.js` | WP-133 (`graph.rs`, `dag.rs`) → WP-135 → WP-138 (one line of `item.js`: the name of the live region) |
 | `pages/board.rs`, `css/board.css`, `js/board.js`, `tests/board.rs` | WP-134 |
 | `pages/{tree,todos,search,items}.rs`, `css/{tree,items}.css`, `js/items.js`, `tests/{items_tree,todos,search}.rs` | WP-138 |
 | `pages/workflows.rs`, `css/workflows.css`, `js/dag.js`, `tests/workflows.rs` | WP-139 |
 | `css/editor.css`, `editor-glue.js`, `pages/preview.rs`, `tests/preview.rs` | WP-137 |
-| `pages/{labels,sync,login,blobs}.rs`, `css/{pages,labels}.css`, `tests/{labels,sync_page}.rs` | WP-143 |
+| `pages/{labels,sync,login,blobs}.rs`, `css/{pages,labels}.css`, `tests/{labels,sync_page}.rs` | WP-135 in wave 2, only in `labels.rs` the lines of `LabelsForm` and `set_labels` (the fields `label`, `was`, `new`; the 409 and 422 page with the Labels panel open) and in `tests/labels.rs` the cases of `POST /items/{id}/labels` → WP-143 |
 | `tests/browser.mjs`, `tests/shots.mjs`, `tests/browser.rs` | WP-142 alone; others only report which cells they expect to change |
 | `tests/{frame,server_security}.rs` | WP-131 (the navigation, the new routes) → WP-138 (the lines that request `/tree`, `/todos` or `/search`) → WP-142 (the cross-page lines of the browser suite) |
-| `tests/{stages,board,labels,sync_page}.rs` | their page's WP (WP-135, WP-134, WP-143, WP-143); WP-138 only the lines that request `/tree`, `/todos` or `/search` |
+| `tests/{stages,board,labels,sync_page}.rs` | their page's WP (WP-135, WP-134, WP-135 then WP-143, WP-143); WP-138 only the lines that request `/tree`, `/todos` or `/search` |
+| `tests/dashboard_forms/mod.rs` | WP-131 (`copy`, `document`) → WP-138 (only the line that requests `/tree`, `/todos` or `/search`: `chapter()` GETs `/todos?view=all&q=chapter` and becomes `/items?kind=todo&state=all&q=chapter`; `workflows.rs` uses it) → WP-142 |
 | `noted-core/src/index/{items,mod}.rs` | WP-132 |
 | `noted-tui/src/{app,theme,keymap}.rs`, `tests/architecture.rs` | WP-136 → WP-140 (its keys) → WP-141 (its keys) |
 | `noted-tui/src/views/{tree,todos,search,items}.rs` | WP-136 |
@@ -1876,9 +1877,11 @@ frame of every signed-in page; scripts in the signed-in origin) · wave 1 · Aft
     workflows, pages, labels, editor, syntax; `app.js`: core, ui, board, item, items, dag);
     the routes `GET /items` (a v1.1 adapter: it redirects to `/tree` until WP-138),
     `GET /items/{id}/peek` and `POST /workflows/{slug}/preview` (adapters answering 404 and 501 until
-    WP-138 and WP-139); the redirects of D40 stay with their owners. `item.rs` is split: the
-    edit form, the editor, the create page and `save_edit` move to `item_edit.rs` unchanged, and
-    `tests/tree_items.rs` is split the same way (every test still runs and passes, with its name).
+    WP-138 and WP-139); the redirects of D40 stay with their owners. `item.rs` is split by a
+    **pure move**: the edit form, the editor, the create page and `save_edit` (whole, with its
+    `intent=due` and `intent=attributes` branches and their redraw) move to `item_edit.rs`
+    unchanged, and `tests/tree_items.rs` is split the same way (every test still runs and passes,
+    with its name). WP-135 changes the due and attributes lines in `item_edit.rs` in wave 2.
   * **The common look** of `ui-rework-1.md` §1 and §2 in `base.css`: the tokens (`--gutter`,
     `--side`, `--prose`, `--pane`, `--board-col`, `--s1…--s6`), the breakpoints 900 / 1280 /
     1920 as the only media queries, the one control height, the four buttons and the rule
@@ -1986,7 +1989,12 @@ After: WP-131
 **WP-135 — Item page: side column, pickers and stage options** · Tier **M** · second review
 (every write form keeps its `hash`) · wave 2 · After: WP-131 · WP-133 for the tracker
 * Owns: `noted-server/src/pages/{item,stages}.rs`, `assets/css/{item,stages}.css`,
-  `assets/js/item.js`, `tests/{stages,item_page}.rs`.
+  `assets/js/item.js`, `tests/{stages,item_page}.rs`, and, only where its entry names them: in
+  `pages/labels.rs` the lines of `LabelsForm` and `set_labels` and in `tests/labels.rs` the cases
+  of `POST /items/{id}/labels` (WP-143 owns the files after it, in wave 4); in `pages/item_edit.rs`
+  the lines of the `intent=due` and `intent=attributes` branches of `save_edit` and of the redraw
+  they use, and in `tests/item_edit.rs` their cases (WP-131 moves `save_edit` there whole, and
+  WP-137 owns both files in wave 3).
 * Do: `ui-rework-1.md` §4.2: two columns with the sticky side column; its rows State, Labels,
   Due and Parent as pop-overs, **each its own native form with the item `hash`** (a 409 draws
   the page with that panel open and `data-unsaved`); Delete in the `⋯` pop-over (its redirect
@@ -2074,7 +2082,8 @@ field that moves beside the text) · wave 3 · After: WP-131, WP-135
 **WP-138 — Items in the browser** · Tier **M** · wave 3 · After: WP-131, WP-132, WP-135
 * Owns: `noted-server/src/pages/{items,tree,todos,search}.rs`, `assets/css/{items,tree}.css`,
   `assets/js/items.js`, `tests/{items_tree,todos,search}.rs`, in `assets/js/item.js` one line
-  (`data-live="todos"` → `"items"`), and in `tests/{frame,server_security,stages,board,labels,sync_page}.rs`
+  (`data-live="todos"` → `"items"`), and in `tests/{frame,server_security,stages,board,labels,sync_page}.rs` and
+  `tests/dashboard_forms/mod.rs` (the helper `chapter()`, used by `workflows.rs`)
   only the lines that request `/tree`, `/todos` or `/search` to get a signed-in page that
   answers 200: they request the `/items` address that `to_query` makes of it, every
   assertion unchanged (`DESIGN.md` §11 "Changed (v1.3)").
