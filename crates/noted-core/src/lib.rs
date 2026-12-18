@@ -28,8 +28,9 @@ pub use config::BlobPolicy;
 pub use hash::{Hash, HashError, Hasher};
 pub use id::{IdError, ItemId, short_id};
 pub use index::{
-    Board, Column, Entry, HitField, Index, LabelUse, RefError, SearchHit, TodoFilter, TodoSort,
-    TodoSummary, TodoView, Unreadable, WorkState, work_state,
+    Board, Column, DueFilter, Entry, HitField, Index, ItemFilter, ItemRow, ItemRows, ItemSort,
+    ItemState, LabelUse, Preset, RefError, SearchHit, TodoFilter, TodoSort, TodoSummary, TodoView,
+    Unreadable, WorkState, work_state,
 };
 pub use item::{FormatError, Item, Kind, Problem, Resource};
 pub use label::{BoardConfig, Color, ColorError, Ink, LabelDef};

@@ -95,5 +95,7 @@ pub const BOARD_COLUMN_CARDS: usize = 50;
 pub const GRAPH_MAX_CHILDREN: usize = 8;
 /// Maximum nodes in a graph, including bends and item relations.
 pub const GRAPH_MAX_NODES: usize = 200;
+/// Most rows the Items page and the TUI ask of `Index::items`; the page says "first 2000 of N".
+pub const MAX_ITEM_ROWS: usize = 2000;
 /// Maximum plans for one operation.
 pub const MAX_PLAN_ATTEMPTS: usize = 5;
