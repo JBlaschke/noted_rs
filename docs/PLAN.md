@@ -2041,15 +2041,25 @@ field that moves beside the text) · wave 3 · After: WP-131, WP-135
 * Do: `ui-rework-1.md` §4.4: the page as tall as the window, text | preview | details at 1280 px
   and up, the details drawer from 900 px, title, kind, workflow, labels, due and parent as
   fields of the one form (each with its byte rule; the cancel path and "Back to Items" of
-  `item_edit.rs` go to `/items`), Save and Cancel in the bar, the three
+  `item_edit.rs` go to `/items`). **Kind and Workflow are create-only:** controls on `/items/new`,
+  plain values on the edit page. **Labels and Parent are script-only pickers and unnamed**: they
+  write into the `tags` text field and the `parent` `<select>`, the only fields posted, and no
+  field is added or renamed. **The save is one write:** `ops::update_item` when `parent` is the
+  item's own, and **one** `ops::save_edited_item(store, id, &edited.to_bytes(), hash, actor)` when
+  it differs (`DESIGN.md` §10.2 "Editor pages": the item keeps its `position` key, a cycle or an
+  unknown parent is a 422 with the typed text); no new op, no change to `ItemPatch`, never two
+  writes. Save and Cancel in the bar, the three
   switches as quiet toggles, the alignment rules of 7.1 (same top, height, padding and font
   metrics; scroll sync by fraction; the grid of the frame), the pane tabs renamed Write and
   Read and shown only under 900 px (UI3-4); the stage text and resource note pages use the
   layout without the details column.
 * Accept: the case WP-137 of §11: among others one `hash`, one Save: a stale save (409) shows
   every typed field and the body with `data-unsaved`, a title-only save keeps a CRLF and a NUL
-  of the body, a labels change beside the text posts through the same form and writes once,
-  `:w` saves the whole form and `:q` leaves only when it is clean; the preview is the item
+  of the body, a labels change beside the text posts through the same form and writes once, a
+  changed parent is one `save_edited_item` (the item and its log written once, the `moved` and
+  `labels` events, the item's `position` key kept and its place among the new siblings asserted,
+  a cycle or an unknown parent 422 with the typed text, nothing written), the edit page has no
+  control named `kind` or `workflow`, `:w` saves the whole form and `:q` leaves only when it is clean; the preview is the item
   page's renderer; the bundle is not changed (`editor_bundle.rs` and `refresh.sh --check`
   pass); `node --check`. A Chromium measurement that text and preview have the same top and
   height at 1280 and 1920 px.

@@ -5964,15 +5964,53 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
   as tall as the window from 900 px: a bar of 48 px (back link and breadcrumb, "● unsaved",
   the three switches, **Save** and **Cancel** side by side), then the panes down to the bottom
   edge, each scrolling by itself, the window not at all: **text | preview | details** from 1280
-  px. The details column (300 px; 340 from 1920) holds the form fields: **Title** (a text
-  field), **Kind** (a radio pair; on a new item), **Labels** (the field `tags`: with a script
-  its summary is the pills and the picker of §10.3 edits its value, without it the text field
-  of v1.2), **Due** (`due`, a date field), **Workflow** (a `<select>`, for a todo only) and
-  **Parent** (`parent`; a one-choice picker, or v1.2's `<select>` without a script), in the
-  order of the item page's side column. It is
-  **one form with one `hash`** (the item's): the title, the labels, the due date, the parent
-  and the body are one write, as in v1.2, with the fields `title`, `tags`, `due`, `parent`,
-  `kind`, `workflow`, `body`, `escaped_body`, `hash` and `intent`; no field is added or renamed.
+  px. The details column is as wide as the item page's side column (`--side`, §10.3: 300 px,
+  340 px from 1280, 360 px from 1920) and holds the form fields: **Title** (a text field),
+  **Kind** and **Workflow**, **Labels** (the field `tags`), **Due** (`due`, a date field) and
+  **Parent** (`parent`), in the order of the item page's side column. **Kind and Workflow are
+  create-only** (`ItemForm.kind` and `workflow` are "Create only" in v1.2, and no op changes
+  either of an item that exists): on `/items/new` they are controls (a radio pair; a `<select>`
+  for a todo only); on `/items/{id}/edit` they are plain values, with no input and no name, as
+  the item page shows them. **The Labels and Parent pickers are script-only and unnamed:** with
+  a script the Labels summary is the pills and its picker (§10.3 "Picker") writes into the
+  value of the `tags` text field, and the Parent summary is the parent's title and its picker
+  (one choice) sets the `parent` `<select>`; without a script the text field and the `<select>`
+  of v1.2 are the controls. The picker's own inputs carry no `name` here, so the only fields
+  that are posted are the ones listed next. The page is **one form with one `hash`** (the
+  item's), with the fields `title`, `tags`, `due`, `parent`, `kind`, `workflow`, `body`,
+  `escaped_body`, `hash` and `intent`; no field is added or renamed (`kind` and `workflow` are
+  posted by the create page only).
+  **The save is one write.** On an edit page the title, labels, due date and body are applied to
+  the stored item as v1.2 applied them (`patch`), and then:
+  * **`parent` absent, or equal to the item's parent** (an empty value is the root): the save is
+    `ops::update_item(ItemPatch)` with `Expect::Hash(hash)`, as in v1.2 (`ItemPatch` has no
+    parent, and none is added).
+  * **`parent` differs:** the save is **one** `ops::save_edited_item(store, id,
+    &edited.to_bytes(), hash, actor)` with `hash` the form's, where `edited` is the stored item
+    with the same title, labels, due date and body applied and `parent` set. The op checks the
+    item against `hash`, checks the parent against the live index, and writes the item, the
+    `moved` event and, if the labels changed, the `labels` event in one batch, with the new
+    parent and its ancestors as dependencies of that batch: never two writes, and a stale save
+    writes nothing. No op is added and `ItemPatch` is not changed. The edit page's `<select>`
+    (v1.2 draws it on `/items/new` only) keeps the item's present parent selected (an unknown
+    one as "Unavailable parent") and leaves out the item and its descendants (`parent_select`
+    with `exclude`), so a save that does not touch it is no move.
+  * **The item's place among its new siblings.** `save_edited_item` calls `prepare` with no
+    placement window and never computes a `position`: `edited` carries the `position` key the
+    item had, so the item keeps that key, byte for byte, under the new parent (`ops.rs`,
+    `save_edited_item`: `prepare(..., None)`; `move_item` is the op that calls `gap(...)`). Its
+    place is where `(position, id)` sorts it among the new siblings, the order the index uses:
+    first, in the middle or last, by chance of the old key. It is not "last", which is what
+    `ops::move_item` with `Placement::Last` gives and what the item page's Parent row uses.
+    That is the rule, and not a defect to hide: whoever wants a place on purpose uses the item
+    page's Parent row and its `↑` and `↓`.
+  * **Refusals.** The item's hash not being the form's is `StoreError::Stale`: **409**. A parent
+    that is the item or one of its descendants (`OpError::Cycle`), a parent that is not an item
+    (`OpError::NotFound`), a field that is not valid (`OpError::Invalid`, `StoreError::TooLarge`)
+    and a stage rule of §4.3 "The lock" (`OpError::Waiting`, `StageCycle`: the edit page changes
+    no stage, so only a stored todo that already breaks it can cause one) are **422**. Both 409
+    and 422 draw the editor again with every typed field, `data-unsaved` and nothing written
+    (`Issue::op`); every other store error is a `PageError`, as for any save.
   The byte rules of §10.3 "Bytes" apply to the body as before, and a save that changes only
   the title, labels, due date or parent keeps the body's CR LF, lone CR, final newline and NUL
   as v1.2 did (`lf`/`submitted_text`). A 409 shows the form again with the typed text and the
@@ -7486,16 +7524,36 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     `Task laptop ..... 0/1` unless the compact text changed, and then only those two lines
     change, in this package.
 * **The editor page** (WP-137; `noted-server/tests/{preview,item_edit}.rs`):
-  * one form with one `hash`: a save with a changed title, labels, due date, parent and body
-    writes once with `Expect::Hash(hash)`; a stale save is 409 and shows every typed field and
-    the body with `data-unsaved` and the current version beside it; a 422 shows the reason
-    and every typed field; nothing is written in either case;
+  * one form with one `hash`: a save with a changed title, labels, due date and body writes once
+    with `Expect::Hash(hash)` (`ops::update_item`; no `moved` event); a stale save is 409 and
+    shows every typed field and the body with `data-unsaved` and the current version beside it;
+    a 422 shows the reason and every typed field; nothing is written in either case;
+  * the parent (§10.2 "Editor pages"): a save whose `parent` is the item's own writes through
+    `ops::update_item` and no `moved` event; a save whose `parent` differs, with a new title and
+    a new label beside it, is **one** `ops::save_edited_item` with the form's `hash`: the test
+    counts the paths written (the item, its log, nothing else of the item's), the log has the
+    `moved` event and the one `labels` event, and a second write is never made. **The place:** the
+    item keeps its `position` key byte for byte under the new parent, so its place among the new
+    siblings is where `(position, id)` sorts it: the test makes one parent whose children have
+    keys before and after the item's and asserts both places, and that it is not last as
+    `ops::move_item` with `Placement::Last` would put it. A forged `parent` that is the item or
+    one of its descendants is 422 (`OpError::Cycle`), an id that is no item is 422
+    (`OpError::NotFound`): each draws the editor with every typed field and `data-unsaved`, and
+    the store is unchanged byte for byte; a stale `hash` with a changed `parent` is 409 and
+    writes nothing; the edit page's `<select>` offers neither the item nor a descendant and keeps
+    an unknown present parent as "Unavailable parent";
+  * Kind and Workflow are create-only: the HTML of `/items/{id}/edit` has no control named
+    `kind` or `workflow` (the values are text), the HTML of `/items/new` has both, and a post to
+    an item that exists with `kind` or `workflow` changes neither;
   * a save that changes only the title, the labels, the due date or the parent keeps the
     body's CR LF, lone CR, final newline and NUL exactly (`lf`, `escape_nuls`,
     `submitted_text`), including when the body is posted escaped (`escaped_body`); the details
     fields add no field that needs a byte rule of their own (`tags`, `due`, `parent` and
     `title` are single-line values, a line break or NUL in one is a 422, never written);
-  * a labels change beside the text through the picker's value in `tags` writes once; `:w`
+  * the pickers of Labels and Parent are script-only and unnamed: the form's controls that have a
+    `name` are exactly `title`, `tags`, `due`, `parent`, `body`, `hash`, `intent` and, on
+    `/items/new`, `kind` and `workflow` (the test reads the page's HTML); a labels change beside the
+    text through the picker's value in `tags` writes once; `:w`
     saves the whole form and `:q` leaves only when the whole form is clean (`node` test of
     `editor-glue.js` with a stub editor);
   * the pane tabs are "Write" and "Read" (there is no tab called "Preview", UI3-4), the switch is

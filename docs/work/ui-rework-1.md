@@ -358,28 +358,39 @@ the list answers at once.
 │ Write                            │ Preview                          │ Details                     │ 36 px headers,
 ├──────────────────────────────────┼──────────────────────────────────┤ Title                       │ same height
 │ 1  ## Request                    │ Request                          │ [Onboard new user: A. Lov…] │
-│ 2                                │ ────────                         │ Kind        (•) note ( ) todo│
+│ 2                                │ ────────                         │ Kind        todo            │
 │ 3  Confirm the request.          │ Confirm the request.             │ Labels      (doing) (hpc) ✎ │
-│ 4                                │                                  │ Due         2 Jan 2027    ✎ │
-│ 5  ```sh                         │ printf approved                  │ Workflow    [New user acc ▾] │
+│ 4                                │                                  │ Due         [2 Jan 2027]    │
+│ 5  ```sh                         │ printf approved                  │ Workflow    New user access │
 │ 6  printf approved               │                                  │ Parent      Operations    ✎ │
 │ 7  ```                           │                                  │                              │
 │                                  │                                  │ NORMAL  Ln 3, Col 1  ·  12 words │
 └──────────────────────────────────┴──────────────────────────────────┴─────────────────────────────┘
         both panes scroll on their own; the window itself does not scroll
+        (an item that exists: Kind and Workflow are values; on the new-item page they are controls)
 ```
 
 * **The page is as tall as the window.** Under the top bar, a 48 px bar, then three panes down to
   the bottom edge. Only the panes scroll.
-* **Text | preview | details** at 1280 px and up: text and preview share what the 300 px
-  details column (340 px from 1920) leaves, half each. At 900–1279 px the details column becomes a
+* **Text | preview | details** at 1280 px and up: text and preview share what the details column
+  leaves, half each; the column is as wide as the item page's side column (`--side`: 340 px from
+  1280, 360 px from 1920; the drawer below 1280 is 300 px). At 900–1279 px the details column becomes a
   **Details** button in the bar that opens it as a drawer over the preview; text and preview stay
   side by side. Under 900 px the page is today's: stacked, with the Write/Preview tabs (renamed
   **Write** and **Read**, so no two buttons are both called "Preview"; UI3-4).
-* **Title, kind, workflow, labels, due, parent** are in the details column. Labels, due and
-  parent are the pickers of §3, now part of the form: no separate saves. The title is a plain field,
-  kind a radio pair, workflow a select (a picker when it has more than 8 entries). On the new-item
-  page workflow shows only for a todo.
+* **Title, kind, workflow, labels, due, parent** are in the details column. **Kind and workflow
+  are create-only** (no op changes either of an item that exists): on the new-item page kind is a
+  radio pair and workflow a select that shows only for a todo; on the edit page both are plain
+  values, as the item page shows them. Labels and parent are the pickers of §3, now part of the
+  form and **script-only and unnamed**: they write into the `tags` text field and the `parent`
+  `<select>`, which are what the page posts and what it shows without a script. Due is a date
+  field. The title is a plain field. No separate saves.
+* **The parent is part of the one save.** When the submitted `parent` is the item's own, the save
+  is `update_item`; when it differs, it is **one** `ops::save_edited_item` with the item's `hash`
+  (never two writes, no new op). That op does not compute a place: the item keeps its `position`
+  key under the new parent, so it lands wherever that key sorts among its new siblings, not last;
+  the item page's Parent row (`↑`, `↓`) is the way to a chosen place. A cycle or an unknown parent
+  is a 422 with the typed text (`DESIGN.md` §10.2 "Editor pages").
 * **One form, one Save** as today: the item `hash`, the title, the body and the side fields go
   together; the byte rules (`escaped_body`, `escaped_text`, `lf`, `escape_nuls`, `submitted_text`)
   apply to every field that moves beside the text. A title-only save keeps CRLF and NULs in the
