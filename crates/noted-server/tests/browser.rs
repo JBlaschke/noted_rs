@@ -3,7 +3,9 @@
 //! `browser_m9` the named checks of `DESIGN.md` §11 "Browser"; both are `browser.mjs`.
 //!
 //! Set `CHROME_BIN` to use another Chromium than Google Chrome on macOS. Set `BROWSER_ONLY` to a
-//! regular expression to run only the `browser_m9` checks whose names match it.
+//! regular expression to run only the `browser_m9` checks whose names match it, and
+//! `BROWSER_REPEAT` to a whole number from 1 to 100 to run each of them that many times (a hunt
+//! for a flake; the names then end in ` #1`, ` #2`, …).
 use std::{fs, path::Path, process::Command};
 
 use noted_core::{Index, Kind, Store, ops};
@@ -140,6 +142,14 @@ const CSP_NOTES: usize = 800;
 #[tokio::test]
 #[ignore = "requires locally installed headless Chrome and Node with ES modules"]
 async fn browser_m9() {
+    // The rule of `browser.mjs`, checked first because the setup below takes more than a minute.
+    if let Ok(n) = std::env::var("BROWSER_REPEAT") {
+        let whole = n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0');
+        assert!(
+            n.is_empty() || (whole && n.parse::<u32>().is_ok_and(|v| v <= 100)),
+            "BROWSER_REPEAT {n:?} is not a whole number from 1 to 100"
+        );
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let fixtures = root.join("../../tests/fixtures");
     let temp = tempfile::tempdir().unwrap();
