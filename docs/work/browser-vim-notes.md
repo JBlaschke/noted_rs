@@ -7,6 +7,10 @@ it keeps becomes a documented residual or a decided difference. Where the editor
 row says so; the bundle (`editor.js`, `vim.js`) of `e24ac35` is the one of `6edca69`, since only tests and `BOARD.md`
 changed between them.
 
+Owner's decision of 2026-12-18: browser Vim stays on by default for fine pointers and ships feature-incomplete. The
+advanced features in this file (macros, named registers, marks, block mode, the half-typed corner cases) are left to
+later versions, and only a row that loses or changes text in ordinary editing is fixed before the release.
+
 "The package" is `@replit/codemirror-vim`, the bundled version. "Vim 9.1" is the editor, and appears only where a
 behaviour was measured against it. Everything below applies outside Insert mode with vim on, unless a row says
 otherwise.
@@ -30,7 +34,7 @@ The package does not take these keys, so the editor's own key maps run, as they 
 | `"a` or `qa` followed by `Ctrl-H`, `Ctrl-K` or `Ctrl-T` | the key edits | |
 | `d` followed by an `Alt` or `⌘` Backspace or Delete key (`⌘-Backspace`, `Alt-Backspace`, `Alt-Delete`) | removes the whole line (L5-3) | same as the base `2c2f92b`; shortest: `l5x`, then `d`, key, `x` |
 | `Ctrl-W` outside Insert mode, vim on | does nothing | measured on macOS |
-| `Ctrl-W` over a selection, vim on or off | removed by the editor itself (`killSelection`), as `Backspace` removes it, so a selection over several lines never reaches the page's policy | |
+| `Ctrl-W` over a selection, vim off or in Insert mode | removed by the editor itself (`killSelection`), as `Backspace` removes it, so a selection over several lines never reaches the page's policy | |
 
 With vim off, a bare `Tab`, `Shift-Tab` and `Ctrl-W` act on the text as before (`insertTab`, `insertBacktab`,
 `deleteToMark`), and the three give CSP reports. In Insert mode and with vim off no other key changed.
@@ -57,7 +61,7 @@ Measured and equal to the base; the editor does not change them.
 | Visual `C`, and over whole lines (`V`) `c` and `s` | take the line break with the lines: `V`, `c`, then `X` gives `Xfour five six`. In Normal mode `C` and `cc` do not |
 | block `c` and `I` | type on the first line only |
 | block `d` and a cut | act on the main range only (the browser test's block cells read the main range only: Q4) |
-| a composition over a block selection, and its cancel | act on one line |
+| a composition over a block selection | a commit puts the composed text on the block's first line and removes only the block's part of the cursor's line, so two lines change (a `c` over a block types on every line); a cancel removes only that part, so one line changes |
 | `dk` on the last line | leaves a trailing line break |
 | a change | takes two undo steps. After a composition over a Visual selection, two `u` (after `Esc`) bring the text back, in Normal mode one |
 | `r` or `f` followed by a composition | the composed text is inserted, not taken as the character they wait for |
@@ -148,7 +152,7 @@ Each row: the shortest keys, what is seen, and a suggested fix. WP-121 fixes or 
 | W6-3 | `q a l q`, then `q A d Delete x q`; `@a` while `b` is recorded; `@!` | `qA` empties `a` first (`a` = `d<Esc>x`, the `l` is lost; `71d6a52`: `dx`); with `b` recorded after `@a`, `a` = `d<Esc>xd<Esc>x` and `b` = `@a`; after `@!` the unnamed register = `d<Esc>` | none, unless Vim's `qA` is wanted |
 | W6-4 | `Ctrl-Delete` or `Ctrl-Shift-D` in Normal mode | deletes with the macOS editing command `deleteForward`; with none, nothing changes | row (a) already says "where the platform sends an editing command"; or drop the two keys |
 | W6-5 | `z` then `Enter` | text unchanged, the caret stays at the first non-blank character, the view scrolls the line to the top (0 → 23 lines at 1280 px, 0 → 26 at 390 px) | none; the move to the first non-blank character matches the package but the cell started there |
-| W6-6 | emulated Mac layout, Visual selection on the "f" of "four five six" ([14,17]), then `^` and space (a `Dead` keydown, the composition "^", a keydown `^` of 229) | "^our five six" is stored, in Normal mode; in Normal mode without a selection the result is "^four five six" | none required, the text after a dead key is not specified; "outside Insert mode" is the accurate scope |
+| W6-6 | emulated Mac layout, Visual selection from the start of line 2 through the "f" of "  four five six" ([14,17]: the two leading spaces and the "f"), then `^` and space (a `Dead` keydown, the composition "^", a keydown `^` of 229) | "^our five six" is stored, in Normal mode; in Normal mode without a selection the result is "^four five six" | none required, the text after a dead key is not specified; "outside Insert mode" is the accurate scope |
 | L5-2 | Visual `r` then `Esc`; `y` then `Backspace` | `r` stays pending; "1 lines yanked" | none, or WP-121 |
 | L5-3 | `d` then `⌘-Backspace`, `Alt-Backspace` or `Alt-Delete`, then `x` | the whole line "  four five six\n" is removed; equal to the base | none, or WP-121 (Alt and `⌘` keys were left as they were) |
 | Q5 | Visual-mode cells | tested with `v` only | cells on `wp/118b-round12`, green, unreviewed |
@@ -171,3 +175,19 @@ A real operating system input method, a physical keyboard, a real dead-key layou
 back-forward-cache restore, Safari, Firefox (Q13: the owner checks them before the release), and a visible
 (non-headless) Chrome for the reconnect check. Every key list above was measured with emulated input: hardware key
 events and the soft-keyboard events of the browser's test interface.
+
+## Guaranteed by the contract, never measured
+
+These follow from the text of `DESIGN.md` §10.3 "Vim and input" (or from the code), and no cell measured them at
+`6edca69`. They are not findings; they are what a later round should show or word away.
+
+1. A composition while `F`, `t`, `T`, `[` or `]` waits, or while a key is pending in a Visual mode. The contract
+   leaves these to the package, so it no longer promises them; the code does not enter Insert mode there.
+2. A composition while a register or mark name is awaited (`"`, `@`, `q`, `m`, `'`, backtick). The code cancels, then
+   enters Insert mode.
+3. A register or mark name wait after a count (`2"`, `2@`, `2q`, `2m`) meeting a taken key. The code's `waitsForName`
+   does not look at the count.
+4. A stale save (409) at `6edca69` itself; last measured at `2c2f92b` (round 4: `b-409`, `reg-409`, `p4-409-vim`).
+5. A soft keyboard in Insert mode with vim on, and a soft keyboard's `:`.
+6. `⌘-S` saving the form.
+7. The kind of the four console errors of `@` then space after `yiw` or `yy` (a page exception or `console.error`).

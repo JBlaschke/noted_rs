@@ -5706,7 +5706,8 @@ as a form post without JavaScript.
     of the page (macOS `Ctrl-K` in the title field); `Ctrl-K` of CodeMirror's own keymap does not
     fill it. macOS `Ctrl-W` ("delete to mark", which sends no cancelable event) removes a
     selection as `Backspace` does, without the system's kill ring, as `Ctrl-K` of CodeMirror's
-    macOS keymap already does.
+    macOS keymap already does; with vim on and outside Insert mode it changes nothing, as in
+    vim.
     What is left to the browser over a selection that spans lines,
     and what each does: a composition (neither cancelled nor repeated; Chromium removes the
     selection by itself before its first composition event, and no report was seen); a drag of
@@ -5750,11 +5751,17 @@ as a form post without JavaScript.
       off, and in Insert mode with vim on, typing, paste, cut, undo, an input-method composition
       and a soft keyboard edit as in a plain textarea. Outside Insert mode, with vim on:
       * Text that arrives as input is never dropped silently and never lands as stray text of a
-        command, except after a dead key and while `r` or `f` waits for its character. A
-        composition enters Insert mode first and then runs as in Insert mode, over the selection
-        that the package's `c` replaces; a cancelled one leaves no composed text. A paste over a
-        Visual selection that is not a block replaces it, and a cut acts as the package's `d`;
-        each ends in Normal mode. A soft keyboard's `:` and Enter are keys, not text.
+        command, except after a dead key, while a command waits for its character (`r`, `f`,
+        `F`, `t`, `T`, `[`, `]`) and while any key is pending in a Visual mode: there the
+        composition is left to the package. A composition enters Insert mode first (cancelling a
+        pending operator) and then runs as in Insert mode: at the caret as `i` does, over a
+        character-wise Visual selection as the package's `c` does, and over whole lines as `R`
+        does (the line break stays); over a block selection the composed text goes onto one
+        line, and which part of the block is removed is the package's. A cancelled one leaves no
+        composed text. A paste of text over a Visual selection that is not a block replaces it,
+        and a cut of such a selection acts as the package's `d`; each ends in Normal mode. In
+        block Visual mode a paste and a cut are the package's own, and a paste that holds no
+        text (an image) changes nothing. A soft keyboard's `:` and Enter are keys, not text.
       * A key that the package binds reaches it before any key map of the editor. So `Enter`,
         `Backspace`, `Delete`, `Ctrl-A`, `Ctrl-B`, `Ctrl-D`, `Ctrl-E`, `Ctrl-F`, `Ctrl-N`,
         `Ctrl-O`, `Ctrl-P`, `Ctrl-R`, `Ctrl-U`, `Ctrl-V` and `Ctrl-Y` (the taken keys) act as
@@ -5769,8 +5776,9 @@ as a form post without JavaScript.
         changes no text). Not half-typed, so that the key acts as it does alone: a count alone
         and a complete register prefix (`"a` then `Delete` is the package's `"ax`). After an
         operator `Backspace`, `Ctrl-N` and `Ctrl-P` stay the motions `h`, `j` and `k`.
-      * None of this gives a Content-Security-Policy report or a page exception. Everything else
-        is the behaviour of the Vim package (`@replit/codemirror-vim`, the bundled version),
+      * None of the behaviour above gives a Content-Security-Policy report or a page exception;
+        some of the package's own commands do (the notes list `@"`). Everything else is the
+        behaviour of the Vim package (`@replit/codemirror-vim`, the bundled version),
         which differs from Vim in places; `docs/work/browser-vim-notes.md` lists what was
         measured, and that list is not part of this contract.
   * **Several editors.** The bundle defines its `:` commands once, when it loads. Each command
