@@ -40,7 +40,7 @@ pub async fn search(
     let layout = Layout {
         editor: false,
         title: "Search",
-        tab: Some(Tab::Search),
+        tab: Some(Tab::Items),
         user: Some(&user),
         store: state.dashboard(),
     };

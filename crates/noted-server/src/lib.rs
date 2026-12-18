@@ -18,8 +18,11 @@ pub mod pages {
     pub mod activity;
     pub mod blobs;
     pub mod board;
+    pub mod dag;
     pub mod graph;
     pub mod item;
+    pub mod item_edit;
+    pub mod items;
     pub mod labels;
     pub mod layout;
     pub mod login;

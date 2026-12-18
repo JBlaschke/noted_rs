@@ -3480,11 +3480,15 @@ pub fn pop(summary: maud::Html, panel: maud::Html, open: bool) -> maud::Html;
                                                                  // <details class="pop" data-pop>; `open`: a form
                                                                  // that was refused draws its panel open
 pub struct PickOption<'a> { pub value: &'a str, pub label: maud::Html, pub picked: bool }
-pub fn picker(field: &str, options: &[PickOption<'_>], was: &[&str], multi: bool,
-              new_field: Option<&str>) -> maud::Html;            // data-pick: a search field, the list of checkboxes
-                                                                 // (radios when !multi), the count read out; `was`:
-                                                                 // hidden `was` fields, the set the page showed;
+pub enum PickKind<'a> {                                          // how the choice reaches the server (§10.3 "Picker")
+    Own { was: &'a [&'a str], new_field: Option<&'a str> },      // the picker is the field of its own form: the boxes are
+                                                                 // named `field`, one hidden `was` per value of `was`,
                                                                  // `new_field`: the name of a "New label" text field
+    Into,                                                        // inside a larger form: unnamed, script-only boxes that
+}                                                                // write into that form's own field `field`
+pub fn picker(field: &str, options: &[PickOption<'_>], multi: bool, kind: PickKind<'_>)
+    -> maud::Html;                                               // data-pick: a search field, the list of checkboxes
+                                                                 // (radios when !multi), the count read out
 pub fn toast(text: maud::Html, undo: Option<maud::Html>) -> maud::Html;   // the fixed box of §10.3, `role="status"`,
                                                                  // `data-toast`; `undo`: the Undo form, if any
 pub fn side_row(label: &str, value: maud::Html, edit: Option<maud::Html>) -> maud::Html;   // a row of `data-side`
@@ -3505,14 +3509,17 @@ pub fn svg(layout: &noted_core::graph::Layout, nodes: &[DagNode<'_>], editable: 
 // pages/graph.rs: `tracker` draws through `dag::svg` and keeps its signature and its hooks.
 
 // noted-server: pages/items.rs, pages/item_edit.rs
-pub async fn list(State<AppState>, SignedIn, Query<ItemsQuery>) -> Result<Response, PageError>;     // GET /items
+pub async fn list(State<AppState>, SignedIn, RawQuery) -> Result<Response, PageError>;              // GET /items
 pub async fn peek(State<AppState>, SignedIn, Path<String>) -> Result<Response, PageError>;          // GET /items/{id}/peek
 // pages/workflows.rs
 pub async fn preview(State<AppState>, SignedIn, Path<String>, CsrfForm<WorkflowForm>)
     -> Result<Response, PageError>;                              // POST /workflows/{slug}/preview: writes nothing
-// `WorkflowForm` gains `needs_present: bool`, `stage_key: Vec<String>` and `need: Vec<String>` (§10.2); `ItemsQuery` has the keys of
-// `ItemFilter::from_query` and `open` (an item id: the preview pane). `pages::{tree,todos,search}`
-// keep their handler names and answer the redirects of §10.2.
+// `WorkflowForm` gains `needs_present: bool`, `stage_key: Vec<String>` and `need: Vec<String>` (§10.2).
+// `list` takes the raw query string, not a typed `Query`: axum's `Query` cannot fill a `Vec` from a
+// repeated `label` and answers an unknown value with a 400, where §10.2 drops what it does not know.
+// The string is parsed by `ItemFilter::from_query` (`noted-core`, WP-132), `open` (an item id: the
+// preview pane) is read from the same string. `pages::{tree,todos,search}` keep their handler
+// names and answer the redirects of §10.2.
 
 // noted-tui: app.rs
 pub enum ViewId { Items, Board, Item, Editor, Workflows, Sync, Help }   // Copy, Default = Items; `Items` replaces
@@ -6480,16 +6487,28 @@ form post without JavaScript.
   Esc and a click outside close it and the focus returns to the summary. A panel that holds a
   form is also `data-protect-open`. In the compact layout the panel stays in the flow, a plain
   disclosure.
-* **Picker** (`layout::picker`). A `data-pick` block inside a pop-over's panel: a search field
-  (`data-pick-search`), the list (`data-pick-list`) of checkboxes (radios when one choice) with
-  the option's text in the `<label>`, the line "N of M" (`data-pick-count`, `aria-live="polite"`)
-  and, when asked for, "New label" (a text field). Typing filters the list by a case-folded
-  substring of the option's text; it never removes an option that is ticked. The checkboxes carry
-  the field's name and the name as value; one hidden `was` per option that the page showed
-  ticked. **Save** is the form's submit button and writes once; **Cancel** is a link to the same
-  page and, with a script, also closes the panel and puts the ticks back. Without a script the
-  list is a scrolling box of plain checkboxes or radios and nothing is hidden. A 409 or 422
-  draws it again with the panel open and the typed state (the ticks and the new name).
+* **Picker** (`layout::picker`). A `data-pick` block inside a pop-over's panel, or inside a
+  larger form: a search field (`data-pick-search`), the list (`data-pick-list`) of checkboxes
+  (radios when one choice) with the option's text in the `<label>`, the line "N of M"
+  (`data-pick-count`, `aria-live="polite"`) and, when asked for, "New label" (a text field).
+  Typing filters the list by a case-folded substring of the option's text; it never removes an
+  option that is ticked. All options are in the markup. The choice reaches the server in one of
+  two ways, `PickKind`, because the form parser (`serde_html_form`) refuses a repeated key for a
+  field that is not a `Vec` and a refusal is a 400, not a redraw that keeps the typed text:
+  **`Own`**: the picker is the field of its own form (the item page's Labels, the Board's label
+  and column pickers) whose handler reads the field as a `Vec`. The boxes carry the field's name
+  and the option's name as value; one hidden `was` per value of `was`, the set the page showed
+  ticked; the "New label" field has a name of its own, which is no other field's of that form
+  (the Board's `to`, for one). **Save** is the form's submit button and writes once; **Cancel**
+  is a link to the same page and, with a script, also closes the panel and puts the ticks back.
+  **`Into`**: the picker sits inside a larger form whose fields stay as they are (the editor's
+  `tags`, one comma-separated text field, and `parent`, one `<select>`). Its boxes have no name
+  and the block is `hidden` until a script shows it; the script writes the ticked values into
+  the form's own field of that name, which stays the only thing posted. Without a script that
+  form shows its v1.2 field and nothing else, and no key is ever repeated. Without a script an
+  `Own` list is a scrolling box of plain checkboxes or radios (only the search field is hidden,
+  as it does nothing). A 409 or 422 draws it again with the panel open and the typed state (the
+  ticks and the new name).
 * **Toast** (`layout::toast`). One `<div data-toast role="status" aria-live="polite">`
   per page, in the page's markup from the load (empty when there is nothing), fixed at the
   bottom left, out of the flow, at most 28 rem wide. It never takes focus. A script puts text in

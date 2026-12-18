@@ -33,6 +33,8 @@ fn user() -> UserEntry {
     }
 }
 
+const PEEK: &str = "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/peek";
+
 fn get(path: &str) -> Builder {
     Request::get(path).header(header::HOST, "localhost:7890")
 }
@@ -367,6 +369,43 @@ async fn loopback_forms_require_the_browser_cookie_csrf_and_origin() {
         StatusCode::FORBIDDEN,
     )
     .await;
+    let preview = || post("/workflows/any/preview").header(header::COOKIE, &session);
+    let peek = || get(PEEK).header(header::COOKIE, &session);
+    for (request, body) in [
+        (preview().header("sec-fetch-site", "same-origin"), "".into()),
+        (
+            preview().header("sec-fetch-site", "same-origin"),
+            "csrf=fake-wrong".to_owned(),
+        ),
+        (preview(), valid.clone()),
+        (
+            preview().header("origin", "http://elsewhere.test:7890"),
+            valid.clone(),
+        ),
+    ] {
+        send(&app, request, body, StatusCode::FORBIDDEN).await;
+    }
+    send(
+        &app,
+        preview().header("sec-fetch-site", "same-origin"),
+        valid.clone(),
+        StatusCode::NOT_IMPLEMENTED,
+    )
+    .await;
+    for request in [
+        peek(),
+        peek().header("sec-fetch-site", "cross-site"),
+        peek().header("origin", "http://elsewhere.test:7890"),
+    ] {
+        send(&app, request, "", StatusCode::FORBIDDEN).await;
+    }
+    send(
+        &app,
+        peek().header("sec-fetch-site", "same-origin"),
+        "",
+        StatusCode::NOT_FOUND,
+    )
+    .await;
     for origin in [
         "null",
         "https://localhost:7890",
@@ -452,6 +491,16 @@ async fn safe_session_survives_restart_and_logout_revokes_it() {
     let redirect = send(&app, get("/tree"), "", StatusCode::SEE_OTHER).await;
     assert_eq!(redirect.headers()[header::LOCATION], "/login?next=%2Ftree");
     send(&app, post("/items"), "", StatusCode::UNAUTHORIZED).await;
+    let redirect = send(&app, get("/items"), "", StatusCode::SEE_OTHER).await;
+    assert_eq!(redirect.headers()[header::LOCATION], "/login?next=%2Fitems");
+    send(&app, get(PEEK), "", StatusCode::UNAUTHORIZED).await;
+    send(
+        &app,
+        post("/workflows/any/preview"),
+        "",
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
     send(&app, get("/login"), "", StatusCode::OK).await;
     let login = "name=fixture&password=fake-fixture-password&next=%2F%2Fforeign.test";
     for (site, expected) in [

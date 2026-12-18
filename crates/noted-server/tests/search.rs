@@ -121,7 +121,7 @@ async fn signed_in_search_ranks_hits_and_links_to_items() {
         .unwrap();
     let doc = Document::from(text(get(&app, path, cookie).await).await);
     assert!(
-        doc.select("nav a[href='/search'][aria-current='page']")
+        doc.select("nav a[href='/items'][aria-current='page']")
             .exists()
     );
     assert!(doc.select("nav a[href='/sync']").exists());
@@ -215,7 +215,7 @@ async fn empty_and_no_hit_queries_show_the_form_without_a_remote() {
     for path in ["/search", "/search?q=", "/search?q=++"] {
         let doc = Document::from(text(get(&app, path, "").await).await);
         assert!(
-            doc.select("nav a[href='/search'][aria-current='page']")
+            doc.select("nav a[href='/items'][aria-current='page']")
                 .exists()
         );
         assert!(doc.select("nav a[href='/workflows']").exists());
