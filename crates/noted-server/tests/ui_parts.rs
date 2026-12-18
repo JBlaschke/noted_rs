@@ -791,17 +791,17 @@ fn the_selector_scanner_finds_classes() {
 #[ignore = "needs Node (`node --check`); the report shows the run"]
 fn every_script_passes_node_check() {
     for name in [
-        "core.js",
-        "ui.js",
-        "board.js",
-        "item.js",
-        "items.js",
-        "dag.js",
+        "js/core.js",
+        "js/ui.js",
+        "js/board.js",
+        "js/item.js",
+        "js/items.js",
+        "js/dag.js",
         "editor-glue.js",
     ] {
         let status = std::process::Command::new("node")
             .arg("--check")
-            .arg(assets_dir().join("js").join(name))
+            .arg(assets_dir().join(name))
             .status()
             .unwrap();
         assert!(status.success(), "{name}");
