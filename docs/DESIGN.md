@@ -5791,10 +5791,11 @@ as a form post without JavaScript.
       Visual mode) the key cancels the command and does nothing else: no text changes, nothing
       stays pending (the next `x` deletes one character) and the mode is the one before the
       command; a Visual selection stays selected, and `Esc` then leaves Visual mode as it
-      does without a pending command. `r` then `Enter` is not vim's `r<CR>`; it cancels. While
-      an operator is pending (`d`, `c`, `y`, `<`, `>`, `g~`, `gu`, `gU`, with or without a
-      count or a register: `2d`, `d2`, `"ad`) the three keys that are motions in vim keep that
-      meaning, `Backspace` is `h`, `Ctrl-N` is `j` and `Ctrl-P` is `k` (`d` then `Backspace` is
+      does without a pending command. `r` then `Enter` is not vim's `r<CR>`; it cancels, in
+      Normal mode and over `v`, `V` and block selections alike, and a soft keyboard's Enter
+      does the same in these states. While an operator is pending (`d`, `c`, `y`, `<`, `>`,
+      `g~`, `gu`, `gU`, with or without a count or a register: `2d`, `d2`, `"ad`) the three
+      keys that are motions in vim keep that meaning, `Backspace` is `h`, `Ctrl-N` is `j` and `Ctrl-P` is `k` (`d` then `Backspace` is
       `dh`), and every other key of the list (`Enter`, `Delete`, `Ctrl-A`, `Ctrl-B`, `Ctrl-D`,
       `Ctrl-E`, `Ctrl-F`, `Ctrl-O`, `Ctrl-R`, `Ctrl-U`, `Ctrl-V`, `Ctrl-Y`) cancels the
       operator and does nothing else, so `d` then `Delete`, `d` then `Ctrl-D` and `c` then
