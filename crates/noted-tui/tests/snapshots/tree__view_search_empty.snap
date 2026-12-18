@@ -20,7 +20,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 │                                                │
 │                                                │
 ╰────────────────────────────────────────────────╯
-Ctrl-P commands · F1 help
+enter apply · esc done · Ctrl-P commands · F1 help
 noted  Empty  Items · slurm
 
 0:0..2 Cyan/Reset NONE "╭"
@@ -82,11 +82,14 @@ noted  Empty  Items · slurm
 16:1..49 Reset/Reset NONE ""
 16:49..50 Cyan/Reset NONE "│"
 17:0..50 Cyan/Reset NONE "╰────────────────────────────────────────────────╯"
-18:0..6 Reset/Reset NONE "Ctrl-P"
-18:6..18 Reset/Reset DIM " commands ·"
-18:18..20 Reset/Reset NONE "F1"
-18:20..25 Reset/Reset DIM " help"
-18:25..50 Reset/Reset NONE ""
+18:0..5 Reset/Reset NONE "enter"
+18:5..14 Reset/Reset DIM " apply ·"
+18:14..17 Reset/Reset NONE "esc"
+18:17..25 Reset/Reset DIM " done ·"
+18:25..31 Reset/Reset NONE "Ctrl-P"
+18:31..43 Reset/Reset DIM " commands ·"
+18:43..45 Reset/Reset NONE "F1"
+18:45..50 Reset/Reset DIM " help"
 19:0..5 Cyan/Reset BOLD "noted"
 19:5..12 Reset/Reset DIM "  Empty"
 19:12..50 Reset/Reset NONE "  Items · slurm"

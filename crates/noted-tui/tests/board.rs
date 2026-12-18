@@ -541,6 +541,7 @@ fn confirmations_cancel_without_mutation_and_empty_board_init_sets_default_colum
         assert!(s.prompt.is_none());
     }
     app::update(&mut s, Msg::Go(ViewId::Items));
+    key(&mut s, "2");
     for a in ["c", "d"] {
         key(&mut s, a);
         assert!(s.prompt.is_some());

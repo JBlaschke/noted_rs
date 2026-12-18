@@ -30,7 +30,7 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
  │                                                ││                                              │
  │                                                ││                                              │
  ╰────────────────────────────────────────────────╯╰──────────────────────────────────────────────╯
- Ctrl-P commands · F1 help
+ enter apply · esc done · Ctrl-P commands · F1 help
  noted  Cluster notes  Items · slurm
 
 0:0..1 Reset/Reset NONE ""
@@ -306,11 +306,15 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 27:1..51 Cyan/Reset NONE "╰────────────────────────────────────────────────╯"
 27:51..99 Reset/Reset DIM "╰──────────────────────────────────────────────╯"
 27:99..100 Reset/Reset NONE ""
-28:0..7 Reset/Reset NONE " Ctrl-P"
-28:7..19 Reset/Reset DIM " commands ·"
-28:19..21 Reset/Reset NONE "F1"
-28:21..26 Reset/Reset DIM " help"
-28:26..100 Reset/Reset NONE ""
+28:0..6 Reset/Reset NONE " enter"
+28:6..15 Reset/Reset DIM " apply ·"
+28:15..18 Reset/Reset NONE "esc"
+28:18..26 Reset/Reset DIM " done ·"
+28:26..32 Reset/Reset NONE "Ctrl-P"
+28:32..44 Reset/Reset DIM " commands ·"
+28:44..46 Reset/Reset NONE "F1"
+28:46..51 Reset/Reset DIM " help"
+28:51..100 Reset/Reset NONE ""
 29:0..1 Reset/Reset NONE ""
 29:1..6 Cyan/Reset BOLD "noted"
 29:6..21 Reset/Reset DIM "  Cluster notes"
