@@ -156,7 +156,7 @@ is why this is a new tool and not an integration.
 | D41 | **The `data-` hooks of v1.3.** Scripts find markup only by `data-` hooks (§10.3), and this is the complete list of changes to them. **Kept with their meaning:** every hook of v1.1 and v1.2, among them `data-live`, `data-draft`, `data-unsaved`, `data-editor`, `data-preview`, `data-editor-preview`, `data-card`, `data-card-form`, `data-hash`, `data-column`, `data-board`, `data-closed`, `data-move-message`, `data-advance-form`, `data-protect-focus`, `data-protect-open`, `data-stage-*`, `data-tracker`, `data-tree-node` and `data-cancel`. **New:** `data-pick`, `data-pick-search`, `data-pick-list`, `data-pick-count` (the picker); `data-pop` (a pop-over that Esc and an outside click close); `data-toast`; `data-side` (a side column); `data-column-handle`, `data-column-menu`, `data-add-column` (the board's columns); `data-dag`, `data-dag-node`, `data-dag-edge`, `data-dag-port` (the graph's gestures); `data-items`, `data-filter`, `data-peek` (Items). **Changed:** the live region `data-live="todos"` of the Todos page is `data-live="items"` on the Items list. **Gone with their markup:** `details.board-settings` (the Columns box) with its `data-protect-open`, and the Todos tab row. |
 | D42 | **The workflow editor is one form with one hash (v1.3).** `GET /workflows/{slug}` is one form with one `hash`, the workflow file's: the name, and for every stage its id, name, needs, order and description. **Save is one `ops::save_workflow` with `Expect::Hash(hash)`.** The needs are fields of this form (`needs_present`, `stage_key`, `need`, §10.2). Dragging in the graph and the row buttons (up, down, remove, add) change the *draft* only, which is the form's own fields; with a script the graph is drawn again from the draft by `POST /workflows/{slug}/preview`, which writes nothing. A stale save (409) or an invalid one (422, a cycle among them) therefore shows the form again with the typed graph, descriptions and `data-unsaved`, and nothing has to be carried beside it. `:w` in any description editor saves the whole form, `:q` leaves when the whole form is clean (the graph counts), `:q!` leaves anyway. Without a script the up, down and remove buttons stay forms of their own that post to `POST /workflows/{slug}/stages` with the `hash` the page showed (`ops::edit_workflow`, as in v1.2), and the needs are the form's tick boxes. v1.2 had separate forms, with separate versions, for the description, the needs and the rows: a field typed in one could be lost or half saved by another; one form has one decision. This is decision 1 of the WP-120 review. The TUI has no draft: each of its edits is its own write with the workflow `hash` the view drew (§9 "Workflows"). Decision 3 of that review, the TUI keys, is §9 "Keys (v1.3)". |
 | D43 | **The TUI and the web dashboard offer the same actions (v1.3, WP-144).** Parity is a rule, not a hope. An action on an item, a stage, a resource, a label, the board or a workflow that one front end offers, the other offers too, through the same `noted_core::ops` function, with the same version check and the same refusals; a stale write keeps what was typed in both (§9, §10.2). **Parity is about actions, not about gestures or layout.** Exempt, each for a stated reason: dragging (a card, a column, a graph node, a stage) is a pointing gesture, and every drag has a key in the TUI and a form in the browser that do the same write; editing in `$EDITOR` is a terminal tool, and the browser has its own editor (D35); login and logout belong to the browser's session, while the TUI and the CLI use the store's own credentials; live previews and the drawn graph are displays, not actions; copying a link is the terminal's OSC 52 and the browser's own clipboard. A package that adds an action to one front end adds it to the other in the same milestone, or adds a row to the parity table of `docs/work/ui-rework-1.md` §10 with the package that closes the gap; that table is checked by the reviewer of every M10 package. The CLI is not a front end in this sense: it gets the commands the owner asked for, and each is an op. Rejected: parity as a goal without a list (v1.2 drifted: the browser could rename a label and delete a resource's archive, the TUI could not; no one decided it); parity of gestures, which would put a drag in a terminal. The owner asked for this on 2026-12-18 (`docs/work/ui-feedback-1.md`). |
-| D44 | **A resource is a link or a file (v1.3, WP-144).** A `[[resources]]` table has exactly one of `url` (a link, as in v1.1) and `file` (`"sha256:<64 hex>"`, the hash of a blob, D16). The bytes of a file are a blob with its description (type, size, a cleaned file name, §4.6), so storing, hashing, verifying, serving, sync and the 64 MiB bound already exist; what is new is the key (§4.2), five ops (§5.4) and the front ends' actions. **A file resource is schema 2 content (D37):** the op that writes it raises `noted.toml` in the same batch, and a v1.1 binary refuses the store at open instead of meeting an item it cannot parse (a resource without `url` is "unreadable" to v1.1). v1.2 is not released, so no store outside the project holds schema 2 yet and no schema 3 is needed. **Edit:** `ops::edit_resource` changes a link's address and the title of either kind, with the item's hash; to replace a file, attach the new one and remove the old one. **Attach** is two steps with different guarantees: the bytes and their description are stored first (content-addressed, immutable, harmless when nothing refers to them), then one item write with the hash the author saw adds the resource; a stale hash leaves the bytes unreferenced and says so. **Delete** is `ops::remove_resource`, unchanged: the bytes stay (nothing counts references across items and devices, and a second item or another device may still use them; Q23). **Events:** none, as for `add_resource` today; `archived` stays the archive's. Rejected: a link whose `url` is made up (it would lie, and archives are copies of a page, not of a file); a `[[files]]` table (a second id space, order and panel, and every op twice); keeping the file inside the item (the 1 MiB document bound, D16); deleting bytes with the resource (shared bytes; Q23). This decision lifts, for resources only and as far as the need is shown, three rules of M10: "no new op", "file formats untouched" and (with D45) "no dependency change" (§3 "What D43–D45 lift"). |
+| D44 | **A resource is a link or a file (v1.3, WP-144).** A `[[resources]]` table has exactly one of `url` (a link, as in v1.1) and `file` (`"sha256:<64 hex>"`, the hash of a blob, D16). The bytes of a file are a blob with its description (type, size, a cleaned file name, §4.6), so storing, hashing, verifying, serving, sync and the 64 MiB bound already exist; what is new is the key (§4.2), four ops (§5.4) and the front ends' actions. **A file resource is schema 2 content (D37):** the op that writes it raises `noted.toml` in the same batch, and a v1.1 binary refuses the store at open instead of meeting an item it cannot parse (a resource without `url` is "unreadable" to v1.1). v1.2 is not released, so no store outside the project holds schema 2 yet and no schema 3 is needed. **Edit:** `ops::edit_resource` changes a link's address and the title of either kind, with the item's hash; to replace a file, attach the new one and remove the old one. **Attach** is two steps with different guarantees: the bytes and their description are stored first (content-addressed, immutable, harmless when nothing refers to them), then one item write with the hash the author saw adds the resource; a stale hash leaves the bytes unreferenced and says so. **Delete** is `ops::remove_resource`, unchanged: the bytes stay (nothing counts references across items and devices, and a second item or another device may still use them; Q23). **Events:** none, as for `add_resource` today; `archived` stays the archive's. Rejected: a link whose `url` is made up (it would lie, and archives are copies of a page, not of a file); a `[[files]]` table (a second id space, order and panel, and every op twice); keeping the file inside the item (the 1 MiB document bound, D16); deleting bytes with the resource (shared bytes; Q23). This decision lifts, for resources only and as far as the need is shown, three rules of M10: "no new op", "file formats untouched" and (with D45) "no dependency change" (§3 "What D43–D45 lift"). |
 | D45 | **A browser upload is a multipart form, streamed to the blob writer and bounded (v1.3, WP-144).** `POST /items/{id}/files` takes `multipart/form-data`, the only encoding in which a plain form (no script) sends a file. The fields come before the file in the document, and the server reads them in that order: `csrf`, `hash`, `title`, then `file`; it refuses (403) when `csrf` is not first or does not match the session's token (constant-time, as `CsrfForm`) and checks the same-site header first, so no byte of a file is read for a forged request. The file part goes chunk by chunk into `Store::blob_writer` (nothing but one chunk is in memory), at most `limits::MAX_BLOB_BYTES`, under `MAX_BLOB_UPLOADS` and `BLOB_UPLOAD_TIMEOUT` as `PUT /api/v1/blobs` has them. **Dependency:** `axum`'s feature `multipart`, which brings `multer 3` (MIT, parser only; its other dependencies are already locked, §3). Rejected: a hand-written multipart parser (about 200 lines of boundary scanning over chunk edges, written for one use; the parser is the part that hostile input reaches); a raw-body `fetch` upload (works only with a script, and every action works without one); `base64` in an urlencoded form (a third more bytes, all in memory, over `MAX_FORM_BYTES`). **What a browser cannot do:** a file input cannot be refilled, so a stale (409) or refused (422, 413) upload shows the page again with the typed title, `data-unsaved` and the words "choose the file again"; the cost is one more choice of the file, and the bytes of a stale upload stay as unreferenced blob. |
 
 ---------------------------------------------------------------------------------------------------
@@ -637,7 +637,7 @@ schema order and framing rules below:
    (alphabetical); then one `[[todo.stages]]` table per stage with `id`, `name`, `status`,
    `needs`, `note`, `updated` and its unknown keys; then the unknown sub-tables of `todo`; then
    one `[[resources]]` table
-   per resource with `id`, `url`, `title`, `note`, `archive`, `archived_at` and its unknown
+   per resource with `id`, `url`, `file` (v1.3), `title`, `note`, `archive`, `archived_at` and its unknown
    keys; then the unknown top-level tables and arrays of tables, in alphabetical order.
 5. One empty line stands before every table header (`[todo]`, `[[todo.stages]]`,
    `[[resources]]`, an unknown table) and nowhere else in the front matter outside string
@@ -725,8 +725,57 @@ Three classes of trouble, and who handles each (v1.2):
 | `todo.due` | string | Optional date `YYYY-MM-DD`. |
 | `todo.rank` | string | **v1.2.** Optional `PosKey`: the card's place in its board column (D31). Absent = after the ranked cards. |
 | `todo.stages[]` | tables | At least one (D6). `id`: 6 characters `[a-z0-9]`, unique in the item, random. `name`: 1–200 characters. `status`: D7. Optional `note` (one line) and `updated`. **Changed (v1.2):** `note` is Markdown and may have several lines (D30). Optional `needs`: array of stage ids of the same todo, written sorted and without duplicates; ops keep it to at most `MAX_STAGE_NEEDS` (32) known ids; see §4.3. |
-| `resources[]` | tables | `id` as for stages. `url`: absolute `http` or `https` URL. Optional `title`, `note`, `archive` (`sha256:<64 hex>`), `archived_at`. **Changed (v1.2):** `note` is Markdown and may have several lines. |
+| `resources[]` | tables | `id` as for stages. A link has `url`: absolute `http` or `https` URL; **v1.3:** a file has `file` instead (`sha256:<64 hex>`, below); exactly one of the two. Optional `title`, `note`, `archive` (`sha256:<64 hex>`, links only), `archived_at`. **Changed (v1.2):** `note` is Markdown and may have several lines. |
 | anything else | any | Kept as is (`extra` of `Item`, `Todo`, `Stage`, `Resource`) and written after the known keys of its table (rule 4 above). |
+
+**File resources (v1.3, D44).** A resource is a link or a file. A file is a blob (§4.6) that
+the item names by its hash, and the table has `file` where a link has `url`:
+
+~~~markdown
++++
+id = "01JF3Z8K4T9XQ2M7N5P6R8S0VW"
+kind = "note"
+title = "Kickoff meeting"
+position = "U"
+created = "2026-12-14T09:30:00Z"
+updated = "2026-12-14T09:40:00Z"
+
+[[resources]]
+id = "r2k9vd"
+file = "sha256:9f2c…"
+title = "Kickoff slides.pptx"
+note = "the version after the review"
++++
+
+Slides for the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
+~~~
+
+(As above, `9f2c…` stands for 64 hex digits. This block is the third example that a test of
+`noted-core` compares with `Item::to_bytes`, WP-146; the two above are compared today.) The rules:
+
+1. **One of two.** A resource has exactly one of `url` and `file`. The reader fails
+   (`FormatError::Field`, as for a missing `url` in v1.1) when it has neither; both is a
+   problem of `Item::validate` (key `resources[n].file`, "a resource is a link or a file"), so
+   the first class of the table above. `file` has the syntax of `archive`: `sha256:` and 64
+   lower-case hex digits. A file resource has no `archive` and no `archived_at` (a problem
+   otherwise): there is no page to copy, and `ops::set_archive` refuses it.
+2. **The item holds the reference, the blob holds the rest.** The type, the size and the
+   original file name are in the blob's description (§4.6), not in the item: the same bytes
+   attached twice are one blob, and a description is immutable. The name that is shown is
+   `title`; `attach_file` writes the cleaned file name as the title when the author gave none,
+   so a page needs no second read to draw its list, and the author can rename it.
+3. **Reading is tolerant.** The blob or its description may be missing (a pull in progress, a
+   damaged copy): the resource is shown by its title as "not here yet" and is never an error;
+   `noted doctor` lists a `file` whose blob or description is missing as a diagnostic (the
+   second class), and nothing refuses a write or a transfer for it.
+4. **Order and schema.** `file` follows `url` (rule 4 above). A file resource is schema 2
+   content (D37): `Item::needs_schema_2` is true for it, and the pre-filter of the byte
+   classifier in `store::required_schema` (which looks for `needs`, `"""`, `'''` and a
+   backslash) also looks for the text `file`, with the authoritative `Item::parse` check
+   behind it; so an item with a file resource under a schema 1 `noted.toml` is refused where
+   it is installed (§4.7) and raised by any op that writes it.
+5. **Unknown keys.** As for links, an unknown key of a file resource survives in `extra`, in
+   both versions.
 
 Links in the body:
 
@@ -1072,6 +1121,49 @@ Readers skip unknown types and lines that do not parse. An item needs no event l
 file is an empty log. A v1.1 binary skips `labels` events, so they need no new schema; an
 event log is moved by sync as raw bytes, so a record that one binary does not know survives.
 
+**Blob descriptions of files (v1.3, D44).** An attached file gets the description that
+`ops::seal_file` writes (§5.4 "Resources (v1.3)"): `size` is the number of bytes, at most
+`limits::MAX_BLOB_BYTES`; `file_name` is `ops::clean_file_name(raw)` of the name that the
+browser or the path gave; `media_type` is `ops::media_type_for(file_name, head)`, where `head`
+is the first 8 KiB. The two functions are pure and give the same answer on every device.
+
+* **The file name** is the part after the last `/` or `\`, without control characters (C0,
+  DEL and C1), line and paragraph separators, the bidirectional controls (U+200E, U+200F,
+  U+061C, U+202A to U+202E, U+2066 to U+2069), the zero-width characters (U+200B to U+200D,
+  U+2060) and U+FEFF; runs of white space become one space; spaces and dots at both ends go
+  (so `..` and `.` become empty); it is cut to 120 bytes at a character boundary, keeping an
+  extension of at most 16 bytes; an empty result is `file`. The function is idempotent. It is
+  not a path and never used as one: where a front end offers to save the bytes, the name is a
+  suggestion that the person confirms (§9), and a download header carries it as
+  `filename*=UTF-8''` with percent-encoding and an ASCII fallback in which every character
+  outside printable ASCII, `"`, `\` and `%` is `_` (§8 "Serving blobs").
+* **The media type** is chosen by the name's extension (lower-cased) from this table, and the
+  type that the browser claims for the part is ignored, because the client chooses it and the
+  type decides whether the bytes are shown or downloaded:
+
+  | Extension | Type |
+  |---|---|
+  | `pdf` | `application/pdf` |
+  | `png`, `jpg` `jpeg`, `gif`, `webp` | `image/png`, `image/jpeg`, `image/gif`, `image/webp` |
+  | `svg` | `image/svg+xml` |
+  | `txt`, `md` `markdown`, `csv`, `json`, `html` `htm`, `xml` | `text/plain`, `text/markdown`, `text/csv`, `application/json`, `text/html`, `application/xml` |
+  | `ppt`, `pptx`, `odp`, `key` | `application/vnd.ms-powerpoint`, `application/vnd.openxmlformats-officedocument.presentationml.presentation`, `application/vnd.oasis.opendocument.presentation`, `application/vnd.apple.keynote` |
+  | `doc`, `docx`, `odt` | `application/msword`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/vnd.oasis.opendocument.text` |
+  | `xls`, `xlsx`, `ods` | `application/vnd.ms-excel`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, `application/vnd.oasis.opendocument.spreadsheet` |
+  | `zip`, `gz` `tgz` | `application/zip`, `application/gzip` |
+  | any other, or none | `application/octet-stream` |
+
+  The first bytes must agree for the types that a browser may show (§8): `application/pdf`
+  needs `%PDF-`, `image/png` the PNG signature, `image/jpeg` `FF D8 FF`, `image/gif` `GIF87a`
+  or `GIF89a`, `image/webp` `RIFF` and `WEBP` at offset 8; otherwise the type is
+  `application/octet-stream`, so a page that is called `report.pdf` is not shown as a PDF. A
+  `text/*` type whose `head` holds a NUL byte is `application/octet-stream` too. Nothing else
+  is sniffed. The table is code in `noted-core`, not a dependency.
+* **First description wins.** A description is immutable and named by the hash (`Expect::Absent`):
+  the second upload of the same bytes under another name keeps the first name and type; the
+  second resource's `title` carries its own name. This is how the archiver's `put_blob` behaves
+  already.
+
 ### 4.7 Compatibility (v1.2)
 
 * **Versions.** `config::SCHEMA` becomes 2; a v1.2 binary reads stores of schema 1 and 2
@@ -1234,6 +1326,27 @@ event log is moved by sync as raw bytes, so a record that one binary does not kn
 * **Fixtures.** The fixtures of v1.1 stay schema 1 and are read unchanged; `tests/fixtures/
   store-v12` is a schema 2 store with labels, columns, ranks, `needs`, a cycle as a hand edit
   leaves it, a dangling need and notes of several lines (§11).
+* **File resources (v1.3, D44).** v1.2 is not released, so schema 2 may still take the key `file`
+  without a schema 3, and the existing rules carry the rest: (a) an op that writes a file
+  resource into a schema 1 store raises `noted.toml` in the same batch, and a pulled or
+  installed item with one under a schema 1 `noted.toml` is refused (above); `store-v12`
+  contains none and does not change, and no fixture tree is added (a test makes its store with
+  `ops::attach_file`, §11). (b) **A v1.1 binary** refuses a store that holds one at open
+  (`StoreError::Schema`), as for any schema 2 content; nothing is read or written. Behind that
+  gate: a v1.1 process that was left running (the upgrade rule, Q10) reads the item as
+  unreadable (v1.1's `url` is required), does not rewrite what it cannot read, and refuses to
+  install it on a pull, so nothing is lost silently; a v1.1 server answers a v1.2 client's PUT
+  of such an item 422 (`Item::validate`). What the v1.1 binary prints is a question that only
+  a run answers (§11 "File resources"; the report of WP-146 says what it printed). (c) **A
+  pre-release v1.2 build** from before WP-146 reads the same item as unreadable, the first
+  class of damage; such builds have no stores that matter. (d) **Merge** (§7.3) matches
+  resources by `id`; `file` is a scalar like `url`, and since the author can never change a
+  resource from a link to a file or the reverse (the ops have no such edit), both sides of a
+  merge agree on the kind. (e) **Sync** sends the bytes of a `file` before its description and
+  the description before the item, exactly as for an `archive` (§7.1), and a pull fetches the
+  blob of every description it has. (f) **Nothing removes a blob.** `remove_resource`, an
+  item's deletion, `doctor` and sync leave the bytes in `blobs/`; no count of references
+  exists across items and devices, and an unreferenced blob costs only disk (Q23).
 
 ---------------------------------------------------------------------------------------------------
 
