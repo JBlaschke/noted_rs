@@ -1,0 +1,150 @@
+# WP-119: M9 data-path review
+
+Reviewed branch `wp/119` at base `dff3c04` (`main`). Every reproduction ran on macOS with
+disposable stores under a temporary directory, copied from `tests/fixtures/store-basic` or
+`tests/fixtures/store-v12`. The v1.2 binary is the dev build `target/debug/noted` of that base.
+The v1.1 binary is `target/m9-wave3/compat/8816edc/noted`, built from `8816edc`. Servers ran
+as `noted --store DIR -v serve --bind 127.0.0.1:0`, with clones using the blank loopback token.
+The probe scripts and their logs are in `target/wp119/` (untracked): `lib.py` holds the shared
+helpers (temporary stores, a server on port 0, file snapshots by hash), and each `eN_*.py`
+writes `eN*.log`. A finding's **Reproduce** names the script and gives the commands for a
+manual run.
+
+Severity: **High** loses or silently changes stored data, or breaks the sync promise;
+**Medium** is a wrong refusal, an untrue contract sentence or a recoverable wrong state;
+**Low** is everything else.
+
+## Area 1: schema 1 and schema 2 sides, and every install path
+
+### M9D-1: a lower `noted.toml` installs over a current one that is not valid TOML
+
+**Severity: Medium (the schema goes down; recoverable wrong state).**
+
+- **Expected:** D37 and §4.7 "Install rules": wherever a doc is installed, "a `noted.toml`
+  whose schema is below the current one is refused (`StoreError::SchemaDown`)". The schema
+  never goes down.
+- **Observed:** On a schema 2 store whose `noted.toml` holds `schema = 2`, the board columns
+  and four label tables, followed by one line of broken TOML (a hand edit), a v1.2 server
+  accepted `PUT /api/v1/docs/noted.toml` of the store's original schema 1 bytes at the
+  current hash (`200`). Afterwards the store is schema 1, the column and label tables are
+  gone, `noted doctor` prints `schema 1` and `no problems found`, and the v1.1 binary opens
+  the store again. With a damaged file that is still valid TOML (`name = 5`), the same PUT is
+  refused with `422 schema_down`, as it should be. So the rule holds against a current file
+  that `StoreConfig::parse` refuses, but not against one that the TOML parser refuses.
+- **Code:** `crates/noted-core/src/store/mod.rs:578–597` (`check_doc`) sets `prior_schema`
+  only from `declared_schema(&bytes)`. `declared_schema` (`:785–792`) deserializes the whole
+  file as TOML, so a syntax error anywhere gives `None`. `check_schema` (`:891–894`) checks
+  `SchemaDown` only when `prior_schema` is `Some`. The comment at `:593` ("a damaged current
+  config can still be repaired with validated bytes") explains the repair path, but nothing
+  keeps the repair from also lowering the schema. The same holds for `Store::write` from
+  `restore_conflict`. A pull cannot reach it, because sync parses the local marker before it
+  does anything (`noted-sync/src/engine.rs:170`).
+- **Reproduce:** `target/wp119/e5_install_edges.py` part (a), log `e5.log`. By hand: copy
+  `store-basic` to `S`, keep a copy of `S/noted.toml` as `old.toml`, run
+  `noted --store S board init`, and start `noted --store S serve --bind 127.0.0.1:0`. Append
+  `[[[ not toml` to `S/noted.toml`. Then run
+  `curl -s -D- -H 'Noted-Schema: 2' ORIGIN/api/v1/docs/noted.toml` for the `ETag`, followed by
+  `curl -X PUT -H 'Noted-Schema: 2' -H 'If-Match: ETAG' --data-binary @old.toml ORIGIN/api/v1/docs/noted.toml`.
+  The PUT answers 200 and `head -1 S/noted.toml` is `schema = 1`.
+- **Note:** Two simple repairs would work: read the schema with a line scan of the `schema`
+  key when the TOML parser fails, or refuse every replacement of an unreadable marker by a
+  lower declared schema. Either one is a contract choice for the owner of `store/mod.rs`.
+
+### M9D-2: §4.7's repair after a retained v1.1 server erases the copy on the devices it relies on
+
+**Severity: Medium (an untrue contract sentence; it leads the user to a second loss).**
+
+- **Expected:** §4.7, "A v1.1 process that was already open": after a retained v1.1 server
+  replaces `noted.toml` with v1.1 bytes, "what remains is on devices that have not synced
+  since (their copies, bases and conflict copies). A v1.2 client then stops at the install
+  with `SchemaDown` and keeps its own copy; … `noted doctor --fix` raises it again; the lost
+  tables and stage ids are written again by hand or copied from a device that still has
+  them."
+- **Observed:** Up to the server repair, the text is true. A v1.2 laptop that had pushed its
+  label table stopped with `cannot lower schema from 2 to 1` and kept its tables. After
+  `noted doctor --fix` on the server's store, that store's `noted.toml` is schema 2 but has
+  neither the label table nor the columns. The laptop's next sync answered `Pulled noted.toml`
+  with `1 pulled, 0 pushed, 0 merged, 0 pending`, and `[labels.urgent]` was in no file of the
+  laptop store any more: not live, not in the sync base, not in a parked conflict. That is the
+  merge law working as written: the laptop's `noted.toml` equals its base, so the remote
+  bytes are taken (`merge3`'s raw shortcut). The document's repair order (fix the server, then
+  copy the tables "from a device that still has them") removes the copy from every device
+  that syncs after the fix. Neither `doctor --fix` nor the sync says so.
+- **Code:** `crates/noted-core/src/merge/mod.rs:48` (`Some(local) == base` takes the remote),
+  `crates/noted-core/src/ops/schema.rs` (`raise_schema` raises the marker it finds, which
+  correctly does not bring back the lost tables). This is a finding against `docs/DESIGN.md`
+  §4.7 (and the README procedure that WP-122 writes from it), not against the code.
+- **Reproduce:** `target/wp119/e4_retained_v11.py`, part (b), log `e4b.log`. By hand: copy
+  `store-basic` to `S`, serve it with v1.2, and clone it to `L`. On `L` run `board init`,
+  `label define urgent --color '#ff0000'` and `sync`. Stop the server, and write the original
+  schema 1 `noted.toml` of `store-basic` over `S/noted.toml`: these are the bytes the retained
+  v1.1 PUT installs (part (a) shows the PUT itself). Serve `S` again, `noted --store L remote
+  set ORIGIN`, and run `noted --store L sync`: it fails with `SchemaDown`, and `L` still has
+  the tables. Stop the server and run `noted --store S doctor --fix`. Serve `S` again and run
+  `noted --store L sync`: the result is `1 pulled`, and `grep -rl 'labels.urgent' L` finds
+  nothing.
+- **Note:** The document should give the order: before any device syncs after the repair,
+  copy `noted.toml` and the workflows from a device that still holds them (or set them again
+  on the server first). The README's "Upgrading from v1.1" should carry the same order.
+
+### M9D-3: a v1.1 binary on a schema 2 store without `.noted/` creates `.noted/lock` before it stops
+
+**Severity: Low.**
+
+- **Expected:** §4.7: "A v1.1 binary that opens a schema 2 store stops at open with its own
+  message." The review brief asks that it write nothing.
+- **Observed:** On a fresh copy of `store-v12` (no `.noted/`), every v1.1 command tried (`ls`,
+  `tree`, `doctor`, `doctor --fix`, `add x`, `todo ls`, `status`, `sync`, `tui`) exits 1 with
+  `noted: error: the store has schema 2; this version of noted supports schema 1`. Before it
+  stops, the first one creates `.noted/` and an empty `.noted/lock`. On a store that v1.2 has
+  already opened, the same commands (and `serve`) write no file at all. Doc files are never
+  touched. The v1.1 code cannot change, so the fix is a sentence in §4.7 ("it writes nothing
+  but, on a store that has no `.noted/`, the empty lock file").
+- **Code:** v1.1 `crates/noted-core/src/store/mod.rs` at `8816edc`, `Store::open`, takes the
+  writer lock (creating `.noted/lock`) before it parses `noted.toml`.
+- **Reproduce:** `target/wp119/e2_matrix.py` part (c), log `e2.log`. By hand: copy
+  `store-v12` to `S` and run `V11 --store S ls`. It exits 1, and `find S/.noted` lists `.noted`
+  and `.noted/lock` (0 bytes).
+
+### Area 1: tested and found correct
+
+- **v1.1 client, v1.2 server** (`e1_v11_client.py`, `e1.log`). A v1.1 clone and syncs work
+  while the server is schema 1. After `board init` on the server, the v1.1 sync answers
+  `the server answered 400: this store has schema 2; update noted to sync it`. Its only
+  writes were its own local edit, the journal and the index. Its pending edit stays pending,
+  and after the laptop moves to the v1.2 binary, one sync pulls `noted.toml` first, pushes the
+  pending title, and both stores converge byte for byte. The v1.1 binary then refuses the
+  laptop store. A v1.1 clone of a schema 2 server fails with the same 400 and leaves no
+  destination (`e2.log` (a)).
+- **v1.2 client, v1.1 server** (`e2.log` (b)). Clone, sync and a schema 1 edit work. After a
+  local `board init`, the client refuses before any transfer with `the local store has schema
+  2; the server supports up to 1; update the server`, and the server's docs are unchanged
+  (only the v1.1 server's own `.noted/index.json` changed, which it rewrites on its own).
+- **A retained v1.1 server** (`e4.log` (a)). While the store is schema 2, its `info` answers
+  500. Its `GET` gives the current hash, and a `PUT` of the v1.1 `noted.toml` and of an
+  id-less workflow at that hash both answer 200 and replace the schema 2 files. Afterwards
+  v1.2 `doctor` prints `schema 1`, `no problems found`. This is exactly the loss that §4.7
+  describes. The upgrade rule (Q10) is the only guard, as documented.
+- **Inconsistent server** (`e6_inconsistent_server.py`, `e6.log` (a)). For a schema 1 server
+  with a hand-added `needs`, v1.2 `doctor` names the item. A v1.2 clone stops with
+  `items/… needs schema 2; run noted doctor --fix on the server store` and leaves no
+  destination. A v1.2 pull stops with the same message, and its only write is the private
+  `.noted/sync/rescan` marker. A v1.1 clone succeeds and keeps `needs` as an unknown key, as
+  §4.7 says.
+- **`noted.toml` merge across a raise** (`e6.log` (b), (c)). A schema 1 laptop with a pending
+  `name` edit, syncing after the server ran `board init`, merges to schema 2 with the laptop's
+  name and the server's tables, prints the schema notice, and converges. A laptop that defined
+  a label while the server changed `name` on schema 1 merges and pushes to schema 2 with both
+  edits. The merged file has sorted keys (`schema` after `name`), as v1.1's TOML merge did. It
+  becomes the `to_bytes` order at the next op.
+- **Server PUT install rules** (`e5.log` (a2), (b)). Lowering a schema 2 marker that parses as
+  TOML gives `422 schema_down`. A workflow with `needs = []` under schema 1 gives
+  `422 needs_schema` ("presence counts" holds). A workflow `id = ""` gives `422 invalid`. A
+  workflow stage `description` of two lines is accepted under schema 1 and is not schema 2
+  content, as §4.7 lists. v1.1 accepts that workflow and creates a todo from it without a note
+  (it does not copy descriptions). v1.2 creates the todo with a two-line note and raises the
+  store in the same write.
+- **Item classifier** (read). `required_schema` pre-filters an item's front matter on
+  `needs`, `"""`, `'''` and a backslash. A note with a line break needs one of these in TOML,
+  because a bare CR or LF is not allowed in a one-line string and every escape uses `\`, so
+  the pre-filter misses no schema 2 item.
