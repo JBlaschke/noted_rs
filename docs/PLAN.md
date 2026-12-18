@@ -96,6 +96,14 @@ M9  WP-103 | WP-108a, started ahead of the skeleton from WP-100 at `c98f404`, me
     WP-112 + WP-118a → WP-118b
     WP-106c + WP-109b + WP-115 + WP-116b + WP-117a + WP-117b + WP-118b → WP-119 | WP-120
     WP-119 + WP-120 → WP-121 → WP-122
+M10 WP-122 → WP-131 | WP-132
+    WP-131 → WP-133 | WP-134 | WP-135
+    WP-132 → WP-136 → WP-140 → WP-141      (the TUI line, beside the web line)
+    WP-131 + WP-133 → WP-139
+    WP-131 + WP-135 → WP-137
+    WP-131 + WP-132 + WP-135 → WP-138
+    WP-134 + WP-135 + WP-137 + WP-138 + WP-139 → WP-142
+    WP-138 + WP-139 → WP-143
 ```
 
 * M2 (TUI) and M3 (web) are independent of each other and can run at the same time.
@@ -153,6 +161,7 @@ M9  WP-103 | WP-108a, started ahead of the skeleton from WP-100 at `c98f404`, me
 | M6 | The review findings are fixed; a release binary runs behind a reverse proxy from the README alone. |
 | M8 | `noted serve` opens on a board of cards in four columns; a tap on a card's button moves it; an item page shows its parent, child items and linked items as such, in the look of the Ticket Tracker. `noted tui` looks and feels like the Codex, Claude Code and OpenCode terminal interfaces (little chrome, a dim hint row, composer prompts, a command palette), and `e` edits a body without leaving it. |
 | M9 | On a copy of `store-v12`, `noted serve` shows a board of label columns; a card dragged to another column stays there after a reload, and "Move to" does the same without JavaScript. T3's page draws its stages as a graph with the cycle named, a waiting stage cannot be ticked, and its body opens in a highlighting editor with vim keys and a live preview. `noted tui` shows the same board and graph in panels, opens a command section with `:`, edits a stage's text in its own editor with vim on, and edits a workflow's stages. `noted doctor` reports the four findings of T3. A v1.1 binary refuses the store with its own message, and a v1.1 client that syncs with the v1.2 server gets a plain error and changes nothing. |
+| M10 | On a copy of `store-v12`, `noted serve` uses the whole window at 1280 and 1920 px: one navigation (Board, Items, Workflows, Labels, Sync); a board whose column headers are edited in place and whose Undo is a small toast that moves nothing; an item page with a side column of pop-overs and curved connectors; an editor with text, live preview and details side by side at window height; Items, one filtered tree in place of Tree, Search and Todos; a workflow editor whose graph is drawn live and edited by dragging. `noted tui` at 160×45 shows the Items view, a Board and an Item that use the width, and a Workflows view with graph, options and description preview. A phone and an 80×24 terminal still reach every action. |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -1758,6 +1767,427 @@ WP-119, WP-120
   and every key it names is in the key tables of §9 and is reached by a test of WP-108c,
   WP-111b or the view WPs.
 
+### M10 — desktop-first front ends (v1.3)
+
+The reason is the owner's feedback of 2026-12-18 (`docs/work/ui-feedback-1.md`: items 1 … 7.1 and
+the big terminal). The design, with a wireframe, the controls and the hooks of every page and
+view, is `docs/work/ui-rework-1.md`: **read it first**. The contract is D39–D42 and the parts of
+§3, §5.4, §9, §10, §11 and §12 marked "v1.3" or "**Changed (v1.3)**". The rules of §2 hold, and
+these hold for every WP of this milestone:
+
+* **Desktop first.** What is built and looked at first is the browser at 1280 and 1920 px and the
+  terminal at 160×45 and 120×40. The phone layout (under 900 px) and the small terminal (under
+  120 columns or 28 rows) must keep working: every action stays reachable, nothing is lost,
+  nothing overlaps. They are polished later, with the owner, and no WP of M10 spends time on
+  their look. The compact rules are the ones outside any media query (D39); a WP does not
+  change them except where its entry says so.
+* **Behaviour changes only as the contract says.** `DESIGN.md` §11 "Changed (v1.3)" lists every
+  test that changes, with the WP that changes it. Each WP makes the changes that name it; any
+  other change to a test is a question for the report. A changed assertion is replaced by one
+  that checks what the contract now says, and the report names the old and the new invariant.
+* **What stays.** A stale save keeps the typed text (409 and 422 draw the form again with
+  `data-unsaved`); every write carries the version its author saw: an item's `hash` for every
+  value that is edited, for a create that the path is absent, the `config` hash for a column
+  edit, the observed index, `seq` and `config` hash for a card move, the workflow's `hash` for a
+  workflow save; front ends change the store only through `noted_core::ops` and none is added;
+  every action works without JavaScript; the CSP (no inline script or style); no new
+  dependency, no Node in a build, the CodeMirror bundle is not rebuilt; keys and focus are
+  routed as §9 says; the byte rules of the body codec travel with every field that moves
+  beside the text; file formats, schema and sync are untouched; §4.7 and "Vim and input" of
+  §10.3 are not edited.
+* **What is unfrozen, and only this** (the lists are `DESIGN.md` D40 and D41): three routes and
+  four redirects; one public query in the core (`ItemFilter`, `Index::items`); the modules
+  `pages/{dag,items,item_edit}.rs`, `index/items.rs` and `views/items.rs`; the files
+  `css/{items,workflows}.css` and `js/{ui,items,dag}.js` and their lines in `ASSETS`;
+  `pages::layout::Tab` and the new helpers of `layout.rs`; the TUI's `ViewId` (`Items` replaces
+  `Tree`, `Todos`, `Search`), `SizeClass` and `OpRequest::RenameLabel`; the hooks that D41
+  lists as new, changed or gone; and the ownership of the shared files below (the full list is
+  `DESIGN.md` §3 "what M10 unfreezes"). Every
+  other declaration, dependency, `Cargo.toml` and `Cargo.lock` stays frozen, as does
+  `js/core.js` and `window.noted`. WP-131 and WP-132 make the declarations; a later WP that
+  finds one wrong stops and reports it.
+* **Shared files have one owner at a time** (the table below). A WP changes a file it does not
+  own only where its entry says "the lines that …"; WP-131 alone edits the route table, the
+  module lists and `ASSETS`.
+* **Look at it.** A WP that changes a page runs `noted-server/tests/shots.mjs` on a copy of
+  `tests/fixtures/store-v12/` at 1280 and 1920 px, light and dark, with the page's pop-overs
+  and drawers open, then at 390 px light only to see that it still works; it looks at every
+  image and names the files. A WP that changes a frame looks at the snapshots as rendered and
+  runs its views in a real terminal at 160×45 and 120×40 with colour, then with `NO_COLOR` and
+  `ui.ascii`, then at 80×24 only to see that it still works. A step that could not be run is
+  named. The report says that Safari and Firefox were not run (Q13).
+* **Report.** As in M9: every changed test and snapshot with reason and invariant, every
+  environment skipped, and for a page the browser it was looked at in.
+
+**Order.** At most four WPs run at once and those of one wave own disjoint files (the
+orchestrator checks it as for M9). The TUI line runs beside the web line.
+
+```
+web   WP-131 → WP-133 | WP-134 | WP-135 → WP-137 | WP-138 | WP-139 → WP-142
+core  WP-132 (beside WP-131) → WP-138, WP-136
+tui   WP-132 → WP-136 → WP-140 → WP-141
+last  WP-138 + WP-139 → WP-143
+waves 1. WP-131 | WP-132 (WP-136 may start when WP-132 is merged, beside WP-131)
+      2. WP-133 | WP-134 | WP-135 | WP-136
+      3. WP-137 | WP-138 | WP-139 | WP-140
+      4. WP-141 | WP-142 | WP-143
+```
+
+Batches the owner sees: **batch 1** = waves 1 and 2 (the new frame, the Board with in-place
+columns and the small Undo, the item page with its side column and curved connectors, the TUI's
+Items view); **batch 2** = wave 3 (the editor page, Items in the browser, the workflow editor,
+the TUI Board and Item); **batch 3** = wave 4 (the TUI workflow editor, Sync and Help, the
+browser suite green again, the other pages and the README).
+
+**Shared files and who owns them, in order**
+
+| File | Owners in order |
+|---|---|
+| `noted-server/src/{lib,app,assets}.rs` | WP-131 alone |
+| `pages/layout.rs`, `assets/css/base.css`, `js/ui.js` | WP-131; then only WP-137 (the `editor_field` tabs, UI3-4) and WP-143 (what the shots of the last wave show) |
+| `pages/item.rs` (1,692 lines), `tests/tree_items.rs` (1,516 lines) | WP-131 splits each by a pure move (no line of behaviour changes; the tests into `items_tree.rs`, `item_page.rs` and `item_edit.rs`, by the page each case draws, with `copy` and `document` shared through `tests/dashboard_forms/`) → WP-135 (`item.rs`, `item_page.rs`) |
+| `pages/item_edit.rs`, `tests/item_edit.rs` | WP-131 (receives the edit, create and save code and its cases) → WP-137 |
+| `pages/{stages,graph}.rs`, `css/{item,stages}.css`, `js/item.js` | WP-133 (`graph.rs`, `dag.rs`) → WP-135 → WP-138 (one line of `item.js`: the name of the live region) |
+| `pages/board.rs`, `css/board.css`, `js/board.js`, `tests/board.rs` | WP-134 |
+| `pages/{tree,todos,search,items}.rs`, `css/{tree,items}.css`, `js/items.js`, `tests/{items_tree,todos,search}.rs` | WP-138 |
+| `pages/workflows.rs`, `css/workflows.css`, `js/dag.js`, `tests/workflows.rs` | WP-139 |
+| `css/editor.css`, `editor-glue.js`, `pages/preview.rs`, `tests/preview.rs` | WP-137 |
+| `pages/{labels,sync,login,blobs}.rs`, `css/{pages,labels}.css`, `tests/{labels,sync_page}.rs` | WP-143 |
+| `tests/browser.mjs`, `tests/shots.mjs`, `tests/browser.rs` | WP-142 alone; others only report which cells they expect to change |
+| `tests/{frame,server_security}.rs` | WP-131 (the navigation, the new routes) → WP-138 (the lines that request `/tree`, `/todos` or `/search`) → WP-142 (the cross-page lines of the browser suite) |
+| `tests/{stages,board,labels,sync_page}.rs` | their page's WP (WP-135, WP-134, WP-143, WP-143); WP-138 only the lines that request `/tree`, `/todos` or `/search` |
+| `noted-core/src/index/{items,mod}.rs` | WP-132 |
+| `noted-tui/src/{app,theme,keymap}.rs`, `tests/architecture.rs` | WP-136 → WP-140 (its keys) → WP-141 (its keys) |
+| `noted-tui/src/views/{tree,todos,search,items}.rs` | WP-136 |
+| `noted-tui/src/views/{board,item}.rs`, `widgets/graph.rs` | WP-140 → WP-141 (`graph.rs` only) |
+| `noted-tui/src/views/{workflows,sync,help}.rs` | WP-141 |
+| TUI snapshots | WP-136: `tree_*`, `todos_*`, `search_help_search*`, `architecture_*` (new `items_*`); WP-140: `board_*`, `item_*`; WP-141: `workflows_*`, `sync_*`, `search_help_help*` |
+
+**WP-131 — Shell, common look and the new declarations** · Tier **H** · second review (the
+frame of every signed-in page; scripts in the signed-in origin) · wave 1 · After: M9 merged
+* Owns: `noted-server/src/{lib,app,assets}.rs`; `pages/{layout,item,item_edit,dag,items}.rs`
+  (the last two as stubs); `assets/css/{base,items,workflows}.css` (the last two as stubs);
+  `assets/js/{ui,items,dag}.js` (`ui.js` real, the others stubs); `tests/{frame,assets}.rs`,
+  `tests/ui_parts.rs` (new), and `tests/{tree_items,items_tree,item_page,item_edit}.rs` (the split). In the other page modules and tests: only the lines that a
+  changed helper or the frame forces.
+* Do:
+  * **First commit, the declarations** (it says what it freezes): the modules, the files in
+    `ASSETS` and the two `concat!` (`app.css`: base, board, item, stages, tree, items,
+    workflows, pages, labels, editor, syntax; `app.js`: core, ui, board, item, items, dag);
+    the routes `GET /items` (a v1.1 adapter: it redirects to `/tree` until WP-138),
+    `GET /items/{id}/peek` and `POST /workflows/{slug}/preview` (adapters answering 404 and 501 until
+    WP-138 and WP-139); the redirects of D40 stay with their owners. `item.rs` is split: the
+    edit form, the editor, the create page and `save_edit` move to `item_edit.rs` unchanged, and
+    `tests/tree_items.rs` is split the same way (every test still runs and passes, with its name).
+  * **The common look** of `ui-rework-1.md` §1 and §2 in `base.css`: the tokens (`--gutter`,
+    `--side`, `--prose`, `--pane`, `--board-col`, `--s1…--s6`), the breakpoints 900 / 1280 /
+    1920 as the only media queries, the one control height, the four buttons and the rule
+    that buttons which belong together sit side by side, `details.pop`, the toast, the side
+    column, the table and list rows, the focus ring, light and dark.
+  * **The frame** of §2: top-bar navigation Board, Items, Workflows, Labels, Sync, the search
+    form (`GET /items?q=`), the user pop-over with Sign out; the compact frame is v1.2's: More
+    (Workflows, Labels, Sync, Sign out) in the header and the bottom bar Board, Items, New. The
+    1280 px cap goes. The breadcrumb's "Tree" is "Items" (`/items`), and the pages of Tree,
+    Todos and Search (still pages until WP-138) mark Items.
+  * **Helpers in `layout.rs`:** `pop`, `picker` (with its `was` field), `toast`,
+    `side_row`, `button_row`, so that later pages write no markup of their own for these.
+  * **`ui.js`:** `data-pop` (one open at a time, Esc and outside click close, focus returns to
+    the summary), `data-pick` (search field filters, count read out, Up/Down/Space), `data-toast`
+    (10 s, paused by pointer or focus, ✕, Esc); it finds markup only by hooks and keeps no
+    state that survives a live refresh (`window.noted.refresh` re-binds it).
+* Accept:
+  * the three gates pass; every v1.2 test of a page passes except the lines that §11 "Changed
+    (v1.3)" names for WP-131 (the navigation, the asset list);
+  * `/items`, `/items/ID/peek` and `POST /workflows/{slug}/preview` are in the route table and require a
+    session, CSRF and the same origin as their siblings (`server_security.rs` lists them);
+  * a test reads every stylesheet and shows that every `@media` is `min-width` 900, 1280 or
+    1920, that no stylesheet but `base.css` has a pixel width for the side column, the pane
+    or the prose, and that the rules outside a query are those of M9 (a hash of the compact
+    part, given in the report, so WP-143 can check it again);
+  * the item page, editor page and board at 390 px have every control they had;
+  * each script passes `node --check` and names no class of the stylesheets;
+  * the shots of the frame at 1280 and 1920 px, light and dark, with the user pop-over open.
+* Tests that change: `frame.rs` (navigation words and links: the invariant is that every v1.2
+  destination is still one click away), `assets.rs` (the asset list and sizes).
+* Look at it: the frame on `store-v12` at 1280 and 1920 px, light and dark, with the user pop-over
+  open and a picker open on a test page; at 390 px only that the bars still reach Board, Items, New
+  and, through More, Workflows, Labels, Sync and Sign out.
+* Size: **7 h**. It gates wave 2; its first commit may be merged alone so that WP-132's
+  neighbours can start.
+
+**WP-132 — The Items query** · Tier **M** · wave 1 · After: M9 merged · beside WP-131
+* Owns: `noted-core/src/index/{items,mod}.rs` (a declaration and the re-export),
+  `noted-core/src/lib.rs` (one re-export line), `noted-core/tests/items_query.rs` (new).
+* Do: `ItemFilter`, `ItemRows`, `Index::items` and the word and query-string codecs of
+  `DESIGN.md` §5.4 "index/items.rs (v1.3)", as one pure function over the index: the matches of
+  the text (titles by the fuzzy rule of `Index::search`, then labels and body), the filters,
+  the ancestors of every match as unmatched rows, every branch that holds a match open, the
+  five sorts, the bound `limit` and `truncated`. `Index::todos` and `Index::search` stay as
+  they are (the CLI and the API use them).
+* Accept: the case WP-132 of §11: the old Todos views are reproduced by the preset (same ids
+  in the same order as `Index::todos` for each of its six views and three sorts on
+  `store-v12`); the old Search order is reproduced for `sort=best`; a match under a collapsed
+  branch comes with its ancestors; a lost item is a root row after the others, flagged `lost` (as the Tree showed it under "Lost and found", D21), and an unreadable file is never a row; the
+  codecs round-trip every filter and refuse an unknown key by ignoring it; no write, no clock
+  (`today` is an argument); a 5,000-item store answers within the budget of
+  `index_benchmark.rs` (report the time beside it).
+* Look at it: nothing (no page, no frame); the report prints the rows of three filters on
+  `store-v12` as text.
+* Size: **3 h**.
+
+**WP-133 — Connectors** · Tier **H** · wave 2 · After: WP-131
+* Owns: `noted-server/src/pages/{dag,graph}.rs`, `noted-server/tests/dag.rs` (new).
+* Do: the routing rule of `ui-rework-1.md` §4.2 "Connectors" as a pure function from
+  `noted_core::graph::Layout` to the paths of an SVG (`dag::paths`), the node and port
+  geometry, and `dag::svg` for the item page's tracker and the workflow preview (with the
+  `data-dag*` hooks of D41, inert until WP-139); `graph::tracker` draws with it. The tracker's
+  other markup, hooks and links are **kept**.
+* Accept: every path of every fixture tracker and of 200 generated DAGs of up to 12 stages
+  stays out of every node box (grown by 2 px) and ends on the two ports; two lines in one
+  channel never share a lane while there are five or fewer; the output is byte-identical
+  on two runs; the v1.2 graph tests pass with the changed assertions named (the `L` polyline
+  became a `C` curve: the invariant is that the nodes, links, statuses and the cycle notice
+  are the same); a shot of the tracker of the Onboarding todo with the skipped node.
+* Look at it: the item page's tracker (the Onboarding todo, with its skipped node) at 1280
+  and 1920 px, light and dark; a generated 12-stage graph as a bare SVG in Chromium; at 390 px
+  only that the tracker scrolls.
+* Size: **4 h**.
+
+**WP-134 — Board: toast Undo and columns in place** · Tier **H** · second review (the card
+and column writes against other writers; `board.js` in the signed-in origin) · wave 2 ·
+After: WP-131
+* Owns: `noted-server/src/pages/board.rs`, `assets/css/board.css`, `assets/js/board.js`,
+  `tests/board.rs`.
+* Do: `ui-rework-1.md` §4.1: the full-width board with the columns at `--board-col`, the one-row
+  filter bar, the Undo toast (`data-move-message` keeps its meaning and gets `data-toast`;
+  the redirect `/board?moved&hash&from&was` and its "has changed since" receipt are kept, and
+  with a script the four values leave the address), the column header menus (change label, add,
+  remove, rename label, colour link, move left and right, place unsorted for `Unsorted`), the
+  drag by the handle with the keyboard alternative, and `POST /board/columns` with the actions
+  `change`, `move` and `rename` besides `add`, `remove`, `left`, `right`. Writes: `ops::set_columns`
+  and `ops::rename_label` with `Expect::Hash(config)` and the `config` hash the page showed,
+  `ops::board_init`, `ops::move_card` as now. The "Columns" settings box and its
+  `data-protect-open` go.
+* Accept: the case WP-134 of §11: among others Undo is a form post carrying `hash`, `config`
+  and the rank (a stale card gives the receipt without Undo and writes nothing, a stale
+  `config` 409 and nothing written), the toast is in no flow (a test of the CSS and a
+  Chromium measurement that no card moves), a dragged column and the native "Move left" post
+  the same fields and give the same bytes, a duplicate label gives 422 with the menu open and
+  the typed value, `rename` shows the count and writes once, a 16th column is refused; the
+  checks of §11 for a form page; `node --check`.
+* Tests that change: `tests/board.rs` (the settings box and the message markup).
+* Look at it: the board at 1280 and 1920 px, light and dark, with a column menu open, the add
+  panel open, the toast showing and a column dragged half way (a Chromium script); at 390 px
+  only that "Move to" and every column are still reachable.
+* Size: **7 h**.
+
+**WP-135 — Item page: side column, pickers and stage options** · Tier **M** · second review
+(every write form keeps its `hash`) · wave 2 · After: WP-131 · WP-133 for the tracker
+* Owns: `noted-server/src/pages/{item,stages}.rs`, `assets/css/{item,stages}.css`,
+  `assets/js/item.js`, `tests/{stages,item_page}.rs`.
+* Do: `ui-rework-1.md` §4.2: two columns with the sticky side column; its rows State, Labels,
+  Due and Parent as pop-overs, **each its own native form with the item `hash`** (a 409 draws
+  the page with that panel open and `data-unsaved`); Delete in the `⋯` pop-over (its redirect
+  and the links of `item.rs` that name `/tree` go to `/items`, `DESIGN.md` §10.2 "Links the
+  server writes"); "Open in Items"; the stage options as a grid; the changed-elsewhere notice as a toast. The picker for
+  labels posts to `POST /items/{id}/labels` with `label` and `was` (D41); the old fields
+  still work. The page renders its body with the one renderer the editor's preview uses (UI3-3:
+  a NUL in the body shows as the preview shows it).
+* Accept: the case WP-135 of §11: among others every row's write with a stale `hash`
+  (409, nothing written, panel open, text kept), the labels picker's difference from `was`
+  with a label added in another tab (not undone), the same save without JavaScript, Cancel
+  writes nothing, Move offers no descendant, a NUL in the body shows in the page and in the
+  preview alike, and the hooks of D41 "kept" are all found by `node` tests of `item.js` and
+  by the page; `node --check`.
+* Tests that change: `item_page.rs` and `stages.rs` where they read the Attributes card, the
+  label forms or the move controls (§11 lists them).
+* Look at it: the item page at 1280 and 1920 px, light and dark, with the labels, due and parent
+  pop-overs open and one stage's options open; at 390 px only that every control is there.
+* Size: **8 h**.
+
+**WP-136 — TUI: size classes, frame and the Items view** · Tier **H** · second review (key
+routing) · wave 2 (may start in wave 1) · After: WP-132
+* Owns: `noted-tui/src/{app,theme,keymap}.rs`, `views/{items,tree,todos,search}.rs`,
+  `tests/{architecture,tree,todos,search_help}.rs` (search lines), their snapshots (above), in
+  `widgets/{panel,prompt,command}.rs` only the lines that the filter line forces, and in every
+  other file of `noted-tui` (`views/{help,board,item,sync,workflows,editor}.rs`, `worker.rs`,
+  `tests/{board,editor,sync,workflows}.rs`) only the lines that name `ViewId::Tree`,
+  `ViewId::Todos` or `ViewId::Search`: a rename to `ViewId::Items`, nothing else.
+* Do: `size_class` and `SizeClass` (`Compact | Wide | Extra`, D39, §5.6 "v1.3") in the frame; the Items view of
+  `ui-rework-1.md` §5.2 and `DESIGN.md` §9 "Items" (filter line, list with columns, preview),
+  built on `Index::items`; the keys of the table there, `Ctrl-P` kept in the filter line;
+  `1` and `2` go to Items (`2` with the Todos preset), `/` focuses the filter line. The
+  views Tree, Todos and Search are replaced; their compact layouts live on inside Items.
+* Accept: the case WP-136 of §11: every key of the §9 table by a `drive` test (one meaning
+  per key; `#` edits labels in Item and Board and filters in Items; `:` is text in the
+  filter line and `Ctrl-P` opens the command section there), the v1.1 keys `1`, `2` and `/`
+  land in Items, the old Todos views and the Search order reproduced through the query, a
+  match under a collapsed branch is shown with its ancestors, wide and extra snapshots at
+  120×40, 160×45 and 200×50, the compact snapshots equal in meaning to the Tree's, Todos'
+  and Search's of v1.2 (their rows are the same cells under the filter line), no reversed
+  cell and no background colour, `ui.ascii` and `NO_COLOR` frames.
+* Tests that change: the 52 `tree_*` and `todos_*` snapshots and `search_help_search*`,
+  renamed `items_*` where the view moved; the invariant per snapshot is in the report;
+  `architecture` for the size classes.
+* Look at it: Items at 160×45, 120×40 and 200×50 with colour, `NO_COLOR` and `ui.ascii`, with a
+  filter on and the preview shown; at 80×24 and 40×12 only that it still works.
+* Size: **8 h**, the largest TUI package.
+
+**WP-137 — Editor page: three panes** · Tier **H** · second review (the byte rules of every
+field that moves beside the text) · wave 3 · After: WP-131, WP-135
+* Owns: `noted-server/src/pages/{item_edit,preview}.rs`, `assets/css/editor.css`,
+  `assets/editor-glue.js`, `tests/{preview,item_edit}.rs`, and in `pages/layout.rs` the lines of
+  `editor_field` (the pane tabs, UI3-4).
+* Do: `ui-rework-1.md` §4.4: the page as tall as the window, text | preview | details at 1280 px
+  and up, the details drawer from 900 px, title, kind, workflow, labels, due and parent as
+  fields of the one form (each with its byte rule; the cancel path and "Back to Items" of
+  `item_edit.rs` go to `/items`), Save and Cancel in the bar, the three
+  switches as quiet toggles, the alignment rules of 7.1 (same top, height, padding and font
+  metrics; scroll sync by fraction; the grid of the frame), the pane tabs renamed Write and
+  Read and shown only under 900 px (UI3-4); the stage text and resource note pages use the
+  layout without the details column.
+* Accept: the case WP-137 of §11: among others one `hash`, one Save: a stale save (409) shows
+  every typed field and the body with `data-unsaved`, a title-only save keeps a CRLF and a NUL
+  of the body, a labels change beside the text posts through the same form and writes once,
+  `:w` saves the whole form and `:q` leaves only when it is clean; the preview is the item
+  page's renderer; the bundle is not changed (`editor_bundle.rs` and `refresh.sh --check`
+  pass); `node --check`. A Chromium measurement that text and preview have the same top and
+  height at 1280 and 1920 px.
+* Tests that change: `preview.rs` and `item_edit.rs`; the editor cells of `browser.mjs` are
+  WP-142's.
+* Look at it: the editor page at 1280 and 1920 px, light and dark, vim on; at 1100 px with the
+  details drawer open; the new-item page; at 390 px only that the Write and Read tabs work.
+* Size: **6 h**.
+
+**WP-138 — Items in the browser** · Tier **M** · wave 3 · After: WP-131, WP-132, WP-135
+* Owns: `noted-server/src/pages/{items,tree,todos,search}.rs`, `assets/css/{items,tree}.css`,
+  `assets/js/items.js`, `tests/{items_tree,todos,search}.rs`, in `assets/js/item.js` one line
+  (`data-live="todos"` → `"items"`), and in `tests/{frame,server_security,stages,board,labels,sync_page}.rs`
+  only the lines that request `/tree`, `/todos` or `/search` to get a signed-in page that
+  answers 200: they request the `/items` address that `to_query` makes of it, every
+  assertion unchanged (`DESIGN.md` §11 "Changed (v1.3)").
+* Do: `ui-rework-1.md` §4.3: `GET /items` from `Index::items` (filter bar, chips, presets, tree
+  or flat list, "Next stage" column), `GET /items/{id}/peek` (the fragment), the redirects of
+  D40 (`/tree`, `/tree/ID`, `/todos`, `/search`), the live region `data-live="items"`, `/`
+  focuses the search field, the preview pane (the last item; the owner may cut it, Q16).
+* Accept: the case WP-138 of §11: every old address redirects with its filters mapped, a match
+  with its ancestors, a flat list for any other sort with the breadcrumb, the preview fragment
+  needs a session and is escaped, `POST /items` still creates, the page without JavaScript
+  filters by its form, the live refresh keeps the typed filter (`data-draft`), the "Next stage"
+  form keeps `data-advance-form` and its stale check; `node --check`.
+* Tests that change: `items_tree.rs` (tree cases), `todos.rs`, `search.rs`: now check the
+  redirect and the same rows on `/items`.
+* Look at it: Items at 1280 and 1920 px, light and dark, with filters on, a preset chosen, a
+  match under a collapsed branch and the preview pane open; at 390 px only that it still works.
+* Size: **6 h**.
+
+**WP-139 — Workflow editor: live graph and direct editing** · Tier **H** · second review (the
+one-form decision; the draft against 409 and 422) · wave 3 · After: WP-131, WP-133
+* Owns: `noted-server/src/pages/workflows.rs`, `assets/css/workflows.css`, `assets/js/dag.js`,
+  `tests/workflows.rs`.
+* Do: `ui-rework-1.md` §4.5 and D42: two columns, stage cards with their options open and the
+  needs as tick-chips, the description collapsed with the live preview (the editor field and
+  `POST /preview`), the graph beside it drawn by `dag::svg` and redrawn by
+  `POST /workflows/{slug}/preview`, gestures in `dag.js` (drag from the port, click and Delete, drop
+  on empty space, focusable nodes), the needs as fields of the one form (`needs_present`,
+  `stage_key` per row and one `need=KEY:KEY` per prerequisite), and the three row buttons as native forms without a script.
+* Accept: the case WP-139 of §11: Save writes name, ids, needs, order and descriptions in one
+  `ops::save_workflow` with the form's `hash`; a stale form (409) and a cycle (422) draw the
+  typed graph again with nothing written; `POST /workflows/{slug}/preview` writes nothing and needs a
+  session and CSRF; a post without `needs_present` keeps the needs; the no-script buttons still
+  post to `/workflows/{slug}/stages` with their `hash`; `:w` in a description saves the whole
+  form, `:q` refuses when only the graph changed; a drop that closes a cycle is refused
+  before it is drawn; `node --check`.
+* Tests that change: `workflows.rs` (the needs fields, the layout); the Vim cells in
+  `browser.mjs` are WP-142's.
+* Look at it: the workflow editor at 1280 and 1920 px, light and dark, with a description open,
+  a dependency dragged half way, a refused cycle and a stale save; at 390 px only that the
+  needs chips and the buttons work.
+* Size: **8 h**.
+
+**WP-140 — TUI Board and Item, wide** · Tier **M** · wave 3 · After: WP-136
+* Owns: `noted-tui/src/views/{board,item}.rs`, `widgets/graph.rs`, `tests/{board,item}.rs`,
+  their snapshots, and in `app.rs` and `keymap.rs` the lines of the keys `f`, `r` of the Board.
+* Do: `ui-rework-1.md` §5.3 and §5.4: the Board's wide cards, the Selected panel, `f` and `r`,
+  `<` `>` `D` `N` with their hash and `config` as the view drew them; the Item's wide
+  layout with the new Details panel; the curved rule in box-drawing characters in
+  `widgets/graph.rs`; UI3-1 (`offers` no longer lists `Space` on a done stage).
+* Accept: the case WP-140 of §11: every column edit sends the `config` hash of the drawn
+  frame (a stale one writes nothing and says so), `r` shows the item count and asks, the
+  graph lines never cross a node on the fixtures, wide snapshots at 120×40, 160×45 and
+  200×50, compact snapshots unchanged in meaning, no reversed cell, `ui.ascii` and
+  `NO_COLOR` frames, `Space` on a done stage is neither offered nor acts.
+* Tests that change: 23 snapshots (`board_*`, `item_*`) and the `offers` assertions.
+* Look at it: Board and Item at 160×45, 120×40 and 200×50 with colour, `NO_COLOR` and
+  `ui.ascii`; at 80×24 only that they still work.
+* Size: **6 h**.
+
+**WP-141 — TUI Workflows, Sync and Help, wide** · Tier **M** · wave 4 · After: WP-140
+* Owns: `noted-tui/src/views/{workflows,sync,help}.rs`, `widgets/graph.rs` (the lines that
+  Workflows needs), `tests/{workflows,sync,search_help}.rs` (help lines), their snapshots.
+* Do: `ui-rework-1.md` §5.5 and §5.6: Workflows with the graph, the options always visible and
+  the description preview; `Space` ticks a prerequisite and the graph redraws (each edit its
+  own write with the workflow `hash` the view drew); Sync's two columns; Help's two columns;
+  UI3-5 (Help offers scroll only where there is something to scroll).
+* Accept: the case WP-141 of §11: a stale workflow hash writes nothing and says so, ticking a
+  prerequisite that closes a cycle is refused, wide snapshots at 120×40 and 160×45, compact
+  snapshots unchanged in meaning, `ui.ascii` and `NO_COLOR` frames, the Help offers match
+  what the keys do.
+* Tests that change: 18 `workflows_*`, 5 `sync_*` and the Help lines of `search_help_*`.
+* Look at it: Workflows, Sync and Help at 160×45, 120×40 and 200×50 with colour, `NO_COLOR`
+  and `ui.ascii`; at 80×24 only that they still work.
+* Size: **6 h**.
+
+**WP-142 — The browser suite for M10** · Tier **M**, run by **another model than the page
+authors** · wave 4 · After: WP-134, WP-135, WP-137, WP-138, WP-139
+* Owns: `noted-server/tests/{browser.mjs,shots.mjs,browser.rs}`, and `dashboard_forms/` and
+  the cross-page lines of `tests/server_security.rs` and `tests/frame.rs`.
+* Do: repair the 845 cells of the opt-in suite for the new markup, in this order: the six
+  shared helpers first (`vimEditPage`, `previewPage`, `cspTab`, the board helpers and the
+  two item helpers), then the families that name moved controls (`board.*`, `item.*`,
+  `flow.*`, `sidebar.*`, `resource.*`, `back.*`, `mount.*`, `preview.*`, `editor.*`,
+  `vim.*`, `layout.*`); keep what each cell proves and say in the report, per family, what
+  it now proves; add cells for the new behaviour that only a browser shows (the toast does
+  not move a card, a dragged column, the picker, the DAG gestures, Items' live filter, three
+  panes the same height); `shots.mjs` gets the 1920 px and drawer shots.
+* Accept: the suite runs green in Chromium on a copy of `store-v12` (the number of cells is
+  given beside 845 with the reason for each removal); the default `cargo test` is unchanged;
+  an `--ignored` run of `browser.rs` passes; what could not be run is named.
+* Look at it: only the suite's own shots (1280, 1920 and the 1100 px drawer), in Chromium.
+* Size: **10 h**: the estimate of the damage is 150 to 300 red cells, most from six helpers.
+
+**WP-143 — The other pages, the last look and the README** · Tier **M** · wave 4 ·
+After: WP-138, WP-139
+* Owns: `noted-server/src/pages/{labels,sync,login,blobs}.rs`, `assets/css/{pages,labels}.css`,
+  `tests/{labels,sync_page}.rs`, `README.md`, `tests/fixtures/README.md` (only if a count
+  changes), and the lines of the shared stylesheets that the last shots show to be wrong.
+* Do: `ui-rework-1.md` §4.6 (Labels as a table with the new-label pop-over, one label with its
+  items as an Items list and its "Back to Items", Sync's two columns, the stage text page); the README's pictures and
+  text for the new Items view, the Board, the editor and the keys that changed
+  (`ui-rework-1.md` §5.2), "Upgrading" unchanged; a look at every page of the server at 1280
+  and 1920 px, light and dark, and at 390 px; the compact hash of WP-131 checked again.
+* Accept: the cases WP-143 of §11; the README's commands and keys exist; the compact part of
+  the stylesheets still has the hash WP-131 gave, or the report says which rule changed and why.
+* Look at it: every page of the server on `store-v12` at 1280 and 1920 px, light and dark, and at
+  390 px (still works); the README's pictures come from these shots.
+* Size: **5 h**.
+
+**Sizes.** Agent hours of one worker (reading, building, looking, the gates), not elapsed
+time: WP-131 7, WP-132 3, WP-133 4, WP-134 7, WP-135 8, WP-136 8, WP-137 6, WP-138 6,
+WP-139 8, WP-140 6, WP-141 6, WP-142 10, WP-143 5: **84 hours** in all. With four workers and
+the order above, about 15 hours to the end of batch 1, 8 for batch 2 and 10 for batch 3, plus
+the orchestrator's review between waves. Phone and small terminal are not in it.
+
+**The five Low findings of WP-120** (`ui-3.md`) go with the package that touches the file:
+UI3-1 (TUI `Space` on a done stage) WP-140; UI3-2 (the NUL text of §10.3) is corrected in
+`DESIGN.md` by WP-130; UI3-3 (the item page drops a NUL; one renderer) WP-135, used by WP-137;
+UI3-4 (two buttons called "Preview") WP-137; UI3-5 (Help's scroll offers) WP-141. None is
+left for later. The three decisions of the review's "For the rework" are D40 (Board Undo
+without JavaScript), D42 (the workflow form) and the "Keys (v1.3)" table of §9.
+
+The orchestrator copies this list into `AGENTS.md`, in "Conventions the skeleton set", as the
+bullet "M10", which replaces "M9 …" and "Frozen declarations" for the WPs of M10.
+
 ---------------------------------------------------------------------------------------------------
 
 ## 5. Risks
@@ -1781,3 +2211,9 @@ WP-119, WP-120
 | The skeleton breaks v1.1 behaviour, or a later WP needs a declaration it lacks | Compatibility adapters keep every v1.1 path working, and every v1.1 test passes after each WP of the skeleton (§3); declarations are frozen after it, and a WP that finds one wrong stops and reports instead of editing it (the M9 rules). |
 | Parallel waves collide in shared files | The skeleton (WP-101a … WP-101c) makes every change to the manifests, the lockfile, the module declarations, the routes and the hooks, and moves the stage handlers out of `pages/todos.rs`; the WPs of a wave own disjoint files, checked mechanically (§3). |
 | The editor misbehaves in Safari, on an iPhone or in Firefox, where no agent tests (Q13) | Touch screens get the plain textarea by default (§10.3); the owner checks Safari (macOS and iPhone) and Firefox before the release, and the README states the result (WP-122). |
+| A desktop rule leaks into the compact layout, or the phone loses a control | Desktop rules only inside `min-width` queries at the end of each sheet (D39); WP-131's test reads every stylesheet and gives a hash of the compact part that WP-143 checks again; every WP shows its page at 390 px and its view at 80×24 (it still works). |
+| `item.rs` (1,692 lines) and the shared stylesheets collide between page WPs | WP-131 splits `item.rs` first as a pure move and owns `base.css`, `layout.rs`, the route table and `ASSETS`; the table of owners in M10 gives every other file one owner at a time. |
+| The Chromium suite stays red while the pages change | It is opt-in; every WP lists the cells it expects to change; WP-142 repairs them once, by another model, after the last page WP; the Rust page tests are repaired by the WP that changes the page, so the default gates are green after every WP. |
+| The merged Items view loses a v1.1 or v1.2 key or address | D40 lists every redirect and `DESIGN.md` §9 "Keys (v1.3)" every key that changes; WP-136 tests each by `drive`; the owner is told in `ui-rework-1.md` §5.2. |
+| Dragging and graph gestures hide an action from keyboard and no-script users | Every gesture has a form or a key beside it (D39); dropping one is a question (Q17) whose default is to keep it. |
+| The workflow editor writes half a decision | D42: one form, one `hash`, one `ops::save_workflow`; gestures edit the draft only; WP-139's second review. |

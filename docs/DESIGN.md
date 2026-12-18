@@ -20,6 +20,12 @@ marked "v1.2". The M9 skeleton (WP-101a … WP-101c) declares them in the code w
 signatures, as WP-00 did for v1;
 from then on the same rule holds.
 
+**Changed (v1.3):** M10 (the desktop-first front ends) adds D39 to D42, the items of §5 marked
+"v1.3" and the parts of §3, §9, §10, §11 and §12 marked "v1.3". It changes the look, the layout
+and the front ends' own routes, hooks and views; it does not change a file format, the schema,
+the sync protocol, an op or §4. The design for the owner, with a wireframe of every page and
+view, is `work/ui-rework-1.md`; where it and this file differ, this file wins.
+
 ---------------------------------------------------------------------------------------------------
 
 ## 1. Requirements and how they are read
@@ -145,6 +151,10 @@ is why this is a new tool and not an integration.
 | D36 | **The TUI is drawn in panels (v1.2).** The main regions of a view are rounded panels with their name in the top border. The panel that has the keys has its border and name in the accent colour; the others are dim. A command section docked at the bottom (`:` or `Ctrl-P`) lists the actions of the current view and filters them as one types. A status line under it shows the store, the view, the sync state and the last message. Below 60 columns only the focused panel is shown. Rejected: D23's frame without chrome for the TUI (the owner asked for distinct panels); a palette floating over the view (it hides what it acts on). |
 | D37 | **Schema 2, protocol 1 (v1.2).** A store is schema 2 once it holds something a v1.1 binary would misread: label definitions or board columns in `noted.toml`, stage dependencies, a stage or resource note of several lines, or workflow stage ids or dependencies. Every op that writes such a thing into a schema 1 store raises `noted.toml` to `schema = 2` in the same batch; `noted doctor --fix` raises a store that got such a thing by hand. Opening, reading or syncing a store rewrites nothing, and a schema 1 store stays schema 1 until then: a store is schema 2 exactly when schema 2 content was written into it. `Store::init` creates a schema 1 store (the v1.1 bytes), and a store that only it made stays schema 1; `noted init` raises it only because it then calls `ops::board_init`, which sets the four default columns and defines their four labels (§4.5). A v1.2 binary reads schemas 1 and 2. Two rules hold wherever a doc is installed (an op, a server PUT, a pull, a clone, a restore): the schema never goes down, and a doc that needs schema 2 is never installed under a schema 1 `noted.toml` (§4.7). A v1.1 binary that opens a schema 2 store stops with its existing message. A v1.1 process that was already running is not stopped by anything, so the **upgrade rule** is that every v1.1 process on a store is stopped before a v1.2 feature is first used in it (§4.7, Q10). The sync API keeps its routes and bodies, so the protocol stays 1: a v1.2 client states the highest schema it reads in a header on every request, a v1.2 server of a schema 2 store refuses a request that does not state 2 (a v1.1 client reports the refusal as a plain error), `Info` gains `max_schema`, and a push sends `noted.toml` before what depends on it (§7.1, §7.2). Rejected: staying at schema 1 (a v1.1 binary would reject the new `noted.toml` keys with an unclear message and could bypass the stage lock); migrating at open (it rewrites files the user did not touch); protocol 2 (v1.1 clients of schema 1 stores would stop working); a fence against a running v1.1 process (it would need a change to v1.1, which cannot be made). |
 | D38 | **Link the trackers of related todos (v1.2).** On each todo's tracker show its direct todo children before its stages and its direct todo parent after them. One node represents each visible neighbour; the arrow points child → parent on both trackers. These are read-only links derived from the acyclic tree projection, never copies of neighbours' stages or cross-item prerequisites. No format, schema, mutation, lock, merge or sync rule changes. §4.3 defines the bounds and layout; §9 and §10.2 define navigation. |
+| D39 | **Two layouts, desktop first (v1.3).** The dashboard has a *compact* layout (under 900 px: v1.2's, kept as it is) and, from 900 px, a *desktop* layout that uses the whole window; from 1280 px it is *wide*, from 1920 px *extra* (§10.3). There is one set of URLs and one markup: the width decides. Compact rules are the ones outside any media query; desktop rules are only inside `min-width` queries of 900, 1280 and 1920 px, at the end of each stylesheet, and every other width (gutter, columns, measure) is a token of `base.css` (a custom property cannot stand in a media query, so the three breakpoints are literals, and a test finds no other number in a query). The TUI has a *compact* layout (under 120 columns or under 28 rows: v1.2's, kept), a *wide* one from 120×28 and an *extra* one from 180 columns (§9 "Size classes"). The desktop browser and the big terminal are designed, built and looked at first; the phone and the small terminal must still reach every action and are polished later, with the owner. Every gesture (a drag, a graph gesture, a picker's search) has a form or a key beside it, and every action works without JavaScript. Rejected: a separate mobile site or route set (two templates for one page); a `max-width` query that undoes desktop rules (it leaks into the other layout); markup written twice and hidden by CSS. |
+| D40 | **One Items view, kept addresses, and a toast for Undo (v1.3).** Tree, Todos and Search are one view, *Items*: in the browser `GET /items`, in the TUI `ViewId::Items` (§9), both the result of one pure query, `Index::items` (§5.4 "index/items.rs (v1.3)"), so a filter means the same in each. `/tree`, `/tree/{id}`, `/todos` and `/search` answer a 302 to `/items` with their filters mapped (§10.2) and keep doing so (Q21); the v1.1 keys `1`, `2` and `/` of the TUI land in Items. **The Board's Undo is a toast** that takes no room in the page (§10.2 "Board"): the redirect `/board?moved=ID&hash=H&from=COL&was=RANK#card-ID` that v1.2 sends after a card move is **kept**, because without JavaScript it is the only carrier of what Undo needs (the card's new `hash`, its old column and rank); the page draws the same toast from it, scrolled to the card and not to the top, and with a script the four query values leave the address once the toast closes. The receipt "has changed since" stays: a card that was written after the move shows the toast without Undo and Undo writes nothing. Undo is an ordinary card move with the card's `hash` and the `config` hash the page showed. This is decision 2 of the WP-120 review (`ui-3.md`, "For the rework"). |
+| D41 | **The `data-` hooks of v1.3.** Scripts find markup only by `data-` hooks (§10.3), and this is the complete list of changes to them. **Kept with their meaning:** every hook of v1.1 and v1.2, among them `data-live`, `data-draft`, `data-unsaved`, `data-editor`, `data-preview`, `data-editor-preview`, `data-card`, `data-card-form`, `data-hash`, `data-column`, `data-board`, `data-closed`, `data-move-message`, `data-advance-form`, `data-protect-focus`, `data-protect-open`, `data-stage-*`, `data-tracker`, `data-tree-node` and `data-cancel`. **New:** `data-pick`, `data-pick-search`, `data-pick-list`, `data-pick-count` (the picker); `data-pop` (a pop-over that Esc and an outside click close); `data-toast`; `data-side` (a side column); `data-column-handle`, `data-column-menu`, `data-add-column` (the board's columns); `data-dag`, `data-dag-node`, `data-dag-edge`, `data-dag-port` (the graph's gestures); `data-items`, `data-filter`, `data-peek` (Items). **Changed:** the live region `data-live="todos"` of the Todos page is `data-live="items"` on the Items list. **Gone with their markup:** `details.board-settings` (the Columns box) with its `data-protect-open`, and the Todos tab row. |
+| D42 | **The workflow editor is one form with one hash (v1.3).** `GET /workflows/{slug}` is one form with one `hash`, the workflow file's: the name, and for every stage its id, name, needs, order and description. **Save is one `ops::save_workflow` with `Expect::Hash(hash)`.** The needs are fields of this form (`needs_present`, `stage_key`, `need`, §10.2). Dragging in the graph and the row buttons (up, down, remove, add) change the *draft* only, which is the form's own fields; with a script the graph is drawn again from the draft by `POST /workflows/{slug}/preview`, which writes nothing. A stale save (409) or an invalid one (422, a cycle among them) therefore shows the form again with the typed graph, descriptions and `data-unsaved`, and nothing has to be carried beside it. `:w` in any description editor saves the whole form, `:q` leaves when the whole form is clean (the graph counts), `:q!` leaves anyway. Without a script the up, down and remove buttons stay forms of their own that post to `POST /workflows/{slug}/stages` with the `hash` the page showed (`ops::edit_workflow`, as in v1.2), and the needs are the form's tick boxes. v1.2 had separate forms, with separate versions, for the description, the needs and the rows: a field typed in one could be lost or half saved by another; one form has one decision. This is decision 1 of the WP-120 review. The TUI has no draft: each of its edits is its own write with the workflow `hash` the view drew (§9 "Workflows"). Decision 3 of that review, the TUI keys, is §9 "Keys (v1.3)". |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -169,7 +179,8 @@ crates/noted-core/            model, formats, store, index, merge, ops. No netwo
     src/events.rs             per-item event log (JSON lines)
     src/store/                mod.rs (Store), fsio.rs (atomic write, lock), journal.rs,
                               reconcile.rs, blobs.rs
-    src/index/                mod.rs (Index), tree.rs, todos.rs, links.rs, search.rs
+    src/index/                mod.rs (Index), tree.rs, todos.rs, links.rs, search.rs;
+                              v1.3: items.rs (ItemFilter, Index::items, D40)
     src/merge/                mod.rs (merge3), item.rs, stage_order.rs, toml.rs, jsonl.rs
     src/ops.rs                every mutation the front ends offer (D20)
     src/proto.rs              serde types of the sync API (§7.1)
@@ -191,14 +202,17 @@ crates/noted-archive/         fetch.rs, guard.rs (address rules), inline.rs, lib
 crates/noted-server/          config.rs, app.rs (state, router), auth.rs, guard.rs (host, CSRF,
                               headers), api.rs (/api/v1), events.rs (SSE), render.rs (Markdown),
                               assets.rs, pages/{layout,board,tree,item,todos,workflows,search,sync,login,blobs}.rs,
-                              v1.2: pages/{stages,labels,preview,activity,graph}.rs
+                              v1.2: pages/{stages,labels,preview,activity,graph}.rs,
+                              v1.3: pages/{item_edit,items,dag}.rs
     assets/                   css/{base,board,item,tree,pages}.css (served as one app.css, §10.3),
                               manifest.webmanifest, icon.svg,
                               v1.2: css/{stages,labels,editor,syntax}.css, editor-glue.js, editor.js,
                               editor.js.gz, editor.js.br (D35), js/{core,board,item}.js (v1.1's
-                              app.js split, served as one /static/app.js, §10.3)
+                              app.js split, served as one /static/app.js, §10.3),
+                              v1.3: css/{items,workflows}.css, js/{ui,items,dag}.js
 crates/noted-tui/             app.rs (State, Msg, update), term.rs, keymap.rs, theme.rs, worker.rs,
                               views/{tree,todos,item,editor,search,sync,help}.rs,
+                              v1.3: views/items.rs (replaces tree, todos and search, D40),
                               widgets/{archive,markdown,progress,prompt}.rs,
                               v1.2: views/{board,workflows}.rs, widgets/{panel,command,editor,graph}.rs,
                               editor/{mod,buffer,motion,vim,history,highlight}.rs (D34)
@@ -222,6 +236,17 @@ stages section and the rest of the item page are separate files. WP-101b moves t
 edits the route table. `pages/graph.rs`
 draws the stage tracker (SVG), `pages/activity.rs` the timeline, `pages/labels.rs` the label
 pages and the generated `/label-colors.css`, and `pages/preview.rs` answers `POST /preview`.
+
+**Changed (v1.3):** `pages/item.rs` is split by a pure move: the edit form, the editor, the
+create page and `save_edit` go to `pages/item_edit.rs` unchanged, so that the item page (its
+side column) and the editor page (its three panes) are built by different work packages;
+`tests/tree_items.rs` is split the same way. `pages/items.rs` answers `GET /items` and
+`GET /items/{id}/peek` (D40) and takes over what `pages/{tree,todos,search}.rs` drew, which
+stay as the handlers of the redirects. `pages/dag.rs` is the pure routing of the connectors
+(`ui-rework-1.md` §4.2) shared by the item page's tracker and the workflow editor's graph.
+`css/items.css` and `css/workflows.css` are the sheets of those two pages; `js/ui.js` is the
+picker, pop-over and toast; `js/items.js` and `js/dag.js` are the scripts of Items and of the
+workflow graph.
 
 **The vendored editor (D35).** `tools/web-editor/` holds:
 
@@ -293,6 +318,26 @@ and `EDITOR_HISTORY_STEPS` and `EDITOR_HISTORY_BYTES` in `limits`.
 WP-108b also started early: the skeleton base includes its motions at `9fabbb3`.
 Integrate the reviewed motions (including `f488fb2`) before merging the skeleton;
 keep the real module and its tests. §5.6 gives the reviewed declarations.
+**Changed (v1.3): what M10 unfreezes, and only this.** For the work packages of M10 the
+list below may change, and WP-131 and WP-132 make the changes in code as declarations that
+the rest of M10 then takes as frozen, as WP-101a to WP-101c did: (1) the routes `GET /items`,
+`GET /items/{id}/peek` and `POST /workflows/{slug}/preview`, and the answers of `/tree`,
+`/tree/{id}`, `/todos` and `/search`, which become redirects (§10.2), and the actions and
+fields that §10.2 adds to `POST /board/columns`, `POST /items/{id}/labels` and
+`POST /workflows/{slug}`; (2) one public query of
+`noted-core`: `ItemFilter`, `ItemRow`, `ItemRows`, `ItemState`, `DueFilter`, `ItemSort`,
+`Preset`, `Index::items` and the constant `limits::MAX_ITEM_ROWS` (§5.4); (3) the modules `pages/{item_edit,items,dag}.rs`,
+`index/items.rs` and `views/items.rs` (WP-136 may fold `views/{tree,todos,search}.rs` into it
+and remove their declarations), the files `css/{items,workflows}.css` and `js/{ui,items,dag}.js`
+and their lines in `ASSETS` and in the two `concat!` of `assets.rs`;
+(4) `pages::layout::Tab`, which becomes `Board, Items, Workflows, Labels, Sync, Add`, and the
+new helpers of `pages/layout.rs` (§5.6 "v1.3"); (5) `ViewId` of the TUI, whose `Items` replaces
+`Tree`, `Todos` and `Search` (`ViewId::ALL` has seven entries), a `SizeClass` in the frame and
+`OpRequest::RenameLabel` (§5.6 "v1.3"); (6) the `data-` hooks that D41 lists as new, changed or gone; (7) who owns
+which shared file at which time (PLAN.md M10). A body gets its inputs through its signature as
+before. Every other dependency, module declaration, route, public item of §5, signature,
+`Cargo.toml` and `Cargo.lock` stays frozen, and so do `js/core.js`, `window.noted` and
+§4.7. A package that finds a declaration wrong stops and reports it.
 **Changed (v1.1):** WP-80 adds `pages/board.rs` and the `assets/css/` files, WP-85 adds
 `views/editor.rs` and `widgets/markdown.rs`, each as a declared stub for the work package that
 fills it in. **Changed (v1.2):** the skeleton adds every file marked v1.2 above as a declared
@@ -2296,6 +2341,85 @@ raise are added there once, for every op that goes through it.
   retries an edit with a `Row` key by itself, because a row may now be another stage.
   `save_workflow` stays for whole files (the CLI and tests).
 
+**v1.3 (WP-132 declares these; D40).** One pure query serves the Items view of the browser and
+of the TUI. Nothing in `ops` changes, and nothing is written.
+
+```rust
+// index/items.rs (v1.3); re-exported from the crate root
+pub enum ItemState { All, Open, Active, Blocked, Done, Cancelled }   // Copy, Default = All, serde snake_case
+pub enum DueFilter { Any, Overdue, ThisWeek, Dated, Undated }        // Copy, Default = Any, serde `any overdue week dated none`
+pub enum ItemSort { Tree, Best, Due, Updated, Title }                // Copy, Default = Tree, serde snake_case
+pub enum Preset { All, OpenTodos, Blocked, Overdue, Done }           // Copy; the links of the Items bar
+pub struct ItemFilter {                   // Default (= Preset::All); serde (the query string of /items)
+    pub text: Option<String>,             // titles fuzzily, then labels and body, as `Index::search`
+    pub kind: Option<Kind>,               // None = notes and todos
+    pub state: ItemState,                 // any state other than All leaves out notes
+    pub labels: Vec<String>,              // every one must be on the item
+    pub workflow: Option<String>,         // todos made from this workflow
+    pub due: DueFilter,
+    pub sort: ItemSort,
+    pub root: Option<ItemId>,             // only this item and what is below it
+}
+pub struct ItemRow {
+    pub id: ItemId,
+    pub depth: usize,                     // 0 for a root of the rows; 0 for every row of a flat list
+    pub matched: bool,                    // false: shown only because a match is below it
+    pub open: bool,                       // a match is below it: a front end that remembers folds opens it
+    pub has_children: bool,               // in the index, whatever the filter shows
+    pub lost: bool,                       // a lost item (D21) or a row below one: drawn after the others
+}
+pub struct ItemRows { pub rows: Vec<ItemRow>, pub matches: usize, pub total: usize, pub truncated: bool }
+impl ItemFilter {
+    pub fn preset(preset: Preset) -> ItemFilter;
+    pub fn is_default(&self) -> bool;     // no filter and the tree sort: the page shows every item
+    pub fn from_query(query: &str) -> ItemFilter;   // /items: q, kind, state, label (repeated), workflow, due, sort, root
+    pub fn to_query(&self) -> String;               // only what differs from the default, in that order, percent-encoded
+    pub fn from_words(words: &str) -> ItemFilter;   // the TUI's filter line: free text, kind:, state:, #label, workflow:, due:, sort:
+    pub fn to_words(&self) -> String;               // text in double quotes when it holds `:` or starts with `#`
+}
+impl Index {
+    pub fn items(&self, filter: &ItemFilter, today: jiff::civil::Date, limit: usize) -> ItemRows;
+}
+// limits.rs
+pub const MAX_ITEM_ROWS: usize = 2000;    // what the page and the TUI pass as `limit`; the page says "first 2000 of N"
+```
+
+Rules of the query:
+
+* **One function, two front ends.** The page and the TUI call `Index::items` and decide
+  nothing about what a filter means. `today` is an argument: the query reads no clock. `limit`
+  bounds `rows`, with `truncated` set when more were selected; `total` counts every readable
+  item, `matches` the rows with `matched` set before the limit.
+* **Which items match.** All of: the `text` (titles by the fuzzy rule of `title_match_positions`,
+  then a label or a line of the body by substring, as `Index::search`; none given matches all);
+  `kind`; `state` (the derived state of §4.3, the sets of `TodoView`: `Open` = not done and not
+  cancelled, `Active`, `Blocked`, `Done`, `Cancelled`; a note matches only `All`); every label
+  of `labels` on the item; the `workflow`; the `due` filter (`Overdue`: a due date before
+  `today` on a todo that is neither done nor cancelled; `ThisWeek`: from `today` through
+  `today` plus six days; `Dated`, `Undated`); and `root`: the item itself and its descendants.
+* **Tree sort.** Rows are in tree order (by position, then id). With any filter other than
+  the default, a match comes with all its ancestors (up to `root`), which are rows with
+  `matched` false and `open` true, and every branch that holds a match is `open`. A match is
+  never dropped because its branch is folded: folding is the front end's state, and the rows of
+  a folded branch are still returned. A lost item (D21) is a root row after the others with
+  `lost` true, and the rows below it are `lost` too, as the Tree drew them under "Lost and
+  found". An unreadable file is no row (the page and `noted doctor` show it).
+* **Other sorts** give a flat list of the matches only (`depth` 0, `matched` true, no
+  ancestors): `Best` in the order of `Index::search` over the whole index (title hits first, the
+  best first), and as `Tree` when there is no `text`; `Due` by due date with undated last, ties in
+  tree order; `Updated` newest first; `Title` by title without case, ties by id.
+* **The old views are presets.** `Preset::OpenTodos` is `kind=todo`, `state=open`, `sort=due`;
+  `Blocked` and `Done` are the same with their state; `Overdue` is `kind=todo`, `due=overdue`,
+  `sort=due`. For the same state, label and workflow and no text, the ids and their order are
+  those of `Index::todos` for each of `TodoView` and `TodoSort`, and with a text and
+  `sort=best` those of `Index::search`; the two older queries stay as they are for the CLI and
+  the API. The one difference: `Todos` matched a text as a substring of the title, `Items` as
+  `Index::search` does (fuzzy first), so a `/todos?q=` redirect can show more rows.
+* **The codecs round-trip.** `from_query(to_query(f)) == f` for every filter, and
+  `from_words(to_words(f)) == f` for every filter whose `root` is `None`. An unknown key, an
+  unknown value and a malformed label are ignored, never an error (the address is the user's);
+  `labels` is sorted and has no repeats; an empty `text` is `None`.
+
 ### 5.5 `noted-sync`
 
 ```rust
@@ -3343,6 +3467,75 @@ impl HighlightCache {
 // a control character as its two-cell caret form, a wide character two cells.
 ```
 
+**v1.3 (WP-131 and WP-136 declare these; D39–D42).** Added and changed items of the front ends.
+Where the code and these argument lists differ after the declaring package, the code wins and
+the package's report says how.
+
+```rust
+// noted-server: pages/layout.rs
+pub enum Tab { Board, Items, Workflows, Labels, Sync, Add }      // Copy; was Board, Tree, Todos, Search,
+                                                                 // Sync, Workflows, Labels, Add. Items marks
+                                                                 // `/items` and the three old addresses' targets
+pub fn pop(summary: maud::Html, panel: maud::Html, open: bool) -> maud::Html;
+                                                                 // <details class="pop" data-pop>; `open`: a form
+                                                                 // that was refused draws its panel open
+pub struct PickOption<'a> { pub value: &'a str, pub label: maud::Html, pub picked: bool }
+pub fn picker(field: &str, options: &[PickOption<'_>], was: &[&str], multi: bool,
+              new_field: Option<&str>) -> maud::Html;            // data-pick: a search field, the list of checkboxes
+                                                                 // (radios when !multi), the count read out; `was`:
+                                                                 // hidden `was` fields, the set the page showed;
+                                                                 // `new_field`: the name of a "New label" text field
+pub fn toast(text: maud::Html, undo: Option<maud::Html>) -> maud::Html;   // the fixed box of §10.3, `role="status"`,
+                                                                 // `data-toast`; `undo`: the Undo form, if any
+pub fn side_row(label: &str, value: maud::Html, edit: Option<maud::Html>) -> maud::Html;   // a row of `data-side`
+pub fn button_row(buttons: Vec<maud::Html>) -> maud::Html;       // buttons that belong together, side by side
+// `Layout` keeps its fields. `editor_field` is unchanged except for its pane tabs: they are
+// named Write and Read (UI3-4).
+
+// noted-server: pages/dag.rs (pure; WP-133 fills it, WP-131 declares it)
+pub struct EdgePath { pub from: noted_core::graph::Node, pub to: noted_core::graph::Node,
+                      pub d: String, pub dashed: bool }          // `d`: an SVG path, absolute coordinates
+pub fn paths(layout: &noted_core::graph::Layout) -> Vec<EdgePath>;   // §10.3 "Connectors"; one per edge, link
+                                                                 // edges dashed; the same input gives the same bytes
+pub struct DagNode<'a> { pub node: noted_core::graph::Node, pub caption: &'a str,
+                         pub status: Option<noted_core::StageStatus>, pub href: Option<&'a str> }
+pub fn svg(layout: &noted_core::graph::Layout, nodes: &[DagNode<'_>], editable: bool) -> maud::Html;
+                                                                 // the <svg> of the tracker and of the workflow graph;
+                                                                 // `editable` adds the `data-dag*` hooks and the ports
+// pages/graph.rs: `tracker` draws through `dag::svg` and keeps its signature and its hooks.
+
+// noted-server: pages/items.rs, pages/item_edit.rs
+pub async fn list(State<AppState>, SignedIn, Query<ItemsQuery>) -> Result<Response, PageError>;     // GET /items
+pub async fn peek(State<AppState>, SignedIn, Path<String>) -> Result<Response, PageError>;          // GET /items/{id}/peek
+// pages/workflows.rs
+pub async fn preview(State<AppState>, SignedIn, Path<String>, CsrfForm<WorkflowForm>)
+    -> Result<Response, PageError>;                              // POST /workflows/{slug}/preview: writes nothing
+// `WorkflowForm` gains `needs_present: bool`, `stage_key: Vec<String>` and `need: Vec<String>` (§10.2); `ItemsQuery` has the keys of
+// `ItemFilter::from_query` and `open` (an item id: the preview pane). `pages::{tree,todos,search}`
+// keep their handler names and answer the redirects of §10.2.
+
+// noted-tui: app.rs
+pub enum ViewId { Items, Board, Item, Editor, Workflows, Sync, Help }   // Copy, Default = Items; `Items` replaces
+impl ViewId { pub const ALL: [ViewId; 7]; }                      // Tree, Todos and Search; in the order above
+pub struct State { .., pub items: views::items::ItemsState }     // replaces `tree`, `todos` and `search`
+pub enum SizeClass { Compact, Wide, Extra }                      // Copy, PartialEq, Debug
+pub const WIDE_COLS: u16 = 120; pub const WIDE_ROWS: u16 = 28; pub const EXTRA_COLS: u16 = 180;
+pub fn size_class(size: (u16, u16)) -> SizeClass;                // Compact when columns < WIDE_COLS or rows < WIDE_ROWS;
+                                                                 // Extra from EXTRA_COLS columns; else Wide. Pure.
+impl Shared { pub fn class(&self) -> SizeClass; }                // size_class(self.size)
+pub enum OpRequest { ..,
+    RenameLabel { from: String, to: String, config: Hash },      // ops::rename_label; `config`: the noted.toml hash as drawn
+}
+// views/items.rs: the five items of every view (ItemsState, handle, draw, offers, …) and
+// `Prompt` kinds the filter line needs; `Msg::Go(ViewId::Items)` is what `1`, `2` and `/` send.
+// `Msg`, `Effect` and `OpDone` are unchanged: a filter is state, not a store effect.
+```
+
+Rules of the v1.3 front ends: nothing here is a store effect except what `ops` already offers.
+A request still carries every version its op checks, as the view drew it (§9). The browser's
+new routes need a session, a same-origin check and, for the POST, the CSRF token, like their
+siblings (§10.1), and a fragment answer (`peek`, `preview`) has `Cache-Control: no-store`.
+
 ---------------------------------------------------------------------------------------------------
 
 ### 5.7 `noted-highlight` (v1.2, D32)
@@ -4240,6 +4433,12 @@ outcome alongside an existing error without replacing its recovery path.
 **Changed (v1.2):** "tags" in this table reads "labels" (D27). Item shows the stage graph and
 the stage texts, and edits needs, stage texts and resource notes ("Item" below).
 
+**Changed (v1.3, D39, D40):** Tree (`1`), Todos (`2`) and Search (`/`) are one view, **Items**
+("Items" below): `1` and `/` open it, `2` opens it with the Todos preset. `ViewId::Items`
+replaces `Tree`, `Todos` and `Search`, and wherever this document says "Tree", "Todos" or
+"Search" for a view, an item of the table or a panel, it now means Items with that filter. Every
+view has a wide layout from 120×28 ("Size classes" below); the compact layouts are v1.2's.
+
 **Changed:** (UI-4) Search keeps printable characters, including `?`, in the query. `F1`
 opens Search Help; the Search footer lists its own shortcuts and `Esc` from Help resumes the query.
 The initial hint follows the view. **Changed (v1.1):** the hint row is independent of the last
@@ -4676,6 +4875,144 @@ Editor, 100×16, vim on, the preview beside the text:
   every stage an id (§4.4). Editing a template changes no todo made from it. Creating a
   template stays with `noted workflow new` and the dashboard.
 
+**Size classes (v1.3, D39).** `Shared::class()` (§5.6 "v1.3") is `Compact` under 120 columns
+*or* under 28 rows, `Wide` from 120 columns and 28 rows, and `Extra` from 180 columns and 28
+rows. It is a pure function of `Shared::size`, so a test sets any size.
+
+* **Compact is v1.2's frame and layouts, kept as they are**, with their own rules: one panel
+  below `NARROW` (60 columns), the Tree's preview from 70 columns, the editor's preview from
+  100. A short terminal is compact whatever its width (160×24 is compact). Nothing in this
+  section changes a compact frame except Items, which replaces Tree, Todos and Search, and the
+  Board's `f` and `r`, which work in both classes.
+* **Wide** draws the layouts of this section. **Extra** draws the same panels with other
+  ratios (the preview gets 50 % instead of 45 %, and the stage list of Workflows 40 columns);
+  it adds no panel and no content.
+* A view draws from `Shared::class()` and, within a class, from the width of its own area; it
+  compares no width with a literal except the three rules above. The frame (§9 "Frame": the
+  panels, the command section, the status line) is the same in every class; the command section
+  is at most half of the body (D36). `Editor` has no wide layout: its preview beside the text
+  from 100 columns and `F2` are unchanged.
+* The look rules of D36 hold in every class: panels by `widgets::panel::Panel`, no reversed
+  cell, no background colour, the sixteen named colours, `NO_COLOR` and `ui.ascii` variants.
+* A resize keeps the selection, the filter, the focus and the open prompt, and draws the new
+  class (the frames at 120×40, 160×45 and 200×50 are the ones that tests snapshot).
+
+**Items (v1.3, D40).** `1` and `/` show the items; it replaces the Tree, Todos and Search views.
+
+* **State.** `ItemsState` holds the `ItemFilter` (§5.4), the text of the filter line, the
+  folded branches (a set of ids, kept for the run), the selection by id, the preview's scroll
+  and the focus (`Filter`, `List`, `Preview`). Every draw takes its rows from
+  `Shared::index.items(&filter, today, MAX_ITEM_ROWS)` with `today` the date of `Shared::now` in
+  `Shared::zone`; the view builds no rows of its own and decides nothing about a filter. The
+  selection is kept by item id across a reload, as the Tree kept it.
+* **Wide.** Panels from top to bottom and left to right: `Filter` across the width (three
+  rows: one input line), then `Items` on the left and the preview on the right, named with the
+  selected item's title; the preview has 45 % of the width (50 % when Extra), at least 40
+  columns, and never takes the keys. Its content is the Tree's preview of v1.2 (state line,
+  labels, rendered body, and for a todo its stages, as a graph where it fits).
+  ```
+  ╭ Filter ───────────────────────────────────────────────────────────────────────────────────╮
+  │ / slurm_            kind:todo  state:open  #hpc  due:any  sort:tree               12 of 31 │
+  ╰───────────────────────────────────────────────────────────────────────────────────────────╯
+  ╭ Items 4 ───────────────────────────────────────────╮╭ Onboard new user: A. Lovelace ───────╮
+  │ › ▾ • Operations                      ▰▰▱▱▱ 2/9    ││ ◐ in progress · onboarding · 2 Jan   │
+  │   › ◐ Onboard new user: A. Lov…  doing  2 Jan  1/3  ││ #doing #hpc                          │
+  ╰────────────────────────────────────────────────────╯╰──────────────────────────────────────╯
+  ```
+* **The filter line** is one line of words: free text and `kind:note|todo`, `state:open`,
+  `#label`, `workflow:SLUG`, `due:overdue|week|dated|none`, `sort:tree|best|due|updated|title`
+  (`ItemFilter::from_words` and `to_words`). Every key of "Keys (v1.3)" that sets a filter
+  changes the same `ItemFilter`, and the line shows the canonical words. At the right of the
+  line, dim: `12 of 31` (matches of total; `12+ of 31` when truncated). Typing re-reads the
+  words and redraws at once.
+* **The list** is `ItemRows`. With `sort:tree` it is the tree: fold marker, kind glyph (the
+  state glyph for a todo), title, indented by `depth`. A row with `matched` false is dim.
+  A folded branch hides its rows unless `open` is set (a match is below it). With any other
+  sort it is flat: the title and, dim, the parent's title (`in Operations`), and the `Next
+  stage` of Todos is `Space` as before. Columns after the title appear only while the title
+  keeps 24 columns, in this order: progress (`▰▱▱ 1/3`), due date (`2 Jan`), the state word
+  (`todo`, `doing`, `blocked`, `done`, `cancelled`, none for a note), the labels (`#hpc`,
+  cut with `…`).
+* **Compact** (under 120×28): the Tree's layout of v1.2 with the filter as one row above the
+  list, in a panel named `Items` whose first row is the filter line; the preview from 70
+  columns, one panel under 60. Rows are the Tree's (glyph, title, `done/total`); in a flat list
+  below 80 columns the selected row's stage, due date and labels are shown below the list in up
+  to three dim lines when there is room (UI-8).
+* **Rows the view does not draw:** an unreadable file (§4.2); a lost item and its subtree are
+  drawn after the others under a dim row `Lost and found`.
+* The status line says `Items` and, after ` · `, the filter's words when it is not the default.
+* The actions of the Tree and Todos stay as the "Keys (v1.3)" table says: they act on the
+  selected row, with the hash of the version drawn.
+
+**Board (v1.3, D28).**
+
+* **Wide.** The columns share the width: each is `(width − 2) / n` columns wide but at least 26
+  and at most 40; with fewer columns than that fills, the rest of the row stays empty. Columns
+  that do not fit are named in the dim line under the panels as in v1.2, and the focused one
+  is always drawn. A card is two or three lines: the title (wrapped to two lines, the second
+  cut with `…`), then, dim, the labels other than the column's, the progress and the due
+  date. Compact keeps v1.2's two-line card.
+* **Selected panel.** From 34 rows, a panel `Selected` of eight rows is drawn across the width
+  above the command section: the focused card's title in bold, its state, workflow and due
+  date, its labels, and its stages (glyph and name, up to four, then `+N more`). It never takes
+  the keys. With no card it says `No card selected`.
+* **Columns in place.** The keys of v1.2 stay (`<`, `>`, `N`, `D`, `C`, `I`, `U`), and two are
+  new, in both classes: `f` asks which label the focused column is (a choice prompt of the
+  defined labels and the labels an item carries that are not columns; a name that does not
+  exist can be typed and is offered as new) and saves `SetColumns` with the columns changed in
+  place; `r` renames the column's label: it asks for the new name, then asks `Rename doing to
+  active on 3 items?` (the number is `Index::labelled(label).len()`, information only), and
+  sends `OpRequest::RenameLabel { from, to, config }` with `Shared::config_hash`. Each of the
+  two is one write that carries the `config` hash the view drew; a stale one writes nothing and
+  says so. On Unsorted they say `Unsorted is not a column`, and `offers` is false there.
+* `I` stays in the command section, behind its question. `U` undo and its one-line message
+  are unchanged.
+
+**Item (v1.3).**
+
+* **Wide.** Two columns below the title line: on the left (58 %) the panels Stages and Body, on
+  the right (42 %) Details, Resources, Children and Links, each as high as its content, the
+  view scrolling as a whole as in v1.2. The line under the title that v1.2 drew (state, path,
+  due, labels, workflow, last change) becomes the panel **Details**, one row each: `State`,
+  `Labels`, `Due`, `Workflow`, `Parent` (its path), `Progress`, `Changed`. Details has no keys of
+  its own: the item-wide keys (`#`, `c`, `y`) work in it as in every panel, and `Tab` visits it
+  between Stages and Resources. A panel with nothing in it is left out, as in v1.2.
+* **The tracker's lines** are drawn by the rule of §10.3 "Connectors" in box-drawing
+  characters: a line leaves the right of its prerequisite and enters the left of its
+  dependent; between neighbouring layers it bends inside the gap (`─╮`, `╰─▶`); a line that
+  skips layers runs through the empty bend cells, never through a node. `ui.ascii` keeps
+  `- + ' |` and `>`. When the graph does not fit, the list says the same, as in v1.2.
+* UI3-1: `offers` for `Space` on a stage that is already done is false (the key does nothing
+  there, and the command section and Help do not list it).
+* Compact is v1.2's.
+
+**Workflows (v1.3).**
+
+* **Wide.** Three columns: `Workflows` (28 columns), `Stages` (50; 40 when Extra), and the
+  right column with the rest, holding three panels: `Graph` (the layout of §5.2 `graph::layout`
+  for the selected template, drawn by `widgets::graph` as the Item's tracker is, at most 40 % of
+  the body, at least six rows), `Options` (the selected stage: `Name`, and `Needs` as a
+  checklist of every other stage, always visible, no key to open it), and `Description` (the
+  selected stage's description rendered, a preview that never takes the keys). Compact is v1.2's
+  two panels.
+* **Selection.** The stage list, the graph and Options share one selection: `h`/`l` and
+  `j`/`k` in Graph move between nodes in layer and row order, and `Enter` there focuses Options.
+  `Tab` and `Shift-Tab` visit Workflows, Stages, Graph and Options.
+* **Editing the DAG.** In Options, `j`/`k` move over the checklist and `Space` ticks or unticks
+  a prerequisite. Each tick is one `OpRequest::EditWorkflow` (`SetNeeds`) with the hash of the
+  loaded file; the graph is drawn again from the answer. A tick that closes a cycle is refused
+  with the stages of the cycle (`StageCycle`) and nothing is written; a stale hash writes
+  nothing and says so. `n` on a stage (v1.2) keeps working and does the same in one pick list.
+  The TUI has no draft: there is nothing to save or lose (D42).
+* `e` opens the description in the editor view, which shows its preview beside the text from
+  100 columns (D34, kept).
+
+**Sync and Help (v1.3).** Wide Sync: the list of parked conflicts on the left (40 columns) and
+the selected one's detail on the right, with `Left`/`Right` panning as before; the retained
+recovery paths stay under the list. Wide Help: the key groups in two columns instead of one
+long list; `Up`/`Down`/`PgUp`/`PgDn` scroll the whole of it, and the scroll keys are offered
+only where there is something to scroll (UI3-5).
+
 **Changed (v1.2, D34): Editor.** `e` opens the body of an item in the editor view as in v1.1
 (Tree, Todos, Board, Item). In Item it opens instead the selected stage's note or resource's
 note when that panel has the focus, and in Workflows the selected stage's description
@@ -4989,6 +5326,45 @@ version shown (CONF-2).
 
 **Changed:** (UI-6) A confirmation accepts only `y`/`Y` as affirmative; `Enter`, `Esc` and
 `n`/`N` cancel. The prompt shows that `Enter` means no.
+
+**Keys (v1.3, D39, D40).** `keymap::BINDINGS` holds the table of v1.2 with exactly the changes
+below, and Help and the command section are built from it. "Lists" now are Items, Board, Item,
+Workflows and Sync. **One meaning per key in a view, and a key that changes meaning between
+views is listed here.** The routing of v1.2 is unchanged (the open prompt or command section,
+then the editor, then the view by its focused panel, then the global keys), with `Items` in the
+place of `Search`: **when the filter line has the focus it takes every printable character**,
+`:`, `?`, `#`, `/`, `[`, `]` and digits included, and there `Ctrl-P` opens the command section
+and `F1` Help, as in Search. This is decision 3 of the WP-120 review.
+
+| Keys | Where | v1.3 | Was (v1.2) |
+|---|---|---|---|
+| `/` | everywhere | go to Items and focus the filter line | opened the Search view |
+| `Enter` | filter line | apply, and move the focus to the list | (Search) run |
+| `Esc` | filter line | leave the line, keep the filter | (Search) back |
+| `Esc` | Items list | clear the filter if it is not the default; otherwise back | back |
+| `1` | everywhere | Items (its filter as it was) | Tree |
+| `2` | everywhere | Items with the Todos preset (`kind:todo state:open sort:due`) | Todos |
+| `3` `4` | everywhere | Board, Workflows | the same |
+| `Tab`, `S-Tab` | Items | next, previous panel: filter, list, preview | Todos: next, previous tab |
+| `[` `]` | Items | previous, next state: open, active, blocked, done, cancelled, all (round) | unused |
+| `f` | Items | kind: any, note, todo | unused |
+| | Board | change which label the column is | unused |
+| `z` | Items | sort: tree, best match (only with a text), due, updated, title | Todos: due, updated, tree |
+| `0` | Items | clear every filter | unused |
+| `#` | Items | filter by label (a one-line prompt, labels separated by spaces) | Todos: the same; Tree: edit labels |
+| `r` | Items | rename the item | Tree, Todos: rename |
+| | Board | rename the column's label (asks first) | unused |
+| `h` `Left`, `l` `Right`, `J`, `K`, `m` | Items, tree sort | collapse, expand, move up or down, move to a parent | Tree: the same; they act only in the tree sort (`offers`) |
+| `s` | Items, on a todo | choose a stage status | Todos: the same |
+| `a` `A` `t` `T` `e` `E` `Space` `c` `d` `o` `y` | Items | as in the Tree | the same |
+
+Everything else of the v1.2 table is unchanged, with "Tree", "Todos" and "Search" in its
+**Where** column reading "Items". In Item and Board `#` still edits the labels (the saved
+difference carries the hash of the version shown, CONF-2); in Items it filters, and `Help`
+says which. The v1.1 keys `1`, `2` and `/` keep working: they land in Items. The keys `[` `]`
+`f` `z` `0` are not text outside the filter line; with the line focused they are text.
+
+**Changed (v1.3):** the status glyphs and the rules after the table are unchanged.
 
 * Status glyphs: `○` not started, `◐` in progress, `⊘` blocked, `●` done, `⊖` skipped;
   progress `▰▰▰▱▱`. With `ui.ascii` or `--ascii`: `[ ] [~] [!] [x] [-]` and `###..`.
@@ -5374,7 +5750,8 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
   beside it, as the body form does; a 422 shows the reason. An empty text removes the note.
   A note that holds NUL is shown and sent as the body is (§4.2 rule 2, DATA-2): `\0` and `\\`
   in the field, `escaped_text=true` in the form, decoded by the body's codec
-  (`layout::submitted_text`, §5.6), so a NUL never turns into U+FFFD on a save or a preview. A
+  (`layout::submitted_text`, §5.6), so a save never stores U+FFFD for a NUL; the preview is
+  HTML, whose parser drops a literal NUL, and shows U+FFFD for it (§11 "Browser"; UI3-2). A
   browser save of a changed note stores LF line breaks, as for the body. Both pages set
   `Layout::editor`.
 * **Activity timeline** (`pages::activity::timeline`). The caller supplies one `now` in the server zone;
@@ -5436,6 +5813,205 @@ pages call them "Label". The item form keeps its field `tags`, labelled "Labels"
 * **Preview.** "Preview" stays a second submit button of the item's edit and new forms, as in
   v1.1. The stage text, resource note and workflow forms have no such button. With JavaScript
   the live preview of §10.3 shows the rendering while the text is typed.
+
+**Changed (v1.3, D39–D42): routes.** The routes above stay with their fields and answers unless
+this table says otherwise. Every POST is checked by `CsrfForm` as before, and the two fragment
+answers (`peek`, `preview`) need a session (401 without one) and a same-origin request and
+carry `Cache-Control: no-store`.
+
+| Method and path | Fields | Answers |
+|---|---|---|
+| `GET /items` | query `q`, `kind` (`note`, `todo`), `state` (`open`, `active`, `blocked`, `done`, `cancelled`, `all`), `label` (repeated), `workflow`, `due` (`overdue`, `week`, `dated`, `none`), `sort` (`tree`, `best`, `due`, `updated`, `title`), `root` (an item id), `open` (an item id: the preview pane) | 200: the Items page (below). The filter is `ItemFilter::from_query` of the query: an unknown key, value or label is dropped, never a 422, and the page is drawn for what is left. A `root` or `open` that names no item gives the page and the line "No such item", never a 404 |
+| `GET /items/{id}/peek` | | 200 `text/html; charset=utf-8`: the fragment of the preview pane (below), rendered with `page_budget()`. 404 an unknown item, with a fragment that says so |
+| `GET /tree`, `GET /tree/{id}`, `GET /todos`, `GET /search` | the old query | 302 to a server-built `/items` address made by `ItemFilter::to_query` (rules below); no page |
+| `POST /board/columns` | `hash` (of `noted.toml`), `action`, `column`, and by action `to`, `anchor` | `ops::set_columns` with `Expect::Hash(hash)`, except `rename`. Actions: `add` (append `column`), `left`, `right`, `remove` as in v1.2; **new** `change` (the column `column` becomes the label `to`, in the same place; a `to` without a definition is allowed, a `to` that is already a column is 422), `move` (the column goes before the column `anchor`, at the end when `anchor` is empty; `Unsorted` is no column and cannot be named) and `rename` (`ops::rename_label(column, to, hash)`: the label is renamed on every item and on the board; 422 `LabelExists`). Redirect to `/board`. 409 a stale `noted.toml`; 422 a bad name, a repeated column, more than `MAX_BOARD_COLUMNS`, an unknown column or a missing `to`. Both show the board as it is now with the reason and the menu of that column open with the typed values (`data-protect-open`) |
+| `POST /items/{id}/labels` | `hash`, repeated `add`, repeated `remove`, `next`; **new:** repeated `label` (the set ticked in a picker), repeated `was` (the set the picker showed), `new` (one label name typed in "New label", or empty) | `ops::set_labels`. The names added are `add`, the names of `label` that are not in `was`, and `new`; the names removed are `remove` and the names of `was` that are not in `label`. A form with no `label`, `was` or `new` is v1.2's. A name both added and removed is 422. Redirect to `next`, default the item. 409 stale, 422 a bad name: the item page with the reason, the input, and the Labels panel open |
+| `POST /workflows/{slug}/preview` | the fields of `POST /workflows/{slug}` below, `hash` included and not checked | 200 `text/html; charset=utf-8`: the graph fragment (`dag::svg`, `editable` true, with the line "Cycle: A needs C" under it when the draft has one) of the stages in the draft's order and with the draft's needs. **Writes nothing**: no op is called and nothing is read from the store but the index for `noted:` links. A draft that would not save because of a cycle is still drawn; 422 only for a field that cannot be read (a bad `\0` escape), with the reason as a fragment. The slug may be one that does not exist yet |
+| `POST /workflows/{slug}` | v1.3: `stage_key` (parallel to `stage_name`), `needs_present` (`1`), repeated `need` | **one write, `ops::save_workflow` with `Expect::Hash(hash)`** (D42). Every row has a `stage_key` that is unique in the form: the stage's id when it has one, else a key the page made (`row-N`, `new-N`); the add row has the key `new`. Each `need` is `KEY:KEY2`, meaning the row `KEY` needs the row `KEY2`. With `needs_present` the form carries every need, and a row without a `need` has none; without it the needs stay as they are (v1.2). A `need` with an unknown key, the same key on both sides or a repeat, or more than `MAX_STAGE_NEEDS` for a row, is 422; a `need` that names a row with an empty name (ignored, as the row is) is dropped; a cycle is 422 with the stages of the cycle (`StageCycle`). 409 and 422 draw the form again with the typed fields, needs and order, and `data-unsaved` |
+| `POST /workflows/{slug}/stages` | as in v1.2 | as in v1.2; since v1.3 it is the no-script path of the row buttons (D42) |
+
+The redirects (302; every other query key is dropped; a value the old page did not know is
+dropped as it did; the address is always `to_query` of the mapped filter, so it is canonical):
+
+* `/tree` → `/items`; `/tree/{id}` → `/items?root={id}` (the id as written, even when it names
+  no item).
+* `/todos?view=V&tag=T&workflow=W&q=Q&sort=S` → `kind=todo`, `state=V` (default `open`; the
+  views are `active`, `blocked`, `open`, `done`, `cancelled`, `all`), `label=T`, `workflow=W`,
+  `q=Q`, `sort=S` (default `due`; `due`, `updated`, `tree`), so `/todos` is
+  `/items?kind=todo&state=open&sort=due`.
+* `/search?q=Q` → `/items?q=Q&sort=best`: the order of the old page is kept.
+* `POST` to these four addresses is 405, as it was. A request without a session is sent to
+  the login with `next` set to the address as written, as the pages were, and after the login
+  the redirect answers. Nothing links to them any more except a v1.1 or v1.2 bookmark, and the
+  login's default destination `/tree` (Q21).
+* **Links the server writes.** The links, cancel paths and redirects that v1.2 wrote to
+  `/tree`, `/tree/{id}` or `/todos` are written as `/items` addresses by the package that owns
+  the file (PLAN.md, M10): the breadcrumb's "Tree" is "Items", "Browse subtree" is "Open in
+  Items" (`/items?root=ID`), "Back to tree" is "Back to Items", and the redirect after a
+  delete and a cancelled new item go to `/items`. A link that is not changed yet still works
+  through the redirect. The login's default destination stays `/tree` (it answers with the
+  redirect: one more hop, no behaviour to test); a `next` that a client sends is kept as sent.
+
+**Changed (v1.3, D39–D42): what the pages show.** The text above holds where this says nothing.
+Every page has the frame and the common parts of §10.3, and every action keeps its form post.
+
+* **Frame (D39).** One header bar: "noted" with the store's name, the navigation (Board, Items,
+  Workflows, Labels, and Sync when the store has a remote) with the current entry marked, a
+  search field (a `GET /items` form with one field `q`; it is the whole of "search" in the bar,
+  Q19), the "New item" button, and the signed-in name as a pop-over whose panel holds "Sign
+  out" (a `POST /logout` form). "Todos", "Tree" and "Search" are no entries any more: `Tab::Items`
+  marks Items for `/items`, and the pages that the three old addresses led to are Items.
+  Compact (under 900 px) is v1.2's frame: the header with "More" (Workflows, Labels, Sync and
+  Sign out) and the bottom bar, which is Board, Items and New, Items standing for Todos, Tree
+  and Search; it has no search field (Items has its own).
+* **Board (D40, D41).**
+  * **Filters.** One row: the Label filter (a picker, `tag`), the Workflow filter (a picker),
+    the text field `q`, and a chip "In: TITLE ✕" while `parent` limits the board. It is a `GET
+    /board` form with the fields of v1.2 and a button without a script; with a script it
+    applies on change (`data-autosubmit`, kept). The row of pills of v1.1 and v1.2 is gone.
+  * **Columns.** Each column header holds, in this order, a drag handle (`data-column-handle`,
+    for a column other than Unsorted), the label's pill, the number of open cards and a menu
+    (`data-column-menu`: a `<details class="pop">` that is also `data-protect-open`). The menu
+    of a column holds, each a form with the `hash` of the `noted.toml` the page showed: **Label**
+    (a picker with one choice and, for a name that has no match, "Create label NAME"; Save =
+    `change`), **Rename label…** (a text field, the count "3 items carry it", [Rename]
+    [Cancel] = `rename`), **Colour and description…** (a link to `/labels/NAME`), **Move left**
+    and **Move right** (`left`, `right`) and **Remove column** (asks inside the panel: "The
+    label and its items stay", [Remove] [Cancel] = `remove`). The menu of Unsorted holds only
+    "Place unsorted todos by their state…" with the number of todos and [Place] [Cancel]
+    (`POST /board/init`). After the last column a dashed "Add column" (`data-add-column`) opens
+    the same panel with a picker of the labels that are not columns, [Add] [Cancel] (`add`). A
+    board with no columns keeps "Set up the board" of v1.2. The Columns box of v1.2 (its
+    `<details>`, its one form per column and the loose "Place unsorted todos" button) is gone.
+  * **Drag.** The handle of a column is draggable where the pointer is fine (`board.js`): a drop
+    between two headers posts `action=move` with `column` and `anchor` (the next column's label,
+    empty at the end), the `hash` of the `noted.toml` the page showed and nothing else; with the
+    handle focused `←` and `→` post `left` and `right`. A card drag is v1.2's, with the same fields
+    as the native card form (`hash`, `config`, `column`, `slot`, `anchor`, `next`). Without a
+    script the menu's buttons do it.
+  * **Width.** The columns share the width, each at least 264 px and at most 380 px, and scroll
+    sideways inside the board region with their header row in view when they do not fit. Compact
+    is v1.2's stacked `<details>`.
+  * **Undo (D40).** After a move the page shows a **toast** (`data-toast`, `data-move-message`):
+    "Moved TITLE to COLUMN" (the title cut at 40 characters) with "Undo" (the v1.2 form, the same
+    fields) and "✕". It is fixed at the bottom left, out of the flow, so nothing moves; its
+    region exists empty from the load as `role="status"`, and the text is put into it when a
+    card moves. It stays 10 seconds; the time stops while the pointer is over it or the focus is
+    in it and starts again when they leave; with `prefers-reduced-motion` it vanishes without a
+    fade. `U` (outside a field and with no modifier) presses Undo. The toast is the first stop in
+    the tab order after the moved card's. A reload of `/board?moved=ID&hash=H&from=COL&was=RANK`
+    checks the receipt as in v1.2. **Without JavaScript** the same address is the whole of it:
+    the server draws the toast from the four values, the browser scrolls to `#card-ID`, a CSS
+    animation hides the toast after 10 seconds, and "TITLE has changed since the move" has no
+    Undo, as in v1.2. With JavaScript, closing or timing out the toast removes the four values
+    from the address (`history.replaceState`), so a reload does not draw it again, and a live
+    refresh keeps it and its hash as v1.2 does. A 409 or 422 of a move, an Undo or a column
+    edit, and the "changed elsewhere" notice of a live refresh, use the same toast box without
+    Undo.
+* **Item page (D29, D30, D33, D38; v1.3).**
+  * **Layout.** Header: breadcrumb, title, "Edit" (primary, the editor page) and "⋯" (a pop-over
+    with "Delete…", which asks inside the panel; `POST /items/{id}/delete` as before). From 900
+    px the main column and the **side column** (`aside`, `data-side`) side by side; the main
+    column holds the rendered body, the stages section, the child items, the linked items, the
+    resources and the activity, in the v1.2 order.
+  * **Side column.** Rows of "label, value, ✎": **State**, **Labels**, **Due** and **Parent**
+    are pop-overs; **Workflow**, **Progress**, **Created**, **Updated** and "Linked here" are
+    plain values, and "Browse subtree" is "Open in Items" (`/items?root=ID`). **Each pop-over is
+    one native form with the item's `hash`, so each change has its own version, its own 409
+    and its own write:** State (`POST /items/{id}/state`, cancel or reopen, with a one-line
+    confirmation), Labels (the picker of §10.3 with `POST /items/{id}/labels`: `label`, `was`,
+    `new`), Due (`POST /items/{id}` with `intent=due` and `due`, v1.2's due form; [Save] [Clear]
+    [Cancel]) and Parent (`POST /items/{id}/move` with `action=to` and `parent`, as in v1.2,
+    with a picker of the possible parents in tree order, indented, the item and its descendants
+    left out; the row also has "↑" and "↓", the `up` and `down` actions with their
+    `neighbour`). A refused form (409, 422) draws the page
+    with that row's panel open, the typed values and `data-unsaved`; the others stay closed. A
+    live refresh keeps an open panel (`data-protect-open`) and replaces the rest
+    (`data-item-values`, kept).
+  * **Stage entries and the tracker** keep their markup, hooks and rules of v1.2. The options
+    of an open stage are a grid (status, name and needs side by side; the buttons in one row);
+    the tracker's lines are drawn by `dag::paths` (§10.3 "Connectors"); `pages::graph::tracker`
+    keeps its signature and `data-tracker`.
+  * The page's body, stage texts and resource notes are rendered by one `RenderCtx` as in v1.2,
+    and a NUL looks the same here as in the editor's preview (UI3-3: both call
+    `render_markdown` with the text the codec of §4.2 gives).
+* **Items (D40)** (`/items`).
+  * **The bar.** The title "Items" and "New item" (the same menu of v1.2, note or todo). One row
+    of filters: a search field (`q`), Kind, State, Label (a picker, several), Due and Sort (each
+    a `<select>`, the values above in words: "Overdue", "This week", "Has a date", "No date";
+    "Tree order", "Best match", "Due date", "Last change", "Title"). Presets (links: All, Open
+    todos, Blocked, Overdue, Done: `ItemFilter::preset`), chips for what is set, each with ✕,
+    and "Clear all". It is a `GET /items` form (`data-filter`) with an "Apply" button without a
+    script; with a script it applies 250 ms after the last change, and the list is replaced
+    (the live region `data-live="items"`, `data-items`).
+  * **The list.** The rows of `Index::items(filter, today, MAX_ITEM_ROWS)`. Under `sort=tree`:
+    the tree with fold markers (`data-tree-node`, kept, folds remembered in `localStorage` as
+    in v1.1) and, for a filter, the matches with their ancestors (muted) and the branches that
+    hold a match open; under another sort: a flat list, each row with its parent's title.
+    Columns on a grid: the item reference (glyph, badge and title), progress, due date, labels;
+    in a flat list also the "Next stage" button of v1.1's Todos (`data-advance-form`, kept) as
+    the last column. A lost item is drawn after the others under "Lost and found". The line
+    above the list says "12 of 31 items" and, when `truncated`, "first 2000; narrow the filter".
+    From 1280 px the labels sit in their own column; below, under the title.
+  * **Preview pane** (from 1280 px, needs a script; Q16). A click on a row's empty part selects
+    it and puts `GET /items/{id}/peek` in the pane (`data-peek`) and `open=ID` in the address
+    (`history.replaceState`); the title stays a link. The fragment: the labels as pills, the
+    state badge, due date and progress, the body rendered, the stages as a list with their
+    glyphs, and "Open". `/items?open=ID` opens the pane with that item on a load. The pane is
+    never the way to an action: every action is on the item page.
+  * `/` (outside a field) focuses the search field.
+* **Editor pages (D35, v1.3).** `GET /items/{id}/edit` and `GET /items/new` are one page that is
+  as tall as the window from 900 px: a bar of 48 px (back link and breadcrumb, "● unsaved",
+  the three switches, **Save** and **Cancel** side by side), then the panes down to the bottom
+  edge, each scrolling by itself, the window not at all: **text | preview | details** from 1280
+  px. The details column (300 px; 340 from 1920) holds the form fields: **Title** (a text
+  field), **Kind** (a radio pair; on a new item), **Labels** (the field `tags`: with a script
+  its summary is the pills and the picker of §10.3 edits its value, without it the text field
+  of v1.2), **Due** (`due`, a date field), **Workflow** (a `<select>`, for a todo only) and
+  **Parent** (`parent`; a one-choice picker, or v1.2's `<select>` without a script), in the
+  order of the item page's side column. It is
+  **one form with one `hash`** (the item's): the title, the labels, the due date, the parent
+  and the body are one write, as in v1.2, with the fields `title`, `tags`, `due`, `parent`,
+  `kind`, `workflow`, `body`, `escaped_body`, `hash` and `intent`; no field is added or renamed.
+  The byte rules of §10.3 "Bytes" apply to the body as before, and a save that changes only
+  the title, labels, due date or parent keeps the body's CR LF, lone CR, final newline and NUL
+  as v1.2 did (`lf`/`submitted_text`). A 409 shows the form again with the typed text and the
+  current version beside it; a 422 shows the reason; both set `data-unsaved`. From 900 to 1279 px
+  the details column is a "Details" button in the bar and a drawer over the preview; below 900
+  px the page is v1.2's (one column, the pane tabs **Write** and **Read**).
+* **Workflows (D42).** The list is a table (name, slug, stages with their needs, "Used by N
+  todos", "Edit") and a "New workflow" button. `GET /workflows/{slug}` is **one form** with one
+  `hash` (empty for a new workflow): the name and the description, and for each stage a card
+  with `stage_id`, `stage_key`, `stage_name`, the needs as tick boxes (`need`; one box per
+  other stage, never collapsed), "↑", "↓" and "✕" and `stage_description` as an editor field
+  (collapsed to its first line, with the live preview of §10.3 beside it when open; 8 rows). A
+  blank add row follows the last card (key `new`). From 1280 px the stages are on the left and
+  the **graph** (`data-dag`, drawn by `dag::svg` of the draft) on the right, sticky and as tall
+  as the window; under 1280 px the graph is above the stages. **Save** posts the whole form;
+  **Cancel** goes back.
+  * **With a script** the graph is the way to edit: pressing a node's port (`data-dag-port`)
+    and releasing on another node makes that node need the first (a drop that would close a
+    cycle is refused before it is drawn); a click on an edge (`data-dag-edge`) then Delete or
+    its ✕ removes it; "Add stage" or a release on empty space adds a stage (that needs the one
+    dragged from, its name focused); a node (`data-dag-node`) is focusable and Enter selects
+    its card. Each gesture, and "↑", "↓" and "✕", **edit the draft** (the form's own fields:
+    `stage_key` rows, `need` ticks, order) and redraw the graph through `POST
+    /workflows/{slug}/preview`; none of them writes. The page is `data-draft`: no refresh
+    replaces it. A stale or invalid save keeps the draft. `:w` in a description saves the form,
+    `:q` leaves when the whole form is clean (the graph counts) and `:q!` leaves anyway.
+  * **Without a script** "↑", "↓" and "✕" are forms of their own (`POST
+    /workflows/{slug}/stages`, each with the `hash` shown), the need boxes are part of the main
+    form, and the graph is the server's picture at the time of the page.
+  * The old page's per-row "Save needs" button and its separate needs form are gone.
+* **Other pages.** Labels (`/labels`) is the table component full width (pill, description,
+  colour, counts, "Edit"); "New label" is a pop-over beside the heading. `/labels/NAME` is two
+  columns from 1280 px: its forms on the left, the items that carry it (the Items list for
+  `label=NAME`) on the right. Sync: status on the left, conflicts on the right, "Restore" and
+  "Drop" side by side. The stage text and resource note pages are the editor page's layout
+  without the details column. Login and the error pages are a centred card, as now.
+* **Preview and pane names (UI3-4).** The pane tabs of the editor field below 900 px are
+  **Write** and **Read**; the switch stays "Preview", and v1.1's second submit button
+  "Preview" is the no-script path, as before.
 
 ### 10.3 Layout and mobile rules
 
@@ -5687,7 +6263,7 @@ as a form post without JavaScript.
     rows: the editor then grows to its text (up to the limit of "Look") where the textarea
     would scroll, and only what lies below it moves, by that growth. The same holds when the
     "Editor" switch turns the editor off and on. The controls that the glue itself adds
-    (the switch row, and on a narrow screen the Write/Preview tabs) are new content above the
+    (the switch row, and on a narrow screen the Write/Read tabs, v1.3) are new content above the
     field and push it down by their height; the topmost content in view stays.
     Text typed, pasted or yanked (macOS `Ctrl-Y`), a line break, or a deletion over a selection
     that spans lines (a cancelable `beforeinput` outside a composition) is made by the editor as
@@ -5798,8 +6374,9 @@ as a form post without JavaScript.
     save of that form does. It aborts the request before it
     (`AbortController`) and puts the answer into `data-editor-preview`. A failed request keeps
     the last preview and adds "Preview not updated", muted. From 900 px the text and the
-    preview are side by side, each half the width; below, "Write" and "Preview" choose which
-    one is shown. The preview follows the text's scroll in proportion. With preview off the
+    preview are side by side, each half the width (v1.3: of what the details column leaves,
+    §10.3 "The editor page"); below 900 px, "Write" and "Read" choose which one is
+    shown (v1.3, UI3-4: the tab was called "Preview", like the switch beside it). The preview follows the text's scroll in proportion. With preview off the
     region is hidden and nothing is posted. An answer is shown only when it is the answer to
     the last request sent and the preview is still on; a late answer to an aborted request or
     one that arrives after the switch was turned off is dropped.
@@ -5814,6 +6391,149 @@ as a form post without JavaScript.
     Firefox; the packages run Chromium only. The owner checks the editor in Safari on macOS,
     on an iPhone and in Firefox before the release (Q13); if it fails there, the
     fallback of D35 (a light-DOM mount with a nonce per response) is built.
+
+**Changed (v1.3, D39–D41): layouts, tokens and common parts.** Every rule above holds unless a
+line here says otherwise: the CSP and its ban on inline script and style, no request to another
+origin, 320 px without sideways scroll (except the regions named), the touch sizes and 16 px
+inputs of D26, nothing reachable only by hover, nothing told by colour alone, every action a
+form post without JavaScript.
+
+* **Breakpoints.** Compact is every rule outside a media query. Desktop (from 900 px), wide
+  (from 1280 px) and extra (from 1920 px) are `@media (min-width: …)` blocks at the end of each
+  stylesheet; no `max-width`, `height` or other feature is used, so a rule never has to be
+  undone. A tablet in landscape gets the desktop layout with the 44 px targets of
+  `(pointer: coarse)`.
+* **Tokens (`base.css`).** Space `--s1` … `--s6` = 4, 8, 12, 16, 24, 32 px. `--gutter` 16 px,
+  24 px from 900 px, 32 px from 1280 px. `--header-h` 52 px. `--control-h` 32 px (44 px where
+  the pointer is coarse). `--measure` 76 ch (rendered Markdown and descriptions). `--side` the
+  side column: 300 px, 340 px from 1280 px, 360 px from 1920 px. `--col-min` 264 px and
+  `--col-max` 380 px (the board's columns). Added to the colour tokens, light and dark:
+  `--hover` (`#eef1f6`, `#232831`), `--selected` (`#e3ecfb`, `#1f2e48`) and `--shadow`
+  (`0 6px 24px rgb(0 0 0 / .14)`, `0 6px 24px rgb(0 0 0 / .5)`); `--fg` on `--hover` and on
+  `--selected` has a contrast of at least 4.5:1 in both themes, and a package that changes a
+  value says what it measured.
+* **Type.** 15 px on 1.5 for the body; 12 px meta, 13 px small, 17 px h3, 20 px h2, 26 px h1
+  from 900 px (v1.2's below); code 13.5 px in the system monospace stack; the editor and the
+  preview use the same sizes.
+* **Page grid.** The content has no maximum width from 900 px (v1.2's 1280 px cap is dropped);
+  between the gutters each page uses its own grid: Board, Items and the editor pages the full
+  width, the item page a main column and `--side`. Prose is capped at `--measure`.
+* **Controls.** A text field, search field, `<select>`, date field and `<textarea>` row share
+  `--control-h`, a 6 px radius and the same padding. The focus ring is 2 px in `--accent` with
+  a 2 px offset, never removed. Buttons are `btn` (primary), `btn secondary`, `btn quiet`
+  (text only), `btn danger` (quiet with red text; filled only inside a confirmation) and
+  `small`; **buttons that belong together stand side by side, the primary first**
+  (`layout::button_row`), and wrap only below 320 px.
+* **Pop-over** (`layout::pop`). `<details class="pop" data-pop>`: the summary is the value in
+  its compact form and has an accessible name; the panel opens under it, 260 to 360 px wide, at
+  most 60 % of the window high, scrolling, with `--shadow`. With a script one is open at a time,
+  Esc and a click outside close it and the focus returns to the summary. A panel that holds a
+  form is also `data-protect-open`. In the compact layout the panel stays in the flow, a plain
+  disclosure.
+* **Picker** (`layout::picker`). A `data-pick` block inside a pop-over's panel: a search field
+  (`data-pick-search`), the list (`data-pick-list`) of checkboxes (radios when one choice) with
+  the option's text in the `<label>`, the line "N of M" (`data-pick-count`, `aria-live="polite"`)
+  and, when asked for, "New label" (a text field). Typing filters the list by a case-folded
+  substring of the option's text; it never removes an option that is ticked. The checkboxes carry
+  the field's name and the name as value; one hidden `was` per option that the page showed
+  ticked. **Save** is the form's submit button and writes once; **Cancel** is a link to the same
+  page and, with a script, also closes the panel and puts the ticks back. Without a script the
+  list is a scrolling box of plain checkboxes or radios and nothing is hidden. A 409 or 422
+  draws it again with the panel open and the typed state (the ticks and the new name).
+* **Toast** (`layout::toast`). One `<div data-toast role="status" aria-live="polite">`
+  per page, in the page's markup from the load (empty when there is nothing), fixed at the
+  bottom left, out of the flow, at most 28 rem wide. It never takes focus. A script puts text in
+  it, starts a 10 second timer that stops while the pointer is over it or the focus is in it,
+  and closes it with "✕" or Esc when it has the focus; the page's own markup of the toast (a
+  server-drawn one, §10.2 "Undo") hides itself by a CSS animation of the same 10 seconds.
+  With `prefers-reduced-motion` it vanishes without a fade.
+* **Side column** (`layout::side_row`). An `aside` with `data-side`: rows of the label (13 px,
+  `--muted`), the value (a pop-over summary or text) and, where it can be edited, a pencil "✎"
+  with an accessible name. From 900 px it is sticky under the header and scrolls by itself when
+  it is taller than the window; in the compact layout it follows the main column.
+* **Tables and lists.** 36 px rows on a grid whose columns line up, a hover tint (`--hover`), a
+  selected tint (`--selected`), and a sticky header on a long list.
+* **Icons.** Unicode glyphs only (✎ ⋯ ✕ ⠿ ▾ ↑ ↓ ←), each with an accessible name; no icon font or
+  image is added.
+* **Frame.** The header is `--header-h` high from 900 px: the name, the navigation, the search
+  field, "New item" and the user pop-over (§10.2). From 900 to 1279 px the search field shrinks to
+  an icon button that opens the same field in a pop-over. The compact header and bottom bar are
+  v1.2's with the entries of §10.2.
+* **Stylesheet.** `/static/app.css` is `base.css`, `board.css`, `item.css`, `stages.css`,
+  `tree.css`, `items.css`, `pages.css`, `workflows.css`, `labels.css`, `editor.css` and
+  `syntax.css`, joined in this order. `items.css` has the Items page and the preview pane,
+  `workflows.css` the workflow editor (the list stays in `pages.css`); `tree.css` keeps the
+  tree rows that `items.css` reuses. A script finds markup only by the `data-` hooks below.
+* **Scripts.** `/static/app.js` is `core.js`, `ui.js`, `board.js`, `item.js`, `items.js` and
+  `dag.js`, joined in this order, each one IIFE listening on `main` or `document` by delegation.
+  `core.js`, `window.noted` and the draft rules are unchanged. `ui.js` does the pop-over, the
+  picker and the toast; `board.js` the columns' drag, `U` and the cleaning of the address;
+  `items.js` the filter's debounce, the preview pane and `/`; `dag.js` the graph's gestures.
+  `editor-glue.js` and `editor.js` stay separate (D35), and the bundle is not rebuilt.
+* **Connectors** (`pages::dag::paths`, one function for the item page's tracker and the
+  workflow editor's graph). From `noted_core::graph::Layout`, whose long edges already pass
+  one empty bend cell per skipped layer:
+  1. a node is 200 × 36 px, layers are 248 px apart (a 48 px channel) and rows 52 px apart;
+  2. an edge leaves the right edge of its prerequisite at mid-height and enters the left edge
+     of its dependent at mid-height, ending in an arrow;
+  3. between two neighbouring layers it is one cubic Bézier with horizontal tangents at both
+     ends, inside the channel, where no node can be;
+  4. an edge that skips layers enters each bend cell on its left, runs straight across it at
+     the bend's row and leaves on its right, so it passes above or below the nodes of that
+     layer and never through one;
+  5. lines in one channel get their own lane, 8 px apart in the order of source row and then
+     target row, five lanes, and the sixth line takes the first lane again;
+  6. the class of an edge is the prerequisite's status as in v1.2; link (relation) edges are
+     dashed;
+  7. the function is pure: the same layout gives the same bytes. Its test samples every path
+     against every node box grown by 2 px on the fixtures and on generated DAGs of up to 12
+     stages. A layout over `GRAPH_MAX_NODES` draws no SVG, as in v1.2.
+  The SVG has no `style` attribute and no script, as in v1.2. In the workflow editor
+  `dag::svg(.., editable = true)` adds the hooks and a port on the right of each node.
+* **The editor page** (§10.2). From 900 px the page is `100dvh` high: header, bar (48 px), panes.
+  Each pane has a header of 36 px of the same height; the text and the preview have the same
+  inner padding (16 px), the same font size and, for code, the same monospace face; the
+  panes start and end at the same edges. The outer edges of the panes are the gutters', and the
+  details column ends at the header's right edge. The editor (CodeMirror) and the textarea fill
+  their pane's height and scroll inside it, so on this page the textarea, the editor and the
+  preview have the same height to the pixel and "grows with the text" of "Look" above does not
+  apply (it still does on the stage text, resource note and workflow pages). The scroll of the
+  preview follows the text's in proportion; a package may follow by source line if the renderer
+  gives lines, and must keep the proportion where it does not (Q15). Below 900 px the page is
+  v1.2's: one column, "Write" and "Read" (UI3-4).
+* **Weakened (v1.3), on purpose:** the exception of UI-3 for a region that scrolls sideways
+  inside a page that does not now also covers the workflow editor's graph at every width, with
+  the same name, the keyboard focus and the hint; every gesture has the need boxes of the form
+  beside it, and a keyboard user reaches every node with `Tab`.
+* **`data-` attributes (v1.3, D41),** added to those of v1.1 and v1.2 and listed in the module
+  comment of `pages/layout.rs`:
+
+  | Attribute | On | Used by |
+  |---|---|---|
+  | `data-pop` | a `<details class="pop">` | `ui.js` |
+  | `data-pick` | the picker's wrapper; the field's name as value | `ui.js` |
+  | `data-pick-search`, `data-pick-list`, `data-pick-count` | the picker's search field, its list, its "N of M" line | `ui.js` |
+  | `data-toast` | the toast box, `role="status"`, present from the load | `ui.js`, `board.js` |
+  | `data-side` | the side column of the item page | `item.js` |
+  | `data-column-handle` | a board column header's drag handle (a focusable button; the column's label as value) | `board.js` |
+  | `data-column-menu` | a column's menu, the `<details class="pop">` (also `data-protect-open`); the label as value | `board.js`, `core.js` (protect) |
+  | `data-add-column` | the "Add column" control | `board.js` |
+  | `data-dag` | the region of the graph's SVG (the tracker's keeps `data-tracker`) | `dag.js` |
+  | `data-dag-node` | a node; the row's `stage_key` as value | `dag.js` |
+  | `data-dag-edge` | an edge's path; `KEY:KEY2` as value | `dag.js` |
+  | `data-dag-port` | a node's port; the `stage_key` as value | `dag.js` |
+  | `data-items` | the Items list (also `data-live="items"`) | `items.js` |
+  | `data-filter` | the Items filter form | `items.js` |
+  | `data-peek` | the preview pane's region; the open item's id as value | `items.js` |
+
+  **Changed:** `data-live="todos"` of v1.1's Todos list is `data-live="items"` on `data-items`
+  (the one line in `item.js` that names it changes with it). **Gone with their markup:** the
+  Columns `<details class="board-settings">` and its `data-protect-open`, and the Todos tab
+  row. Every other hook of v1.1 and v1.2 keeps its meaning (D41).
+* **Looking at it.** A page of v1.3 is looked at first at 1280 and 1920 px, in light and dark,
+  with its controls open; 900 and 1024 px for the desktop layout's edges; 390 and 320 px only
+  to see that every action is still reachable (the compact layout is polished later, with the
+  owner). The Chromium suite's default window is 1280 px wide (§11).
 
 ---------------------------------------------------------------------------------------------------
 
@@ -6609,6 +7329,380 @@ is accepted only by its owner; a later package may extend it, never weaken it.
     100 columns the editor shows the text.
   * The rest: no change.
 
+**Changed (v1.3):** the tests of M10 (PLAN.md, M10). The rules above hold, and so does the
+fixture `store-v12` as it is: no fixture file changes in M10, and every number that a case
+below needs is read from `Index::todos`, `Index::search` or the fixture's README, not typed
+anew. Each case names the package that writes it and the file it goes in. A case is accepted
+only by its owner; a later package may extend it, never weaken it. Every case runs without a
+network and without a terminal or a browser, except where it says `node` (a `node --check` or
+a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
+
+* **Pure query** (WP-132; `noted-core/tests/items_query.rs`, on `store-v12`, on `store-basic`
+  and on a generated store):
+  * for each of the six `TodoView`s and three `TodoSort`s, `Index::items` of the preset
+    (`kind=todo`, that state, that sort, a label, a workflow or none) gives the ids of
+    `Index::todos` in the same order; with a text and `sort=best` it gives the ids of
+    `Index::search` in the same order (the one deliberate difference, a text in a todo
+    filter matching fuzzily, is tested as such);
+  * a match below a collapsed branch is returned with every ancestor (`matched` false, `open`
+    true) up to `root`, and a branch that holds a match is `open`; a filter that matches
+    nothing returns no row; `root` limits to the item and its descendants, and an id that
+    names no item returns no row;
+  * a lost item (a copy of `store-basic` with a parent removed by hand, D21) is a root row
+    after the others with `lost` true, the rows below it are `lost`, and an unreadable file is
+    never a row;
+  * the five sorts on the fixture; `Due` puts undated last with ties in tree order; `Title`
+    ignores case; `Best` with no text is the tree order;
+  * `ThisWeek` and `Overdue` at the day before, on and after a due date (`today` is an argument:
+    the test never reads the clock); a done or cancelled todo is never overdue;
+  * `limit` of 3 gives three rows and `truncated`, `matches` counts what was selected before
+    the limit and `total` every readable item;
+  * `from_query(to_query(f)) == f` and `from_words(to_words(f)) == f` for generated filters,
+    `to_query` of the default is the empty string and writes only what differs, in the order of
+    §5.4; an unknown key, an unknown value, a malformed label and an empty `text` are ignored;
+    `to_words` quotes a text that holds `:` or starts with `#`;
+  * the query writes nothing (the store's bytes before and after are equal) and a store of
+    5,000 items answers within the budget of `index_benchmark.rs`; the report prints the time
+    beside it.
+* **The shell** (WP-131; `noted-server/tests/{frame,assets,ui_parts,server_security}.rs`):
+  * every signed-in page (`/board`, `/items`, `/workflows`, `/labels`, and `/sync` on a store with
+    a remote) has the header with Board, Items, Workflows, Labels (and Sync) in this order, the
+    entry of its own page marked `aria-current`, the search form `GET /items` with the one field
+    `q`, "New item", and the user pop-over whose panel holds the `POST /logout` form; the
+    compact frame has the header's "More" with Workflows, Labels, Sync and Sign out and the
+    bottom bar Board, Items and New; no page has an entry named Todos, Tree or Search;
+  * `Tab::Items` marks Items on `/items`; every destination of v1.2 is one click away from
+    every page: the three old pages through Items, the others through their entries;
+  * `ui_parts.rs` renders `pop`, `picker`, `toast`, `side_row` and `button_row`: the hooks of
+    D41 are on the right elements; the picker's boxes carry the field's name and the option's
+    name as value, its `<label>` holds the option's text, one hidden `was` per option shown
+    ticked, a "N of M" line with `aria-live="polite"`, and with 300 options every one is in the
+    markup; a name with `<`, `&` and `"` is escaped in the text and in the value; the toast box
+    is `role="status"`, present and empty; the primary button is first in a `button_row`; a
+    pop-over that holds a form is `data-protect-open`;
+  * the stylesheets: every `@media` in every file is `(min-width: 900px)`, `(min-width: 1280px)`
+    or `(min-width: 1920px)`; no file but `base.css` has a pixel width on the side column, the
+    pane, the prose or a board column; no rule outside a query is inside a `max-width` query of
+    v1.2 (there are none); the rules outside any query (the compact part) have a hash, which
+    the report gives and WP-143 checks again;
+  * `app.css` and `app.js` are the files of §10.3 in that order (`assets.rs`), and each script
+    passes `node --check` and has no `.class` selector (`ui_parts.rs` reads the three new ones
+    and finds only `data-` hooks);
+  * `GET /items`, `GET /items/{id}/peek` and `POST /workflows/{slug}/preview` answer 401
+    without a session (a redirect to the login for the page, 401 for the fragments), the two
+    POSTs answer 403 without a CSRF token, and a request with another `Origin` is refused
+    (`server_security.rs` lists them beside their siblings);
+  * the split: every test of `tree_items.rs` before is found after under its name in one of
+    `items_tree.rs`, `item_page.rs` and `item_edit.rs`, with no line of an assertion changed;
+  * the item page, the editor page and the board at 390 px have every control they had
+    (a list of hooks and form actions, taken before the change and compared after).
+* **Connectors** (WP-133; `noted-server/tests/dag.rs`, and `stages.rs` unchanged):
+  * for every tracker of the fixtures and for 200 generated DAGs of up to 12 stages (a fixed
+    seed), every path sampled every 4 px stays out of every node box grown by 2 px, starts on
+    the right-middle of its prerequisite and ends on the left-middle of its dependent;
+  * two lines in one channel never share a lane while there are five or fewer, and the sixth
+    takes the first lane again; an edge that skips layers passes through the bend cells at the
+    bend's row; the output is byte-identical on two runs and on a reordered input that gives the
+    same layout;
+  * the paths keep `tracker-edge`, `s-done` and the other status classes, the relation edges
+    keep `relation-edge`, the hit areas keep `rect.tracker-hit[height='44']`, the marker keeps
+    `arrow-ID`, and the SVG has no `style`, `script` or `on*` attribute, so
+    `stages.rs::dependency_edges_disclosures_and_versioned_locks` passes unchanged; a layout over
+    `GRAPH_MAX_NODES` draws no SVG and the list of v1.2 instead; the cycle notice of T3 is the
+    same words;
+  * `dag::svg(.., editable = true)` adds `data-dag`, `data-dag-node`, `data-dag-edge` and
+    `data-dag-port` with the values of §10.3 and nothing else.
+* **The board** (WP-134; `noted-server/tests/board.rs`):
+  * a move writes the card as in v1.2 and redirects to `/board?moved=ID&hash=H&from=COL&was=RANK#card-ID`;
+    the page draws `[data-toast]` with "Moved TITLE to COLUMN" and the Undo form with `hash`,
+    `config`, `column`, `slot`, `anchor` and `next` as the native card form has them, and
+    `[data-move-message]` is on the toast; a reload after another write to the card draws the
+    toast without Undo and says that the card changed; an Undo of a card that changed writes
+    nothing; a stale `config` is 409 with nothing written;
+  * the toast's CSS has `position: fixed`, and no rule of the page makes a card, a column or a
+    heading depend on it; a Chromium measurement (an `--ignored` cell of `browser.rs`, run by
+    WP-142 and by WP-134 once) shows that no card or header moves by a pixel when the toast
+    appears or goes;
+  * each column's menu holds the forms of §10.2 with the `hash` of `noted.toml`; `change`
+    writes one `set_columns` batch with the column in the same place; `change` to a name that
+    is a column, `add` of a repeat, a 16th column and an unknown column are 422 with the
+    board drawn, that column's menu open (`data-protect-open`) and the typed value kept;
+    a stale `hash` is 409 with the same drawing and nothing written;
+  * `rename` shows the count "N items carry it", writes through `ops::rename_label` once with
+    the `config` hash (one `labels` event per item whose set changed, none for the others),
+    and `LabelExists` is 422;
+  * a dragged column and the native "Move left" or "Move right" post the same fields (`hash`,
+    `action`, `column`, and `anchor` for `move`) and give the same bytes of `noted.toml`;
+    `move` with `anchor` empty goes to the end; `Unsorted` cannot be moved or removed;
+  * the Unsorted menu's "Place" posts `/board/init` as before; a board without columns keeps
+    "Set up the board"; the Columns box, `details.board-settings` and its `data-protect-open`
+    are gone;
+  * the filter bar is a `GET /board` form with the v1.2 fields and keeps `data-autosubmit`;
+  * `node --check board.js`; a `node` test of the drop target between headers finds the anchor.
+* **The item page** (WP-135; `noted-server/tests/{item_page,stages}.rs`):
+  * each of State, Labels, Due and Parent is a form of its own with the item's `hash`; with a
+    stale `hash` each answers 409, nothing is written, the page is drawn with that row's panel
+    open, the typed values and `data-unsaved`, and the other panels closed; with a bad value
+    (a label of 33 characters, a due date that is not a date) each answers 422 the same way;
+  * Labels: a post with `label`, `was` and `new` adds what is in `label` and not in `was`, and
+    the new name, and removes what is in `was` and not in `label`, in one `ops::set_labels`; a
+    label that another writer added after the page was drawn (not in `was`, not in `label`) is
+    not removed (the test adds one through the store between the GET and the POST); the v1.2
+    forms with `add` and `remove` give the same bytes; a name both added and removed is 422; the
+    event of a write is one `labels` event;
+  * the same posts work with no script (the tests post the form fields as a browser does);
+    Cancel is a link and writes nothing;
+  * Parent: the picker offers no descendant of the item and not the item; `action=to`,
+    `up` and `down` are as v1.2 (`tree_actions_respect_original_confirmations_and_neighbours`
+    moves to `item_page.rs` unchanged);
+  * Due: Save writes `due` with `intent=due`, Clear writes none; the body's CR LF, lone CR,
+    final newline and NUL are kept (the codec of §4.2);
+  * the side column holds the rows of §10.2 in that order, "Open in Items" links
+    `/items?root=ID`, and "Delete…" is behind "⋯" and asks inside the panel;
+  * the stage options of v1.2 keep their forms, hooks and `data-stage-*` markup;
+  * a NUL in the body shows on the item page as it shows in `POST /preview` (both call
+    `render_markdown` on the text of the codec, UI3-3);
+  * every hook that D41 keeps (`data-item-values`, `data-protect-open`, `data-draft`,
+    `data-unsaved`, `data-live`, `data-stage-*`, `data-tracker`) is on the page, found by name
+    in a `node` test of `item.js` run on the page's HTML as in v1.2; `node --check`.
+* **The Items query's TUI view** (WP-136; `noted-tui/tests/{architecture,tree,todos,search_help}.rs`,
+  new `items.rs` if a file is wanted):
+  * the table "Keys (v1.3)" of §9 by `drive`: every key has one meaning in each view, `#` edits
+    labels in Item and Board and filters in Items, `:` is text in the filter line and `Ctrl-P`
+    opens the command section there, `1` and `2` go to Items (`2` with the Todos preset) and
+    `/` focuses the filter line;
+  * the filter line's words are `ItemFilter::from_words`; a filter with `state:blocked` shows
+    the rows of `Index::todos` for `Blocked`; `sort:best` with text the order of
+    `Index::search`; a match under a collapsed branch is shown with its ancestors;
+  * `size_class` of the sizes 119×40, 120×27, 120×28, 179×40 and 180×40 (`Compact`, `Compact`,
+    `Wide`, `Wide`, `Extra`); the frame at 40×12, 80×24, 120×40, 160×45 and 200×50;
+  * snapshots at 120×40, 160×45 and 200×50 of the list with a filter on and the preview shown;
+    the compact snapshots of Items are the rows of the old Tree, Todos and Search frames under
+    the filter line (the invariant is in the report per snapshot); in every frame no cell is
+    reversed and none has a background colour, and the `NO_COLOR` and `ui.ascii` frames
+    have no style and no non-ASCII character;
+  * `ViewId::ALL` has seven entries and `no_view_binds_a_key_twice` passes; Tree, Todos and
+    Search are gone from the views; `e2e_scenarios.rs` passes with `empty tree` and
+    `Task laptop ..... 0/1` unless the compact text changed, and then only those two lines
+    change, in this package.
+* **The editor page** (WP-137; `noted-server/tests/{preview,item_edit}.rs`):
+  * one form with one `hash`: a save with a changed title, labels, due date, parent and body
+    writes once with `Expect::Hash(hash)`; a stale save is 409 and shows every typed field and
+    the body with `data-unsaved` and the current version beside it; a 422 shows the reason
+    and every typed field; nothing is written in either case;
+  * a save that changes only the title, the labels, the due date or the parent keeps the
+    body's CR LF, lone CR, final newline and NUL exactly (`lf`, `escape_nuls`,
+    `submitted_text`), including when the body is posted escaped (`escaped_body`); the details
+    fields add no field that needs a byte rule of their own (`tags`, `due`, `parent` and
+    `title` are single-line values, a line break or NUL in one is a 422, never written);
+  * a labels change beside the text through the picker's value in `tags` writes once; `:w`
+    saves the whole form and `:q` leaves only when the whole form is clean (`node` test of
+    `editor-glue.js` with a stub editor);
+  * the pane tabs are "Write" and "Read" (there is no tab called "Preview", UI3-4), the switch is
+    "Preview", and the no-script submit button "Preview" remains and renders the draft;
+  * the preview is `POST /preview` as before, and the preview of a body with a NUL is the item
+    page's (UI3-3);
+  * the new-item page (`/items/new`) has the same layout and a create still checks that the
+    path is absent;
+  * the stage text and resource note pages have no details column and keep their forms;
+  * `editor_bundle.rs` and `tools/web-editor/refresh.sh --check` pass unchanged; `node --check`;
+  * the heights: in Chromium (an `--ignored` cell) the text pane, the preview pane and the
+    details column have the same top and the same height at 1280 and 1920 px, and the text and
+    the preview have the same font size and padding.
+* **Items in the browser** (WP-138; `noted-server/tests/{items_tree,todos,search}.rs`):
+  * `GET /items` draws `Index::items` of the filter in the query: the rows of the old Tree for
+    no filter, the rows of the old Todos for each view and sort, the hits of the old Search for
+    `q` with `sort=best`; the chips, the presets and "Clear all" carry the filter and no other
+    key; an unknown value is dropped and the page is drawn;
+  * `/tree` → `/items`, `/tree/ID` → `/items?root=ID`, `/todos?view=blocked&tag=hpc&workflow=simple&sort=updated`
+    → `/items?kind=todo&state=blocked&label=hpc&workflow=simple&sort=updated`, `/todos` →
+    `/items?kind=todo&state=open&sort=due`, `/search?q=slurm` → `/items?q=slurm&sort=best`, each
+    a 302 with no other key and `POST` to them is 405;
+  * a match below a collapsed branch is shown with its ancestors, muted, and its branch open;
+    under any other sort the list is flat with the parent's title; a lost item is drawn after
+    the others under "Lost and found"; over `MAX_ITEM_ROWS` the page says so;
+  * "Next stage" in a flat list posts the advance form of v1.1 (`data-advance-form`, its `hash`)
+    and a stale one is 409 as in `label_pills_and_versioned_advance`;
+  * `GET /items/{id}/peek` answers 200 with the fragment (labels, state, due, progress, the body
+    rendered with `page_budget()`, the stages, "Open"), 404 for an unknown id, and escapes a title
+    and a label that hold markup; it writes nothing;
+  * the page without a script filters by its form's "Apply" button; `data-live="items"`
+    is on `data-items`, the filter form is `data-draft` so a live refresh keeps what was typed
+    (`node` test of `items.js` with a stub of `window.noted`); `/` focuses the search field;
+    `POST /items` still creates an item (as v1.2's `POST /items`); `node --check`;
+  * the tree's fold markers (`data-tree-node`) and their `localStorage` key are those of
+    v1.1.
+* **The workflow editor** (WP-139; `noted-server/tests/workflows.rs`):
+  * the page is one form with one `hash` (the workflow file's; empty for a new workflow), and
+    **Save writes the name, the description, every stage's id, name, description, needs and
+    order in one `ops::save_workflow` with `Expect::Hash(hash)`**; a second save with the
+    first's `hash` is 409 with nothing written and the typed draft (rows, needs, order) drawn
+    again with `data-unsaved`; a cycle is 422 with the cycle named and the typed graph drawn,
+    nothing written; a need on a row that was removed in the same form is dropped; a repeat, an
+    unknown key, a self-need and more than `MAX_STAGE_NEEDS` are 422;
+  * a post without `needs_present` keeps every stage's needs (the v1.2 form still works), and
+    with it a row with no `need` has none;
+  * `POST /workflows/{slug}/preview` answers 200 with the graph of the draft (the draft's order
+    and needs, a cycle noted under the graph), writes nothing (the store's bytes before and
+    after are equal and no journal record is added), answers 401 without a session and 403
+    without a CSRF token, and works for a slug that does not exist yet;
+  * the three row buttons ("↑", "↓", "✕") are forms of their own with the `hash` shown and post
+    to `/workflows/{slug}/stages` as before (the cases of
+    `workflow_graph_actions_and_template_rows_keep_ids_needs_and_observed_versions` keep their
+    posts); the old per-row "Save needs" button is gone;
+  * the descriptions share one escape mode and keep their line endings as in
+    `all_descriptions_share_one_escape_mode_and_unchanged_line_endings_survive`;
+  * `:w` in a description saves the form; `:q` refuses when only the graph changed, `:q!`
+    leaves (`node` test of `dag.js` and `editor-glue.js` with stubs); a drop that would close a
+    cycle is refused before it is drawn (`node` test of the check); the keyboard reaches every
+    node with `Tab`, `Enter` selects its card, `Delete` removes the focused edge; `node --check`.
+* **TUI Board and Item** (WP-140; `noted-tui/tests/{board,item}.rs`):
+  * every column edit (`<`, `>`, `D`, `N`, `r`) is an `OpRequest` that carries the `config` hash
+    of the frame that was drawn; a frame older than the store writes nothing and the status
+    line says so; `r` shows "N items carry it" before it asks and writes through
+    `ops::rename_label`; a card move carries the observed index, `seq`, the card's hash and
+    `config` as in v1.2 (`snapshot_keeps_observed_config_hash_and_test_budgets_are_byte_bounded`
+    unchanged);
+  * the Selected panel from 34 rows, `f` for the label filter, and `Tab` on the Item panels as
+    §9 lists; in the Item's wide layout the Details panel has the values of the side column;
+  * the curved rule of `widgets/graph.rs` never crosses a node on the fixtures, in colour,
+    `NO_COLOR` and `ui.ascii`;
+  * UI3-1: on a done stage `offers` lists no `Space` and the key does nothing;
+  * snapshots at 120×40, 160×45 and 200×50; the compact ones keep their meaning (the
+    invariant is in the report per snapshot); no reversed cell and no background colour.
+* **TUI Workflows, Sync and Help** (WP-141; `noted-tui/tests/{workflows,sync,search_help}.rs`):
+  * `Space` on a prerequisite ticks it and the graph is drawn again from the draft; each edit
+    is one request that carries the workflow `hash` the view drew; a stale one writes nothing
+    and says so; ticking a prerequisite that closes a cycle is refused before a request is made
+    and the line says which stages;
+  * Sync's two columns and Help's two columns at 120×40, 160×45 and 200×50, the compact
+    frames unchanged in meaning, `NO_COLOR` and `ui.ascii` frames;
+  * UI3-5: Help offers scrolling only where there is something to scroll, and
+    `generated_help_snapshots_cover_every_binding` still checks every key and text;
+    `sync_offers_only_pages_that_can_scroll_and_replays_the_same_distance` keeps its meaning.
+* **The browser suite** (WP-142; `noted-server/tests/{browser.mjs,shots.mjs,browser.rs}`,
+  opt-in and `#[ignore]`d):
+  * the suite runs green in Chromium on a copy of `store-v12`; each family names what its cells
+    prove now; the number of cells is given beside 845 with the reason for each cell that goes;
+  * new cells for what only a browser shows: the toast moves no card, a dragged column posts
+    `move`, the picker filters and keeps a ticked option, the DAG's gestures, Items' live filter
+    and the preview pane, text and preview and details the same height at 1280 and 1920 px,
+    the drawer at 1100 px, the Write/Read tabs at 390 px, `U` undoes a move;
+  * the suite's default window stays 1280 × 844 px (`openTab`), the wide layout; the cells that
+    look at a layout that differs from 1920 px run there too, and `shots.mjs` gains 1920 px
+    and the 1100 px drawer;
+  * the default `cargo test --workspace` is unchanged by this package (no test of the default
+    run starts Node or a browser).
+* **The other pages** (WP-143; `noted-server/tests/{labels,sync_page}.rs` and the README):
+  * `/labels` is a table with the new-label pop-over; `/labels/NAME` lists the items that carry
+    the label with `ItemFilter { labels: [NAME] }`; Sync shows its conflicts and its status and
+    posts "Restore" and "Drop" with the versions of v1.2; the login page, the error pages and the
+    stage text page keep their forms;
+  * the compact part of the stylesheets has the hash that WP-131 gave, or the report names the
+    rule that changed and why;
+  * every command and key that the README names exists (a test reads the README's code spans of
+    the form `noted …` against the CLI's subcommands, and its key lists against
+    `Keymap`), and "Upgrading from v1.1" is unchanged.
+* **What changes in the present tests (v1.3).** The assertions about markup, class names,
+  navigation words and frames change; those about status codes, stored bytes, hashes and
+  events stay, except where §10.2 changes a route's answer. Every other change is listed here
+  with the WP that makes it and the wave in which the test would first fail without it; no
+  other test changes, no test is `#[ignore]`d to pass, no suite is left red for a later wave,
+  and the fixtures do not change. The list comes from a search of `crates/*/tests` and
+  `crates/*/src` for `/tree`, `/todos`, `/search`, `ViewId::Tree`, `ViewId::Todos`,
+  `ViewId::Search`, `Tab::Todos`, `Tab::Tree`, `Tab::Search`, `board-settings`, `data-live="todos"`,
+  `"Preview"` and the stylesheet and script names.
+  * *Unchanged, on purpose.* `item_format.rs` and `config.rs` read §4.2, the schema 2 block and the
+    TOML examples of `DESIGN.md`, which M10 does not edit; `sync_api.rs`, `restart.rs`,
+    `blobs.rs`, `activity.rs`, `render.rs`, `editor_bundle.rs`, every test of `noted-core`
+    (but `items_query.rs`, which is new) and of `noted-sync`, `noted/tests/local.rs`,
+    `sync_commands.rs` and `server_commands.rs`; the v1.2 forms of `POST /items/{id}/labels`
+    and `POST /workflows/{slug}`, which keep working (D42, §10.2); `stages.rs`'s tracker cases
+    (the classes stay, WP-133); `preview.rs`'s three codec cases.
+  * WP-131, wave 1: until WP-138 `/tree`, `/todos` and `/search` still draw pages (marked
+    Items) and `GET /items` is an adapter that redirects to `/tree`, so `frame.rs`
+    `signed_in_frame_has_labels_and_orders_stylesheets` keeps its five paths and its selectors
+    (Workflows is followed by Labels in both navigations, the two stylesheets are linked in
+    order, `app.js` is deferred, the editor script is not on these pages) and gains the checks of
+    the shell case above. `assets.rs` `plain_assets_serve_their_source_files_in_order` lists the
+    files of §10.3 in order. `dashboard_navigation_tracks_each_page` (in the split file) expects
+    the bottom bar `["Board", "Items", "New"]` where it expected `["Board", "Todos", "Tree",
+    "Search", "New"]`, and the entry marked in the header and in the bar to be `/items` for
+    `/tree`, the item page, its edit page, `/todos` and `/search` (it kept `/board`,
+    `/workflows` and `/items/new` as they are, and "More" for `/workflows`); it keeps its check
+    that exactly one entry is marked and that `/sync` is absent without a remote. In
+    `search.rs` (lines 124 and 218) `nav a[href='/search'][aria-current='page']` becomes
+    `nav a[href='/items'][aria-current='page']`, the frame forcing it; every other assertion of
+    those cases stays. `server_security.rs` lists the three new routes. The pure move of
+    `item.rs` and `tree_items.rs` changes no assertion.
+  * WP-133, wave 2: none (the tracker's classes stay); a test that reads the old polyline's `d`
+    attribute, if the search finds one, changes in this package to read the path's end points.
+  * WP-134, wave 2: `board.rs` `columns_round_trip_and_refusals` keeps its posts and gains the
+    new actions (the old rows stay); `board_columns_metadata_filters_and_options` reads the
+    menus in place of the Columns box; the message cases (`move_and_undo_an_unranked_open_card`,
+    `receipt_restores_the_shown_rank_and_cannot_undo_another_move`,
+    `native_move_and_undo_redirect_keep_submitted_query_and_fragment`) keep every post,
+    redirect, hash and write and read `[data-toast]` where they read the message box;
+    `board_scroll_region_is_a_named_tab_stop_with_keyboard_instructions` keeps the scroll
+    region's name, tab stop and instructions.
+  * WP-135, wave 2: `item_page.rs` (`main_sections_sidebar_forms_and_editor_assets`,
+    `fixture_item_links_resources_and_progress`, `item_reference_and_badges_share_the_board_vocabulary`,
+    `issue_relationships_child_creation_tree_rows_and_activity`) read the side column where they
+    read the Attributes card and the sidebar, with the same values; the label and move
+    forms are read as native forms with the `hash`; `stages.rs` keeps every post.
+  * WP-136, wave 2: the 52 snapshots `tree_*` and `todos_*` and the `search_help_search*` ones
+    become `items_*` (new names; the old are removed in the same commit), `architecture`'s
+    nine frame and four composer snapshots change where the frame gains the size class;
+    `keymap.rs` `lowercase_a_is_scoped_to_tree_and_item` expects `Items` where it expected
+    `Tree` and keeps the release-event and single-binding checks; `no_view_binds_a_key_twice`
+    stays; `script_switches_views_answers_prompt_and_quits` and
+    `tree_actions_keep_the_index_that_prompted_the_choice` keep their keys and store
+    effects with `ViewId::Items`; in `board.rs`, `editor.rs`, `sync.rs` and `workflows.rs` the
+    lines that name `ViewId::Tree`, `Todos` or `Search` become `ViewId::Items`, nothing else;
+    `skeleton_views_offer_their_bound_actions_and_draw_without_effects` checks seven views.
+  * WP-137, wave 3: `preview.rs` `native_preview_button_renders_the_draft` and
+    `preview_form` keep the no-script button; `item_edit.rs` reads the details fields in the
+    one form; the pane tabs are read as "Write" and "Read"; `frame.rs`
+    `editor_field_preserves_form_values_and_only_marks_requested_previews` keeps what it checks
+    with the new tab names.
+  * WP-138, wave 3: every request that asks for `/tree`, `/todos` or `/search` only to get a
+    signed-in page that answers 200 asks for the address that `to_query` makes of it instead,
+    with every assertion unchanged: `frame.rs` (`/todos?view=all` of
+    `native_forms_key_history_to_the_version_they_submit` and the three paths of
+    `signed_in_frame_has_labels_and_orders_stylesheets`), `server_security.rs` (the `get("/tree")`
+    that expect 200, at about lines 329, 344, 391, 495, 652 and 691), `stages.rs` (`/todos` at
+    about lines 58 and 1013), `board.rs` (`/todos` at about lines 117, 851 and 868),
+    `labels.rs` (`/search?q=slurm`) and `sync_page.rs` (`/tree`); a test of the login
+    redirect (`/login?next=%2Ftree`) keeps asking for the address it names, and a `next` field
+    posted to an old address stays as posted. The tree cases of `items_tree.rs`
+    (`damaged_tree_shows_lost_items_children_and_backlinks`,
+    `fifty_redirects_and_searches_observe_every_creation`) read `/items`, with the same rows;
+    `todos.rs` (`label_pills_and_versioned_advance`, `filters_and_sort_orders`) and `search.rs` read
+    `/items` for what they read on `/todos` and `/search`, and check each old address as a
+    redirect; `search.rs` `manifest_and_its_icon_are_served_by_the_router` is untouched;
+    `item.js`'s one line, `data-live="todos"` → `"items"`, is read by `item.js`'s `node` test.
+  * Links the pages write (§10.2 "Links the server writes"), each in the wave of the package
+    that owns the file: `layout.rs` (the breadcrumb's "Tree" is "Items" and links `/items`,
+    WP-131), `item.rs` ("Browse subtree" is "Open in Items" with `/items?root=ID`, WP-135),
+    `item_edit.rs` and the delete handler (the "Back to tree" links are "Back to Items" and the
+    cancel path and the redirect after a delete are `/items`, WP-137 for `item_edit.rs`, WP-135
+    for `item.rs`), `labels.rs` (its "Back to tree", WP-143). `login.rs` keeps its default
+    destination `/tree`, which answers with the redirect: no test of the login changes
+    (`server_security.rs:483` keeps `/tree`). No present test reads these link texts; a test
+    that does changes in the same package with the same invariant.
+  * WP-139, wave 3: `workflows.rs` cases that post `stage_name`, `stage_id` and the needs of a
+    row read the needs fields of the one form; the cases that post the three row buttons keep
+    their posts; the list page is read as the table.
+  * WP-140, wave 3: the 23 snapshots `board_*` and `item_*` and the `offers` assertions in
+    `item.rs` (UI3-1: `Space` on a done stage).
+  * WP-141, wave 4: the 18 `workflows_*`, the 5 `sync_*` snapshots and the Help lines of
+    `search_help_*`; `sync_offers_only_pages_that_can_scroll_and_replays_the_same_distance` and
+    `narrow_help_wraps_and_scrolls_through_the_last_binding` keep their meaning.
+  * WP-142, wave 4: `browser.mjs`, `shots.mjs` and `browser.rs` as above; the cross-page lines
+    of `server_security.rs` and `frame.rs` that name the old navigation.
+  * WP-143, wave 4: `labels.rs`, `sync_page.rs`, markup only.
+  * The rest: no change.
+
 ---------------------------------------------------------------------------------------------------
 
 ## 12. Open questions for the owner
@@ -6631,3 +7725,10 @@ Each has a default so that work is not blocked. Changing one later costs most wh
 | Q12 | Is one step of undo enough for the board? | yes: the message after a move has Undo; there is no history of moves, and label changes elsewhere have no undo. **Answered 2026-12-16:** yes, one step, as specified (§10.2, §10.3, §9). Closed | low: a move history in the browser |
 | Q13 | Does the browser editor work in Safari (on macOS and on an iPhone) and in Firefox? **The owner checks this before the release** (D35, §10.3). | assumed yes; agents check Chromium only (§11 "Browser"); **the owner checks Safari and Firefox** before the release | medium: the light-DOM mount of D35 with a nonce per response, a weaker CSP |
 | Q14 | Should a todo with related todos but no effective stage needs show the tracker? | yes: an effective need **or** a direct todo link shows it, even with zero stages (D38). With neither, show the ordinary stages section alone. | low: visibility in the two views and their tests; no stored change |
+| Q15 | What did item 7.1 of the owner's feedback mean? The text stops after "not aligned with the" (`docs/work/ui-feedback-1.md`). | all four readings, none of which excludes another: the text and the preview are not aligned **with each other** (top, height, padding, font; §10.3 "The editor page"); **their scroll** (the preview follows the text in proportion); **the page grid** (the panes use the frame's gutters and end at its edges); and **the item page** (the details column has the order and the width of the item page's side column). WP-137 builds them. | low: one reading is a small part of WP-137; a different one may add a day |
+| Q16 | Does the owner want the preview pane of the Items page (1280 px and up, needs a script; D40, §10.2)? | yes; it is the last item of WP-138 and is cut if it slips. It is never the way to an action (every action is on the item page) | low: the route `GET /items/{id}/peek`, one script function and one region; nothing else uses them |
+| Q17 | May M10 drop a no-script fallback to save time (the column drag, the graph's gestures, the picker's search)? | no: every action stays a form post, and a gesture is a script on top of it (D39, D42). Nothing is dropped unless the owner says so; it would save about 6 hours in all | low to medium: a gesture without its form is a regression to restore |
+| Q18 | May a column's label be renamed from the Board, on every item that carries it? | yes: from the column's menu, after the count "N items carry it" and with the `config` hash; the Labels page keeps its rename (`ops::rename_label`) | low: remove the menu item and `action=rename` |
+| Q19 | Does the top bar get a search field that goes to Items? | yes: a plain `GET /items` form with one field `q` (D40); "Search" is no navigation entry | low: one form in the frame |
+| Q20 | Where does the TUI's wide layout start? | at 120 columns and 28 rows (`WIDE_COLS`, `WIDE_ROWS`), the Board's Selected panel at 34 rows, the extra class at 180 columns (D39, §9); below, the layouts of v1.2 | low: three constants and the snapshots at the edges |
+| Q21 | Do `/tree`, `/tree/{id}`, `/todos`, `/search` and the keys `1`, `2` and `/` keep redirecting to Items for good? | yes: the redirects cost nothing, and a v1.1 or v1.2 bookmark keeps working (D40, §10.2); the login's default destination is still `/tree` | low: remove four routes and their tests |
