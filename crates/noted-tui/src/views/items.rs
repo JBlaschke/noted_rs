@@ -1107,9 +1107,7 @@ pub fn offers(state: &State, action: Action) -> bool {
     let row = listing.row();
     let preview = items.focus == Focus::Preview;
     match action {
-        Up | First if !preview => listing.at > 0,
-        Down | Last if !preview => listing.at + 1 < listing.rows.len(),
-        PageUp | PageDown if !preview => !listing.rows.is_empty(),
+        Up | First | Down | Last | PageUp | PageDown if !preview => !listing.rows.is_empty(),
         Up | First | Down | Last | PageUp | PageDown => items.detail.is_some(),
         Expand => tree && row.is_some_and(|r| r.fold == Some(false)),
         Collapse => {
