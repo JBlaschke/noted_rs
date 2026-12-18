@@ -5800,30 +5800,46 @@ as a form post without JavaScript.
       `Ctrl-E`, `Ctrl-F`, `Ctrl-O`, `Ctrl-R`, `Ctrl-U`, `Ctrl-V`, `Ctrl-Y`) cancels the
       operator and does nothing else, so `d` then `Delete`, `d` then `Ctrl-D` and `c` then
       `Ctrl-D` delete nothing. A count alone is not half-typed: `3` then `Delete` is `3x` and
-      `3` then `Ctrl-D` scrolls. A command that is only part-typed in another way (`g`, `z`, `"`)
-      is cancelled by such a key, which then does nothing else. These keys keep the editor's
-      meaning because vim does not bind them outside Insert mode: `Ctrl-H`, `Ctrl-K` and `Ctrl-T` still edit the text (deleting a
-      character, deleting to the end of the line, transposing), `Tab`, every key with `Alt` or `⌘`
+      `3` then `Ctrl-D` scrolls, and a complete register prefix is not half-typed either: after
+      `"a` the key acts as it does alone, into that register (`"a` then `Delete` deletes the character into
+      register `a`, as the package's `"ax` does; `"a` then `Enter` moves a line down). A command
+      that waits for a register or mark name (`"`, `@`, `q`, `m`, `'`, backtick, also after a
+      count) is cancelled by such a key, which then does nothing else: no text changes, the
+      caret and the mode stay, nothing stays pending (no register named, no macro replayed or
+      recorded) and a Visual selection stays selected; a soft keyboard's Enter does the same.
+      `z` then `Enter` is the package's `z<CR>`, a command of its own that moves the caret to
+      the first non-blank character of the line and changes no text; `z` or `g` followed by any
+      other key of the list is cancelled like the commands above. `d` then `"` is not
+      half-typed either: the package ends the operator at the `"`, and the key that follows acts
+      alone. A cancel made while a macro is recorded is recorded as `<Esc>`, so the macro
+      replays it as a cancel (`qa`, `d`, `Delete`, `x`, `q`, then `@a` on another line deletes
+      one character, as the typed keys did). These keys keep the editor's
+      meaning because the package does not bind them outside Insert mode: `Ctrl-H`, `Ctrl-K` and
+      `Ctrl-T` still edit the text (deleting a character, deleting to the end of the line, transposing), `Tab`, every key with `Alt` or `⌘`
       (`⌘-Z`, `⌘-F`, the `Alt`-arrows), and `Ctrl-S` and `⌘-S`, which save. Outside Insert mode
       `Ctrl-W` does nothing. In Insert mode and with vim off no key changed, with one
       exception: `Ctrl-W` over a selection (also with vim off) is removed by the editor itself
       (`killSelection`) as `Backspace` removes it, so a selection over several lines never
       reaches the page's policy; the text that is left is the same as before.
-      Not every key that edits is covered: outside Insert mode these still edit, because vim
-      does not bind them or the package does not take them: `Ctrl-H`, `Ctrl-K`, `Ctrl-T`
-      (not in Visual mode), `⌘-Enter`, `Alt-Backspace`, `Alt-Delete`, `⌘-Backspace`, `Alt-Up`
-      and `Alt-Down` (moving lines), and a soft keyboard's Backspace and Delete over a Visual selection, which remove the selection.
+      Not every key that edits is covered: outside Insert mode these still edit, because the
+      package does not take them: `Ctrl-H`, `Ctrl-K`, `Ctrl-T` (not in Visual mode),
+      `Shift-Enter` (splits the line), `Shift-Delete`, `Ctrl-Delete`, `Ctrl-Shift-D`, `⌘-Enter`,
+      `Alt-Backspace`, `Alt-Delete`, `⌘-Backspace`, `Alt-Up` and `Alt-Down` (moving lines), and
+      a soft keyboard's Backspace and Delete over a Visual selection, which remove the selection.
       Known residuals, accepted for this version and left to WP-120: with vim off a bare `Tab`,
       `Shift-Tab` and `Ctrl-W` act on the text as before (`insertTab`, `insertBacktab`,
       `deleteToMark`); in Visual-block mode `c`, `I`, `d` and a cut act on one line only; `r` or
-      `f` followed by a composition is not read as vim reads it; an image pasted over a Visual
+      `f` followed by a composition is not taken as the character they wait for; in Visual mode
+      `C`, and over whole lines (`V`) `c` and `s`, take the line break with the lines (`V`, `c`,
+      then `X` gives `Xfour five six`; in Normal mode `C` and `cc` do not); after a dead key
+      in Normal mode text can be left in the document (`^` then space leaves the `^`, `^` then
+      `e` leaves `ê`, and a backtick then `z` leaves the backtick); an image pasted over a Visual
       selection is not handled as a paste of text. The list of keys was measured with emulated input in Chromium
       (hardware key events and the soft-keyboard events of the browser's test interface), not
       with a physical keyboard, a real input method or a real dead-key layout.
       A dead key (a keydown with the key `Dead` before the composition) is a key: it does not
-      put the editor in Insert mode, and the package reads the composed character as it did
-      before (so `^`, `~` and the backtick act as commands, and `ê` is read by the package as
-      it was); a composition with no `Dead` keydown (key `Process`, `Unidentified`, or none)
+      put the editor in Insert mode, and the package reads the composed character as it reads a
+      key; the resulting text is not specified (see the residuals above); a composition with no `Dead` keydown (key `Process`, `Unidentified`, or none)
       enters Insert mode as above, also when a click or a composition end came between the dead
       key and it. In Insert mode a dead key and its character are typed as text. The key that
       the last keydown had is kept per editor, so several editors on a page do not see each
