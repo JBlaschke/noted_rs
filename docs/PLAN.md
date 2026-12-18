@@ -2005,7 +2005,9 @@ After: WP-131
   a NUL in the body shows as the preview shows it).
 * Accept: the case WP-135 of §11: among others every row's write with a stale `hash`
   (409, nothing written, panel open, text kept), the labels picker's difference from `was`
-  with a label added in another tab (not undone), the same save without JavaScript, Cancel
+  (a label another writer added after the GET: a post with the stale `hash` is 409 and writes
+  nothing; a post with the current `hash` and a `was` that lacks it adds and removes only the
+  difference and the label stays; the hash check is never loosened to `Expect::Any`), the same save without JavaScript, Cancel
   writes nothing, Move offers no descendant, a NUL in the body shows in the page and in the
   preview alike, and the hooks of D41 "kept" are all found by `node` tests of `item.js` and
   by the page; `node --check`.

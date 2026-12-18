@@ -7485,9 +7485,13 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     open, the typed values and `data-unsaved`, and the other panels closed; with a bad value
     (a label of 33 characters, a due date that is not a date) each answers 422 the same way;
   * Labels: a post with `label`, `was` and `new` adds what is in `label` and not in `was`, and
-    the new name, and removes what is in `was` and not in `label`, in one `ops::set_labels`; a
-    label that another writer added after the page was drawn (not in `was`, not in `label`) is
-    not removed (the test adds one through the store between the GET and the POST); the v1.2
+    the new name, and removes what is in `was` and not in `label`, in one `ops::set_labels`.
+    Another writer's label is checked twice, and the hash check is never loosened for it (the
+    write is `Expect::Hash`, never `Expect::Any`, in `set_labels` of `pages/labels.rs`): (1) the
+    test adds a label through the store between the GET and the POST, and a post with the page's
+    stale `hash` is 409 and writes nothing (the item's bytes and its log are unchanged); (2) a post
+    with the current `hash`, and a `was` that lacks that other label, adds and removes only the
+    difference, and the other writer's label stays; the v1.2
     forms with `add` and `remove` give the same bytes; a name both added and removed is 422; the
     event of a write is one `labels` event;
   * the same posts work with no script (the tests post the form fields as a browser does);
