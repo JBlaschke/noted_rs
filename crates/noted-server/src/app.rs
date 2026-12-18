@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::ServerConfig;
 use crate::pages::{
-    blobs, board, item, labels, login, preview, search, stages, sync, todos, tree, workflows,
+    blobs, board, item, items, labels, login, preview, search, stages, sync, todos, tree, workflows,
 };
 use crate::{ServeConfig, api, assets, events};
 
@@ -394,8 +394,9 @@ fn page_routes(has_remote: bool) -> Router<AppState> {
         .route("/items/{id}/advance", post(stages::advance))
         .route("/tree", get(tree::tree))
         .route("/tree/{id}", get(tree::subtree))
-        .route("/items", post(item::create))
+        .route("/items", get(items::list).post(item::create))
         .route("/items/new", get(item::new_form))
+        .route("/items/{id}/peek", get(items::peek))
         .route("/items/{id}", get(item::show).post(item::update))
         .route("/items/{id}/edit", get(item::edit_form))
         .route("/items/{id}/move", post(item::move_item))
@@ -422,6 +423,7 @@ fn page_routes(has_remote: bool) -> Router<AppState> {
         )
         .route("/preview", post(preview::preview))
         .route("/workflows/{slug}/stages", post(workflows::edit_stages))
+        .route("/workflows/{slug}/preview", post(workflows::preview))
         .route("/todos", get(todos::list))
         .route("/search", get(search::search))
         .route("/workflows", get(workflows::list))

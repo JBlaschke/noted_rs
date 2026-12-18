@@ -73,7 +73,7 @@ async fn page(
         &Layout {
             editor: false,
             title: "Tree",
-            tab: Some(Tab::Tree),
+            tab: Some(Tab::Items),
             user: Some(&user),
             store: state.dashboard(),
         },

@@ -34,6 +34,15 @@ pub struct WorkflowForm {
     /// Whether the workflow and stage descriptions use the form's NUL and backslash escapes.
     #[serde(default)]
     pub escaped_text: bool,
+    /// Whether the form carries the needs of every row; without it the needs stay (v1.3).
+    #[serde(default)]
+    pub needs_present: bool,
+    /// The stable key of each row, parallel to `stage_name` (v1.3).
+    #[serde(default)]
+    pub stage_key: Vec<String>,
+    /// The needs of each row as `KEY` or `KEY,KEY2`, parallel to `stage_key` (v1.3).
+    #[serde(default)]
+    pub need: Vec<String>,
 }
 
 use axum::{
@@ -78,6 +87,7 @@ impl WorkflowForm {
                 .map(|s| display(s.description.as_deref()))
                 .collect(),
             escaped_text,
+            ..Self::default()
         }
     }
 
@@ -578,6 +588,21 @@ impl WorkflowStagesForm {
         ops::edit_workflow(store, slug, edit, Expect::Hash(shown), actor)?;
         Ok(destination)
     }
+}
+
+/// `POST /workflows/{slug}/preview`: the graph of a draft; writes nothing.
+// v1.1 adapter: WP-139 replaces this body.
+pub async fn preview(
+    State(state): State<AppState>,
+    _user: SignedIn,
+    Path(_slug): Path<String>,
+    CsrfForm(_form): CsrfForm<WorkflowForm>,
+) -> Result<Response, PageError> {
+    Ok(layout::not_implemented(
+        "Workflow preview",
+        Tab::Workflows,
+        state.dashboard(),
+    ))
 }
 
 /// Changes prerequisites or order against the stage rows of the displayed version.

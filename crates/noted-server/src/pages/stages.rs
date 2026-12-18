@@ -476,7 +476,7 @@ fn submit_change(
             editor: false,
             title: current.map_or("Todo", |(item, _)| &item.title),
             user: Some(user),
-            tab: Some(Tab::Todos),
+            tab: Some(Tab::Items),
             store: dashboard,
         };
         let content = html! {
@@ -722,7 +722,7 @@ fn note_page(
         editor: true,
         title: current.map_or("Stage text", |(item, _)| &item.title),
         user: Some(user),
-        tab: Some(Tab::Todos),
+        tab: Some(Tab::Items),
         store: dashboard,
     };
     let body = html! { section.card.item-editor {

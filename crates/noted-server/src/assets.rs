@@ -33,7 +33,9 @@ pub const ASSETS: [Asset; 6] = [
             include_str!("../assets/css/item.css"),
             include_str!("../assets/css/stages.css"),
             include_str!("../assets/css/tree.css"),
+            include_str!("../assets/css/items.css"),
             include_str!("../assets/css/pages.css"),
+            include_str!("../assets/css/workflows.css"),
             include_str!("../assets/css/labels.css"),
             include_str!("../assets/css/editor.css"),
             include_str!("../assets/css/syntax.css"),
@@ -47,8 +49,11 @@ pub const ASSETS: [Asset; 6] = [
         media_type: "text/javascript; charset=utf-8",
         bytes: concat!(
             include_str!("../assets/js/core.js"),
+            include_str!("../assets/js/ui.js"),
             include_str!("../assets/js/board.js"),
             include_str!("../assets/js/item.js"),
+            include_str!("../assets/js/items.js"),
+            include_str!("../assets/js/dag.js"),
         )
         .as_bytes(),
     },

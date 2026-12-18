@@ -85,7 +85,7 @@ pub async fn list(
         editor: false,
         title: "Todos",
         user: Some(&user),
-        tab: Some(Tab::Todos),
+        tab: Some(Tab::Items),
         store: state.dashboard(),
     };
     let content = html! {

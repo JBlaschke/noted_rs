@@ -39,18 +39,14 @@ use crate::auth::SignedIn;
 pub enum Tab {
     /// `/board`
     Board,
-    /// `/tree`
-    Tree,
-    /// `/todos`
-    Todos,
-    /// `/search`
-    Search,
-    /// `/sync`; shown only when the store has a remote.
-    Sync,
+    /// `/items`, and the pages that `/tree`, `/todos` and `/search` still draw.
+    Items,
     /// `/workflows`
     Workflows,
     /// `/labels`
     Labels,
+    /// `/sync`; shown only when the store has a remote.
+    Sync,
     /// `/items/new`
     Add,
 }
@@ -96,8 +92,7 @@ fn document(layout: &Layout<'_>, content: Html, live: bool, heading: bool) -> Ht
         }
     };
     let primary = html! {
-        (link(Tab::Board, "/board", "Board")) (link(Tab::Todos, "/todos", "Todos"))
-        (link(Tab::Tree, "/tree", "Tree")) (link(Tab::Search, "/search", "Search"))
+        (link(Tab::Board, "/board", "Board")) (link(Tab::Items, "/items", "Items"))
     };
     let more = html! {
         (link(Tab::Workflows, "/workflows", "Workflows"))
@@ -284,9 +279,9 @@ pub fn item_ref(index: &Index, entry: &Entry) -> Html {
     } }
 }
 
-/// A path of titles from Tree to the current item.
+/// A path of titles from Items to the current item.
 pub fn breadcrumb(index: &Index, id: &ItemId, title: &str) -> Html {
-    html! { nav.breadcrumb aria-label="Breadcrumb" { a href="/tree" { "Tree" }
+    html! { nav.breadcrumb aria-label="Breadcrumb" { a href="/items" { "Items" }
         @for ancestor in index.ancestors(id).iter().filter_map(|id| index.get(id)) {
             " " span aria-hidden="true" { "/" } " " a href={"/items/" (ancestor.id)} { (&ancestor.title) }
         }
@@ -460,7 +455,112 @@ pub fn editor_field(field: &EditorField<'_>) -> maud::Html {
 }
 /// Wraps sections in the item sidebar.
 pub fn sidebar(sections: maud::Html) -> maud::Html {
-    html! { aside.attributes.card { (sections) } }
+    html! { aside.attributes.card data-side { (sections) } }
+}
+
+/// A pop-over: a `<details>` whose summary is the value in compact form and whose panel opens
+/// under it. `open` draws the panel open, for a form that was refused. A panel that holds a
+/// form is `data-protect-open`, so a live refresh leaves it alone.
+pub fn pop(summary: Html, panel: Html, open: bool) -> Html {
+    let protect = panel.clone().into_string().contains("<form");
+    html! {
+        details.pop data-pop data-protect-open[protect] open[open] {
+            summary { (summary) }
+            div.pop-panel { (panel) }
+        }
+    }
+}
+
+/// One option of a [`picker`]: the value it posts, the text it shows and whether it is ticked.
+pub struct PickOption<'a> {
+    /// The value posted under the field's name.
+    pub value: &'a str,
+    /// The text of the option's `<label>`.
+    pub label: Html,
+    /// Whether the box is ticked.
+    pub picked: bool,
+}
+
+/// How a [`picker`] hands its choice to the server.
+pub enum PickKind<'a> {
+    /// The picker is the field of its own form (the item page's Labels, the Board's filters):
+    /// the boxes are named `field`, which the handler reads as a `Vec`; `was` is the set the
+    /// page showed ticked, one hidden `was` each; `new_field` names a "New label" text field
+    /// and must not be the name of any other field of the form.
+    Own {
+        /// The values that were ticked when the page was drawn.
+        was: &'a [&'a str],
+        /// The name of the "New label" text field, if the picker has one.
+        new_field: Option<&'a str>,
+    },
+    /// The picker sits inside a larger form (the editor): its boxes have no name, so nothing
+    /// of it is posted, and the block is `hidden` until a script shows it. The script writes the
+    /// choice into the form's own field named `field` (a text field of comma-separated values or
+    /// a `<select>`), which stays the only thing posted; without a script the form shows that
+    /// field alone.
+    Into,
+}
+
+/// A searchable list of checkboxes (radios when `multi` is false) for the panel of a [`pop`],
+/// or for a larger form (see [`PickKind`]). Without a script an `Own` list is a scrolling box
+/// of plain boxes (only the search field, which does nothing then, is hidden); Save and Cancel
+/// are the caller's [`button_row`].
+pub fn picker(field: &str, options: &[PickOption<'_>], multi: bool, kind: PickKind<'_>) -> Html {
+    let box_type = if multi { "checkbox" } else { "radio" };
+    let (name, was, new_field) = match kind {
+        PickKind::Own { was, new_field } => (Some(field), was, new_field),
+        PickKind::Into => (None, &[][..], None),
+    };
+    html! {
+        div.pick data-pick=(field) hidden[name.is_none()] {
+            input.pick-search type="search" data-pick-search hidden autocomplete="off"
+                aria-label={"Search " (field)} placeholder="Search";
+            div.pick-list data-pick-list role="group" aria-label=(field) {
+                @for option in options {
+                    label.pick-option {
+                        input type=(box_type) name=[name] value=(option.value) checked[option.picked];
+                        span { (option.label) }
+                    }
+                }
+            }
+            p.pick-count data-pick-count aria-live="polite" { (options.len()) " of " (options.len()) }
+            @if let Some(new_field) = new_field {
+                label.pick-new { "New label" input type="text" name=(new_field) autocomplete="off"; }
+            }
+            @for value in was { input type="hidden" name="was" value=(value); }
+        }
+    }
+}
+
+/// The toast: one fixed box per page, present from the load and empty when there is nothing to
+/// say. `undo` is the Undo form, if any. A script fills the box, times it and closes it.
+pub fn toast(text: Html, undo: Option<Html>) -> Html {
+    html! {
+        div.toast data-toast role="status" aria-live="polite" {
+            @if undo.is_some() || !text.clone().into_string().is_empty() {
+                span.toast-text { (text) }
+                @if let Some(undo) = undo { (undo) }
+            }
+        }
+    }
+}
+
+/// A row of the side column: the label, the value and, where it can be edited, the pencil
+/// (the caller's pop-over or link, with its accessible name).
+pub fn side_row(label: &str, value: Html, edit: Option<Html>) -> Html {
+    html! {
+        div.side-row {
+            span.side-label { (label) }
+            div.side-value { (value) }
+            @if let Some(edit) = edit { div.side-edit { (edit) } }
+        }
+    }
+}
+
+/// Buttons that belong together, side by side, in the order given: the caller puts the primary
+/// first.
+pub fn button_row(buttons: Vec<Html>) -> Html {
+    html! { div.button-row { @for button in &buttons { (button) } } }
 }
 
 #[cfg(test)]

@@ -1181,11 +1181,11 @@ async fn dashboard_navigation_tracks_each_page() {
     let edit = format!("{fixture_item}/edit");
     for (page, section) in [
         ("/board", "/board"),
-        ("/tree", "/tree"),
-        (fixture_item, "/tree"),
-        (edit.as_str(), "/tree"),
-        ("/todos", "/todos"),
-        ("/search", "/search"),
+        ("/tree", "/items"),
+        (fixture_item, "/items"),
+        (edit.as_str(), "/items"),
+        ("/todos", "/items"),
+        ("/search", "/items"),
         ("/workflows", "/workflows"),
         ("/workflows/new-user-account", "/workflows"),
         ("/items/new", "/items/new"),
@@ -1198,7 +1198,7 @@ async fn dashboard_navigation_tracks_each_page() {
                 .iter()
                 .map(|link| link.text().to_string())
                 .collect::<Vec<_>>(),
-            ["Board", "Todos", "Tree", "Search", "New"]
+            ["Board", "Items", "New"]
         );
         let current = format!("a[aria-current=page][href='{section}']");
         assert!(doc.select(&format!("header {current}")).exists(), "{page}");

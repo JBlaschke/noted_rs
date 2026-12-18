@@ -204,7 +204,7 @@ async fn resource_post(
             if !raw_hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) {
                 return Err(PageError::NotFound);
             }
-            Ok(page(false, layout::Tab::Tree, "Deleted item", &user, dashboard.clone(), StatusCode::CONFLICT, html! {
+            Ok(page(false, layout::Tab::Items, "Deleted item", &user, dashboard.clone(), StatusCode::CONFLICT, html! {
                 p role="alert" {
                     @if added { "Link added before deletion. " }
                     "This item no longer exists or cannot be read. Copy the submitted data below to recover it."
@@ -271,7 +271,7 @@ async fn resource_post(
             ResourceAction::Add(f) if !added => resource_form(&user, id, hash, Some(f)),
             _ => action.submitted(),
         };
-        Ok(page(false, layout::Tab::Tree, &item.title, &user, dashboard, issue.0, html!{
+        Ok(page(false, layout::Tab::Items, &item.title, &user, dashboard, issue.0, html!{
             p role="alert" { @if added {"link added; "} (issue.1) }
             h2 {"Submitted"} (submitted)
             h2 {"Current"} (detail(store, index, &item, hash, &user, None, None)?)
@@ -751,7 +751,7 @@ pub(super) async fn render_item(
                 (Err(e), Some(draft)) if !matches!(e, PageError::NotFound) && unavailable(&e) => {
                     return Ok(page(
                         false,
-                        layout::Tab::Tree,
+                        layout::Tab::Items,
                         "Item unavailable",
                         &user,
                         dashboard,
@@ -770,7 +770,7 @@ pub(super) async fn render_item(
                     &layout::Layout {
                         editor: false,
                         title: &item.title,
-                        tab: Some(layout::Tab::Tree),
+                        tab: Some(layout::Tab::Items),
                         user: Some(&user),
                         store: dashboard,
                     },
@@ -942,7 +942,7 @@ pub async fn edit_form(
     let (item, hash) = state.blocking(move |s, _| load(s, id)).await?;
     Ok(page(
         true,
-        layout::Tab::Tree,
+        layout::Tab::Items,
         "Edit item",
         &user,
         state.dashboard(),
@@ -1110,7 +1110,7 @@ fn save_edit(
         let issue = submitted_body(form).err();
         return Ok(page(
             true,
-            layout::Tab::Tree,
+            layout::Tab::Items,
             "Edit item",
             user,
             dashboard,
@@ -1148,7 +1148,7 @@ fn save_edit(
         };
         return Ok(page(
             false,
-            layout::Tab::Tree,
+            layout::Tab::Items,
             &item.title,
             user,
             dashboard,
@@ -1162,7 +1162,7 @@ fn save_edit(
     }
     Ok(page(
         true,
-        layout::Tab::Tree,
+        layout::Tab::Items,
         "Edit item",
         user,
         dashboard,
@@ -1184,7 +1184,7 @@ pub async fn update(
         .blocking(move |s, index| {
             match save_edit(s,index, id, &form, &user, dashboard.clone()) {
                 Err(e) if unavailable(&e) && form.hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) => {
-                    Ok(page(false, layout::Tab::Tree, "Edit item", &user, dashboard, StatusCode::CONFLICT, html! {
+                    Ok(page(false, layout::Tab::Items, "Edit item", &user, dashboard, StatusCode::CONFLICT, html! {
                         p role="alert" { "This item no longer exists or cannot be read. Copy your draft below to recover it." }
                         a.btn.secondary href="/tree" { "Back to tree" }
                         fieldset { legend { "Submitted draft" }
@@ -1275,7 +1275,7 @@ fn save_move(
     } };
     Ok(page(
         false,
-        layout::Tab::Tree,
+        layout::Tab::Items,
         &item.title,
         user,
         dashboard,
@@ -1303,7 +1303,7 @@ pub async fn move_item(
                 {
                     Ok(page(
                         false,
-                        layout::Tab::Tree,
+                        layout::Tab::Items,
                         "Move item",
                         &user,
                         dashboard,
@@ -1366,7 +1366,7 @@ pub async fn delete(
                 p { "Submitted deletion: " (&form.mode) } div.children { "Affected items:" (links(index,&ids)) }
                 button.danger name="mode" value=(&form.mode) { @if issue.0 == StatusCode::CONFLICT { "Apply to current version" } @else { "Delete" } }
             } };
-            Ok(page(false, layout::Tab::Tree,&item.title,&user,dashboard,issue.0,action_error(&issue,&item,html!{},draft)))
+            Ok(page(false, layout::Tab::Items,&item.title,&user,dashboard,issue.0,action_error(&issue,&item,html!{},draft)))
         })
         .await
 }
@@ -1483,7 +1483,7 @@ fn note_page(
     let back = format!("/items/{id}#resource-{rid}");
     page(
         true,
-        layout::Tab::Tree,
+        layout::Tab::Items,
         title,
         user,
         dashboard,
