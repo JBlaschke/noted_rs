@@ -1,6 +1,6 @@
 import {EditorView, ViewPlugin, keymap} from '@codemirror/view';
 import {Prec} from '@codemirror/state';
-import {vim, Vim, getCM} from '@replit/codemirror-vim';
+import {vim, Vim, getCM, CodeMirror} from '@replit/codemirror-vim';
 
 export const handlers = new WeakMap();
 
@@ -28,11 +28,32 @@ const given = new WeakSet();
 const keyFromEvent = Vim.vimKeyFromEvent;
 Vim.vimKeyFromEvent = (event, vimState) => (given.has(event) ? undefined : keyFromEvent(event, vimState));
 
+// The keys that Vim takes outside Insert mode and that the editor's keymaps would otherwise use as
+// editing keys: Enter, Backspace, Delete and Ctrl-A, B, D, E, F, N, O, P, R, U, V, Y. While a command
+// waits for a character (`r`, `f`, `t`, ...) or an operator is pending (`d`, `c`, `y`, ...), such a key
+// must not edit and must not be read as the character: it cancels the command and does nothing
+// else, except the three that are motions in Vim (Backspace `h`, Ctrl-N `j`, Ctrl-P `k`), which an
+// operator takes as the package does (`d<BS>` is `dh`).
+const takenKey = event => event.ctrlKey ? /^[abdefnopruvy]$/i.test(event.key) : ['Enter', 'Backspace', 'Delete'].includes(event.key);
+const motionKey = event => event.key === 'Backspace' || (event.ctrlKey && /^[np]$/i.test(event.key));
+const cancelPending = cm => {
+  const state = cm.state.vim;
+  state.inputState = new state.inputState.constructor();
+  state.expectLiteralNext = false;
+  CodeMirror.signal(cm, 'vim-command-done');
+};
+
 const vimFirst = Prec.highest(EditorView.domEventHandlers({keydown(event, view) {
   const cm = getCM(view), state = cm?.state.vim, plugin = cm?.state.vimPlugin;
-  if (!state || !plugin || state.insertMode || state.expectLiteralNext || event.isComposing) return false;
+  if (!state || !plugin || state.insertMode || event.isComposing) return false;
   if (event.altKey || event.metaKey || ['Dead', 'Process', 'Unidentified'].includes(event.key)) return false;
   if (event.ctrlKey && event.key.toLowerCase() === 's') return false;
+  if (takenKey(event) && (state.expectLiteralNext || (state.inputState.operator && !motionKey(event)))) {
+    cancelPending(cm);
+    event.preventDefault();
+    return true;
+  }
+  if (state.expectLiteralNext) return false;
   plugin.lastKeydown = event.key;
   plugin.useNextTextInput = false;
   const input = state.inputState;
@@ -52,8 +73,9 @@ const vimFirst = Prec.highest(EditorView.domEventHandlers({keydown(event, view) 
 // the input handler is for an event that cannot be cancelled.
 const enterKey = view => {
   const cm = getCM(view);
-  if (!outsideInsert(view) || cm.state.vim.expectLiteralNext) return false;
-  Vim.handleKey(cm, '<CR>', 'user');
+  if (!outsideInsert(view)) return false;
+  if (cm.state.vim.expectLiteralNext || cm.state.vim.inputState.operator) cancelPending(cm);
+  else Vim.handleKey(cm, '<CR>', 'user');
   return true;
 };
 const softEnter = [
@@ -77,39 +99,41 @@ const softEnter = [
 // and nothing is changed again. A dead key (`^`, `~`, a backtick on some layouts) starts a
 // composition too, but the package reads it as a key and so does the editor: when the key down
 // before the composition is `Dead`, nothing is done here.
-const composeInInsert = ViewPlugin.define(view => {
-  let lastKey = null;
-  const key = event => { lastKey = event.key; };
-  const forget = () => { lastKey = null; };
-  const start = event => {
-    const dead = lastKey === 'Dead';
-    lastKey = null;
+// The last key down in each editor, for the dead-key rule above (kept per view).
+const lastKeys = new WeakMap();
+const composeInInsert = [
+  ViewPlugin.define(view => {
+    const key = event => { lastKeys.set(view, event.key); };
+    const forget = () => { lastKeys.delete(view); };
+    const dom = view.contentDOM;
+    dom.addEventListener('keydown', key, true);
+    dom.addEventListener('pointerdown', forget, true);
+    dom.addEventListener('compositionend', forget, true);
+    return {destroy() {
+      dom.removeEventListener('keydown', key, true);
+      dom.removeEventListener('pointerdown', forget, true);
+      dom.removeEventListener('compositionend', forget, true);
+    }};
+  }),
+  EditorView.domEventHandlers({compositionstart(event, view) {
+    const dead = lastKeys.get(view) === 'Dead';
+    lastKeys.delete(view);
     const cm = getCM(view), state = cm?.state.vim;
-    if (dead || !state || state.insertMode || state.expectLiteralNext) return;
+    if (dead || !state || state.insertMode || state.expectLiteralNext) return false;
     const pending = state.inputState.keyBuffer.length > 0;
-    if (pending && state.visualMode) return;
+    if (pending && state.visualMode) return false;
     if (pending) Vim.handleKey(cm, '<Esc>', 'user');
     if (state.visualMode && view.state.selection.main.empty) {
       const {head} = view.state.selection.main;
       Vim.exitVisualMode(cm);
       Vim.handleKey(cm, 'i', 'user');
       view.dispatch({selection: {anchor: head}});
-      return;
+      return false;
     }
     Vim.handleKey(cm, state.visualLine ? 'R' : state.visualMode ? 'c' : 'i', 'user');
-  };
-  const dom = view.contentDOM;
-  dom.addEventListener('keydown', key, true);
-  dom.addEventListener('pointerdown', forget, true);
-  dom.addEventListener('compositionend', forget, true);
-  dom.addEventListener('compositionstart', start, true);
-  return {destroy() {
-    dom.removeEventListener('keydown', key, true);
-    dom.removeEventListener('pointerdown', forget, true);
-    dom.removeEventListener('compositionend', forget, true);
-    dom.removeEventListener('compositionstart', start, true);
-  }};
-});
+    return false;
+  }}),
+];
 
 // The Vim package's own paste listener inserts after the caret and leaves Insert mode on, also over
 // a Visual selection. There the paste replaces the selected text (the whole lines in line-wise
@@ -209,7 +233,7 @@ const keepPrompt = ViewPlugin.define(view => {
 // Insert mode the editor's keys still run before the package's.
 const saveKeys = Prec.highest(keymap.of(['Ctrl-s', 'Meta-s'].map(key => ({key, run: view => { handlers.get(view)?.onSave(); return true; }}))));
 
-export function vimExtension() { return [vimFirst, saveKeys, softEnter, readsText, visualClipboard, composeInInsert, keepPrompt, vim({status: true})]; }
+export function vimExtension() { return [vimFirst, saveKeys, softEnter, readsText, visualClipboard, ...composeInInsert, keepPrompt, vim({status: true})]; }
 
 /** Put a freshly mounted Vim editor in Insert mode at its carried selection, which stays selected. */
 export function startInsert(view) {
