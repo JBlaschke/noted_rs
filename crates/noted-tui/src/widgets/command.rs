@@ -57,6 +57,7 @@ fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
     let available = keymap::available(state);
     use Action::*;
     let priority: &[(Action, &str)] = match state.view {
+        ViewId::Items if views::items::typing(state) => &[],
         ViewId::Items => &[
             (AddSibling, "add"),
             (AddTodo, "todo"),
@@ -99,6 +100,8 @@ fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
     };
     let mut hints = if state.view == ViewId::Board {
         board_directions(key_for)
+    } else if state.view == ViewId::Items && views::items::typing(state) {
+        vec![("enter", "apply"), ("esc", "done")]
     } else {
         Vec::new()
     };

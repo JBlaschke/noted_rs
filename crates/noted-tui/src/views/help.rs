@@ -109,18 +109,22 @@ fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
     if origin == ViewId::Items && state.items.focus() == crate::views::items::Focus::Filter {
         for hint in [
             "Type to filter",
-            "Left Right: move the cursor",
+            "Left Right Home End: move the cursor",
             "Backspace Delete: edit the filter",
+            "Enter: apply the filter and go to the list",
+            "Esc: leave the line, keeping the filter",
         ] {
             push_wrapped(&mut lines, hint, width);
         }
     }
+    let typing =
+        origin == ViewId::Items && state.items.focus() == crate::views::items::Focus::Filter;
     let bindings = keymap::bindings_for(origin);
     let controls = keymap::bindings_for(ViewId::Help);
     let key_width = bindings
         .iter()
         .chain(&controls)
-        .filter_map(|b| keymap::usable_keys(origin, b))
+        .filter_map(|b| keymap::keys_of(b, typing))
         .map(str::len)
         .max()
         .unwrap_or(0);
@@ -160,6 +164,20 @@ fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
         if !keymap::visible_in_help(state, binding) {
             continue;
         }
+        // The line's cursor keys are the ones its hint above lists.
+        if typing
+            && matches!(
+                binding.action,
+                keymap::Action::First
+                    | keymap::Action::Last
+                    | keymap::Action::Collapse
+                    | keymap::Action::Expand
+                    | keymap::Action::Open
+                    | keymap::Action::Back
+            )
+        {
+            continue;
+        }
         if origin == ViewId::Item
             && (!state.item.shows_binding(binding.action)
                 || (binding.action == keymap::Action::EditNeeds
@@ -167,7 +185,7 @@ fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
         {
             continue;
         }
-        if let Some(keys) = keymap::usable_keys(origin, binding) {
+        if let Some(keys) = keymap::keys_of(binding, typing) {
             binding_row(&mut lines, keys, binding.help);
         }
     }

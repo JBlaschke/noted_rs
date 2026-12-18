@@ -377,12 +377,7 @@ pub const BINDINGS: &[Binding] = &[
         Scope::Views(LIST),
         "filter by label",
     ),
-    bind(
-        "[",
-        Action::StatePrev,
-        Scope::Views(LIST),
-        "previous state: open, active, blocked, done, cancelled, all",
-    ),
+    bind("[", Action::StatePrev, Scope::Views(LIST), "previous state"),
     bind("]", Action::StateNext, Scope::Views(LIST), "next state"),
     bind(
         "f",
@@ -624,11 +619,6 @@ pub(crate) fn executable(state: &crate::State) -> Vec<(&'static Binding, &'stati
             Some((binding, key))
         })
         .collect()
-}
-
-/// The keys of a binding that a view shows in Help. Every key of the binding is usable there.
-pub(crate) fn usable_keys(_view: ViewId, binding: &Binding) -> Option<&'static str> {
-    Some(binding.keys)
 }
 
 /// The keys of a binding that still act while a text field takes every printable character
