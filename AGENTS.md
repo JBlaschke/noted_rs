@@ -226,6 +226,54 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
   reason and the invariant that now holds; every environment you skipped; measured times
   beside the spike's where your WP asks for a time; and, for a page, that Safari and Firefox
   were not run (Q13 is the owner's check).
+* **M10 (WP-131 … WP-143).** `docs/PLAN.md` M10 has the milestone's rules, `docs/work/ui-rework-1.md`
+  the design, and the contract is D39–D42 and the parts of `DESIGN.md` marked "v1.3" or
+  "**Changed (v1.3)**". For these WPs this bullet replaces "M9", "Frozen declarations", "Look at
+  it (M9)" and "Report (M9)"; "Stubs and adapters", "Dependencies and builds", "Stored data and
+  schema 2", "Fixtures", "Server pages" and "TUI views" hold except where it says otherwise.
+  * **Unfrozen, and only this.** Three routes (`GET /items`, `GET /items/{id}/peek`,
+    `POST /workflows/{slug}/preview`) and the four 302 redirects `/tree`, `/tree/{id}`, `/todos`,
+    `/search`; the actions `change`, `move` and `rename` of `POST /board/columns`, the fields
+    `label`, `was`, `new` of `POST /items/{id}/labels` and `stage_key`, `needs_present`, `need` of
+    `POST /workflows/{slug}`; `ItemFilter`, `ItemRows`, `Index::items` and `limits::MAX_ITEM_ROWS`
+    (`noted-core`, `index/items.rs`); the modules `pages/{dag,items,item_edit}.rs` and
+    `views/items.rs`; the files `css/{items,workflows}.css` and `js/{ui,items,dag}.js` with their
+    lines in `ASSETS` and the two `concat!`; `pages::layout::Tab` (`Items` in place of `Tree`,
+    `Todos` and `Search`) and the helpers `pop`, `picker`, `toast`, `side_row`, `button_row`; the TUI's
+    `ViewId` (`Items` in place of `Tree`, `Todos` and `Search`), `SizeClass` with `size_class` and
+    `OpRequest::RenameLabel`; the `data-` hooks that D41 lists as new, changed or gone; and who
+    owns a shared file (the table of PLAN.md M10). Every other declaration, dependency,
+    `Cargo.toml`, `Cargo.lock`, route and `data-` hook stays frozen, and so do `js/core.js` and
+    `window.noted`. WP-131 and WP-132 make the declarations (the first commit of WP-131 says what
+    it freezes); a WP that finds one wrong stops and reports it.
+  * **What stays.** A stale save keeps the typed text (409 and 422 draw the form again with
+    `data-unsaved`); every write carries the version its author saw (an item's `hash` for every
+    value that is edited, each pop-over its own form; for a create that the path is absent; the
+    `config` hash for a column edit; the observed index, `seq`, `config` hash and card hash for a
+    card move; the workflow's `hash` for a workflow save) and the byte rules of the body codec
+    travel with every field that moves beside the text; front ends change the store only through
+    `noted_core::ops`, and none is added; every action works without JavaScript and a script only
+    adds a gesture to a form (dropping a fallback is a question, Q17); the CSP (no inline script
+    or style, no request to another origin); no new dependency, no Node in a Cargo build, the
+    CodeMirror bundle is not rebuilt; scripts find markup only by `data-` hooks; Vim is on by
+    default for fine pointers; keys are routed as §9 says; formats, schema 2 and sync are
+    untouched, and `DESIGN.md` §4.7 and "Vim and input" of §10.3 are not edited.
+  * **Shared files and tests.** A WP changes a file it does not own only where its entry says
+    "the lines that …". Behaviour changes only as §11 "Changed (v1.3)" says, and a changed
+    assertion is replaced by one that checks what the contract now says; the report names the old
+    and the new invariant.
+  * **Look at it.** The browser first: 1280 and 1920 px, light and dark, with the page's
+    pop-overs, menus and drawers open, on a copy of `store-v12` with `noted-server/tests/shots.mjs`,
+    in Chromium; 900 and 1100 px for the desktop layout's edges. The terminal first: 160×45 and
+    120×40 (and 200×50 where the view has an extra layout) as rendered snapshots and in a real
+    terminal, with colour, then `NO_COLOR` and `ui.ascii`. The phone (390 px) and 80×24 only "still
+    work": every action is reachable and nothing overlaps; their look is polished later with the
+    owner, and no WP of M10 spends time on it (the compact rules are the ones outside any media
+    query, and a WP changes them only where its entry says so). Name the files; name every step
+    that could not be run; say that Safari and Firefox were not run (Q13).
+  * **Report.** As M9's: every changed test and snapshot with its reason and the invariant that
+    now holds, every environment skipped, the browser or terminal looked at, and for a package
+    that adds a hook, route or file, where it is declared.
 * **Server.** Fill in handler bodies in your page module. Form structs do not declare `csrf`
   (`CsrfForm<T>` checks it). A stale save (409) or invalid input (422) renders the form again
   and is not a `PageError`. Store, sync and archive calls go inside `AppState::blocking`. Use
