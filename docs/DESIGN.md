@@ -151,7 +151,7 @@ is why this is a new tool and not an integration.
 | D36 | **The TUI is drawn in panels (v1.2).** The main regions of a view are rounded panels with their name in the top border. The panel that has the keys has its border and name in the accent colour; the others are dim. A command section docked at the bottom (`:` or `Ctrl-P`) lists the actions of the current view and filters them as one types. A status line under it shows the store, the view, the sync state and the last message. Below 60 columns only the focused panel is shown. Rejected: D23's frame without chrome for the TUI (the owner asked for distinct panels); a palette floating over the view (it hides what it acts on). |
 | D37 | **Schema 2, protocol 1 (v1.2).** A store is schema 2 once it holds something a v1.1 binary would misread: label definitions or board columns in `noted.toml`, stage dependencies, a stage or resource note of several lines, or workflow stage ids or dependencies. Every op that writes such a thing into a schema 1 store raises `noted.toml` to `schema = 2` in the same batch; `noted doctor --fix` raises a store that got such a thing by hand. Opening, reading or syncing a store rewrites nothing, and a schema 1 store stays schema 1 until then: a store is schema 2 exactly when schema 2 content was written into it. `Store::init` creates a schema 1 store (the v1.1 bytes), and a store that only it made stays schema 1; `noted init` raises it only because it then calls `ops::board_init`, which sets the four default columns and defines their four labels (§4.5). A v1.2 binary reads schemas 1 and 2. Two rules hold wherever a doc is installed (an op, a server PUT, a pull, a clone, a restore): the schema never goes down, and a doc that needs schema 2 is never installed under a schema 1 `noted.toml` (§4.7). A v1.1 binary that opens a schema 2 store stops with its existing message. A v1.1 process that was already running is not stopped by anything, so the **upgrade rule** is that every v1.1 process on a store is stopped before a v1.2 feature is first used in it (§4.7, Q10). The sync API keeps its routes and bodies, so the protocol stays 1: a v1.2 client states the highest schema it reads in a header on every request, a v1.2 server of a schema 2 store refuses a request that does not state 2 (a v1.1 client reports the refusal as a plain error), `Info` gains `max_schema`, and a push sends `noted.toml` before what depends on it (§7.1, §7.2). Rejected: staying at schema 1 (a v1.1 binary would reject the new `noted.toml` keys with an unclear message and could bypass the stage lock); migrating at open (it rewrites files the user did not touch); protocol 2 (v1.1 clients of schema 1 stores would stop working); a fence against a running v1.1 process (it would need a change to v1.1, which cannot be made). |
 | D38 | **Link the trackers of related todos (v1.2).** On each todo's tracker show its direct todo children before its stages and its direct todo parent after them. One node represents each visible neighbour; the arrow points child → parent on both trackers. These are read-only links derived from the acyclic tree projection, never copies of neighbours' stages or cross-item prerequisites. No format, schema, mutation, lock, merge or sync rule changes. §4.3 defines the bounds and layout; §9 and §10.2 define navigation. |
-| D39 | **Two layouts, desktop first (v1.3).** The dashboard has a *compact* layout (under 900 px: v1.2's, kept as it is) and, from 900 px, a *desktop* layout that uses the whole window; from 1280 px it is *wide*, from 1920 px *extra* (§10.3). There is one set of URLs and one markup: the width decides. Compact rules are the ones outside any media query; desktop rules are only inside `min-width` queries of 900, 1280 and 1920 px, at the end of each stylesheet, and every width is a token of `base.css`. The TUI has a *compact* layout (under 120 columns or under 28 rows: v1.2's, kept), a *wide* one from 120×28 and an *extra* one from 180 columns (§9 "Size classes"). The desktop browser and the big terminal are designed, built and looked at first; the phone and the small terminal must still reach every action and are polished later, with the owner. Every gesture (a drag, a graph gesture, a picker's search) has a form or a key beside it, and every action works without JavaScript. Rejected: a separate mobile site or route set (two templates for one page); a `max-width` query that undoes desktop rules (it leaks into the other layout); markup written twice and hidden by CSS. |
+| D39 | **Two layouts, desktop first (v1.3).** The dashboard has a *compact* layout (under 900 px: v1.2's, kept as it is) and, from 900 px, a *desktop* layout that uses the whole window; from 1280 px it is *wide*, from 1920 px *extra* (§10.3). There is one set of URLs and one markup: the width decides. Compact rules are the ones outside any media query; desktop rules are only inside `min-width` queries of 900, 1280 and 1920 px, at the end of each stylesheet, and every other width (gutter, columns, measure) is a token of `base.css` (a custom property cannot stand in a media query, so the three breakpoints are literals, and a test finds no other number in a query). The TUI has a *compact* layout (under 120 columns or under 28 rows: v1.2's, kept), a *wide* one from 120×28 and an *extra* one from 180 columns (§9 "Size classes"). The desktop browser and the big terminal are designed, built and looked at first; the phone and the small terminal must still reach every action and are polished later, with the owner. Every gesture (a drag, a graph gesture, a picker's search) has a form or a key beside it, and every action works without JavaScript. Rejected: a separate mobile site or route set (two templates for one page); a `max-width` query that undoes desktop rules (it leaks into the other layout); markup written twice and hidden by CSS. |
 | D40 | **One Items view, kept addresses, and a toast for Undo (v1.3).** Tree, Todos and Search are one view, *Items*: in the browser `GET /items`, in the TUI `ViewId::Items` (§9), both the result of one pure query, `Index::items` (§5.4 "index/items.rs (v1.3)"), so a filter means the same in each. `/tree`, `/tree/{id}`, `/todos` and `/search` answer a 302 to `/items` with their filters mapped (§10.2) and keep doing so (Q21); the v1.1 keys `1`, `2` and `/` of the TUI land in Items. **The Board's Undo is a toast** that takes no room in the page (§10.2 "Board"): the redirect `/board?moved=ID&hash=H&from=COL&was=RANK#card-ID` that v1.2 sends after a card move is **kept**, because without JavaScript it is the only carrier of what Undo needs (the card's new `hash`, its old column and rank); the page draws the same toast from it, scrolled to the card and not to the top, and with a script the four query values leave the address once the toast closes. The receipt "has changed since" stays: a card that was written after the move shows the toast without Undo and Undo writes nothing. Undo is an ordinary card move with the card's `hash` and the `config` hash the page showed. This is decision 2 of the WP-120 review (`ui-3.md`, "For the rework"). |
 | D41 | **The `data-` hooks of v1.3.** Scripts find markup only by `data-` hooks (§10.3), and this is the complete list of changes to them. **Kept with their meaning:** every hook of v1.1 and v1.2, among them `data-live`, `data-draft`, `data-unsaved`, `data-editor`, `data-preview`, `data-editor-preview`, `data-card`, `data-card-form`, `data-hash`, `data-column`, `data-board`, `data-closed`, `data-move-message`, `data-advance-form`, `data-protect-focus`, `data-protect-open`, `data-stage-*`, `data-tracker`, `data-tree-node` and `data-cancel`. **New:** `data-pick`, `data-pick-search`, `data-pick-list`, `data-pick-count` (the picker); `data-pop` (a pop-over that Esc and an outside click close); `data-toast`; `data-side` (a side column); `data-column-handle`, `data-column-menu`, `data-add-column` (the board's columns); `data-dag`, `data-dag-node`, `data-dag-edge`, `data-dag-port` (the graph's gestures); `data-items`, `data-filter`, `data-peek` (Items). **Changed:** the live region `data-live="todos"` of the Todos page is `data-live="items"` on the Items list. **Gone with their markup:** `details.board-settings` (the Columns box) with its `data-protect-open`, and the Todos tab row. |
 | D42 | **The workflow editor is one form with one hash (v1.3).** `GET /workflows/{slug}` is one form with one `hash`, the workflow file's: the name, and for every stage its id, name, needs, order and description. **Save is one `ops::save_workflow` with `Expect::Hash(hash)`.** The needs are fields of this form (`needs_present`, `stage_key`, `need`, §10.2). Dragging in the graph and the row buttons (up, down, remove, add) change the *draft* only, which is the form's own fields; with a script the graph is drawn again from the draft by `POST /workflows/{slug}/preview`, which writes nothing. A stale save (409) or an invalid one (422, a cycle among them) therefore shows the form again with the typed graph, descriptions and `data-unsaved`, and nothing has to be carried beside it. `:w` in any description editor saves the whole form, `:q` leaves when the whole form is clean (the graph counts), `:q!` leaves anyway. Without a script the up, down and remove buttons stay forms of their own that post to `POST /workflows/{slug}/stages` with the `hash` the page showed (`ops::edit_workflow`, as in v1.2), and the needs are the form's tick boxes. v1.2 had separate forms, with separate versions, for the description, the needs and the rows: a field typed in one could be lost or half saved by another; one form has one decision. This is decision 1 of the WP-120 review. The TUI has no draft: each of its edits is its own write with the workflow `hash` the view drew (§9 "Workflows"). Decision 3 of that review, the TUI keys, is §9 "Keys (v1.3)". |
@@ -5953,10 +5953,11 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
   the three switches, **Save** and **Cancel** side by side), then the panes down to the bottom
   edge, each scrolling by itself, the window not at all: **text | preview | details** from 1280
   px. The details column (300 px; 340 from 1920) holds the form fields: **Title** (a text
-  field), **Kind** (a radio pair; on a new item), **Workflow** (a `<select>`, for a todo only),
-  **Labels** (the field `tags`: with a script its summary is the pills and the picker of
-  §10.3 edits its value, without it the text field of v1.2), **Due** (`due`, a date field) and
-  **Parent** (`parent`; a one-choice picker, or v1.2's `<select>` without a script). It is
+  field), **Kind** (a radio pair; on a new item), **Labels** (the field `tags`: with a script
+  its summary is the pills and the picker of §10.3 edits its value, without it the text field
+  of v1.2), **Due** (`due`, a date field), **Workflow** (a `<select>`, for a todo only) and
+  **Parent** (`parent`; a one-choice picker, or v1.2's `<select>` without a script), in the
+  order of the item page's side column. It is
   **one form with one `hash`** (the item's): the title, the labels, the due date, the parent
   and the body are one write, as in v1.2, with the fields `title`, `tags`, `due`, `parent`,
   `kind`, `workflow`, `body`, `escaped_body`, `hash` and `intent`; no field is added or renamed.
@@ -6378,6 +6379,149 @@ as a form post without JavaScript.
     Firefox; the packages run Chromium only. The owner checks the editor in Safari on macOS,
     on an iPhone and in Firefox before the release (Q13); if it fails there, the
     fallback of D35 (a light-DOM mount with a nonce per response) is built.
+
+**Changed (v1.3, D39–D41): layouts, tokens and common parts.** Every rule above holds unless a
+line here says otherwise: the CSP and its ban on inline script and style, no request to another
+origin, 320 px without sideways scroll (except the regions named), the touch sizes and 16 px
+inputs of D26, nothing reachable only by hover, nothing told by colour alone, every action a
+form post without JavaScript.
+
+* **Breakpoints.** Compact is every rule outside a media query. Desktop (from 900 px), wide
+  (from 1280 px) and extra (from 1920 px) are `@media (min-width: …)` blocks at the end of each
+  stylesheet; no `max-width`, `height` or other feature is used, so a rule never has to be
+  undone. A tablet in landscape gets the desktop layout with the 44 px targets of
+  `(pointer: coarse)`.
+* **Tokens (`base.css`).** Space `--s1` … `--s6` = 4, 8, 12, 16, 24, 32 px. `--gutter` 16 px,
+  24 px from 900 px, 32 px from 1280 px. `--header-h` 52 px. `--control-h` 32 px (44 px where
+  the pointer is coarse). `--measure` 76 ch (rendered Markdown and descriptions). `--side` the
+  side column: 300 px, 340 px from 1280 px, 360 px from 1920 px. `--col-min` 264 px and
+  `--col-max` 380 px (the board's columns). Added to the colour tokens, light and dark:
+  `--hover` (`#eef1f6`, `#232831`), `--selected` (`#e3ecfb`, `#1f2e48`) and `--shadow`
+  (`0 6px 24px rgb(0 0 0 / .14)`, `0 6px 24px rgb(0 0 0 / .5)`); `--fg` on `--hover` and on
+  `--selected` has a contrast of at least 4.5:1 in both themes, and a package that changes a
+  value says what it measured.
+* **Type.** 15 px on 1.5 for the body; 12 px meta, 13 px small, 17 px h3, 20 px h2, 26 px h1
+  from 900 px (v1.2's below); code 13.5 px in the system monospace stack; the editor and the
+  preview use the same sizes.
+* **Page grid.** The content has no maximum width from 900 px (v1.2's 1280 px cap is dropped);
+  between the gutters each page uses its own grid: Board, Items and the editor pages the full
+  width, the item page a main column and `--side`. Prose is capped at `--measure`.
+* **Controls.** A text field, search field, `<select>`, date field and `<textarea>` row share
+  `--control-h`, a 6 px radius and the same padding. The focus ring is 2 px in `--accent` with
+  a 2 px offset, never removed. Buttons are `btn` (primary), `btn secondary`, `btn quiet`
+  (text only), `btn danger` (quiet with red text; filled only inside a confirmation) and
+  `small`; **buttons that belong together stand side by side, the primary first**
+  (`layout::button_row`), and wrap only below 320 px.
+* **Pop-over** (`layout::pop`). `<details class="pop" data-pop>`: the summary is the value in
+  its compact form and has an accessible name; the panel opens under it, 260 to 360 px wide, at
+  most 60 % of the window high, scrolling, with `--shadow`. With a script one is open at a time,
+  Esc and a click outside close it and the focus returns to the summary. A panel that holds a
+  form is also `data-protect-open`. In the compact layout the panel stays in the flow, a plain
+  disclosure.
+* **Picker** (`layout::picker`). A `data-pick` block inside a pop-over's panel: a search field
+  (`data-pick-search`), the list (`data-pick-list`) of checkboxes (radios when one choice) with
+  the option's text in the `<label>`, the line "N of M" (`data-pick-count`, `aria-live="polite"`)
+  and, when asked for, "New label" (a text field). Typing filters the list by a case-folded
+  substring of the option's text; it never removes an option that is ticked. The checkboxes carry
+  the field's name and the name as value; one hidden `was` per option that the page showed
+  ticked. **Save** is the form's submit button and writes once; **Cancel** is a link to the same
+  page and, with a script, also closes the panel and puts the ticks back. Without a script the
+  list is a scrolling box of plain checkboxes or radios and nothing is hidden. A 409 or 422
+  draws it again with the panel open and the typed state (the ticks and the new name).
+* **Toast** (`layout::toast`). One `<div data-toast role="status" aria-live="polite">`
+  per page, in the page's markup from the load (empty when there is nothing), fixed at the
+  bottom left, out of the flow, at most 28 rem wide. It never takes focus. A script puts text in
+  it, starts a 10 second timer that stops while the pointer is over it or the focus is in it,
+  and closes it with "✕" or Esc when it has the focus; the page's own markup of the toast (a
+  server-drawn one, §10.2 "Undo") hides itself by a CSS animation of the same 10 seconds.
+  With `prefers-reduced-motion` it vanishes without a fade.
+* **Side column** (`layout::side_row`). An `aside` with `data-side`: rows of the label (13 px,
+  `--muted`), the value (a pop-over summary or text) and, where it can be edited, a pencil "✎"
+  with an accessible name. From 900 px it is sticky under the header and scrolls by itself when
+  it is taller than the window; in the compact layout it follows the main column.
+* **Tables and lists.** 36 px rows on a grid whose columns line up, a hover tint (`--hover`), a
+  selected tint (`--selected`), and a sticky header on a long list.
+* **Icons.** Unicode glyphs only (✎ ⋯ ✕ ⠿ ▾ ↑ ↓ ←), each with an accessible name; no icon font or
+  image is added.
+* **Frame.** The header is `--header-h` high from 900 px: the name, the navigation, the search
+  field, "New item" and the user pop-over (§10.2). From 900 to 1279 px the search field shrinks to
+  an icon button that opens the same field in a pop-over. The compact header and bottom bar are
+  v1.2's with the entries of §10.2.
+* **Stylesheet.** `/static/app.css` is `base.css`, `board.css`, `item.css`, `stages.css`,
+  `tree.css`, `items.css`, `pages.css`, `workflows.css`, `labels.css`, `editor.css` and
+  `syntax.css`, joined in this order. `items.css` has the Items page and the preview pane,
+  `workflows.css` the workflow editor (the list stays in `pages.css`); `tree.css` keeps the
+  tree rows that `items.css` reuses. A script finds markup only by the `data-` hooks below.
+* **Scripts.** `/static/app.js` is `core.js`, `ui.js`, `board.js`, `item.js`, `items.js` and
+  `dag.js`, joined in this order, each one IIFE listening on `main` or `document` by delegation.
+  `core.js`, `window.noted` and the draft rules are unchanged. `ui.js` does the pop-over, the
+  picker and the toast; `board.js` the columns' drag, `U` and the cleaning of the address;
+  `items.js` the filter's debounce, the preview pane and `/`; `dag.js` the graph's gestures.
+  `editor-glue.js` and `editor.js` stay separate (D35), and the bundle is not rebuilt.
+* **Connectors** (`pages::dag::paths`, one function for the item page's tracker and the
+  workflow editor's graph). From `noted_core::graph::Layout`, whose long edges already pass
+  one empty bend cell per skipped layer:
+  1. a node is 200 × 36 px, layers are 248 px apart (a 48 px channel) and rows 52 px apart;
+  2. an edge leaves the right edge of its prerequisite at mid-height and enters the left edge
+     of its dependent at mid-height, ending in an arrow;
+  3. between two neighbouring layers it is one cubic Bézier with horizontal tangents at both
+     ends, inside the channel, where no node can be;
+  4. an edge that skips layers enters each bend cell on its left, runs straight across it at
+     the bend's row and leaves on its right, so it passes above or below the nodes of that
+     layer and never through one;
+  5. lines in one channel get their own lane, 8 px apart in the order of source row and then
+     target row, five lanes, and the sixth line takes the first lane again;
+  6. the class of an edge is the prerequisite's status as in v1.2; link (relation) edges are
+     dashed;
+  7. the function is pure: the same layout gives the same bytes. Its test samples every path
+     against every node box grown by 2 px on the fixtures and on generated DAGs of up to 12
+     stages. A layout over `GRAPH_MAX_NODES` draws no SVG, as in v1.2.
+  The SVG has no `style` attribute and no script, as in v1.2. In the workflow editor
+  `dag::svg(.., editable = true)` adds the hooks and a port on the right of each node.
+* **The editor page** (§10.2). From 900 px the page is `100dvh` high: header, bar (48 px), panes.
+  Each pane has a header of 36 px of the same height; the text and the preview have the same
+  inner padding (16 px), the same font size and, for code, the same monospace face; the
+  panes start and end at the same edges. The outer edges of the panes are the gutters', and the
+  details column ends at the header's right edge. The editor (CodeMirror) and the textarea fill
+  their pane's height and scroll inside it, so on this page the textarea, the editor and the
+  preview have the same height to the pixel and "grows with the text" of "Look" above does not
+  apply (it still does on the stage text, resource note and workflow pages). The scroll of the
+  preview follows the text's in proportion; a package may follow by source line if the renderer
+  gives lines, and must keep the proportion where it does not (Q15). Below 900 px the page is
+  v1.2's: one column, "Write" and "Read" (UI3-4).
+* **Weakened (v1.3), on purpose:** the exception of UI-3 for a region that scrolls sideways
+  inside a page that does not now also covers the workflow editor's graph at every width, with
+  the same name, the keyboard focus and the hint; every gesture has the need boxes of the form
+  beside it, and a keyboard user reaches every node with `Tab`.
+* **`data-` attributes (v1.3, D41),** added to those of v1.1 and v1.2 and listed in the module
+  comment of `pages/layout.rs`:
+
+  | Attribute | On | Used by |
+  |---|---|---|
+  | `data-pop` | a `<details class="pop">` | `ui.js` |
+  | `data-pick` | the picker's wrapper; the field's name as value | `ui.js` |
+  | `data-pick-search`, `data-pick-list`, `data-pick-count` | the picker's search field, its list, its "N of M" line | `ui.js` |
+  | `data-toast` | the toast box, `role="status"`, present from the load | `ui.js`, `board.js` |
+  | `data-side` | the side column of the item page | `item.js` |
+  | `data-column-handle` | a board column header's drag handle (a focusable button; the column's label as value) | `board.js` |
+  | `data-column-menu` | a column's menu, the `<details class="pop">` (also `data-protect-open`); the label as value | `board.js`, `core.js` (protect) |
+  | `data-add-column` | the "Add column" control | `board.js` |
+  | `data-dag` | the region of the graph's SVG (the tracker's keeps `data-tracker`) | `dag.js` |
+  | `data-dag-node` | a node; the row's `stage_key` as value | `dag.js` |
+  | `data-dag-edge` | an edge's path; `KEY:KEY2` as value | `dag.js` |
+  | `data-dag-port` | a node's port; the `stage_key` as value | `dag.js` |
+  | `data-items` | the Items list (also `data-live="items"`) | `items.js` |
+  | `data-filter` | the Items filter form | `items.js` |
+  | `data-peek` | the preview pane's region; the open item's id as value | `items.js` |
+
+  **Changed:** `data-live="todos"` of v1.1's Todos list is `data-live="items"` on `data-items`
+  (the one line in `item.js` that names it changes with it). **Gone with their markup:** the
+  Columns `<details class="board-settings">` and its `data-protect-open`, and the Todos tab
+  row. Every other hook of v1.1 and v1.2 keeps its meaning (D41).
+* **Looking at it.** A page of v1.3 is looked at first at 1280 and 1920 px, in light and dark,
+  with its controls open; 900 and 1024 px for the desktop layout's edges; 390 and 320 px only
+  to see that every action is still reachable (the compact layout is polished later, with the
+  owner). The Chromium suite's default window is 1280 px wide (§11).
 
 ---------------------------------------------------------------------------------------------------
 

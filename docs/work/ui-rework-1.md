@@ -356,9 +356,9 @@ the list answers at once.
 ├──────────────────────────────────┼──────────────────────────────────┤ Title                       │ same height
 │ 1  ## Request                    │ Request                          │ [Onboard new user: A. Lov…] │
 │ 2                                │ ────────                         │ Kind        (•) note ( ) todo│
-│ 3  Confirm the request.          │ Confirm the request.             │ Workflow    [New user acc ▾] │
-│ 4                                │                                  │ Labels      (doing) (hpc) ✎ │
-│ 5  ```sh                         │ printf approved                  │ Due         2 Jan 2027    ✎ │
+│ 3  Confirm the request.          │ Confirm the request.             │ Labels      (doing) (hpc) ✎ │
+│ 4                                │                                  │ Due         2 Jan 2027    ✎ │
+│ 5  ```sh                         │ printf approved                  │ Workflow    [New user acc ▾] │
 │ 6  printf approved               │                                  │ Parent      Operations    ✎ │
 │ 7  ```                           │                                  │                              │
 │                                  │                                  │ NORMAL  Ln 3, Col 1  ·  12 words │
