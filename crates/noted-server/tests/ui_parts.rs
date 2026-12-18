@@ -1,0 +1,967 @@
+//! The common parts of v1.3 (§10.3): the pop-over, picker, toast, side column and button row,
+//! the shell around every page, and the rules the stylesheets and scripts keep.
+use dashboard_forms::Browser;
+use dom_query::{Document, Selection};
+use maud::{Html, html};
+use noted_core::Hash;
+use noted_server::{
+    self as server,
+    pages::layout::{self, Dashboard, Layout, PickKind, PickOption, Tab},
+};
+use serde::Deserialize;
+use std::{fs, path::Path};
+pub mod dashboard_forms;
+
+fn user() -> server::auth::SignedIn {
+    server::auth::SignedIn {
+        actor: "sample".into(),
+        csrf: "fake-sample-token".into(),
+    }
+}
+
+fn doc(markup: Html) -> Document {
+    Document::from(markup.into_string())
+}
+
+fn options<'a>(values: &'a [String], picked: &[&str]) -> Vec<PickOption<'a>> {
+    values
+        .iter()
+        .map(|value| PickOption {
+            value,
+            label: html! { (value) },
+            picked: picked.contains(&value.as_str()),
+        })
+        .collect()
+}
+
+fn names(selection: &Selection<'_>) -> Vec<String> {
+    selection
+        .iter()
+        .filter_map(|node| node.attr("name").map(|name| name.to_string()))
+        .collect()
+}
+
+/// What a browser posts for `form`: named controls that are successful, in document order.
+fn posted(form: &Selection<'_>) -> String {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for control in form.select("input, select, textarea").iter() {
+        let Some(name) = control.attr("name") else {
+            continue;
+        };
+        let kind = control.attr("type").map(|kind| kind.to_string());
+        let value = if control.is("select") {
+            control
+                .select("option[selected]")
+                .attr("value")
+                .map(|value| value.to_string())
+                .unwrap_or_default()
+        } else if control.is("textarea") {
+            control.text().to_string()
+        } else if matches!(kind.as_deref(), Some("checkbox" | "radio")) {
+            if control.attr("checked").is_none() {
+                continue;
+            }
+            control
+                .attr("value")
+                .map(|v| v.to_string())
+                .unwrap_or_default()
+        } else {
+            control
+                .attr("value")
+                .map(|v| v.to_string())
+                .unwrap_or_default()
+        };
+        pairs.push((name.to_string(), value));
+    }
+    url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(&pairs)
+        .finish()
+}
+
+#[test]
+fn hooks_sit_on_the_right_elements() {
+    let values: Vec<String> = ["alpha", "beta"].map(String::from).to_vec();
+    let opts = options(&values, &["alpha"]);
+    let page = doc(html! {
+        (layout::pop(html! { "Labels" }, html! { p { "inside" } }, false))
+        (layout::picker("label", &opts, true, PickKind::Own { was: &["alpha"], new_field: None }))
+        (layout::toast(html! {}, None))
+        (layout::sidebar(html! { (layout::side_row("Due", html! { "soon" }, None)) }))
+    });
+    assert!(page.select("details.pop[data-pop] > summary").exists());
+    assert!(
+        page.select("details.pop[data-pop] > div.pop-panel p")
+            .exists()
+    );
+    assert!(page.select("div[data-pick='label']").exists());
+    assert!(
+        page.select("div[data-pick] input[type=search][data-pick-search]")
+            .exists()
+    );
+    assert!(page.select("div[data-pick] div[data-pick-list]").exists());
+    assert!(page.select("div[data-pick] p[data-pick-count]").exists());
+    assert!(page.select("div[data-toast]").exists());
+    assert!(page.select("aside[data-side] .side-row").exists());
+    assert_eq!(page.select("[data-pop]").length(), 1);
+    assert_eq!(page.select("[data-pick]").length(), 1);
+}
+
+#[test]
+fn own_picker_boxes_carry_the_field_and_the_options_name() {
+    let values: Vec<String> = (0..300).map(|n| format!("label-{n:03}")).collect();
+    let picked = ["label-007", "label-250"];
+    let opts = options(&values, &picked);
+    let page = doc(html! {
+        form method="post" action="/items/x/labels" {
+            (layout::picker("label", &opts, true, PickKind::Own { was: &picked, new_field: Some("new") }))
+        }
+    });
+    let boxes = page.select("[data-pick-list] input[type=checkbox][name=label]");
+    assert_eq!(boxes.length(), 300, "every option is in the markup");
+    assert_eq!(page.select("[data-pick-list] input").length(), 300);
+    for (index, node) in boxes.iter().enumerate() {
+        assert_eq!(node.attr("value").as_deref(), Some(values[index].as_str()));
+        let label = node.parent();
+        assert!(label.is("label"), "the box sits in its label");
+        assert_eq!(label.text().trim(), values[index]);
+    }
+    let ticked: Vec<_> = boxes
+        .iter()
+        .filter(|node| node.attr("checked").is_some())
+        .map(|node| node.attr("value").unwrap().to_string())
+        .collect();
+    assert_eq!(ticked, picked);
+    let was = page.select("input[type=hidden][name=was]");
+    assert_eq!(
+        was.iter()
+            .map(|n| n.attr("value").unwrap().to_string())
+            .collect::<Vec<_>>(),
+        picked,
+        "one hidden `was` per option shown ticked"
+    );
+    let count = page.select("p[data-pick-count][aria-live=polite]");
+    assert_eq!(count.text().trim(), "300 of 300");
+    assert_eq!(page.select("input[type=text]").length(), 1);
+    assert_eq!(
+        page.select("input[type=text]").attr("name").as_deref(),
+        Some("new")
+    );
+    assert!(
+        page.select("[data-pick-search]").is("[hidden]"),
+        "only a script shows the search"
+    );
+    assert!(
+        !page.select("[data-pick]").is("[hidden]"),
+        "an Own list is a plain box without a script"
+    );
+}
+
+#[test]
+fn single_choice_picker_uses_radios() {
+    let values: Vec<String> = ["Operations", "Runbook"].map(String::from).to_vec();
+    let opts = options(&values, &["Runbook"]);
+    let own = doc(layout::picker(
+        "parent",
+        &opts,
+        false,
+        PickKind::Own {
+            was: &["Runbook"],
+            new_field: None,
+        },
+    ));
+    assert_eq!(own.select("input[type=radio][name=parent]").length(), 2);
+    assert_eq!(
+        own.select("input[checked]").attr("value").as_deref(),
+        Some("Runbook")
+    );
+    let into = doc(layout::picker("parent", &opts, false, PickKind::Into));
+    assert_eq!(into.select("input[type=radio]").length(), 2);
+}
+
+#[test]
+fn picker_escapes_text_and_value() {
+    let values = vec![r#"a<b&"c"#.to_string(), "plain".to_string()];
+    let opts = options(&values, &[]);
+    let markup = layout::picker(
+        "label",
+        &opts,
+        true,
+        PickKind::Own {
+            was: &[r#"a<b&"c"#],
+            new_field: None,
+        },
+    )
+    .into_string();
+    assert!(!markup.contains("a<b"), "{markup}");
+    assert!(
+        !markup.contains(r#"value="a"#) || markup.contains("value=\"a&lt;b&amp;&quot;c\""),
+        "{markup}"
+    );
+    assert!(markup.contains("a&lt;b&amp;"), "{markup}");
+    let page = Document::from(markup);
+    let first = page.select("[data-pick-list] input").first();
+    assert_eq!(first.attr("value").as_deref(), Some(r#"a<b&"c"#));
+    assert_eq!(first.parent().text().trim(), r#"a<b&"c"#);
+    assert_eq!(
+        page.select("input[name=was]").attr("value").as_deref(),
+        Some(r#"a<b&"c"#)
+    );
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct OwnPost {
+    csrf: String,
+    to: String,
+    label: Vec<String>,
+    was: Vec<String>,
+    new: String,
+}
+
+#[test]
+fn own_picker_posts_through_a_single_value_form_without_a_repeated_key() {
+    let values: Vec<String> = ["doing", "done", "hpc"].map(String::from).to_vec();
+    let opts = options(&values, &["doing", "hpc"]);
+    let user = user();
+    let page = doc(html! {
+        form method="post" action="/board" {
+            (layout::csrf_field(&user))
+            select name="to" { option value="column" selected { "column" } }
+            (layout::picker("label", &opts, true, PickKind::Own { was: &["doing", "hpc"], new_field: Some("new") }))
+        }
+    });
+    let body = posted(&page.select("form"));
+    let parsed: OwnPost =
+        serde_html_form::from_str(&body).unwrap_or_else(|error| panic!("{error}: {body}"));
+    assert_eq!(parsed.label, ["doing", "hpc"]);
+    assert_eq!(parsed.was, ["doing", "hpc"]);
+    assert_eq!(
+        (
+            parsed.csrf.as_str(),
+            parsed.to.as_str(),
+            parsed.new.as_str()
+        ),
+        ("fake-sample-token", "column", "")
+    );
+    let all = names(&page.select("form input, form select"));
+    for single in ["csrf", "to", "new"] {
+        assert_eq!(
+            all.iter().filter(|name| *name == single).count(),
+            1,
+            "{single}"
+        );
+    }
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct IntoPost {
+    tags: String,
+    parent: String,
+}
+
+#[test]
+fn into_picker_posts_nothing_of_its_own() {
+    let values: Vec<String> = ["done", "hpc"].map(String::from).to_vec();
+    let tags = options(&values, &["done"]);
+    let parents: Vec<String> = ["Operations", "Runbook"].map(String::from).to_vec();
+    let radios = options(&parents, &["Runbook"]);
+    let page = doc(html! {
+        form method="post" action="/items/new" {
+            input type="text" name="tags" value="done";
+            (layout::picker("tags", &tags, true, PickKind::Into))
+            select name="parent" { option value="" { "none" } option value="Runbook" selected { "Runbook" } }
+            (layout::picker("parent", &radios, false, PickKind::Into))
+        }
+    });
+    for block in page.select("[data-pick]").iter() {
+        assert!(block.is("[hidden]"), "hidden until a script shows it");
+        assert!(
+            block
+                .select("input[type=checkbox], input[type=radio]")
+                .iter()
+                .all(|b| b.attr("name").is_none())
+        );
+        assert!(
+            block
+                .select("input[type=hidden], input[type=text]")
+                .is_empty()
+        );
+    }
+    assert_eq!(page.select("[data-pick='tags']").length(), 1);
+    assert_eq!(page.select("[data-pick='parent']").length(), 1);
+    let body = posted(&page.select("form"));
+    let parsed: IntoPost =
+        serde_html_form::from_str(&body).unwrap_or_else(|error| panic!("{error}: {body}"));
+    assert_eq!(
+        (parsed.tags.as_str(), parsed.parent.as_str()),
+        ("done", "Runbook")
+    );
+    assert_eq!(
+        names(&page.select("form input, form select")),
+        ["tags", "parent"]
+    );
+}
+
+#[test]
+fn toast_is_a_polite_status_present_and_empty() {
+    let empty = doc(layout::toast(html! {}, None));
+    let toast = empty.select("div[data-toast][role=status][aria-live=polite]");
+    assert_eq!(toast.length(), 1);
+    assert_eq!(toast.text().trim(), "");
+    assert!(
+        toast.children().is_empty(),
+        "no markup inside an empty toast"
+    );
+    let full = doc(layout::toast(
+        html! { "Moved" },
+        Some(html! { form method="post" action="/undo" { button { "Undo" } } }),
+    ));
+    let toast = full.select("div[data-toast][role=status]");
+    assert!(toast.text().contains("Moved"));
+    assert!(toast.select("form[action='/undo'] button").exists());
+}
+
+#[test]
+fn button_row_keeps_the_order_with_the_primary_first() {
+    let page = doc(layout::button_row(vec![
+        html! { button.btn type="submit" { "Save" } },
+        html! { a.btn.secondary href="/back" { "Cancel" } },
+        html! { button.btn.danger type="button" { "Delete" } },
+    ]));
+    let row = page.select("div.button-row");
+    assert_eq!(row.length(), 1);
+    let kids: Vec<_> = row
+        .children()
+        .iter()
+        .map(|node| node.text().to_string())
+        .collect();
+    assert_eq!(kids, ["Save", "Cancel", "Delete"]);
+    let first = row.children().first();
+    assert!(
+        first.is(".btn:not(.secondary):not(.quiet):not(.danger)"),
+        "the primary button comes first"
+    );
+}
+
+#[test]
+fn a_pop_over_that_holds_a_form_is_protected_while_open() {
+    let user = user();
+    let with_form = doc(layout::pop(
+        html! { "Due" },
+        html! { form method="post" action="/items/x/due" { (layout::csrf_field(&user)) button { "Save" } } },
+        false,
+    ));
+    assert!(
+        with_form
+            .select("details.pop[data-pop][data-protect-open]")
+            .exists()
+    );
+    assert!(!with_form.select("details.pop").is("[open]"));
+    let plain = doc(layout::pop(html! { "Info" }, html! { p { "text" } }, true));
+    assert!(plain.select("details.pop[data-pop]").exists());
+    assert!(!plain.select("details.pop").is("[data-protect-open]"));
+    assert!(
+        plain.select("details.pop").is("[open]"),
+        "a refused form draws its panel open"
+    );
+}
+
+fn assets_dir() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")
+}
+
+const STYLESHEETS: [&str; 11] = [
+    "base",
+    "board",
+    "item",
+    "stages",
+    "tree",
+    "items",
+    "pages",
+    "workflows",
+    "labels",
+    "editor",
+    "syntax",
+];
+
+fn strip_comments(css: &str) -> String {
+    let mut out = String::new();
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        rest = match rest[start..].find("*/") {
+            Some(end) => &rest[start + end + 2..],
+            None => "",
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The text outside every `@media` block, and each block as (condition, body).
+fn split_media(css: &str) -> (String, Vec<(String, String)>) {
+    let css = strip_comments(css);
+    let (mut compact, mut queries) = (String::new(), Vec::new());
+    let mut rest = css.as_str();
+    while let Some(at) = rest.find("@media") {
+        compact.push_str(&rest[..at]);
+        let open = at + rest[at..].find('{').expect("a block follows @media");
+        let condition = rest[at + 6..open]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (mut depth, mut end) = (0, open);
+        for (offset, ch) in rest[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = open + offset;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        queries.push((condition, rest[open + 1..end].to_string()));
+        rest = &rest[end + 1..];
+    }
+    compact.push_str(rest);
+    (compact, queries)
+}
+
+fn read_css(name: &str) -> String {
+    fs::read_to_string(assets_dir().join("css").join(format!("{name}.css"))).unwrap()
+}
+
+/// Queries of v1.2 in files that a later package rewrites (WP-134 `board.css`, WP-135 `item.css`,
+/// WP-138 `tree.css`); each of them takes its lines out of this list.
+const V12_QUERIES: [(&str, &str); 4] = [
+    ("board", "(min-width: 768px)"),
+    ("item", "(max-width: 899px) and (pointer: coarse)"),
+    ("tree", "(max-width: 767.98px)"),
+    ("tree", "(min-width: 768px)"),
+];
+
+/// Pixel widths of v1.2 on a board column, in a file that WP-134 rewrites.
+const V12_PIXEL_WIDTHS: [(&str, &str); 1] = [("board", ".board-columns")];
+
+#[test]
+fn every_media_query_is_one_of_the_three_breakpoints_or_an_environment_feature() {
+    let breakpoints = [
+        "(min-width: 900px)",
+        "(min-width: 1280px)",
+        "(min-width: 1920px)",
+    ];
+    let environment = [
+        "(prefers-color-scheme: dark)",
+        "(pointer: coarse)",
+        "(prefers-reduced-motion: reduce)",
+    ];
+    let normal = |text: &str| text.replace(": ", ":").replace(':', ": ");
+    for name in STYLESHEETS {
+        let (_, queries) = split_media(&read_css(name));
+        for (condition, _) in queries {
+            let condition = normal(&condition);
+            let known = breakpoints.contains(&condition.as_str())
+                || environment.contains(&condition.as_str())
+                || V12_QUERIES
+                    .iter()
+                    .any(|(file, query)| *file == name && normal(query) == condition);
+            assert!(known, "{name}.css: @media {condition}");
+        }
+    }
+}
+
+#[test]
+fn desktop_rules_sit_at_the_end_of_the_file_under_one_comment() {
+    for name in ["base", "items", "workflows"] {
+        let css = read_css(name);
+        let desktop = css.find("/* desktop */");
+        let first_breakpoint = css.find("@media (min-width");
+        if let Some(first) = first_breakpoint {
+            let marker =
+                desktop.unwrap_or_else(|| panic!("{name}.css has no /* desktop */ comment"));
+            assert!(
+                marker < first,
+                "{name}.css: the comment comes before the first breakpoint"
+            );
+            assert!(
+                !css[marker..].contains("@media (prefers-"),
+                "{name}.css: an environment query after the desktop part"
+            );
+            assert!(
+                !css[marker..].contains("@media (pointer"),
+                "{name}.css: an environment query after the desktop part"
+            );
+        }
+    }
+}
+
+#[test]
+fn only_base_css_gives_the_side_column_the_pane_the_prose_and_a_board_column_a_pixel_width() {
+    let subjects = [
+        "[data-side]",
+        ".side",
+        ".pane",
+        ".prose",
+        ".board-column",
+        ".item-columns",
+    ];
+    let properties = [
+        "width",
+        "min-width",
+        "max-width",
+        "flex-basis",
+        "grid-template-columns",
+        "grid-auto-columns",
+    ];
+    for name in STYLESHEETS.iter().filter(|name| **name != "base") {
+        let css = read_css(name);
+        let (compact, queries) = split_media(&css);
+        let mut bodies = vec![compact];
+        bodies.extend(queries.into_iter().map(|(_, body)| body));
+        for text in bodies {
+            for rule in text.split('}') {
+                let Some((selector, declarations)) = rule.split_once('{') else {
+                    continue;
+                };
+                if !subjects.iter().any(|subject| selector.contains(subject)) {
+                    continue;
+                }
+                if V12_PIXEL_WIDTHS
+                    .iter()
+                    .any(|(file, tolerated)| file == name && selector.contains(tolerated))
+                {
+                    continue;
+                }
+                for declaration in declarations.split(';') {
+                    let Some((property, value)) = declaration.split_once(':') else {
+                        continue;
+                    };
+                    assert!(
+                        !(properties.contains(&property.trim()) && value.contains("px")),
+                        "{name}.css: {} {{ {} }}",
+                        selector.trim(),
+                        declaration.trim()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn base_css_names_the_tokens_of_the_contract() {
+    let css = strip_comments(&read_css("base"));
+    let (compact, queries) = split_media(&css);
+    let at = |breakpoint: &str| {
+        queries
+            .iter()
+            .filter(|(condition, _)| {
+                condition.replace(' ', "") == format!("(min-width:{breakpoint}px)")
+            })
+            .map(|(_, body)| body.as_str())
+            .collect::<String>()
+    };
+    let dark = queries
+        .iter()
+        .find(|(condition, _)| condition.contains("prefers-color-scheme"))
+        .map(|(_, body)| body.as_str())
+        .unwrap();
+    for token in [
+        "--s1: 4px",
+        "--s2: 8px",
+        "--s3: 12px",
+        "--s4: 16px",
+        "--s5: 24px",
+        "--s6: 32px",
+    ] {
+        assert!(compact.contains(token), "{token}");
+    }
+    for token in [
+        "--gutter: 16px",
+        "--header-h: 52px",
+        "--control-h: 32px",
+        "--measure: 76ch",
+        "--side: 300px",
+        "--col-min: 264px",
+        "--col-max: 380px",
+        "--hover: #eef1f6",
+        "--selected: #e3ecfb",
+        "--shadow: 0 6px 24px rgb(0 0 0 / .14)",
+    ] {
+        assert!(compact.contains(token), "{token}");
+    }
+    for token in [
+        "--hover: #232831",
+        "--selected: #1f2e48",
+        "--shadow: 0 6px 24px rgb(0 0 0 / .5)",
+    ] {
+        assert!(dark.contains(token), "{token}");
+    }
+    assert!(at("900").contains("--gutter: 24px"));
+    assert!(at("1280").contains("--gutter: 32px") && at("1280").contains("--side: 340px"));
+    assert!(at("1920").contains("--side: 360px"));
+    assert!(
+        compact.contains("--target: 24px")
+            && queries
+                .iter()
+                .any(|(c, b)| c.contains("pointer: coarse") && b.contains("--control-h: 44px"))
+    );
+    for old in ["--prose", "--pane", "--board-col"] {
+        assert!(!css.contains(old), "{old} is not a token of the contract");
+    }
+    assert!(compact.contains("font: 15px/1.5"));
+}
+
+/// Contrast of two `#rrggbb` colours (WCAG 2).
+fn contrast(a: &str, b: &str) -> f64 {
+    let luminance = |hex: &str| {
+        let channel = |at: usize| {
+            let value = f64::from(u8::from_str_radix(&hex[at..at + 2], 16).unwrap()) / 255.0;
+            if value <= 0.03928 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+    };
+    let (high, low) = (
+        luminance(a).max(luminance(b)),
+        luminance(a).min(luminance(b)),
+    );
+    (high + 0.05) / (low + 0.05)
+}
+
+#[test]
+fn text_on_the_hover_and_selected_tints_reads_at_4_5_to_1_in_both_themes() {
+    let css = strip_comments(&read_css("base"));
+    let (compact, queries) = split_media(&css);
+    let dark = queries
+        .iter()
+        .find(|(c, _)| c.contains("prefers-color-scheme"))
+        .map(|(_, b)| b.clone())
+        .unwrap();
+    let value = |text: &str, token: &str| {
+        let start = text
+            .find(&format!("{token}: #"))
+            .unwrap_or_else(|| panic!("{token}"))
+            + token.len()
+            + 2;
+        text[start..start + 7].to_string()
+    };
+    for (theme, text) in [("light", &compact), ("dark", &dark)] {
+        let fg = value(if theme == "light" { &compact } else { &dark }, "--fg");
+        for tint in ["--hover", "--selected"] {
+            let ratio = contrast(&fg, &value(text, tint));
+            assert!(ratio >= 4.5, "{theme} {tint}: {ratio:.2}");
+        }
+    }
+}
+
+fn compact_part() -> String {
+    STYLESHEETS
+        .iter()
+        .map(|name| {
+            split_media(&read_css(name))
+                .0
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The hash of the rules outside every `@media` block of the stylesheets, in `app.css` order.
+/// WP-131's report gives it and WP-143 checks it again: a package that changes the compact
+/// layout says so and updates this line.
+const COMPACT_HASH: &str = "a57c819c441b398b70770896b6408422f5d427e091d00c8f31991f62fb5ea04e";
+
+#[test]
+fn the_compact_part_of_the_stylesheets_has_the_hash_that_was_reported() {
+    let part = compact_part();
+    assert!(
+        !part.contains("board-width"),
+        "the page cap is gone from the frame"
+    );
+    assert_eq!(Hash::of(part.as_bytes()).to_string(), COMPACT_HASH);
+}
+
+fn script(name: &str) -> String {
+    fs::read_to_string(assets_dir().join("js").join(name)).unwrap()
+}
+
+/// The selectors a script hands to `querySelector`, `querySelectorAll`, `matches` or `closest`.
+fn selectors(source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for call in [
+        "querySelectorAll(",
+        "querySelector(",
+        "matches(",
+        "closest(",
+    ] {
+        let mut rest = source;
+        while let Some(at) = rest.find(call) {
+            rest = &rest[at + call.len()..];
+            let mut chars = rest.chars();
+            if let Some(quote @ ('\'' | '"' | '`')) = chars.next()
+                && let Some(end) = rest[1..].find(quote)
+            {
+                found.push(rest[1..1 + end].to_string());
+            }
+        }
+    }
+    found
+}
+
+/// Whether a selector names a class (a `.` outside brackets, quotes and numbers).
+fn names_a_class(selector: &str) -> bool {
+    let mut depth = 0;
+    let mut chars = selector.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            '.' if depth == 0
+                && chars
+                    .peek()
+                    .is_some_and(|next| next.is_alphabetic() || *next == '_' || *next == '-') =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[test]
+fn the_new_scripts_find_markup_only_by_data_hooks() {
+    for name in ["ui.js", "items.js", "dag.js"] {
+        let source = script(name);
+        for selector in selectors(&source) {
+            assert!(!names_a_class(&selector), "{name}: {selector}");
+        }
+        assert!(
+            !source.contains("classList") && !source.contains("className"),
+            "{name}"
+        );
+    }
+    let ui = script("ui.js");
+    for hook in [
+        "data-pop",
+        "data-pick",
+        "data-pick-search",
+        "data-pick-list",
+        "data-pick-count",
+        "data-toast",
+        "data-cancel",
+    ] {
+        assert!(ui.contains(hook), "ui.js binds {hook}");
+    }
+    assert!(
+        ui.contains("noted:refreshed"),
+        "ui.js binds again after a live refresh"
+    );
+    assert!(!ui.starts_with("/* Stub"));
+    assert!(
+        !ui.contains("style.") && !ui.contains("setAttribute('style'"),
+        "no inline style from a script"
+    );
+}
+
+#[test]
+fn the_selector_scanner_finds_classes() {
+    assert!(names_a_class("a.btn"));
+    assert!(names_a_class(".pick"));
+    assert!(!names_a_class("[data-pick] > label"));
+    assert!(!names_a_class("a[href='x.y']"));
+    assert_eq!(
+        selectors("a.querySelector('[data-x] .y'); b.closest(\"a\")"),
+        ["[data-x] .y", "a"]
+    );
+}
+
+#[test]
+#[ignore = "needs Node (`node --check`); the report shows the run"]
+fn every_script_passes_node_check() {
+    for name in [
+        "core.js",
+        "ui.js",
+        "board.js",
+        "item.js",
+        "items.js",
+        "dag.js",
+        "editor-glue.js",
+    ] {
+        let status = std::process::Command::new("node")
+            .arg("--check")
+            .arg(assets_dir().join("js").join(name))
+            .status()
+            .unwrap();
+        assert!(status.success(), "{name}");
+    }
+}
+
+fn texts(selection: &Selection<'_>) -> Vec<String> {
+    selection
+        .iter()
+        .map(|node| node.text().trim().to_string())
+        .collect()
+}
+
+fn hrefs(selection: &Selection<'_>) -> Vec<String> {
+    selection
+        .iter()
+        .filter_map(|node| node.attr("href").map(|h| h.to_string()))
+        .collect()
+}
+
+/// The shell of one signed-in page: header, search, user pop-over, compact bars.
+fn assert_shell(page: &Document, label: &str, section: &str, remote: bool) {
+    let mut entries = vec!["Board", "Items", "Workflows", "Labels"];
+    let mut targets = vec!["/board", "/items", "/workflows", "/labels"];
+    if remote {
+        entries.push("Sync");
+        targets.push("/sync");
+    }
+    let nav = page.select("header nav.desktop-nav a");
+    assert_eq!(texts(&nav), entries, "{label}");
+    assert_eq!(hrefs(&nav), targets, "{label}");
+    let marked = page.select("header nav.desktop-nav a[aria-current=page]");
+    assert_eq!(
+        (marked.length(), marked.attr("href").as_deref()),
+        (1, Some(section)),
+        "{label}"
+    );
+    let search = page.select("header form[role=search]");
+    assert_eq!(search.length(), 1, "{label}");
+    assert_eq!(search.attr("method").as_deref(), Some("get"), "{label}");
+    assert_eq!(search.attr("action").as_deref(), Some("/items"), "{label}");
+    assert_eq!(
+        names(&search.select("input, select, textarea, button[name]")),
+        ["q"],
+        "{label}: the one field"
+    );
+    assert!(
+        search
+            .select("input[name=q][type=search][aria-label]")
+            .exists(),
+        "{label}"
+    );
+    let new_item = page.select("header .desktop-actions a[href='/items/new']");
+    assert_eq!(new_item.text().trim(), "New item", "{label}");
+    let pop = page.select("header .user-pop details[data-pop]");
+    assert_eq!(pop.length(), 1, "{label}");
+    assert!(
+        pop.select("summary").text().contains("sample") || pop.select("summary .account").exists(),
+        "{label}"
+    );
+    let logout = pop.select("div.pop-panel form[method=post][action='/logout']");
+    assert_eq!(logout.length(), 1, "{label}");
+    assert!(logout.select("input[name=csrf]").exists(), "{label}");
+    let more = page.select("header details.more nav");
+    let mut more_entries = vec!["Workflows", "Labels"];
+    if remote {
+        more_entries.push("Sync");
+    }
+    assert_eq!(texts(&more.select("a")), more_entries, "{label}");
+    assert!(
+        more.select("form[method=post][action='/logout'] button")
+            .exists(),
+        "{label}"
+    );
+    let bar = page.select("nav.tab-bar a");
+    assert_eq!(texts(&bar), ["Board", "Items", "New"], "{label}");
+    assert_eq!(hrefs(&bar), ["/board", "/items", "/items/new"], "{label}");
+    for name in ["Todos", "Tree", "Search"] {
+        for scope in ["header nav a", "nav.tab-bar a", "header details.more a"] {
+            assert!(
+                !texts(&page.select(scope)).iter().any(|text| text == name),
+                "{label}: an entry named {name}"
+            );
+        }
+    }
+    let reachable = hrefs(&page.select("header a, nav.tab-bar a"));
+    for destination in targets.iter().chain(&["/items/new"]) {
+        assert!(
+            reachable.iter().any(|href| href == destination),
+            "{label}: {destination} is one click away"
+        );
+    }
+    assert!(page.select("main.page-content").exists(), "{label}");
+    assert!(
+        !page.select("main.board-width").exists(),
+        "{label}: the 1280 px page cap is gone"
+    );
+}
+
+#[tokio::test]
+async fn every_signed_in_page_has_the_header_and_the_bars() {
+    let browser = Browser::new().await;
+    // `GET /items` is an adapter that redirects to `/tree` until WP-138; the page it shows marks Items.
+    for (path, section) in [
+        ("/board", "/board"),
+        ("/tree", "/items"),
+        ("/todos", "/items"),
+        ("/search", "/items"),
+        ("/workflows", "/workflows"),
+        ("/labels", "/labels"),
+        ("/items/new", "/items/new"),
+    ] {
+        let page = browser.get(path).await;
+        if section == "/items/new" {
+            // "New item" is not part of the navigation: no entry of it is marked.
+            assert!(
+                !page
+                    .select("header nav.desktop-nav a[aria-current=page]")
+                    .exists(),
+                "{path}"
+            );
+            assert_eq!(
+                page.select("header .desktop-actions a[aria-current=page]")
+                    .attr("href")
+                    .as_deref(),
+                Some("/items/new")
+            );
+            continue;
+        }
+        assert_shell(&page, path, section, false);
+    }
+    let user = user();
+    for (tab, section) in [(Tab::Sync, "/sync"), (Tab::Items, "/items")] {
+        let frame = Layout {
+            title: "Page",
+            tab: Some(tab),
+            user: Some(&user),
+            store: Dashboard {
+                name: "Sample".into(),
+                has_remote: true,
+            },
+            editor: false,
+        };
+        let page = Document::from(layout::page(&frame, html! {}).into_string());
+        assert_shell(&page, section, section, true);
+    }
+}
+
+#[test]
+fn the_sign_in_page_has_no_navigation() {
+    let frame = Layout {
+        title: "Sign in",
+        tab: None,
+        user: None,
+        store: Dashboard {
+            name: "Sample".into(),
+            has_remote: false,
+        },
+        editor: false,
+    };
+    let page = Document::from(layout::page(&frame, html! {}).into_string());
+    assert!(!page.select("nav, details, form[role=search]").exists());
+}

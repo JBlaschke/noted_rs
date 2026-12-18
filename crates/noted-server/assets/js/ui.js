@@ -80,7 +80,13 @@
     const box = elementOf(event.target);
     const pick = box?.closest('[data-pick]');
     if (!pick || !box.matches('input[type=checkbox], input[type=radio]')) return;
-    if (!box.hasAttribute('name')) commitPick(pick);
+    if (box.hasAttribute('name')) return;
+    if (box.type === 'radio') {
+      for (const other of pick.querySelectorAll('[data-pick-list] input[type=radio]')) {
+        if (other !== box) other.checked = false;
+      }
+    }
+    commitPick(pick);
   });
 
   document.addEventListener('keydown', event => {

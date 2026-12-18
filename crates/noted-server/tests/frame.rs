@@ -198,6 +198,31 @@ async fn signed_in_frame_has_labels_and_orders_stylesheets() {
             !doc.select("script[src='/static/editor-glue.js'], .tab-bar a[href='/labels']")
                 .exists()
         );
+        let search = doc.select("header form[role=search][method=get][action='/items']");
+        assert_eq!(search.length(), 1, "{path}");
+        assert_eq!(search.select("[name]").length(), 1, "{path}");
+        assert!(search.select("input[type=search][name=q]").exists());
+        assert_eq!(
+            doc.select("header .desktop-actions a[href='/items/new']")
+                .text()
+                .trim(),
+            "New item",
+            "{path}"
+        );
+        let account = doc.select("header .user-pop details[data-pop]");
+        assert!(
+            account
+                .select("form[method=post][action='/logout'] input[name=csrf]")
+                .exists(),
+            "{path}"
+        );
+        assert!(
+            !doc.select(
+                "header a[href='/todos'], header a[href='/search'], header a[href='/tree']"
+            )
+            .exists(),
+            "{path}"
+        );
     }
     let tree = browser.get("/tree").await;
     assert!(tree.select("a.label[href='/labels/maintenance']").exists());
