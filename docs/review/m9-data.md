@@ -148,3 +148,76 @@ Severity: **High** loses or silently changes stored data, or breaks the sync pro
   `needs`, `"""`, `'''` and a backslash. A note with a line break needs one of these in TOML,
   because a bare CR or LF is not allowed in a one-line string and every escape uses `\`, so
   the pre-filter misses no schema 2 item.
+
+## Area 2: merge laws and the stage lock on schema 2
+
+No finding. What was tried:
+
+- **Cycles that a merge makes** (`e7_merge_lock.py`, `e7.log`; a copy of `store-v12` with T5
+  given three stages A, B, C without needs, a server and a clone). (a) The laptop adds
+  "A needs B" and the server adds "B needs A": the sync merges both needs with no conflict and
+  nothing parked, the stores converge byte for byte, and `doctor` reports `stage cycle:
+  aaaaaa, bbbbbb` (§7.3 table row "Each side adds one edge of a cycle"). (b) The laptop starts
+  C and the server gives C a need on A: the result keeps C `in_progress` with the need, and
+  `doctor` reports `stage cccccc started while waiting` (D21: shown as it is, no refusal).
+  After the merge, the lock holds: `todo set X cccccc done` answers `stage Gamma waits for
+  Alpha`, `todo set X aaaaaa in_progress` answers `stage Alpha waits for Beta`, and
+  `todo needs X bbbbbb` (remove the need, which every op allows) breaks the cycle and
+  removes that diagnostic. (c) A workflow cycle that only the merge makes (the laptop has
+  Extra needing mail, the server has okta needing Extra) takes the remote bytes and parks the
+  local ones, so the merged workflow is valid (§4.4, §7.3 "Workflow"). (d) A parent cycle that
+  only the merge makes (T4 under T5 on one side, T5 under T4 on the other): both items are
+  listed by `doctor` as `parent cycle` and shown under Lost and found. T4's page names T5 only
+  in its activity and in the form's options, never as a tracker link (§4.3 "members of a
+  parent cycle do not link to each other", D38).
+- **Whole-file saves** (`e8_whole_file.py`, `e8.log`; `noted edit` with a scripted `VISUAL`).
+  Adding a need that closes a cycle and starting the stage in the same save is refused
+  (`stage Request Okta PAM OPA waits for …`), nothing is written, and the draft is offered
+  again. Ticking a prerequisite and starting its dependent in one save is allowed (the lock
+  compares the stages before and after). Starting `mail` while `slurm` is open is refused. A tag
+  change by hand writes the item and one `labels` event (`added ["urgent-x"], removed
+  ["todo"]`). A tag reorder that keeps the set writes only the item, with no event.
+- **Page forms** (`e12_forms_lock.py`, `e12.log`). `POST /items/{id}/stages/{sid}` to start or
+  finish a waiting stage answers 422 `waits for …`. `POST /items/{id}/stages` with `needs`
+  closing a cycle answers 422 with the witness, and a self need or an unknown need also answer
+  422. In all of these the exact path set written is empty. `advance` starts only a stage that
+  does not wait, and on T3 (the only next stage waits) it answers 422. A started stage that
+  waits may be set back to `not_started` (D29). Cancel and reopen leave the stages as they
+  are. The item form with changed tags writes one `labels` event. With the same set
+  reordered, it writes the item without an event (the known "unchanged save rewrites" issue,
+  below). The labels form writes one event.
+- **No path around `ops`** (read). The stage lock and the `labels` event live only in
+  `prepare_with_reader` (`crates/noted-core/src/ops.rs:319–391`). Every item-writing op reaches
+  it, `move_card` (`ops/board.rs`), `board_init` and the label bulk ops (`ops/labels.rs`)
+  included. The TUI, the pages and the CLI have no store write of their own (`grep` for
+  `apply_batch`, `Store::write` and `write_doc` outside `noted-core` finds none). The raw
+  writers are the sync PUT, the pull and `restore_conflict`, which install bytes and, as §4.3
+  and §7.3 say, check neither the lock nor the events.
+- **Labels event bookkeeping** (read, `ops.rs:338–354`). The "before" set filters stored tags
+  through `is_tag`, and stored duplicates fold into a set, so a hand-made `["a", "a"]`
+  normalized to `["a"]` gives no event. An invalid stored tag stays invalid after `normalize`
+  and is refused by validation, as in v1.1 (first class). There is no spurious event.
+
+## Area 3: bulk ops and board moves against interleaved writers
+
+No finding. What was tried (each with three rounds):
+
+- **`label rename` and `board init` against concurrent creates** (`e9_bulk_interleave.py`,
+  `e9.log`; a copy of `store-basic`, three writers each adding 12 todos). Every item that
+  existed when the bulk op's batch committed (by journal `seq`) was changed by it, and every
+  item created afterwards was left alone. All 36 adds per round succeeded. `board init`
+  raised the store and printed the schema notice. Times were 0.7–2.1 s.
+- **`label rename` against concurrent tag toggles on the items it covers**
+  (`e13_bulk_vs_edits.py` (a), `e13.log`; a copy of `store-v12`, `old` defined, 12 carriers,
+  three writers alternating `label remove`/`label add old`). The rename succeeded every round,
+  and `noted.toml` holds `[labels.new]` and no `[labels.old]`. Every item that still carries
+  `old` at the end was last written after the rename's batch. No item has two rename events.
+- **Concurrent `board mv`** (`e10_moves.py`, `e10.log`). Ten moves into `doing` at once, half
+  with `--top`, while a writer moves three of the cards in the tree. All ten succeeded. Each
+  card has exactly one column label and one `labels` event, and the ten ranks are distinct.
+- **`board mv` against a column that comes and goes** (`e13_bulk_vs_edits.py` (b)). Eight moves
+  ran while a writer alternately removed and restored `doing`. Every refusal was `doing is not
+  a column`, every card reported as moved is in `doing`, and no card ended with two column
+  labels.
+- The refusal on exhausted plans (`MAX_PLAN_ATTEMPTS` = 5) did not occur under this load.
+  It was read, not provoked (`ops/labels.rs`, `ops/board.rs` `retry_plan`).
