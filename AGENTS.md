@@ -226,7 +226,7 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
   reason and the invariant that now holds; every environment you skipped; measured times
   beside the spike's where your WP asks for a time; and, for a page, that Safari and Firefox
   were not run (Q13 is the owner's check).
-* **M10 (WP-131 … WP-143).** `docs/PLAN.md` M10 has the milestone's rules, `docs/work/ui-rework-1.md`
+* **M10 (WP-131 … WP-143, and WP-145 … WP-148).** `docs/PLAN.md` M10 has the milestone's rules, `docs/work/ui-rework-1.md`
   the design, and the contract is D39–D42 and the parts of `DESIGN.md` marked "v1.3" or
   "**Changed (v1.3)**". For these WPs this bullet replaces "M9", "Frozen declarations", "Look at
   it (M9)" and "Report (M9)"; "Stubs and adapters", "Dependencies and builds", "Stored data and
@@ -247,6 +247,21 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
     `Cargo.toml`, `Cargo.lock`, route and `data-` hook stays frozen, and so do `js/core.js` and
     `window.noted`. WP-131 and WP-132 make the declarations (the first commit of WP-131 says what
     it freezes); a WP that finds one wrong stops and reports it.
+  * **Resources and files (WP-145 … WP-148).** The one feature that lifts four rules of this
+    bullet, and only as `DESIGN.md` §3 "Changed (v1.3): what D43 to D45 lift" lists, item by
+    item: (WP-145) `ops::edit_resource` and `ResourcePatch`; (WP-146) `Resource::file`,
+    `Item::needs_schema_2` and the classifier of `store::required_schema`, the merge of `file`,
+    the blobs that a push collects, `ops/files.rs` (`seal_file`, `import_file`, `attach_file`,
+    `clean_file_name`, `media_type_for`, `StoredFile`) and three constants of `limits`;
+    (WP-135, WP-147) the routes `POST /items/{id}/resources/{rid}`, `…/delete` and
+    `POST /items/{id}/files`, `pages/files.rs`, `auth::CsrfMultipart`, the hooks `data-file` and
+    `data-upload`, and `axum`'s feature `multipart` (it adds `multer` to `Cargo.lock`); (WP-140,
+    WP-148) `OpRequest::{EditResource, AttachFile}`, `Job::{AttachFile, OpenFile}`,
+    `Effect::OpenFile`, the keys of §9 "Resources", `noted attach` and `noted unlink`. The
+    lines that WP-135 and WP-147 add to `app.rs` and `lib.rs` are in PLAN.md M10 "Resources and
+    files". No fixture changes: a test that needs a file resource makes it with
+    `ops::attach_file` on a copy of `store-v12` or `store-basic`. A package that finds that it
+    needs more than the list stops and reports it; every other rule below holds.
   * **What stays.** A stale save keeps the typed text (409 and 422 draw the form again with
     `data-unsaved`); every write carries the version its author saw (an item's `hash` for every
     value that is edited, each pop-over its own form; for a create that the path is absent; the
@@ -258,7 +273,9 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
     or style, no request to another origin); no new dependency, no Node in a Cargo build, the
     CodeMirror bundle is not rebuilt; scripts find markup only by `data-` hooks; Vim is on by
     default for fine pointers; keys are routed as §9 says; formats, schema 2 and sync are
-    untouched, and `DESIGN.md` §4.7 and "Vim and input" of §10.3 are not edited.
+    untouched, and `DESIGN.md` §4.7 and "Vim and input" of §10.3 are not edited. The bullet
+    "Resources and files" above is the only exception to "none is added" (ops), "no new
+    dependency", "formats are untouched" and "§4.7 is not edited".
   * **Shared files and tests.** A WP changes a file it does not own only where its entry says
     "the lines that …". Behaviour changes only as §11 "Changed (v1.3)" says, and a changed
     assertion is replaced by one that checks what the contract now says; the report names the old
