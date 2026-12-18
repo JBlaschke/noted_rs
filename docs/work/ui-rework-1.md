@@ -326,7 +326,10 @@ the list answers at once.
   Search). *Kind* (note, todo), *State* (open, active, blocked, done, cancelled, all; a state
   leaves out notes), *Label* (a picker, several allowed, all must match), *Due* (overdue, this
   week, has a date, none), *Sort* (tree, best match, due, updated, title). Chips under the bar show
-  what is on, each with ✕; "Clear all" resets.
+  what is on, each with ✕; "Clear all" resets. **There is no Workflow control** in the bar:
+  `workflow` is a filter of the address (the old `/todos?workflow=`, a link, the TUI's
+  `workflow:SLUG`). It shows as a chip "Workflow: NAME ✕" with a hidden field in the form, so
+  that the other filters keep it (`DESIGN.md` §10.2 "Items"). The Board's bar has a workflow picker.
 * **Presets** are links that set the same fields: *All*, *Open todos* (`kind=todo`, `state=open`,
   `sort=due`: today's Todos), *Blocked*, *Overdue*, *Done*. "Todos" as a page is gone.
 * **The list:** with `sort=tree` (the default) it is the collapsible tree. A filter shows the
@@ -424,6 +427,7 @@ The list `/workflows` gets the table component (name, slug, stages, todos using 
 ```
 Workflows / New user account                                      ● unsaved    [Save] [Cancel]
 Name [New user account                ]    Slug onboarding    Used by 2 todos
+Description [Everything a new person needs in their first week              ]
 ┌ Stages (list) ─────────────────────────────────┐ ┌ Graph (live) ─────────────────────────────────┐
 │ ┌ 1 ──────────────────────────────────────────┐│ │                                               │
 │ │ Name [Request Okta PAM OPA     ] [↑][↓][✕]  ││ │  ┌───────────┐     ┌────────────┐   ┌──────┐ │
@@ -440,6 +444,11 @@ Name [New user account                ]    Slug onboarding    Used by 2 todos
 │ [+ Add stage]                                   │
 └─────────────────────────────────────────────────┘
 ```
+
+**The workflow's own description** is a field of the same form (`description`, v1.2's text area,
+kept, with no editor and no live preview) under the name. It is saved by the same Save, under the
+same `hash`, and it follows the form's byte rule for descriptions (`escaped_text`), like every
+stage description.
 
 **Width.** Two columns at 1280 px and up: the stage list takes 45 % and the graph column 55 %,
 sticky and as tall as the window (list scrolls, graph stays). At 900–1279 px the graph sits above
@@ -693,6 +702,11 @@ six helper functions. The Rust tests stay green throughout; the opt-in run is re
 ## 7. Order of work and size
 
 Sizes are agent hours of one worker (reading, building, looking, the gates), not elapsed time.
+The owner sees **batches**; the plan and the contract name the same work as **waves**:
+batch 1 = waves 1 and 2 (WP-131 and WP-132, then WP-133 to WP-136), batch 2 = wave 3 (WP-137 to
+WP-140), batch 3 = wave 4 (WP-141 to WP-143). `docs/PLAN.md` M10 has the table and the order, and
+`DESIGN.md` §11 "Changed (v1.3)" names each package's tests by its wave; where they differ from
+this file, they win.
 
 | Batch | You see | Packages (hours) |
 |---|---|---|

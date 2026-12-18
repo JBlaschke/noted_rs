@@ -1892,7 +1892,11 @@ frame of every signed-in page; scripts in the signed-in origin) · wave 1 · Aft
     form (`GET /items?q=`), the user pop-over with Sign out; the compact frame is v1.2's: More
     (Workflows, Labels, Sync, Sign out) in the header and the bottom bar Board, Items, New. The
     1280 px cap goes. The breadcrumb's "Tree" is "Items" (`/items`), and the pages of Tree,
-    Todos and Search (still pages until WP-138) mark Items.
+    Todos and Search (still pages until WP-138) mark Items. **Until WP-138 `GET /items` is the
+    adapter above and uses nothing of its query:** the search form's `q` and every link to
+    `/items?root=…` land on the Tree and the `q` and `root` are dropped, so no test of waves 1 and
+    2 asserts what `/items` shows for them; each asserts the `href` or `Location` that its page
+    writes (`DESIGN.md` §11 "Changed (v1.3)", WP-131).
   * **Helpers in `layout.rs`:** `pop`, `picker` (with its `was` field), `toast`,
     `side_row`, `button_row`, so that later pages write no markup of their own for these.
   * **`ui.js`:** `data-pop` (one open at a time, Esc and outside click close, focus returns to
@@ -2000,7 +2004,9 @@ After: WP-131
   Due and Parent as pop-overs, **each its own native form with the item `hash`** (a 409 draws
   the page with that panel open and `data-unsaved`); Delete in the `⋯` pop-over (its redirect
   and the links of `item.rs` that name `/tree` go to `/items`, `DESIGN.md` §10.2 "Links the
-  server writes"); "Open in Items"; the stage options as a grid; the changed-elsewhere notice as a toast. The picker for
+  server writes"); "Open in Items" (`/items?root=ID`; until WP-138 `/items` is WP-131's adapter and
+  uses nothing of its query, so `root` is dropped there, and WP-135's tests assert the `href` of
+  that link and the `Location` of the delete redirect, never the page behind them); the stage options as a grid; the changed-elsewhere notice as a toast. The picker for
   labels posts to `POST /items/{id}/labels` with `label` and `was` (D41); the old fields
   still work. The page renders its body with the one renderer the editor's preview uses (UI3-3:
   a NUL in the body shows as the preview shows it).

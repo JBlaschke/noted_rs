@@ -5949,7 +5949,12 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
     todos, Blocked, Overdue, Done: `ItemFilter::preset`), chips for what is set, each with ✕,
     and "Clear all". It is a `GET /items` form (`data-filter`) with an "Apply" button without a
     script; with a script it applies 250 ms after the last change, and the list is replaced
-    (the live region `data-live="items"`, `data-items`).
+    (the live region `data-live="items"`, `data-items`). **There is no Workflow control:**
+    `workflow` is a filter of the address only (the redirect of `/todos?workflow=W`, a link, the
+    TUI's `workflow:SLUG`), drawn as the chip "Workflow: NAME ✕" while it is set (the slug as
+    written when no workflow has it, and then the list is empty). The chip holds a hidden field
+    `workflow` in the form, so that changing another filter keeps it; its ✕ is a link to the same
+    query without it, and "Clear all" drops it too.
   * **The list.** The rows of `Index::items(filter, today, MAX_ITEM_ROWS)`. Under `sort=tree`:
     the tree with fold markers (`data-tree-node`, kept, folds remembered in `localStorage` as
     in v1.1) and, for a filter, the matches with their ancestors (muted) and the branches that
@@ -7583,7 +7588,9 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
   * `GET /items` draws `Index::items` of the filter in the query: the rows of the old Tree for
     no filter, the rows of the old Todos for each view and sort, the hits of the old Search for
     `q` with `sort=best`; the chips, the presets and "Clear all" carry the filter and no other
-    key; an unknown value is dropped and the page is drawn;
+    key; `workflow` has a chip with a hidden field and no control (a request with
+    `workflow=simple&kind=todo` draws the chip, and its ✕ links to the query that keeps
+    `kind=todo` and has no `workflow`); an unknown value is dropped and the page is drawn;
   * `/tree` → `/items`, `/tree/ID` → `/items?root=ID`, `/todos?view=blocked&tag=hpc&workflow=simple&sort=updated`
     → `/items?kind=todo&state=blocked&label=hpc&workflow=simple&sort=updated`, `/todos` →
     `/items?kind=todo&state=open&sort=due`, `/search?q=slurm` → `/items?q=slurm&sort=best`, each
@@ -7704,7 +7711,10 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     `search.rs` (lines 124 and 218) `nav a[href='/search'][aria-current='page']` becomes
     `nav a[href='/items'][aria-current='page']`, the frame forcing it; every other assertion of
     those cases stays. `server_security.rs` lists the three new routes. The pure move of
-    `item.rs` and `tree_items.rs` changes no assertion.
+    `item.rs` and `tree_items.rs` changes no assertion. The adapter uses nothing of its query, so
+    the frame's search `q` and the item page's "Open in Items" (`root`) have no effect before
+    WP-138, and **no test of waves 1 and 2 asserts what `/items` shows for a `q` or a `root`**:
+    each asserts the `href` or `Location` its page writes, and WP-138 asserts the page.
   * WP-133, wave 2: none (the tracker's classes stay); a test that reads the old polyline's `d`
     attribute, if the search finds one, changes in this package to read the path's end points.
   * WP-134, wave 2: `board.rs` `columns_round_trip_and_refusals` keeps its posts and gains the
