@@ -4900,7 +4900,8 @@ rows. It is a pure function of `Shared::size`, so a test sets any size.
 **Items (v1.3, D40).** `1` and `/` show the items; it replaces the Tree, Todos and Search views.
 
 * **State.** `ItemsState` holds the `ItemFilter` (§5.4), the text of the filter line, the
-  folded branches (a set of ids, kept for the run), the selection by id, the preview's scroll
+  expanded branches (a set of ids, kept for the run; a branch starts folded, as the Tree's did,
+  and the ancestors of the selection are expanded), the selection by id, the preview's scroll
   and the focus (`Filter`, `List`, `Preview`). Every draw takes its rows from
   `Shared::index.items(&filter, today, MAX_ITEM_ROWS)` with `today` the date of `Shared::now` in
   `Shared::zone`; the view builds no rows of its own and decides nothing about a filter. The
