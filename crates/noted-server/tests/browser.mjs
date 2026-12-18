@@ -1951,19 +1951,28 @@ async function staleDiagnostic(a, b, id) {
   return `A sent ${j(posts)} and made ${gets} refresh read(s); aria-checked A ${j(await ticked(a, id))}, B ${j(await ticked(b, id))}; focus in A on ${active}; A says ${j(await messageText(a))}; B shows a comparison: ${await b.js(`!!${comparison}`)}`;
 }
 
-// Tab B writes the quick checkbox twice, awaiting each (its page shows each value), so that the stored value is `before` again.
-// The item's times are whole seconds: two writes in the second of the one before them store the same bytes, and then A's version
-// would not be stale. B therefore writes its pair again until the version its page shows is not A's (`versionOf(t)` reads it from
-// a form that follows a refresh); if no pair gets there, the scenario cannot be built and the check says so.
-async function secondWriterRestores(b, id, before, aVersion, versionOf) {
-  for (let pair = 1; pair <= 10; ++pair) {
-    await tick(b, id);
-    await eventually(async () => (await ticked(b, id)) !== before, 'tab B shows its first tick (its write is stored)');
-    await tick(b, id);
-    await eventually(async () => (await ticked(b, id)) === before, 'tab B shows its second tick, the value of `before` again (its write is stored)');
-    if ((await versionOf(b)) !== aVersion) return pair;
+// Tab B writes the quick checkbox twice, awaiting each (its page shows each value), so that the stored value is what it was.
+// The item's times are whole seconds: two writes in the second of the one before them store the same bytes, and then the version
+// that tab A shows would not be stale. `leaveVersion` therefore has B write its pair again until the version its page shows is
+// not A's (`versionOf(t)` reads it from a form that follows a refresh); if no pair gets there, the scenario cannot be built and
+// the check says so.
+async function writePair(b, id) {
+  const value = await ticked(b, id);
+  await tick(b, id);
+  await eventually(async () => (await ticked(b, id)) !== value, 'tab B shows its first tick (its write is stored)');
+  await tick(b, id);
+  await eventually(async () => (await ticked(b, id)) === value, 'tab B shows its second tick, the value from before its first (its write is stored)');
+}
+async function leaveVersion(b, id, aVersion, versionOf) {
+  for (let pair = 0; pair < 10; ++pair) {
+    if ((await versionOf(b)) !== aVersion) return;
+    await writePair(b, id);
   }
-  throw Error(`timeout: ten pairs of writes by tab B left the version of the item that tab A shows (${aVersion}): the stored bytes are the same, so A's tick would not be stale`);
+  if ((await versionOf(b)) === aVersion) throw Error(`timeout: ten pairs of writes by tab B left the version of the item that tab A shows (${aVersion}): the stored bytes are the same, so a submission of A's would not be stale`);
+}
+async function secondWriterRestores(b, id, aVersion, versionOf) {
+  await writePair(b, id);
+  await leaveVersion(b, id, aVersion, versionOf);
 }
 
 async function openStageOptions(t, id) {
@@ -2067,6 +2076,7 @@ await check('item.second-refusal.return-focuses-the-original-control.next-submis
   await a.js(`window.__same = 'kept'`);
   await openStageOptions(a, 's20002');
   await choose(a, statusSelect('s20002'), 'Blocked');
+  const aVersion = await revisionOf(a, optionsOf('s20002'));
   const tickedBefore = await ticked(a, 's20001');
   await tick(b, 's20001');
   await eventually(async () => (await ticked(b, 's20001')) !== tickedBefore, 'tab B shows its own tick');
@@ -2080,6 +2090,8 @@ await check('item.second-refusal.return-focuses-the-original-control.next-submis
   const tickedSecond = await ticked(b, 's20001');
   await tick(b, 's20001');
   await eventually(async () => (await ticked(b, 's20001')) !== tickedSecond, 'tab B shows its second tick (its write is stored)');
+  // B has brought the value back to what A's page shows; its stored version must still not be A's (the next submission is refused again).
+  await leaveVersion(b, 's20001', aVersion, t => revisionOf(t, optionsOf('s20002')));
   await a.click(`${comparison}.querySelector('form[data-unsaved] button')`);
   await a.until(`/changed|compare/.test(${q('[data-message]')}.textContent) && !${comparison}.hasAttribute('aria-busy')`, 'the second refusal is shown');
   bad.eq(await a.js(`${qa('[data-comparison]')}.length`), 1, 'one comparison after a second refusal');
@@ -2112,7 +2124,7 @@ for (const keyboard of [true, false]) {
     // B ticks twice, so the stored value is `before` again (under a newer version) when A's stale tick is refused: A's tick asks
     // for the opposite of `before`, and only an Apply that stores it can bring that value back.
     const rule = await a.hold(itemUrl(T1));
-    await secondWriterRestores(b, 's20001', before, sibling, t => revisionOf(t, optionsOf('s20002')));
+    await secondWriterRestores(b, 's20001', sibling, t => revisionOf(t, optionsOf('s20002')));
     const refresh = await a.next(itemUrl(T1));
     assert.equal(await ticked(a, 's20001'), before, 'tab A still shows the old value while its refresh is held');
     await tick(a, 's20001', {keyboard});
@@ -2740,7 +2752,7 @@ await check('item.sibling-draft.after-a-second-writer-and-apply.keeps-its-hash-a
   // stored value is `shown` again and only an Apply that stores A's tick can change it.
   const shown = await ticked(a, 's20001');
   const rule = await a.hold(itemUrl(T1));
-  await secondWriterRestores(b, 's20001', shown, drafts.three, t => revisionOf(t, optionsOf('s20003')));
+  await secondWriterRestores(b, 's20001', drafts.three, t => revisionOf(t, optionsOf('s20003')));
   const refresh = await a.next(itemUrl(T1));
   await tick(a, 's20001');
   await a.until(`!!${comparison}`, 'the stale tick is refused with a comparison');
