@@ -5810,9 +5810,9 @@ as a form post without JavaScript.
       (`killSelection`) as `Backspace` removes it, so a selection over several lines never
       reaches the page's policy; the text that is left is the same as before.
       Not every key that edits is covered: outside Insert mode these still edit, because vim
-      does not bind them or the package does not take them: `Ctrl-H`, `Ctrl-K`, `Ctrl-T`,
-      `⌘-Enter`, `Alt-Backspace`, `⌘-Backspace`, `Alt-Up` and `Alt-Down` (moving lines), and a
-      soft keyboard's Backspace and Delete over a Visual selection, which remove the selection.
+      does not bind them or the package does not take them: `Ctrl-H`, `Ctrl-K`, `Ctrl-T`
+      (not in Visual mode), `⌘-Enter`, `Alt-Backspace`, `Alt-Delete`, `⌘-Backspace`, `Alt-Up`
+      and `Alt-Down` (moving lines), and a soft keyboard's Backspace and Delete over a Visual selection, which remove the selection.
       Known residuals, accepted for this version and left to WP-120: with vim off a bare `Tab`,
       `Shift-Tab` and `Ctrl-W` act on the text as before (`insertTab`, `insertBacktab`,
       `deleteToMark`); in Visual-block mode `c`, `I`, `d` and a cut act on one line only; `r` or
