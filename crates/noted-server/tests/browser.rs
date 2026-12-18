@@ -134,7 +134,7 @@ async fn start(name: &str, dir: tempfile::TempDir, store: Store) -> Running {
 /// prints the count at the end as `NOTE pool notes used`). When they run out, every later cell fails with
 /// "the pool of notes that browser.rs made on csp is used up … raise the note count of that server in browser.rs"; raise this
 /// number when the matrix grows.
-const CSP_NOTES: usize = 640;
+const CSP_NOTES: usize = 800;
 
 /// Every check of `DESIGN.md` §11 "Browser" on copies of `store-v12` and `store-basic`.
 #[tokio::test]

@@ -3921,6 +3921,234 @@ else {
   } finally { await tab?.close(); }
 }
 
+// ================================================================ round 9: half-typed commands, and a composition over a block
+// The decisions these cells assert (DESIGN.md §9 "Keys outside Insert mode" as the orchestrator stated them for round 9):
+//  1. while a command waits for a character (r f F t T in Normal mode; r over a Visual selection) one of Backspace, Delete,
+//     Enter, Ctrl-D, Ctrl-O cancels the command and does nothing else: no edit, nothing pending, the caret where it was;
+//  2. while an operator is pending (d c y > g~, with a count, with a register) a key of the list that is not a motion
+//     cancels the operator and does nothing else; Backspace is h, Ctrl-N is j, Ctrl-P is k;
+//  3. a count alone is not a half-typed command: 3 then Delete is 3x;
+//  4. a composition over a block selection enters Insert mode first, as c does, and a cancelled one leaves no composed text.
+// "Nothing is pending" is shown the way a user sees it: the mode line says --NORMAL-- and nothing else, and the next x removes
+// exactly the one character under the caret the command started from. Every text below is a literal computed by hand
+// from the body and the keys, not read from a build, except those of the block cells (see BLOCK_WANT); the caret is read
+// from the editor's own selection.
+// Not asserted on purpose: r then Enter, in Normal and in Visual mode (an open point of the decisions).
+
+const caretJs = `(() => { const root = ${cmRoot(0)}; const s = root.getSelection ? root.getSelection() : getSelection();
+  const lines = [...root.querySelectorAll('.cm-line')];
+  const at = (node, off) => { let sum = 0; for (const l of lines) { if (l.contains(node)) { const r = document.createRange(); r.selectNodeContents(l); r.setEnd(node, off); return sum + r.toString().length; } sum += l.textContent.length + 1; } return null; };
+  return {anchor: at(s.anchorNode, s.anchorOffset), focus: at(s.focusNode, s.focusOffset), text: s.toString()}; })()`;
+// The caret as an offset into the text (anchor and focus agree in Normal mode); a pair when something is selected.
+const caretOf = async t => { const c = await t.js(caretJs); return c.anchor === c.focus ? c.focus : [c.anchor, c.focus]; };
+const offsetOf = (text, line, col) => text.split('\n').slice(0, line).reduce((n, l) => n + l.length + 1, 0) + col;
+
+// The keys. Ctrl-D and Ctrl-O are editing keys of macOS (delete forward; open a line), as in `vim-normal-keys.mac.*`:
+// the harness sends them with those editing commands, and they run on macOS only.
+const PEND_KEYS = {
+  enter: t => t.key('Enter'),
+  backspace: t => t.key('Backspace'),
+  delete: t => t.key('Delete'),
+  'ctrl-d': t => t.chord('d', 2, ['deleteForward']),
+  'ctrl-o': t => t.chord('o', 2, ['insertNewline', 'moveBackward']),
+  'ctrl-f': t => t.chord('f', 2),
+  'ctrl-b': t => t.chord('b', 2),
+  'ctrl-e': t => t.chord('e', 2),
+  'ctrl-u': t => t.chord('u', 2),
+  'ctrl-y': t => t.chord('y', 2),
+  'ctrl-n': t => t.chord('n', 2),
+  'ctrl-p': t => t.chord('p', 2),
+};
+const MAC_ONLY_KEYS = new Set(['ctrl-d', 'ctrl-o']);
+
+// Forty lines, ten characters each with the line break: the scroll motions have lines to delete.
+const LONG_BODY = Array.from({length: 40}, (_, i) => `L${String(i + 1).padStart(2, '0')} ab cd`).join('\n');
+const LONG_CARET = offsetOf(LONG_BODY, 14, 4);   // line 15, column 4: the "a" of "L15 ab cd"
+
+async function setBody(t, body) {
+  await t.key('Escape'); await t.type('ggdG'); await t.type('i'); await t.type(body); await t.key('Escape'); await t.frames();
+}
+
+// One cell. `to` puts the caret where `start` says; `cmd` is typed; `key` is the key under test; then `want` is the text
+// and `caret` the caret. `follow: 'x'`: the next x removes the character under the caret the command started from (`start`),
+// then u restores. `follow: 'u'`: one u restores. `visual`: the mode is not Insert, the text is unchanged, and the mode that
+// is left is printed (it is the repair's to say).
+async function pendingRun(t, cell, name) {
+  const {id, base} = await openNote(t);
+  await focusEditor(t, 0, {insert: false});
+  const body = cell.body ?? CSP_BASE;
+  if (cell.body) await setBody(t, cell.body);
+  await t.key('Escape'); await t.type(cell.to); await t.frames();
+  const seen = {text: await formText(t), start: await caretOf(t), mode: await panelOf(t)};
+  await t.type(cell.cmd); await t.frames();
+  seen.pending = await panelOf(t);
+  await PEND_KEYS[cell.key](t); await t.frames();
+  seen.after = {text: await formText(t), caret: await caretOf(t), mode: await panelOf(t), selection: (await t.js(caretJs)).text};
+  if (cell.follow === 'x') {
+    await t.type('x'); await t.frames();
+    seen.afterX = await formText(t);
+    await t.type('u'); await t.frames();
+    seen.afterU = await formText(t);
+  } else if (cell.follow === 'u') {
+    await t.type('u'); await t.frames();
+    seen.afterU = await formText(t);
+  }
+  seen.modeEnd = await panelOf(t);
+  const shown = await formText(t), dirty = await noise(t, {base});
+  const stored = await saveNote(t, id);
+  const bad = collect();
+  bad.eq(seen.text, body, 'before the keys: the text');
+  bad.eq(seen.start, cell.start, 'before the keys: the caret');
+  bad.eq(seen.mode, '--NORMAL--', 'before the keys: the mode line');
+  const want = cell.want ?? body;
+  if (cell.visual) {
+    bad.eq(seen.after.text, body, `after ${cell.cmd} and ${cell.key}: the text (the selection is not deleted and nothing is inserted)`);
+    bad.ok(!/INSERT/.test(seen.after.mode), `after ${cell.cmd} and ${cell.key}: the mode is not Insert (the mode line says ${j(seen.after.mode)})`);
+    console.log(`NOTE ${name}: after ${cell.key} the mode line says ${j(seen.after.mode)}, the selection is ${j(seen.after.selection)} (the repair's to say; not asserted)`);
+  } else {
+    bad.eq(seen.after.text, want, `after ${cell.cmd} and ${cell.key} (the command was ${j(seen.pending)} when the key came): the text`);
+    bad.eq(seen.after.caret, cell.caret ?? cell.start, `after ${cell.cmd} and ${cell.key}: the caret`);
+    bad.eq(seen.after.mode, '--NORMAL--', `after ${cell.cmd} and ${cell.key}: the mode line (nothing pending, not Insert)`);
+    if (cell.follow === 'x') {
+      bad.eq(seen.afterX, dropAt(body, cell.start), 'after one x: the character under the caret the command started from is removed, and only it');
+      bad.eq(seen.afterU, body, 'after u: the text of the start');
+    }
+    if (cell.follow === 'u') bad.eq(seen.afterU, body, 'after one u: the text of the start');
+    bad.eq(seen.modeEnd, '--NORMAL--', 'at the end: the mode line');
+  }
+  bad.eq(dirty, [], 'security policy violations and console errors');
+  bad.eq(stored, shown, 'the stored text equals the form');
+  bad.done();
+}
+
+// The cells of one family for one variant; the macOS-only keys run in the first variant (1280 px, mouse) only, as the
+// `vim-normal-keys.mac.*` cells do.
+async function runPendingFamily(family, cells, skipReason) {
+  for (const [width, touch] of vimVariants) {
+    const suffix = suffixOf(width, touch);
+    let tab = null;
+    try {
+      for (const cell of cells) {
+        if (MAC_ONLY_KEYS.has(cell.key) && (process.platform !== 'darwin' || width !== 1280 || touch)) continue;
+        const name = `vim-pending.${family}.${cell.label}.${suffix}`;
+        if (only && !only.test(name)) continue;
+        tab ??= await vimTab(width, touch);
+        await check(name, () => pendingRun(tab, cell, name));
+      }
+    } finally { await tab?.close(); }
+  }
+  if (process.platform !== 'darwin' && cells.some(c => MAC_ONLY_KEYS.has(c.key))) skipLine(`vim-pending.${family}.*.ctrl-d, ctrl-o`, `vim-pending.${family}.`, skipReason);
+}
+const MAC_REASON = 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' + process.platform;
+
+// ---- A. a character is awaited, Normal mode: the caret is at line 1, column 4 (the "t" of "two")
+{
+  const cells = [];
+  for (const cmd of ['r', 'f', 'F', 't', 'T']) for (const key of ['backspace', 'delete', 'ctrl-d', 'ctrl-o']) cells.push({label: `${cmd}.${key}`, key, cmd, to: 'gg0llll', start: 4, follow: 'x'});
+  for (const cmd of ['f', 'F', 't', 'T']) cells.push({label: `${cmd}.enter`, key: 'enter', cmd, to: 'gg0llll', start: 4, follow: 'x'});
+  await runPendingFamily('literal', cells, MAC_REASON);
+}
+
+// ---- B. Visual r: v over two characters ("tw", offsets 4 and 5) and V over the first line
+{
+  const cells = [];
+  for (const [mode, cmd] of [['v', 'vlr'], ['V', 'Vr']]) for (const key of ['backspace', 'delete', 'ctrl-d', 'ctrl-o']) cells.push({label: `visual-r.${mode}.${key}`, key, cmd, to: 'gg0llll', start: 4, visual: true});
+  await runPendingFamily('literal', cells, MAC_REASON);
+}
+
+// ---- C. an operator is pending: forty lines, the caret on line 15, column 4
+{
+  const op = (label, cmd, key) => ({label: `${label}.${key}`, key, cmd, body: LONG_BODY, to: 'gg14j0llll', start: LONG_CARET, follow: 'x'});
+  const cells = [];
+  for (const [label, cmd] of [['d', 'd'], ['c', 'c'], ['y', 'y'], ['shift-right', '>'], ['g-tilde', 'g~']]) for (const key of ['delete', 'ctrl-d']) cells.push(op(label, cmd, key));
+  for (const key of ['enter', 'ctrl-f', 'ctrl-u', 'ctrl-o', 'ctrl-b', 'ctrl-e', 'ctrl-y']) cells.push(op('d', 'd', key));
+  for (const key of ['delete', 'ctrl-d']) { cells.push(op('count-2-d', '2d', key)); cells.push(op('d-count-2', 'd2', key)); }
+  cells.push(op('register-a-d', '"ad', 'delete'));
+  await runPendingFamily('operator', cells, MAC_REASON);
+}
+
+// ---- D. what must stay: the motions keep their meaning, and a count alone is not half-typed
+{
+  const cells = [
+    {label: 'd.backspace-is-dh', key: 'backspace', cmd: 'd', to: 'gg0llll', start: 4, want: 'onetwo three\nfour five six\nseven eight nine', caret: 3, follow: 'u'},
+    {label: 'd.ctrl-n-is-dj', key: 'ctrl-n', cmd: 'd', to: 'gg0llll', start: 4, want: 'seven eight nine', caret: 0, follow: 'u'},
+    {label: 'd.ctrl-p-is-dk', key: 'ctrl-p', cmd: 'd', to: 'gg0jllll', start: 18, want: 'seven eight nine', caret: 0, follow: 'u'},
+    {label: '3.delete-is-3x', key: 'delete', cmd: '3', to: 'gg0llll', start: 4, want: 'one  three\nfour five six\nseven eight nine', caret: 4, follow: 'u'},
+    {label: '3d.backspace-is-3dh', key: 'backspace', cmd: '3d', to: 'gg0llll', start: 4, want: 'otwo three\nfour five six\nseven eight nine', caret: 1, follow: 'u'},
+  ];
+  await runPendingFamily('kept', cells, MAC_REASON);
+}
+
+// ---- E. a composition over a block selection (Ctrl-V, then j and l: two lines, two columns)
+const BLOCK_BODY = 'one two three\n  four five six\nseven eight nine';
+const BLOCK_STAGES = ['に', 'にほ'], BLOCK_COMMIT = '日本';
+const BLOCK_COMMITS = {
+  'three-compositions-then-insertText': async t => { for (const s of BLOCK_STAGES) await imeSet(t, s); await t.insert(BLOCK_COMMIT); },
+  'process-229-then-keyup-enter': async t => {
+    await processKey(t, 'rawKeyDown'); for (const s of BLOCK_STAGES) await imeSet(t, s);
+    await t.insert(BLOCK_COMMIT); await processKey(t, 'keyUp', 'Enter', 13);
+  },
+  'keyed-romaji': async t => {
+    for (const s of ['n', 'に', 'にh', 'にほ']) { await processKey(t, 'rawKeyDown'); await imeSet(t, s); await processKey(t, 'keyUp'); }
+    await processKey(t, 'rawKeyDown'); await t.insert(BLOCK_COMMIT); await processKey(t, 'keyUp', 'Enter', 13);
+  },
+  cancelled: IME_COMMITS.cancelled,
+};
+// What c over the block leaves, as the orchestrator's decision says to take it: measured with c (and the committed text
+// typed) on 2c2f92b, and the same on the unrepaired editor. The typed text stands at the block's first character on its
+// first line, line 2 keeps its own characters (c does not remove the block's part of the first line, on any build: my first
+// hand-made reading, that it does, was wrong) and line 3 loses the block's two columns ("se"; "ve" from column 2). Each cell
+// also asserts that the composition gives what c gives, measured on a second note in the same cell.
+const BLOCK_WANT = {
+  0: {committed: 'one two three\n日本  four five six\nven eight nine', cancelled: 'one two three\n  four five six\nven eight nine'},
+  2: {committed: 'one two three\n  日本four five six\nsen eight nine', cancelled: 'one two three\n  four five six\nsen eight nine'},
+};
+// `how` is 'ime' (the commit under test) or 'c' (c, then the committed text typed, or nothing for a cancelled one).
+async function blockRun(t, col, commit, how, {save}) {
+  const {id, base} = await openNote(t);
+  await focusEditor(t, 0, {insert: false});
+  await t.key('Escape'); await t.type('ggj'); await t.type('I'); await t.type('  '); await t.key('Escape');
+  await t.type('0' + 'l'.repeat(col));
+  await t.frames();
+  const before = await formText(t);
+  await t.chord('v', 2); await t.type('jl'); await t.frames();
+  const block = await panelOf(t);
+  if (how === 'ime') await BLOCK_COMMITS[commit](t);
+  else { await t.type('c'); if (commit !== 'cancelled') await t.insert(BLOCK_COMMIT); }
+  await t.frames();
+  const shown = await formText(t), panel = await panelOf(t), dirty = await noise(t, {base});
+  return {before, block, shown, panel, dirty, stored: save ? await saveNote(t, id) : null};
+}
+for (const [width, touch] of vimVariants) {
+  const suffix = suffixOf(width, touch);
+  let tab = null;
+  try {
+    for (const col of [0, 2]) for (const commit of Object.keys(BLOCK_COMMITS)) {
+      const name = `vim-ime.block-at-column-${col}.${commit}.${suffix}`;
+      if (only && !only.test(name)) continue;
+      tab ??= await vimTab(width, touch);
+      await check(name, async () => {
+        const t = tab;
+        const kind = commit === 'cancelled' ? 'cancelled' : 'committed';
+        const want = BLOCK_WANT[col][kind];
+        const viaIme = await blockRun(t, col, commit, 'ime', {save: true});
+        const viaC = await blockRun(t, col, commit, 'c', {save: false});
+        const bad = collect();
+        bad.eq(viaIme.before, BLOCK_BODY, 'before the keys: the text (line 2 starts with two spaces)');
+        bad.ok(/BLOCK/.test(viaIme.block), `before the composition: the mode line shows a block (it says ${j(viaIme.block)})`);
+        bad.eq(viaC.shown, want, `c ${kind === 'cancelled' ? 'alone' : 'and the committed text'} over the same block: the literal`);
+        bad.eq(viaIme.shown, want, kind === 'cancelled' ? 'the form after a cancelled composition: what c alone leaves, and no composed text' : 'the form: what c and the committed text leave (the committed text once)');
+        bad.eq(viaIme.shown, viaC.shown, 'the composition gives what c gives');
+        bad.eq((viaIme.shown.match(/に/g) ?? []).length, 0, 'no stray first composed character (に) is left');
+        bad.eq(viaIme.panel, '--INSERT--', 'the mode afterwards');
+        bad.eq(viaIme.stored, viaIme.shown, 'the stored text equals the form');
+        bad.eq(viaIme.dirty, [], 'security policy violations and console errors');
+        bad.done();
+      });
+    }
+  } finally { await tab?.close(); }
+}
+
   // ------------------------------------------------------------ summary and teardown
   clearTimeout(watchdog);
   for (const t of [...allTabs]) await t.close();
