@@ -350,11 +350,12 @@ routes, commands and TUI plumbing, WP-101c the scripts, stylesheets, the bundle 
 (real files) and the fixture.
 **Changed (v1.3): what D43 to D45 lift, and only this.** The owner asked for resources in both
 front ends and for files as resources (`docs/work/ui-feedback-1.md`, 2026-12-18). For
-this one feature, and as far as the need is shown, three rules of M10 do not hold: *no new
+this one feature, and as far as the need is shown, four rules of M10 do not hold: *no new
 op* (`edit_resource`, `attach_file`, `seal_file`, `import_file` and the pure `clean_file_name`
 and `media_type_for` of §5.4 "Resources (v1.3)"), *file formats untouched* (the key `file` of
 §4.2, with its rule in §4.7) and *no dependency change* (the feature `multipart` of `axum`, which
-adds `multer` to `Cargo.lock`, nothing else). They are lifted for these packages and these items
+adds `multer` to `Cargo.lock`, nothing else) and *§4.7 is not edited* (the bullets "File resources"
+in §4.7 are written by D44's own package and no other line of it changes). They are lifted for these packages and these items
 only: (1) `Resource::file`, `Item::needs_schema_2` and the byte classifier of
 `store::required_schema`, the merge of `file` (`merge/item.rs`) and the blobs that a push
 collects (`noted-sync`, §5.5); (2) the module `ops/files.rs`, which `ops.rs` declares and
