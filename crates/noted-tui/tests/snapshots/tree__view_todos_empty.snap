@@ -2,16 +2,16 @@
 source: crates/noted-tui/tests/tree.rs
 expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
-╭ Todos 0 ───────────────────────────────────────╮
-│ Active · Blocked · Open · Done · All  sort: du │
-│     Title                        Progress      │
+╭ Items 0 ───────────────────────────────────────╮
+│ / kind:todo state:open sort:due         0 of 0 │
 │                                                │
 │                                                │
 │                                                │
 │                                                │
 │                                                │
 │                                                │
-│        No todos yet - t in Tree adds one       │
+│            No items yet - a adds one           │
+│                                                │
 │                                                │
 │                                                │
 │                                                │
@@ -20,28 +20,22 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 │                                                │
 │                                                │
 ╰────────────────────────────────────────────────╯
-tab next tab · z sort · : commands · ? help
-noted  Empty  Todos · Open
+a add · t todo · : commands · ? help
+noted  Empty  Items · kind:todo state:open sort:d…
 
 0:0..2 Cyan/Reset NONE "╭"
-0:2..7 Cyan/Reset BOLD "Todos"
+0:2..7 Cyan/Reset BOLD "Items"
 0:7..9 Reset/Reset DIM " 0"
 0:9..50 Cyan/Reset NONE " ───────────────────────────────────────╮"
 1:0..1 Cyan/Reset NONE "│"
 1:1..2 Reset/Reset NONE ""
-1:2..21 Reset/Reset DIM "Active · Blocked ·"
-1:21..25 Cyan/Reset BOLD "Open"
-1:25..48 Reset/Reset DIM " · Done · All  sort: du"
+1:2..4 Cyan/Reset BOLD "/"
+1:4..42 Reset/Reset NONE "kind:todo state:open sort:due"
+1:42..48 Reset/Reset DIM "0 of 0"
 1:48..49 Reset/Reset NONE ""
 1:49..50 Cyan/Reset NONE "│"
 2:0..1 Cyan/Reset NONE "│"
-2:1..2 Reset/Reset NONE ""
-2:2..4 Cyan/Reset NONE ""
-2:4..6 Reset/Reset NONE ""
-2:6..11 Reset/Reset DIM "Title"
-2:11..35 Reset/Reset NONE ""
-2:35..43 Reset/Reset DIM "Progress"
-2:43..49 Reset/Reset NONE ""
+2:1..49 Reset/Reset NONE ""
 2:49..50 Cyan/Reset NONE "│"
 3:0..1 Cyan/Reset NONE "│"
 3:1..49 Reset/Reset NONE ""
@@ -59,12 +53,12 @@ noted  Empty  Todos · Open
 7:1..49 Reset/Reset NONE ""
 7:49..50 Cyan/Reset NONE "│"
 8:0..1 Cyan/Reset NONE "│"
-8:1..49 Reset/Reset NONE ""
+8:1..13 Reset/Reset NONE ""
+8:13..38 Reset/Reset DIM "No items yet - a adds one"
+8:38..49 Reset/Reset NONE ""
 8:49..50 Cyan/Reset NONE "│"
 9:0..1 Cyan/Reset NONE "│"
-9:1..9 Reset/Reset NONE ""
-9:9..42 Reset/Reset DIM "No todos yet - t in Tree adds one"
-9:42..49 Reset/Reset NONE ""
+9:1..49 Reset/Reset NONE ""
 9:49..50 Cyan/Reset NONE "│"
 10:0..1 Cyan/Reset NONE "│"
 10:1..49 Reset/Reset NONE ""
@@ -88,15 +82,15 @@ noted  Empty  Todos · Open
 16:1..49 Reset/Reset NONE ""
 16:49..50 Cyan/Reset NONE "│"
 17:0..50 Cyan/Reset NONE "╰────────────────────────────────────────────────╯"
-18:0..3 Reset/Reset NONE "tab"
-18:3..15 Reset/Reset DIM " next tab ·"
-18:15..16 Reset/Reset NONE "z"
-18:16..24 Reset/Reset DIM " sort ·"
-18:24..25 Reset/Reset NONE ":"
-18:25..37 Reset/Reset DIM " commands ·"
-18:37..38 Reset/Reset NONE "?"
-18:38..43 Reset/Reset DIM " help"
-18:43..50 Reset/Reset NONE ""
+18:0..1 Reset/Reset NONE "a"
+18:1..8 Reset/Reset DIM " add ·"
+18:8..9 Reset/Reset NONE "t"
+18:9..17 Reset/Reset DIM " todo ·"
+18:17..18 Reset/Reset NONE ":"
+18:18..30 Reset/Reset DIM " commands ·"
+18:30..31 Reset/Reset NONE "?"
+18:31..36 Reset/Reset DIM " help"
+18:36..50 Reset/Reset NONE ""
 19:0..5 Cyan/Reset BOLD "noted"
 19:5..12 Reset/Reset DIM "  Empty"
-19:12..50 Reset/Reset NONE "  Todos · Open"
+19:12..50 Reset/Reset NONE "  Items · kind:todo state:open sort:d…"

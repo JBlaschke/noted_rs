@@ -895,17 +895,15 @@ fn global_key(state: &mut State, key: KeyEvent) -> Vec<Effect> {
         }
         Some(Action::ViewBoard) => Msg::Go(ViewId::Board),
         Some(Action::ViewWorkflows) => Msg::Go(ViewId::Workflows),
-        Some(Action::ViewItems) => {
-            views::items::show(state, views::items::Via::Items);
-            Msg::Go(ViewId::Items)
-        }
-        Some(Action::ViewTodos) => {
-            views::items::show(state, views::items::Via::Todos);
-            Msg::Go(ViewId::Items)
-        }
-        Some(Action::ViewFilter) => {
-            views::items::show(state, views::items::Via::Filter);
-            Msg::Go(ViewId::Items)
+        Some(action @ (Action::ViewItems | Action::ViewTodos | Action::ViewFilter)) => {
+            let via = match action {
+                Action::ViewItems => views::items::Via::Items,
+                Action::ViewTodos => views::items::Via::Todos,
+                _ => views::items::Via::Filter,
+            };
+            let mut effects = views::items::show(state, via);
+            effects.push(Effect::Msg(Box::new(Msg::Go(ViewId::Items))));
+            return effects;
         }
         Some(Action::ViewHelp) => Msg::Go(ViewId::Help),
         Some(Action::ViewSync) => Msg::Go(ViewId::Sync),

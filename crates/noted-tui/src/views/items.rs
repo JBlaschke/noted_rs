@@ -144,19 +144,23 @@ impl ItemsState {
     }
 }
 
-/// Goes to the view the way `1`, `2` and `/` do; the caller then makes it the current view.
-pub fn show(state: &mut State, via: Via) {
-    let items = &mut state.items;
+/// Prepares the view for the way `1`, `2` and `/` enter it; the caller then makes it the current
+/// view. The effects read the item that the preview shows.
+pub fn show(state: &mut State, via: Via) -> Vec<Effect> {
     match via {
-        Via::Items => items.focus = Focus::List,
-        Via::Todos => {
-            items.filter = ItemFilter::preset(Preset::OpenTodos);
-            items.line = Input::new(items.filter.to_words());
-            items.focus = Focus::List;
-            items.selected = None;
-            items.scroll = 0;
+        Via::Items => {
+            state.items.focus = Focus::List;
+            sync_detail(state)
         }
-        Via::Filter => items.focus = Focus::Filter,
+        Via::Todos => {
+            state.items.focus = Focus::List;
+            state.items.selected = None;
+            refilter(state, ItemFilter::preset(Preset::OpenTodos), true)
+        }
+        Via::Filter => {
+            state.items.focus = Focus::Filter;
+            sync_detail(state)
+        }
     }
 }
 
@@ -343,7 +347,10 @@ fn select(state: &mut State, id: Option<ItemId>) -> Vec<Effect> {
         && !is_flat(&state.items.filter)
     {
         // Whatever is selected is shown.
-        state.items.expanded.extend(state.shared.index.ancestors(&id));
+        state
+            .items
+            .expanded
+            .extend(state.shared.index.ancestors(&id));
     }
     sync_detail(state)
 }
@@ -992,28 +999,6 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
             }
         }
         Action::Tick => {
-            let loaded = state
-                .items
-                .detail
-                .as_ref()
-                .filter(|d| d.item.id == id && d.hash == hash);
-            if let Some(detail) = loaded {
-                if let Some(todo) = &detail.item.todo
-                    && todo.derived_state() != TodoState::Cancelled
-                    && let Some(stage) = todo.next_stage()
-                {
-                    let stage = stage.id.clone();
-                    state.items.ticks.insert(
-                        id,
-                        Tick {
-                            hash,
-                            submitted: true,
-                        },
-                    );
-                    return vec![stage_op(id, hash, stage, StageStatus::Done)];
-                }
-                return vec![];
-            }
             state.items.ticks.insert(
                 id,
                 Tick {
@@ -1178,7 +1163,9 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
 
 fn draw_compact(state: &State, listing: &Listing, frame: &mut Frame, area: Rect) {
     let theme = &state.shared.theme;
-    let (list_area, preview_area) = if area.width >= PREVIEW_FROM && !listing.rows.is_empty() {
+    let (list_area, preview_area) = if frame.area().width >= PREVIEW_FROM
+        && !listing.rows.is_empty()
+    {
         // At the split threshold leave room for the ASCII stage glyph and its name.
         let list_width = (u32::from(area.width) * 56 / 100) as u16;
         let list_width = list_width.min(50).min(area.width.saturating_sub(32));
