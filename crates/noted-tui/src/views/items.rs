@@ -200,8 +200,7 @@ pub(crate) fn visible(rows: &[ItemRow], folded: &HashSet<ItemId>) -> Vec<Visible
             hidden = None;
         }
         let below = rows.get(at + 1).is_some_and(|next| next.depth > row.depth);
-        let fold = (below || row.has_children && hidden_children(rows, at))
-            .then(|| row.open || !folded.contains(&row.id));
+        let fold = below.then(|| row.open || !folded.contains(&row.id));
         if fold == Some(false) {
             hidden = Some(row.depth);
         }
@@ -215,12 +214,6 @@ pub(crate) fn visible(rows: &[ItemRow], folded: &HashSet<ItemId>) -> Vec<Visible
         });
     }
     out
-}
-
-/// A row that has children in the index but none in the rows: they are filtered out, and the
-/// row shows no fold marker.
-fn hidden_children(_rows: &[ItemRow], _at: usize) -> bool {
-    false
 }
 
 /// Whether the rows of a filter are a flat list (every sort but the tree).
@@ -247,10 +240,11 @@ struct Listing {
 
 impl Listing {
     fn new(state: &State) -> Listing {
-        let found = state
-            .shared
-            .index
-            .items(&state.items.filter, state.shared.today(), MAX_ITEM_ROWS);
+        let found =
+            state
+                .shared
+                .index
+                .items(&state.items.filter, state.shared.today(), MAX_ITEM_ROWS);
         let rows = visible(&found.rows, &state.items.folded);
         let at = state
             .items
@@ -390,7 +384,11 @@ fn handle_message(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             let mut changed = false;
             for c in text.chars() {
                 let c = if c.is_control() { ' ' } else { c };
-                changed |= state.items.line.handle(InputRequest::InsertChar(c)).is_some();
+                changed |= state
+                    .items
+                    .line
+                    .handle(InputRequest::InsertChar(c))
+                    .is_some();
             }
             Some(if changed { retype(state) } else { vec![] })
         }
@@ -669,6 +667,9 @@ fn is_plain(key: KeyEvent) -> bool {
 }
 
 fn key_pressed(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
+    if key.code == KeyCode::F(1) && key.modifiers.is_empty() {
+        return Some(vec![Effect::Msg(Box::new(Msg::Go(ViewId::Help)))]);
+    }
     if state.items.focus == Focus::Filter {
         return filter_key(state, key);
     }
@@ -792,7 +793,6 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
     }
     let filter = state.items.filter.clone();
     match action {
-        Action::ViewHelp => return vec![Effect::Msg(Box::new(Msg::Go(ViewId::Help)))],
         Action::Down
         | Action::Up
         | Action::First
@@ -890,7 +890,13 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
                 .unwrap_or(0);
             ask(
                 state,
-                Prompt::choice(ITEMS, "workflow", "choose workflow", options.clone(), default),
+                Prompt::choice(
+                    ITEMS,
+                    "workflow",
+                    "choose workflow",
+                    options.clone(),
+                    default,
+                ),
                 Pending::Workflow(
                     observed,
                     NewItem {
@@ -916,7 +922,10 @@ fn act(state: &mut State, action: Action) -> Vec<Effect> {
             state.items.folded.remove(&id);
         }
         Action::Collapse => {
-            if listing.row().is_some_and(|row| row.fold == Some(true) && !row.open) {
+            if listing
+                .row()
+                .is_some_and(|row| row.fold == Some(true) && !row.open)
+            {
                 state.items.folded.insert(id);
             } else if let Some(parent) = listing.parent() {
                 return select(state, Some(parent));
@@ -1103,8 +1112,8 @@ pub fn offers(state: &State, action: Action) -> bool {
         };
     }
     match action {
-        Sort | StatePrev | StateNext | Kind | FilterTag | NextTab | PrevTab | ViewHelp
-        | AddSibling | AddChild => return true,
+        Sort | StatePrev | StateNext | Kind | FilterTag | NextTab | PrevTab | AddSibling
+        | AddChild => return true,
         AddTodo | AddChildTodo => return !state.shared.workflows.is_empty(),
         ClearFilter => return !items.filter.is_default(),
         _ => (),
@@ -1121,7 +1130,8 @@ pub fn offers(state: &State, action: Action) -> bool {
         Up | First | Down | Last | PageUp | PageDown => items.detail.is_some(),
         Expand => tree && row.is_some_and(|r| r.fold == Some(false)),
         Collapse => {
-            tree && row.is_some_and(|r| (r.fold == Some(true) && !r.open) || listing.parent().is_some())
+            tree && row
+                .is_some_and(|r| (r.fold == Some(true) && !r.open) || listing.parent().is_some())
         }
         ReorderUp | ReorderDown => {
             let index = &state.shared.index;
@@ -1141,11 +1151,16 @@ pub fn offers(state: &State, action: Action) -> bool {
         Tick => entry.is_some_and(|e| {
             !items.ticks.contains_key(&e.id)
                 && e.todo.as_ref().is_some_and(|t| {
-                    t.state == TodoState::Open && t.current_stage.is_some() && t.waits_for.is_empty()
+                    t.state == TodoState::Open
+                        && t.current_stage.is_some()
+                        && t.waits_for.is_empty()
                 })
         }),
         SetStatus => entry.is_some_and(|e| e.todo.is_some() && e.progress.total > 0),
-        OpenLink => items.detail.as_ref().is_some_and(|d| !links(d).1.is_empty()),
+        OpenLink => items
+            .detail
+            .as_ref()
+            .is_some_and(|d| !links(d).1.is_empty()),
         Open | Edit | ExternalEdit | CopyLink | Rename | Delete => entry.is_some(),
         _ => false,
     }
@@ -1203,8 +1218,7 @@ fn draw_compact(state: &State, listing: &Listing, frame: &mut Frame, area: Rect)
 
 fn draw_wide(state: &State, listing: &Listing, class: SizeClass, frame: &mut Frame, area: Rect) {
     let theme = &state.shared.theme;
-    let [filter, rest] =
-        Layout::vertical([Constraint::Length(3), Constraint::Fill(1)]).areas(area);
+    let [filter, rest] = Layout::vertical([Constraint::Length(3), Constraint::Fill(1)]).areas(area);
     let focus = |panel: Focus| state.prompt.is_none() && state.items.focus == panel;
     let inner = Panel::new("Filter", None, focus(Focus::Filter)).draw(theme, frame, filter);
     draw_line(state, listing, frame, inner);
@@ -1302,7 +1316,11 @@ fn draw_rows(state: &State, listing: &Listing, frame: &mut Frame, area: Rect, wi
     let skip = (cursor + 1).saturating_sub(height);
     let positions = title_positions(state);
     let columns = wide.then(|| columns(state, &listing.rows, width));
-    let bar_column = if wide { 0 } else { bar_column(state, &listing.rows, width) };
+    let bar_column = if wide {
+        0
+    } else {
+        bar_column(state, &listing.rows, width)
+    };
     let mut lines = Vec::with_capacity(height);
     let mut line_no = 0;
     for (at, row) in listing.rows.iter().enumerate() {
@@ -1315,9 +1333,25 @@ fn draw_rows(state: &State, listing: &Listing, frame: &mut Frame, area: Rect, wi
         if line_no >= skip && lines.len() < height {
             let selected = at == listing.at;
             let line = if let Some(columns) = &columns {
-                wide_line(state, row, width, columns, flat, selected, positions.as_ref())
+                wide_line(
+                    state,
+                    row,
+                    width,
+                    columns,
+                    flat,
+                    selected,
+                    positions.as_ref(),
+                )
             } else {
-                compact_line(state, row, width, bar_column, flat, selected, positions.as_ref())
+                compact_line(
+                    state,
+                    row,
+                    width,
+                    bar_column,
+                    flat,
+                    selected,
+                    positions.as_ref(),
+                )
             };
             lines.extend(line);
         }
@@ -1431,7 +1465,8 @@ fn compact_line(
     let counts = progress_text(state, e);
     let space = width.saturating_sub(2 + line.width() + counts.width());
     let title = theme.truncate(&e.title, space.min(bar_column.saturating_sub(line.width())));
-    line.spans.extend(title_spans(state, &title, &e.title, query));
+    line.spans
+        .extend(title_spans(state, &title, &e.title, query));
     if !counts.is_empty() {
         line.push_span(" ".repeat(bar_column.saturating_sub(line.width())));
         line.push_span(Span::styled(counts, theme.dim()));
@@ -1896,7 +1931,12 @@ mod tests {
 
     #[test]
     fn folds_hide_the_rows_below_a_branch() {
-        let rows = [row(1, 0, false), row(2, 1, false), row(3, 2, false), row(4, 0, false)];
+        let rows = [
+            row(1, 0, false),
+            row(2, 1, false),
+            row(3, 2, false),
+            row(4, 0, false),
+        ];
         let all = visible(&rows, &HashSet::new());
         assert_eq!(all.len(), 4);
         assert_eq!(all[0].fold, Some(true));

@@ -230,12 +230,7 @@ fn palette_entries(state: &State) -> Vec<String> {
 fn other_view_palettes_keep_their_executable_entries() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let root = state.shared.index.roots()[0];
-    for msg in [
-        Msg::Go(ViewId::Tree),
-        Msg::Go(ViewId::Todos),
-        Msg::OpenItem(root),
-        Msg::Go(ViewId::Search),
-    ] {
+    for msg in [Msg::Go(ViewId::Items), Msg::OpenItem(root)] {
         drive(&mut state, &store, [msg]);
         let available = noted_tui::app::available(&state);
         let ordered: Vec<_> = noted_tui::keymap::bindings_for(state.view)
@@ -247,18 +242,13 @@ fn other_view_palettes_keep_their_executable_entries() {
         let options = palette_entries(&state);
         assert_eq!(options, expected, "{:?}", state.view);
         let (offered, absent) = match state.view {
-            ViewId::Tree => ("rename", "cancel or reopen the todo"),
-            ViewId::Todos => ("filter by label", "move to a new parent"),
+            ViewId::Items => ("rename", "cancel or reopen the todo"),
             ViewId::Item => ("edit labels", "change the sort order"),
-            ViewId::Search => ("help", "open"),
             _ => unreachable!(),
         };
         assert!(options.iter().any(|entry| entry == offered), "{offered}");
         for disabled in [absent, "commands", "sync now"] {
             assert!(!options.iter().any(|entry| entry == disabled), "{disabled}");
-        }
-        if state.view == ViewId::Search {
-            assert!(!options.iter().any(|entry| entry == "quit"));
         }
     }
 }
@@ -269,20 +259,12 @@ fn other_view_hint_rows_are_unchanged() {
     let root = state.shared.index.roots()[0];
     for (msg, expected) in [
         (
-            Msg::Go(ViewId::Tree),
+            Msg::Go(ViewId::Items),
             " a add · t todo · T child todo · e edit · : commands · ? help",
-        ),
-        (
-            Msg::Go(ViewId::Todos),
-            " e edit · space tick · tab next tab · z sort · # filter · : commands · ? help",
         ),
         (
             Msg::OpenItem(root),
             " e edit · tab region · esc back · : commands · ? help",
-        ),
-        (
-            Msg::Go(ViewId::Search),
-            " esc back · Ctrl-P commands · F1 help",
         ),
     ] {
         drive(&mut state, &store, [msg]);

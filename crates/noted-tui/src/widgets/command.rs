@@ -60,10 +60,9 @@ fn hint_entries(state: &State) -> Vec<(&'static str, &'static str)> {
         ViewId::Items => &[
             (AddSibling, "add"),
             (AddTodo, "todo"),
+            (AddChildTodo, "child todo"),
             (Edit, "edit"),
             (Tick, "tick"),
-            (Sort, "sort"),
-            (FilterTag, "filter"),
         ],
         ViewId::Item => state.item.hint_actions(),
         ViewId::Board => &[

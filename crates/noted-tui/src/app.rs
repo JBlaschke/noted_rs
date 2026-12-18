@@ -2013,7 +2013,7 @@ mod tests {
         };
         turn(&mut state, VecDeque::new());
         reading.recv_timeout(Duration::from_secs(5)).unwrap();
-        for (key, view) in [('2', ViewId::Todos), ('q', ViewId::Todos)] {
+        for (key, view) in [('2', ViewId::Items), ('q', ViewId::Items)] {
             let msg = Msg::Key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
             assert!(turn(&mut state, VecDeque::from([msg])));
             assert_eq!(state.view, view);
