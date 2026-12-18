@@ -357,7 +357,8 @@ adds `multer` to `Cargo.lock`, nothing else). They are lifted for these packages
 only: (1) `Resource::file`, `Item::needs_schema_2` and the byte classifier of
 `store::required_schema`, the merge of `file` (`merge/item.rs`) and the blobs that a push
 collects (`noted-sync`, §5.5); (2) the module `ops/files.rs`, which `ops.rs` declares and
-re-exports; (3) the routes `POST /items/{id}/resources/{rid}`, `POST /items/{id}/resources/{rid}/delete`
+re-exports, and the three constants of `limits.rs` that its names and types need
+(`MAX_FILE_NAME_BYTES`, `MAX_FILE_EXT_BYTES`, `FILE_HEAD_BYTES`, §5.1); (3) the routes `POST /items/{id}/resources/{rid}`, `POST /items/{id}/resources/{rid}/delete`
 and `POST /items/{id}/files`, the module `pages/files.rs` and `auth::CsrfMultipart` (§5.6);
 (4) the `data-` hooks `data-file` and `data-upload` (§10.2 "Resources"); (5) the TUI's
 `OpRequest::{EditResource, AttachFile}`, `Job::AttachFile` and the keys of §9 "Resources";
@@ -1125,14 +1126,14 @@ event log is moved by sync as raw bytes, so a record that one binary does not kn
 `ops::seal_file` writes (§5.4 "Resources (v1.3)"): `size` is the number of bytes, at most
 `limits::MAX_BLOB_BYTES`; `file_name` is `ops::clean_file_name(raw)` of the name that the
 browser or the path gave; `media_type` is `ops::media_type_for(file_name, head)`, where `head`
-is the first 8 KiB. The two functions are pure and give the same answer on every device.
+is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and give the same answer on every device.
 
 * **The file name** is the part after the last `/` or `\`, without control characters (C0,
   DEL and C1), line and paragraph separators, the bidirectional controls (U+200E, U+200F,
   U+061C, U+202A to U+202E, U+2066 to U+2069), the zero-width characters (U+200B to U+200D,
   U+2060) and U+FEFF; runs of white space become one space; spaces and dots at both ends go
-  (so `..` and `.` become empty); it is cut to 120 bytes at a character boundary, keeping an
-  extension of at most 16 bytes; an empty result is `file`. The function is idempotent. It is
+  (so `..` and `.` become empty); it is cut to `limits::MAX_FILE_NAME_BYTES` (120) bytes at a character boundary, keeping an
+  extension of at most `limits::MAX_FILE_EXT_BYTES` (16) bytes; an empty result is `file`. The function is idempotent. It is
   not a path and never used as one: where a front end offers to save the bytes, the name is a
   suggestion that the person confirms (§9), and a download header carries it as
   `filename*=UTF-8''` with percent-encoding and an ASCII fallback in which every character
@@ -1458,6 +1459,8 @@ pub fn is_slug(s: &str) -> bool;          // ^[a-z0-9]+(?:-[a-z0-9]+)*$
 //   kinds in a drawn tracker), GRAPH_MAX_CHILDREN (8 individual child links, §4.3; usize),
 //   MAX_PLAN_ATTEMPTS (5 plans of one op whose journal head moved
 //   while it planned: `move_card`, the bulk ops and `raise_schema`, §5.4)
+// v1.3 (D44): MAX_FILE_NAME_BYTES (120; usize), MAX_FILE_EXT_BYTES (16; usize) and
+//   FILE_HEAD_BYTES (8 KiB; usize: what `media_type_for` and the magic-byte check read, §4.6)
 ```
 
 ### 5.2 `noted-core`: model
@@ -2577,7 +2580,7 @@ pub struct StoredFile {                   // Debug, Clone, PartialEq, Eq
     pub file_name: String,                // this upload's cleaned name (the stored description may be the first upload's)
 }
 pub fn clean_file_name(raw: &str) -> String;                              // pure, idempotent (§4.6)
-pub fn media_type_for(file_name: &str, head: &[u8]) -> &'static str;      // pure (§4.6); `head`: the first 8 KiB
+pub fn media_type_for(file_name: &str, head: &[u8]) -> &'static str;      // pure (§4.6); `head`: the first FILE_HEAD_BYTES
 pub fn seal_file(store: &Store, writer: BlobWriter, raw_name: &str, head: &[u8]) -> Result<StoredFile, OpError>;
 pub fn import_file(store: &Store, path: &Path) -> Result<StoredFile, OpError>;
 pub fn attach_file(store: &Store, id: &ItemId, file: &StoredFile, title: Option<String>, expect: Expect,
@@ -2604,8 +2607,8 @@ pub fn attach_file(store: &Store, id: &ItemId, file: &StoredFile, title: Option<
 * **`import_file`** takes a local path: a regular file (a symlink to one is followed; a
   directory, device or pipe is `Invalid`, key `file`, with the path in the message), its size
   checked before any read (`StoreError::TooLarge` above `MAX_BLOB_BYTES`, and again while
-  copying, since a file can grow), copied in 64 KiB pieces into a `BlobWriter`, the first 8 KiB
-  kept as `head`, then `seal_file` with the path's last component as the raw name. An
+  copying, since a file can grow), copied in 64 KiB pieces into a `BlobWriter`, the first
+  `FILE_HEAD_BYTES` kept as `head`, then `seal_file` with the path's last component as the raw name. An
   unreadable file is `Invalid` with the system's reason, never a panic. It runs on a worker
   thread in the TUI and in the CLI's main thread; it reads nothing but `path`.
 * **`attach_file`** is one item write that checks `expect`: it adds a resource with `file` set,
