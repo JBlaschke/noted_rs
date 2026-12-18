@@ -191,7 +191,7 @@ fn size_class_is_a_function_of_the_terminal_size() {
 fn resizing_across_a_class_keeps_selection_filter_focus_and_the_open_prompt() {
     use noted_tui::app::render_to_string;
     let (mut state, store, _dir) = common::fixture("store-v12");
-    let mut send = |state: &mut State, text: &str| {
+    let send = |state: &mut State, text: &str| {
         for c in text.chars() {
             let code = match c {
                 '\n' => KeyCode::Enter,

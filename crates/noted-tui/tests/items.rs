@@ -400,10 +400,7 @@ fn tree_keys_act_only_in_the_tree_sort() {
                 .any(|(b, _)| b.action == action && b.keys.split(' ').any(|k| k == key))
         };
         // Tree sort, on the first root: it has a fold and a sibling below it.
-        let acts = match action {
-            Action::Expand | Action::Move | Action::ReorderDown => true,
-            _ => false,
-        };
+        let acts = matches!(action, Action::Expand | Action::Move | Action::ReorderDown);
         assert_eq!(listed(&state), acts, "{key} in the tree sort");
         // Every other sort: nothing is offered and the key does nothing.
         keys(&mut state, &store, "z");
