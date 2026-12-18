@@ -4276,7 +4276,7 @@ for (const [width, touch] of vimVariants) {
   for (const n of failedNames) console.log(`  FAILED ${n}`);
   let noCheckRan = false;
   if (results.length === 0) {
-    if (skipped.length) console.log(`no check ran for BROWSER_ONLY ${only}: the ${skipped.length} cell(s) that match it are skipped on this system (see the SKIP lines)`);
+    if (skipped.length) console.log(`no check ran for BROWSER_ONLY ${only}: it selects only cells that are skipped on this system: ${skipped.join('; ')}`);
     else { noCheckRan = true; console.log(`FAILED: no check ran${only ? `: BROWSER_ONLY ${only} matches no check` : ''}`); }
   }
   process.exit(failedNames.length || noCheckRan ? 1 : 0);
