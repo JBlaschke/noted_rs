@@ -3083,10 +3083,19 @@ Rules of the server:
   `ops::attach_file` with the `hash`. Answers: 303 on success; 409 (stale), 422, 413 and 503
   draw the item page again with the Attach pop-over open, the typed `title`, `data-unsaved`
   and the words "choose the file again" (§10.2); a forged request is a bare 403.
-* **`GET /blobs/{sha256}` (v1.3)** sends `Content-Disposition` with the name (`inline;
-  filename*=…` or `attachment; filename*=…`, §4.6) and treats `image/svg+xml` as a download
-  (an image that can carry script is not shown, whatever the sandbox does); nothing else of §8
-  "Serving blobs" changes. `pages/blobs.rs` is changed by WP-147.
+* **`GET /blobs/{sha256}` (v1.3)** changes today's answer in two ways, for every blob and so
+  for archived copies too, and in nothing else (the session, the sandbox policy, `nosniff`, the
+  stored type as `Content-Type`, ranges, `HEAD` and the error answers are as before):
+  (1) **a blob whose description has a `file_name`** gets `Content-Disposition: inline;
+  filename*=UTF-8''NAME` for a type that is shown and `attachment; filename*=UTF-8''NAME` for the
+  rest (§4.6 gives the encoding); the name is passed through `clean_file_name` again when it is
+  served, because a description may come from a peer or a hand edit and today's tests put a name
+  with a quote and a line break in every one; a blob **without** a `file_name` keeps exactly
+  today's headers (none when shown, `attachment` otherwise); (2) **the types that are shown**
+  are the list of §8 "Files", so `image/svg+xml` and every other `image/*` outside it become
+  downloads (SEC-4 showed every `image/*`, under the sandbox; an image format that can carry
+  script is not shown, whatever the sandbox does; Q24). `pages/blobs.rs` is changed by WP-147;
+  §11 lists the three assertions of `blobs.rs` that change with it.
 * HTML is written with `maud::Html` (`Markup` is its deprecated name).
 
 **v1.2 (WP-101a declares these, WP-101c the items of `assets.rs`; D27, D28, D32, D33, D35).**
@@ -4706,8 +4715,9 @@ address is resolved and nothing is fetched. What applies:
 * **Not examined.** The bytes are not scanned, converted or unpacked; the server makes no
   thumbnail and no text index of them. The type is chosen from the name and the first bytes
   (§4.6), never from what the client claims.
-* **Serving** is `GET /blobs/{sha256}` as §8's SEC-4 says, with two changes. The name of the
-  file is sent: `Content-Disposition: inline; filename*=UTF-8''NAME` for a type that is shown,
+* **Serving** is `GET /blobs/{sha256}` as §8's SEC-4 says, with two changes, for every blob and
+  so for an archived copy too (§5.6 gives the exact rule). The name of the
+  file is sent, when the description has one: `Content-Disposition: inline; filename*=UTF-8''NAME` for a type that is shown,
   `attachment; filename*=UTF-8''NAME` for the rest, with the ASCII fallback of §4.6. **Which
   types are shown in the browser** (Q24): `application/pdf`, `image/png`, `image/jpeg`,
   `image/gif`, `image/webp`, `text/plain` and `text/html`, always under
@@ -8218,7 +8228,7 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     TOML examples of `DESIGN.md`, which M10 does not edit except that D44 adds a third example
     to §4.2 (the two that the tests read are byte for byte as before, and WP-146 adds the third
     comparison); `sync_api.rs`, `restart.rs`,
-    `blobs.rs`, `activity.rs`, `render.rs`, `editor_bundle.rs`, every test of `noted-core`
+    `activity.rs`, `render.rs`, `editor_bundle.rs`, every test of `noted-core`
     (but `items_query.rs`, which is new, and the cases that "Resources and files" below lists)
     and of `noted-sync` (the same), `noted/tests/local.rs`,
     `sync_commands.rs` and `server_commands.rs`; the v1.2 forms of `POST /items/{id}/labels`
@@ -8324,6 +8334,21 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
       (the rule "a panel with nothing in it is left out" does not apply to it, §9); they are among
       the 23 that WP-140 already changes and the invariant is the same cell for cell outside that
       panel.
+    * WP-147, wave 3: three cases of `noted-server/tests/blobs.rs`, because the answer of
+      `GET /blobs/{sha256}` gains the name (§5.6). `archived_fixture_requires_session_and_serves_html_inline`
+      asserted that the inline archive has no `Content-Disposition`: it asserts `inline;
+      filename*=UTF-8''NAME` with the cleaned file name of the archive's description.
+      `inline_types_and_download_fallbacks` gives every description the name
+      `../untrusted".html` + CR LF + `X-Injected: yes` and asserted no header for a shown type
+      and exactly `attachment` for a download: it asserts `inline; filename*=…` and `attachment;
+      filename*=…` with the cleaned name `untrusted%22.html%20X-Injected%3A%20yes`, and that no
+      header value holds CR, LF, a raw `"` or a byte above 0x7E; its table keeps every row and
+      gains `image/svg+xml` as a download and `image/jpeg`, `image/gif` and `image/webp` as shown.
+      `single_ranges_head_and_empty_blobs` asserted exactly `attachment` for the empty blob: it
+      asserts `attachment; filename*=…` (its other assertions, the 416 answers without the
+      header among them, are unchanged). Invariant that holds in all three: status, sandbox
+      policy, `nosniff`, `Content-Type`, length, ranges and bytes as before; a blob without a
+      `file_name` has the headers it had (new case: a description with no name).
     * WP-142, wave 4: the `resource.*` family of `browser.mjs` reads the new pop-overs; its cells
       keep proving that a link is added, archived and noted, and gain Edit, Delete and Attach.
   * The rest: no change.
