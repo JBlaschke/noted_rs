@@ -2081,7 +2081,7 @@ one-form decision; the draft against 409 and 422) · wave 3 · After: WP-131, WP
   `POST /preview`), the graph beside it drawn by `dag::svg` and redrawn by
   `POST /workflows/{slug}/preview`, gestures in `dag.js` (drag from the port, click and Delete, drop
   on empty space, focusable nodes), the needs as fields of the one form (`needs_present`,
-  `needs_N`), and the three row buttons as native forms without a script.
+  `stage_key` per row and one `need=KEY:KEY` per prerequisite), and the three row buttons as native forms without a script.
 * Accept: the case WP-139 of §11: Save writes name, ids, needs, order and descriptions in one
   `ops::save_workflow` with the form's `hash`; a stale form (409) and a cycle (422) draw the
   typed graph again with nothing written; `POST /workflows/{slug}/preview` writes nothing and needs a

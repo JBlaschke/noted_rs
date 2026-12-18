@@ -267,7 +267,7 @@ item `hash`**, so each change keeps its own stale check and its own 409 page.
 | State | badge | "Cancel todo" / "Reopen" with a one-line confirm, [Confirm] [Cancel] | `ops::set_cancelled` (as today) |
 | Labels | the pills | picker of all labels, tick = on the item, "New label" field, [Save] [Cancel] | `ops::set_labels(add, remove)` from `was` |
 | Due | the date, "overdue" in red, or "No due date" | date field, [Save] [Clear] [Cancel] side by side | `ops::update_item` (the due patch), as today |
-| Parent | parent title | searchable list of possible parents (tree order, indented, self and descendants left out), "Place: (•) last ( ) first", [Move] [Cancel]; the row also has ↑ ↓ small quiet buttons for the place among siblings | `ops::move_item`, as today |
+| Parent | parent title | searchable list of possible parents (tree order, indented, self and descendants left out), [Move] [Cancel]; the row also has ↑ ↓ small quiet buttons for the place among siblings | `ops::move_item`, as today (it goes last among its new siblings) |
 
 Workflow, progress, created, updated and "linked here" are plain values. The "Browse subtree"
 link becomes "Open in Items" (`/items?root=ID`).
@@ -343,7 +343,7 @@ the list answers at once.
   replaced in place (the live region `data-live="items"`).
 * **Old addresses keep working** (a redirect, 302): `/tree` → `/items`, `/tree/ID` →
   `/items?root=ID`, `/todos?view=&tag=&workflow=&q=&sort=` → the same filters on `/items` with
-  `kind=todo` (and today's defaults, `state=open`, `sort=due`), `/search?q=X` → `/items?q=X`.
+  `kind=todo` (and today's defaults, `state=open`, `sort=due`), `/search?q=X` → `/items?q=X&sort=best` (the old order).
 * **The query is shared:** the web page and the TUI both call one pure function in `noted-core`
   (`ItemFilter` and `Index::items`, WP-132), so they cannot disagree about what a filter means.
 
@@ -450,8 +450,8 @@ from the form's current fields:
 **One decision, one Save (the form rule of v1.2 stays).**
 * The whole editor is **one form with one `hash`** (the workflow file's). **Save writes the
   name, every stage's id, name, needs, order and description, in one `ops::save_workflow` with
-  `Expect::Hash(hash)`.** The needs are now fields of this form (`needs_present=1` plus
-  `needs_N`, one tick per prerequisite); a post without `needs_present` leaves the needs as they
+  `Expect::Hash(hash)`.** The needs are now fields of this form (`needs_present=1`, a `stage_key` per
+  row and one `need=KEY:KEY` per prerequisite); a post without `needs_present` leaves the needs as they
   are, the v1.2 shape.
 * **Gestures and the ↑ ↓ ✕ buttons change the draft only** (with a script): they edit the
   form's fields and the graph is redrawn through `POST /workflows/{slug}/preview`, which writes nothing.
