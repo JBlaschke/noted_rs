@@ -570,7 +570,7 @@ section** (kept); everywhere else `:` and `Ctrl-P` open it.
  h l column · H L move card · N add · < > move column · f label · r rename · D remove · U undo · : commands
 ```
 
-* Column width = the window split between the columns, 24 to 40 characters; more columns than fit
+* Column width = the window split between the columns, 26 to 40 characters (`DESIGN.md` §9 "Board"); more columns than fit
   scroll one column at a time. Cards are two or three lines (title wrapped, then labels, progress,
   due) instead of title and a label line. The **Selected** panel (8 rows) appears from 34 rows.
 * **Columns in place** (item 5): `N` add (a label prompt with the list), `<` `>` move the column,
@@ -618,7 +618,7 @@ offer on a stage that is already done is dropped (UI3-1, folded into WP-140).
 ╰────────────────────╯╰─────────────────────────────────────╯╰──────────────────────────────────────────╯
 ```
 
-* Widths: list 28, stages 50, the rest for the right column (graph on top, options, description
+* Widths: list 28, stages 40 (50 from 180 columns, the Extra class), the rest for the right column (graph on top, options, description
   preview). The **options are always visible** (not behind a key); `e` opens the description in
   the editor view, which shows its preview beside the text from 100 columns (kept).
 * **The DAG in the TUI is edited through the options:** focus Options (`Tab`), `Space` ticks or

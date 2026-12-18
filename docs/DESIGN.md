@@ -4885,7 +4885,7 @@ rows. It is a pure function of `Shared::size`, so a test sets any size.
   section changes a compact frame except Items, which replaces Tree, Todos and Search, and the
   Board's `f` and `r`, which work in both classes.
 * **Wide** draws the layouts of this section. **Extra** draws the same panels with other
-  ratios (the preview gets 50 % instead of 45 %, and the stage list of Workflows 40 columns);
+  ratios (the preview gets 50 % instead of 45 %, and the stage list of Workflows 50 columns instead of 40);
   it adds no panel and no content.
 * A view draws from `Shared::class()` and, within a class, from the width of its own area; it
   compares no width with a literal except the three rules above. The frame (§9 "Frame": the
@@ -4988,7 +4988,7 @@ rows. It is a pure function of `Shared::size`, so a test sets any size.
 
 **Workflows (v1.3).**
 
-* **Wide.** Three columns: `Workflows` (28 columns), `Stages` (50; 40 when Extra), and the
+* **Wide.** Three columns: `Workflows` (28 columns), `Stages` (40; 50 when Extra), and the
   right column with the rest, holding three panels: `Graph` (the layout of §5.2 `graph::layout`
   for the selected template, drawn by `widgets::graph` as the Item's tracker is, at most 40 % of
   the body, at least six rows), `Options` (the selected stage: `Name`, and `Needs` as a
@@ -5351,12 +5351,17 @@ and `F1` Help, as in Search. This is decision 3 of the WP-120 review.
 | | Board | change which label the column is | unused |
 | `z` | Items | sort: tree, best match (only with a text), due, updated, title | Todos: due, updated, tree |
 | `0` | Items | clear every filter | unused |
-| `#` | Items | filter by label (a one-line prompt, labels separated by spaces) | Todos: the same; Tree: edit labels |
+| `#` | Items | filter by label (a one-line prompt, labels separated by spaces) | Todos: the same; Tree: unused (v1.2 binds `EditTags` in Item and Board only, `keymap.rs`) |
 | `r` | Items | rename the item | Tree, Todos: rename |
 | | Board | rename the column's label (asks first) | unused |
 | `h` `Left`, `l` `Right`, `J`, `K`, `m` | Items, tree sort | collapse, expand, move up or down, move to a parent | Tree: the same; they act only in the tree sort (`offers`) |
 | `s` | Items, on a todo | choose a stage status | Todos: the same |
 | `a` `A` `t` `T` `e` `E` `Space` `c` `d` `o` `y` | Items | as in the Tree | the same |
+| `Tab`, `S-Tab` | Workflows (Wide) | next, previous panel: Workflows, Stages, Graph, Options | Tab: next tab or section (two panels) |
+| `h` `l`, `j` `k` | Workflows, Graph | move between the graph's nodes in layer and row order; the stage list and Options follow | unused there (there was no Graph panel) |
+| `Enter` | Workflows, Graph | focus Options, on the selected stage | Workflows: open (`Action::Open`) |
+| `j` `k` | Workflows, Options | move over the Needs checklist | unused there (there was no Options panel) |
+| `Space` | Workflows, Options | tick or untick the prerequisite: one `OpRequest::EditWorkflow` (`SetNeeds`) with the hash drawn | unused in Workflows |
 
 Everything else of the v1.2 table is unchanged, with "Tree", "Todos" and "Search" in its
 **Where** column reading "Items". In Item and Board `#` still edits the labels (the saved
