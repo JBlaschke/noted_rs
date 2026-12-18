@@ -17,7 +17,7 @@ or consistency issue.
 | R13 workflow stages editable in the TUI | **met** | Workflows view: `r` renamed a stage, `onboarding.toml` holds the new name and the needs of both later stages show it (`frames/workflows-rename-120x40.txt`); `a r e n J d` offered on a stage (`logs/cmds.log`) |
 | R14 a wider, uncramped sidebar; a GitHub-like activity feed | **met** | `shots/t1-1280-*`, `t1-tall-1280-light.png` (sidebar ~360 px with "Add label", "Edit due date" open), `t1-tall-390-dark.png` (sidebar after the body); the timeline has day headings, actor, sentence, time and folded "and N more" rows |
 | R15 label board with drag and drop; stages section with a clickable graph; Markdown stage text; richer resources | **met** (drag by mouse not re-run here, see area 2) | `shots/board-*`, `t1-*`, `stage-*`; native move and Undo (`logs/bytes_undo.log`); `board.move-to-live-update-and-stale-form` passed (`logs/browser_filtered.log`) |
-| R16 TUI panels and a live-searched command section | **met** | `frames/*-cmd-*` at three sizes; `logs/cmds.log` (every view, focus on each panel); one inconsistency, UI3-1 |
+| R16 TUI panels and a live-searched command section | **met** | `frames/*-cmd-*` at three sizes; `logs/cmds.log` (Tree, Todos, Board, Workflows, Item with each panel focused, Search); one inconsistency, UI3-1 |
 | R17 workflows as a full dependency graph shown by the tracker | **met** | `shots/workflow-*` (graph on the workflow page), `frames/item-120x40-color.txt` and `frames/workflows-120x40-color.txt` (`←` needs) |
 | R18 parent and child todos linked on both graphs, no duplicated DAG | **met** | A child todo added by the CLI: TUI shows `Child: … 0/1 ──▶` before T1's stages and `──▶ Parent: … 1/3` after the child's stages; `j` selects the link, it offers `open` and no stage edit, `Enter` opens the other item (`frames/item-t1-child-120x40.txt`, `item-child-parent-selected-120x40.txt`, `item-t1-child-40x12.txt`); the page draws the same nodes and links (`shots/t1-child-1280-light.png`, `child-390-dark.png`) |
 
@@ -203,22 +203,25 @@ No findings in this area.
 ### Checked and found right
 
 * **Command section in every view, with the focus on each panel** (`probes/cmds.sh`,
-  `logs/cmds.log`, 120 columns): Tree (first, todo, last row), Todos (first row, each tab),
+  `logs/cmds.log`, 120 columns): Tree (first, todo, last row), Todos (first row, Done tab),
   Board (Unsorted, a todo column, an empty done column), Workflows (list and stages), Item
-  (Stages on a done, an in-progress and a waiting stage; Resources; Children), Search (opened
-  with `Ctrl-P`, since `:` is text there; `F1 help`), Sync, Help. Movement entries drop at the
-  first and last rows, Unsorted has no column actions, an empty column has no card actions, a
-  relation node offers `open` only; the count `N of N` matches the list. The one entry that
-  does not act now is UI3-1.
+  (Stages on a done, an in-progress and a waiting stage; Resources; the third panel, whose
+  entries are the body and children actions), Search (opened with `Ctrl-P`, since `:` is text
+  there; 7 entries, transcript). Movement entries drop at the first and last rows, Unsorted
+  has no column actions, an empty column has no card actions, a relation node offers `open`
+  and no stage action; the count `N of N` matches the list. The one entry that does not act
+  now is UI3-1. (The first log entry, "1 of 26", is a probe artifact: a second `:` was typed
+  into the open filter.) The command sections of Sync and Help were not opened.
 * **At 80×24 and 40×12** the section keeps its rows and bottom border keys; at 40 columns the
   hint row shortens to `… · : commands · ? help` (`frames/*-cmd-80x24-*`, `*-cmd-40x12-*`).
 * **Focus:** `Tab` and `Shift-Tab` move between panels in Item and Workflows, and the hint row
   follows the focused panel.
-* **v1.1 keys:** `1 2 3 4`, `/`, `S`, `?`, `Esc`, `q` reach their views in every size
-  (`frames.sh`). With `[ui] vim = false` the editor takes the v1.1 keys: typed text,
-  `Enter`, `Ctrl-A`, `Ctrl-K`, `Ctrl-U` (undo), `Home`, `Alt-F`, `Ctrl-S` saves
-  (`✓ body saved`), `Esc` leaves (transcript; `frames/prompt-novim-80x24.txt` for the
-  one-row prompt).
+* **v1.1 keys:** `2 3 4`, `?`, `S` and `Esc` reach their views at every size and mode
+  (`frames.sh`); `/` opens Search and `u` answers `this store has no remote` (transcript).
+  With `[ui] vim = false` the editor takes the v1.1 keys: typed text, `Enter`, `Ctrl-A`,
+  `Ctrl-K` (kills the line), `Ctrl-U` (brought it back), `Home`, `Alt-F`, then `Ctrl-S` saves
+  (`✓ body saved`) and `Esc` leaves (transcript; `frames/prompt-novim-80x24.txt` for the
+  one-row prompt). `1` and `q` were not pressed on their own.
 * **Carried, now verified for the new edit targets:** `Ctrl-C` with a stage-note draft open
   restores the terminal and prints `draft retained at …/.noted/draft-…/body.md`, and the
   draft holds the typed text; a save while another process holds `.noted/lock` (Python
@@ -326,8 +329,10 @@ None of these blocks; WP-121 fixes them in one batch or documents them as residu
   `board.move-to` cell); the live refresh between two tabs beyond the board cell; the label
   and workflow pages' JavaScript paths beyond `flow.advance.stale`; every carried Vim row
   except UI3-C16.
-* TUI: the `#`, `s`, `c` confirmations; the Vim key set beyond the stale and leave paths; the
-  archive error reader; a real conflict parked by sync in the TUI.
+* TUI: the `#`, `s`, `c` confirmations; the command sections of Sync and Help, and the
+  command section at 80×24 and 40×12 in views other than Tree and Board; the Vim key set
+  beyond the stale and leave paths; the archive error reader; a real conflict parked by sync
+  in the TUI.
 * Environments not run: Safari, Firefox (Q13, the owner's check), a real phone, a physical
   keyboard, a real IME or dead-key layout, a true bfcache restore, a visible Chrome, any
   terminal other than tmux 3 with `TERM=xterm-256color` (no Terminal.app, iTerm2, Linux
