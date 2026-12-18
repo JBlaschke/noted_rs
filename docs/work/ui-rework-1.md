@@ -720,11 +720,20 @@ this file, they win.
 | **2** | the editor page, Items in the browser, the workflow editor with the live DAG; the TUI Board and Item on a big terminal | WP-137 editor (6), WP-138 Items (6), WP-139 workflow editor (8), WP-140 TUI Board and Item (6) |
 | **3** | the TUI workflow editor, Sync and Help wide; the browser suite green again; polish and README pictures | WP-141 TUI Workflows, Sync, Help (6), WP-142 browser suite (10), WP-143 final look and docs (5) |
 
-**Total about 84 agent hours** (the plan, `docs/PLAN.md` M10, has the sizes; the first estimate
+**Total about 114 agent hours** (the plan, `docs/PLAN.md` M10, has the sizes; the first estimate
 here was 66 and the work packages turned out larger once the test damage was counted). With
-four workers at a time, three batches: about 15 hours to the end of batch 1, 8 for batch 2 and
-10 for batch 3, plus your reviews between them. Phone and small terminal come after batch 3,
+four workers at a time, three batches: about 17 hours to the end of batch 1, 10 for batch 2 and
+12 for batch 3, plus your reviews between them. Phone and small terminal come after batch 3,
 with you.
+
+**Resources (§9, §10) are in those numbers**: 30 of the 114 hours. The part of it that is not in
+the table above: WP-145 `edit_resource` (2) and WP-146 file resources in the core (9) run beside
+batch 1 and you do not see them; WP-135 grows from 8 to 10 hours and brings add, edit and delete
+of a link in the browser in batch 1; WP-140 grows from 6 to 8 and brings the same keys in the
+TUI in batch 2; WP-147 attach, open and download a file in the browser (7) comes in batch 2;
+WP-148 files in the TUI and the CLI (7) in batch 3; WP-142 gains one hour and WP-143 a
+paragraph of the README. Batch 1 does not wait for any of it. The questions it adds are
+Q22 to Q29 of `DESIGN.md` §12.
 
 ## 8. Questions for the owner
 
