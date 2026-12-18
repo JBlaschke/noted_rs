@@ -294,14 +294,19 @@ impl ItemFilter {
             || self.due != DueFilter::Any
     }
 
-    /// Reads the query string of `/items`: `q`, `kind`, `state`, `label` (repeated), `workflow`,
-    /// `due`, `sort`, `root`. An unknown key, an unknown value and a malformed label are ignored.
+    /// Reads the raw query string of `/items` (what follows the `?`): `q`, `kind`, `state`,
+    /// `label` (repeated), `workflow`, `due`, `sort`, `root`. Keys and values are percent-decoded
+    /// (`+` is a space). An unknown key, an unknown or empty value, a malformed label and a pair
+    /// with a malformed percent escape are ignored; it never fails. `labels` comes out sorted
+    /// and without repeats.
     pub fn from_query(query: &str) -> ItemFilter {
         let mut filter = ItemFilter::default();
         let query = query.strip_prefix('?').unwrap_or(query);
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-            let (key, value) = (percent_decode(key), percent_decode(value));
+            let (Some(key), Some(value)) = (percent_decode(key), percent_decode(value)) else {
+                continue;
+            };
             match key.as_str() {
                 "q" => filter.text = Some(value).filter(|v| !v.is_empty()),
                 "kind" => filter.kind = parse_kind(&value).or(filter.kind),
@@ -489,27 +494,24 @@ fn percent_encode(value: &str) -> String {
     out
 }
 
-fn percent_decode(value: &str) -> String {
+/// Decodes `%XX` and `+`; `None` for a malformed escape or bytes that are not UTF-8.
+fn percent_decode(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
         match bytes[i] {
             b'+' => out.push(b' '),
-            b'%' if i + 2 < bytes.len() => {
-                if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                    out.push(hi * 16 + lo);
-                    i += 2;
-                } else {
-                    out.push(b'%');
-                }
+            b'%' => {
+                let digit = |at: usize| bytes.get(at).and_then(|b| (*b as char).to_digit(16));
+                out.push((digit(i + 1)? * 16 + digit(i + 2)?) as u8);
+                i += 2;
             }
             byte => out.push(byte),
         }
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).ok()
 }
 
 impl Index {

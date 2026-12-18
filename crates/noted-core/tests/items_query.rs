@@ -584,9 +584,7 @@ fn states_leave_out_notes_and_follow_the_derived_state() {
 fn a_lost_item_is_a_root_row_after_the_others() {
     let dir = copy("store-basic");
     // Remove the parent of two subtrees (D21): their roots are lost.
-    for file in ["items/01M6DN6WYECRE402J5P3RY7C9J.md"] {
-        fs::remove_file(dir.path().join(file)).unwrap();
-    }
+    fs::remove_file(dir.path().join("items/01M6DN6WYECRE402J5P3RY7C9J.md")).unwrap();
     let (_store, index) = open(&dir);
     assert_eq!(index.lost().len(), 2);
     let got = items(&index, &ItemFilter::default());
@@ -1092,11 +1090,11 @@ fn to_query_writes_what_differs_in_the_order_of_the_contract() {
 #[test]
 fn the_address_ignores_what_it_does_not_understand() {
     let id = ItemId::from_parts(3, 4);
-    let got = ItemFilter::from_query(&format!(
-        "?foo=1&kind=zzz&state=nope&label=BAD!&label=hpc&label=hpc&label=a&label=&q=\
-         &sort=due&sort=whatever&due=soon&workflow=Not%20A%20Slug&root=xyz&flag&=x&root=&state=\
-         &q"
-    ));
+    let got = ItemFilter::from_query(
+        "?foo=1&open=01M8RQKRF80000000000000001&kind=zzz&state=nope&label=BAD!&label=hpc\
+         &label=hpc&label=a&label=&q=&sort=due&sort=whatever&due=soon&workflow=Not%20A%20Slug\
+         &root=xyz&flag&=x&root=&state=&q",
+    );
     assert_eq!(
         got,
         ItemFilter {
@@ -1105,15 +1103,58 @@ fn the_address_ignores_what_it_does_not_understand() {
             ..ItemFilter::default()
         }
     );
-    let got = ItemFilter::from_query(&format!("q=a+b%20c%2&label=x&root={id}&state=blocked"));
-    assert_eq!(got.text.as_deref(), Some("a b c%2"));
-    assert_eq!(got.labels, ["x"]);
+    // The raw string of a browser's GET form: repeated labels, `+`, `%20`, `%26` and non-ASCII.
+    let got = ItemFilter::from_query(&format!(
+        "q=a+b%20c%26d+%E6%9D%B1%E4%BA%AC&label=x&label=b&label=x&root={id}&state=blocked"
+    ));
+    assert_eq!(got.text.as_deref(), Some("a b c&d 東京"));
+    assert_eq!(got.labels, ["b", "x"]);
     assert_eq!((got.root, got.state), (Some(id), ItemState::Blocked));
-    // Bytes that are not UTF-8 never fail.
-    let got = ItemFilter::from_query("q=%FF%FEok&unknown=%ZZ");
-    assert!(got.text.unwrap().ends_with("ok"));
+    assert_eq!(
+        ItemFilter::from_query("label=b&label=a").labels,
+        ["a", "b"],
+        "labels are sorted (§5.4)"
+    );
+    // A malformed percent escape, or bytes that are not UTF-8, drops that pair and nothing else.
+    for query in [
+        "q=%zz&kind=note",
+        "q=100%&kind=note",
+        "q=%4&kind=note",
+        "q=%FF%FE&kind=note",
+        "%zz=1&kind=note&label=%G1",
+    ] {
+        let got = ItemFilter::from_query(query);
+        assert_eq!(
+            got,
+            ItemFilter {
+                kind: Some(Kind::Note),
+                ..ItemFilter::default()
+            },
+            "{query}"
+        );
+    }
+    // An encoded key is a key.
+    assert_eq!(ItemFilter::from_query("%73ort=title").sort, ItemSort::Title);
     // The empty text is no text.
     assert_eq!(ItemFilter::from_query("q=").text, None);
+}
+
+#[test]
+fn every_field_set_round_trips_through_the_address() {
+    let filter = ItemFilter {
+        text: Some("100% of \"a & b\" = c # d + e 東京".into()),
+        kind: Some(Kind::Note),
+        state: ItemState::Cancelled,
+        labels: vec!["a-b".into(), "hpc".into(), "z_9".into()],
+        workflow: Some("new-user-account".into()),
+        due: DueFilter::Undated,
+        sort: ItemSort::Updated,
+        root: Some(ItemId::from_parts(1_700_000_000_000, 42)),
+    };
+    let query = filter.to_query();
+    assert!(query.is_ascii() && !query.contains(' ') && !query.contains('#'));
+    assert_eq!(ItemFilter::from_query(&query), filter);
+    assert_eq!(ItemFilter::from_query(&format!("?{query}")), filter);
 }
 
 #[test]
