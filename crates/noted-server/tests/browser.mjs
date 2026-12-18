@@ -1876,37 +1876,47 @@ await check('board.touch-has-no-drag.move-to-is-the-way', async () => {
   const draggable = await t.js(`${qa('[data-card]')}.filter(c => c.draggable || c.querySelector('[draggable=true]')).length`);
   assert.equal(draggable, 0, 'cards are draggable with a coarse pointer');
 });
+// With a "Move to" form open, the page holds a draft: the live refresh is declined with "changed elsewhere" and the board is NOT replaced
+// (measured 4 of 4 runs and by `core.js`: `holdsDraft(main)` is true), so the form still carries the version it was opened with and
+// its submit is refused with a 409. The outcome "the live update replaced the card" cannot be reached while the form is open, and the
+// old check's way out for it is dropped; B's move is awaited before A looks, so no other outcome is left to race.
 await check('board.move-to-live-update-and-stale-form', async () => {
   const a = await openTab({origin: origins.board, width: 1280, label: 'stale A'});
   const b = await openTab({origin: origins.board, width: 1280, label: 'stale B'});
   await boardTab(a); await boardTab(b);
   const bad = collect();
   const home = await columnOf(a, T4);
-  const [first, second] = home === 'done' ? ['blocked', 'doing'] : ['done', 'blocked'];
-  // A opens the form (a draft: refresh keeps it); B moves the card.
+  const [first, second] = ['done', 'blocked', 'doing', 'todo'].filter(c => c !== home);
+  const CHANGED = 'changed elsewhere — reload to see the current version';
+  // A opens the form (a draft: the refresh is declined); B moves the card.
   await a.reveal(card(T4));
   await a.click(`${card(T4)}.querySelector('details[data-protect-open] > summary')`);
-  await a.until(`${card(T4)}.querySelector('details[data-protect-open]').open`);
+  await a.until(`${card(T4)}.querySelector('details[data-protect-open]').open`, 'the Move to form of A is open');
   const hashShown = await a.js(`${card(T4)}.dataset.hash`);
   await moveTo(b, T4, first);
-  await a.until(`/changed elsewhere/.test(${q('[data-message]')}?.textContent ?? '') || !!${card(T4)} && (${card(T4)}.dataset.hash !== ${j(hashShown)} || ${card(T4)}.closest('[data-column]')?.dataset.column === ${j(first)} || ${card(T4)}.closest('details[data-closed]')?.dataset.closed === ${j(first)})`, 'the live refresh reaches A');
-  // The open form is kept; whatever A submits is judged against the version it showed.
-  const open = await a.js(`${card(T4)}?.querySelector('details[data-protect-open]')?.open`);
-  bad.ok(open, 'A keeps its open "Move to" form across a live refresh');
-  const target = (await a.js(`${qa(`[data-card="${T4}"] form[data-card-form] button`)}.map(b => b.value)`)).find(v => v === second);
-  if (open && target) {
-    await a.reveal(card(T4));
-    await a.click(`${qa(`[data-card="${T4}"] form[data-card-form] button`)}.find(b => b.value === ${j(second)})`);
-    await settle(a, () => a.js(`/changed|elsewhere|refus|not moved/i.test(${q('[data-move-message]')}?.textContent ?? '') || ${card(T4)}?.closest('[data-column]')?.dataset.column === ${j(second)}`), 'an answer');
-    const where = await columnOf(a, T4);
-    const msg = await a.js(`${q('[data-move-message]')}?.textContent.trim() ?? ''`);
-    bad.ok(where === second || where === first, `T4 is in exactly one column after the stale submit (${where})`);
-    bad.eq(await a.js(`${qa(`[data-card="${T4}"]`)}.length`), 1, 'one card for T4');
-    bad.ok(msg.length > 0, 'the message region says what happened');
-  }
-  await boardTab(a);
-  const final = await columnOf(a, T4);
-  await moveTo(a, T4, home).catch(() => {});
+  await eventually(async () => (await columnOf(b, T4)) === first, 'the second tab moved the card (its write is stored)');
+  await a.until(`${q('[data-message]')}?.textContent === ${j(CHANGED)}`, 'the live refresh reaches A and is declined with "changed elsewhere"').catch(async e => {
+    throw Error(`${e.message}: A shows T4 in ${j(await columnOf(a, T4))} with hash ${j(await a.js(`${card(T4)}?.dataset.hash`))} (it showed ${home}, ${hashShown}), message ${j(await a.js(`${q('[data-message]')}?.textContent ?? null`))}`);
+  });
+  bad.eq(await a.js(`${card(T4)}?.querySelector('details[data-protect-open]')?.open`), true, 'A keeps its open "Move to" form');
+  bad.eq(await columnOf(a, T4), home, 'the board of A was not replaced: T4 is still in the column A showed');
+  bad.eq(await a.js(`${card(T4)}.dataset.hash`), hashShown, 'the card of A still carries the version it showed');
+  bad.eq(await a.js(`${qa(`[data-card="${T4}"]`)}.length`), 1, 'one card for T4 in A');
+  console.log(`NOTE board.move-to-live-update-and-stale-form: outcome "kept Move form, changed elsewhere" (T4 ${home} -> ${first} in B; A shows ${j(CHANGED)}); the replacement outcome is unreachable with the form open`);
+  // The kept form submits the version it was opened with: the answer is a 409.
+  await a.reveal(card(T4));
+  const button = `${qa(`[data-card="${T4}"] form[data-card-form] button`)}.find(x => x.name === 'column' && x.value === ${j(second)})`;
+  bad.ok(await a.js(`!!${button}`), `the kept form offers "${second}" (home ${home}, moved to ${first})`);
+  await a.submitted(() => a.click(button), 'the stale move');
+  bad.eq(await a.status(), 409, 'the answer to the stale Move to' + await a.diagnose(409));
+  bad.ok(await a.js(`!!${q('[data-board]')}`), 'the answer shows the board');
+  bad.ok(/changed in the meantime/.test(await a.js(`document.querySelector('main').innerText`)), 'the answer says the item was changed in the meantime');
+  bad.eq(await columnOf(a, T4), first, `the answer shows T4 where B put it (${first})`);
+  bad.eq(await a.js(`${qa(`[data-card="${T4}"]`)}.length`), 1, 'one card for T4 in the answer');
+  await boardTab(b);
+  bad.eq(await columnOf(b, T4), first, 'stored: T4 stays where B put it, not moved to the second column');
+  await moveTo(b, T4, home);
+  await eventually(async () => (await columnOf(b, T4)) === home, 'T4 is put back');
   bad.done();
 });
 
