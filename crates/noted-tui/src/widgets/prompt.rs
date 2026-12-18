@@ -500,7 +500,7 @@ mod tests {
 
     #[test]
     fn answers_and_cancellation() {
-        let owner = ViewId::Tree;
+        let owner = ViewId::Items;
         let mut choice = Prompt::choice(
             owner,
             "move",

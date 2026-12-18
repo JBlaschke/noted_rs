@@ -84,22 +84,30 @@ pub enum Action {
     NextTab,
     /// Go to the previous tab or pane.
     PrevTab,
-    /// Change the sort order (Todos).
+    /// Change the sort order (Items; the closed half of Board has its own key).
     Sort,
-    /// Filter by a tag (Todos).
+    /// Filter by labels (Items).
     FilterTag,
+    /// Previous state of the Items filter.
+    StatePrev,
+    /// Next state of the Items filter.
+    StateNext,
+    /// Next kind of the Items filter: any, note, todo.
+    Kind,
+    /// Clear every filter of Items.
+    ClearFilter,
     /// Edit the tags of the open item.
     EditTags,
     /// Archive the selected resource (Item).
     Archive,
     /// Restore the selected parked conflict (Sync).
     Restore,
-    /// Show the Tree view.
-    ViewTree,
-    /// Show the Todos view.
+    /// Show the Items view.
+    ViewItems,
+    /// Show the Items view with the Todos preset.
     ViewTodos,
-    /// Show the Search view.
-    ViewSearch,
+    /// Show the Items view with the filter line focused.
+    ViewFilter,
     /// Show the Sync view.
     ViewSync,
     /// Show the Help view.
@@ -134,24 +142,19 @@ pub struct Binding {
 }
 
 const LISTS: &[ViewId] = &[
-    ViewId::Tree,
-    ViewId::Todos,
+    ViewId::Items,
     ViewId::Board,
     ViewId::Workflows,
     ViewId::Item,
-    ViewId::Search,
     ViewId::Sync,
 ];
-const TREE: &[ViewId] = &[ViewId::Tree];
-const TODOS: &[ViewId] = &[ViewId::Todos];
+const LIST: &[ViewId] = &[ViewId::Items];
 const ITEM: &[ViewId] = &[ViewId::Item];
 const SYNC: &[ViewId] = &[ViewId::Sync];
 const BOARD: &[ViewId] = &[ViewId::Board];
 const STAGES: &[ViewId] = &[ViewId::Item, ViewId::Workflows];
-const ITEMS: &[ViewId] = &[ViewId::Tree, ViewId::Todos, ViewId::Board, ViewId::Item];
-const TREE_ITEM: &[ViewId] = &[ViewId::Tree, ViewId::Item];
-const TREE_TODOS: &[ViewId] = &[ViewId::Tree, ViewId::Todos];
-const TODOS_ITEM: &[ViewId] = &[ViewId::Todos, ViewId::Item];
+const ITEMS: &[ViewId] = &[ViewId::Items, ViewId::Board, ViewId::Item];
+const LIST_ITEM: &[ViewId] = &[ViewId::Items, ViewId::Item];
 
 const fn bind(keys: &'static str, action: Action, scope: Scope, help: &'static str) -> Binding {
     Binding {
@@ -172,10 +175,10 @@ pub const BINDINGS: &[Binding] = &[
     bind(
         "h Left",
         Action::Collapse,
-        Scope::Views(TREE),
+        Scope::Views(LIST),
         "collapse, or go to the parent",
     ),
-    bind("l Right", Action::Expand, Scope::Views(TREE), "expand"),
+    bind("l Right", Action::Expand, Scope::Views(LIST), "expand"),
     bind("Up", Action::Up, Scope::Views(&[ViewId::Help]), "scroll up"),
     bind(
         "Down",
@@ -198,13 +201,13 @@ pub const BINDINGS: &[Binding] = &[
     bind(
         "PgUp",
         Action::PageUp,
-        Scope::Views(&[ViewId::Sync, ViewId::Help]),
+        Scope::Views(&[ViewId::Items, ViewId::Sync, ViewId::Help]),
         "previous page",
     ),
     bind(
         "PgDn",
         Action::PageDown,
-        Scope::Views(&[ViewId::Sync, ViewId::Help]),
+        Scope::Views(&[ViewId::Items, ViewId::Sync, ViewId::Help]),
         "next page",
     ),
     bind(
@@ -224,26 +227,26 @@ pub const BINDINGS: &[Binding] = &[
     bind(
         "a",
         Action::AddSibling,
-        Scope::Views(TREE),
+        Scope::Views(LIST),
         "add a note after this one",
     ),
     bind("a", Action::AddStage, Scope::Views(STAGES), "add a stage"),
     bind(
         "A",
         Action::AddChild,
-        Scope::Views(TREE_ITEM),
+        Scope::Views(LIST_ITEM),
         "add a note below this one",
     ),
     bind(
         "t",
         Action::AddTodo,
-        Scope::Views(TREE_ITEM),
+        Scope::Views(LIST_ITEM),
         "add a todo (asks for a workflow)",
     ),
     bind(
         "T",
         Action::AddChildTodo,
-        Scope::Views(TREE_ITEM),
+        Scope::Views(LIST_ITEM),
         "add a todo below this one",
     ),
     bind(
@@ -264,7 +267,7 @@ pub const BINDINGS: &[Binding] = &[
         Scope::Views(&[ViewId::Workflows]),
         "edit the stage description",
     ),
-    bind("r", Action::Rename, Scope::Views(TREE_TODOS), "rename"),
+    bind("r", Action::Rename, Scope::Views(LIST), "rename"),
     bind(
         "r",
         Action::Rename,
@@ -281,7 +284,7 @@ pub const BINDINGS: &[Binding] = &[
     bind(
         "Space",
         Action::Tick,
-        Scope::Views(&[ViewId::Tree, ViewId::Todos, ViewId::Board]),
+        Scope::Views(&[ViewId::Items, ViewId::Board]),
         "tick the stage, or the next open stage",
     ),
     bind(
@@ -293,25 +296,25 @@ pub const BINDINGS: &[Binding] = &[
     bind(
         "s",
         Action::SetStatus,
-        Scope::Views(TODOS_ITEM),
+        Scope::Views(LIST_ITEM),
         "choose a stage status",
     ),
     bind(
         "m",
         Action::Move,
-        Scope::Views(TREE),
+        Scope::Views(LIST),
         "move to a new parent",
     ),
     bind(
         "J",
         Action::ReorderDown,
-        Scope::Views(TREE),
+        Scope::Views(LIST),
         "move down among siblings",
     ),
     bind(
         "K",
         Action::ReorderUp,
-        Scope::Views(TREE),
+        Scope::Views(LIST),
         "move up among siblings",
     ),
     bind(
@@ -329,7 +332,7 @@ pub const BINDINGS: &[Binding] = &[
     bind(
         "d",
         Action::Delete,
-        Scope::Views(TREE_TODOS),
+        Scope::Views(LIST),
         "delete (asks first)",
     ),
     bind(
@@ -341,7 +344,7 @@ pub const BINDINGS: &[Binding] = &[
     bind(
         "o",
         Action::OpenLink,
-        Scope::Views(TREE_ITEM),
+        Scope::Views(LIST_ITEM),
         "open a resource or link",
     ),
     bind(
@@ -353,27 +356,41 @@ pub const BINDINGS: &[Binding] = &[
     bind(
         "Tab",
         Action::NextTab,
-        Scope::Views(&[ViewId::Todos, ViewId::Item, ViewId::Workflows]),
-        "next tab or section",
+        Scope::Views(&[ViewId::Items, ViewId::Item, ViewId::Workflows]),
+        "next panel, tab or section",
     ),
     bind(
         "S-Tab",
         Action::PrevTab,
-        Scope::Views(&[ViewId::Todos, ViewId::Item, ViewId::Workflows]),
-        "previous tab or section",
+        Scope::Views(&[ViewId::Items, ViewId::Item, ViewId::Workflows]),
+        "previous panel, tab or section",
     ),
     bind(
         "z",
         Action::Sort,
-        Scope::Views(TODOS),
+        Scope::Views(LIST),
         "change the sort order",
     ),
     bind(
         "#",
         Action::FilterTag,
-        Scope::Views(TODOS),
+        Scope::Views(LIST),
         "filter by label",
     ),
+    bind(
+        "[",
+        Action::StatePrev,
+        Scope::Views(LIST),
+        "previous state: open, active, blocked, done, cancelled, all",
+    ),
+    bind("]", Action::StateNext, Scope::Views(LIST), "next state"),
+    bind(
+        "f",
+        Action::Kind,
+        Scope::Views(LIST),
+        "kind: any, note, todo",
+    ),
+    bind("0", Action::ClearFilter, Scope::Views(LIST), "clear every filter"),
     bind(
         "#",
         Action::EditTags,
@@ -484,17 +501,17 @@ pub const BINDINGS: &[Binding] = &[
         "show or hide closed cards",
     ),
     bind("u", Action::SyncNow, Scope::Global, "sync now"),
-    bind("1", Action::ViewTree, Scope::Global, "tree"),
-    bind("2", Action::ViewTodos, Scope::Global, "todos"),
+    bind("1", Action::ViewItems, Scope::Global, "items"),
+    bind("2", Action::ViewTodos, Scope::Global, "open todos by due date"),
     bind("3", Action::ViewBoard, Scope::Global, "board"),
     bind("4", Action::ViewWorkflows, Scope::Global, "workflows"),
-    bind("/", Action::ViewSearch, Scope::Global, "search"),
+    bind("/", Action::ViewFilter, Scope::Global, "filter the items"),
     bind("S", Action::ViewSync, Scope::Global, "sync"),
     bind("?", Action::ViewHelp, Scope::Global, "help"),
     bind(
         "F1",
         Action::ViewHelp,
-        Scope::Views(&[ViewId::Search]),
+        Scope::Views(LIST),
         "help",
     ),
     bind(": Ctrl-P", Action::Palette, Scope::Global, "commands"),
@@ -504,9 +521,6 @@ pub const BINDINGS: &[Binding] = &[
 /// The action of a key in a view: the first binding of [`BINDINGS`] whose scope names the
 /// view and whose keys include it; global bindings are not looked at.
 pub fn action(view: ViewId, key: KeyEvent) -> Option<Action> {
-    if view == ViewId::Search && matches!(key.code, KeyCode::Char(_)) {
-        return None;
-    }
     lookup(
         key,
         |scope| matches!(scope, Scope::Views(views) if views.contains(&view)),
@@ -564,12 +578,10 @@ pub fn bindings_for(view: ViewId) -> Vec<&'static Binding> {
 /// Bindings with an executable key after the current text field takes its input.
 pub fn available(state: &crate::State) -> Vec<(&'static Binding, &'static str)> {
     let offers = match state.view {
-        ViewId::Tree => crate::views::tree::offers,
+        ViewId::Items => crate::views::items::offers,
         ViewId::Item => crate::views::item::offers,
-        ViewId::Todos => crate::views::todos::offers,
         ViewId::Board => crate::views::board::offers,
         ViewId::Workflows => crate::views::workflows::offers,
-        ViewId::Search => crate::views::search::offers,
         ViewId::Sync => crate::views::sync::offers,
         ViewId::Help => crate::views::help::offers,
         ViewId::Editor => crate::views::editor::offers,
@@ -599,20 +611,25 @@ pub(crate) fn visible_in_help(state: &crate::State, binding: &Binding) -> bool {
 }
 
 pub(crate) fn executable(state: &crate::State) -> Vec<(&'static Binding, &'static str)> {
+    let typing = crate::views::items::typing(state);
     bindings_for(state.view)
         .into_iter()
         .filter_map(|binding| {
-            let key = usable_keys(state.view, binding)?
-                .split_whitespace()
-                .next()?;
+            let key = keys_of(binding, typing)?.split_whitespace().next()?;
             Some((binding, key))
         })
         .collect()
 }
 
-/// The key column after the Search input takes all printable characters.
-pub(crate) fn usable_keys(view: ViewId, binding: &Binding) -> Option<&'static str> {
-    if view == ViewId::Search {
+/// The keys of a binding that a view shows in Help. Every key of the binding is usable there.
+pub(crate) fn usable_keys(_view: ViewId, binding: &Binding) -> Option<&'static str> {
+    Some(binding.keys)
+}
+
+/// The keys of a binding that still act while a text field takes every printable character
+/// (`typing`): only the keys with a name. `None` when it has none.
+pub(crate) fn keys_of(binding: &Binding, typing: bool) -> Option<&'static str> {
+    if typing {
         binding
             .keys
             .split_whitespace()
@@ -651,7 +668,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lowercase_a_is_scoped_to_tree_and_item() {
+    fn lowercase_a_is_scoped_to_items_and_item() {
         let press = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
         let release = KeyEvent {
             kind: KeyEventKind::Release,
@@ -659,7 +676,7 @@ mod tests {
         };
         for view in ViewId::ALL {
             let expected = match view {
-                ViewId::Tree => Some(Action::AddSibling),
+                ViewId::Items => Some(Action::AddSibling),
                 ViewId::Item | ViewId::Workflows => Some(Action::AddStage),
                 _ => None,
             };

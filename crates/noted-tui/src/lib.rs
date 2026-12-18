@@ -18,10 +18,8 @@ pub mod views {
     pub mod editor;
     pub mod help;
     pub mod item;
-    pub mod search;
+    pub mod items;
     pub mod sync;
-    pub mod todos;
-    pub mod tree;
     pub mod workflows;
 }
 

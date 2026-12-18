@@ -106,11 +106,11 @@ fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
             width,
         );
     }
-    if origin == ViewId::Search {
+    if origin == ViewId::Items && state.items.focus() == crate::views::items::Focus::Filter {
         for hint in [
-            "Type to search",
-            "Left Right: move the query cursor",
-            "Backspace Delete: edit the query",
+            "Type to filter",
+            "Left Right: move the cursor",
+            "Backspace Delete: edit the filter",
         ] {
             push_wrapped(&mut lines, hint, width);
         }
