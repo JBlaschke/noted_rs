@@ -8062,6 +8062,141 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
   * every command and key that the README names exists (a test reads the README's code spans of
     the form `noted …` against the CLI's subcommands, and its key lists against
     `Keymap`), and "Upgrading from v1.1" is unchanged.
+* **Resources and files** (WP-145 to WP-148, D43 to D45; the files are named per case). The
+  fixtures do not change: `store-v12` has no blob and no file resource and stays as it is, and
+  `store-basic` stays schema 1. **A test that needs a file resource makes it**: it copies
+  `store-v12` (schema 2) or `store-basic` (schema 1; `attach_file` raises it), writes a file of
+  known bytes into the test's own temporary directory (a small one; for the bound a sparse file
+  made with `set_len`, or a streamed body that is never held whole), and calls `ops::import_file`
+  and `ops::attach_file`; no file of the repository is the bytes of an attachment, and no test
+  needs the network.
+  * **WP-145** (`noted-core/tests/resources.rs` new, `noted/tests/v12_commands.rs` lines):
+    `edit_resource` changes the address and the title in one write with the hash seen; a stale
+    hash is `is_stale` and writes nothing; an unknown id is `UnknownResource`; an address that is
+    not an `http` or `https` URL (a space, a control character, `javascript:`) is `Invalid` with
+    the key `resources[n].url` and writes nothing; a patch that equals the stored values returns
+    `Ok(None)` and the file's bytes and `updated` are as they were; a new address removes
+    `archive` and `archived_at` and leaves the blob; `title: Some(None)` and `Some(Some("  "))` remove
+    the title; exactly one path is written (the item) and no event line; `noted unlink REF RID`
+    removes the resource, prints it, exits 1 for an unknown id and touches no other item.
+  * **WP-146** (`noted-core/tests/{item_format,files,merge_items,schema}.rs`,
+    `noted-sync/tests/{files,schema}.rs`, `noted/tests/files_commands.rs` new):
+    * *Format:* the third block of §4.2 "File resources" parses, validates to `[]` and
+      `to_bytes()` equals it, as the two blocks that `item_format.rs` reads today; a resource with
+      `url` and `file`, with neither, with `file` and `archive`, and with `file = "md5:…"` or
+      63 hex digits is each the stated error and `Item::validate` names the key; an unknown key of
+      a file resource survives in `extra` and is written back in its place; the order is
+      `id`, `url`, `file`, `title`, `note`, `archive`, `archived_at`, `extra`.
+    * *Schema:* `Item::needs_schema_2` is true for a file resource; the byte classifier of
+      `store::required_schema` finds an item whose only schema 2 content is `file` (no `needs`, no
+      triple quote, no backslash); `attach_file` on a copy of `store-basic` raises `noted.toml`
+      to 2 in the same batch (the batch's paths are exactly the item and `noted.toml`); on a copy
+      of `store-v12` it writes the item alone; a pull or a PUT of a file item under a schema 1
+      `noted.toml` is refused; the 14 documents of `store-v12` have the bytes they had.
+    * *Ops:* `import_file` gives the blob whose hash is the SHA-256 of the bytes and a description
+      with `size`, `media_type`, `file_name`; a missing path, a directory, an empty file and a file
+      of `MAX_BLOB_BYTES + 1` bytes (sparse, refused on its size before any byte is read) are each
+      refused with the message of §5.4 and leave no temporary file in the store; a file that grows
+      while it is copied is refused at the bound; `attach_file` with a stale `expect` leaves the
+      item as it was and the blob and description in place, and a second `attach_file` with the new
+      hash adds the resource and `blobs/` still holds one copy; the same bytes attached to two items
+      under two names are one blob with the first name, two resources with their own titles;
+      `remove_resource` of a file leaves the blob; `set_archive` and an `edit_resource` with a
+      `url` on a file resource are `Invalid`; `attach_file` of a blob that is not in the store is
+      `Invalid`.
+    * *Names and types:* `clean_file_name` of `../../etc/passwd`, `C:\temp\a.pdf`, a name with
+      NUL, a line feed, U+202E, U+200B and U+FEFF, `...`, `.`, an empty string, a name of 300
+      bytes of two-byte characters (cut at a character boundary, extension kept) and a name that
+      is only spaces; it is idempotent over these and over generated strings, never contains `/`,
+      `\`, a control or bidirectional character, and never exceeds 120 bytes; `media_type_for`
+      gives each row of §4.6's table, `application/octet-stream` for `x.pdf` whose first bytes are
+      not `%PDF-`, for `x.png` with a JPEG head and for `x.txt` with a NUL, `image/svg+xml` for
+      `x.svg`, and the same answer for upper and lower case extensions.
+    * *Merge:* two devices that attach different files to one item keep both resources (remote
+      first); both edit the title of one file resource, the scalar rule; one removes it and the
+      other changes its title, the change is kept (§7.3); a resource whose kind would change is
+      not producible by any op and the merge result still passes `Item::validate`.
+    * *Sync* (`noted-sync/tests/files.rs`, the server of `noted-server` as a dev-dependency):
+      **a file round-trips byte for byte through upload, sync and download**: store A imports a
+      file of 3 MiB of non-text bytes and attaches it; A pushes; a second store B pulls; B's
+      `open_blob` returns the same bytes, the same SHA-256 and the same description, and B's item
+      has the same `file`; the bytes were sent before their description and the description before
+      the item (the order of the requests); a push of an item whose file bytes are missing locally
+      fails that item the way a missing `archive` blob does today and loses nothing else; an item
+      that a v1.2 server holds under a schema 1 `noted.toml` is refused.
+    * *Old binary* (`noted-sync/tests/schema.rs`, `#[ignore = "requires NOTED_V11 …"]` like its
+      neighbours): the v1.1 binary on a store that holds a file resource refuses it at open and no
+      file of the store has changed (a hash over every file before and after); the report says what
+      it printed. This case is the owner's check that a v1.1 process does not lose the reference.
+    * *Doctor and CLI:* `noted doctor` lists a file whose blob or description is missing, exits as
+      it does for any other diagnostic and refuses no write; `noted attach` prints the line of §6,
+      `--title` sets the title, a missing file, a directory, an empty file and a file over 64 MiB
+      exit 1 with the op's message, and `noted show --json` of a file has `file`, `media_type`,
+      `size` and no `url`; `noted archive` skips a file resource; the commands are in
+      `noted --help` and in the README's commands (`readme_commands.rs` reads them).
+  * **WP-135, the link part** (`noted-server/tests/item_page.rs`):
+    * the Resources panel is drawn with no resource and has *Add link*; with one it has a card
+      with the buttons in one row, `id="resource-{rid}"` and the note rendered once;
+    * *Edit* and *Delete* are forms with their own `hash`; each, posted with a stale `hash`, is 409,
+      writes nothing, draws the page with that resource's pop-over open, the typed address and title
+      and `data-unsaved`; a bad address is 422 with the same redraw; the same posts work without
+      JavaScript; a post without `csrf` is 403 and writes nothing;
+    * a changed address removes the archived copy and the *Edit* pop-over says so only for a link
+      that has one; *Delete* of an archived link leaves its blob; no other resource of the item and
+      no other item changes (the paths written are exactly the item's).
+  * **WP-140, the link part** (`noted-tui/tests/item.rs`): with the focus on Resources, `a`
+    prompts for the address and then the title and sends `OpRequest::AddResource` with the item's
+    hash as drawn; `r` prompts with the stored address and title and sends `EditResource` with
+    only what changed; `d` asks first, `n` and `Esc` send nothing and `y` sends `RemoveResource`;
+    every request carries the hash drawn and a stale answer reloads the item and says "changed
+    meanwhile"; with the focus on Stages the same keys still mean add, rename and delete a stage
+    (§9 "Keys (v1.2)"); `offers` lists a key only while it acts; the panel with no resource shows
+    its empty line; snapshots with a link, an archived link and none, at 160×45, 120×40 and
+    80×24, colour and `NO_COLOR` and `ui.ascii`, with no reversed cell and no background colour.
+  * **WP-147** (`noted-server/tests/{files,blobs,item_page,server_security}.rs`):
+    * *Upload:* a good file is 303 to the card; the stored bytes equal the sent ones; the
+      description's `file_name` is the cleaned name and the card's title the given name or that
+      one; on a copy of `store-basic` `noted.toml` is raised in the same batch (the paths written are
+      the blob, its description, the item and `noted.toml`); the form in the page has
+      `enctype="multipart/form-data"` and its fields in the order `csrf`, `hash`, `title`, `file`.
+    * *Refusals:* a stale `hash` is 409, the page has the Attach pop-over open, the typed title,
+      `data-unsaved` and "choose the file again", the item is unchanged and the bytes are stored;
+      the same upload with the current hash is 303 and `blobs/` still holds one copy; a body of
+      `MAX_BLOB_BYTES + 1` bytes, streamed and never held whole, is 413 with the page redrawn,
+      leaves no temporary file and no description, and the next request works; no `file` part and
+      an empty file are 422 "choose a file"; a `file` part before `hash` is 400; a missing, wrong
+      or late `csrf` is 403 and no temporary file was created; a cross-site `Origin` is 403; no
+      session is the sign-in redirect; `application/x-www-form-urlencoded` is 415; a body that ends
+      before its closing boundary and one that a timeout cuts (a gated reader) leave nothing in
+      the store and `noted doctor` is clean; with `MAX_BLOB_UPLOADS` uploads held open the next is
+      503 and the held ones still finish.
+    * *Names and types:* a part named `../../x\u{202e}fdp.exe` is stored under the cleaned name and
+      no header, page or path holds the raw one; `GET /blobs/{sha256}` of a real PDF is
+      `inline` with `filename*=UTF-8''…`, the sandbox policy and `nosniff`; of a file named `.pdf`
+      whose bytes are not a PDF it is `application/octet-stream` and `attachment`; of `.svg`, of
+      `.docx` and of `.html` with a script it is `attachment` for the first two and, for
+      `.html`, `inline` in the sandbox as archives are today; no `Content-Disposition` holds a CR,
+      an LF, a `"` or a byte above 0x7E outside the `filename*` value; a range request of a file is
+      as for an archive.
+    * *Build:* `cargo +1.88 build --workspace --locked` passes and `Cargo.lock` differs by `multer`
+      (and the crates of its tree that the lockfile lacks) and nothing else; `cargo test` and
+      `clippy` pass; `refresh.sh --check` and `editor_bundle.rs` are untouched.
+    * *Hooks:* `data-file` carries the hash on the card of a file and `data-upload` is on the
+      form; the markup has no class named in a script.
+  * **WP-148** (`noted-tui/tests/{item,files}.rs`): `f` prompts for a path and then a title and
+    sends `AttachFile` with the typed path **unchanged** and the item's hash as drawn (the case uses
+    a path that does not exist: `update` never reads the file system); the worker, given a
+    temporary directory as home, expands `~` and `~/x`, a relative path, one pair of quotes and
+    `\ ` before a space; it answers a missing file, a directory, an empty file and a file over 64 MiB with the
+    messages of §9 and the prompt stays open with what was typed; a stale hash answers "changed
+    meanwhile; the file is stored, press f again" and `f` with the same path attaches the same
+    blob; the row of the new file shows the kind, title, type and size; `O` opens only a file whose
+    bytes verify and says so for one that does not; `s` prefills `./NAME` with the cleaned name and
+    refuses an existing path; `o` on a text type shows the verified preview and on a PDF the
+    message of §9; `d` on a file asks with "The file stays in the store"; a file whose blob is
+    missing is listed as not here yet and `offers` lists `r`, `d` and `e` only; the temporary
+    copy of `O` is in a directory of mode 0700 and is removed when the TUI exits; snapshots as for
+    WP-140 with a file resource.
 * **What changes in the present tests (v1.3).** The assertions about markup, class names,
   navigation words and frames change; those about status codes, stored bytes, hashes and
   events stay, except where §10.2 changes a route's answer. Every other change is listed here
@@ -8163,6 +8298,23 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
   * WP-142, wave 4: `browser.mjs`, `shots.mjs` and `browser.rs` as above; the cross-page lines
     of `server_security.rs` and `frame.rs` that name the old navigation.
   * WP-143, wave 4: `labels.rs`, `sync_page.rs`, markup only.
+  * **Resources and files** (D43 to D45), each with the invariant that holds after it:
+    * WP-146, wave 1: the three test literals that build a `Resource` (`noted-sync/tests/sync.rs`,
+      and the tests of `noted-core/src/item.rs` and `noted-core/src/ops/labels.rs`) gain
+      `file: None`; the three bodies that build one (`add_resource`, the reader, `merge_resource`) set
+      the field: the same item bytes as before, the same assertions.
+      `item_format.rs` gains a third block and changes no assertion. `store-v12` and
+      `store-basic` are not touched.
+    * WP-135, wave 2: the cases of `item_page.rs` that read the old resource list, which has no
+      buttons for edit and delete and is left out when empty, read the card and the panel that
+      is always drawn; the invariant is that a link is shown with its title or host, its note and
+      its archived copy as before, and that the write of each button is one op with the hash seen.
+    * WP-140, wave 3: the `item_*` snapshots without a resource gain the empty Resources panel
+      (the rule "a panel with nothing in it is left out" does not apply to it, §9); they are among
+      the 23 that WP-140 already changes and the invariant is the same cell for cell outside that
+      panel.
+    * WP-142, wave 4: the `resource.*` family of `browser.mjs` reads the new pop-overs; its cells
+      keep proving that a link is added, archived and noted, and gain Edit, Delete and Attach.
   * The rest: no change.
 
 ---------------------------------------------------------------------------------------------------
@@ -8194,3 +8346,11 @@ Each has a default so that work is not blocked. Changing one later costs most wh
 | Q19 | Does the top bar get a search field that goes to Items? | yes: a plain `GET /items` form with one field `q` (D40); "Search" is no navigation entry | low: one form in the frame |
 | Q20 | Where does the TUI's wide layout start? | at 120 columns and 28 rows (`WIDE_COLS`, `WIDE_ROWS`), the Board's Selected panel at 34 rows, the extra class at 180 columns (D39, §9); below, the layouts of v1.2 | low: three constants and the snapshots at the edges |
 | Q21 | Do `/tree`, `/tree/{id}`, `/todos`, `/search` and the keys `1`, `2` and `/` keep redirecting to Items for good? | yes: the redirects cost nothing, and a v1.1 or v1.2 bookmark keeps working (D40, §10.2); the login's default destination is still `/tree` | low: remove four routes and their tests |
+| Q22 | Is 64 MiB the right limit for an attached file? | 64 MiB (`limits::MAX_BLOB_BYTES`, the bound that sync already enforces; D44, D45, §8). A larger file makes no sense to push: 64 MiB inside `BLOB_UPLOAD_TIMEOUT` (300 s) needs about 1.8 Mbit/s | low to lower it; medium to raise it (the constant, the route's body limit, sync's bound and the upload time all move together) |
+| Q23 | What does deleting a file resource do with its bytes? | nothing: the reference goes, the blob and its description stay, and the confirmation says "The file stays in the store" (D44, §4.7, §8) | medium: a clean-up must prove across devices and the server that no item refers to a blob, and sync has no reference count; it would be a package of its own (and a decision about a copy that another device still needs) |
+| Q24 | Which file types does the browser show instead of downloading? | PDF, PNG, JPEG, GIF, WebP, plain text and HTML, always in the sandbox of §8; SVG, Office files, archives and every other type download. WP-147 looks at whether Chromium draws a PDF under the sandbox and says so | low: a table in `pages/blobs.rs` |
+| Q25 | May the TUI start the system's viewer on a copy of a file (`O`, §9)? | yes: `open` or `xdg-open`, no shell, on a copy in a private temporary directory that goes when the TUI exits; `o` shows text in the TUI itself | low: remove the key |
+| Q26 | Does changing a link's address drop its archived copy? | yes: the copy is of the old page; its blob stays and the page offers to archive again (§5.4) | low: one rule in `edit_resource` |
+| Q27 | May `axum`'s `multipart` feature (the library `multer`, MIT, `multer 3`) be a dependency? | yes, the one new library of the feature (D45): without it a plain upload needs a hand-written parser of untrusted bytes, or a script (Q17), or base64 in a form (a third larger and held whole, so 64 MiB is out of reach under `MAX_FORM_BYTES`). WP-147 first checks that it builds with Rust 1.88 and reads its licence; Rust crate notices are not in `THIRD_PARTY_NOTICES` today | medium: the alternatives above |
+| Q28 | May a file be replaced in place, keeping its id, title and note? | no: attach the new file and remove the old one (two steps, §5.4) | low: one more op that is `attach_file` with an existing id |
+| Q29 | Are the six gaps outside resources of the parity table (`ui-rework-1.md` §10: the TUI cannot set a due date, describe, rename or delete a label that is no column, create a workflow or edit its name and description) closed in M10? | no: they are listed and sized (about 7 agent hours: 1 + 3 + 3) for a later round with the owner; D43 treats them as open defects, not as exceptions | low: each is a prompt and an `OpRequest` of an op that already exists |
