@@ -1870,7 +1870,7 @@ frame of every signed-in page; scripts in the signed-in origin) · wave 1 · Aft
     `ASSETS` and the two `concat!` (`app.css`: base, board, item, stages, tree, items,
     workflows, pages, labels, editor, syntax; `app.js`: core, ui, board, item, items, dag);
     the routes `GET /items` (a v1.1 adapter: it redirects to `/tree` until WP-138),
-    `GET /items/{id}/peek` and `POST /workflows/preview` (adapters answering 404 and 501 until
+    `GET /items/{id}/peek` and `POST /workflows/{slug}/preview` (adapters answering 404 and 501 until
     WP-138 and WP-139); the redirects of D40 stay with their owners. `item.rs` is split: the
     edit form, the editor, the create page and `save_edit` move to `item_edit.rs` unchanged, and
     `tests/tree_items.rs` is split the same way (every test still runs and passes, with its name).
@@ -1891,7 +1891,7 @@ frame of every signed-in page; scripts in the signed-in origin) · wave 1 · Aft
 * Accept:
   * the three gates pass; every v1.2 test of a page passes except the lines that §11 "Changed
     (v1.3)" names for WP-131 (the navigation, the asset list);
-  * `/items`, `/items/ID/peek` and `/workflows/preview` are in the route table and require a
+  * `/items`, `/items/ID/peek` and `POST /workflows/{slug}/preview` are in the route table and require a
     session, CSRF and the same origin as their siblings (`server_security.rs` lists them);
   * a test reads every stylesheet and shows that every `@media` is `min-width` 900, 1280 or
     1920, that no stylesheet but `base.css` has a pixel width for the side column, the pane
@@ -1920,7 +1920,7 @@ frame of every signed-in page; scripts in the signed-in origin) · wave 1 · Aft
 * Accept: the case WP-132 of §11: the old Todos views are reproduced by the preset (same ids
   in the same order as `Index::todos` for each of its six views and three sorts on
   `store-v12`); the old Search order is reproduced for `sort=best`; a match under a collapsed
-  branch comes with its ancestors; a lost item and an unreadable one are never a row; the
+  branch comes with its ancestors; a lost item is a root row after the others, flagged `lost` (as the Tree showed it under "Lost and found", D21), and an unreadable file is never a row; the
   codecs round-trip every filter and refuse an unknown key by ignoring it; no write, no clock
   (`today` is an argument); a 5,000-item store answers within the budget of
   `index_benchmark.rs` (report the time beside it).
@@ -2002,7 +2002,7 @@ routing) · wave 2 (may start in wave 1) · After: WP-132
 * Owns: `noted-tui/src/{app,theme,keymap}.rs`, `views/{items,tree,todos,search}.rs`,
   `tests/{architecture,tree,todos,search_help}.rs` (search lines), their snapshots (above), and
   in `widgets/{panel,prompt}.rs` only the lines that the filter line forces.
-* Do: `Size::class()` (`Compact | Wide | Extra`, D39) in the frame; the Items view of
+* Do: `size_class` and `SizeClass` (`Compact | Wide | Extra`, D39, §5.6 "v1.3") in the frame; the Items view of
   `ui-rework-1.md` §5.2 and `DESIGN.md` §9 "Items" (filter line, list with columns, preview),
   built on `Index::items`; the keys of the table there, `Ctrl-P` kept in the filter line;
   `1` and `2` go to Items (`2` with the Todos preset), `/` focuses the filter line. The
@@ -2073,12 +2073,12 @@ one-form decision; the draft against 409 and 422) · wave 3 · After: WP-131, WP
 * Do: `ui-rework-1.md` §4.5 and D42: two columns, stage cards with their options open and the
   needs as tick-chips, the description collapsed with the live preview (the editor field and
   `POST /preview`), the graph beside it drawn by `dag::svg` and redrawn by
-  `POST /workflows/preview`, gestures in `dag.js` (drag from the port, click and Delete, drop
+  `POST /workflows/{slug}/preview`, gestures in `dag.js` (drag from the port, click and Delete, drop
   on empty space, focusable nodes), the needs as fields of the one form (`needs_present`,
   `needs_N`), and the three row buttons as native forms without a script.
 * Accept: the case WP-139 of §11: Save writes name, ids, needs, order and descriptions in one
   `ops::save_workflow` with the form's `hash`; a stale form (409) and a cycle (422) draw the
-  typed graph again with nothing written; `POST /workflows/preview` writes nothing and needs a
+  typed graph again with nothing written; `POST /workflows/{slug}/preview` writes nothing and needs a
   session and CSRF; a post without `needs_present` keeps the needs; the no-script buttons still
   post to `/workflows/{slug}/stages` with their `hash`; `:w` in a description saves the whole
   form, `:q` refuses when only the graph changed; a drop that closes a cycle is refused

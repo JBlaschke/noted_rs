@@ -78,7 +78,7 @@ for fine pointers (§10.3 "Defaults"). File formats, schema and sync are not tou
 * **Wide: 120 columns and 28 rows or more.** The layouts of §5. The 120×40 and 160×45 frames are
   the ones we look at.
 * **Extra: 180 columns and more.** Only the split ratios change (more to the preview); no new panel.
-* One draw function per view asks `Size::class()` (`Compact | Wide | Extra`, in the frame); a view
+* One draw function per view asks `Shared::class()` (`Compact | Wide | Extra`, in the frame); a view
   never compares widths itself except for the rules above.
 
 ## 2. The common look (`base.css`)
@@ -454,7 +454,7 @@ from the form's current fields:
   `needs_N`, one tick per prerequisite); a post without `needs_present` leaves the needs as they
   are, the v1.2 shape.
 * **Gestures and the ↑ ↓ ✕ buttons change the draft only** (with a script): they edit the
-  form's fields and the graph is redrawn through `POST /workflows/preview`, which writes nothing.
+  form's fields and the graph is redrawn through `POST /workflows/{slug}/preview`, which writes nothing.
   So a 409 or 422 shows the form again with the typed DAG and `data-unsaved`, with nothing extra to carry.
 * `:w` in any description editor saves the **whole form**; `:q` leaves when the whole form is
   clean (the DAG counts), `:q!` leaves anyway. Unchanged from §10.3 except that "the whole form"
@@ -622,7 +622,7 @@ scroll offers only what moves (UI3-5, folded into WP-141).
 ## 6. What changes underneath
 
 **Routes** (`DESIGN.md` D40, §10.1). New: `GET /items` (the Items view; `POST /items` still
-creates), `GET /items/{id}/peek` (fragment for the preview pane), `POST /workflows/preview` (the
+creates), `GET /items/{id}/peek` (fragment for the preview pane), `POST /workflows/{slug}/preview` (the
 graph fragment, the same rules as `POST /preview`: session, CSRF, same origin, no-store, nothing
 written). Changed: `GET /tree`, `/tree/{id}`, `/todos`, `/search` answer a redirect to `/items`;
 `POST /board/columns` takes the actions `change`, `move`, `rename` besides today's; `POST
