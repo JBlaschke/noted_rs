@@ -1475,6 +1475,7 @@ pub struct Item {                         // PartialEq
 }
 pub struct Resource {                     // PartialEq
     pub id: String, pub url: String, pub title: Option<String>, pub note: Option<String>,
+    pub file: Option<Hash>,               // v1.3 (D44): a file resource; `url` is then "" (the reader sets it so)
     pub archive: Option<Hash>,            // stored as "sha256:<64 hex>"
     pub archived_at: Option<jiff::Timestamp>,
     pub extra: toml::Table,               // unknown keys of this [[resources]] table
@@ -2556,6 +2557,82 @@ Rules of the query:
   unknown value and a malformed label are ignored, never an error (the address is the user's);
   `labels` is sorted and has no repeats; an empty `text` is `None`.
 
+**Resources (v1.3; D43, D44; WP-145 declares `edit_resource`, WP-146 the rest).** The two
+steps of the owner's request ("edit and delete a resource in both front ends", "a file as a
+resource") are four ops, two pure functions and one new field. Every op takes the version its
+author saw and refuses a stale one (`OpError::is_stale`); none appends an event (`add_resource`
+and `remove_resource` do not either; `archived` stays the archive's).
+
+```rust
+// ops.rs (edit_resource) and ops/files.rs, which `ops` declares and re-exports
+pub struct ResourcePatch {                // Default
+    pub url: Option<String>,              // None: unchanged. A link's address; refused (Invalid) for a file
+    pub title: Option<Option<String>>,    // None: unchanged; Some(None), or Some(Some("")) after trim: no title
+}
+pub fn edit_resource(store: &Store, id: &ItemId, resource: &str, patch: ResourcePatch, expect: Expect,
+                     actor: &str) -> Result<Option<Change>, OpError>;   // Ok(None): the patch changes nothing, nothing is written
+
+pub struct StoredFile {                   // Debug, Clone, PartialEq, Eq
+    pub blob: Hash, pub size: u64, pub media_type: String,
+    pub file_name: String,                // this upload's cleaned name (the stored description may be the first upload's)
+}
+pub fn clean_file_name(raw: &str) -> String;                              // pure, idempotent (§4.6)
+pub fn media_type_for(file_name: &str, head: &[u8]) -> &'static str;      // pure (§4.6); `head`: the first 8 KiB
+pub fn seal_file(store: &Store, writer: BlobWriter, raw_name: &str, head: &[u8]) -> Result<StoredFile, OpError>;
+pub fn import_file(store: &Store, path: &Path) -> Result<StoredFile, OpError>;
+pub fn attach_file(store: &Store, id: &ItemId, file: &StoredFile, title: Option<String>, expect: Expect,
+                   actor: &str) -> Result<(String, Change), OpError>;     // the new resource's id, as add_resource
+```
+
+* **`edit_resource`** changes the address of a link and the title of a link or a file, in one
+  item write that checks `expect`. `UnknownResource` for an id that the item lacks. A new
+  `url` must be an absolute `http` or `https` address (`Item::validate`); **the archived copy
+  of the old address is dropped**: `archive` and `archived_at` are removed in the same write,
+  because the copy is of a page that the link no longer names (the blob stays, the front ends
+  say "archive it again" and offer it). A patch that equals the stored values writes nothing
+  and returns `Ok(None)`, so Save without an edit is not a stale write waiting to happen.
+  Reason for one op with two fields: both are one form (§10.2) and one prompt pair (§9), and
+  one hash decides both. A resource's note is `set_resource_note`, as before.
+* **`seal_file`** finishes a `BlobWriter` (`Store::blob_writer`; the writer refuses more than
+  `MAX_BLOB_BYTES` and discards its bytes when dropped), refuses zero bytes (`Invalid`, key
+  `file`, "the file is empty": a browser sends an empty part when no file is chosen), and
+  writes the description (§4.6) with `Expect::Absent`; a `Stale` there means the description
+  exists and wins. It checks no item and is not a version-checked op: bytes and description
+  are content-addressed, immutable and harmless without a reference. It returns what the
+  caller needs to attach. A web upload streams into the writer (D45) and calls this;
+  `import_file` is the same for a path.
+* **`import_file`** takes a local path: a regular file (a symlink to one is followed; a
+  directory, device or pipe is `Invalid`, key `file`, with the path in the message), its size
+  checked before any read (`StoreError::TooLarge` above `MAX_BLOB_BYTES`, and again while
+  copying, since a file can grow), copied in 64 KiB pieces into a `BlobWriter`, the first 8 KiB
+  kept as `head`, then `seal_file` with the path's last component as the raw name. An
+  unreadable file is `Invalid` with the system's reason, never a panic. It runs on a worker
+  thread in the TUI and in the CLI's main thread; it reads nothing but `path`.
+* **`attach_file`** is one item write that checks `expect`: it adds a resource with `file` set,
+  `title` as given or else `file.file_name`, no note, and raises `noted.toml` to schema 2 in
+  the same batch when needed (the shared write path, §4.7). The blob must be in the store
+  (`Store::has_blob`), else `Invalid`. **What is left when it is stale:** the bytes and the
+  description from `seal_file` or `import_file`, unreferenced; the caller reports "the item
+  changed; the file is stored, attach it again" and a retry with the new hash finds the same
+  blob (no second copy). The caller may keep the `StoredFile` to retry without a re-upload;
+  the web cannot, because a file input cannot be refilled (D45).
+* **Delete** is `remove_resource`, unchanged, for a link and for a file. It leaves the blob
+  (D44, Q23). `set_archive` refuses a file resource (`Invalid`, key `resources[n].archive`).
+* **A file may be attached to several items**, and to the same item twice: the blob is one,
+  the resources are two.
+* **`OpError` is not extended.** Too large is `OpError::Store(StoreError::TooLarge { .. })`
+  (HTTP 413 on an upload, 422 elsewhere, as `Issue::op` maps it today), a stale write is
+  `Store(Stale)`, everything the author can fix is `Invalid(problems)` with the key `file` or
+  `resources[n].…`, an I/O failure is `Store(Io)`.
+
+| Op | Version it checks | Writes | A stale `expect` leaves |
+|---|---|---|---|
+| `edit_resource` | the item's hash | the item (and `noted.toml` never: no schema 2 content is new) | nothing |
+| `seal_file` | none (immutable, content-addressed) | blob, description | n/a |
+| `import_file` | none | as `seal_file` | n/a |
+| `attach_file` | the item's hash | the item, `noted.toml` when raised | the blob and description, unreferenced |
+| `remove_resource` | the item's hash | the item | nothing; the blob stays |
+
 ### 5.5 `noted-sync`
 
 ```rust
@@ -2942,6 +3019,9 @@ validation and stale comparisons (DATA-2, CONF-1).
 | | `delete` | `POST /items/{id}/delete` | `Path<String>`, `CsrfForm<DeleteForm>` (`hash`, `mode` = `subtree` or `reparent`) |
 | | `add_resource` | `POST /items/{id}/resources` | `Path<String>`, `CsrfForm<ResourceForm>` (`hash`, `url`, `title`, `archive`); body by WP-52 |
 | | `archive_resource` | `POST /items/{id}/resources/{rid}/archive` | `Path<(String, String)>`, `CsrfForm<ArchiveForm>` (`hash`); body by WP-52 |
+| | `edit_resource` | `POST /items/{id}/resources/{rid}` | v1.3 (D44). `Path<(String, String)>`, `CsrfForm<ResourceEditForm>` (`hash`, `url` for a link, `title`); `ops::edit_resource`; redirect to `/items/{id}#resource-{rid}`; 409 and 422 draw the item page with the resource's edit pop-over open, the typed text and `data-unsaved` |
+| | `delete_resource` | `POST /items/{id}/resources/{rid}/delete` | v1.3. `Path<(String, String)>`, `CsrfForm<DeleteResourceForm>` (`hash`); `ops::remove_resource`; the confirmation is a pop-over with its own form and button, so it works without a script |
+| `pages::files` | `attach_file` | `POST /items/{id}/files` | v1.3 (D45). `Path<String>`, `CsrfMultipart` (below): the fields `csrf`, `hash`, `title`, in that order, then the part `file`; seal, then attach; redirect to `/items/{id}#resource-{rid}` |
 | `pages::todos` | `list` | `GET /todos` | `Query<TodosQuery>` (`view`, `tag`, `workflow`, `q`, `sort`) |
 | | `advance` | `POST /items/{id}/advance` | WP-81 adds the versioned action; initially a CSRF-checked 501 |
 | | `set_stage` | `POST /items/{id}/stages/{sid}` | `Path<(String, String)>`, `HeaderMap`, `CsrfForm<StageForm>` (`hash`, `status`) |
@@ -2979,6 +3059,28 @@ Rules of the server:
 * `set_stage` answers a request with `Accept: application/json` with `todos::StageAnswer`
   `{hash, stage, status, state, progress}`, and a form post with a redirect to the item.
 * Store, sync and archive calls run inside `AppState::blocking` (D19).
+* **Upload (v1.3, D45).** `auth::CsrfMultipart` is the extractor of `POST /items/{id}/files`; it
+  is declared in `auth.rs` and does what `CsrfForm` does before it reads the body, in this
+  order: the session (401), `request_same_site` (403), the content type `multipart/form-data`
+  with a boundary (415), then `axum::extract::Multipart`; the first part must be named `csrf`
+  and equal the session's token in constant time (403, and nothing of the file read), later
+  `hash` and `title` (each at most `MAX_FORM_BYTES`, one occurrence), and `file` last. A file
+  before `hash` is a 400 ("fields come first"). The route carries its own
+  `DefaultBodyLimit::max(MAX_BLOB_BYTES + MAX_FORM_BYTES)` (the router's layer is
+  `MAX_FORM_BYTES`); the handler counts the bytes of `file` itself and stops at
+  `MAX_BLOB_BYTES` (413). It takes one of `MAX_BLOB_UPLOADS` permits without waiting (503 "busy,
+  try again" otherwise), runs under `BLOB_UPLOAD_TIMEOUT`, and writes each chunk to
+  `Store::blob_writer` through `AppState::blocking` (as `api::put_blob` does); a body that
+  ends early or a timeout drops the writer and so removes the bytes, and nothing else was
+  written. An empty file name or zero bytes is 422 "choose a file". The handler then calls
+  `ops::seal_file` (name from the part's file name, `head` from the first chunks) and
+  `ops::attach_file` with the `hash`. Answers: 303 on success; 409 (stale), 422, 413 and 503
+  draw the item page again with the Attach pop-over open, the typed `title`, `data-unsaved`
+  and the words "choose the file again" (§10.2); a forged request is a bare 403.
+* **`GET /blobs/{sha256}` (v1.3)** sends `Content-Disposition` with the name (`inline;
+  filename*=…` or `attachment; filename*=…`, §4.6) and treats `image/svg+xml` as a download
+  (an image that can carry script is not shown, whatever the sandbox does); nothing else of §8
+  "Serving blobs" changes. `pages/blobs.rs` is changed by WP-147.
 * HTML is written with `maud::Html` (`Markup` is its deprecated name).
 
 **v1.2 (WP-101a declares these, WP-101c the items of `assets.rs`; D27, D28, D32, D33, D35).**
@@ -3672,6 +3774,35 @@ A request still carries every version its op checks, as the view drew it (§9). 
 new routes need a session, a same-origin check and, for the POST, the CSRF token, like their
 siblings (§10.1), and a fragment answer (`peek`, `preview`) has `Cache-Control: no-store`.
 
+**Resources in the TUI (v1.3, D43, D44; WP-140 declares the link requests, WP-148 the file ones).**
+
+```rust
+pub enum OpRequest { ..,
+    EditResource { id: ItemId, resource: String, patch: ResourcePatch, expect: Expect },   // ops::edit_resource
+    AttachFile { id: ItemId, path: String, title: Option<String>, expect: Expect },        // ops::import_file, then ops::attach_file
+}                                         // AddResource and RemoveResource (v1.1) are sent by the Item view at last
+pub enum Job { ..,
+    AttachFile { id: ItemId, path: String, title: Option<String>, expect: Expect },        // perform: expand, import, attach; Msg::OpDone
+    OpenFile { request: u64, hash: Hash },                                                 // verify, copy to a private temporary directory, spawn the system opener
+}
+pub enum Effect { ..,
+    OpenFile(Hash),                       // update assigns a request id and emits Job::OpenFile
+}
+```
+
+`path` is the text that was typed, untouched: `update` never reads the file system or the
+environment. The worker expands a leading `~` or `~/` with the home directory (`directories`),
+resolves a relative path against the process's directory, strips one pair of matching quotes
+and the backslash before a space (a path dropped on the terminal arrives that way), and
+answers a failure as a message (`no such file: PATH`, `PATH is a directory`, `PATH is larger
+than 64 MiB`, `PATH is empty`; `OpFailed` as for every op), never a panic. A stale `expect`
+answers "changed meanwhile; the file is stored, press `f` again" and reloads the item.
+`OpenFile` copies the verified bytes into a new directory below the user's temporary directory
+(created with mode 0700, the file named by `clean_file_name`), starts `open` (macOS) or
+`xdg-open` (Linux) on it with no shell, and removes the directory when the TUI exits; a crash
+leaves it (Q25).
+
+
 ---------------------------------------------------------------------------------------------------
 
 ### 5.7 `noted-highlight` (v1.2, D32)
@@ -3896,6 +4027,8 @@ noted rm REF [-r]
 noted todo ls [--view active|blocked|open|done|cancelled|all] [--tag TAG] [--json]
 noted todo set REF STAGE STATUS | tick REF [STAGE] | cancel REF | reopen REF
 noted link REF URL [--title TEXT] [--archive]
+noted attach REF FILE [--title TEXT]          (v1.3, D44) a local file as a resource
+noted unlink REF RESOURCE                      (v1.3) remove a link or a file resource; the bytes stay
 noted archive REF [--url URL | --all]
 noted workflow ls [--json] | new SLUG | edit SLUG
 noted doctor [--fix] [--json]          validate the store, rebuild caches, report lost items
@@ -4244,7 +4377,7 @@ before the file system is touched.
    unanswered requests remain outstanding. A transport failure, malformed success or 5xx
    does not establish refusal. Order: blob bytes that the server lacks, then
    `BlobMeta`, `Config`, `Workflow`, `Item`, `Events` (v1.2: `Config` first, below). Check blobs referenced by changed items
-   even when their descriptions are already agreed. A confirmed invalid or oversized stored
+   (a resource's `archive` and, v1.3, its `file`) even when their descriptions are already agreed. A confirmed invalid or oversized stored
    blob (`422 invalid` or `413 too_large`) can be repaired with the ordinary verified PUT from
    a verified local copy. Confirm the diagnostic without downloading the damaged blob.
 
@@ -4354,7 +4487,10 @@ TOML NaNs compare alike, including in item extensions: the canonical writer emit
   `todo.stages` and `resources`: match entries by `id`; an entry changed on one side takes that
   side; an entry changed on both merges key by key; an entry removed on one side and unchanged on
   the other is removed; removed on one side and changed on the other is kept. Resource order
-  is remote first, then local-only entries in local order. **Changed:** SYNC-3: compare the
+  is remote first, then local-only entries in local order. **v1.3:** a resource's `url` and
+  `file` are scalars like `title`; no op changes one into the other, so both sides agree on the
+  kind of a resource, and a resource with both or neither, as a merge could never make, is
+  caught by `validate` before it is installed. **Changed:** SYNC-3: compare the
   relative order of each pair of shared checklist ids with the base and take a change by
   either side. Jointly added ids must agree on their relative position. Place additions
   and explicitly repositioned survivors in their gaps between the shared ids; independent
