@@ -4008,6 +4008,7 @@ const PEND_KEYS = {
   delete: t => t.key('Delete'),
   'ctrl-d': t => t.chord('d', 2, ['deleteForward']),
   'ctrl-o': t => t.chord('o', 2, ['insertNewline', 'moveBackward']),
+  esc: t => t.key('Escape'),
   'ctrl-f': t => t.chord('f', 2),
   'ctrl-b': t => t.chord('b', 2),
   'ctrl-e': t => t.chord('e', 2),
@@ -4026,45 +4027,69 @@ async function setBody(t, body) {
   await t.key('Escape'); await t.type('ggdG'); await t.type('i'); await t.type(body); await t.key('Escape'); await t.frames();
 }
 
-// One cell. `to` puts the caret where `start` says; `cmd` is typed; `key` is the key under test; then `want` is the text
-// and `caret` the caret. `follow: 'x'`: the next x removes the character under the caret the command started from (`start`),
-// then u restores; `register: 'a'` adds a put from that register after the x (it must put nothing: the x did not go into it).
-// `follow: 'u'`: one u restores. `visual`: `pre` selects (keys or a function), `mode` is the mode line before and after the
+// One cell. `to` puts the caret where `start` says (`indentLine`: two blanks are first put in front of that line, so that its
+// first non-blank character is not at column 0; `setup` is typed after `to`); `cmd` is typed; `key` is the key under test; then
+// `want` is the text and `caret` the caret. `follow: 'x'`: the next x removes the character at `xAt` (default `start`: the one
+// under the caret the command started from), then the changes are undone; `follow: 'put'` skips the x. `putKeys` (with `wantPut`)
+// are typed after that, and put what a register holds. `follow: 'u'`: one u restores. `shows`: the command is shown as pending
+// before the key comes (so that "the mode line is --NORMAL--" reads "nothing pending"). `again`: the mode line after typing
+// the command a second time, after the follow-up, must be what it was the first time (the q probe: a q that stopped a recording
+// would show something else). `visual`: `pre` selects (keys or a function), `mode` is the mode line before and after the
 // command and the key, `selected` the selected text before it (when the cell knows it): the text is unchanged, the mode and the
-// selection are the same as before.
+// selection are the same as before; `d` after that (`visualD`) removes exactly the selection (so nothing was pending).
 async function pendingRun(t, cell, name) {
   const {id, base} = await openNote(t);
   await focusEditor(t, 0, {insert: false});
-  const body = cell.body ?? CSP_BASE;
+  let body = cell.body ?? CSP_BASE;
   if (cell.body) await setBody(t, cell.body);
+  if (cell.indentLine !== undefined) {
+    await t.key('Escape'); await t.type('gg' + 'j'.repeat(cell.indentLine) + 'I'); await t.type('  '); await t.key('Escape');
+    const lines = body.split('\n'); lines[cell.indentLine] = '  ' + lines[cell.indentLine]; body = lines.join('\n');
+  }
   await t.key('Escape'); await t.type(cell.to); await t.frames();
+  if (cell.setup) { await t.type(cell.setup); await t.frames(); }
   const seen = {text: await formText(t), start: await caretOf(t), mode: await panelOf(t)};
   if (cell.pre) { await (typeof cell.pre === 'string' ? t.type(cell.pre) : cell.pre(t)); await t.frames(); seen.preMode = await panelOf(t); seen.preSelection = (await t.js(caretJs)).text; }
   await t.type(cell.cmd); await t.frames();
   seen.pending = await panelOf(t);
   await PEND_KEYS[cell.key](t); await t.frames();
   seen.after = {text: await formText(t), caret: await caretOf(t), mode: await panelOf(t), selection: (await t.js(caretJs)).text};
-  if (cell.follow === 'x') {
-    await t.type('x'); await t.frames();
-    seen.afterX = await formText(t);
-    if (cell.register) {
-      await t.type(`"${cell.register}p`); await t.frames();
+  const want = cell.want ?? body;
+  let undos = want !== body ? 1 : 0;
+  if (cell.follow === 'x' || cell.follow === 'put') {
+    if (cell.follow === 'x') { await t.type('x'); await t.frames(); seen.afterX = await formText(t); ++undos; }
+    if (cell.putKeys) {
+      const unchanged = seen.afterX ?? seen.after.text;
+      await t.type(cell.putKeys); await t.frames();
       seen.afterPut = await formText(t);
-      await t.type('uu'); await t.frames();
-    } else { await t.type('u'); await t.frames(); }
+      if (cell.putKeys2) {
+        if (seen.afterPut !== unchanged) ++undos;
+        await t.type(cell.putKeys2); await t.frames();
+        seen.afterPut2 = await formText(t);
+        if (seen.afterPut2 !== seen.afterPut) ++undos;
+      } else if (seen.afterPut !== unchanged) ++undos;
+    }
+    if (cell.again) { await t.type(cell.cmd); await t.frames(); seen.again = await panelOf(t); await t.key('Escape'); await t.frames(); }
+    await t.type('u'.repeat(undos)); await t.frames();
     seen.afterU = await formText(t);
   } else if (cell.follow === 'u') {
+    await t.type('u'); await t.frames();
+    seen.afterU = await formText(t);
+  } else if (cell.visualD) {
+    await t.type('d'); await t.frames();
+    seen.afterD = {text: await formText(t), mode: await panelOf(t)};
     await t.type('u'); await t.frames();
     seen.afterU = await formText(t);
   }
   seen.modeEnd = await panelOf(t);
   const shown = await formText(t), dirty = await noise(t, {base});
+  const exceptions = t.problems.slice(base.prob).filter(p => p.kind === 'exception').map(p => String(p.text).slice(0, 120));
   const stored = await saveNote(t, id);
   const bad = collect();
   bad.eq(seen.text, body, 'before the keys: the text');
   bad.eq(seen.start, cell.start, 'before the keys: the caret');
   bad.eq(seen.mode, '--NORMAL--', 'before the keys: the mode line');
-  const want = cell.want ?? body;
+  if (cell.shows) bad.ok(seen.pending !== '--NORMAL--', `${cell.cmd} is shown as pending before the key comes (the mode line says ${j(seen.pending)}), so that "nothing pending" below is a reading`);
   if (cell.visual) {
     bad.eq(seen.after.text, body, `after ${cell.cmd} and ${cell.key}: the text (the selection is not deleted and nothing is inserted)`);
     bad.eq(seen.preMode, cell.mode, `before ${cell.cmd}: the mode line`);
@@ -4072,18 +4097,23 @@ async function pendingRun(t, cell, name) {
     bad.ok(!/INSERT/.test(seen.after.mode), `after ${cell.cmd} and ${cell.key}: the mode is not Insert (the mode line says ${j(seen.after.mode)})`);
     bad.eq(seen.after.mode, cell.mode, `after ${cell.cmd} and ${cell.key}: the mode line is the Visual mode it was (a command that was cancelled leaves the selection)`);
     bad.eq(seen.after.selection, seen.preSelection, `after ${cell.cmd} and ${cell.key}: the selected text is the one from before ${cell.cmd}`);
+    if (cell.visualD) {
+      bad.eq(seen.afterD.text, cell.afterD, 'after d: exactly the selected text is removed (nothing was pending)');
+      bad.eq(seen.afterD.mode, '--NORMAL--', 'after d: the mode line');
+      bad.eq(seen.afterU, body, 'after u: the text of the start');
+    }
   } else {
     bad.eq(seen.after.text, want, `after ${cell.cmd} and ${cell.key} (the command was ${j(seen.pending)} when the key came): the text`);
     bad.eq(seen.after.caret, cell.caret ?? cell.start, `after ${cell.cmd} and ${cell.key}: the caret`);
     bad.eq(seen.after.mode, '--NORMAL--', `after ${cell.cmd} and ${cell.key}: the mode line (nothing pending, not Insert)`);
-    if (cell.follow === 'x') {
-      bad.eq(seen.afterX, dropAt(body, cell.start), 'after one x: the character under the caret the command started from is removed, and only it');
-      if (cell.register) bad.eq(seen.afterPut, seen.afterX, `after "${cell.register}p: nothing is put, the x did not go into register ${cell.register}`);
-      bad.eq(seen.afterU, body, 'after u: the text of the start');
-    }
-    if (cell.follow === 'u') bad.eq(seen.afterU, body, 'after one u: the text of the start');
-    bad.eq(seen.modeEnd, '--NORMAL--', 'at the end: the mode line');
+    if (cell.follow === 'x') bad.eq(seen.afterX, dropAt(want, cell.xAt ?? cell.start), 'after one x: the character under the caret is removed, and only it');
+    if (cell.putKeys) bad.eq(seen.afterPut, cell.wantPut, `after ${cell.putKeys}: ${cell.putWhy}`);
+    if (cell.putKeys2) bad.eq(seen.afterPut2, cell.wantPut2, `after ${cell.putKeys2} as well: ${cell.putWhy2}`);
+    if (cell.again) bad.eq(seen.again, seen.pending, `${cell.cmd} typed again is pending as it was the first time (a recording that had been started would have been stopped by it: the mode line would differ)`);
+    if (cell.follow === 'x' || cell.follow === 'put' || cell.follow === 'u') bad.eq(seen.afterU, body, 'after u: the text of the start');
+    if (!cell.yankEnd) bad.eq(seen.modeEnd, '--NORMAL--', 'at the end: the mode line');
   }
+  bad.eq(exceptions, [], 'no page exception');
   bad.eq(dirty, [], 'security policy violations and console errors');
   bad.eq(stored, shown, 'the stored text equals the form');
   bad.done();
@@ -4101,7 +4131,7 @@ async function runPendingFamily(family, group, cells, skipReason) {
         const name = `vim-pending.${family}.${cell.label}.${suffix}`;
         if (only && !only.test(name)) continue;
         tab ??= await vimTab(width, touch);
-        await check(name, () => pendingRun(tab, cell, name));
+        await check(name, () => (cell.run ?? pendingRun)(tab, cell, name));
       }
     } finally { await tab?.close(); }
   }
@@ -4157,10 +4187,24 @@ const MAC_REASON = 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' +
   await runPendingFamily('kept', 'kept', cells, MAC_REASON);
 }
 
-// ---- F. a command that is part-typed in another way (g, z, a register prefix): Delete and Enter cancel it and do nothing else
+// ---- F. a command that is part-typed in another way (g, z, a register prefix)
+// Round 11 (the orchestrator's rule, replacing the §10.3 sentence of 7ab700c for these three): g or z then a taken key cancels
+// and does nothing else (kept cells); z then Enter is the package's z<CR> (the caret on the first non-blank of its line, no text
+// change, nothing pending: the line starts with two blanks here, so that this is not column 0); "a is a complete register
+// prefix, not a half-typed command: Delete is "ax (the character goes into a) and Enter is + (the next line's first non-blank,
+// no text change, and the register prefix is used up by it).
 {
   const cells = [];
-  for (const [label, cmd] of [['g', 'g'], ['z', 'z'], ['register-a', '"a']]) for (const key of ['delete', 'enter']) cells.push({label: `${label}.${key}`, key, cmd, to: 'gg0llll', start: 4, follow: 'x', register: cmd === '"a' ? 'a' : undefined});
+  for (const [label, cmd] of [['g', 'g'], ['z', 'z']]) for (const key of ['delete', 'enter']) {
+    if (label === 'z' && key === 'enter') continue;
+    cells.push({label: `${label}.${key}`, key, cmd, to: 'gg0llll', start: 4, follow: 'x'});
+  }
+  cells.push({label: 'z.enter', key: 'enter', cmd: 'z', to: 'gg0llll', indentLine: 0, start: 4, caret: 2, xAt: 2, follow: 'x',
+    putKeys: 'p', wantPut: '  noe two three\nfour five six\nseven eight nine', putWhy: 'the x went into the default register, so p puts the character it removed'});
+  cells.push({label: 'register-a.delete', key: 'delete', cmd: '"a', to: 'gg0llll', start: 4, want: 'one wo three\nfour five six\nseven eight nine', caret: 4, follow: 'put',
+    putKeys: '"ap', wantPut: 'one wto three\nfour five six\nseven eight nine', putWhy: 'Delete was "ax: the character it removed went into register a, and is put after the caret'});
+  cells.push({label: 'register-a.enter', key: 'enter', cmd: '"a', to: 'gg0llll', indentLine: 1, start: 4, caret: 16, xAt: 16, follow: 'x',
+    putKeys: '"ap', wantPut: 'one two three\n  our five six\nseven eight nine', putWhy: 'nothing is put: Enter was a motion that used the register prefix up, so the x did not go into register a'});
   await runPendingFamily('prefix', 'prefix', cells, MAC_REASON);
   // The control for the put above: the editor does keep a named register, so an x that went into it would have been put.
   for (const [width, touch] of vimVariants) {
@@ -4186,6 +4230,127 @@ const MAC_REASON = 'Ctrl-D and Ctrl-O are macOS editing keys; this run is on ' +
         bad.done();
       });
     } finally { await t.close(); }
+  }
+}
+
+// ---- G. a command that waits for a register name or a mark name (" @ q m ' `), round 11, point 1 of the orchestrator's rule:
+// a taken key cancels it and does nothing else: no text change, no caret move, no register or mark set, no macro replayed, no
+// recording started, nothing pending (the next x removes the character under the caret the command started from, into the
+// default register: a p puts it), the mode line as before; in Visual mode the exact mode line and the same selection (d then
+// removes exactly it).
+{
+  const put = 'p', putWhy = 'the x went into the default register, so p puts the character it removed (nothing else was pending)';
+  const afterXPut = 'one wto three\nfour five six\nseven eight nine';
+  const kinds = {
+    quote: {cmd: '"'},
+    at: {cmd: '@', setup: 'j$xuk0llll'},
+    q: {cmd: 'q', again: true},
+    m: {cmd: 'm'},
+    apostrophe: {cmd: "'"},
+    backtick: {cmd: '`'},
+  };
+  const cells = [];
+  for (const [kind, k] of Object.entries(kinds)) for (const key of ['enter', 'delete', 'ctrl-d', 'soft-enter']) {
+    cells.push({label: `${kind}.${key}`, key, to: 'gg0llll', start: 4, follow: 'x', shows: true, putKeys: put, wantPut: afterXPut, putWhy,
+      putKeys2: '"-p', wantPut2: 'one wtto three\nfour five six\nseven eight nine', putWhy2: 'the small-delete register holds what the x removed, so the x was not routed to a register that a pending command had named (the character is put once more)', ...k});
+  }
+  // The register a cancelled `"` left selected would take the yank of the next command (a yank into the unnamed register does not set
+  // register 0): yl then "0p puts the yanked character only when nothing was pending.
+  for (const key of ['enter', 'delete', 'ctrl-d', 'soft-enter']) {
+    cells.push({label: `quote.${key}.then-yank-reaches-register-0`, key, cmd: '"', to: 'gg0llll', start: 4, follow: 'put', shows: true, yankEnd: true,
+      putKeys: 'yl"0p', wantPut: 'one ttwo three\nfour five six\nseven eight nine', putWhy: 'the yank of the next command went into register 0 (a register that the cancelled command had selected would have taken it)'});
+  }
+  for (const [kind, cmd, setup] of [['quote', '"', ''], ['at', '@', 'j$xuk0llll']]) for (const key of ['enter', 'delete']) {
+    cells.push({label: `visual.${kind}.${key}`, key, cmd, to: 'gg0llll', start: 4, setup, pre: 'vl', mode: '--VISUAL--', selected: 'tw', visual: true, visualD: true,
+      afterD: 'one o three\nfour five six\nseven eight nine'});
+  }
+  await runPendingFamily('name', 'name awaited', cells, MAC_REASON);
+}
+
+// ---- H. a cancel made while a macro is being recorded replays as a cancel (point 4): qa, the command, the key, x, q; then on
+// another line @a. The typed keys deleted (or replaced) one character; the replay must do the same, one character on line 2.
+// `esc` is the control: Escape cancels in the same place on every build, so the replay of it is what a replay must be.
+async function macroRun(t, cell) {
+  const {id, base} = await openNote(t);
+  await focusEditor(t, 0, {insert: false});
+  await t.key('Escape'); await t.type('gg0llll'); await t.frames();
+  const seen = {text: await formText(t), start: await caretOf(t), mode: await panelOf(t)};
+  await t.type('qa'); await t.frames();
+  seen.recording = await panelOf(t);
+  await t.type(cell.cmd); await t.frames();
+  await PEND_KEYS[cell.key](t); await t.frames();
+  seen.cancelled = {text: await formText(t), caret: await caretOf(t), mode: await panelOf(t)};
+  await t.type('x'); await t.frames();
+  seen.typed = {text: await formText(t), caret: await caretOf(t)};
+  await t.type('q'); await t.frames();
+  seen.stopped = await panelOf(t);
+  await t.type('j0'); await t.frames();
+  seen.line2 = await caretOf(t);
+  await t.type('@a'); await t.frames();
+  seen.replayed = {text: await formText(t), caret: await caretOf(t), mode: await panelOf(t)};
+  const shown = seen.replayed.text, dirty = await noise(t, {base});
+  const exceptions = t.problems.slice(base.prob).filter(p => p.kind === 'exception').map(p => String(p.text).slice(0, 120));
+  const stored = await saveNote(t, id);
+  const bad = collect();
+  const once = dropAt(CSP_BASE, 4), line2 = once.indexOf('\n') + 1;
+  bad.eq(seen.text, CSP_BASE, 'before the keys: the text');
+  bad.eq(seen.start, 4, 'before the keys: the caret');
+  bad.eq(seen.mode, '--NORMAL--', 'before the keys: the mode line');
+  bad.ok(/recording/.test(seen.recording), `after qa the mode line says that a macro is being recorded (it says ${j(seen.recording)})`);
+  bad.eq(seen.cancelled.text, CSP_BASE, `while recording, after ${cell.cmd} and ${cell.key}: the text`);
+  bad.eq(seen.cancelled.caret, 4, `while recording, after ${cell.cmd} and ${cell.key}: the caret`);
+  bad.eq(seen.typed.text, once, 'while recording, after x: one character is gone (the typed keys did what the rule says)');
+  bad.ok(!/recording/.test(seen.stopped), `after q the recording has ended (the mode line says ${j(seen.stopped)})`);
+  bad.eq(seen.line2, line2, 'before @a: the caret is at the start of line 2');
+  bad.eq(seen.replayed.text, dropAt(once, line2), `after @a: exactly one character went on line 2, as the typed ${cell.cmd} ${cell.key} x did on line 1 (the replay of a cancel is a cancel)`);
+  bad.eq(seen.replayed.caret, line2, 'after @a: the caret');
+  bad.eq(seen.replayed.mode, '--NORMAL--', 'after @a: the mode line');
+  bad.eq(exceptions, [], 'no page exception');
+  bad.eq(dirty, [], 'security policy violations and console errors');
+  bad.eq(stored, shown, 'the stored text equals the form');
+  bad.done();
+}
+{
+  const cells = [];
+  for (const cmd of ['d', 'r']) for (const key of ['delete', 'ctrl-d', 'enter', 'ctrl-o', 'soft-enter', 'esc']) cells.push({label: `${cmd}.${key}`, key, cmd, run: macroRun});
+  await runPendingFamily('macro', 'recorded cancel', cells, MAC_REASON);
+}
+
+// ---- I. controls for the readings of G. The register that the `at` cells fill holds the one character "x" (x then u on the x at the end of
+// line 2: a yank leaves "1 lines yanked" in the mode line, a delete does not), so that a replay of it is one visible deletion and nothing else (the yank of a whole line replays as a page exception);
+// a recording shows in the mode line (the `q` cells read it); and the small-delete register holds what an x removed (the `"-p` reading).
+{
+  const controls = [
+    {label: 'at.control-replay-of-the-unnamed-register-shows', keys: '@"', want: dropAt(CSP_BASE, 4), why: 'after @" (the unnamed register named in full): the register was replayed as keys, one x, and the text lost the character under the caret'},
+    {label: 'quote.control-x-then-small-delete-register-puts', keys: 'x"-p', want: 'one wto three\nfour five six\nseven eight nine', why: 'after x and "-p: the small-delete register holds the character the x removed, and it is put after the caret'},
+  ];
+  for (const [width, touch] of vimVariants) {
+    for (const c of controls) {
+      const name = `vim-pending.name.${c.label}.${suffixOf(width, touch)}`;
+      if (only && !only.test(name)) continue;
+      const t = await vimTab(width, touch);
+      try {
+        await check(name, async () => {
+          const {id, base} = await openNote(t);
+          await focusEditor(t, 0, {insert: false});
+          await t.key('Escape'); await t.type('gg0llll'); await t.frames();
+          await t.type('j$xuk0llll'); await t.frames();
+          const yanked = await formText(t), caret = await caretOf(t);
+          await t.type(c.keys); await t.frames();
+          const result = await formText(t), dirty = await noise(t, {base});
+          const exceptions = t.problems.slice(base.prob).filter(p => p.kind === 'exception').map(p => String(p.text).slice(0, 120));
+          const stored = await saveNote(t, id);
+          const bad = collect();
+          bad.eq(yanked, CSP_BASE, 'after x and u on the x of line 2: the text is unchanged');
+          bad.eq(caret, 4, 'after the yank and the moves: the caret');
+          bad.eq(result, c.want, c.why);
+          bad.eq(exceptions, [], 'no page exception');
+          bad.eq(dirty, [], 'security policy violations and console errors');
+          bad.eq(stored, result, 'the stored text equals the form');
+          bad.done();
+        });
+      } finally { await t.close(); }
+    }
   }
 }
 
