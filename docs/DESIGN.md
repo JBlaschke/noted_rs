@@ -194,7 +194,8 @@ crates/noted-core/            model, formats, store, index, merge, ops. No netwo
     src/merge/needs.rs        v1.2, private: `needs` sets and cycles that a merge makes (§7.3)
     src/merge/config.rs       v1.2, private: labels and columns of noted.toml, workflow stages by id (§7.3)
     src/ops/                  v1.2, private: labels.rs, board.rs, stages.rs, workflow.rs, schema.rs
-                              (§5.4); `ops.rs` declares them and re-exports their ops
+                              (§5.4); v1.3: files.rs (D44, WP-146); `ops.rs` declares them and
+                              re-exports their ops
 crates/noted-highlight/       v1.2 (D32): lib.rs (TokenKind, Span, `block`, re-exports),
                               lang.rs (the language list, fence resolution), scope.rs (scopes to
                               kinds), line.rs (LineState), doc.rs (DocState: Markdown with
@@ -206,7 +207,7 @@ crates/noted-server/          config.rs, app.rs (state, router), auth.rs, guard.
                               headers), api.rs (/api/v1), events.rs (SSE), render.rs (Markdown),
                               assets.rs, pages/{layout,board,tree,item,todos,workflows,search,sync,login,blobs}.rs,
                               v1.2: pages/{stages,labels,preview,activity,graph}.rs,
-                              v1.3: pages/{item_edit,items,dag}.rs
+                              v1.3: pages/{item_edit,items,dag}.rs, pages/files.rs (D45, WP-147)
     assets/                   css/{base,board,item,tree,pages}.css (served as one app.css, §10.3),
                               manifest.webmanifest, icon.svg,
                               v1.2: css/{stages,labels,editor,syntax}.css, editor-glue.js, editor.js,
@@ -2300,7 +2301,9 @@ under `ops/`; `ops.rs` re-exports them, so the paths above stay `noted_core::ops
 `edit_stages` (moved there from `ops.rs` unchanged by the skeleton) and `set_resource_note`;
 `ops/workflow.rs` has `edit_workflow`; `ops/labels.rs` has `set_labels`, `define_label`,
 `rename_label` and `delete_label`; `ops/board.rs` has `move_card`, `set_columns` and
-`board_init`. The shared write path of v1.1 (`change`, `create_item`, `update_item`,
+`board_init`; v1.3: `ops/files.rs` has `seal_file`, `import_file`, `attach_file`,
+`clean_file_name`, `media_type_for` and `StoredFile`, while `ResourcePatch` and `edit_resource`
+stay in `ops.rs` beside `add_resource` (§5.4 "Resources (v1.3)"). The shared write path of v1.1 (`change`, `create_item`, `update_item`,
 `save_edited_item` and the rest) stays in `ops.rs`; the lock, the labels event and the schema
 raise are added there once, for every op that goes through it.
 
