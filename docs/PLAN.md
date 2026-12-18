@@ -1964,7 +1964,9 @@ After: WP-131
   with a script the four values leave the address), the column header menus (change label, add,
   remove, rename label, colour link, move left and right, place unsorted for `Unsorted`), the
   drag by the handle with the keyboard alternative, and `POST /board/columns` with the actions
-  `change`, `move` and `rename` besides `add`, `remove`, `left`, `right`. Writes: `ops::set_columns`
+  `change`, `move` and `rename` besides `add`, `remove`, `left`, `right` (`change` takes the
+  picker's one choice as `to`, or the name typed for "Create label" in its own field `new`, never
+  two fields of one name: `DESIGN.md` §10.2 "Board"). Writes: `ops::set_columns`
   and `ops::rename_label` with `Expect::Hash(config)` and the `config` hash the page showed,
   `ops::board_init`, `ops::move_card` as now. The "Columns" settings box and its
   `data-protect-open` go.
