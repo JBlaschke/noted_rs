@@ -70,3 +70,36 @@ off in the message.
   a compact value that opens a small pop-over (searchable where it is a list), as on a GitLab or
   GitHub issue; the editor page is the text and its preview side by side with that side column.
 * **7.1** is cut off after "not alinged with the"; asked.
+
+## Added later the same day: resources
+
+The owner's text, unedited:
+
+> Also i just noticed that it's not clear if the TUI can edit / add resources. For the record, I
+> would like to have feature parity between the TUI and the web interface (so in this case I would
+> like to be able to edit, add, and delete resources. While I am talking about resources, I would
+> like to be able to upload file artefacts (e.g. pdfs, presentations, etc) to the resources
+> section. That should be reasonably easy to realize as the project is just a file system folder
+
+### What the code does today (orchestrator's reading at `d1b48b3`, not a contract)
+
+A resource is a link: `[[resources]]` with a required absolute `http(s)` `url`, optional `title`
+and `note`, and an optional archived copy (`archive`, a content-addressed blob).
+
+| | add a link | edit URL or title | edit the note | delete | archive | attach a file |
+|---|---|---|---|---|---|---|
+| `noted_core::ops` | `add_resource` | no op | `set_resource_note` | `remove_resource` | `set_archive` | no |
+| CLI | `noted link` | no | no | no | `noted archive`, `link --archive` | no |
+| Web | `POST /items/{id}/resources` | no | the note page | no route | yes | no |
+| TUI | no view sends `OpRequest::AddResource` | no | `e` on a resource | no view sends `OpRequest::RemoveResource` | `a` | no |
+
+For file artefacts the store already has what holds the bytes: blobs up to 64 MiB
+(`limits::MAX_BLOB_BYTES`) with a description (media type, file name), carried by sync and served
+at `GET /blobs/{sha256}` in a sandbox (a PDF is shown inline). What is missing: a resource that
+is a file and not a link (`url` is required, and an item without it does not parse, so this is a
+change of the stored format), an upload in the browser (a multipart form; `axum`'s `multipart`
+feature is not enabled), and adding a local file from the TUI and the CLI.
+
+**Requirement recorded:** the TUI and the web dashboard offer the same actions (parity is the
+rule, resources the first case): add, edit and delete a resource in both, and attach a file as a
+resource in both. Design: WP-144.
