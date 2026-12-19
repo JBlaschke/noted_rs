@@ -1228,6 +1228,14 @@ async fn side_column_forms_and_hooks_kept_by_the_item_script_are_on_the_page() {
     ] {
         assert!(page.select(hook).exists(), "{hook}");
     }
+    let (_, hash) = ops::load_item(&b.store, &TODO.parse().unwrap()).unwrap();
+    assert_eq!(
+        page.select("main article[data-item]")
+            .attr("data-hash")
+            .as_deref(),
+        Some(hash.to_string().as_str()),
+        "the article names the version it shows, for the toast of item.js"
+    );
     let note = b.get("/items/01M8RQKRF80000000000000001").await;
     assert!(note.select("[data-item-values]").exists());
     let unsaved = document(
@@ -1505,10 +1513,21 @@ toast = new Node_({'data-toast': ''});
 for (const f of main.listeners['noted:refreshed'] || []) f();
 notice.textContent = '';
 flush();
+// R135-4: the same version shows nothing, another version shows the toast, in the live toast.
+announce('h1');
+if (toast.textContent !== '' || detached.textContent !== '') fail('the same hash shows no toast', [toast.textContent, detached.textContent]);
 announce('h2');
 if (texts().join() !== changed) fail('another hash shows the toast in the toast that is on the page', texts());
 if (closeButtons() !== 1) fail('ui.js put its close button on the new toast', closeButtons());
 if (detached.childNodes.length) fail('the detached toast is not written', detached.textContent);
+toast.replaceChildren();
+flush();
+announce('h1');
+if (toast.textContent !== '') fail('the same hash again shows no toast', toast.textContent);
+// A refresh that did not reconcile the item (a redirect) has no verdict and shows the notice.
+notice.textContent = changed;
+flush();
+if (texts().join() !== changed) fail('no verdict shows the notice', texts());
 console.log('ok');
 process.exit(0);
 "#;

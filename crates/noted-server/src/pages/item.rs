@@ -818,7 +818,7 @@ fn detail(
         p.side-link { a href={"/items?root=" (item.id)} { "Open in Items" } }
     };
     Ok(html! {
-        article.item-content data-item=(item.id) {
+        article.item-content data-item=(item.id) data-hash=(hash) {
             header.item-heading data-item-heading {
                 (layout::breadcrumb(index,&item.id,&item.title))
                 @if show.is_some() { h1 { (&item.title) } }
