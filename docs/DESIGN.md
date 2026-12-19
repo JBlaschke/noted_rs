@@ -8250,10 +8250,13 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
       edit that names another hash) and the other changes the title: the result has the new `file`
       and the new title, once each; one side changes only `file` and the other removes the
       resource: the resource is kept with the new `file`; one side turns a link into a file
-      (`url` removed, `file` added) while the other edits that link's `url`: the merge is
-      unmergeable, the sync engine parks the local bytes as a conflict and both copies are kept
-      (`merge/item.rs` `unmergeable`); every merged result that is not a conflict passes
-      `Item::validate`.
+      (`url` removed, `file` added) while the other edits that link's `url`: when the local side
+      made the file, the remote side's `url` wins the scalar rule, the result would carry both
+      keys, and the merge is unmergeable, the sync engine parks the local bytes as a conflict and
+      both copies are kept (`merge/item.rs` `unmergeable`); when the remote side made the file,
+      the remote values are consistent, so the result is the remote resource (valid, no `url`)
+      with one conflict on `resources[id].url` that keeps the local address, and nothing is
+      unmergeable; every merged result that is not a conflict passes `Item::validate`.
     * *Sync* (`noted-sync/tests/files.rs`, the server of `noted-server` as a dev-dependency):
       **a file round-trips byte for byte through upload, sync and download**: store A imports a
       file of 3 MiB of non-text bytes and attaches it; A pushes; a second store B pulls; B's
