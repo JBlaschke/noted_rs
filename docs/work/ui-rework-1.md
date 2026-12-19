@@ -144,7 +144,8 @@ once (WP-131), so they look and behave alike.
 
 * **Click by click:** click the value → the panel opens, the search field has focus → type to
   filter → click a row (or Up/Down and Space) to tick or untick → **Save** writes once and closes;
-  **Cancel**, Esc or a click outside closes and throws the change away.
+  **Cancel** closes and throws the change away; Esc or a click outside only closes, and the ticks
+  and typed text stay (`DESIGN.md` §10.3).
 * **One write per Save** with the version the page showed. A checkbox picker sends the full set
   that is ticked plus the set the page showed (`was`); the server works out the difference.
 * **Without a script:** the `<details>` opens by click, the list is plain checkboxes or radio

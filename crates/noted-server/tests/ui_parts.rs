@@ -1026,6 +1026,49 @@ function opened(fieldValue, offered, type) {
   check('a select field keeps its handling', select.value === 'b' && select.events.join() === 'change', [select.value, select.events]);
 }
 
+// Cancel of a pop-over inside a larger form puts back what the pop-over changed (R131-3).
+{
+  const ui = opened('done', ['done', 'hpc', 'ops']);
+  ui.tick('ops');
+  const event = ui.fire('click', ui.cancel);
+  check('Cancel inside a larger form restores the field to what it held when the pop opened', ui.field.value === 'done', ui.field.value);
+  check('Cancel inside a larger form does not reset the form around it', !ui.form.resets, ui.form.resets);
+  check('Cancel inside a larger form stays on the page and closes the pop', event.defaultPrevented && ui.pop.open === false, [event.defaultPrevented, ui.pop.open]);
+  check('the boxes are put back with the field', ui.ticked().join() === 'done', ui.ticked());
+}
+{
+  const ui = opened('done', ['done', 'hpc', 'ops']);
+  const bar = new Fake({is: ['a[data-cancel]'], up: {'a[data-cancel]': null, '[data-pop]': null, form: ui.form}});
+  bar.up['a[data-cancel]'] = bar;
+  ui.form.all['a[data-cancel]'] = [ui.cancel, bar];
+  ui.tick('ops');
+  const event = ui.fire('click', ui.cancel, {isTrusted: false});
+  check('a script click on the pop\'s Cancel goes on to the form\'s own Cancel (the editor\'s :q)', bar.clicked === true && event.defaultPrevented && ui.field.value === 'done, ops' && ui.pop.open === true, [bar.clicked, event.defaultPrevented, ui.field.value, ui.pop.open]);
+}
+
+// Cancel of a pop-over with its own form follows its link unless another form holds a draft (R131-4).
+function own(elsewhereDraft) {
+  const form = new Fake({is: ['form'], draft: false, reset() { this.resets = (this.resets || 0) + 1; }});
+  const pop = new Fake({open: true, is: ['[data-pop]'], all: {'[data-pick]': []}});
+  const cancel = new Fake({is: ['a[data-cancel]'], up: {form, '[data-pop]': pop}});
+  cancel.up['a[data-cancel]'] = cancel;
+  pop.inside = [form, cancel];
+  const other = new Fake({is: ['form'], draft: elsewhereDraft});
+  const main = new Fake({all: {'form, [data-draft]': [form, other]}});
+  const env = load(doc => { doc.one.main = main; });
+  return {form, pop, cancel, ...env};
+}
+{
+  const ui = own(false);
+  const event = ui.fire('click', ui.cancel);
+  check('Cancel of a pop with its own form follows its link when no other form holds a draft', !event.defaultPrevented && !ui.form.resets, [event.defaultPrevented, ui.form.resets]);
+}
+{
+  const ui = own(true);
+  const event = ui.fire('click', ui.cancel);
+  check('Cancel of a pop with its own form stays when another form holds typed text', event.defaultPrevented && ui.form.resets === 1 && ui.pop.open === false, [event.defaultPrevented, ui.form.resets, ui.pop.open]);
+}
+
 // Looking through a list is not a draft: core.js listens on main and must never hear of it (R131-4).
 {
   const env = load();
