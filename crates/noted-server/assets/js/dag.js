@@ -245,7 +245,12 @@
     field(card, 'stage_name').focus({preventScroll: true});
   }
 
+  // After a draw that failed the picture shows an older draft. `aria-busy` on its region says so
+  // (the page dims it), and until a draw succeeds none of its lines or ports takes a gesture.
+  const outdated = () => drawing.getAttribute('aria-busy') === 'true';
+
   function choose(value, focus) {
+    if (value && outdated()) return;
     chosen = value;
     for (const edge of drawing.querySelectorAll('[data-dag-edge]')) {
       const on = edge.getAttribute('data-dag-edge') === value;
@@ -361,11 +366,15 @@
       if (response.status !== 200 && response.status !== 422) throw Error();
       const html = await response.text();
       if (mine !== serial) return;
+      drawing.removeAttribute('aria-busy');
       drawing.innerHTML = html;
       decorate();
       for (const done of afterDraw.splice(0)) done();
     } catch {
-      if (mine === serial) say('The graph was not updated');
+      if (mine !== serial) return;
+      choose(null);
+      drawing.setAttribute('aria-busy', 'true');
+      say('The graph was not updated');
     }
   }
 
@@ -422,7 +431,7 @@
 
   drawing.addEventListener('pointerdown', event => {
     const port = event.target.closest?.('[data-dag-port]');
-    if (!port || event.button > 0 || drag) return;
+    if (!port || event.button > 0 || drag || outdated()) return;
     event.preventDefault();
     const box = port.getBoundingClientRect();
     drag = {

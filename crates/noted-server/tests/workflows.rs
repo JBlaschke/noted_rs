@@ -892,6 +892,49 @@ async fn a_cycle_is_422_naming_the_stages_with_the_typed_graph_and_nothing_writt
     );
 }
 
+// A refused form shows the typed draft, whose rows are not the stored ones and whose `hash` is
+// not the current one: a row button that posted on its own would act on another stage and drop
+// the typed text. So the page draws no row forms (DESIGN §10.2 says so), and the way back to a
+// page that has them is its "Reload workflow" link.
+#[tokio::test]
+async fn a_refused_page_draws_no_row_forms_and_its_reload_link_brings_them_back() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let fresh = b.get("/workflows/onboarding").await;
+    let forms = |page: &Document| page.select("form[id^='stage-actions-']").length();
+    let owned = |page: &Document| page.select("button[name=action][form]").length();
+    assert_eq!((forms(&fresh), owned(&fresh)), (3, 9));
+
+    let typed = draft_form(&fresh);
+    let cycle = with_needs(&typed, &["okta:slurm", "slurm:mail", "mail:okta"]);
+    let invalid = Document::from(text(b.post(&cycle, 422, false).await).await);
+    // A save that goes through makes the hash of `typed` stale.
+    let mut first = typed.clone();
+    first.set("name", 0, "Saved first");
+    b.post(&first, 303, false).await;
+    let stale = Document::from(text(b.post(&typed, 409, false).await).await);
+
+    for (what, page) in [("422", &invalid), ("409", &stale)] {
+        assert!(page.select("form[data-unsaved]").exists(), "{what}");
+        assert_eq!((forms(page), owned(page)), (0, 0), "{what}");
+        let buttons = page.select(".stage-buttons button[name=action]");
+        assert_eq!(buttons.length(), 12, "{what}");
+        assert!(
+            buttons.iter().all(|button| button.has_attr("hidden")),
+            "{what}: without a script a button of the draft must not show"
+        );
+        assert_eq!(
+            page.select("a[href='/workflows/onboarding']")
+                .text()
+                .as_ref(),
+            "Reload workflow",
+            "{what}"
+        );
+    }
+    let reloaded = b.get("/workflows/onboarding").await;
+    assert_eq!((forms(&reloaded), owned(&reloaded)), (3, 9));
+}
+
 #[tokio::test]
 async fn a_need_on_a_removed_row_is_dropped_and_the_others_stay() {
     let b = Browser::new().await;
@@ -1707,6 +1750,48 @@ async fn preview_needs_a_session_the_csrf_field_and_the_same_origin_and_ignores_
     assert_eq!(store_snapshot(&b), before);
 }
 
+#[tokio::test]
+async fn preview_takes_only_a_slug_that_a_workflow_can_have_as_the_page_and_the_save_do() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let form = preview_form(&b.get("/workflows/onboarding").await, "onboarding");
+    let before = store_snapshot(&b);
+    let local = "http://localhost";
+    for slug in [
+        "..%2Fnoted",
+        "%3Cscript%3E",
+        "INVALID",
+        "onboarding%00",
+        "-onboarding",
+        "on--boarding",
+    ] {
+        let mut at = form.clone();
+        at.action = format!("/workflows/{slug}/preview");
+        let response = preview_with(&b, &at, Some(&b.cookie), local, &[]).await;
+        assert_eq!(response.status(), 400, "preview {slug}");
+        let page = b
+            .app
+            .clone()
+            .oneshot(
+                Request::get(format!("/workflows/{slug}"))
+                    .header("host", "localhost")
+                    .header("cookie", &b.cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.status(), 400, "page {slug}");
+    }
+    assert_eq!(store_snapshot(&b), before);
+    // A slug that is valid but has no workflow yet still draws (a new workflow's page asks so).
+    let mut new = form.clone();
+    new.action = "/workflows/brand-new/preview".into();
+    let fragment = previewed(&b, &new, 200).await;
+    assert!(fragment.select("svg[data-dag]").exists());
+    assert_eq!(store_snapshot(&b), before);
+}
+
 /// A model of the few parts of the DOM that `dag.js` and `editor-glue.js` read: a tree of
 /// elements with the selectors they use, events that bubble, and a stand-in for the preview
 /// route. It is a Node script, read from standard input; the browser run of the same rules is
@@ -1942,9 +2027,12 @@ async function load({glue = false, room = 600, tall = 0, wide = true} = {}) {
     constructor(f) { this.pairs = f.elements.filter(e => e.name && !e.disabled && (!['checkbox', 'radio'].includes(e.type) || e.checked)).map(e => [e.name, e.value]); }
     [Symbol.iterator]() { return this.pairs[Symbol.iterator](); }
   }
+  let mode = 'ok';
   const fetchStub = async (url, init) => {
     const body = init.body;
     posts.push({url, body});
+    if (mode === 'reject') throw Error('offline');
+    if (mode === '500') return {status: 500, text: async () => '<p>broken</p>'};
     const keys = body.getAll('stage_key');
     const names = body.getAll('stage_name');
     const nodes = keys.map((key, i) => ({key, name: names[i].trim()})).filter(s => s.name);
@@ -1996,7 +2084,8 @@ async function load({glue = false, room = 600, tall = 0, wide = true} = {}) {
     fire('pointerup', doc, {clientX: 80, clientY: 40});
     return line;
   };
-  return {form, drawing, toast, dropButton, addButton, save, cancel, posts, timers, mounts, win, flush, fire, q, node, port, box, cardOf, drag};
+  const setMode = next => { mode = next; };
+  return {form, drawing, toast, dropButton, addButton, save, cancel, posts, timers, mounts, win, flush, fire, q, node, port, box, cardOf, drag, setMode};
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const state = env => env.form.all('input[name=need]').filter(b => b.checked).map(b => b.value).sort();
@@ -2121,6 +2210,38 @@ const state = env => env.form.all('input[name=need]').filter(b => b.checked).map
     env.fire('click', env.drawing.querySelector('[data-dag-edge="slurm:okta"]'));
     env.fire('keydown', env.drawing, {key: 'Escape', target: env.drawing});
     check('Escape lets go of a chosen line and removes nothing', env.box('slurm:okta').checked && env.dropButton.hidden && !env.form.hasAttribute('data-unsaved'), null);
+  }
+
+  // A draw that fails leaves the older picture. It says so, and nothing in it can be chosen or
+  // dragged from until a draw succeeds; the draft in the form is kept all the while.
+  for (const failure of ['reject', '500']) {
+    const env = await load();
+    const line = env.drawing.querySelector('[data-dag-edge="mail:slurm"]');
+    env.fire('click', line);
+    check(`(${failure}) a line is chosen before the failure`, line.getAttribute('aria-current') === 'true' && !env.dropButton.hidden, null);
+    env.setMode(failure);
+    env.box('slurm:okta').checked = false;
+    env.fire('change', env.box('slurm:okta'));
+    await env.flush();
+    check(`(${failure}) the draft stays and the toast says the graph was not updated`, env.form.hasAttribute('data-unsaved') && !env.box('slurm:okta').checked && /not updated/.test(env.toast.textContent), env.toast.textContent);
+    check(`(${failure}) the old picture stays, marked as out of date`, env.drawing.getAttribute('aria-busy') === 'true' && !!env.drawing.querySelector('[data-dag-edge="slurm:okta"]'), null);
+    check(`(${failure}) the chosen line is let go`, !line.hasAttribute('aria-current') && env.dropButton.hidden, null);
+    env.fire('click', line);
+    check(`(${failure}) a line of it cannot be chosen`, !line.hasAttribute('aria-current') && env.dropButton.hidden, null);
+    const gone = env.fire('keydown', line, {key: 'Delete'});
+    check(`(${failure}) Delete on it removes nothing`, !gone.defaultPrevented && env.box('mail:slurm').checked, null);
+    const asked = env.posts.length;
+    const started = env.drag('okta', env.node('docs'));
+    await env.flush();
+    check(`(${failure}) a drag from one of its ports does not start`, !started && !env.box('docs:okta').checked && env.posts.length === asked, [!!started, env.posts.length, asked]);
+    env.setMode('ok');
+    env.box('docs:okta').checked = true;
+    env.fire('change', env.box('docs:okta'));
+    await env.flush();
+    check(`(${failure}) a draw that succeeds drops the mark and shows the draft`, !env.drawing.hasAttribute('aria-busy') && !env.drawing.querySelector('[data-dag-edge="slurm:okta"]') && !!env.drawing.querySelector('[data-dag-edge="docs:okta"]'), null);
+    const fresh = env.drawing.querySelector('[data-dag-edge="mail:slurm"]');
+    env.fire('click', fresh);
+    check(`(${failure}) and its lines can be chosen again`, fresh.getAttribute('aria-current') === 'true', null);
   }
 
   // The row buttons edit the draft, as the lines do.

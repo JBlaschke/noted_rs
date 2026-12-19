@@ -6552,10 +6552,27 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
     /workflows/{slug}/preview`; none of them writes. The page is `data-draft`: no refresh
     replaces it. A stale or invalid save keeps the draft. `:w` in a description saves the form,
     `:q` leaves when the whole form is clean (the graph counts) and `:q!` leaves anyway.
+    When a redraw fails (the network, a 5xx) the draft stays, the toast says "The graph was not
+    updated", and the old picture is **out of date**: the script sets `aria-busy="true"` on the
+    picture's region, the page dims it and says so above it, and until a redraw succeeds none of
+    its lines can be chosen and no drag starts from its ports. The next change redraws, and a
+    success removes the mark.
   * **Without a script** "↑", "↓" and "✕" are forms of their own (`POST
     /workflows/{slug}/stages`, each with the `hash` shown), the need boxes are part of the main
-    form, and the graph is the server's picture at the time of the page.
+    form, and the graph is the server's picture at the time of the page. **One exception:** the
+    page drawn again after a refused save (409, 422) shows the typed draft, whose rows are not
+    the stored ones in number or order and whose `hash` is not the current one, so a row button
+    that posted on its own would act on another stage than the one shown and drop the typed
+    text. That page draws no row forms and its row buttons stay hidden (with a script they edit
+    the draft as everywhere); a reader without a script removes a stage by emptying its name,
+    ticks needs, saves, and moves a row on the page that the save or the "Reload workflow" link
+    gives. (A move on the refused page itself would be a new field of the main form, which this
+    version does not add.)
   * The old page's per-row "Save needs" button and its separate needs form are gone.
+  * **Slug.** `show`, `save`, `POST /workflows/{slug}/stages` and `POST
+    /workflows/{slug}/preview` all check the slug as a workflow's (`DocPath::workflow`) and
+    answer **400** for one that cannot be; a slug that is valid but has no workflow yet is fine
+    (a new workflow's page previews before its first save).
   * **Size of a post.** A save or a preview holds at most `GRAPH_MAX_NODES` (200) stage rows,
     not counting the blank add row (key `new`, no name): a card offers a chip for every other
     row, so a page drawn from a post grows with the square of its rows. More is **422** before

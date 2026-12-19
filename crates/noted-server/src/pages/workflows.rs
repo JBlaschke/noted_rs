@@ -1289,6 +1289,7 @@ pub async fn preview(
     Path(slug): Path<String>,
     CsrfForm(form): CsrfForm<WorkflowForm>,
 ) -> Result<Response, PageError> {
+    validate_slug(&slug)?;
     let headers = [(header::CACHE_CONTROL, "no-store")];
     if let Some(reason) = form.too_big() {
         return Ok((
