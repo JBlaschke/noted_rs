@@ -1352,13 +1352,18 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
   resource into a schema 1 store raises `noted.toml` in the same batch, and a pulled or
   installed item with one under a schema 1 `noted.toml` is refused (above); `store-v12`
   contains none and does not change, and no fixture tree is added (a test makes its store with
-  `ops::attach_file`, §11). (b) **A v1.1 binary** refuses a store that holds one at open
-  (`StoreError::Schema`), as for any schema 2 content; nothing is read or written. Behind that
-  gate: a v1.1 process that was left running (the upgrade rule, Q10) reads the item as
-  unreadable (v1.1's `url` is required), does not rewrite what it cannot read, and refuses to
-  install it on a pull, so nothing is lost silently; a v1.1 server answers a v1.2 client's PUT
-  of such an item 422 (`Item::validate`). What the v1.1 binary prints is a question that only
-  a run answers (§11 "Resources and files", WP-146; its report says what the binary printed). (c) **A
+  `ops::attach_file`, §11). (b) **A v1.1 binary** that is started on a store that holds one
+  refuses it at open: `Store::open` parses `noted.toml` first, and v1.1's `StoreConfig::parse`
+  refuses every `schema` but its own (`schema 2 is not supported, this noted reads schema 1`,
+  `StoreError::Schema`), as for any schema 2 content; nothing is read or written. Behind that
+  gate: a v1.1 process that was started before the store was raised (the upgrade rule, Q10)
+  meets the item with `file` and no `url`; v1.1's `read_resource` requires `url`, so the table
+  is a `FormatError` and `Item::parse` fails for the **whole item**. The item is unreadable,
+  never shown without the resource, and no op rewrites what it cannot read, so the reference is
+  not dropped silently; a pull refuses it, and a v1.1 server answers a v1.2 client's PUT of it
+  422 with the parse error (`api.rs` `validate` parses before it validates). This is read from
+  the v1.1 source (`8816edc`); the run of §11 "Resources and files" (WP-146) confirms it and
+  its report says what the binary printed. (c) **A
   pre-release v1.2 build** from before WP-146 reads the same item as unreadable, the first
   class of damage; such builds have no stores that matter. (d) **Merge** (§7.3) matches
   resources by `id`; `file` is a scalar like `url`, and `same_resource` compares it (WP-146). A
@@ -8225,9 +8230,14 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
       succeeds; an item
       that a v1.2 server holds under a schema 1 `noted.toml` is refused.
     * *Old binary* (`noted-sync/tests/schema.rs`, `#[ignore = "requires NOTED_V11 …"]` like its
-      neighbours): the v1.1 binary on a store that holds a file resource refuses it at open and no
-      file of the store has changed (a hash over every file before and after); the report says what
-      it printed. This case is the owner's check that a v1.1 process does not lose the reference.
+      neighbours): the v1.1 binary on a store that holds a file resource refuses it at open (the
+      source says `schema 2 is not supported, this noted reads schema 1`) and no file of the store
+      has changed (a hash over every file before and after); a second step puts the same item
+      under a schema 1 `noted.toml` by hand (the state that a v1.1 process left running meets) and
+      runs `noted show` and `noted doctor` on it: the item is unreadable because `url` is missing,
+      is never shown without its resource, and again no file has changed. The report says what both
+      steps printed; the source predicts them and the run confirms them or corrects §4.7(b). This
+      case is the owner's check that a v1.1 process does not lose the reference.
   * **WP-135b** (`noted-server/tests/item_page.rs`, wave 3; links only, WP-135 adds no button
     for them):
     * the Resources panel is drawn with no resource and has *Add link*, a pop-over with its own

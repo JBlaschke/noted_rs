@@ -2352,8 +2352,10 @@ schema rule, what an old binary does with the store, what a push sends) · besid
   * **Sync** (§5.5, §7.1): a push collects a file's blob as it does an archive's, the bytes
     before their description and both before the item, `noted.toml` before all of them, as today.
   * **The old binary:** the case of `noted-sync/tests/schema.rs` that runs v1.1 (`NOTED_V11`,
-    `#[ignore = "requires NOTED_V11 …"]`) on a store with a file resource; the report says what
-    it printed, or says that it could not be run and why.
+    `#[ignore = "requires NOTED_V11 …"]`) on a store with a file resource, in the two steps of §11
+    (at open; and the same item under a schema 1 `noted.toml`, which is what a v1.1 process left
+    running meets); `DESIGN.md` §4.7(b) says what the v1.1 source predicts, and the report says
+    what each step printed, or that it could not be run and why.
 * Accept: the case WP-146 of §11, each line by a test; among them that a file round-trips byte
   for byte through upload, sync and download, that the schema is raised in the same batch, that
   a stale attach leaves the bytes and a retry finds them, that the hostile names and the type
