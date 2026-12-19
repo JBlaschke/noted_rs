@@ -883,6 +883,99 @@ async fn the_named_controls_are_exactly_the_ones_the_save_reads() {
     );
 }
 
+/// The rows of a picker as (value, checked, markup of the option's text).
+fn pick_rows(doc: &dom_query::Document, field: &str) -> Vec<(String, bool, String)> {
+    doc.select(&format!("[data-pick={field}] [data-pick-list] > label"))
+        .iter()
+        .map(|label| {
+            let input = label.select("input");
+            (
+                input.attr("value").unwrap().to_string(),
+                input.attr("checked").is_some(),
+                label.select("span").first().inner_html().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_pickers_hold_the_rows_that_a_script_shows_in_the_summaries() {
+    const T1: &str = "01M8RQKSEG0000000000000002";
+    const HOPPER: &str = "01M8RQKTDR0000000000000003";
+    let b = Browser::new("store-v12", false).await;
+    let edit = b.get(&format!("/items/{T1}/edit")).await;
+    // Labels: a row is the pill of its label as the item page draws it (the colour class only
+    // where the label has a colour), ticked as the field says; the field is the one that posts.
+    let rows = pick_rows(&edit, "tags");
+    let row = |name: &str| rows.iter().find(|(value, ..)| value == name).unwrap();
+    for coloured in ["doing", "hpc"] {
+        let (_, checked, html) = row(coloured);
+        assert!(checked, "{coloured}");
+        assert_eq!(
+            html,
+            &format!("<span class=\"label l-{coloured}\">{coloured}</span>")
+        );
+    }
+    assert_eq!(row("reading").2, "<span class=\"label\">reading</span>");
+    assert!(!row("reading").1 && !row("todo").1);
+    let tags = edit.select("input[name=tags]");
+    assert_eq!(tags.attr("value").as_deref(), Some("doing, hpc"));
+    // Parent: a row is the title, and the indent of a deeper one is decoration, which the
+    // summary leaves out; the present parent is ticked.
+    let rows = pick_rows(&edit, "parent");
+    assert_eq!(rows[0], (String::new(), false, "Root".into()));
+    let (_, _, hopper) = rows.iter().find(|(value, ..)| value == HOPPER).unwrap();
+    assert_eq!(
+        hopper,
+        "<span aria-hidden=\"true\">— </span>Onboard new user: G. Hopper"
+    );
+    let ticked: Vec<_> = rows.iter().filter(|r| r.1).map(|r| r.2.as_str()).collect();
+    assert_eq!(ticked, ["Operations"]);
+    // Without a script the field and the select are the controls and are drawn as they were: the
+    // pop-overs wait in a hidden wrapper, each with its summary, its panel and a Cancel.
+    for name in ["tags", "parent"] {
+        let control = edit.select(&format!("[name={name}]"));
+        assert!(control.attr("hidden").is_none(), "{name}");
+        assert!(control.parent().select("[hidden]").is_empty(), "{name}");
+        let wrapper = edit.select(&format!("div[hidden]:has([data-pick={name}])"));
+        assert_eq!(wrapper.length(), 1, "{name}");
+        assert!(wrapper.select("[data-pop] > summary").exists(), "{name}");
+        assert!(
+            wrapper.select("[data-pop] .pop-panel a[data-cancel]").exists(),
+            "{name}"
+        );
+    }
+    // A refused save draws both again from what was posted, ticks and select alike.
+    let mut stale = Form::read(&edit, ".item-editor button");
+    stale.set("tags", "hpc, reading");
+    stale.set("parent", HOPPER);
+    let id: ItemId = T1.parse().unwrap();
+    patch_elsewhere(
+        &b,
+        id,
+        ops::ItemPatch {
+            title: Some("Retitled".into()),
+            ..Default::default()
+        },
+    );
+    let conflict = document(b.submit(&stale, 409).await).await;
+    assert_eq!(
+        conflict.select("input[name=tags]").attr("value").as_deref(),
+        Some("hpc, reading")
+    );
+    let ticked = |field: &str| -> Vec<String> {
+        pick_rows(&conflict, field)
+            .into_iter()
+            .filter(|r| r.1)
+            .map(|r| r.0)
+            .collect()
+    };
+    assert_eq!(ticked("tags"), ["hpc", "reading"]);
+    assert_eq!(ticked("parent"), [HOPPER]);
+    let chosen = conflict.select("select[name=parent] option[selected]");
+    assert_eq!(chosen.attr("value").as_deref(), Some(HOPPER));
+}
+
 #[tokio::test]
 async fn kind_and_workflow_are_controls_only_where_an_item_is_created() {
     let b = Browser::new("store-basic", false).await;

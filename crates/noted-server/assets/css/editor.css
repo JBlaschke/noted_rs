@@ -71,9 +71,12 @@
   .editor-kind label:has(input[value=todo]) { order: 2; }
   .editor-kind label:has(input:not([value=note], [value=todo])) { order: 3; }
   .editor-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--s2); align-items: end; }
-  .editor-row:has(.pop[open]) { grid-template-columns: minmax(0, 1fr); }
+  .editor-row:has(.pop[open]), .editor-row:has(> label > [hidden]) { grid-template-columns: minmax(0, 1fr); row-gap: var(--s1); }
   .editor-row > div:has(.pop[open]) { grid-column: 1 / -1; grid-row: 2; }
-  .editor-row .pop[open] > summary { margin-inline-start: auto; }
+  .editor-row .pop > summary { box-sizing: border-box; width: 100%; flex-wrap: wrap; border: 1px solid var(--line);
+    border-radius: 6px; background: var(--card); color: var(--fg); }
+  .editor-row .pop > summary > [aria-hidden] { margin-inline-start: auto; color: var(--accent); }
+  .editor-row .pop[open] > summary { border-color: transparent; background: transparent; }
   .editor-details .pop-panel { position: static; width: auto; min-width: 0; max-width: none; max-height: none;
     overflow: visible; margin-top: var(--s2); padding: 0; border: 0; background: none; box-shadow: none; }
   .editor-details .pop[open] { padding: var(--s1) var(--s2) var(--s3); border: 1px solid var(--line);

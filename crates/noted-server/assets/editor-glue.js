@@ -190,12 +190,54 @@
     layout();
   }
 
+  // The server splits the labels field at a comma or at any white space (`item_edit::tags`).
+  const SEPARATORS = /[\t\n\v\f\r ,\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+
+  // With a script the summary of a picker's pop-over shows the value of the field that the picker
+  // fills, and the field itself is not shown: the labels as the pills of the picker's rows, the
+  // parent as the title of its row (without the indent, which is `aria-hidden`). The field stays
+  // in the form and is still the only thing posted; the summary follows every change of it, the
+  // picker's ticks and its Cancel alike.
+  function summarize(pick) {
+    const form = pick.closest('form');
+    const summary = pick.closest('[data-pop]')?.querySelector('summary');
+    const field = form && Array.from(form.elements).find(el => el.name === pick.getAttribute('data-pick') && !pick.contains(el));
+    if (!summary || !field) return;
+    const rows = Array.from(pick.querySelectorAll('[data-pick-list] > label'));
+    const decoration = node => node instanceof Element && node.hasAttribute('aria-hidden');
+    function choice(value) {
+      const row = rows.find(label => label.querySelector('input')?.value === value);
+      const shown = Array.from(row?.querySelector('span')?.childNodes ?? []).filter(node => !decoration(node));
+      if (shown.length) return shown.map(node => node.cloneNode(true));
+      const plain = document.createElement('span');
+      plain.textContent = value;
+      return [plain];
+    }
+    let drawn = [];
+    function show() {
+      const values = field instanceof HTMLSelectElement ? [field.value] : Array.from(new Set(field.value.split(SEPARATORS).filter(Boolean)));
+      const nodes = values.flatMap((value, at) => at ? [document.createTextNode(' '), ...choice(value)] : choice(value));
+      if (!nodes.length) nodes.push(document.createTextNode('None'));
+      for (const node of drawn) node.remove();
+      drawn = nodes;
+      summary.prepend(...nodes);
+    }
+    field.hidden = true;
+    field.addEventListener('input', show);
+    field.addEventListener('change', show);
+    form.addEventListener('reset', () => setTimeout(show, 0));
+    show();
+  }
+
   // Native fields of the page that only a script can serve: the picker's pencil, and the kind's
   // update button (the choice of kind submits itself).
   function reveal(form) {
     for (const pick of form.querySelectorAll('[data-pick]')) {
       const wrapper = pick.closest('[data-pop]')?.parentElement;
-      if (wrapper && wrapper !== form && wrapper.hidden) wrapper.hidden = false;
+      if (wrapper && wrapper !== form && wrapper.hidden) {
+        wrapper.hidden = false;
+        summarize(pick);
+      }
     }
     const kinds = Array.from(form.elements).filter(el => el.name === 'kind' && el.type === 'radio');
     const update = form.querySelector('button[name=intent][value=configure]');

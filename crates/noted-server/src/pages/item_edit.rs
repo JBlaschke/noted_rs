@@ -150,13 +150,12 @@ fn workflow_name(options: &WorkflowOptions, slug: Option<&str>) -> String {
         .map_or_else(|| slug.to_owned(), |(_, w)| w.name.clone())
 }
 
-/// The parents an item can be placed under, as the Parent `<select>` lists them: the value, the
-/// indented title and whether it is the present one.
-fn parent_choices(
-    index: &Index,
-    selected: &str,
-    exclude: Option<ItemId>,
-) -> Vec<(String, String, bool)> {
+/// One parent that an item can be placed under: the value, the depth in the tree, the title
+/// and whether it is the present one.
+type ParentChoice = (String, usize, String, bool);
+
+/// The parents an item can be placed under, as the Parent `<select>` lists them.
+fn parent_choices(index: &Index, selected: &str, exclude: Option<ItemId>) -> Vec<ParentChoice> {
     let selected_id: Option<ItemId> = selected.parse().ok();
     let mut pending: Vec<_> = index
         .roots()
@@ -165,7 +164,7 @@ fn parent_choices(
         .rev()
         .map(|id| (id, 0usize))
         .collect();
-    let mut choices = vec![(String::new(), "Root".to_owned(), selected.is_empty())];
+    let mut choices = vec![(String::new(), 0, "Root".to_owned(), selected.is_empty())];
     let mut listed = false;
     while let Some((id, depth)) = pending.pop() {
         if Some(*id) == exclude {
@@ -175,7 +174,8 @@ fn parent_choices(
             listed |= Some(entry.id) == selected_id;
             choices.push((
                 entry.id.to_string(),
-                format!("{}{}", "— ".repeat(depth.min(16)), entry.title),
+                depth.min(16),
+                entry.title.clone(),
                 Some(entry.id) == selected_id,
             ));
         }
@@ -184,7 +184,12 @@ fn parent_choices(
     if !selected.is_empty() && !listed {
         choices.insert(
             1,
-            (selected.to_owned(), "Unavailable parent".to_owned(), true),
+            (
+                selected.to_owned(),
+                0,
+                "Unavailable parent".to_owned(),
+                true,
+            ),
         );
     }
     choices
@@ -237,12 +242,20 @@ fn parent_note(index: &Index, item: &Item, form: &ItemForm) -> Option<String> {
     ))
 }
 
-/// The pencil that opens a picker in the details column: script-only, so it is `hidden` until
-/// `editor-glue.js` shows it.
-fn pick_pop(what: &str, picker: Html) -> Html {
+/// The pop-over of a picker in the details column: script-only, so it is `hidden` until
+/// `editor-glue.js` shows it, and its summary then shows the value of the field the picker
+/// fills, with the pencil after it. The Cancel link closes the panel and puts back what it changed.
+fn pick_pop(what: &str, picker: Html, cancel: &str) -> Html {
     html! {
         div hidden {
-            (layout::pop(html! { span aria-hidden="true" { "✎" } span.sr-only { (what) } }, picker, false))
+            (layout::pop(
+                html! { span aria-hidden="true" { "✎" } span.sr-only { (what) } },
+                html! {
+                    (picker)
+                    (layout::button_row(vec![html! { a.btn.secondary data-cancel href=(cancel) { "Cancel" } }]))
+                },
+                false,
+            ))
         }
     }
 }
@@ -272,6 +285,7 @@ fn details(
     workflows: &WorkflowOptions,
     parent: &str,
     parent_note: Option<&str>,
+    cancel: &str,
 ) -> Html {
     let kind = form.kind.as_deref().unwrap_or("note");
     let todo = current.map_or(kind == "todo", |(i, _)| i.kind == Kind::Todo);
@@ -289,11 +303,15 @@ fn details(
         })
         .collect();
     let parents = parent_choices(index, parent, current.map(|(i, _)| i.id));
+    // The indent is decoration (`aria-hidden`): the summary shows the row without it.
     let parent_options: Vec<_> = parents
         .iter()
-        .map(|(value, text, picked)| layout::PickOption {
+        .map(|(value, depth, title, picked)| layout::PickOption {
             value,
-            label: html! { (text) },
+            label: html! {
+                @if *depth > 0 { span aria-hidden="true" { ("— ".repeat(*depth)) } }
+                (title)
+            },
             picked: *picked,
         })
         .collect();
@@ -327,7 +345,7 @@ fn details(
         }
         div.editor-row {
             label { "Labels" input name="tags" value=(&form.tags); }
-            (pick_pop("Choose labels", layout::picker("tags", &label_options, true, layout::PickKind::Into)))
+            (pick_pop("Choose labels", layout::picker("tags", &label_options, true, layout::PickKind::Into), cancel))
         }
         @if todo || !form.due.is_empty() {
             label { "Due" input type="date" name="due" value=(&form.due); }
@@ -335,7 +353,7 @@ fn details(
         }
         div.editor-row {
             label { "Parent" (parent_select(index, parent, current.map(|(i, _)| i.id))) }
-            (pick_pop("Choose parent", layout::picker("parent", &parent_options, false, layout::PickKind::Into)))
+            (pick_pop("Choose parent", layout::picker("parent", &parent_options, false, layout::PickKind::Into), cancel))
         }
         @if let Some(note) = parent_note { p.editor-hint { (note) } }
         @if form.escaped_body || form.body.contains('\0') {
@@ -413,7 +431,7 @@ fn editor(
             div.editor-grid {
                 div.editor-details id="editor-details" role="group" aria-label="Details" {
                     p.editor-head hidden { "Details" }
-                    div.editor-details-body { (details(form, current, index, workflows, parent, note.as_deref())) }
+                    div.editor-details-body { (details(form, current, index, workflows, parent, note.as_deref(), &cancel)) }
                 }
                 (layout::editor_field(&layout::EditorField { name:"body", label:"Markdown body", value:&field_text(&form.body,form.escaped_body).0, rows:16, preview:true, item:current.map(|(i,_)| &i.id) }))
                 @if form.intent == "preview" && let Ok(body) = submitted_body(form) {
