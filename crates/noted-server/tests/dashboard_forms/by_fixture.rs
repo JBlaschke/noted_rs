@@ -79,7 +79,7 @@ impl Browser {
             b.request("POST", "/login", "name=editor&password=fake-password", 303)
                 .await
         } else {
-            b.request("GET", "/tree", "", 200).await
+            b.request("GET", "/items", "", 200).await
         };
         b.cookie = response.headers()[header::SET_COOKIE]
             .to_str()

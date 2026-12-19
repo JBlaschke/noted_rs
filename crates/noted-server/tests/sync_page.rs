@@ -196,7 +196,7 @@ async fn authoritative_dashboard_has_no_sync_tab_or_routes() {
         Store::init(dir.path(), "authoritative").unwrap(),
         vec![],
     ));
-    let tree = page(request(&app, "GET", "/tree", "", "").await).await;
+    let tree = page(request(&app, "GET", "/items", "", "").await).await;
     assert!(!tree.select("header a[href='/sync']").exists());
     assert!(tree.select("header a[href='/workflows']").exists());
     for (method, path) in [

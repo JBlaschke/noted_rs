@@ -242,7 +242,7 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     let old = Form::read(&fresh, "button[value=subtree]");
     let other = b.create("Second", parent).await;
     b.submit(&old, 409).await;
-    let tree = b.get(&format!("/tree/{parent}")).await;
+    let tree = b.get(&format!("/items?root={parent}")).await;
     assert_eq!(tree.select(".tree-browser a.tree-title").length(), 3);
     let mut cycle = parent_form(&original);
     assert!(
@@ -324,7 +324,7 @@ async fn deleted_move_shows_destination_without_writing() {
 #[tokio::test]
 async fn fixture_item_links_resources_and_progress() {
     let b = Browser::new("store-basic", false).await;
-    let tree = b.get("/tree").await;
+    let tree = b.get("/items").await;
     assert!(
         tree.select(".tree-browser .progress")
             .text()
@@ -504,7 +504,7 @@ async fn main_sections_sidebar_forms_and_editor_assets() {
         (format!("{path}/edit"), Some("body")),
         ("/items/new?kind=todo".into(), Some("body")),
         (format!("{path}/resources/ref001/note"), Some("text")),
-        ("/tree".into(), None),
+        ("/items".into(), None),
     ] {
         let res = b.request("GET", &url, "", 200).await;
         assert_eq!(
@@ -537,7 +537,7 @@ async fn main_sections_sidebar_forms_and_editor_assets() {
             assert!(doc.select("a[data-cancel]").exists());
             assert_eq!(doc.select("button[value=preview]").exists(), name == "body");
         }
-        if url == "/tree" {
+        if url == "/items" {
             assert!(
                 doc.select(".tree-row a.l-doing[href='/labels/doing']")
                     .exists()
@@ -910,7 +910,7 @@ async fn issue_relationships_child_creation_tree_rows_and_activity() {
             .contains("started Provision Slurm account")
     );
     assert!(events.last().text().contains("created this todo"));
-    let tree = b.get("/tree").await;
+    let tree = b.get("/items").await;
     let row = tree
         .select(".tree-row")
         .iter()

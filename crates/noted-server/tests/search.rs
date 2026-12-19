@@ -91,8 +91,8 @@ async fn signed_in_search_ranks_hits_and_links_to_items() {
         }],
     );
 
-    let path = "/search?q=+quartz+";
-    let anonymous = get(&app, path, "").await;
+    let old = "/search?q=+quartz+";
+    let anonymous = get(&app, old, "").await;
     assert_eq!(anonymous.status(), StatusCode::SEE_OTHER);
     assert!(
         anonymous.headers()[header::LOCATION]
@@ -119,6 +119,10 @@ async fn signed_in_search_ranks_hits_and_links_to_items() {
         .split(';')
         .next()
         .unwrap();
+    let redirect = get(&app, old, cookie).await;
+    assert_eq!(redirect.status(), StatusCode::FOUND);
+    let path = redirect.headers()[header::LOCATION].to_str().unwrap();
+    assert_eq!(path, "/items?q=%20quartz%20&sort=best");
     let doc = Document::from(text(get(&app, path, cookie).await).await);
     assert!(
         doc.select("nav a[href='/items'][aria-current='page']")
@@ -126,11 +130,11 @@ async fn signed_in_search_ranks_hits_and_links_to_items() {
     );
     assert!(doc.select("nav a[href='/sync']").exists());
     assert!(
-        doc.select("form[action='/search'][method=get] label[for=search-query]")
+        doc.select("form[data-filter][action='/items'][method=get] label.items-q")
             .exists()
     );
     assert_eq!(
-        doc.select("input#search-query[name=q][type=search]")
+        doc.select("label.items-q input[name=q][type=search]")
             .attr("value")
             .as_deref(),
         Some(" quartz ")
@@ -160,15 +164,8 @@ async fn signed_in_search_ranks_hits_and_links_to_items() {
             (format!("/items/{body_hit}"), "Body example".into()),
         ]
     );
-    assert_eq!(
-        doc.select("main ol li:nth-child(2) p").text().as_ref(),
-        "quartz"
-    );
-    assert_eq!(
-        doc.select("main ol li:nth-child(3) p").text().as_ref(),
-        "quartz  & body"
-    );
     assert!(!doc.select("main ol em").exists());
+    assert!(!doc.select("main [data-items] script").exists());
     let item = text(get(&app, &links[0].0, cookie).await).await;
     assert!(
         Document::from(item)
@@ -194,15 +191,15 @@ async fn search_shows_the_current_todo_as_an_item_reference() {
         "fixture",
     )
     .unwrap();
-    let doc = Document::from(text(get(&app, "/search?q=quartz", "").await).await);
-    let hit = doc.select(".search-hits .item-ref");
+    let doc = Document::from(text(get(&app, "/items?q=quartz&sort=best", "").await).await);
+    let hit = doc.select("[data-items] .item-ref");
     assert_eq!(
         hit.select("a").attr("href").as_deref(),
         Some(format!("/items/{id}").as_str())
     );
     assert_eq!(hit.select("a").text().as_ref(), "Review quartz");
     assert!(hit.select(".badge").text().contains("Not started"));
-    assert!(hit.select("progress").exists());
+    assert!(doc.select("[data-items] [data-item] progress").exists());
 }
 
 #[tokio::test]
@@ -212,31 +209,47 @@ async fn empty_and_no_hit_queries_show_the_form_without_a_remote() {
     add_note(&store, "Known item", &[], "A note to search");
     let app = app(store, vec![]);
 
-    for path in ["/search", "/search?q=", "/search?q=++"] {
-        let doc = Document::from(text(get(&app, path, "").await).await);
-        assert!(
-            doc.select("nav a[href='/items'][aria-current='page']")
-                .exists()
-        );
-        assert!(doc.select("nav a[href='/workflows']").exists());
-        assert!(doc.select("main input[name=q]").exists());
-        assert!(!doc.select("main ol, main p").exists());
+    for old in ["/search", "/search?q=", "/search?q=++"] {
+        let redirect = get(&app, old, "").await;
+        assert_eq!(redirect.status(), StatusCode::FOUND, "{old}");
+        assert_eq!(redirect.headers()[header::LOCATION], "/items?sort=best");
     }
+    let doc = Document::from(text(get(&app, "/items?sort=best", "").await).await);
+    assert!(
+        doc.select("nav a[href='/items'][aria-current='page']")
+            .exists()
+    );
+    assert!(doc.select("nav a[href='/workflows']").exists());
+    assert!(doc.select("main input[name=q]").exists());
+    assert!(
+        doc.select("[data-items] a.tree-title")
+            .text()
+            .contains("Known item")
+    );
 
-    let doc = Document::from(text(get(&app, "/search?q=%22%3Cmissing%3E", "").await).await);
+    let redirect = get(&app, "/search?q=%22%3Cmissing%3E", "").await;
+    assert_eq!(
+        redirect.headers()[header::LOCATION],
+        "/items?q=%22%3Cmissing%3E&sort=best"
+    );
+    let doc =
+        Document::from(text(get(&app, "/items?q=%22%3Cmissing%3E&sort=best", "").await).await);
     assert_eq!(
         doc.select("main input[name=q]").attr("value").as_deref(),
         Some("\"<missing>")
     );
-    assert_eq!(doc.select("main p").text().as_ref(), "No matching items");
-    assert!(!doc.select("main ol").exists());
+    assert_eq!(
+        doc.select("[data-items] .msgbox").text().as_ref(),
+        "No matching items"
+    );
+    assert!(!doc.select("[data-items] ol").exists());
 }
 
 #[tokio::test]
 async fn manifest_and_its_icon_are_served_by_the_router() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(Store::init(dir.path(), "fixture").unwrap(), vec![]);
-    let page = Document::from(text(get(&app, "/search", "").await).await);
+    let page = Document::from(text(get(&app, "/items", "").await).await);
     let manifest_path = page.select("link[rel=manifest]").attr("href").unwrap();
     let response = get(&app, &manifest_path, "").await;
     assert_eq!(

@@ -328,7 +328,7 @@ async fn public_https_origins_admit_sign_in_at_the_effective_authority() {
         }
         send(
             &app,
-            Request::get("/tree")
+            Request::get("/items")
                 .header(header::HOST, host)
                 .header(header::COOKIE, cookie(&signed)),
             "",
@@ -343,7 +343,7 @@ async fn loopback_forms_require_the_browser_cookie_csrf_and_origin() {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::new(&config(dir.path())).unwrap();
     let app = router(state.clone());
-    let page = accessible(&app, get("/tree")).await;
+    let page = accessible(&app, get("/items")).await;
     let session = cookie(&page);
     let token = csrf(page).await;
     assert!(!token.is_empty());
@@ -427,7 +427,7 @@ async fn loopback_forms_require_the_browser_cookie_csrf_and_origin() {
         StatusCode::FORBIDDEN,
     )
     .await;
-    let other = cookie(&accessible(&app, get("/tree")).await);
+    let other = cookie(&accessible(&app, get("/items")).await);
     send(
         &app,
         post("/items")
@@ -490,8 +490,8 @@ const RESOURCE_POSTS: [&str; 2] = [
 async fn resource_edit_and_delete_posts_need_a_session_csrf_and_the_same_site() {
     let dir = tempfile::tempdir().unwrap();
     let app = router(AppState::new(&config(dir.path())).unwrap());
-    let session = cookie(&accessible(&app, get("/tree")).await);
-    let token = csrf(accessible(&app, get("/tree").header(header::COOKIE, &session)).await).await;
+    let session = cookie(&accessible(&app, get("/items")).await);
+    let token = csrf(accessible(&app, get("/items").header(header::COOKIE, &session)).await).await;
     let form = |path: &str| {
         post(path)
             .header(header::COOKIE, &session)
@@ -603,7 +603,7 @@ async fn safe_session_survives_restart_and_logout_revokes_it() {
         assert!(flags.split("; ").any(|s| s == flag));
     }
     let session = cookie(&signed);
-    let tree = || get("/tree").header(header::COOKIE, &session);
+    let tree = || get("/items").header(header::COOKIE, &session);
     let token = csrf(accessible(&app, tree()).await).await;
     let file = cfg.store.state_dir().join("sessions.json");
     let disk = std::fs::read_to_string(&file).unwrap();
@@ -760,7 +760,7 @@ async fn rotation_and_removal_persist_across_credential_rollback() {
         )
         .await;
         let session = cookie(&signed);
-        let page = || get("/tree").header(header::COOKIE, &session);
+        let page = || get("/items").header(header::COOKIE, &session);
         accessible(&app, page()).await;
         drop(app);
         let mut changed = cfg.clone();
@@ -799,7 +799,7 @@ async fn expiry_ends_browser_events_and_invalid_session_data_denies_startup() {
     )
     .await;
     let session = cookie(&signed);
-    let page = || get("/tree").header(header::COOKIE, &session);
+    let page = || get("/items").header(header::COOKIE, &session);
     accessible(&app, page()).await;
     drop(app);
 

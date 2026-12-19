@@ -114,7 +114,7 @@ async fn fixture_board_is_independent_of_workflow() {
             .text()
             .contains("waiting for Test")
     );
-    let todos = get_page(&store, "/todos").await;
+    let todos = get_page(&store, "/items?kind=todo&state=open&sort=due").await;
     let waiting = todos.select("[data-item='01M8RQKVD00000000000000004']");
     assert!(waiting.text().contains("waiting for Test"));
     assert!(!waiting.select("[data-advance-form]").exists());
@@ -875,7 +875,19 @@ async fn board_columns_metadata_filters_and_options() {
             count
         );
     }
-    for route in ["/board", "/todos"] {
+    // The Items page has a label picker and a workflow chip in place of the two selects (D40).
+    let items = browser.get("/items?kind=todo&state=open&sort=due").await;
+    assert!(
+        items
+            .select("form[data-filter] [data-pick=label] input[name=label]")
+            .exists()
+    );
+    assert!(
+        !items
+            .select("select[name=workflow], select[name=tag]")
+            .exists()
+    );
+    for route in ["/board"] {
         let page = browser.get(route).await;
         for (name, expected) in [
             (
@@ -892,15 +904,13 @@ async fn board_columns_metadata_filters_and_options() {
             assert_eq!(values, expected);
         }
     }
-    let list = browser.get("/todos?q=lovelace").await;
+    let list = browser
+        .get("/items?q=lovelace&kind=todo&state=open&sort=due")
+        .await;
     assert_eq!(list.select("article").length(), 1);
     assert_eq!(list.select("article progress").length(), 1);
     assert!(list.select("article .badge").exists());
-    assert!(
-        list.select("article")
-            .text()
-            .contains("1 child · subtree 1/4")
-    );
+    assert!(list.select("article").text().contains("1/4"));
     assert!(!list.select("select[name=status]").exists());
 }
 

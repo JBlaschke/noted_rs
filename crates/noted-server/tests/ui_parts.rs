@@ -438,10 +438,7 @@ fn read_css(name: &str) -> String {
 
 /// Queries of v1.2 in a file that a later package rewrites (WP-138 `tree.css`); it takes its
 /// lines out of this list.
-const V12_QUERIES: [(&str, &str); 2] = [
-    ("tree", "(max-width: 767.98px)"),
-    ("tree", "(min-width: 768px)"),
-];
+const V12_QUERIES: [(&str, &str); 0] = [];
 
 /// Pixel widths of v1.2 on a board column, in a file that a later package rewrites.
 const V12_PIXEL_WIDTHS: [(&str, &str); 0] = [];
@@ -747,7 +744,7 @@ fn compact_part() -> String {
 /// The hash of the rules outside every `@media` block of the stylesheets, in `app.css` order.
 /// WP-131's report gives it and WP-143 checks it again: a package that changes the compact
 /// layout says so and updates this line.
-const COMPACT_HASH: &str = "a4051ff47c25be17439177bf6d7cdf1626d0e53fad59ff7205e546832641b0d7";
+const COMPACT_HASH: &str = "ff6aa03b151033611f5d92e56a50685e8986670bf65d0a76fb76cea99b1f7c86";
 
 #[test]
 fn the_compact_part_of_the_stylesheets_has_the_hash_that_was_reported() {
@@ -1457,9 +1454,9 @@ async fn every_signed_in_page_has_the_header_and_the_bars() {
     // `GET /items` is an adapter that redirects to `/tree` until WP-138; the page it shows marks Items.
     for (path, section) in [
         ("/board", "/board"),
-        ("/tree", "/items"),
-        ("/todos", "/items"),
-        ("/search", "/items"),
+        ("/items", "/items"),
+        ("/items?kind=todo&state=open&sort=due", "/items"),
+        ("/items?sort=best", "/items"),
         ("/workflows", "/workflows"),
         ("/labels", "/labels"),
         ("/items/new", "/items/new"),

@@ -3,34 +3,23 @@
 /* Stop accumulating indentation for arbitrarily deep stores. */
 .tree-browser ul ul ul ul ul { padding: 0; border: 0; }
 .tree-actions, .tree-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
-.tree-actions { margin-bottom: .75rem; }
-.tree-row { display: grid; grid-template-columns: 1em minmax(0,1fr); align-items: baseline; column-gap: .4rem; }
-.tree-title { font-weight: 600; }
-.tree-meta { grid-column: 2; }
-.tree-meta:empty { display: none; }
+.tree-row { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: .1rem; align-items: center; }
+.tree-row > .item-ref { display: flex; flex-wrap: nowrap; min-width: 0; }
+.tree-row > .item-ref > :not(.tree-title, h2) { flex: none; white-space: nowrap; }
+.tree-title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-title span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.tree-row.muted .tree-title { font-weight: 400; color: var(--muted); }
+.tree-meta { font-size: .85rem; }
+.tree-meta:empty, .item-labels:empty, .item-progress:empty, .item-due:empty, .item-next:empty { display: none; }
+.item-parent { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-browser li > .tree-row, .tree-browser summary { padding: .25rem 0 .25rem 1.3rem; border-bottom: 1px solid var(--line); }
 .tree-browser summary { list-style: none; position: relative; }
 .tree-browser summary::-webkit-details-marker { display: none; }
 .tree-browser summary::before { content: "▸"; position: absolute; left: 0; line-height: var(--target); }
 .tree-browser details[open] > summary::before { content: "▾"; }
-@media (max-width: 767.98px) {
-  .tree-browser { padding-inline: .45rem; }
-  .tree-browser ul ul { padding-inline-start: .45rem; }
-  .tree-row { grid-template-rows: 1.5em auto; }
-  .tree-title { grid-area: 1 / 2 / 3; align-self: stretch; align-content: start; }
-  .tree-title span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  /* The link covers both lines. The noninteractive metadata lets taps through. */
-  .tree-meta { grid-row: 2; align-self: start; flex-wrap: nowrap; gap: .25rem; white-space: nowrap; pointer-events: none; }
-  .tree-meta progress { width: 1.25rem; }
-  .tree-meta .tags { display: none; }
-  .tree-row:not(:has(.tree-meta > :not(.tags))) { grid-template-rows: auto; align-items: center; }
-  .tree-row:not(:has(.tree-meta > :not(.tags))) .tree-title { grid-row: 1; align-content: center; }
-  .tree-browser summary:not(:has(.tree-meta > :not(.tags)))::before { line-height: var(--target); }
-  .tree-browser summary::before { line-height: 1.5; }
-}
-@media (min-width: 768px) {
-  .tree-row { display: flex; align-items: center; }
-  .tree-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .tree-meta { flex: 0 1 auto; min-width: 0; }
-  .tree-meta .tags { display: inline-flex; flex-wrap: wrap; gap: .2rem; }
-}
+.tree-browser h2 { font-size: 1rem; margin: .75rem 0 .25rem; }
+.tree-browser { padding-inline: .45rem; }
+.tree-browser ul ul { padding-inline-start: .45rem; }
+.item-next { min-width: 0; }
+.item-next button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-browser .tree-row h2 { font: inherit; margin: 0; min-width: 0; overflow: hidden; }
