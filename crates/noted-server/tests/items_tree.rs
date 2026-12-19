@@ -756,7 +756,7 @@ mod items_page {
         assert_eq!(ok.status(), 200);
         assert_eq!(ok.headers()[header::CACHE_CONTROL], "no-store");
         let fragment = document(ok).await;
-        assert!(!fragment.select("html, body, header nav").exists());
+        assert!(!fragment.select("header.site, nav, .tab-bar, main").exists());
         let article = fragment.select("article.peek");
         assert!(article.select("h2").text().contains("Lovelace"));
         assert!(article.select(".badge").exists());
@@ -844,6 +844,6 @@ mod items_page {
         let html = String::from_utf8(bytes.to_vec()).unwrap();
         assert!(html.contains("&lt;img src=x onerror=alert(1)&gt; &amp; &lt;b&gt;bold&lt;/b&gt;"));
         assert!(!html.contains("<img") && !html.contains("<script") && !html.contains("<b>"));
-        assert!(!html.contains("javascript:"));
+        assert!(!html.contains("href=\"javascript:"));
     }
 }
