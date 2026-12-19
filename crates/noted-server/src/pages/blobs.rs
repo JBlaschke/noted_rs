@@ -73,13 +73,11 @@ pub async fn blob(
                 };
                 let media_type = meta.as_ref().map(|meta| meta.media_type.as_str());
                 let (content_type, inline) = presentation(media_type);
+                let name = meta.as_ref().and_then(|meta| meta.file_name.as_deref());
                 let headers = response.headers_mut();
                 headers.insert(header::CONTENT_TYPE, content_type);
-                if !inline {
-                    headers.insert(
-                        header::CONTENT_DISPOSITION,
-                        HeaderValue::from_static("attachment"),
-                    );
+                if let Some(disposition) = disposition(name, inline) {
+                    headers.insert(header::CONTENT_DISPOSITION, disposition);
                 }
             }
             Ok(response)
@@ -87,18 +85,123 @@ pub async fn blob(
         .await
 }
 
+/// The types that the browser shows instead of saving (§8 "Files"), always in the sandbox.
+/// `image/svg+xml` and every other `image/*` outside this list are downloads: an image format
+/// that can carry script is not shown, whatever the sandbox does.
+const SHOWN: [&str; 7] = [
+    "application/pdf",
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "text/plain",
+    "text/html",
+];
+
 fn presentation(media_type: Option<&str>) -> (HeaderValue, bool) {
     // Store validates the parameter-free type/subtype syntax. Wildcards are not concrete types.
     if let Some(media_type) = media_type.filter(|value| !value.contains('*'))
         && let Ok(value) = HeaderValue::from_str(media_type)
     {
-        let inline = media_type.eq_ignore_ascii_case("text/html")
-            || media_type.eq_ignore_ascii_case("text/plain")
-            || media_type.eq_ignore_ascii_case("application/pdf")
-            || media_type
-                .split_once('/')
-                .is_some_and(|(ty, _)| ty.eq_ignore_ascii_case("image"));
+        let inline = SHOWN
+            .iter()
+            .any(|shown| media_type.eq_ignore_ascii_case(shown));
         return (value, inline);
     }
     (HeaderValue::from_static("application/octet-stream"), false)
+}
+
+/// The `Content-Disposition` of a blob: with a name, `inline` or `attachment` and the name as
+/// `filename*` only (§4.6); without one, nothing for a shown type and `attachment` otherwise,
+/// as before names were kept. The name is cleaned again because a description may come from a
+/// peer or a hand edit.
+fn disposition(name: Option<&str>, inline: bool) -> Option<HeaderValue> {
+    let Some(name) = name else {
+        return (!inline).then(|| HeaderValue::from_static("attachment"));
+    };
+    let kind = if inline { "inline" } else { "attachment" };
+    let encoded = encode_name(&noted_core::ops::clean_file_name(name));
+    HeaderValue::from_str(&format!("{kind}; filename*=UTF-8''{encoded}")).ok()
+}
+
+/// Percent-encodes every byte outside the RFC 8187 `attr-char` set.
+fn encode_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'!' | b'#' | b'$' | b'&' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            )
+        {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_encoded_to_attr_chars_only() {
+        assert_eq!(
+            encode_name("untrusted\".html X-Injected: yes"),
+            "untrusted%22.html%20X-Injected%3A%20yes"
+        );
+        assert_eq!(
+            encode_name("Ünï ’x*'()%.pdf"),
+            "%C3%9Cn%C3%AF%20%E2%80%99x%2A%27%28%29%25.pdf"
+        );
+        assert_eq!(encode_name("a!#$&+-.^_`|~9Z"), "a!#$&+-.^_`|~9Z");
+    }
+
+    #[test]
+    fn a_disposition_holds_only_ascii_without_quotes_or_line_breaks() {
+        for name in [
+            "a\r\nb\"c\\d",
+            "\u{202e}fdp.exe",
+            "../../x",
+            "é\u{1F600}",
+            "",
+        ] {
+            for inline in [true, false] {
+                let value = disposition(Some(name), inline).unwrap();
+                let text = value.to_str().unwrap();
+                let (kind, rest) = text.split_once("; filename*=UTF-8''").unwrap();
+                assert_eq!(kind, if inline { "inline" } else { "attachment" });
+                assert!(
+                    rest.bytes()
+                        .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
+                );
+            }
+        }
+        assert_eq!(disposition(None, true), None);
+        assert_eq!(disposition(None, false).unwrap(), "attachment");
+    }
+
+    #[test]
+    fn only_the_listed_types_are_shown() {
+        for shown in SHOWN {
+            assert!(presentation(Some(shown)).1, "{shown}");
+        }
+        assert!(presentation(Some("IMAGE/PNG")).1);
+        for download in [
+            "image/svg+xml",
+            "image/bmp",
+            "image/*",
+            "text/markdown",
+            "text/csv",
+            "application/xml",
+            "application/zip",
+            "application/octet-stream",
+            "application/msword",
+        ] {
+            assert!(!presentation(Some(download)).1, "{download}");
+        }
+        assert!(!presentation(None).1);
+    }
 }
