@@ -876,8 +876,10 @@ async fn a_cycle_is_422_naming_the_stages_with_the_typed_graph_and_nothing_writt
         ticked(&refused),
         sorted(&["okta:slurm", "slurm:mail", "mail:okta"])
     );
-    // The edge that closes the cycle is not drawn (as in v1.2); the note names it.
-    assert_eq!(refused.select("[data-dag-edge]").length(), 2);
+    // The edges that run against the layers of the cycle are not drawn (as in v1.2); the
+    // notes name them, one line each.
+    assert_eq!(refused.select("[data-dag-edge]").length(), 1);
+    assert_eq!(refused.select("p.workflow-cycle").length(), 2);
     assert!(refused.select("p[role=status]").text().contains("Cycle:"));
     assert_eq!(
         field_values(&draft_form(&refused), "hash"),
