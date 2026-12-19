@@ -11,12 +11,72 @@
     if (restoreFocus) pop.querySelector(':scope > summary')?.focus();
   }
 
+  // The server splits a labels field at a comma or any white space (`item_edit::tags`), as here.
+  const SEPARATORS = /[\t\n\v\f\r ,\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+  const words = text => text.split(SEPARATORS).filter(Boolean);
+
+  // What a pop-over held when it opened, for its Cancel.
+  const opened = new WeakMap();
+
+  function fieldOf(pick) {
+    const name = pick.getAttribute('data-pick');
+    const form = pick.closest('form');
+    return (form && [...form.elements].find(el => el.name === name && !pick.contains(el))) || null;
+  }
+
+  // An `Into` picker has no name on its boxes: the field it fills is the truth, so the boxes
+  // are set from the field's words each time the pop-over opens.
+  function syncPick(pick) {
+    const field = fieldOf(pick);
+    if (field && field.tagName !== 'SELECT') {
+      const list = words(field.value);
+      const boxes = [...pick.querySelectorAll('[data-pick-list] input:not([name])')];
+      const first = list.find(word => boxes.some(box => box.value === word));
+      for (const box of boxes) box.checked = box.type === 'radio' ? box.value === first : list.includes(box.value);
+    }
+    refreshPick(pick);
+  }
+
+  function remember(pop) {
+    const controls = [...pop.querySelectorAll('input, select, textarea')]
+      .filter(el => el.type !== 'hidden' && el.type !== 'file')
+      .map(el => [el, el.type === 'checkbox' || el.type === 'radio' ? el.checked
+        : el.tagName === 'SELECT' ? [...el.options].map(option => option.selected) : el.value]);
+    const fields = [...pop.querySelectorAll('[data-pick]')].map(fieldOf)
+      .filter(field => field && !pop.contains(field)).map(field => [field, field.value]);
+    opened.set(pop, {controls, fields});
+  }
+
+  function openPop(pop) {
+    for (const pick of pop.querySelectorAll('[data-pick]')) syncPick(pick);
+    remember(pop);
+  }
+
+  // Puts back what the pop-over changed, and nothing else in the form around it.
+  function restore(pop) {
+    const saved = opened.get(pop);
+    if (!saved) return;
+    for (const [field, value] of saved.fields) {
+      if (field.value === value) continue;
+      field.value = value;
+      field.dispatchEvent(new Event(field.tagName === 'SELECT' ? 'change' : 'input', {bubbles: true}));
+    }
+    for (const [el, state] of saved.controls) {
+      if (typeof state === 'boolean') el.checked = state;
+      else if (Array.isArray(state)) state.forEach((selected, at) => { el.options[at].selected = selected; });
+      else el.value = state;
+    }
+    for (const pick of pop.querySelectorAll('[data-pick]')) refreshPick(pick);
+  }
+
   document.addEventListener('toggle', event => {
     const pop = event.target;
-    if (!(pop instanceof HTMLElement) || !pop.matches('[data-pop]') || !pop.open) return;
+    if (!(pop instanceof HTMLElement) || !pop.matches('[data-pop]')) return;
+    if (!pop.open) { opened.delete(pop); return; }
     for (const other of openPops()) {
       if (other !== pop && !other.contains(pop) && !pop.contains(other)) closePop(other, false);
     }
+    openPop(pop);
   }, true);
 
   document.addEventListener('pointerdown', event => {
@@ -28,11 +88,30 @@
     const link = elementOf(event.target)?.closest('a[data-cancel]');
     const pop = link?.closest('[data-pop]');
     if (!pop) return;
+    const form = link.closest('form');
+    const own = !!form && pop.contains(form);
+    // A pop-over inside a larger form is not the form's Cancel. When a script clicks the first
+    // `[data-cancel]` of the form (the editor's `:q`), the click goes on to the form's own.
+    if (!event.isTrusted && form && !own) {
+      const leave = [...form.querySelectorAll('a[data-cancel]')].find(other => !other.closest('[data-pop]'));
+      if (leave) { event.preventDefault(); leave.click(); return; }
+    }
+    // The link of a pop-over with its own form reloads the page, which is the whole undo
+    // unless another form of the page holds typed text that a reload would lose.
+    if (own && !draftElsewhere(pop)) return;
     event.preventDefault();
-    link.closest('form')?.reset();
+    if (own) form.reset();
+    else restore(pop);
     for (const pick of pop.querySelectorAll('[data-pick]')) refreshPick(pick);
     closePop(pop, true);
   });
+
+  function draftElsewhere(pop) {
+    const holds = window.noted?.holdsDraft;
+    const main = document.querySelector('main');
+    if (!holds || !main) return false;
+    return [...main.querySelectorAll('form, [data-draft]')].some(node => !pop.contains(node) && holds(node));
+  }
 
   function refreshPick(pick) {
     const search = pick.querySelector('[data-pick-search]');
@@ -49,32 +128,43 @@
     if (count) count.textContent = `${shown} of ${labels.length}`;
   }
 
-  function commitPick(pick) {
-    const name = pick.getAttribute('data-pick');
-    const form = pick.closest('form');
-    const field = form && [...form.elements].find(el => el.name === name && !pick.contains(el));
+  // Adds or removes the value of the box that changed; every other word stays as it was typed.
+  function commitPick(pick, changed) {
+    const field = fieldOf(pick);
     if (!field) return;
     const boxes = [...pick.querySelectorAll('[data-pick-list] input')];
-    const ticked = boxes.filter(box => box.checked).map(box => box.value);
     if (field.tagName === 'SELECT') {
+      const ticked = boxes.filter(box => box.checked).map(box => box.value);
       field.value = ticked.length ? ticked[0] : '';
       field.dispatchEvent(new Event('change', {bubbles: true}));
       return;
     }
-    const offered = new Set(boxes.map(box => box.value));
-    const kept = field.value.split(',').map(word => word.trim())
-      .filter(word => word && (!offered.has(word) || ticked.includes(word)));
-    for (const value of ticked) if (!kept.includes(value)) kept.push(value);
-    field.value = kept.join(', ');
+    const before = words(field.value);
+    let list = before;
+    if (changed.type === 'radio') {
+      const offered = new Set(boxes.map(box => box.value));
+      list = list.filter(word => !offered.has(word));
+    } else if (!changed.checked) {
+      list = list.filter(word => word !== changed.value);
+    }
+    if (changed.checked && !list.includes(changed.value)) list = [...list, changed.value];
+    if (list.length === before.length && list.every((word, at) => word === before[at])) return;
+    field.value = list.join(', ');
     field.dispatchEvent(new Event('input', {bubbles: true}));
   }
 
+  // Looking through a list posts nothing and is not a draft: core.js never hears of it.
   document.addEventListener('input', event => {
     const target = elementOf(event.target);
     if (!target || !target.matches('[data-pick-search]')) return;
+    event.stopPropagation();
     const pick = target.closest('[data-pick]');
     if (pick) refreshPick(pick);
-  });
+  }, true);
+
+  document.addEventListener('change', event => {
+    if (elementOf(event.target)?.matches('[data-pick-search]')) event.stopPropagation();
+  }, true);
 
   document.addEventListener('change', event => {
     const box = elementOf(event.target);
@@ -86,7 +176,7 @@
         if (other !== box) other.checked = false;
       }
     }
-    commitPick(pick);
+    commitPick(pick, box);
   });
 
   document.addEventListener('keydown', event => {
@@ -162,6 +252,9 @@
       toast.setAttribute('data-toast', 'timed');
       toast.append(close);
       watcher.takeRecords();
+    } else if (!toast.contains(state.close)) {
+      toast.append(state.close);
+      watcher.takeRecords();
     }
     state.hover = toast.matches(':hover');
     state.focus = toast.matches(':focus-within');
@@ -229,6 +322,7 @@
       if (!pick.querySelector('[data-pick-list] input[name]')) pick.hidden = false;
       refreshPick(pick);
     }
+    for (const pop of openPops()) if (!opened.has(pop)) openPop(pop);
     for (const toast of document.querySelectorAll('[data-toast]')) {
       watcher.observe(toast, {childList: true, subtree: true, characterData: true});
       if (toast.childNodes.length && !toasts.has(toast)) syncToast(toast);
