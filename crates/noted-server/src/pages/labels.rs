@@ -488,6 +488,11 @@ pub async fn set_labels(
         .blocking(move |s, _| {
             let result = version(&f.hash).and_then(|h| {
                 let (add, remove) = f.changes()?;
+                // Nothing is asked for: no write, so no new `updated` and no `seq`; a stale
+                // `hash` is no conflict, because the page asks for nothing that could clash.
+                if add.is_empty() && remove.is_empty() {
+                    return Ok(());
+                }
                 ops::set_labels(s, &id, &add, &remove, Expect::Hash(h), &actor).map(|_| ())
             });
             let current = match &result {

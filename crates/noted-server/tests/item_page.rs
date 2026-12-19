@@ -1720,3 +1720,38 @@ async fn a_labels_conflict_page_ticks_the_other_writers_label_and_its_replay_kee
         }
     );
 }
+
+#[tokio::test]
+async fn a_labels_post_that_asks_for_no_change_is_303_and_writes_nothing() {
+    let b = Browser::new("store-v12", false).await;
+    let id: ItemId = TODO.parse().unwrap();
+    let path = format!("/items/{TODO}/labels");
+    let page = b.get(&format!("/items/{TODO}")).await;
+    let csrf = page
+        .select("input[name=csrf]")
+        .attr("value")
+        .unwrap()
+        .to_string();
+    let (item, hash) = ops::load_item(&b.store, &id).unwrap();
+    let body = |hash: &str, new: &str| {
+        let mut body = url::form_urlencoded::Serializer::new(String::new());
+        body.append_pair("csrf", &csrf).append_pair("hash", hash);
+        for tag in &item.tags {
+            body.append_pair("was", tag).append_pair("label", tag);
+        }
+        body.append_pair("new", new).finish()
+    };
+    let before = state_of(&b);
+    b.request("POST", &path, &body(&hash.to_string(), ""), 303)
+        .await;
+    assert_eq!(state_of(&b), before, "the current hash and no change");
+    let stale = noted_core::Hash::of(b"an older version").to_string();
+    b.request("POST", &path, &body(&stale, ""), 303).await;
+    assert_eq!(state_of(&b), before, "a stale hash and no change");
+    b.request("POST", &path, &body("not a hash", ""), 422).await;
+    b.request("POST", &path, &body(&stale, "x"), 409).await;
+    assert_eq!(state_of(&b), before);
+    b.request("POST", &path, &body(&hash.to_string(), "extra"), 303)
+        .await;
+    assert_ne!(state_of(&b), before, "a new label is still written");
+}
