@@ -1295,3 +1295,93 @@ async fn open_in_items_delete_redirect_and_the_nul_body_follow_the_contract() {
     assert!(page_html.contains('\u{fffd}'));
     assert_eq!(norm(&page_html), norm(&preview));
 }
+
+#[tokio::test]
+async fn due_save_writes_the_date_and_clear_removes_it_and_both_keep_the_body_bytes() {
+    let b = Browser::new("store-v12", false).await;
+    let id: ItemId = TODO.parse().unwrap();
+    let body = "first\r\nsecond\rthird \0 nul\n\nlast\n";
+    ops::update_item(
+        &b.store,
+        &id,
+        ops::ItemPatch {
+            body: Some(body.into()),
+            ..Default::default()
+        },
+        noted_core::Expect::Any,
+        "test",
+    )
+    .unwrap();
+    let path = format!("/items/{TODO}");
+    let due_of = || match ops::load_item(&b.store, &id).unwrap().0.todo {
+        Some(todo) => todo.due.map(|d| d.to_string()),
+        None => None,
+    };
+    let mut save = Form::read(
+        &b.get(&path).await,
+        "aside form:has(input[name=due]) button:not([name])",
+    );
+    save.set("due", "2031-02-03");
+    b.submit(&save, 303).await;
+    assert_eq!(due_of().as_deref(), Some("2031-02-03"));
+    assert_eq!(ops::load_item(&b.store, &id).unwrap().0.body, body);
+
+    let mut clear = Form::read(
+        &b.get(&path).await,
+        "aside form:has(input[name=due]) button[name=clear]",
+    );
+    assert_eq!(clear.values["clear"], "1");
+    clear.set("due", "2031-02-03");
+    b.submit(&clear, 303).await;
+    assert_eq!(due_of(), None);
+    assert_eq!(ops::load_item(&b.store, &id).unwrap().0.body, body);
+}
+
+#[tokio::test]
+#[ignore = "needs Node; the report shows the run"]
+async fn node_runs_item_js_and_every_hook_it_queries_is_on_the_page() {
+    let script = r#"
+const fs = require('fs');
+const queried = new Set();
+const el = () => new Proxy(function () {}, {
+  get: (_, key) => key === 'matches' || key === 'closest' ? () => null
+    : key === 'querySelectorAll' ? (s) => { queried.add(s); return []; }
+    : key === 'querySelector' ? (s) => { queried.add(s); return null; }
+    : key === 'addEventListener' || key === 'observe' ? () => {}
+    : key === 'dataset' ? {} : key === 'textContent' ? '' : undefined,
+});
+const doc = {
+  querySelector: (s) => { queried.add(s); return null; },
+  querySelectorAll: (s) => { queried.add(s); return []; },
+  addEventListener() {}, createElement: el, body: el(), activeElement: null,
+};
+global.document = doc;
+global.CSS = {escape: (s) => s};
+global.MutationObserver = class { observe() {} };
+global.window = {noted: {holdsDraft: () => false, reconcile: {}, refresh() {}}};
+new Function(fs.readFileSync(process.argv[1], 'utf8'))();
+if (typeof window.noted.reconcile.item !== 'function') throw new Error('no reconcile.item');
+console.log(JSON.stringify([...queried]));
+"#;
+    let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/js/item.js");
+    let output = std::process::Command::new("node")
+        .args(["-e", script, "--"])
+        .arg(&js)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let queried: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
+    let b = Browser::new("store-v12", false).await;
+    let page = b.get(&format!("/items/{TODO}")).await;
+    for selector in queried.iter().filter(|s| s.starts_with("[data-")) {
+        // core.js creates `[data-message]` at run time; `[data-item=ID]` is built from a path.
+        if selector.contains("data-item=") || selector == "[data-message]" {
+            continue;
+        }
+        assert!(page.select(selector).exists(), "{selector}");
+    }
+}
