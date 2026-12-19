@@ -877,6 +877,168 @@ fn every_script_passes_node_check() {
     }
 }
 
+/// A model of the few parts of the DOM that `ui.js` reads, and the cases that need no browser.
+/// It is a Node script, read from standard input; the browser run of the same rules is the
+/// report's.
+const UI_MODEL: &str = r####"const fs = require('node:fs');
+const source = fs.readFileSync(process.env.UI_JS, 'utf8');
+const failures = [];
+const check = (name, ok, detail) => { if (!ok) failures.push(`${name}: ${JSON.stringify(detail)}`); };
+
+const registry = [];
+class Fake {
+  constructor(props = {}) {
+    Object.assign(this, {nodeType: 1, attrs: {}, is: [], one: {}, all: {}, up: {}, inside: [], hidden: false, textContent: '', events: []}, props);
+  }
+  getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
+  hasAttribute(name) { return name in this.attrs; }
+  matches(selector) { return this.is.includes(selector); }
+  closest(selector) { return selector in this.up ? this.up[selector] : (this.matches(selector) ? this : null); }
+  querySelector(selector) { return this.one[selector] ?? null; }
+  querySelectorAll(selector) { return this.all[selector] ?? []; }
+  contains(other) { return other === this || this.inside.includes(other); }
+  addEventListener() {}
+  dispatchEvent(event) { this.events.push(event.type); return true; }
+  focus() {}
+}
+const doc = {all: {}, one: {}};
+const document = {
+  addEventListener(type, fn, capture) { registry.push({type, fn, capture: capture === true}); },
+  querySelectorAll(selector) { return doc.all[selector] ?? []; },
+  querySelector(selector) { return doc.one[selector] ?? null; },
+  activeElement: null,
+};
+const window = {noted: {holdsDraft: node => node.draft === true}};
+class MutationObserver { observe() {} takeRecords() { return []; } disconnect() {} }
+new Function('document', 'window', 'HTMLElement', 'MutationObserver', source)(document, window, Fake, MutationObserver);
+
+function fire(type, target, extra = {}) {
+  const event = {
+    type, target, defaultPrevented: false, stopped: false, isTrusted: true, button: 0,
+    preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...extra,
+  };
+  for (const l of registry.filter(l => l.type === type && l.capture)) l.fn(event);
+  if (!event.stopped) for (const l of registry.filter(l => l.type === type && !l.capture)) l.fn(event);
+  return event;
+}
+
+// An `Into` picker: unnamed boxes that fill the field `tags` of the form around the pop-over.
+function into(fieldValue, offered, type = 'checkbox') {
+  const field = new Fake({tagName: 'INPUT', name: 'tags', value: fieldValue});
+  const form = new Fake({elements: [field], is: ['form']});
+  const pick = new Fake({attrs: {'data-pick': 'tags'}, up: {form}});
+  const boxes = offered.map(value => new Fake({
+    tagName: 'INPUT', type, value, checked: false, is: ['input[type=checkbox], input[type=radio]'], up: {'[data-pick]': pick},
+  }));
+  const labels = boxes.map(box => new Fake({textContent: box.value, one: {input: box}}));
+  Object.assign(pick.all, {
+    '[data-pick-list] input': boxes, '[data-pick-list] input:not([name])': boxes,
+    '[data-pick-list] input[type=radio]': boxes, '[data-pick-list] > label': labels,
+  });
+  pick.inside = boxes;
+  const pop = new Fake({open: true, is: ['[data-pop]'], all: {'[data-pick]': [pick], 'input, select, textarea': boxes}});
+  pop.inside = [pick, ...boxes];
+  pick.up['[data-pop]'] = pop;
+  doc.all['[data-pop][open]'] = [pop];
+  const tick = (value, on = true) => {
+    const box = boxes.find(box => box.value === value);
+    box.checked = on;
+    fire('change', box);
+  };
+  return {field, form, pick, pop, boxes, tick, ticked: () => boxes.filter(box => box.checked).map(box => box.value)};
+}
+const open = ui => fire('toggle', ui.pop);
+
+{
+  const ui = into('done, ops', ['done', 'hpc', 'ops']);
+  open(ui);
+  check('opening sets the boxes from the words of the field', ui.ticked().join() === 'done,ops', ui.ticked());
+  ui.tick('hpc');
+  check('a tick keeps a word that was typed (T2)', ui.field.value === 'done, ops, hpc', ui.field.value);
+}
+{
+  const ui = into('done hpc', ['done', 'hpc', 'ops']);
+  open(ui);
+  ui.tick('done', false);
+  check('an untick removes the word of a space-separated field (T6)', ui.field.value === 'hpc', ui.field.value);
+}
+{
+  const ui = into('done,ops   extra', ['done', 'hpc', 'ops']);
+  open(ui);
+  ui.tick('hpc');
+  const added = ui.field.value;
+  ui.tick('hpc', false);
+  const back = ui.field.value;
+  ui.tick('done', false);
+  check('commas and runs of white space split words', added === 'done, ops, extra, hpc' && back === 'done, ops, extra' && ui.field.value === 'ops, extra', [added, back, ui.field.value]);
+}
+{
+  const ui = into('done,  ops', ['done', 'hpc', 'ops']);
+  open(ui);
+  ui.tick('done');
+  check('a tick of a word that is there leaves the text and sends nothing', ui.field.value === 'done,  ops' && ui.field.events.length === 0, [ui.field.value, ui.field.events]);
+  ui.tick('hpc', false);
+  check('an untick of a word that is not there does the same', ui.field.value === 'done,  ops' && ui.field.events.length === 0, [ui.field.value, ui.field.events]);
+}
+{
+  const ui = into('ops ops done', ['done', 'hpc', 'ops']);
+  open(ui);
+  ui.tick('ops', false);
+  check('an untick removes every repeat, the server does not deduplicate', ui.field.value === 'done', ui.field.value);
+}
+{
+  const ui = into('done\u00a0ops\u3000hpc', ['done', 'hpc', 'ops']);
+  open(ui);
+  check('white space is the server\'s: no-break and ideographic spaces split', ui.ticked().join() === 'done,hpc,ops', ui.ticked());
+}
+{
+  const ui = into('weird done', ['done', 'hpc', 'ops'], 'radio');
+  open(ui);
+  check('a single choice shows the first offered word', ui.ticked().join() === 'done', ui.ticked());
+  ui.boxes.find(box => box.value === 'done').checked = false;
+  ui.tick('hpc');
+  check('a single choice replaces the offered word and keeps the typed one', ui.field.value === 'weird, hpc' && ui.ticked().join() === 'hpc', [ui.field.value, ui.ticked()]);
+}
+{
+  const ui = into('', ['a', 'b']);
+  const select = new Fake({tagName: 'SELECT', name: 'tags', value: ''});
+  ui.form.elements[0] = select;
+  open(ui);
+  ui.tick('b');
+  check('a select field keeps its handling', select.value === 'b' && select.events.join() === 'change', [select.value, select.events]);
+}
+
+if (failures.length) { console.log(failures.join('\n')); process.exit(1); }
+console.log('model ok');
+"####;
+
+#[test]
+#[ignore = "needs Node; the report shows the run"]
+fn ui_js_keeps_its_rules_in_a_model_of_the_dom() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut node = Command::new("node")
+        .arg("-")
+        .env("UI_JS", assets_dir().join("js/ui.js"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    node.stdin
+        .take()
+        .unwrap()
+        .write_all(UI_MODEL.as_bytes())
+        .unwrap();
+    let out = node.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 fn texts(selection: &Selection<'_>) -> Vec<String> {
     selection
         .iter()
