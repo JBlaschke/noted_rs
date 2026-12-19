@@ -229,6 +229,46 @@ async fn text_field(mut field: axum::extract::multipart::Field<'_>) -> Result<St
     String::from_utf8(bytes).map_err(|_| plain(StatusCode::BAD_REQUEST, "a field is not UTF-8"))
 }
 
+/// The most that the multipart reader takes from the body before it must give way.
+///
+/// `multer` polls its body until that is pending, so a body that is always ready (a fast peer
+/// on a socket, a stream in a test) would be read into memory up to the route's limit before
+/// the handler sees the first byte of the file. Pacing the body keeps what is held at this size
+/// and a frame, whatever the transport does.
+const PACE_BYTES: usize = 256 * 1024;
+
+/// A body stream that reports pending (and asks to be polled again) after `PACE_BYTES` in a row.
+struct Paced<S> {
+    inner: S,
+    run: usize,
+}
+
+impl<S> futures_util::Stream for Paced<S>
+where
+    S: futures_util::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Unpin,
+{
+    type Item = Result<axum::body::Bytes, axum::Error>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        use std::task::Poll;
+        if self.run >= PACE_BYTES {
+            self.run = 0;
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        match std::pin::Pin::new(&mut self.inner).poll_next(cx) {
+            Poll::Ready(Some(Ok(chunk))) => {
+                self.run += chunk.len();
+                Poll::Ready(Some(Ok(chunk)))
+            }
+            other => other,
+        }
+    }
+}
+
 impl FromRequest<AppState> for CsrfMultipart {
     type Rejection = Response;
 
@@ -242,6 +282,10 @@ impl FromRequest<AppState> for CsrfMultipart {
         if multipart_boundary(&parts.headers).is_none() {
             return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response());
         }
+        let body = axum::body::Body::from_stream(Paced {
+            inner: body.into_data_stream(),
+            run: 0,
+        });
         let mut multipart =
             axum::extract::Multipart::from_request(Request::from_parts(parts, body), state)
                 .await
@@ -789,6 +833,52 @@ pub(crate) async fn page_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_that_is_always_ready_is_paced_and_loses_nothing() {
+        use futures_util::{Stream, task::noop_waker};
+        use std::{pin::Pin, task::Context, task::Poll};
+        let chunk = axum::body::Bytes::from(vec![b'x'; 64 * 1024]);
+        let total = 20 * 1024 * 1024usize;
+        let mut sent = 0usize;
+        let inner = futures_util::stream::iter(std::iter::from_fn(|| {
+            (sent < total).then(|| {
+                sent += chunk.len();
+                Ok::<_, axum::Error>(chunk.clone())
+            })
+        }));
+        let mut paced = Paced {
+            inner: Box::pin(inner),
+            run: 0,
+        };
+        let waker = noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        let (mut taken, mut longest, mut run, mut pauses) = (0usize, 0usize, 0usize, 0usize);
+        loop {
+            match Pin::new(&mut paced).poll_next(&mut cx) {
+                Poll::Ready(Some(Ok(bytes))) => {
+                    taken += bytes.len();
+                    run += bytes.len();
+                    longest = longest.max(run);
+                }
+                Poll::Ready(Some(Err(error))) => panic!("{error}"),
+                Poll::Ready(None) => break,
+                Poll::Pending => {
+                    run = 0;
+                    pauses += 1;
+                }
+            }
+        }
+        assert_eq!(taken, total);
+        assert!(
+            longest <= PACE_BYTES + 64 * 1024,
+            "{longest} bytes in a row"
+        );
+        assert!(
+            pauses >= total / (PACE_BYTES + 64 * 1024),
+            "{pauses} pauses"
+        );
+    }
 
     #[test]
     fn old_session_writer_cannot_publish_after_handoff() {

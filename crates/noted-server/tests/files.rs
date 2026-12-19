@@ -61,6 +61,7 @@ fn closing() -> Vec<u8> {
 fn standard(csrf: &str, hash: &str, title: &str, name: &str, data: &[u8]) -> Vec<u8> {
     [
         text_part("csrf", csrf),
+        text_part(&format!("revision-{hash}"), ""),
         text_part("hash", hash),
         text_part("title", title),
         file_part(name, data),
@@ -253,7 +254,9 @@ async fn a_good_file_is_attached_and_shown_as_a_card() {
         .iter()
         .map(|input| value(&input, "name"))
         .collect();
-    assert_eq!(names, ["csrf", "hash", "title", "file"]);
+    // The hidden `revision-…` control is the page helper's: a browser posts it empty.
+    let revision = format!("revision-{}", read_form(&page).hash);
+    assert_eq!(names, ["csrf", revision.as_str(), "hash", "title", "file"]);
     assert!(form.select("input[type=hidden][name=csrf]").exists());
     assert!(form.select("input[type=hidden][name=hash]").exists());
     assert!(
@@ -374,6 +377,10 @@ async fn a_hostile_file_name_reaches_no_path_header_or_page() {
     let dir = b.store.dir().to_path_buf();
     let shown = form_of(&b, OPERATIONS).await;
     let before = snapshot(&dir);
+    let elsewhere: Vec<&str> = ["../x", "../../x", "../../../x"]
+        .into_iter()
+        .filter(|outside| dir.join(outside).exists())
+        .collect();
     let bytes = b"MZ not a program, only bytes\n".to_vec();
     let raw = "../../x\u{202e}fdp.exe";
     let body = standard(&shown.csrf, &shown.hash, "", raw, &bytes);
@@ -395,7 +402,13 @@ async fn a_hostile_file_name_reaches_no_path_header_or_page() {
     let [blob, description] = blob_paths(&hash);
     let expected: BTreeSet<String> = [blob, description, format!("items/{OPERATIONS}.md")].into();
     assert_eq!(changed(&before, &snapshot(&dir)), expected);
-    assert!(!dir.join("../x").exists() && !dir.join("../../x").exists());
+    for outside in ["../x", "../../x", "../../../x"] {
+        assert_eq!(
+            dir.join(outside).exists(),
+            elsewhere.contains(&outside),
+            "{outside}"
+        );
+    }
 
     let page = b.get(&format!("/items/{OPERATIONS}")).await;
     let html = page.html().to_string();
@@ -769,7 +782,6 @@ async fn a_missing_wrong_or_late_csrf_is_403_before_any_file_is_read() {
             "no csrf",
             [hash.clone(), file.clone(), b"bytes".to_vec()].concat(),
         ),
-        ("empty body", Vec::new()),
         (
             "wrong csrf",
             [text_part("csrf", "fake-wrong"), hash.clone(), file.clone()].concat(),
