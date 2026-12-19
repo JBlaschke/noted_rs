@@ -1469,7 +1469,7 @@ async function load({glue = false} = {}) {
     matchMedia: () => ({matches: true, addEventListener() {}}),
     localStorage: {getItem: () => null, setItem() {}}, performance: {getEntriesByType: () => []},
     HTMLSelectElement: Select, HTMLTextAreaElement: TextArea, HTMLInputElement: Input, HTMLElement: El,
-    queueMicrotask,
+    queueMicrotask, CSSStyleSheet: class { replaceSync() {} },
   };
   form.clientWidth = 1000; drawing.clientWidth = 600;
   doc.head.append = function (...kids) { El.prototype.append.apply(this, kids); for (const k of kids) if (k.localName === 'script') queueMicrotask(() => k.onload?.()); };

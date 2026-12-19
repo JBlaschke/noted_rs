@@ -172,3 +172,36 @@ async fn native_preview_button_renders_the_draft() {
         "**native preview**"
     );
 }
+
+#[tokio::test]
+async fn the_preview_of_a_body_with_a_nul_is_the_item_pages_rendering() {
+    let b = Browser::new().await;
+    let id: noted_core::ItemId = CHAPTER.parse().unwrap();
+    let body = "left\0right\n\n**bold\0text** and `co\0de`\n";
+    let patch = ops::ItemPatch {
+        body: Some(body.into()),
+        ..Default::default()
+    };
+    ops::update_item(&b.store, &id, patch, noted_core::Expect::Any, "test").unwrap();
+    let item = b.chapter_item().await;
+    let shown = item.select(".markdown");
+    let mut form = preview_form(&b).await;
+    form.set("body", 0, &body.replace('\0', r"\0"));
+    form.fields.push(("escaped_body".into(), "true".into()));
+    form.action = format!("/preview?item={CHAPTER}");
+    let fragment = Document::from(text(b.post(&form, 200, false).await).await);
+    assert!(fragment.root().text().contains('\u{fffd}'));
+    assert!(shown.text().contains('\u{fffd}'));
+    assert_eq!(
+        fragment.select("strong").text().as_ref(),
+        shown.select("strong").text().as_ref()
+    );
+    assert_eq!(
+        fragment.select("code").text().as_ref(),
+        shown.select("code").text().as_ref()
+    );
+    assert_eq!(
+        fragment.select("p").text().as_ref(),
+        shown.select("p").text().as_ref()
+    );
+}

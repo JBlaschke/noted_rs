@@ -733,6 +733,10 @@ impl Page {
         let mut body = url::form_urlencoded::Serializer::new(String::new());
         for input in controls.split("<input").skip(1) {
             let tag = input.split_once('>').unwrap().0;
+            // A control without a name is not posted (the pickers' search box and ticks).
+            if !tag.contains(" name=\"") {
+                continue;
+            }
             let name = attr(tag, "name");
             if fields.iter().all(|(field, _)| *field != name) {
                 body.append_pair(name, attr(tag, "value"));

@@ -41,7 +41,8 @@ pub struct ItemForm {
     /// Edit only: the hash of the item the form was made from.
     #[serde(default)]
     pub hash: Option<String>,
-    /// Create only: the id of the parent.
+    /// The id of the parent; empty is the root. On a create it is where the item goes, on an
+    /// edit the item's new parent (absent, or its own, is no move).
     #[serde(default)]
     pub parent: Option<String>,
     /// Create only: `note` or `todo`.
@@ -88,6 +89,7 @@ fn edit_values(item: &Item, hash: Hash) -> ItemForm {
             .map(|d| d.to_string())
             .unwrap_or_default(),
         hash: Some(hash.to_string()),
+        parent: Some(item.parent.map(|p| p.to_string()).unwrap_or_default()),
         ..Default::default()
     }
 }
@@ -138,22 +140,181 @@ impl WorkflowOptions {
         } } }
     }
 }
+/// The name of the workflow a todo runs: its own, else the store's default.
+fn workflow_name(options: &WorkflowOptions, slug: Option<&str>) -> String {
+    let slug = slug.unwrap_or(options.config.todo.default_workflow.as_str());
+    options
+        .templates
+        .iter()
+        .find(|(known, _)| known == slug)
+        .map_or_else(|| slug.to_owned(), |(_, w)| w.name.clone())
+}
+
+/// The parents an item can be placed under, as the Parent `<select>` lists them: the value, the
+/// indented title and whether it is the present one.
+fn parent_choices(
+    index: &Index,
+    selected: &str,
+    exclude: Option<ItemId>,
+) -> Vec<(String, String, bool)> {
+    let selected_id: Option<ItemId> = selected.parse().ok();
+    let mut pending: Vec<_> = index
+        .roots()
+        .iter()
+        .chain(index.lost())
+        .rev()
+        .map(|id| (id, 0usize))
+        .collect();
+    let mut choices = vec![(String::new(), "Root".to_owned(), selected.is_empty())];
+    let mut listed = false;
+    while let Some((id, depth)) = pending.pop() {
+        if Some(*id) == exclude {
+            continue;
+        }
+        if let Some(entry) = index.get(id) {
+            listed |= Some(entry.id) == selected_id;
+            choices.push((
+                entry.id.to_string(),
+                format!("{}{}", "— ".repeat(depth.min(16)), entry.title),
+                Some(entry.id) == selected_id,
+            ));
+        }
+        pending.extend(index.children(id).iter().rev().map(|id| (id, depth + 1)));
+    }
+    if !selected.is_empty() && !listed {
+        choices.insert(
+            1,
+            (selected.to_owned(), "Unavailable parent".to_owned(), true),
+        );
+    }
+    choices
+}
+
+/// The pencil that opens a picker in the details column: script-only, so it is `hidden` until
+/// `editor-glue.js` shows it.
+fn pick_pop(what: &str, picker: Html) -> Html {
+    html! {
+        div hidden {
+            (layout::pop(html! { span aria-hidden="true" { "✎" } span.sr-only { (what) } }, picker, false))
+        }
+    }
+}
+
+/// The path of titles above a new item, ending in "New item".
+fn new_crumbs(index: &Index, parent: &str) -> Html {
+    let parent = parent
+        .parse::<ItemId>()
+        .ok()
+        .filter(|id| index.get(id).is_some());
+    html! { nav.breadcrumb aria-label="Breadcrumb" { a href="/items" { "Items" }
+        @if let Some(id) = parent {
+            @for above in index.ancestors(&id).iter().chain([&id]).filter_map(|id| index.get(id)) {
+                " " span aria-hidden="true" { "/" } " " a href={"/items/" (above.id)} { (&above.title) }
+            }
+        }
+        " " span aria-hidden="true" { "/" } " " span aria-current="page" { "New item" }
+    } }
+}
+
+/// The details column of the editor page: the form's single-line fields in the order of the item
+/// page's side column. Kind and Workflow are controls only where an item is created.
+fn details(
+    form: &ItemForm,
+    current: Option<(&Item, Hash)>,
+    index: &Index,
+    workflows: &WorkflowOptions,
+    parent: &str,
+) -> Html {
+    let kind = form.kind.as_deref().unwrap_or("note");
+    let todo = current.map_or(kind == "todo", |(i, _)| i.kind == Kind::Todo);
+    let typed = tags(&form.tags);
+    let mut names: std::collections::BTreeSet<String> =
+        index.labels().into_iter().map(|l| l.name).collect();
+    names.extend(workflows.config.labels.keys().cloned());
+    names.extend(typed.iter().cloned());
+    let label_options: Vec<_> = names
+        .iter()
+        .map(|name| layout::PickOption {
+            value: name,
+            label: layout::label_pill(name, workflows.config.labels.get(name), None),
+            picked: typed.contains(name),
+        })
+        .collect();
+    let parents = parent_choices(index, parent, current.map(|(i, _)| i.id));
+    let parent_options: Vec<_> = parents
+        .iter()
+        .map(|(value, text, picked)| layout::PickOption {
+            value,
+            label: html! { (text) },
+            picked: *picked,
+        })
+        .collect();
+    // The checked radio comes last: a reader that takes the last value of a name (the tests'
+    // harness) then reads the kind the page shows, and the stylesheet puts Note before Todo.
+    let kinds = if kind == "todo" {
+        [("note", "Note"), ("todo", "Todo")]
+    } else {
+        [("todo", "Todo"), ("note", "Note")]
+    };
+    html! {
+        label { "Title" input name="title" value=(&form.title) required; }
+        @if let Some((item, _)) = current {
+            (layout::side_row("Kind", html! { (if todo { "Todo" } else { "Note" }) }, None))
+            @if let Some(todo) = &item.todo {
+                (layout::side_row("Workflow", html! { (workflow_name(workflows, todo.workflow.as_deref())) }, None))
+            }
+        } @else {
+            fieldset.editor-kind {
+                legend { "Kind" }
+                @for (value, text) in kinds {
+                    label.pick-option { input type="radio" name="kind" value=(value) checked[kind == value]; (text) }
+                }
+                @if !matches!(kind, "note" | "todo") {
+                    label.pick-option { input type="radio" name="kind" value=(kind) checked; (kind) }
+                }
+            }
+            @if todo || form.workflow.as_deref().is_some_and(|v| !v.is_empty()) {
+                (workflows.select(form.workflow.as_deref()))
+            }
+        }
+        div.editor-row {
+            label { "Labels" input name="tags" value=(&form.tags); }
+            (pick_pop("Choose labels", layout::picker("tags", &label_options, true, layout::PickKind::Into)))
+        }
+        @if todo || !form.due.is_empty() {
+            label { "Due" input type="date" name="due" value=(&form.due); }
+            @if !form.due.is_empty() && form.due.parse::<jiff::civil::Date>().is_err() { p.errors { "Submitted date: " (&form.due) } }
+        }
+        div.editor-row {
+            label { "Parent" (parent_select(index, parent, current.map(|(i, _)| i.id))) }
+            (pick_pop("Choose parent", layout::picker("parent", &parent_options, false, layout::PickKind::Into)))
+        }
+        @if form.escaped_body || form.body.contains('\0') {
+            input type="hidden" name="escaped_body" value="true";
+            p.editor-hint { (r"Use \0 for NUL and \\ for a backslash.") }
+        }
+    }
+}
+
 fn editor(
     form: &ItemForm,
     current: Option<(&Item, Hash)>,
     user: &SignedIn,
     index: &Index,
-    workflows: Option<&WorkflowOptions>,
+    workflows: &WorkflowOptions,
     issue: Option<&Issue>,
 ) -> Html {
     let target = current.map_or_else(|| "/items".into(), |(i, _)| format!("/items/{}", i.id));
-    let kind = form.kind.as_deref().unwrap_or("note");
-    let parent = form.parent.as_deref().unwrap_or("");
+    let own_parent = current.map(|(i, _)| i.parent.map(|p| p.to_string()).unwrap_or_default());
+    let parent = form
+        .parent
+        .as_deref()
+        .or(own_parent.as_deref())
+        .unwrap_or_default();
     let cancel = current
         .map(|(i, _)| i.id)
         .or_else(|| parent.parse().ok())
-        .map_or_else(|| "/tree".to_string(), |id| format!("/items/{id}"));
-    let todo = current.map_or(kind == "todo", |(i, _)| i.kind == Kind::Todo);
+        .map_or_else(|| "/items".to_string(), |id| format!("/items/{id}"));
     let version = current.map(|(_, hash)| {
         if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) {
             hash.to_string()
@@ -161,6 +322,18 @@ fn editor(
             form.hash.clone().unwrap_or_default()
         }
     });
+    let unsaved = issue.is_some() || !form.intent.is_empty();
+    let crumbs = match current {
+        Some((item, _)) => layout::breadcrumb(index, &item.id, &item.title),
+        None => new_crumbs(index, parent),
+    };
+    let save = if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) {
+        "Apply to current version"
+    } else {
+        "Save"
+    };
+    // The kind's radios cannot carry `data-kind-options` (`core.js` listens on one control):
+    // the script of this page submits `configure` itself when the kind changes.
     html! {
         @if let Some(issue) = issue {
             p role="alert" { (&issue.1) }
@@ -169,32 +342,34 @@ fn editor(
                 h2 { "Submitted draft" }
             }
         }
-        form.item-editor.card data-draft data-unsaved[issue.is_some() || !form.intent.is_empty()] action=(target) method="post" {
+        form.item-editor.editor-page.card data-draft data-unsaved[unsaved] action=(target) method="post" {
             (layout::csrf_field(user))
             @if let Some(version) = version { (layout::version_field(&version, None)) }
-            @else {
-                label { "Kind" select name="kind" {
-                    @for (value,label) in [("note", "Note"), ("todo", "Todo")] { option selected[kind == value] value=(value) { (label) } }
-                    @if !matches!(kind, "note" | "todo") { option selected value=(kind) { (kind) } }
-                } }
-                label { "Parent" (parent_select(index, parent, None)) }
-                @if let Some(options) = workflows && (kind == "todo" || form.workflow.as_deref().is_some_and(|v| !v.is_empty())) { (options.select(form.workflow.as_deref())) }
-
-                @if form.child { input type="hidden" name="child" value="true"; }
+            @if current.is_none() && form.child { input type="hidden" name="child" value="true"; }
+            div.editor-bar {
+                (crumbs)
+                span.editor-unsaved role="status" hidden[!unsaved] { "● unsaved" }
+                div role="group" aria-label="Editor settings" {}
+                (layout::button_row(vec![
+                    html! { button type="submit" { (save) } },
+                    html! { a.btn.secondary data-cancel href=(cancel) { "Cancel" } },
+                    html! { button.secondary type="submit" name="intent" value="preview" formnovalidate { "Preview" } },
+                    html! { @if current.is_none() { button.secondary type="submit" name="intent" value="configure" formnovalidate { "Update kind options" } } },
+                ]))
             }
-            (draft_fields(form, todo))
-            (layout::editor_field(&layout::EditorField { name:"body", label:"Markdown body", value:&field_text(&form.body,form.escaped_body).0, rows:16, preview:true, item:current.map(|(i,_)| &i.id) }))
-            div.editor-buttons {
-                button type="submit" { @if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) { "Apply to current version" } @else { "Save" } }
-                @if current.is_none() { button.secondary data-kind-options type="submit" name="intent" value="configure" formnovalidate { "Update kind options" } }
-                span.editor-secondary { button.secondary type="submit" name="intent" value="preview" formnovalidate { "Preview" }
-                a.btn.secondary data-cancel href=(cancel) { "Cancel" }
+            div.editor-grid {
+                div.editor-details id="editor-details" role="group" aria-label="Details" {
+                    p.editor-head hidden { "Details" }
+                    div.editor-details-body { (details(form, current, index, workflows, parent)) }
+                }
+                (layout::editor_field(&layout::EditorField { name:"body", label:"Markdown body", value:&field_text(&form.body,form.escaped_body).0, rows:16, preview:true, item:current.map(|(i,_)| &i.id) }))
+                @if form.intent == "preview" && let Ok(body) = submitted_body(form) {
+                    section.card.markdown.editor-draft { h2.editor-head { "Preview" }
+                        (Html::from_already_escaped(render_markdown(&body, &RenderCtx{budget:&std::cell::RefCell::new(crate::render::page_budget()),index,resources:current.map_or(&[],|(item,_)|item.resources.as_slice())})))
+                    }
                 }
             }
         }
-        @if form.intent == "preview" && let Ok(body) = submitted_body(form) { section.card.markdown { h2 { "Preview" }
-            (Html::from_already_escaped(render_markdown(&body, &RenderCtx{budget:&std::cell::RefCell::new(crate::render::page_budget()),index,resources:current.map_or(&[],|(item,_)|item.resources.as_slice())})))
-        } }
     }
 }
 /// Display a new item form.
@@ -217,7 +392,7 @@ pub async fn new_form(
         &user,
         state.dashboard(),
         StatusCode::OK,
-        editor(&form, None, &user, &index, Some(&workflows), None),
+        editor(&form, None, &user, &index, &workflows, None),
     ))
 }
 /// Display the edit form for the current version.
@@ -227,7 +402,12 @@ pub async fn edit_form(
     Path(raw): Path<String>,
 ) -> Result<Response, PageError> {
     let id = id(&raw)?;
-    let (item, hash) = state.blocking(move |s, _| load(s, id)).await?;
+    let (item, hash, workflows) = state
+        .blocking(move |s, _| {
+            let (item, hash) = load(s, id)?;
+            Ok::<_, PageError>((item, hash, WorkflowOptions::load(s)?))
+        })
+        .await?;
     Ok(page(
         true,
         layout::Tab::Items,
@@ -240,7 +420,7 @@ pub async fn edit_form(
             Some((&item, hash)),
             &user,
             &*state.index().await?,
-            None,
+            &workflows,
             None,
         ),
     ))
@@ -282,6 +462,7 @@ pub(super) fn due_form(
     }
 }
 fn new_item(form: &ItemForm) -> Result<ops::NewItem, Issue> {
+    single_line(form)?;
     if form.kind.as_deref().unwrap_or("note") == "note"
         && (!form.due.is_empty() || form.workflow.as_deref().is_some_and(|s| !s.is_empty()))
     {
@@ -328,7 +509,7 @@ pub async fn create(
                         None,
                         &user,
                         index,
-                        Some(&WorkflowOptions::load(s)?),
+                        &WorkflowOptions::load(s)?,
                         issue.as_ref(),
                     ),
                 ));
@@ -361,7 +542,7 @@ pub async fn create(
                     None,
                     &user,
                     index,
-                    Some(&WorkflowOptions::load(s)?),
+                    &WorkflowOptions::load(s)?,
                     Some(&issue),
                 ),
             ))
@@ -395,6 +576,85 @@ fn patch(form: &ItemForm, item: &Item) -> Result<ops::ItemPatch, Issue> {
         },
     })
 }
+/// The values of the details column are single lines: a line break or NUL in one is refused
+/// before anything is written.
+fn single_line(form: &ItemForm) -> Result<(), Issue> {
+    let fields = [
+        ("title", form.title.as_str()),
+        ("labels", form.tags.as_str()),
+        ("due date", form.due.as_str()),
+        ("parent", form.parent.as_deref().unwrap_or_default()),
+    ];
+    match fields
+        .into_iter()
+        .find(|(_, value)| value.contains(['\r', '\n', '\0']))
+    {
+        Some((name, _)) => Err(Issue::invalid(format!(
+            "{name} must be one line without NUL"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The parent a save asks for, when it is not the item's own (an empty value is the root).
+fn moved_to(form: &ItemForm, item: &Item) -> Result<Option<Option<ItemId>>, Issue> {
+    let Some(raw) = form.parent.as_deref().filter(|_| form.intent != "due") else {
+        return Ok(None);
+    };
+    let wanted = parent(raw)?;
+    Ok((wanted != item.parent).then_some(wanted))
+}
+
+/// The stored item with `patch` applied, as `ops::update_item` applies it.
+fn apply(item: &Item, patch: ops::ItemPatch) -> Result<Item, Issue> {
+    let mut edited = item.clone();
+    if let Some(due) = patch.due {
+        edited
+            .todo
+            .as_mut()
+            .ok_or_else(|| Issue::invalid("only a todo has a due date"))?
+            .due = due;
+    }
+    if let Some(title) = patch.title {
+        edited.title = title;
+    }
+    if let Some(tags) = patch.tags {
+        edited.tags = tags;
+    }
+    if let Some(body) = patch.body {
+        edited.body = body;
+    }
+    Ok(edited)
+}
+
+/// The one write of an edit: `update_item` when the parent stays, else one `save_edited_item`.
+/// `None` is a save; `Some` is the refusal to show.
+fn write_edit(
+    s: &Store,
+    id: ItemId,
+    item: &Item,
+    patch: ops::ItemPatch,
+    moved: Option<Option<ItemId>>,
+    hash: Hash,
+    actor: &str,
+) -> Result<Option<Issue>, PageError> {
+    let written = match moved {
+        None => ops::update_item(s, &id, patch, Expect::Hash(hash), actor).map(drop),
+        Some(wanted) => {
+            let mut edited = match apply(item, patch) {
+                Ok(edited) => edited,
+                Err(issue) => return Ok(Some(issue)),
+            };
+            edited.parent = wanted;
+            ops::save_edited_item(s, &id, &edited.to_bytes(), hash, actor).map(drop)
+        }
+    };
+    match written {
+        Ok(()) => Ok(None),
+        Err(e) => Issue::op(e).map(Some),
+    }
+}
+
 fn save_edit(
     s: &Store,
     index: &Index,
@@ -413,7 +673,14 @@ fn save_edit(
             user,
             dashboard,
             issue.as_ref().map_or(StatusCode::OK, |i| i.0),
-            editor(form, Some((&item, hash)), user, index, None, issue.as_ref()),
+            editor(
+                form,
+                Some((&item, hash)),
+                user,
+                index,
+                &WorkflowOptions::load(s)?,
+                issue.as_ref(),
+            ),
         ));
     }
     let attribute_draft;
@@ -428,11 +695,15 @@ fn save_edit(
     } else {
         form
     };
-    let issue = match expected(&form.hash, hash).and_then(|h| Ok((h, patch(form, &item)?))) {
-        Ok((hash, patch)) => {
-            match ops::update_item(s, &id, patch, Expect::Hash(hash), &user.actor) {
-                Ok(_) => return Ok(redirect(id)),
-                Err(e) => Issue::op(e)?,
+    let checked = expected(&form.hash, hash).and_then(|h| {
+        single_line(form)?;
+        Ok((h, patch(form, &item)?, moved_to(form, &item)?))
+    });
+    let issue = match checked {
+        Ok((hash, patch, moved)) => {
+            match write_edit(s, id, &item, patch, moved, hash, &user.actor)? {
+                None => return Ok(redirect(id)),
+                Some(issue) => issue,
             }
         }
         Err(e) => e,
@@ -467,7 +738,14 @@ fn save_edit(
         user,
         dashboard,
         issue.0,
-        editor(form, Some((&item, hash)), user, index, None, Some(&issue)),
+        editor(
+            form,
+            Some((&item, hash)),
+            user,
+            index,
+            &WorkflowOptions::load(s)?,
+            Some(&issue),
+        ),
     ))
 }
 
@@ -486,7 +764,7 @@ pub async fn update(
                 Err(e) if unavailable(&e) && form.hash.as_deref().is_some_and(|h| h.parse::<Hash>().is_ok()) => {
                     Ok(page(false, layout::Tab::Items, "Edit item", &user, dashboard, StatusCode::CONFLICT, html! {
                         p role="alert" { "This item no longer exists or cannot be read. Copy your draft below to recover it." }
-                        a.btn.secondary href="/tree" { "Back to tree" }
+                        a.btn.secondary href="/items" { "Back to Items" }
                         fieldset { legend { "Submitted draft" }
                             input type="hidden" name="hash" value=[form.hash.as_deref()];
                             (draft_fields(&form, true))

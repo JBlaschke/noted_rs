@@ -6634,7 +6634,7 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
   and `data-advance-form` (posted with `fetch`; the live regions of the page are then fetched
   again, so a card changes its column without a page load) and `data-autosubmit` (a filter
   `<select>` that submits its form on change; the form keeps its button for use without
-  JavaScript). `data-kind-options` marks the fallback submit button for changing the new item's kind; JavaScript hides it and submits its intent on kind change. On an item, `data-item-heading`, `data-item-values`, `data-activity-count`,
+  JavaScript). `data-kind-options` marks the fallback submit button for changing the new item's kind where `kind` is one control (v1.2's `<select>`); JavaScript hides it and submits its intent on kind change. **Changed (v1.3, WP-137):** on the create page `kind` is a radio pair, and `core.js` listens on one control (`form.elements.kind` of a pair is a `RadioNodeList`, which has no `addEventListener`), so that page does not carry `data-kind-options`; `editor-glue.js` finds the button as `button[name=intent][value=configure]`, hides it and submits it when a radio changes. On an item, `data-item-heading`, `data-item-values`, `data-activity-count`,
   `data-activity-list`, `data-item-body`, `data-child-items`, `data-linked-items`,
   `data-resource-list` and `data-state-form` refresh alongside the stages. Kept
   forms retain their original versions. On native Back, an unchanged version (including expected
@@ -6756,16 +6756,24 @@ as a form post without JavaScript.
   labels of the columns whose `data-closed` is open in `sessionStorage` (`noted.board.closed`)
   and opens them again after a live refresh or a load in the same tab; without JavaScript or
   without `sessionStorage` every load starts folded.
-* **Editor field.** `layout::editor_field` writes a wrapper `editor-field` with the `<label>`,
-  the `<textarea>` (the field's `name`, at least `rows` rows, monospace, `data-editor`, and
-  `data-preview="/preview"` or `"/preview?item=ID"` when it has a preview) and, with a preview,
-  an empty `<div data-editor-preview hidden>` styled as rendered Markdown. A form with an editor
-  field has `data-draft` and a Cancel link with `data-cancel`. Without JavaScript this is the
-  whole field: a textarea in a form.
+* **Editor field.** `layout::editor_field` writes a wrapper `editor-field` with the `<label>`
+  (a header `<span class="editor-head">` with the field's label text, then the `<textarea>`: the
+  field's `name`, at least `rows` rows, monospace, `data-editor`, and `data-preview="/preview"`
+  or `"/preview?item=ID"` when it has a preview) and, with a preview, a pane
+  `<div class="editor-preview" hidden>` after the label: a header `<p class="editor-head"
+  hidden>` ("Preview") and an empty `<div data-editor-preview hidden>` styled as rendered
+  Markdown. (v1.3: from 900 px the two headers are the 36 px pane headers of §10.3 "The editor
+  page"; the preview's is `hidden` in the markup and drawn only from 900 px, the label's text
+  is the label of the textarea at every width.) The helper emits no `<input>`, `<button>` or `<script>`. A form with an
+  editor field has `data-draft` and a Cancel link with `data-cancel`. Without JavaScript this is
+  the whole field: a textarea in a form.
 * **Editor (D35).** A page with an editor field (`editor` set in its `Layout`) also loads
   `/static/editor-glue.js` (`defer`); no other page does. For each `textarea[data-editor]` the
   glue adds, before the field, three switches, `<button aria-pressed>`: "Editor", "Vim" (shown
-  while the editor is on) and "Preview" (when the textarea has `data-preview`).
+  while the editor is on) and "Preview" (when the textarea has `data-preview`). (v1.3: on the
+  editor page the switches go into the bar's group `div[role=group][aria-label="Editor
+  settings"]`, which the page writes empty; the glue adds the same group before the field on
+  every other page.)
   * **Defaults.** Where `(pointer: fine)` matches: editor, vim and preview on. Elsewhere: the
     plain textarea, vim off, preview on. The browser keeps each choice in `localStorage` under
     `noted.editor.rich`, `noted.editor.vim` and `noted.editor.preview` (`"on"` or `"off"`); a
