@@ -211,6 +211,17 @@ fn stale_lines(index: &Index, item: &Item, form: &ItemForm) -> Html {
     }
 }
 
+/// The parent that a draft chose, as a read-only line: title and id, `top level`, or the text
+/// that was posted when it is no id. `None` where the draft carries no parent field at all.
+fn chosen_parent(index: &Index, form: &ItemForm) -> Option<String> {
+    let posted = form.parent.as_deref()?;
+    Some(match parent(posted) {
+        Ok(None) => "top level".to_owned(),
+        Ok(Some(id)) => format!("{} ({id})", parent_title(index, id)),
+        Err(_) => posted.to_owned(),
+    })
+}
+
 /// On a stale save whose draft asks for another parent than the stored one: where the item is
 /// now and what saving does, so that the parent that stays selected is not applied unseen.
 fn parent_note(index: &Index, item: &Item, form: &ItemForm) -> Option<String> {
@@ -810,6 +821,7 @@ pub async fn update(
                         fieldset { legend { "Submitted draft" }
                             input type="hidden" name="hash" value=[form.hash.as_deref()];
                             (draft_fields(&form, true))
+                            @if let Some(chosen) = chosen_parent(index, &form) { label { "Parent" input readonly value=(chosen); } }
                             label { "Markdown body" textarea readonly name="body" rows="16" { "\n" (field_text(&form.body,form.escaped_body).0) } }
                         }
                     }))

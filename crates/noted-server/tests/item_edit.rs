@@ -172,6 +172,66 @@ async fn deleted_item_retains_the_open_edit_without_writing() {
     assert_eq!(b.store.head_seq(), seq);
 }
 
+/// The value of the read-only "Parent" line of the page of an item that is gone.
+fn gone_parent_line(doc: &dom_query::Document) -> Option<String> {
+    let labels = doc.select("main fieldset label");
+    let label = labels
+        .iter()
+        .find(|label| label.text().trim() == "Parent")?;
+    let input = label.select("input[readonly]");
+    assert!(input.exists(), "the line is read-only");
+    assert!(input.attr("name").is_none(), "the line posts nothing");
+    input.attr("value").map(|v| v.to_string())
+}
+
+#[tokio::test]
+async fn the_page_of_an_item_that_is_gone_shows_the_parent_the_draft_chose() {
+    let b = Browser::new("store-basic", false).await;
+    let home = put(&b, "Home", Kind::Note, Placement::Last(None));
+    let away = put(&b, "Away", Kind::Note, Placement::Last(None));
+    let delete = |id: ItemId| {
+        let index = Index::build(&b.store).unwrap();
+        ops::delete_item(
+            &b.store,
+            &index,
+            &id,
+            ops::DeleteMode::Subtree,
+            "fixture-device",
+        )
+        .unwrap();
+    };
+    let rounds = [
+        (away.to_string(), format!("Away ({away})")),
+        (String::new(), "top level".to_owned()),
+    ];
+    for (chosen, shown) in rounds {
+        let note = put(&b, "Note", Kind::Note, Placement::Last(Some(home)));
+        let mut stale = read_edit(&b, note).await;
+        stale.set("parent", &chosen);
+        delete(note);
+        let (docs, seq) = (b.store.list().unwrap(), b.store.head_seq());
+        let page = document(b.submit(&stale, 409).await).await;
+        assert!(
+            page.select("[role=alert]")
+                .text()
+                .contains("no longer exists")
+        );
+        assert_eq!(gone_parent_line(&page), Some(shown), "{chosen}");
+        assert_eq!((b.store.list().unwrap(), b.store.head_seq()), (docs, seq));
+    }
+    // The parent that the draft chose is gone as well: the line still gives its id.
+    let note = put(&b, "Note", Kind::Note, Placement::Last(Some(home)));
+    let mut stale = read_edit(&b, note).await;
+    stale.set("parent", &away.to_string());
+    delete(away);
+    delete(note);
+    let page = document(b.submit(&stale, 409).await).await;
+    assert_eq!(
+        gone_parent_line(&page),
+        Some(format!("Unavailable parent ({away})"))
+    );
+}
+
 #[tokio::test]
 async fn fifty_redirects_and_searches_observe_every_creation() {
     let b = Browser::new("store-basic", false).await;
