@@ -14,6 +14,14 @@
   // The server splits a labels field at a comma or any white space (`item_edit::tags`), as here.
   const SEPARATORS = /[\t\n\v\f\r ,\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
   const words = text => text.split(SEPARATORS).filter(Boolean);
+  const sameWords = (a, b) => a.length === b.length && a.every((word, at) => word === b[at]);
+  // The one routine of a tick (on) and an untick (off), also used to undo them.
+  const setWord = (list, value, on) =>
+    on ? (list.includes(value) ? list : [...list, value]) : list.filter(word => word !== value);
+
+  // Per `Into` field since its pop-over opened: the last value the picker wrote into it, and
+  // whether nothing else has changed the field in between.
+  const wrote = new WeakMap();
 
   // What a pop-over held when it opened, for its Cancel.
   const opened = new WeakMap();
@@ -45,6 +53,7 @@
     const fields = [...pop.querySelectorAll('[data-pick]')].map(fieldOf)
       .filter(field => field && !pop.contains(field)).map(field => [field, field.value]);
     opened.set(pop, {controls, fields});
+    for (const [field, value] of fields) wrote.set(field, {last: value, clean: true});
   }
 
   function openPop(pop) {
@@ -52,12 +61,33 @@
     remember(pop);
   }
 
+  // A field that was edited after the picker wrote it keeps what was typed: only the words of the
+  // boxes that differ from their state at open are undone, the others stay as they are.
+  function undoWords(pop, field, was) {
+    const before = words(field.value);
+    const boxes = [...pop.querySelectorAll('[data-pick]')].filter(pick => fieldOf(pick) === field)
+      .flatMap(pick => [...pick.querySelectorAll('[data-pick-list] input:not([name])')])
+      .filter(box => was.has(box) && box.checked !== was.get(box));
+    let list = before;
+    for (const box of boxes) if (box.checked) list = setWord(list, box.value, false);
+    for (const box of boxes) if (!box.checked) list = setWord(list, box.value, true);
+    if (sameWords(list, before)) return;
+    field.value = list.join(', ');
+    field.dispatchEvent(new Event('input', {bubbles: true}));
+  }
+
   // Puts back what the pop-over changed, and nothing else in the form around it.
   function restore(pop) {
     const saved = opened.get(pop);
     if (!saved) return;
+    const was = new Map(saved.controls);
     for (const [field, value] of saved.fields) {
       if (field.value === value) continue;
+      const mark = wrote.get(field);
+      if (field.tagName !== 'SELECT' && !(mark && mark.clean && field.value === mark.last)) {
+        undoWords(pop, field, was);
+        continue;
+      }
       field.value = value;
       field.dispatchEvent(new Event(field.tagName === 'SELECT' ? 'change' : 'input', {bubbles: true}));
     }
@@ -139,17 +169,18 @@
       field.dispatchEvent(new Event('change', {bubbles: true}));
       return;
     }
+    const mark = wrote.get(field);
+    if (mark && field.value !== mark.last) mark.clean = false;
     const before = words(field.value);
     let list = before;
     if (changed.type === 'radio') {
       const offered = new Set(boxes.map(box => box.value));
       list = list.filter(word => !offered.has(word));
-    } else if (!changed.checked) {
-      list = list.filter(word => word !== changed.value);
     }
-    if (changed.checked && !list.includes(changed.value)) list = [...list, changed.value];
-    if (list.length === before.length && list.every((word, at) => word === before[at])) return;
+    list = setWord(list, changed.value, changed.checked);
+    if (sameWords(list, before)) return;
     field.value = list.join(', ');
+    if (mark) mark.last = field.value;
     field.dispatchEvent(new Event('input', {bubbles: true}));
   }
 
