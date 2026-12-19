@@ -885,3 +885,236 @@ fn restoring_a_removed_column_keeps_the_chosen_fallback_card() {
     assert!(app::render_to_string(&s, 40, 12).contains("Board · Unsorted"));
     assert_eq!(key(&mut s, "y"), original);
 }
+
+fn board_scene(fixture: &str, size: (u16, u16), script: &[&str]) -> (State, noted_core::Store) {
+    let (mut s, store, dir) = common::fixture(fixture);
+    // The store lives as long as the test process; the directory is not needed again.
+    std::mem::forget(dir);
+    app::drive(
+        &mut s,
+        &store,
+        [Msg::Resize {
+            width: size.0,
+            height: size.1,
+        }],
+    );
+    // The Selected panel asks for the card's item: the answers are the loads of `drive`.
+    app::drive(&mut s, &store, [Msg::Go(ViewId::Board)]);
+    for k in script {
+        app::drive(&mut s, &store, [Msg::Key(keymap::press(k).unwrap())]);
+    }
+    (s, store)
+}
+
+fn board_observed(s: &State) -> String {
+    format!(
+        "{} prompt:{} view:{:?} message:{:?} quit:{}",
+        app::render_to_string(s, s.shared.size.0, s.shared.size.1),
+        s.prompt.is_some(),
+        s.view,
+        s.shared.message.as_ref().map(|m| &m.text),
+        s.quit,
+    )
+}
+
+#[test]
+fn offers_is_exactly_what_a_key_does() {
+    let scenes: [(&str, &str, (u16, u16), &[&str]); 8] = [
+        ("first column", "store-v12", (160, 45), &[]),
+        ("second column", "store-v12", (160, 45), &["l"]),
+        ("a card", "store-v12", (160, 45), &["l", "j"]),
+        ("closed half", "store-v12", (160, 45), &["l", "z", "G"]),
+        ("the last column", "store-v12", (160, 45), &["l", "l", "l"]),
+        ("short, no Selected", "store-v12", (120, 30), &["l"]),
+        ("compact", "store-v12", (80, 24), &["l"]),
+        ("a store without columns", "store-basic", (160, 45), &[]),
+    ];
+    let mut tried = 0;
+    let mut problems = vec![];
+    for (name, fixture, size, script) in scenes {
+        let (shown, _store) = board_scene(fixture, size, script);
+        let offered = app::available(&shown);
+        for binding in keymap::BINDINGS {
+            let Scope::Views(views) = binding.scope else {
+                continue;
+            };
+            if !views.contains(&ViewId::Board) {
+                continue;
+            }
+            let listed = offered
+                .iter()
+                .any(|b| (b.action, b.keys) == (binding.action, binding.keys));
+            for k in binding.keys.split(' ') {
+                let Some(event) = keymap::press(k) else {
+                    continue;
+                };
+                let (mut fresh, _store) = board_scene(fixture, size, script);
+                let before = board_observed(&fresh);
+                let effects = app::update(&mut fresh, Msg::Key(event));
+                let changed = board_observed(&fresh) != before || !effects.is_empty();
+                tried += 1;
+                let label = format!("{name}: {k} ({:?})", binding.action);
+                // On Unsorted the column keys are not offered and answer with one notice.
+                let notice = effects.is_empty()
+                    && fresh.prompt.is_none()
+                    && fresh
+                        .shared
+                        .message
+                        .as_ref()
+                        .is_some_and(|m| m.text == "Unsorted is not a column");
+                if !listed && changed && !notice {
+                    problems.push(format!("{label} is not offered but acts"));
+                }
+                if listed && !changed {
+                    // Only a movement at the end of its track may be offered and inert.
+                    let movement = matches!(
+                        binding.action,
+                        Action::Up
+                            | Action::Down
+                            | Action::First
+                            | Action::Last
+                            | Action::PageUp
+                            | Action::PageDown
+                            | Action::PrevColumn
+                            | Action::NextColumn
+                    );
+                    if !movement && binding.action != Action::Back {
+                        problems.push(format!("{label} is offered but does nothing"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(tried > 100, "{tried}");
+}
+
+fn columns_in(s: &mut State, store: &Store) -> Vec<String> {
+    app::update(s, Msg::Reloaded(Box::new(app::snapshot(store).unwrap())));
+    s.shared.config.board.columns.clone()
+}
+
+#[test]
+fn f_swaps_the_label_of_a_column_and_carries_the_config_hash_as_drawn() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    board(&mut s, &["l"]);
+    let config = s.shared.config_hash;
+    assert!(key(&mut s, "f").is_empty());
+    let PromptKind::Choice { options, .. } = &s.prompt.as_ref().unwrap().kind else {
+        panic!("a choice of labels")
+    };
+    // Defined and used labels that no column has, then the way to a new one.
+    assert_eq!(options[..3], ["hardware", "hpc", "reading"]);
+    assert_eq!(options.len(), 4);
+    assert!(options[3].starts_with("a new label"));
+    let before = store.preview_snapshot().unwrap();
+    let effects = reply(&mut s, Answer::Choice(1));
+    assert_eq!(before, store.preview_snapshot().unwrap());
+    let OpRequest::SetColumns { columns, expect } = request(&effects) else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(columns, &["hpc", "doing", "blocked", "done"]);
+    assert_eq!(*expect, Expect::Hash(config));
+    apply(&mut s, &store, &effects, &[DocPath::config()], None);
+    assert_eq!(
+        columns_in(&mut s, &store),
+        ["hpc", "doing", "blocked", "done"]
+    );
+}
+
+#[test]
+fn f_with_a_new_label_asks_for_its_name_and_a_stale_config_is_refused() {
+    for stale in [false, true] {
+        let (mut s, store, _d) = common::fixture("store-v12");
+        board(&mut s, &["l", "l"]);
+        let config = s.shared.config_hash;
+        key(&mut s, "f");
+        assert!(reply(&mut s, Answer::Choice(3)).is_empty());
+        let prompt = s.prompt.as_ref().unwrap();
+        assert!(matches!(prompt.kind, PromptKind::Line { .. }));
+        assert_eq!(prompt.tag, "relabel_new");
+        if stale {
+            ops::set_columns(&store, &["other".into()], Expect::Hash(config), "outside").unwrap();
+        }
+        let effects = reply(&mut s, Answer::Text(" fresh ".into()));
+        let OpRequest::SetColumns { columns, expect } = request(&effects) else {
+            panic!("{effects:?}")
+        };
+        assert_eq!(columns, &["todo", "fresh", "blocked", "done"]);
+        assert_eq!(*expect, Expect::Hash(config));
+        if stale {
+            let before = store.preview_snapshot().unwrap();
+            let answer = app::perform(&store, "fixture", &effects[0]).unwrap();
+            app::update(&mut s, answer);
+            assert!(s.shared.message.as_ref().unwrap().error);
+            assert_eq!(before, store.preview_snapshot().unwrap());
+            assert_eq!(columns_in(&mut s, &store), ["other"]);
+        } else {
+            apply(&mut s, &store, &effects, &[DocPath::config()], None);
+            assert_eq!(
+                columns_in(&mut s, &store),
+                ["todo", "fresh", "blocked", "done"]
+            );
+        }
+    }
+}
+
+#[test]
+fn r_renames_a_label_after_asking_and_counts_the_items() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    board(&mut s, &["l", "l"]);
+    let config = s.shared.config_hash;
+    assert!(key(&mut s, "r").is_empty());
+    let prompt = s.prompt.as_ref().unwrap();
+    assert!(matches!(&prompt.kind, PromptKind::Line { text, .. } if text == "doing"));
+    // An unchanged or empty name writes nothing and asks nothing.
+    for same in ["doing", "  "] {
+        let mut copy = s.clone();
+        assert!(reply(&mut copy, Answer::Text(same.into())).is_empty());
+        assert!(copy.prompt.is_none());
+        assert_eq!(
+            copy.shared.message.as_ref().unwrap().text,
+            "the name is unchanged"
+        );
+    }
+    assert!(reply(&mut s, Answer::Text("active".into())).is_empty());
+    let prompt = s.prompt.as_ref().unwrap();
+    assert!(matches!(prompt.kind, PromptKind::Confirm));
+    assert_eq!(prompt.title, "Rename doing to active on 2 items?");
+    let before = store.preview_snapshot().unwrap();
+    let effects = reply(&mut s, Answer::Yes);
+    assert_eq!(before, store.preview_snapshot().unwrap());
+    assert_eq!(
+        request(&effects),
+        &OpRequest::RenameLabel {
+            from: "doing".into(),
+            to: "active".into(),
+            config
+        }
+    );
+    let answer = app::perform(&store, "fixture", &effects[0]).unwrap();
+    app::update(&mut s, answer);
+    assert!(!s.shared.message.as_ref().is_some_and(|m| m.error));
+    assert_eq!(
+        columns_in(&mut s, &store),
+        ["todo", "active", "blocked", "done"]
+    );
+    assert_eq!(s.shared.index.labelled("active").len(), 2);
+    assert!(s.shared.index.labelled("doing").is_empty());
+}
+
+#[test]
+fn r_with_a_stale_config_is_refused_and_writes_nothing() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    board(&mut s, &["l", "l"]);
+    let config = s.shared.config_hash;
+    key(&mut s, "r");
+    reply(&mut s, Answer::Text("active".into()));
+    ops::set_columns(&store, &["other".into()], Expect::Hash(config), "outside").unwrap();
+    let before = store.preview_snapshot().unwrap();
+    let effects = reply(&mut s, Answer::Yes);
+    let answer = app::perform(&store, "fixture", &effects[0]).unwrap();
+    app::update(&mut s, answer);
+    assert!(s.shared.message.as_ref().unwrap().error);
+    assert_eq!(before, store.preview_snapshot().unwrap());
+}
