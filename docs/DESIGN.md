@@ -1132,16 +1132,21 @@ event log is moved by sync as raw bytes, so a record that one binary does not kn
 browser or the path gave; `media_type` is `ops::media_type_for(file_name, head)`, where `head`
 is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and give the same answer on every device.
 
-* **The file name** is the part after the last `/` or `\`, without control characters (C0,
-  DEL and C1), line and paragraph separators, the bidirectional controls (U+200E, U+200F,
+* **The file name** is the part after the last `/` or `\`. The white-space controls (TAB,
+  LF, VT, FF, CR, NEL U+0085, U+2028 and U+2029) first become a space; every other control
+  character (C0, DEL and C1) is removed, with the bidirectional controls (U+200E, U+200F,
   U+061C, U+202A to U+202E, U+2066 to U+2069), the zero-width characters (U+200B to U+200D,
-  U+2060) and U+FEFF; runs of white space become one space; spaces and dots at both ends go
+  U+2060) and U+FEFF; then runs of white space become one space (so a CR LF is one space, and
+  `a<LF>b` is `a b`, where `a<NUL>b` is `ab`); spaces and dots at both ends go
   (so `..` and `.` become empty); it is cut to `limits::MAX_FILE_NAME_BYTES` (120) bytes at a character boundary, keeping an
   extension of at most `limits::MAX_FILE_EXT_BYTES` (16) bytes; an empty result is `file`. The function is idempotent. It is
   not a path and never used as one: where a front end offers to save the bytes, the name is a
   suggestion that the person confirms (§9), and a download header carries it as
-  `filename*=UTF-8''` with percent-encoding and an ASCII fallback in which every character
-  outside printable ASCII, `"`, `\` and `%` is `_` (§8 "Serving blobs").
+  `filename*=UTF-8''` with percent-encoding of every byte outside the RFC 8187 `attr-char`
+  set, and **only that parameter**: there is no plain `filename="…"` beside it, so no quoted
+  string exists in which a quote, a backslash or a line break could be a problem (§8 "Serving
+  blobs"). A browser that reads `filename=` and not `filename*=` would name the download by the
+  hash; every browser of Q13 reads `filename*`.
 * **The media type** is chosen by the name's extension (lower-cased) from this table, and the
   type that the browser claims for the part is ignored, because the client chooses it and the
   type decides whether the bytes are shown or downloaded:
@@ -4740,7 +4745,7 @@ address is resolved and nothing is fetched. What applies:
 * **Serving** is `GET /blobs/{sha256}` as §8's SEC-4 says, with two changes, for every blob and
   so for an archived copy too (§5.6 gives the exact rule). The name of the
   file is sent, when the description has one: `Content-Disposition: inline; filename*=UTF-8''NAME` for a type that is shown,
-  `attachment; filename*=UTF-8''NAME` for the rest, with the ASCII fallback of §4.6. **Which
+  `attachment; filename*=UTF-8''NAME` for the rest, encoded as §4.6 says (`filename*` only). **Which
   types are shown in the browser** (Q24): `application/pdf`, `image/png`, `image/jpeg`,
   `image/gif`, `image/webp`, `text/plain` and `text/html`, always under
   `Content-Security-Policy: sandbox` and `nosniff`. Everything else is a download:
@@ -8146,7 +8151,8 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
       `url` on a file resource are `Invalid`; `attach_file` of a blob that is not in the store is
       `Invalid`.
     * *Names and types:* `clean_file_name` of `../../etc/passwd`, `C:\temp\a.pdf`, a name with
-      NUL, a line feed, U+202E, U+200B and U+FEFF, `...`, `.`, an empty string, a name of 300
+      NUL (removed), a line feed and a CR LF pair (one space each), U+202E, U+200B and U+FEFF
+      (removed), `...`, `.`, an empty string, a name of 300
       bytes of two-byte characters (cut at a character boundary, extension kept) and a name that
       is only spaces; it is idempotent over these and over generated strings, never contains `/`,
       `\`, a control or bidirectional character, and never exceeds 120 bytes; `media_type_for`
