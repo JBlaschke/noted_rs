@@ -8,12 +8,20 @@ use noted_core::{DocPath, Expect, Hash, ItemId, ops};
 #[tokio::test]
 async fn workflow_cards_show_ordered_stages_and_current_usage() {
     let b = Browser::new().await;
-    let selector = "article.card:has(a[href='/workflows/new-user-account'])";
+    let row = "tr:has(a[href='/workflows/new-user-account'])";
     let page = b.get("/workflows").await;
-    let card = page.select(selector);
-    assert_eq!(card.select("h2").text().as_ref(), "New user account");
-    assert!(card.text().contains("Steps to set up a new cluster user"));
-    let stages: Vec<_> = card
+    assert_eq!(
+        page.select("table thead th")
+            .iter()
+            .map(|th| th.text().trim().to_owned())
+            .collect::<Vec<_>>(),
+        ["Name", "Slug", "Stages", "Used by", "Edit"]
+    );
+    let line = page.select(row);
+    assert_eq!(line.select("th a").text().as_ref(), "New user account");
+    assert!(line.text().contains("Steps to set up a new cluster user"));
+    assert_eq!(line.select("td code").text().as_ref(), "new-user-account");
+    let stages: Vec<_> = line
         .select("ol > li > span:first-child")
         .iter()
         .map(|stage| stage.text().to_string())
@@ -27,7 +35,20 @@ async fn workflow_cards_show_ordered_stages_and_current_usage() {
             "Send welcome mail"
         ]
     );
-    assert_eq!(card.select(".badge").text().as_ref(), "3 todos");
+    assert_eq!(
+        line.select("td:nth-child(4)").text().as_ref(),
+        "Used by 3 todos"
+    );
+    assert!(
+        line.select("a.btn[href='/workflows/new-user-account']")
+            .text()
+            .contains("Edit")
+    );
+    assert!(
+        page.select("details[data-pop] summary")
+            .text()
+            .contains("New workflow")
+    );
 
     ops::create_item(
         &b.store,
@@ -44,11 +65,11 @@ async fn workflow_cards_show_ordered_stages_and_current_usage() {
     assert_eq!(
         b.get("/workflows")
             .await
-            .select(selector)
-            .select(".badge")
+            .select(row)
+            .select("td:nth-child(4)")
             .text()
             .as_ref(),
-        "4 todos"
+        "Used by 4 todos"
     );
 }
 
@@ -74,7 +95,7 @@ async fn workflow_chooser_derives_the_slug_and_the_editor_saves_it() {
         page.select("main form code").text().as_ref(),
         "audit-review-2026"
     );
-    let mut editor = Form::read(page.select("main"), "button[type=submit]");
+    let mut editor = draft_form(&page);
     assert_eq!(editor.action, "/workflows/audit-review-2026");
     editor.set("stage_name", 0, "Review");
     let response = b.post(&editor, 303, false).await;
@@ -208,7 +229,7 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
         .unwrap();
     let template = "/workflows/simple";
     let page = b.get(template).await;
-    let initial = Form::read(page.select("main"), "button[type=submit]");
+    let initial = draft_form(&page);
     let mut invalid_version = initial.clone();
     invalid_version.set("hash", 0, "invalid");
     assert!(
@@ -259,7 +280,7 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
     let observed = comparison.select("input[name=hash]").attr("value").unwrap();
     assert_eq!(observed.as_ref(), Hash::of(&bytes).to_string());
     assert!(!comparison.select("main").text().contains(observed.as_ref()));
-    let mut invalid = Form::read(page.select("main"), "button[type=submit]");
+    let mut invalid = draft_form(&page);
     invalid.set("name", 0, "");
     assert!(
         text(b.post(&invalid, 422, false).await)
@@ -267,7 +288,7 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
             .contains("must not be empty")
     );
     let page = b.get("/workflows?name=Fresh").await;
-    let mut new = Form::read(page.select("main"), "button[type=submit]");
+    let mut new = draft_form(&page);
     new.set("name", 0, "Fresh");
     new.set("stage_name", 0, "First");
     b.post(&new, 303, false).await;
@@ -289,8 +310,17 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
 fn installed(b: &Browser, slug: &str) -> (noted_core::Workflow, Hash) {
     ops::load_workflow(&b.store, slug).unwrap().unwrap()
 }
+// `Form::read` takes every input; a browser sends only the ticked boxes.
 fn draft_form(page: &Document) -> Form {
-    Form::read(page.select("main"), "button[type=submit]")
+    let mut form = Form::read(page.select("main"), "button[type=submit]");
+    let ticked: Vec<String> = page
+        .select("form[data-draft] input[type=checkbox][name=need][checked]")
+        .iter()
+        .map(|need| need.attr("value").unwrap().to_string())
+        .collect();
+    form.fields
+        .retain(|(name, value)| name != "need" || ticked.contains(value));
+    form
 }
 fn field_values<'a>(form: &'a Form, name: &str) -> Vec<&'a str> {
     form.fields
@@ -428,7 +458,21 @@ async fn all_descriptions_share_one_escape_mode_and_unchanged_line_endings_survi
             .length(),
         3
     );
-    assert!(!page.select("[data-preview],[data-editor-preview]").exists());
+    // Each stage description has the live preview; the workflow's own description is plain.
+    assert_eq!(
+        page.select("form[data-draft] textarea[data-editor][data-preview=\"/preview\"]")
+            .length(),
+        3
+    );
+    assert_eq!(
+        page.select("form[data-draft] [data-editor-preview]")
+            .length(),
+        3
+    );
+    assert!(
+        page.select("textarea[name=description][data-editor]")
+            .is_empty()
+    );
     assert!(page.select("form[data-draft] a[data-cancel]").exists());
     let mut form = draft_form(&page);
     assert_eq!(field_values(&form, "escaped_text"), ["true"]);
@@ -478,14 +522,17 @@ async fn all_descriptions_share_one_escape_mode_and_unchanged_line_endings_survi
     assert!(!b.get(url).await.select("input[name=escaped_text]").exists());
 }
 
-// The controls are underneath the row, but their native HTML form owner is the stage-action form.
+// The buttons are in the row's card, but their native HTML form owner is the stage-action form.
+// The page has no "needs" button any more; that action is still read by the route.
 fn stage_form(page: &Document, row: usize, action: &str, needs: &[usize]) -> Form {
-    let owner = format!("stage-options-{row}");
+    let owner = format!("stage-actions-{row}");
     let form = page.select(&format!("form#{owner}"));
-    let button = page.select(&format!(
-        "button[form={owner}][value={action}]:not([disabled])"
-    ));
-    assert!(button.exists());
+    if action != "needs" {
+        let button = page.select(&format!(
+            "button[form={owner}][value={action}]:not([disabled])"
+        ));
+        assert!(button.exists());
+    }
     let mut fields: Vec<_> = form
         .select("input, select")
         .iter()
@@ -503,11 +550,7 @@ fn stage_form(page: &Document, row: usize, action: &str, needs: &[usize]) -> For
         })
         .collect();
     fields.push(("action".into(), action.into()));
-    for need in needs {
-        let checkbox = page.select(&format!("input[form={owner}][name=need][value='{need}']"));
-        assert!(checkbox.exists());
-        fields.push(("need".into(), need.to_string()));
-    }
+    fields.extend(needs.iter().map(|need| ("need".into(), need.to_string())));
     Form {
         action: form.attr("action").unwrap().to_string(),
         fields,
@@ -560,7 +603,7 @@ async fn workflow_graph_actions_and_template_rows_keep_ids_needs_and_observed_ve
     // Back can restore the old external checkboxes. With their version no longer an option,
     // the native select falls back to its first option and Save needs must refuse the rows.
     let fresh = b.get(&path).await;
-    let options = fresh.select("#stage-options-1 select[form=stage-options-1][name=hash] option");
+    let options = fresh.select("#stage-actions-1 select[form=stage-actions-1][name=hash] option");
     assert!(
         !options
             .iter()
@@ -600,7 +643,7 @@ async fn workflow_graph_actions_and_template_rows_keep_ids_needs_and_observed_ve
     let mut add = draft_form(&b.get(&path).await);
     assert_eq!(&field_values(&add, "stage_id")[..ids.len()], ids);
     // A reordered whole-form submission addresses stages by id, just like a row action.
-    for key in ["stage_id", "stage_name", "stage_description"] {
+    for key in ["stage_id", "stage_key", "stage_name", "stage_description"] {
         let first = field_values(&add, key)[0].to_owned();
         let second = field_values(&add, key)[1].to_owned();
         add.set(key, 0, &second);
@@ -663,4 +706,350 @@ async fn needs_over_the_limit_and_out_of_range_moves_keep_the_submission() {
         assert_eq!(draft.select("input[name=need]").length(), targets.len());
         assert_eq!((b.store.list().unwrap(), b.store.head_seq()), before);
     }
+}
+
+const ONBOARDING: &[u8] =
+    include_bytes!("../../../tests/fixtures/store-v12/workflows/onboarding.toml");
+
+fn save_onboarding(b: &Browser, slug: &str) -> (noted_core::Workflow, Hash) {
+    let workflow = noted_core::Workflow::parse(ONBOARDING).unwrap();
+    ops::save_workflow(&b.store, slug, &workflow, Expect::Absent, "fixture").unwrap();
+    installed(b, slug)
+}
+
+fn with_needs(form: &Form, needs: &[&str]) -> Form {
+    let mut form = form.clone();
+    form.fields.retain(|(name, _)| name != "need");
+    form.fields.extend(
+        needs
+            .iter()
+            .map(|need| ("need".to_owned(), (*need).to_owned())),
+    );
+    form
+}
+
+fn swap_rows(form: &mut Form, a: usize, b: usize) {
+    for key in ["stage_id", "stage_key", "stage_name", "stage_description"] {
+        let (first, second) = (
+            field_values(form, key)[a].to_owned(),
+            field_values(form, key)[b].to_owned(),
+        );
+        form.set(key, a, &second);
+        form.set(key, b, &first);
+    }
+}
+
+fn ticked(page: &Document) -> Vec<String> {
+    let mut needs: Vec<String> = page
+        .select("form[data-draft] input[type=checkbox][name=need][checked]")
+        .iter()
+        .map(|need| need.attr("value").unwrap().to_string())
+        .collect();
+    needs.sort();
+    needs
+}
+
+fn sorted(needs: &[&str]) -> Vec<String> {
+    let mut needs: Vec<String> = needs.iter().map(|need| (*need).to_owned()).collect();
+    needs.sort();
+    needs
+}
+
+#[tokio::test]
+async fn one_form_saves_name_order_and_needs_in_one_write_and_a_second_save_is_stale() {
+    let b = Browser::new().await;
+    let path = DocPath::workflow("onboarding").unwrap();
+    let (_, shown) = save_onboarding(&b, "onboarding");
+    let page = b.get("/workflows/onboarding").await;
+    assert_eq!(
+        ticked(&page),
+        sorted(&["slurm:okta", "mail:okta", "mail:slurm"])
+    );
+    let mut first = draft_form(&page);
+    assert_eq!(field_values(&first, "hash"), [shown.to_string()]);
+    assert_eq!(field_values(&first, "needs_present"), ["1"]);
+    first.set("name", 0, "Onboarding, second edition");
+    swap_rows(&mut first, 0, 1);
+    let first = with_needs(&first, &["okta:slurm", "mail:okta"]);
+    let before = store_snapshot(&b);
+    let response = b.post(&first, 303, false).await;
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "/workflows/onboarding"
+    );
+    let changes = b
+        .store
+        .changes_since(before.2, noted_core::limits::MAX_CHANGE_PAGE)
+        .unwrap()
+        .changes;
+    assert_eq!(changes.iter().map(|c| &c.path).collect::<Vec<_>>(), [&path]);
+    let (saved, saved_hash) = installed(&b, "onboarding");
+    assert_ne!(saved_hash, shown);
+    assert_eq!(saved.name, "Onboarding, second edition");
+    let names: Vec<_> = saved.stages.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Provision Slurm account",
+            "Request Okta PAM OPA",
+            "Send welcome mail"
+        ]
+    );
+    let ids: Vec<_> = saved
+        .stages
+        .iter()
+        .map(|s| s.id.as_deref().unwrap())
+        .collect();
+    assert_eq!(ids, ["slurm", "okta", "mail"]);
+    assert!(saved.stages[0].needs.is_empty());
+    assert_eq!(saved.stages[1].needs, ["slurm"]);
+    assert_eq!(saved.stages[2].needs, ["okta"]);
+
+    // The first form's hash is stale now: nothing is written and the typed draft comes back.
+    let after = store_snapshot(&b);
+    let stale = Document::from(text(b.post(&first, 409, false).await).await);
+    assert_eq!(store_snapshot(&b), after);
+    assert!(
+        stale
+            .select("form.workflow-editor[data-unsaved][data-draft]")
+            .exists()
+    );
+    assert_eq!(
+        stale.select("main [role=alert]").text().as_ref(),
+        "This workflow changed since the page was loaded"
+    );
+    let again = draft_form(&stale);
+    for key in [
+        "hash",
+        "name",
+        "stage_id",
+        "stage_key",
+        "stage_name",
+        "need",
+    ] {
+        assert_eq!(
+            field_values(&again, key),
+            field_values(&first, key),
+            "{key}"
+        );
+    }
+    assert_eq!(ticked(&stale), sorted(&["okta:slurm", "mail:okta"]));
+    assert_eq!(
+        stale.select("input[name=hash]").attr("value").as_deref(),
+        Some(shown.to_string().as_str())
+    );
+    assert!(
+        !stale
+            .select("main")
+            .text()
+            .contains(&saved_hash.to_string())
+    );
+    assert!(stale.select("[data-dag]").exists());
+}
+
+#[tokio::test]
+async fn a_cycle_is_422_naming_the_stages_with_the_typed_graph_and_nothing_written() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let form = with_needs(
+        &draft_form(&b.get("/workflows/onboarding").await),
+        &["okta:slurm", "slurm:mail", "mail:okta"],
+    );
+    let before = store_snapshot(&b);
+    let refused = Document::from(text(b.post(&form, 422, false).await).await);
+    assert_eq!(store_snapshot(&b), before);
+    let alert = refused.select("main [role=alert]").text().to_string();
+    assert!(alert.starts_with("stage cycle: "), "{alert}");
+    for name in [
+        "Request Okta PAM OPA",
+        "Provision Slurm account",
+        "Send welcome mail",
+    ] {
+        assert!(alert.contains(name), "{alert}");
+    }
+    assert!(
+        refused
+            .select("form.workflow-editor[data-unsaved]")
+            .exists()
+    );
+    assert_eq!(
+        ticked(&refused),
+        sorted(&["okta:slurm", "slurm:mail", "mail:okta"])
+    );
+    // The edge that closes the cycle is not drawn (as in v1.2); the note names it.
+    assert_eq!(refused.select("[data-dag-edge]").length(), 2);
+    assert!(refused.select("p[role=status]").text().contains("Cycle:"));
+    assert_eq!(
+        field_values(&draft_form(&refused), "hash"),
+        field_values(&form, "hash")
+    );
+}
+
+#[tokio::test]
+async fn a_need_on_a_removed_row_is_dropped_and_the_others_stay() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let mut form = draft_form(&b.get("/workflows/onboarding").await);
+    form.set("stage_name", 1, "");
+    b.post(&form, 303, false).await;
+    let (saved, _) = installed(&b, "onboarding");
+    let names: Vec<_> = saved.stages.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Request Okta PAM OPA", "Send welcome mail"]);
+    assert!(saved.stages[0].needs.is_empty());
+    assert_eq!(saved.stages[1].needs, ["okta"]);
+
+    // A need from or to the blank add row is dropped too.
+    let mut form = draft_form(&b.get("/workflows/onboarding").await);
+    form.fields.push(("need".into(), "new:okta".into()));
+    form.fields.push(("need".into(), "okta:new".into()));
+    let before = store_snapshot(&b);
+    b.post(&form, 303, false).await;
+    assert_eq!(store_snapshot(&b), before);
+}
+
+#[tokio::test]
+async fn repeated_unknown_self_and_too_many_needs_are_422_and_write_nothing() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let base = draft_form(&b.get("/workflows/onboarding").await);
+    let before = store_snapshot(&b);
+    let bad: [(&str, Vec<&str>); 4] = [
+        ("repeated", vec!["slurm:okta", "slurm:okta"]),
+        ("unknown", vec!["slurm:nowhere"]),
+        ("itself", vec!["slurm:slurm"]),
+        ("expected", vec!["slurm"]),
+    ];
+    for (word, needs) in bad {
+        let page = Document::from(text(b.post(&with_needs(&base, &needs), 422, false).await).await);
+        assert!(
+            page.select("main [role=alert]").text().contains(word),
+            "{word}"
+        );
+        assert!(page.select("form[data-unsaved]").exists());
+        assert_eq!(store_snapshot(&b), before);
+    }
+
+    let many = noted_core::limits::MAX_STAGE_NEEDS;
+    let mut wide = base.clone();
+    let mut needs: Vec<String> = vec![];
+    for k in 1..=many + 1 {
+        wide.fields.push(("stage_id".into(), String::new()));
+        wide.fields.push(("stage_key".into(), format!("new-{k}")));
+        wide.fields.push(("stage_name".into(), format!("Step {k}")));
+        wide.fields
+            .push(("stage_description".into(), String::new()));
+        needs.push(format!("okta:new-{k}"));
+    }
+    let refs = |n: usize| needs[..n].iter().map(String::as_str).collect::<Vec<_>>();
+    let refused = Document::from(
+        text(
+            b.post(&with_needs(&wide, &refs(many + 1)), 422, false)
+                .await,
+        )
+        .await,
+    );
+    assert!(
+        refused
+            .select("main [role=alert]")
+            .text()
+            .contains("more than")
+    );
+    assert_eq!(
+        refused.select("input[name=need][checked]").length(),
+        many + 1
+    );
+    assert_eq!(store_snapshot(&b), before);
+    b.post(&with_needs(&wide, &refs(many)), 303, false).await;
+    let (saved, _) = installed(&b, "onboarding");
+    assert_eq!(saved.stages[0].needs.len(), many);
+}
+
+#[tokio::test]
+async fn a_post_without_needs_present_keeps_the_needs_and_with_it_a_row_without_need_has_none() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let full = draft_form(&b.get("/workflows/onboarding").await);
+    let mut v12 = full.clone();
+    v12.fields
+        .retain(|(name, _)| !["need", "needs_present", "stage_key"].contains(&name.as_str()));
+    v12.set("name", 0, "Edited as in v1.2");
+    b.post(&v12, 303, false).await;
+    let (saved, _) = installed(&b, "onboarding");
+    assert_eq!(saved.name, "Edited as in v1.2");
+    assert_eq!(saved.stages[1].needs, ["okta"]);
+    assert_eq!(saved.stages[2].needs, ["okta", "slurm"]);
+
+    let mut fresh = draft_form(&b.get("/workflows/onboarding").await);
+    fresh.fields.retain(|(name, _)| name != "need");
+    b.post(&fresh, 303, false).await;
+    let (saved, _) = installed(&b, "onboarding");
+    assert!(saved.stages.iter().all(|s| s.needs.is_empty()));
+}
+
+#[tokio::test]
+async fn the_three_row_buttons_are_forms_with_the_shown_hash_and_save_needs_is_gone() {
+    let b = Browser::new().await;
+    let (_, shown) = save_onboarding(&b, "onboarding");
+    let page = b.get("/workflows/onboarding").await;
+    assert!(!page.select("main").text().contains("Save needs"));
+    assert!(!page.select("[name=action][value=needs]").exists());
+    for row in 0..3 {
+        let owner = format!("stage-actions-{row}");
+        let form = page.select(&format!("form#{owner}"));
+        assert_eq!(
+            form.attr("action").as_deref(),
+            Some("/workflows/onboarding/stages")
+        );
+        assert_eq!(form.attr("method").as_deref(), Some("post"));
+        assert_eq!(form.select("input[name=csrf]").length(), 1);
+        for action in ["up", "down", "remove"] {
+            let button = page.select(&format!(
+                "form.workflow-editor button[form={owner}][name=action][value={action}]"
+            ));
+            assert!(button.exists(), "{owner} {action}");
+            assert_eq!(
+                button.is("[disabled]"),
+                (action == "up" && row == 0) || (action == "down" && row == 2)
+            );
+        }
+        assert_eq!(
+            stage_form(&page, row, "remove", &[])
+                .fields
+                .iter()
+                .find(|(k, _)| k == "hash")
+                .map(|(_, v)| v.as_str()),
+            Some(shown.to_string().as_str())
+        );
+    }
+    assert!(
+        page.select("form.workflow-editor a[data-cancel]:not([data-pop] *)")
+            .exists()
+    );
+
+    let remove = stage_form(&page, 0, "remove", &[]);
+    assert_eq!(
+        b.post(&remove, 303, false).await.headers()[header::LOCATION],
+        "/workflows/onboarding#stage-0"
+    );
+    let (saved, _) = installed(&b, "onboarding");
+    let names: Vec<_> = saved.stages.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Provision Slurm account", "Send welcome mail"]);
+    assert!(
+        saved
+            .stages
+            .iter()
+            .all(|s| !s.needs.contains(&"okta".to_owned()))
+    );
+    assert_eq!(saved.stages[1].needs, ["slurm"]);
+
+    let before = store_snapshot(&b);
+    let stale = Document::from(text(b.post(&remove, 409, false).await).await);
+    assert!(stale.select("form[data-unsaved]").exists());
+    assert_eq!(store_snapshot(&b), before);
+
+    let (_, shown) = installed(&b, "simple");
+    let only = stage_form(&b.get("/workflows/simple").await, 0, "remove", &[]);
+    assert_eq!(field_values(&only, "hash"), [shown.to_string()]);
+    let refused = b.post(&only, 422, false).await;
+    assert!(text(refused).await.contains("at least one stage"));
 }
