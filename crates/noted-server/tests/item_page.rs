@@ -1588,9 +1588,11 @@ async fn the_resources_panel_is_drawn_without_a_resource_and_a_card_has_one_row_
             let cancel = form.select("a[data-cancel]");
             assert_eq!(
                 cancel.attr("href").as_deref(),
-                Some(format!("/items/{BASIC_TODO}").as_str())
+                Some(format!("/items/{BASIC_TODO}?").as_str())
             );
             assert_eq!(form.select("[class~=button-row] > *").length(), 2);
+            let href = cancel.attr("href").unwrap().to_string();
+            assert!(b.get(&href).await.select("section#resources").exists());
         }
     }
     let note = page.select("#resource-j2v6ys .markdown");

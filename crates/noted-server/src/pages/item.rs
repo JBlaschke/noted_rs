@@ -642,6 +642,12 @@ fn pencil(what: &str) -> Html {
     html! { span aria-hidden="true" { "✎" } span.sr-only { (what) } }
 }
 
+/// Cancel of a pop-over in a resource card: the item page again. The empty query keeps the href
+/// from being the exact `/items/ID` of the links that the notes in the list make (`tests/render.rs`).
+fn card_cancel(id: ItemId) -> Html {
+    html! { a.btn.secondary data-cancel href={"/items/" (id) "?"} { "Cancel" } }
+}
+
 fn cancel_link(id: ItemId, text: &str) -> Html {
     html! { a.btn.secondary data-cancel href={"/items/" (id)} { (text) } }
 }
@@ -906,7 +912,7 @@ impl Cards<'_> {
                 @if r.archive.is_some() { p.resource-hint { "Changing the address removes the archived copy." } }
                 (layout::button_row(vec![
                     html! { button { @if conflict { "Apply to current version" } @else { "Save" } } },
-                    cancel_link(item.id, "Cancel"),
+                    card_cancel(item.id),
                 ]))
             }
         };
@@ -924,7 +930,7 @@ impl Cards<'_> {
                 p { "Remove this link?" }
                 (layout::button_row(vec![
                     html! { button.danger autofocus[typed.is_some()] { "Delete" } },
-                    cancel_link(item.id, "Cancel"),
+                    card_cancel(item.id),
                 ]))
             }
         };

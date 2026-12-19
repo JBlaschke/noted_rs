@@ -65,7 +65,3 @@
   .resource-empty { color: var(--muted); }
   .resource-add { margin-top: var(--s3); }
 }
-
-@media (max-width: 899px) {
-  .resource-kind { flex: none; margin-inline-end: var(--s2); }
-}
