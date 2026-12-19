@@ -1812,7 +1812,7 @@ these hold for every WP of this milestone:
   other declaration, dependency, `Cargo.toml` and `Cargo.lock` stays frozen, as does
   `js/core.js` and `window.noted`. WP-131 and WP-132 make the declarations; a later WP that
   finds one wrong stops and reports it.
-* **Resources and files** (D43 to D45; WP-145 to WP-148): **the one feature that lifts four of
+* **Resources and files** (D43 to D45; WP-135b, WP-145 to WP-148): **the one feature that lifts four of
   the rules above.** The owner asked (`docs/work/ui-feedback-1.md`, "Added later the same day:
   resources") for add, edit and delete of resources in both front ends and for a file (a PDF,
   slides) as a resource, and that the two front ends have the same features as a rule (D43,

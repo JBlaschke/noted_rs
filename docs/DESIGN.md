@@ -8154,7 +8154,7 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
   * every command and key that the README names exists (a test reads the README's code spans of
     the form `noted …` against the CLI's subcommands, and its key lists against
     `Keymap`), and "Upgrading from v1.1" is unchanged.
-* **Resources and files** (WP-145 to WP-148, D43 to D45; the files are named per case). The
+* **Resources and files** (WP-135b, WP-145 to WP-148, D43 to D45; the files are named per case). The
   fixtures do not change: `store-v12` has no blob and no file resource and stays as it is, and
   `store-basic` stays schema 1. **A test that needs a file resource makes it**: it copies
   `store-v12` (schema 2) or `store-basic` (schema 1; `attach_file` raises it), writes a file of
