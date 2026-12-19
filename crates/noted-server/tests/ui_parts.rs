@@ -1245,6 +1245,89 @@ function own(elsewhereDraft) {
   check('the close button is back after a script replaced the children', toast.childNodes.includes(close), toast.childNodes.length);
 }
 
+// Cancel after the field was edited undoes only the pop-over's own words (C131-1).
+{
+  const cancel = ui => ui.fire('click', ui.cancel);
+  const reopen = ui => { ui.pop.open = false; ui.fire('toggle', ui.pop); ui.pop.open = true; ui.fire('toggle', ui.pop); };
+  const offered = ['done', 'hpc', 'ops'];
+  {
+    const ui = opened('done', offered);
+    ui.tick('ops');
+    ui.field.value = 'done, ops extra';
+    cancel(ui);
+    check('C1: Cancel after typing in the field keeps the typed word, drops the ticked one, keeps the rest', ui.field.value === 'done, extra' && ui.ticked().join() === 'done' && ui.pop.open === false, [ui.field.value, ui.ticked(), ui.pop.open]);
+  }
+  {
+    const ui = opened('done', offered);
+    ui.tick('ops');
+    ui.field.value = 'done extra';
+    cancel(ui);
+    check('C1b: the word the pop-over added was deleted by hand: nothing to remove, the text is untouched', ui.field.value === 'done extra', ui.field.value);
+  }
+  {
+    const ui = opened('done, ops', offered);
+    ui.tick('ops', false);
+    ui.field.value = 'done ops';
+    cancel(ui);
+    check('C1b: the word the pop-over removed was typed back: it is not added twice', ui.field.value === 'done ops', ui.field.value);
+  }
+  {
+    const ui = opened('done', offered);
+    ui.tick('ops');
+    ui.field.value = 'done, ops hpc';
+    cancel(ui);
+    check('C1c: a word typed by hand that the list also offers stays (its box did not change)', ui.field.value === 'done, hpc' && ui.ticked().join() === 'done', [ui.field.value, ui.ticked()]);
+  }
+  {
+    const ui = opened('done', offered);
+    ui.tick('ops');
+    reopen(ui);
+    ui.tick('hpc');
+    ui.field.value = 'done, ops, hpc extra';
+    cancel(ui);
+    check('C1d: Esc, reopen, tick, type, Cancel: the snapshot is the reopen\'s (ops stays, hpc goes, extra stays)', ui.field.value === 'done, ops, extra' && ui.ticked().join() === 'done,ops', [ui.field.value, ui.ticked()]);
+  }
+  {
+    const ui = opened('done', offered);
+    ui.tick('ops');
+    reopen(ui);
+    ui.field.value = 'done, ops extra';
+    cancel(ui);
+    check('C1d: Esc, reopen, type only, Cancel: the pop-over changed nothing, so the typed text stays', ui.field.value === 'done, ops extra', ui.field.value);
+  }
+  {
+    const ui = opened('done', offered);
+    ui.tick('ops');
+    ui.field.value = 'done, ops extra';
+    ui.tick('hpc');
+    cancel(ui);
+    check('C1e: a tick after typing does not make the typed word the picker\'s', ui.field.value === 'done, extra', ui.field.value);
+  }
+  {
+    const ui = opened('done,  ops', offered);
+    ui.tick('hpc');
+    cancel(ui);
+    check('an untouched field is put back byte for byte, spacing included', ui.field.value === 'done,  ops' && ui.ticked().join() === 'done,ops', [ui.field.value, ui.ticked()]);
+  }
+  {
+    const ui = opened('weird done', offered, 'radio');
+    ui.tick('hpc');
+    ui.field.value = 'weird, hpc extra';
+    cancel(ui);
+    check('a single choice: Cancel after typing puts back the offered word and keeps the typed ones', ui.field.value === 'weird, extra, done' && ui.ticked().join() === 'done', [ui.field.value, ui.ticked()]);
+  }
+  {
+    const ui = into('a', ['a', 'b']);
+    const select = new Fake({tagName: 'SELECT', name: 'tags', value: 'a'});
+    ui.form.elements[0] = select;
+    const env = load(doc => { doc.all['[data-pop][open]'] = [ui.pop]; });
+    env.fire('toggle', ui.pop);
+    ticker(ui, env.fire)('b');
+    env.fire('click', ui.cancel);
+    check('a select field is put back to its value at open, as before', select.value === 'a', select.value);
+  }
+}
+
 if (failures.length) { console.log(failures.join('\n')); process.exit(1); }
 console.log('model ok');
 process.exit(0);
