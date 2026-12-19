@@ -196,6 +196,7 @@ fn same_stage(a: &Stage, b: &Stage) -> bool {
 fn same_resource(a: &Resource, b: &Resource) -> bool {
     a.id == b.id
         && a.url == b.url
+        && a.file == b.file
         && a.title == b.title
         && a.note == b.note
         && a.archive == b.archive
@@ -242,6 +243,9 @@ fn merge_resource(v: Versions<&Resource>, f: &mut Fields<'_>) -> Resource {
     Resource {
         id: v.remote.id.clone(),
         url: f.scalar("url", v.map(|r| &r.url)).clone(),
+        file: f.formatted("file", v.map(|r| r.file).with_absence(), |h| {
+            h.map(|h| format!("sha256:{h}"))
+        }),
         title: f.optional("title", v.map(|r| r.title.as_ref())).cloned(),
         note: f.text("note", v.map(|r| r.note.as_deref()), super::note_lines),
         archive: f.formatted("archive", v.map(|r| r.archive).with_absence(), |h| {

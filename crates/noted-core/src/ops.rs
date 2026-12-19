@@ -6,12 +6,14 @@
 //! changes nothing. The `Change` an op returns is the one of the item file.
 
 mod board;
+mod files;
 mod labels;
 mod schema;
 mod stages;
 mod workflow;
 
 pub use board::{board_init, move_card, set_columns};
+pub use files::{StoredFile, attach_file, clean_file_name, import_file, media_type_for, seal_file};
 pub use labels::{define_label, delete_label, rename_label, set_labels};
 pub use schema::{load_config, raise_schema};
 pub use stages::{edit_stages, set_resource_note};
@@ -1238,6 +1240,7 @@ pub fn add_resource(
         item.resources.push(Resource {
             id: resource_id.clone(),
             url: new.url,
+            file: None,
             title: new.title,
             note: new.note,
             archive: None,
@@ -1283,12 +1286,19 @@ pub fn edit_resource(
 // Applies the patch and reports whether the resource differs afterwards.
 fn patch_resource(item: &mut Item, resource: &str, patch: &ResourcePatch) -> Result<bool, OpError> {
     let i = resource_index(item, resource)?;
+    let is_file = item.resources[i].file.is_some();
+    if is_file && patch.url.is_some() {
+        return Err(invalid(
+            &format!("resources[{i}].url"),
+            "a file has no address",
+        ));
+    }
     let title = match &patch.title {
         None => None,
         Some(title) => {
             let title = title.as_deref().filter(|t| !t.trim().is_empty());
+            let key = format!("resources[{i}].title");
             if let Some(t) = title {
-                let key = format!("resources[{i}].title");
                 if t.contains(['\r', '\n']) {
                     return Err(invalid(&key, "expected one line"));
                 }
@@ -1296,6 +1306,8 @@ fn patch_resource(item: &mut Item, resource: &str, patch: &ResourcePatch) -> Res
                 if t.chars().count() > max {
                     return Err(invalid(&key, format!("expected at most {max} characters")));
                 }
+            } else if is_file {
+                return Err(invalid(&key, "a file needs a title"));
             }
             Some(title.map(str::to_owned))
         }
@@ -1359,6 +1371,12 @@ pub fn set_archive(
     change(store, id, expect, actor, |item| {
         let i = resource_index(item, resource)?;
         let r = &mut item.resources[i];
+        if r.file.is_some() {
+            return Err(invalid(
+                &format!("resources[{i}].archive"),
+                "a file has no archived copy",
+            ));
+        }
         let refreshed = r.archive != Some(*blob)
             || r.archived_at
                 .is_none_or(|at| at.as_second() != item.updated.as_second());

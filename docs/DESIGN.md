@@ -1354,8 +1354,10 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
   contains none and does not change, and no fixture tree is added (a test makes its store with
   `ops::attach_file`, §11). (b) **A v1.1 binary** that is started on a store that holds one
   refuses it at open: `Store::open` parses `noted.toml` first, and v1.1's `StoreConfig::parse`
-  refuses every `schema` but its own (`schema 2 is not supported, this noted reads schema 1`,
-  `StoreError::Schema`), as for any schema 2 content; nothing is read or written. Behind that
+  refuses every `schema` but its own; v1.1's `parse_config` turns that into `StoreError::Schema`,
+  which prints `the store has schema 2; this version of noted supports schema 1` (the text
+  `schema 2 is not supported, this noted reads schema 1` is the inner config error that it
+  replaces), as for any schema 2 content; nothing is read or written. Behind that
   gate: a v1.1 process that was started before the store was raised (the upgrade rule, Q10)
   meets the item with `file` and no `url`; v1.1's `read_resource` requires `url`, so the table
   is a `FormatError` and `Item::parse` fails for the **whole item**. The item is unreadable,
@@ -8250,10 +8252,13 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
       edit that names another hash) and the other changes the title: the result has the new `file`
       and the new title, once each; one side changes only `file` and the other removes the
       resource: the resource is kept with the new `file`; one side turns a link into a file
-      (`url` removed, `file` added) while the other edits that link's `url`: the merge is
-      unmergeable, the sync engine parks the local bytes as a conflict and both copies are kept
-      (`merge/item.rs` `unmergeable`); every merged result that is not a conflict passes
-      `Item::validate`.
+      (`url` removed, `file` added) while the other edits that link's `url`: when the local side
+      made the file, the remote side's `url` wins the scalar rule, the result would carry both
+      keys, and the merge is unmergeable, the sync engine parks the local bytes as a conflict and
+      both copies are kept (`merge/item.rs` `unmergeable`); when the remote side made the file,
+      the remote values are consistent, so the result is the remote resource (valid, no `url`)
+      with one conflict on `resources[id].url` that keeps the local address, and nothing is
+      unmergeable; every merged result that is not a conflict passes `Item::validate`.
     * *Sync* (`noted-sync/tests/files.rs`, the server of `noted-server` as a dev-dependency):
       **a file round-trips byte for byte through upload, sync and download**: store A imports a
       file of 3 MiB of non-text bytes and attaches it; A pushes; a second store B pulls; B's
@@ -8266,12 +8271,13 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
       succeeds; an item
       that a v1.2 server holds under a schema 1 `noted.toml` is refused.
     * *Old binary* (`noted-sync/tests/schema.rs`, `#[ignore = "requires NOTED_V11 …"]` like its
-      neighbours): the v1.1 binary on a store that holds a file resource refuses it at open (the
-      source says `schema 2 is not supported, this noted reads schema 1`) and no file of the store
-      has changed (a hash over every file before and after); a second step puts the same item
+      neighbours): the v1.1 binary on a store that holds a file resource refuses it at open (it prints
+      `the store has schema 2; this version of noted supports schema 1`, exit 1) and no file of the
+      store has changed (a hash over every file before and after); a second step puts the same item
       under a schema 1 `noted.toml` by hand (the state that a v1.1 process left running meets) and
       runs `noted show` and `noted doctor` on it: the item is unreadable because `url` is missing,
-      is never shown without its resource, and again no file has changed. The report says what both
+      is never shown without its resource, and again no document, blob or marker has changed (v1.1
+      rewrites only its own `.noted/index.json` and `.noted/changes.jsonl`). The report says what both
       steps printed; the source predicts them and the run confirms them or corrects §4.7(b). This
       case is the owner's check that a v1.1 process does not lose the reference.
   * **WP-135b** (`noted-server/tests/item_page.rs`, wave 3; links only, WP-135 adds no button

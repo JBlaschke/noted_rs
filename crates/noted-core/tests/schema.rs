@@ -455,3 +455,286 @@ fn existing_ops_first_raise_with_requested_change_and_exact_documents() {
         );
     }
 }
+
+// --- file resources (v1.3, D44; §4.2 "File resources", §4.7 "File resources") ---
+
+fn file_resource(blob: Hash) -> noted_core::Resource {
+    noted_core::Resource {
+        id: "f1le00".into(),
+        url: String::new(),
+        file: Some(blob),
+        title: Some("a file".into()),
+        note: None,
+        archive: None,
+        archived_at: None,
+        extra: Default::default(),
+    }
+}
+
+fn stored_file(s: &Store, name: &str, bytes: &[u8]) -> (TempDir, ops::StoredFile) {
+    let outside = tempfile::tempdir().unwrap();
+    let path = outside.path().join(name);
+    fs::write(&path, bytes).unwrap();
+    let file = ops::import_file(s, &path).unwrap();
+    (outside, file)
+}
+
+fn front_matter(bytes: &[u8]) -> String {
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let rest = text.strip_prefix("+++\n").unwrap();
+    rest.split_once("\n+++\n").unwrap().0.to_owned()
+}
+
+#[test]
+fn the_byte_classifier_finds_an_item_whose_only_schema_two_content_is_file() {
+    let (_dir, s) = basic();
+    let path = item_path();
+    let (mut item, _) = ops::load_item(&s, &path.item_id().unwrap()).unwrap();
+    assert!(!item.needs_schema_2());
+    assert_eq!(required_schema(&path, &item.to_bytes()), 1);
+
+    item.resources.push(file_resource(Hash::of(b"bytes")));
+    assert!(item.needs_schema_2());
+    let bytes = item.to_bytes();
+    let front = front_matter(&bytes);
+    for text in ["needs", "\"\"\"", "'''", "\\"] {
+        assert!(!front.contains(text), "{text} is in the front matter");
+    }
+    assert_eq!(required_schema(&path, &bytes), 2);
+
+    // The same item with a link in its place needs nothing.
+    let mut link = item.clone();
+    link.resources[item.resources.len() - 1] = noted_core::Resource {
+        url: "https://example.org/x".into(),
+        file: None,
+        ..file_resource(Hash::of(b"bytes"))
+    };
+    assert!(!link.needs_schema_2());
+    assert_eq!(required_schema(&path, &link.to_bytes()), 1);
+}
+
+#[test]
+fn the_word_file_alone_does_not_raise_an_item() {
+    let (_dir, s) = basic();
+    let path = item_path();
+    let (item, _) = ops::load_item(&s, &path.item_id().unwrap()).unwrap();
+    let mut cases = Vec::new();
+    let mut titled = item.clone();
+    titled.title = "my profile".into();
+    cases.push(("a title", titled.to_bytes()));
+    let mut body = item.clone();
+    body.body = "see the file = 1\n".into();
+    cases.push(("the body", body.to_bytes()));
+    let mut noted = item.clone();
+    noted.resources[0].note = Some("file = 'x'".into());
+    cases.push(("a note", noted.to_bytes()));
+    let mut top = String::from_utf8(item.to_bytes()).unwrap();
+    top = top.replacen("+++\n", "+++\nfile = \"x\"\n", 1);
+    cases.push(("an unknown top-level key", top.into_bytes()));
+    for (what, bytes) in cases {
+        let parsed = Item::parse(&bytes).unwrap();
+        assert!(!parsed.needs_schema_2(), "{what}");
+        assert_eq!(required_schema(&path, &bytes), 1, "{what}");
+    }
+}
+
+#[test]
+fn attach_file_raises_noted_toml_in_the_same_batch_as_the_item() {
+    let (_dir, s) = basic();
+    let id = item_path().item_id().unwrap();
+    let marker = DocPath::config();
+    let original = text(&s, &marker);
+    let (_outside, file) = stored_file(&s, "notes.txt", b"some notes");
+    let mut before = s.preview_snapshot().unwrap().docs;
+    let head = s.plan_head().unwrap();
+    let (_, hash) = ops::load_item(&s, &id).unwrap();
+
+    let (_, change) = ops::attach_file(&s, &id, &file, None, Expect::Hash(hash), ACTOR).unwrap();
+
+    assert_paths(&s, &mut before, &[marker.clone(), item_path()]);
+    assert_eq!(change.path, item_path());
+    assert_eq!(
+        text(&s, &marker),
+        original.replace("schema = 1", "schema = 2")
+    );
+    let changed: Vec<_> = s
+        .changes_since(head, 10)
+        .unwrap()
+        .changes
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    assert_eq!(
+        changed.iter().collect::<std::collections::BTreeSet<_>>(),
+        [&marker, &item_path()].into_iter().collect()
+    );
+    assert!(s.inconsistent_docs().unwrap().is_empty());
+}
+
+#[test]
+fn attach_file_on_a_schema_two_store_writes_the_item_alone() {
+    let dir = copy_fixture("store-v12");
+    let s = Store::open(dir.path()).unwrap();
+    let id: ItemId = "01M8RQKSEG0000000000000002".parse().unwrap();
+    let marker = DocPath::config();
+    let original = text(&s, &marker);
+    let (_outside, file) = stored_file(&s, "notes.txt", b"some notes");
+    let mut before = s.preview_snapshot().unwrap().docs;
+    let (_, hash) = ops::load_item(&s, &id).unwrap();
+
+    ops::attach_file(&s, &id, &file, None, Expect::Hash(hash), ACTOR).unwrap();
+
+    assert_paths(&s, &mut before, &[DocPath::item(&id)]);
+    assert_eq!(text(&s, &marker), original);
+}
+
+#[test]
+fn a_file_item_under_a_schema_one_noted_toml_is_refused_by_every_install() {
+    for api in ["write", "batch", "pull"] {
+        let (_dir, s) = basic();
+        let path = item_path();
+        let marker = DocPath::config();
+        let original = text(&s, &marker);
+        let (mut item, _) = ops::load_item(&s, &path.item_id().unwrap()).unwrap();
+        item.resources.push(file_resource(Hash::of(b"bytes")));
+        let bytes = item.to_bytes();
+        if api == "pull" {
+            fs::create_dir_all(s.pull_stage().parent().unwrap()).unwrap();
+            fs::write(s.pull_stage(), &bytes).unwrap();
+            fs::write(s.pull_receipt(), b"prior").unwrap();
+        }
+        let snapshot = files(s.dir());
+        let error = match api {
+            "write" => s.write(&path, &bytes, Expect::Any, ACTOR).unwrap_err(),
+            "batch" => s
+                .apply_batch(
+                    None,
+                    &[
+                        write(&s, &DocPath::events(&ItemId::generate()), b"pending"),
+                        write(&s, &path, &bytes),
+                    ],
+                    ACTOR,
+                )
+                .unwrap_err(),
+            _ => s
+                .install_pull(&path, Some(Hash::of(&bytes)), Expect::Any, ACTOR)
+                .unwrap_err(),
+        };
+        assert!(
+            matches!(&error, StoreError::NeedsSchema { path: p } if *p == path),
+            "{api}: {error}"
+        );
+        assert_eq!(files(s.dir()), snapshot, "{api}: a refusal wrote files");
+
+        // Once the marker is schema 2 the same bytes are installed.
+        s.write(
+            &marker,
+            original.replace("schema = 1", "schema = 2").as_bytes(),
+            Expect::Any,
+            ACTOR,
+        )
+        .unwrap();
+        match api {
+            "write" => {
+                s.write(&path, &bytes, Expect::Any, ACTOR).unwrap();
+            }
+            "batch" => {
+                s.apply_batch(None, &[write(&s, &path, &bytes)], ACTOR)
+                    .unwrap();
+            }
+            _ => {
+                fs::write(s.pull_stage(), &bytes).unwrap();
+                s.install_pull(&path, Some(Hash::of(&bytes)), Expect::Any, ACTOR)
+                    .unwrap();
+            }
+        }
+        assert_eq!(s.read(&path).unwrap().unwrap().0, bytes);
+        // A hand edit that puts the marker back leaves the item as an inconsistent document.
+        hand(&s, &marker, &original);
+        assert_eq!(
+            s.inconsistent_docs().unwrap(),
+            [(path, Hash::of(&bytes))],
+            "{api}"
+        );
+    }
+}
+
+#[test]
+fn the_documents_of_store_v12_have_the_bytes_they_had_and_no_file_resource() {
+    // SHA-256 of every file of the fixture as WP-146 found it (the commit before this one).
+    let pinned = [
+        (
+            "items/01M8RQKRF80000000000000001.md",
+            "6b879a3cdbd0e5909313f1f90bf6a3db87dd1219123278f95465b403276c1c8f",
+        ),
+        (
+            "items/01M8RQKSEG0000000000000002.events.jsonl",
+            "1a89ebba78b2d2a0240adfb234f0290435bd44cdf6fd55ae8e654c4f42c5512b",
+        ),
+        (
+            "items/01M8RQKSEG0000000000000002.md",
+            "3529949219aec88077ae5758e40e22967e74234338c5536ecfcc4f28a866b06a",
+        ),
+        (
+            "items/01M8RQKTDR0000000000000003.md",
+            "17efaf8b5d2568f2739fb733c55c8d3f7487f7c2f3f8f79e9430cedf1f0ca078",
+        ),
+        (
+            "items/01M8RQKVD00000000000000004.events.jsonl",
+            "842e8d3f78e8dbaed0875ff92f3ca08549d44ee1e60993de517f10358290625d",
+        ),
+        (
+            "items/01M8RQKVD00000000000000004.md",
+            "5a05190e81214c22f2d6fc9f548766bf721c6be81a7f5829fb2d63d6b0f6b94e",
+        ),
+        (
+            "items/01M8RQKWC80000000000000005.md",
+            "d8c2ac74adf64107d9ed131370de708dac04b02d05d5463c277ebe84f258c404",
+        ),
+        (
+            "items/01M8RQKXBG0000000000000006.md",
+            "01c2b98ffd8764c89421d85ada3595236c353f0030c39c30289c5d0d7ad1a8b4",
+        ),
+        (
+            "items/01M8RQKYAR0000000000000007.md",
+            "0a094204324442744ff502dd55bad44834cd7d04eb35c72468e4a92bedc7f81b",
+        ),
+        (
+            "items/01M8RQKZA00000000000000008.md",
+            "574e10c56964fa3e55b2c66b679748a014965a3cffcc2b5c4f8ef730700cda49",
+        ),
+        (
+            "items/01M8RQM0980000000000000009.md",
+            "4ee4ecb60e5660442a241bd2be59a0f3c42bb6632134d568c8cac2e03a63c19c",
+        ),
+        (
+            "noted.toml",
+            "316d7801077baa81490cbb354ba93c46cdbfeb0c0bf881896260d26b316ebc6d",
+        ),
+        (
+            "workflows/onboarding.toml",
+            "2d25fefa38c10a40a4963f8557f6954321faffe3bf4b003ece1e0d4e9a949501",
+        ),
+        (
+            "workflows/simple.toml",
+            "453a5e72a2ca1dba8139353ee96dc99f43ad476b231c65b9644d881fc2dc1d89",
+        ),
+    ];
+    let dir = copy_fixture("store-v12");
+    let s = Store::open(dir.path()).unwrap();
+    let docs = s.list().unwrap();
+    assert_eq!(docs.len(), pinned.len());
+    for (relative, want) in pinned {
+        let bytes = fs::read(dir.path().join(relative)).unwrap();
+        assert_eq!(Hash::of(&bytes).to_string(), want, "{relative}");
+    }
+    for (path, hash) in docs {
+        let bytes = s.read(&path).unwrap().unwrap().0;
+        assert_eq!(Hash::of(&bytes), hash);
+        if path.kind() == noted_core::DocKind::Item {
+            let item = Item::parse(&bytes).unwrap();
+            assert!(item.resources.iter().all(|r| r.file.is_none()), "{path}");
+            assert_eq!(item.to_bytes(), bytes, "{path} is canonical");
+        }
+    }
+}

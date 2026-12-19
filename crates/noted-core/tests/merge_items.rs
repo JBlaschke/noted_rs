@@ -1219,3 +1219,439 @@ fn concurrent_creations_of_different_kinds_keep_the_winning_kind_and_table() {
         );
     }
 }
+
+// --- file resources (v1.3, D44; §7.3 "Item") ---
+
+const H1: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const H2: &str = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const H3: &str = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+const FILE_TAIL: &str = "url = 'https://example.org/b'\n+++";
+
+fn file_entry(id: &str, hash: &str, title: &str) -> String {
+    format!("[[resources]]\nid = '{id}'\nfile = '{hash}'\ntitle = '{title}'\n")
+}
+
+// BASE with a third resource, a file, after the two links.
+fn file_base() -> String {
+    let tail = format!(
+        "url = 'https://example.org/b'\n{}+++",
+        file_entry("resfil", H1, "slides.pdf")
+    );
+    edit(&[(FILE_TAIL, &tail)])
+}
+
+fn without_resource(text: &str, id: &str) -> String {
+    let entry = text
+        .split("[[resources]]\n")
+        .find(|part| part.starts_with(&format!("id = '{id}'")))
+        .unwrap();
+    let cut = entry.split_once("+++").map_or(entry, |(head, _)| head);
+    text.replacen(&format!("[[resources]]\n{cut}"), "", 1)
+}
+
+fn with_entry(text: &str, entry: &str) -> String {
+    assert_eq!(text.matches("\n+++\n\nfirst").count(), 1);
+    text.replacen("+++\n\nfirst", &format!("{entry}+++\n\nfirst"), 1)
+}
+
+fn retitled(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(text.matches(from).count(), 1, "{from}");
+    text.replace(from, to)
+}
+
+fn conflict_free(
+    name: &str,
+    base: &str,
+    local: &str,
+    remote: &str,
+    expected: &str,
+    texts: &[Texts<'_>],
+) {
+    assert_item(
+        name,
+        Some(base.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+        Item::parse(expected.as_bytes()).unwrap(),
+        texts,
+    );
+}
+
+// One side equals the base or both sides are equal: `merge3` returns the bytes of a side as they
+// are (§7.3 shortcuts), so the result is that side's text, not the canonical writing.
+fn shortcut(name: &str, base: &str, local: &str, remote: &str, expected: &str) {
+    assert_eq!(
+        merge3(
+            DocKind::Item,
+            Some(base.as_bytes()),
+            local.as_bytes(),
+            remote.as_bytes()
+        ),
+        noted_core::Merged {
+            bytes: expected.as_bytes().to_vec(),
+            conflicts: Vec::new(),
+        },
+        "{name}"
+    );
+    assert!(
+        Item::parse(expected.as_bytes())
+            .unwrap()
+            .validate()
+            .is_empty()
+    );
+}
+
+fn resource_ids(bytes: &[u8]) -> Vec<String> {
+    Item::parse(bytes)
+        .unwrap()
+        .resources
+        .iter()
+        .map(|r| r.id.clone())
+        .collect()
+}
+
+#[test]
+fn two_devices_that_attach_different_files_keep_both_resources_remote_first() {
+    let base = file_base();
+    let local = with_entry(&base, &file_entry("resloc", H2, "mine.pdf"));
+    let remote = with_entry(&base, &file_entry("resrem", H3, "theirs.pdf"));
+    let expected = with_entry(&remote, &file_entry("resloc", H2, "mine.pdf"));
+    conflict_free("two attaches", &base, &local, &remote, &expected, &[]);
+    let merged = merge3(
+        DocKind::Item,
+        Some(base.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+    );
+    assert_eq!(
+        resource_ids(&merged.bytes),
+        ["res001", "res002", "resfil", "resrem", "resloc"]
+    );
+    // The other way round: the sides swap, and so does the order of the new entries.
+    let merged = merge3(
+        DocKind::Item,
+        Some(base.as_bytes()),
+        remote.as_bytes(),
+        local.as_bytes(),
+    );
+    assert_eq!(
+        resource_ids(&merged.bytes),
+        ["res001", "res002", "resfil", "resloc", "resrem"]
+    );
+    assert!(merged.conflicts.is_empty());
+
+    // The same file attached under one id on both sides is one resource.
+    let same = with_entry(&base, &file_entry("resnew", H2, "same.pdf"));
+    let merged = merge3(
+        DocKind::Item,
+        Some(base.as_bytes()),
+        same.as_bytes(),
+        same.as_bytes(),
+    );
+    assert_eq!(resource_ids(&merged.bytes).len(), 4);
+}
+
+#[test]
+fn both_devices_that_retitle_one_file_resource_follow_the_scalar_rule() {
+    let base = file_base();
+    let local = retitled(&base, "title = 'slides.pdf'", "title = 'Kickoff'");
+    let remote = retitled(&base, "title = 'slides.pdf'", "title = 'Review'");
+    conflict_free(
+        "title on both sides",
+        &base,
+        &local,
+        &remote,
+        &remote,
+        &[("resources[resfil].title", Some("Kickoff"), Some("Review"))],
+    );
+    // The same new title on both sides is no conflict.
+    shortcut("same title", &base, &local, &local, &local);
+    // One side retitles, the other leaves the title: the change is taken, in both directions.
+    shortcut("local retitles", &base, &local, &base, &local);
+    shortcut("remote retitles", &base, &base, &local, &local);
+}
+
+#[test]
+fn removing_a_file_resource_against_a_new_title_keeps_the_resource_with_the_title() {
+    let base = file_base();
+    let removed = without_resource(&base, "resfil");
+    assert_eq!(resource_ids(removed.as_bytes()), ["res001", "res002"]);
+    let retitled = retitled(&base, "title = 'slides.pdf'", "title = 'Kickoff'");
+    conflict_free("local removes", &base, &removed, &retitled, &retitled, &[]);
+    conflict_free("remote removes", &base, &retitled, &removed, &retitled, &[]);
+    // Removed on one side and untouched on the other: removed.
+    shortcut("remove alone", &base, &removed, &base, &removed);
+    shortcut("remove alone, other way", &base, &base, &removed, &removed);
+}
+
+#[test]
+fn a_new_file_and_a_new_title_are_each_taken_once() {
+    let base = file_base();
+    let new_file = retitled(&base, H1, H2);
+    let new_title = retitled(&base, "title = 'slides.pdf'", "title = 'Kickoff'");
+    let both = retitled(&new_file, "title = 'slides.pdf'", "title = 'Kickoff'");
+    for (name, local, remote) in [
+        ("file local, title remote", &new_file, &new_title),
+        ("title local, file remote", &new_title, &new_file),
+    ] {
+        conflict_free(name, &base, local, remote, &both, &[]);
+        let merged = merge3(
+            DocKind::Item,
+            Some(base.as_bytes()),
+            local.as_bytes(),
+            remote.as_bytes(),
+        );
+        let text = String::from_utf8(merged.bytes).unwrap();
+        assert_eq!(text.matches(H2).count(), 1, "{name}");
+        assert_eq!(text.matches(H1).count(), 0, "{name}");
+        assert_eq!(text.matches("title = \"Kickoff\"").count(), 1, "{name}");
+        assert_eq!(text.matches("id = \"resfil\"").count(), 1, "{name}");
+        assert_eq!(text.matches("file =").count(), 1, "{name}");
+    }
+}
+
+#[test]
+fn a_new_file_against_the_removal_of_the_resource_keeps_the_resource_with_the_new_file() {
+    let base = file_base();
+    let new_file = retitled(&base, H1, H2);
+    let removed = without_resource(&base, "resfil");
+    conflict_free("local removes", &base, &removed, &new_file, &new_file, &[]);
+    conflict_free("remote removes", &base, &new_file, &removed, &new_file, &[]);
+}
+
+#[test]
+fn two_new_hashes_for_one_file_resource_take_the_remote_one_and_name_the_key() {
+    let base = file_base();
+    let local = retitled(&base, H1, H2);
+    let remote = retitled(&base, H1, H3);
+    conflict_free(
+        "file on both sides",
+        &base,
+        &local,
+        &remote,
+        &remote,
+        &[("resources[resfil].file", Some(H2), Some(H3))],
+    );
+}
+
+fn unmergeable(name: &str, base: &str, local: &str, remote: &str) {
+    let merged = merge3(
+        DocKind::Item,
+        Some(base.as_bytes()),
+        local.as_bytes(),
+        remote.as_bytes(),
+    );
+    assert_eq!(
+        merged,
+        merge3(
+            DocKind::Item,
+            Some(base.as_bytes()),
+            local.as_bytes(),
+            remote.as_bytes()
+        ),
+        "{name}: repeat"
+    );
+    assert_eq!(merged.bytes, remote.as_bytes(), "{name}: the remote bytes");
+    assert_eq!(
+        merged.conflicts,
+        [Conflict {
+            key: "*".into(),
+            local: Some(local.into()),
+            remote: Some(remote.into()),
+        }],
+        "{name}: one conflict that parks the whole local file"
+    );
+    assert!(
+        Item::parse(&merged.bytes).unwrap().validate().is_empty(),
+        "{name}: the kept bytes are valid"
+    );
+}
+
+#[test]
+fn a_link_that_becomes_a_file_against_an_edit_of_its_url_is_unmergeable() {
+    let as_file = edit(&[(
+        "id = 'res001'\nurl = 'https://example.org/a'\n",
+        &format!("id = 'res001'\nfile = '{H2}'\n"),
+    )]);
+    let new_url = edit(&[(
+        "url = 'https://example.org/a'",
+        "url = 'https://example.org/a2'",
+    )]);
+    assert!(
+        Item::parse(as_file.as_bytes())
+            .unwrap()
+            .validate()
+            .is_empty()
+    );
+    // The local side is the file: the url of the remote side is the one that wins (the scalar
+    // rule), `file` is the local side's, and the result would carry both keys.
+    unmergeable("local is the file", BASE, &as_file, &new_url);
+
+    // A file turned into a link while the other side names another hash: the result would
+    // carry both keys, too.
+    let base = file_base();
+    let to_link = retitled(
+        &base,
+        &format!("file = '{H1}'"),
+        "url = 'https://example.org/c'",
+    );
+    let new_hash = retitled(&base, H1, H2);
+    unmergeable("file to link", &base, &to_link, &new_hash);
+}
+
+#[test]
+fn when_the_remote_side_changed_the_kind_the_scalar_rule_gives_a_valid_resource_and_a_conflict() {
+    // The remote values win on a conflict. With the kind change on the remote side they are
+    // consistent, so the result is the remote resource, the local edit is a conflict that parks
+    // the local file, and nothing is unmergeable.
+    let as_file = edit(&[(
+        "id = 'res001'\nurl = 'https://example.org/a'\n",
+        &format!("id = 'res001'\nfile = '{H2}'\n"),
+    )]);
+    let new_url = edit(&[(
+        "url = 'https://example.org/a'",
+        "url = 'https://example.org/a2'",
+    )]);
+    let merged = merge3(
+        DocKind::Item,
+        Some(BASE.as_bytes()),
+        new_url.as_bytes(),
+        as_file.as_bytes(),
+    );
+    assert_eq!(
+        merged.conflicts,
+        [Conflict {
+            key: "resources[res001].url".into(),
+            local: Some("https://example.org/a2".into()),
+            remote: Some(String::new()),
+        }]
+    );
+    let item = Item::parse(&merged.bytes).unwrap();
+    assert_eq!(item.validate(), []);
+    assert_eq!(item.resources[0].url, "");
+    assert_eq!(
+        item.resources[0].file,
+        Some(H2.strip_prefix("sha256:").unwrap().parse().unwrap())
+    );
+
+    let base = file_base();
+    let to_link = retitled(
+        &base,
+        &format!("file = '{H1}'"),
+        "url = 'https://example.org/c'",
+    );
+    let new_hash = retitled(&base, H1, H2);
+    let merged = merge3(
+        DocKind::Item,
+        Some(base.as_bytes()),
+        new_hash.as_bytes(),
+        to_link.as_bytes(),
+    );
+    assert_eq!(
+        merged.conflicts,
+        [Conflict {
+            key: "resources[resfil].file".into(),
+            local: Some(H2.into()),
+            remote: None,
+        }]
+    );
+    let item = Item::parse(&merged.bytes).unwrap();
+    assert_eq!(item.validate(), []);
+    assert_eq!(item.resources[2].url, "https://example.org/c");
+    assert_eq!(item.resources[2].file, None);
+}
+
+#[test]
+fn a_link_that_becomes_a_file_while_the_other_side_leaves_it_merges_without_a_conflict() {
+    let as_file = edit(&[(
+        "id = 'res001'\nurl = 'https://example.org/a'\n",
+        &format!("id = 'res001'\nfile = '{H2}'\n"),
+    )]);
+    shortcut("local converts", BASE, &as_file, BASE, &as_file);
+    shortcut("remote converts", BASE, BASE, &as_file, &as_file);
+    // A change of another key of that resource and the conversion merge: the kind is the
+    // converting side's, and the title is the other side's.
+    let retitled = edit(&[("title = 'link'", "title = 'renamed'")]);
+    let expected = as_file.replace("title = 'link'", "title = 'renamed'");
+    conflict_free(
+        "convert and retitle",
+        BASE,
+        &as_file,
+        &retitled,
+        &expected,
+        &[],
+    );
+    conflict_free(
+        "retitle and convert",
+        BASE,
+        &retitled,
+        &as_file,
+        &expected,
+        &[],
+    );
+}
+
+fn variant(n: usize) -> Option<String> {
+    let entry = match n {
+        0 => return None,
+        1 => "url = 'https://example.org/1'\n".to_owned(),
+        2 => "url = 'https://example.org/1'\ntitle = 't'\n".to_owned(),
+        3 => format!("file = '{H1}'\n"),
+        4 => format!("file = '{H1}'\ntitle = 'a'\n"),
+        5 => format!("file = '{H2}'\ntitle = 'a'\n"),
+        6 => format!("file = '{H2}'\ntitle = 'b'\n"),
+        _ => "url = 'https://example.org/2'\nnote = 'n'\n".to_owned(),
+    };
+    Some(format!("[[resources]]\nid = 'resvar'\n{entry}"))
+}
+
+#[test]
+fn every_merged_resource_of_link_and_file_variants_is_valid_or_the_unmergeable_pair() {
+    let doc = |n: usize| match variant(n) {
+        Some(entry) => with_entry(BASE, &entry),
+        None => BASE.to_owned(),
+    };
+    let mut unmergeable_cases = 0;
+    let mut merged_cases = 0;
+    for b in 0..8 {
+        for l in 0..8 {
+            for r in 0..8 {
+                let (base, local, remote) = (doc(b), doc(l), doc(r));
+                let merged = merge3(
+                    DocKind::Item,
+                    Some(base.as_bytes()),
+                    local.as_bytes(),
+                    remote.as_bytes(),
+                );
+                let name = format!("base {b}, local {l}, remote {r}");
+                let parsed = Item::parse(&merged.bytes)
+                    .unwrap_or_else(|e| panic!("{name}: the result does not parse: {e}"));
+                assert_eq!(parsed.validate(), [], "{name}");
+                for resource in &parsed.resources {
+                    assert!(
+                        resource.url.is_empty() != resource.file.is_none(),
+                        "{name}: exactly one of url and file"
+                    );
+                }
+                if merged.conflicts.iter().any(|c| c.key == "*") {
+                    unmergeable_cases += 1;
+                    assert_eq!(merged.bytes, remote.as_bytes(), "{name}");
+                    assert_eq!(merged.conflicts.len(), 1, "{name}");
+                } else {
+                    merged_cases += 1;
+                    let canonical = parsed.to_bytes();
+                    let raw_shortcut = local == remote || base == remote || base == local;
+                    if !raw_shortcut {
+                        assert_eq!(merged.bytes, canonical, "{name}: canonical bytes");
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        unmergeable_cases > 0,
+        "the loop reaches the unmergeable case"
+    );
+    assert!(merged_cases > unmergeable_cases);
+}

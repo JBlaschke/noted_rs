@@ -55,13 +55,15 @@ pub struct Item {
     pub body: String,
 }
 
-/// One `[[resources]]` entry: an external link and, optionally, its archived copy.
+/// One `[[resources]]` entry: an external link and, optionally, its archived copy, or a file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resource {
     /// Short id (6 characters of `[a-z0-9]`), unique in the item.
     pub id: String,
-    /// Absolute `http` or `https` URL.
+    /// Absolute `http` or `https` URL; empty for a file.
     pub url: String,
+    /// The blob of a file resource, written as `sha256:<64 hex>`; `None` for a link.
+    pub file: Option<Hash>,
     /// Optional title.
     pub title: Option<String>,
     /// Optional Markdown note.
@@ -129,7 +131,10 @@ impl Item {
             .iter()
             .flat_map(|t| &t.stages)
             .any(|s| !s.needs.is_empty() || multiline(&s.note))
-            || self.resources.iter().any(|r| multiline(&r.note))
+            || self
+                .resources
+                .iter()
+                .any(|r| r.file.is_some() || multiline(&r.note))
     }
 
     /// Reads an item file. Tolerant (D21): fails only when the file cannot be understood at
@@ -291,12 +296,36 @@ impl Item {
         for (i, r) in self.resources.iter().enumerate() {
             let path = format!("resources[{i}]");
             check_id(&mut problems, &path, &r.id, &mut ids);
-            if !is_http_url(&r.url) {
-                report(
-                    &mut problems,
-                    &format!("{path}.url"),
-                    "expected an absolute HTTP or HTTPS URL",
-                );
+            if r.file.is_none() {
+                if !is_http_url(&r.url) {
+                    report(
+                        &mut problems,
+                        &format!("{path}.url"),
+                        "expected an absolute HTTP or HTTPS URL",
+                    );
+                }
+            } else {
+                if !r.url.is_empty() {
+                    report(
+                        &mut problems,
+                        &format!("{path}.file"),
+                        "a resource is a link or a file",
+                    );
+                }
+                if r.archive.is_some() {
+                    report(
+                        &mut problems,
+                        &format!("{path}.archive"),
+                        "a file has no archived copy",
+                    );
+                }
+                if r.archived_at.is_some() {
+                    report(
+                        &mut problems,
+                        &format!("{path}.archived_at"),
+                        "a file has no archived copy",
+                    );
+                }
             }
             if let Some(time) = r.archived_at {
                 check_time(&mut problems, &format!("{path}.archived_at"), time);
@@ -380,7 +409,13 @@ impl Front {
     fn resource(&mut self, resource: &Resource) {
         self.header("resources", true);
         self.string("id", &resource.id);
-        self.string("url", &resource.url);
+        // Both keys of an invalid resource are written, so that nothing is dropped silently.
+        if resource.file.is_none() || !resource.url.is_empty() {
+            self.string("url", &resource.url);
+        }
+        if let Some(hash) = resource.file {
+            self.string("file", &format!("sha256:{hash}"));
+        }
         self.optional("title", &resource.title);
         self.optional("note", &resource.note);
         if let Some(hash) = resource.archive {
@@ -682,23 +717,35 @@ fn read_stage(mut fields: Fields) -> Result<Stage, FormatError> {
     })
 }
 
-fn read_resource(mut fields: Fields) -> Result<Resource, FormatError> {
-    let archive = fields
-        .optional::<String>("archive")?
+fn read_hash(fields: &mut Fields, key: &str) -> Result<Option<Hash>, FormatError> {
+    fields
+        .optional::<String>(key)?
         .map(|s| {
             s.strip_prefix("sha256:")
                 .and_then(|hex| hex.parse().ok())
                 .ok_or_else(|| {
                     field(
-                        &format!("{}archive", fields.prefix),
+                        &format!("{}{key}", fields.prefix),
                         "expected sha256: followed by a SHA-256 hash",
                     )
                 })
         })
-        .transpose()?;
+        .transpose()
+}
+
+fn read_resource(mut fields: Fields) -> Result<Resource, FormatError> {
+    let archive = read_hash(&mut fields, "archive")?;
+    let file = read_hash(&mut fields, "file")?;
+    let id = fields.required("id")?;
+    let url = match fields.optional::<String>("url")? {
+        Some(url) => url,
+        None if file.is_some() => String::new(),
+        None => return Err(missing(&format!("{}url", fields.prefix))),
+    };
     Ok(Resource {
-        id: fields.required("id")?,
-        url: fields.required("url")?,
+        id,
+        url,
+        file,
         title: fields.optional("title")?,
         note: fields.optional("note")?,
         archive,
@@ -1099,7 +1146,7 @@ more = {"odd.key" = []}
             item.extra.insert("x".into(), Value::String(extra));
             if let Some(hash) = archived {
                 item.resources.push(Resource {
-                    id: "res001".into(), url: "https://example.org/path".into(),
+                    id: "res001".into(), url: "https://example.org/path".into(), file: None,
                     title: Some(item.title.clone()), note: text.clone(), archive: Some(Hash::from_bytes(hash)),
                     archived_at: Some(item.created), extra: item.extra.clone(),
                 });

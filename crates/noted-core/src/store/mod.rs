@@ -867,7 +867,7 @@ pub fn required_schema(path: &DocPath, bytes: &[u8]) -> u32 {
                 .ok()
                 .and_then(|s| crate::frontmatter::split(s).ok())
                 .is_some_and(|(front, _)| {
-                    ["needs", "\"\"\"", "'''", "\\"]
+                    ["needs", "file", "\"\"\"", "'''", "\\"]
                         .iter()
                         .any(|s| front.contains(s))
                 })

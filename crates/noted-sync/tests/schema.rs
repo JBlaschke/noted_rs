@@ -8,7 +8,7 @@ use std::thread;
 
 use noted_core::graph::{Diagnostic, diagnose};
 use noted_core::ops::{self, StagesEdit};
-use noted_core::{DocPath, Expect, Hash, ItemId, Store, StoreError};
+use noted_core::{DocPath, Expect, Hash, Index, ItemId, Kind, Store, StoreError};
 use noted_server::{RunningServer, ServeConfig};
 use noted_sync::{
     BlobPolicy, HttpRemote, Remote, SyncError, SyncOptions, clone_store, conflicts, read_conflict,
@@ -573,4 +573,137 @@ fn version_matrix() {
     assert!(old.is_absolute());
     old_client_new_server(&old);
     new_client_old_server(&old);
+}
+
+struct OldRun {
+    code: Option<i32>,
+    out: String,
+    err: String,
+}
+
+fn run_old_capture(binary: &Path, root: &Path, store: &Path, args: &[&str]) -> OldRun {
+    let result = cli(binary, root)
+        .arg("--store")
+        .arg(store)
+        .args(args)
+        .output()
+        .unwrap();
+    let run = OldRun {
+        code: result.status.code(),
+        out: String::from_utf8_lossy(&result.stdout).into_owned(),
+        err: String::from_utf8_lossy(&result.stderr).into_owned(),
+    };
+    eprintln!(
+        "v1.1 {args:?}: exit {:?}\n  stdout: {:?}\n  stderr: {:?}",
+        run.code, run.out, run.err
+    );
+    run
+}
+
+/// Set NOTED_V11 to the absolute path of `noted` built from commit 8816edc.
+/// `cargo test --locked -p noted-sync --test schema v11_meets_a_file_resource -- --ignored --exact`
+#[test]
+#[ignore = "requires NOTED_V11, the v1.1 executable built from 8816edc"]
+fn v11_meets_a_file_resource() {
+    let old = PathBuf::from(
+        std::env::var_os("NOTED_V11").expect("set NOTED_V11 to the binary built from 8816edc"),
+    );
+    assert!(old.is_absolute());
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let dir = root.path().join("store");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/store-basic"),
+        &dir,
+    );
+    let store = Store::open(&dir).unwrap();
+    let (id, _) = ops::create_item(
+        &store,
+        &Index::build(&store).unwrap(),
+        ops::NewItem {
+            kind: Kind::Note,
+            title: "Report".into(),
+            ..Default::default()
+        },
+        "test",
+    )
+    .unwrap();
+    let source = root.path().join("report.bin");
+    fs::write(&source, [0u8, 1, 2, 3, 255, 254, 253]).unwrap();
+    let file = ops::import_file(&store, &source).unwrap();
+    let (_, hash) = ops::load_item(&store, &id).unwrap();
+    ops::attach_file(&store, &id, &file, None, Expect::Hash(hash), "test").unwrap();
+    assert_eq!(store.config().unwrap().schema, 2);
+    let item_doc = DocPath::item(&id);
+    let item_bytes = fs::read(dir.join(item_doc.as_str())).unwrap();
+    let id = id.to_string();
+
+    // Step 1: the store is schema 2, so v1.1 refuses it at open and nothing changes.
+    let refusal = "noted: error: the store has schema 2; this version of noted supports schema 1\n";
+    let before = files(&dir);
+    for args in [
+        vec!["status"],
+        vec!["show", &id],
+        vec!["ls"],
+        vec!["doctor"],
+    ] {
+        let run = run_old_capture(&old, &home, &dir, &args);
+        assert_eq!(run.code, Some(1), "{args:?}");
+        assert_eq!(run.err, refusal, "{args:?}");
+        assert!(run.out.is_empty(), "{args:?}: {}", run.out);
+        assert_eq!(files(&dir), before, "{args:?} changed a file");
+    }
+
+    // Step 2: the same item under a schema 1 `noted.toml` that was written by hand. v1.1
+    // writes only its own caches under `.noted/`: no document, blob or marker changes.
+    let hand = root.path().join("by-hand");
+    copy_tree(&dir, &hand);
+    fs::write(
+        hand.join("noted.toml"),
+        include_bytes!("../../../tests/fixtures/store-basic/noted.toml"),
+    )
+    .unwrap();
+    assert_eq!(fs::read(hand.join(item_doc.as_str())).unwrap(), item_bytes);
+    let before = files(&hand);
+    let untouched = |before: &BTreeMap<PathBuf, Vec<u8>>, what: &str| {
+        let after = files(&hand);
+        let outside = |m: &BTreeMap<PathBuf, Vec<u8>>| {
+            m.iter()
+                .filter(|(k, _)| !k.starts_with(".noted"))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        assert_eq!(outside(&after), outside(before), "{what} changed a file");
+        assert_eq!(
+            fs::read(hand.join(item_doc.as_str())).unwrap(),
+            item_bytes,
+            "{what} rewrote the item"
+        );
+    };
+
+    let show = run_old_capture(&old, &home, &hand, &["show", &id]);
+    assert_eq!(show.code, Some(1));
+    assert!(show.out.is_empty(), "{}", show.out);
+    assert!(show.err.contains("no item matches"), "{}", show.err);
+    untouched(&before, "show");
+
+    let doctor = run_old_capture(&old, &home, &hand, &["doctor"]);
+    assert_eq!(doctor.code, Some(1));
+    assert_eq!(
+        doctor.out,
+        format!("{}: resources[0].url: required key is missing\n", item_doc)
+    );
+    assert!(doctor.err.contains("found 1 problems"), "{}", doctor.err);
+    untouched(&before, "doctor");
+
+    let ls = run_old_capture(&old, &home, &hand, &["ls"]);
+    assert_eq!(ls.code, Some(0));
+    assert!(
+        !ls.out.contains(&id) && !ls.out.contains("Report"),
+        "{}",
+        ls.out
+    );
+    assert!(ls.out.contains("Cluster operations"), "{}", ls.out);
+    untouched(&before, "ls");
 }

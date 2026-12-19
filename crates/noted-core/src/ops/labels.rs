@@ -477,6 +477,7 @@ mod tests {
         item.resources.push(Resource {
             id: "res001".into(),
             url: "https://example.invalid/".into(),
+            file: None,
             title: None,
             note: Some("first\nsecond".into()),
             archive: None,
