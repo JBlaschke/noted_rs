@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use crate::keymap::Binding;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use noted_core::ops::ResourcePatch;
 use noted_core::ops::{self, CardSlot, OpError, StageKey, WorkflowEdit};
 use noted_core::ops::{DeleteMode, ItemPatch, NewItem, NewResource, Placement, StagesEdit};
 use noted_core::{Change, Expect, Hash, Index, Item, ItemId, StageStatus, Store, Workflow};
@@ -450,6 +451,26 @@ pub enum OpRequest {
         resource: String,
         /// The hash the view last saw.
         expect: Expect,
+    },
+    /// `ops::edit_resource`
+    EditResource {
+        /// The item.
+        id: ItemId,
+        /// The resource id.
+        resource: String,
+        /// The values that change.
+        patch: ResourcePatch,
+        /// The hash the view last saw.
+        expect: Expect,
+    },
+    /// `ops::rename_label`
+    RenameLabel {
+        /// The old name.
+        from: String,
+        /// The new name.
+        to: String,
+        /// The `noted.toml` hash as drawn.
+        config: Hash,
     },
 }
 
@@ -1764,6 +1785,19 @@ fn mutate(store: &Store, actor: &str, request: &OpRequest) -> Result<OpOk, OpErr
             resource,
             expect,
         } => ops::remove_resource(store, id, resource, *expect, actor)?,
+        OpRequest::EditResource {
+            id,
+            resource,
+            patch,
+            expect,
+        } => match ops::edit_resource(store, id, resource, patch.clone(), *expect, actor)? {
+            Some(change) => change,
+            None => return Ok(ok),
+        },
+        OpRequest::RenameLabel { from, to, config } => {
+            ok.changes = ops::rename_label(store, from, to, config, actor)?;
+            return Ok(ok);
+        }
     };
     ok.changes.push(change);
     Ok(ok)

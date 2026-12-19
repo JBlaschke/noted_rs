@@ -1,0 +1,1413 @@
+---
+source: crates/noted-tui/tests/item.rs
+expression: frames
+---
+linked colour 160x45
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │   › ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │ › ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │   Confirm the request.                                                                  ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │                                                                                         ││   Changed  2026-12-01 12:00                                     │
+ │   ```sh                                                                                 │╰─────────────────────────────────────────────────────────────────╯
+ │   printf approved                                                                       │╭ Resources 1 ────────────────────────────────────────────────────╮
+ │   ```                                                                                   ││   [not archived] Sample account guide                           │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││     └ Read the sample guide.                                    │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │
+ │   account                                                                               │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ s status · n needs · e stage text · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+linked plain 160x45
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │   › ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │ › ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │   Confirm the request.                                                                  ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │                                                                                         ││   Changed  2026-12-01 12:00                                     │
+ │   ```sh                                                                                 │╰─────────────────────────────────────────────────────────────────╯
+ │   printf approved                                                                       │╭ Resources 1 ────────────────────────────────────────────────────╮
+ │   ```                                                                                   ││   [not archived] Sample account guide                           │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││     └ Read the sample guide.                                    │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │
+ │   account                                                                               │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ s status · n needs · e stage text · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+linked ascii 160x45
+ Onboard new user: A. Lovelace
+ + Stages 1/3 -----------------------------------------------------------------------------++ Details --------------------------------------------------------+
+ |   > [x] Request Okta PAM OPA-+->  [~] Provision Slurm accou~-+->  [ ] Send welcome mail ||   State    [~] in progress                                      |
+ |                              +-------------------------------+                          ||   Labels   #doing #hpc                                          |
+ |                                                                                         ||   Workflow onboarding                                           |
+ | > [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
+ |   Confirm the request.                                                                  ||   Progress #.... 1/3                                            |
+ |                                                                                         ||   Changed  2026-12-01 12:00                                     |
+ |   ```sh                                                                                 |+-----------------------------------------------------------------+
+ |   printf approved                                                                       |+ Resources 1 ----------------------------------------------------+
+ |   ```                                                                                   ||   [not archived] Sample account guide                           |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||     `- Read the sample guide.                                   |
+ |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |
+ |   account                                                                               |
+ +-----------------------------------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ s status | n needs | e stage text | : commands | ? help
+ noted  Cluster board  Item | Onboard new user: A. Lovelace
+
+linked colour 120x40
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
+ │   › ● Request Okta …─┬─▶  ◐ Provision Slu…─┬─▶  ○ Send welcome … ││   State    ◐ in progress                       │
+ │                      ╰─────────────────────╯                     ││   Labels   #doing #hpc                         │
+ │                                                                  ││   Workflow onboarding                          │
+ │ › ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
+ │   Confirm the request.                                           ││   Progress ▰▱▱▱▱ 1/3                           │
+ │                                                                  ││   Changed  2026-12-01 12:00                    │
+ │   ```sh                                                          │╰────────────────────────────────────────────────╯
+ │   printf approved                                                │╭ Resources 1 ───────────────────────────────────╮
+ │   ```                                                            ││   [not archived] Sample account guide          │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││     └ Read the sample guide.                   │
+ │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │
+ │   OPA, Provision Slurm account                                   │
+ ╰──────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ s status · n needs · e stage text · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+linked plain 120x40
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
+ │   › ● Request Okta …─┬─▶  ◐ Provision Slu…─┬─▶  ○ Send welcome … ││   State    ◐ in progress                       │
+ │                      ╰─────────────────────╯                     ││   Labels   #doing #hpc                         │
+ │                                                                  ││   Workflow onboarding                          │
+ │ › ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
+ │   Confirm the request.                                           ││   Progress ▰▱▱▱▱ 1/3                           │
+ │                                                                  ││   Changed  2026-12-01 12:00                    │
+ │   ```sh                                                          │╰────────────────────────────────────────────────╯
+ │   printf approved                                                │╭ Resources 1 ───────────────────────────────────╮
+ │   ```                                                            ││   [not archived] Sample account guide          │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││     └ Read the sample guide.                   │
+ │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │
+ │   OPA, Provision Slurm account                                   │
+ ╰──────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ s status · n needs · e stage text · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+linked ascii 120x40
+ Onboard new user: A. Lovelace
+ + Stages 1/3 ------------------------------------------------------++ Details ---------------------------------------+
+ |   > [x] Request Okt~-+->  [~] Provision S~-+->  [ ] Send welcom~ ||   State    [~] in progress                     |
+ |                      +---------------------+                     ||   Labels   #doing #hpc                         |
+ |                                                                  ||   Workflow onboarding                          |
+ | > [x] Request Okta PAM OPA  done                                 ||   Parent   Operations                          |
+ |   Confirm the request.                                           ||   Progress #.... 1/3                           |
+ |                                                                  ||   Changed  2026-12-01 12:00                    |
+ |   ```sh                                                          |+------------------------------------------------+
+ |   printf approved                                                |+ Resources 1 -----------------------------------+
+ |   ```                                                            ||   [not archived] Sample account guide          |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM   ||     `- Read the sample guide.                  |
+ |   OPA                                                            |+------------------------------------------------+
+ |     `- Waiting for the project code                              |
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM |
+ |   OPA, Provision Slurm account                                   |
+ +------------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ s status | n needs | e stage text | : commands | ? help
+ noted  Cluster board  Item | Onboard new user: A. Lovelace
+
+linked colour 200x50
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ────────────────────────────────────────────────────────────────────────────────────────────────────╮╭ Details ─────────────────────────────────────────────────────────────────────────╮
+ │   › ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail                             ││   State    ◐ in progress                                                         │
+ │                            ╰──────────────────────────────╯                                                    ││   Labels   #doing #hpc                                                           │
+ │                                                                                                                ││   Workflow onboarding                                                            │
+ │ › ● Request Okta PAM OPA  done                                                                                 ││   Parent   Operations                                                            │
+ │   Confirm the request.                                                                                         ││   Progress ▰▱▱▱▱ 1/3                                                             │
+ │                                                                                                                ││   Changed  2026-12-01 12:00                                                      │
+ │   ```sh                                                                                                        │╰──────────────────────────────────────────────────────────────────────────────────╯
+ │   printf approved                                                                                              │╭ Resources 1 ─────────────────────────────────────────────────────────────────────╮
+ │   ```                                                                                                          ││   [not archived] Sample account guide                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                                                ││     └ Read the sample guide.                                                     │
+ │     └ Waiting for the project code                                                                             │╰──────────────────────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm account                     │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ s status · n needs · e stage text · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+linked plain 200x50
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ────────────────────────────────────────────────────────────────────────────────────────────────────╮╭ Details ─────────────────────────────────────────────────────────────────────────╮
+ │   › ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail                             ││   State    ◐ in progress                                                         │
+ │                            ╰──────────────────────────────╯                                                    ││   Labels   #doing #hpc                                                           │
+ │                                                                                                                ││   Workflow onboarding                                                            │
+ │ › ● Request Okta PAM OPA  done                                                                                 ││   Parent   Operations                                                            │
+ │   Confirm the request.                                                                                         ││   Progress ▰▱▱▱▱ 1/3                                                             │
+ │                                                                                                                ││   Changed  2026-12-01 12:00                                                      │
+ │   ```sh                                                                                                        │╰──────────────────────────────────────────────────────────────────────────────────╯
+ │   printf approved                                                                                              │╭ Resources 1 ─────────────────────────────────────────────────────────────────────╮
+ │   ```                                                                                                          ││   [not archived] Sample account guide                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                                                ││     └ Read the sample guide.                                                     │
+ │     └ Waiting for the project code                                                                             │╰──────────────────────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm account                     │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ s status · n needs · e stage text · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+linked ascii 200x50
+ Onboard new user: A. Lovelace
+ + Stages 1/3 ----------------------------------------------------------------------------------------------------++ Details -------------------------------------------------------------------------+
+ |   > [x] Request Okta PAM OPA-+->  [~] Provision Slurm account-+->  [ ] Send welcome mail                       ||   State    [~] in progress                                                       |
+ |                              +--------------------------------+                                                ||   Labels   #doing #hpc                                                           |
+ |                                                                                                                ||   Workflow onboarding                                                            |
+ | > [x] Request Okta PAM OPA  done                                                                               ||   Parent   Operations                                                            |
+ |   Confirm the request.                                                                                         ||   Progress #.... 1/3                                                             |
+ |                                                                                                                ||   Changed  2026-12-01 12:00                                                      |
+ |   ```sh                                                                                                        |+----------------------------------------------------------------------------------+
+ |   printf approved                                                                                              |+ Resources 1 ---------------------------------------------------------------------+
+ |   ```                                                                                                          ||   [not archived] Sample account guide                                            |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                                             ||     `- Read the sample guide.                                                    |
+ |     `- Waiting for the project code                                                                            |+----------------------------------------------------------------------------------+
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm account                  |
+ +----------------------------------------------------------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ s status | n needs | e stage text | : commands | ? help
+ noted  Cluster board  Item | Onboard new user: A. Lovelace
+
+linked_on_resources colour 160x45
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-01 12:00                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 1 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││ › [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ a add · r edit · d remove · e note · o open · x archive · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+linked_on_resources plain 160x45
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail      ││   State    ◐ in progress                                        │
+ │                            ╰──────────────────────────────╯                             ││   Labels   #doing #hpc                                          │
+ │                                                                                         ││   Workflow onboarding                                           │
+ │   ● Request Okta PAM OPA  done                                                          ││   Parent   Operations                                           │
+ │     └ Confirm the request. …                                                            ││   Progress ▰▱▱▱▱ 1/3                                            │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                         ││   Changed  2026-12-01 12:00                                     │
+ │     └ Waiting for the project code                                                      │╰─────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm      │╭ Resources 1 ────────────────────────────────────────────────────╮
+ │   account                                                                               ││ › [not archived] Sample account guide                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                                    │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ a add · r edit · d remove · e note · o open · x archive · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+linked_on_resources ascii 160x45
+ Onboard new user: A. Lovelace
+ + Stages 1/3 -----------------------------------------------------------------------------++ Details --------------------------------------------------------+
+ |     [x] Request Okta PAM OPA-+->  [~] Provision Slurm accou~-+->  [ ] Send welcome mail ||   State    [~] in progress                                      |
+ |                              +-------------------------------+                          ||   Labels   #doing #hpc                                          |
+ |                                                                                         ||   Workflow onboarding                                           |
+ |   [x] Request Okta PAM OPA  done                                                        ||   Parent   Operations                                           |
+ |     `- Confirm the request. ~                                                           ||   Progress #.... 1/3                                            |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                      ||   Changed  2026-12-01 12:00                                     |
+ |     `- Waiting for the project code                                                     |+-----------------------------------------------------------------+
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm   |+ Resources 1 ----------------------------------------------------+
+ |   account                                                                               || > [not archived] Sample account guide                           |
+ +-----------------------------------------------------------------------------------------+|     `- Read the sample guide.                                   |
+                                                                                            +-----------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ a add | r edit | d remove | e note | o open | x archive | : commands | ? help
+ noted  Cluster board  Item | Onboard new user: A. Lovelace
+
+linked_on_resources plain 120x40
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
+ │     ● Request Okta …─┬─▶  ◐ Provision Slu…─┬─▶  ○ Send welcome … ││   State    ◐ in progress                       │
+ │                      ╰─────────────────────╯                     ││   Labels   #doing #hpc                         │
+ │                                                                  ││   Workflow onboarding                          │
+ │   ● Request Okta PAM OPA  done                                   ││   Parent   Operations                          │
+ │     └ Confirm the request. …                                     ││   Progress ▰▱▱▱▱ 1/3                           │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA  ││   Changed  2026-12-01 12:00                    │
+ │     └ Waiting for the project code                               │╰────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM    │╭ Resources 1 ───────────────────────────────────╮
+ │   OPA, Provision Slurm account                                   ││ › [not archived] Sample account guide          │
+ ╰──────────────────────────────────────────────────────────────────╯│     └ Read the sample guide.                   │
+                                                                     ╰────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ a add · r edit · d remove · e note · o open · x archive · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+linked_on_resources ascii 120x40
+ Onboard new user: A. Lovelace
+ + Stages 1/3 ------------------------------------------------------++ Details ---------------------------------------+
+ |     [x] Request Okt~-+->  [~] Provision S~-+->  [ ] Send welcom~ ||   State    [~] in progress                     |
+ |                      +---------------------+                     ||   Labels   #doing #hpc                         |
+ |                                                                  ||   Workflow onboarding                          |
+ |   [x] Request Okta PAM OPA  done                                 ||   Parent   Operations                          |
+ |     `- Confirm the request. ~                                    ||   Progress #.... 1/3                           |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM   ||   Changed  2026-12-01 12:00                    |
+ |   OPA                                                            |+------------------------------------------------+
+ |     `- Waiting for the project code                              |+ Resources 1 -----------------------------------+
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM || > [not archived] Sample account guide          |
+ |   OPA, Provision Slurm account                                   ||     `- Read the sample guide.                  |
+ +------------------------------------------------------------------++------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ a add | r edit | d remove | e note | o open | x archive | : commands | ? help
+ noted  Cluster board  Item | Onboard new user: A. Lovelace
+
+linked_on_resources plain 200x50
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/3 ────────────────────────────────────────────────────────────────────────────────────────────────────╮╭ Details ─────────────────────────────────────────────────────────────────────────╮
+ │     ● Request Okta PAM OPA─┬─▶  ◐ Provision Slurm account─┬─▶  ○ Send welcome mail                             ││   State    ◐ in progress                                                         │
+ │                            ╰──────────────────────────────╯                                                    ││   Labels   #doing #hpc                                                           │
+ │                                                                                                                ││   Workflow onboarding                                                            │
+ │   ● Request Okta PAM OPA  done                                                                                 ││   Parent   Operations                                                            │
+ │     └ Confirm the request. …                                                                                   ││   Progress ▰▱▱▱▱ 1/3                                                             │
+ │   ◐ Provision Slurm account  in progress ← Request Okta PAM OPA                                                ││   Changed  2026-12-01 12:00                                                      │
+ │     └ Waiting for the project code                                                                             │╰──────────────────────────────────────────────────────────────────────────────────╯
+ │   ○ Send welcome mail  not started waiting ← Request Okta PAM OPA, Provision Slurm account                     │╭ Resources 1 ─────────────────────────────────────────────────────────────────────╮
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯│ › [not archived] Sample account guide                                            │
+                                                                                                                   │     └ Read the sample guide.                                                     │
+                                                                                                                   ╰──────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ a add · r edit · d remove · e note · o open · x archive · : commands · ? help
+ noted  Cluster board  Item · Onboard new user: A. Lovelace
+
+linked_on_resources ascii 200x50
+ Onboard new user: A. Lovelace
+ + Stages 1/3 ----------------------------------------------------------------------------------------------------++ Details -------------------------------------------------------------------------+
+ |     [x] Request Okta PAM OPA-+->  [~] Provision Slurm account-+->  [ ] Send welcome mail                       ||   State    [~] in progress                                                       |
+ |                              +--------------------------------+                                                ||   Labels   #doing #hpc                                                           |
+ |                                                                                                                ||   Workflow onboarding                                                            |
+ |   [x] Request Okta PAM OPA  done                                                                               ||   Parent   Operations                                                            |
+ |     `- Confirm the request. ~                                                                                  ||   Progress #.... 1/3                                                             |
+ |   [~] Provision Slurm account  in progress <- Request Okta PAM OPA                                             ||   Changed  2026-12-01 12:00                                                      |
+ |     `- Waiting for the project code                                                                            |+----------------------------------------------------------------------------------+
+ |   [ ] Send welcome mail  not started waiting <- Request Okta PAM OPA, Provision Slurm account                  |+ Resources 1 ---------------------------------------------------------------------+
+ +----------------------------------------------------------------------------------------------------------------+| > [not archived] Sample account guide                                            |
+                                                                                                                   |     `- Read the sample guide.                                                    |
+                                                                                                                   +----------------------------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ a add | r edit | d remove | e note | o open | x archive | : commands | ? help
+ noted  Cluster board  Item | Onboard new user: A. Lovelace
+
+archived colour 160x45
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/4 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │   ● Request Okta PAM OPA  done                                                          ││   State    ◐ in progress                                        │
+ │   ◐ Provision Slurm account  in progress                                                ││   Labels   #hpc #onboarding                                     │
+ │     └ waiting for the project code                                                      ││   Due      2026-12-20                                           │
+ │   ○ Set storage quota  not started                                                      ││   Workflow new-user-account                                     │
+ │   ○ Send welcome mail  not started                                                      ││   Parent   Cluster operations / Onboarding                      │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│   Progress ▰▱▱▱▱ 1/4                                            │
+ ╭ Body ───────────────────────────────────────────────────────────────────────────────────╮│   Changed  2026-12-14 10:02                                     │
+ │   Account request from the → Onboarding.                                                │╰─────────────────────────────────────────────────────────────────╯
+ │                                                                                         │╭ Resources 2 ────────────────────────────────────────────────────╮
+ │   Create the account with sacctmgr; see https://slurm.schedmd.com/sacctmgr.html.        ││ › [archived locally] sacctmgr manual                            │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ archived copy                                             │
+                                                                                            │   [not archived] https://example.org/hpc/onboarding-checklist   │
+                                                                                            │     └ internal checklist, not archived                          │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+                                                                                            ╭ Children 1 ─────────────────────────────────────────────────────╮
+                                                                                            │   • Project code request                                        │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+                                                                                            ╭ Links 3 ────────────────────────────────────────────────────────╮
+                                                                                            │   https://slurm.schedmd.com/sacctmgr.html                       │
+                                                                                            │   • Onboarding ▰▰▱▱▱ 7/12                                       │
+                                                                                            │   from • Storage quota – notes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ a add · r edit · d remove · e note · o open · x archive · tab region · : commands · ? help
+ noted  Cluster notes  Item · Onboard new user: A. Lovelace
+
+archived plain 160x45
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/4 ─────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │   ● Request Okta PAM OPA  done                                                          ││   State    ◐ in progress                                        │
+ │   ◐ Provision Slurm account  in progress                                                ││   Labels   #hpc #onboarding                                     │
+ │     └ waiting for the project code                                                      ││   Due      2026-12-20                                           │
+ │   ○ Set storage quota  not started                                                      ││   Workflow new-user-account                                     │
+ │   ○ Send welcome mail  not started                                                      ││   Parent   Cluster operations / Onboarding                      │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│   Progress ▰▱▱▱▱ 1/4                                            │
+ ╭ Body ───────────────────────────────────────────────────────────────────────────────────╮│   Changed  2026-12-14 10:02                                     │
+ │   Account request from the → Onboarding.                                                │╰─────────────────────────────────────────────────────────────────╯
+ │                                                                                         │╭ Resources 2 ────────────────────────────────────────────────────╮
+ │   Create the account with sacctmgr; see https://slurm.schedmd.com/sacctmgr.html.        ││ › [archived locally] sacctmgr manual                            │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│     └ archived copy                                             │
+                                                                                            │   [not archived] https://example.org/hpc/onboarding-checklist   │
+                                                                                            │     └ internal checklist, not archived                          │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+                                                                                            ╭ Children 1 ─────────────────────────────────────────────────────╮
+                                                                                            │   • Project code request                                        │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+                                                                                            ╭ Links 3 ────────────────────────────────────────────────────────╮
+                                                                                            │   https://slurm.schedmd.com/sacctmgr.html                       │
+                                                                                            │   • Onboarding ▰▰▱▱▱ 7/12                                       │
+                                                                                            │   from • Storage quota – notes                                  │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ a add · r edit · d remove · e note · o open · x archive · tab region · : commands · ? help
+ noted  Cluster notes  Item · Onboard new user: A. Lovelace
+
+archived ascii 160x45
+ Onboard new user: A. Lovelace
+ + Stages 1/4 -----------------------------------------------------------------------------++ Details --------------------------------------------------------+
+ |   [x] Request Okta PAM OPA  done                                                        ||   State    [~] in progress                                      |
+ |   [~] Provision Slurm account  in progress                                              ||   Labels   #hpc #onboarding                                     |
+ |     `- waiting for the project code                                                     ||   Due      2026-12-20                                           |
+ |   [ ] Set storage quota  not started                                                    ||   Workflow new-user-account                                     |
+ |   [ ] Send welcome mail  not started                                                    ||   Parent   Cluster operations / Onboarding                      |
+ +-----------------------------------------------------------------------------------------+|   Progress #.... 1/4                                            |
+ + Body -----------------------------------------------------------------------------------+|   Changed  2026-12-14 10:02                                     |
+ |   Account request from the -> Onboarding.                                               |+-----------------------------------------------------------------+
+ |                                                                                         |+ Resources 2 ----------------------------------------------------+
+ |   Create the account with sacctmgr; see https://slurm.schedmd.com/sacctmgr.html.        || > [archived locally] sacctmgr manual                            |
+ +-----------------------------------------------------------------------------------------+|     `- archived copy                                            |
+                                                                                            |   [not archived] https://example.org/hpc/onboarding-checklist   |
+                                                                                            |     `- internal checklist, not archived                         |
+                                                                                            +-----------------------------------------------------------------+
+                                                                                            + Children 1 -----------------------------------------------------+
+                                                                                            |   * Project code request                                        |
+                                                                                            +-----------------------------------------------------------------+
+                                                                                            + Links 3 --------------------------------------------------------+
+                                                                                            |   https://slurm.schedmd.com/sacctmgr.html                       |
+                                                                                            |   * Onboarding ##... 7/12                                       |
+                                                                                            |   from * Storage quota – notes                                  |
+                                                                                            +-----------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ a add | r edit | d remove | e note | o open | x archive | tab region | : commands | ? help
+ noted  Cluster notes  Item | Onboard new user: A. Lovelace
+
+archived plain 120x40
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/4 ──────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
+ │   ● Request Okta PAM OPA  done                                   ││   State    ◐ in progress                       │
+ │   ◐ Provision Slurm account  in progress                         ││   Labels   #hpc #onboarding                    │
+ │     └ waiting for the project code                               ││   Due      2026-12-20                          │
+ │   ○ Set storage quota  not started                               ││   Workflow new-user-account                    │
+ │   ○ Send welcome mail  not started                               ││   Parent   Cluster operations / Onboarding     │
+ ╰──────────────────────────────────────────────────────────────────╯│   Progress ▰▱▱▱▱ 1/4                           │
+ ╭ Body ────────────────────────────────────────────────────────────╮│   Changed  2026-12-14 10:02                    │
+ │   Account request from the → Onboarding.                         │╰────────────────────────────────────────────────╯
+ │                                                                  │╭ Resources 2 ───────────────────────────────────╮
+ │   Create the account with sacctmgr; see                          ││ › [archived locally] sacctmgr manual           │
+ │   https://slurm.schedmd.com/sacctmgr.html.                       ││     └ archived copy                            │
+ ╰──────────────────────────────────────────────────────────────────╯│   [not archived] https://example.org/hpc/onboa │
+                                                                     │     └ internal checklist, not archived         │
+                                                                     ╰────────────────────────────────────────────────╯
+                                                                     ╭ Children 1 ────────────────────────────────────╮
+                                                                     │   • Project code request                       │
+                                                                     ╰────────────────────────────────────────────────╯
+                                                                     ╭ Links 3 ───────────────────────────────────────╮
+                                                                     │   https://slurm.schedmd.com/sacctmgr.html      │
+                                                                     │   • Onboarding ▰▰▱▱▱ 7/12                      │
+                                                                     │   from • Storage quota – notes                 │
+                                                                     ╰────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ a add · r edit · d remove · e note · o open · x archive · tab region · : commands · ? help
+ noted  Cluster notes  Item · Onboard new user: A. Lovelace
+
+archived ascii 120x40
+ Onboard new user: A. Lovelace
+ + Stages 1/4 ------------------------------------------------------++ Details ---------------------------------------+
+ |   [x] Request Okta PAM OPA  done                                 ||   State    [~] in progress                     |
+ |   [~] Provision Slurm account  in progress                       ||   Labels   #hpc #onboarding                    |
+ |     `- waiting for the project code                              ||   Due      2026-12-20                          |
+ |   [ ] Set storage quota  not started                             ||   Workflow new-user-account                    |
+ |   [ ] Send welcome mail  not started                             ||   Parent   Cluster operations / Onboarding     |
+ +------------------------------------------------------------------+|   Progress #.... 1/4                           |
+ + Body ------------------------------------------------------------+|   Changed  2026-12-14 10:02                    |
+ |   Account request from the -> Onboarding.                        |+------------------------------------------------+
+ |                                                                  |+ Resources 2 -----------------------------------+
+ |   Create the account with sacctmgr; see                          || > [archived locally] sacctmgr manual           |
+ |   https://slurm.schedmd.com/sacctmgr.html.                       ||     `- archived copy                           |
+ +------------------------------------------------------------------+|   [not archived] https://example.org/hpc/onboa |
+                                                                     |     `- internal checklist, not archived        |
+                                                                     +------------------------------------------------+
+                                                                     + Children 1 ------------------------------------+
+                                                                     |   * Project code request                       |
+                                                                     +------------------------------------------------+
+                                                                     + Links 3 ---------------------------------------+
+                                                                     |   https://slurm.schedmd.com/sacctmgr.html      |
+                                                                     |   * Onboarding ##... 7/12                      |
+                                                                     |   from * Storage quota – notes                 |
+                                                                     +------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ a add | r edit | d remove | e note | o open | x archive | tab region | : commands | ? help
+ noted  Cluster notes  Item | Onboard new user: A. Lovelace
+
+archived plain 200x50
+ Onboard new user: A. Lovelace
+ ╭ Stages 1/4 ────────────────────────────────────────────────────────────────────────────────────────────────────╮╭ Details ─────────────────────────────────────────────────────────────────────────╮
+ │   ● Request Okta PAM OPA  done                                                                                 ││   State    ◐ in progress                                                         │
+ │   ◐ Provision Slurm account  in progress                                                                       ││   Labels   #hpc #onboarding                                                      │
+ │     └ waiting for the project code                                                                             ││   Due      2026-12-20                                                            │
+ │   ○ Set storage quota  not started                                                                             ││   Workflow new-user-account                                                      │
+ │   ○ Send welcome mail  not started                                                                             ││   Parent   Cluster operations / Onboarding                                       │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯│   Progress ▰▱▱▱▱ 1/4                                                             │
+ ╭ Body ──────────────────────────────────────────────────────────────────────────────────────────────────────────╮│   Changed  2026-12-14 10:02                                                      │
+ │   Account request from the → Onboarding.                                                                       │╰──────────────────────────────────────────────────────────────────────────────────╯
+ │                                                                                                                │╭ Resources 2 ─────────────────────────────────────────────────────────────────────╮
+ │   Create the account with sacctmgr; see https://slurm.schedmd.com/sacctmgr.html.                               ││ › [archived locally] sacctmgr manual                                             │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯│     └ archived copy                                                              │
+                                                                                                                   │   [not archived] https://example.org/hpc/onboarding-checklist                    │
+                                                                                                                   │     └ internal checklist, not archived                                           │
+                                                                                                                   ╰──────────────────────────────────────────────────────────────────────────────────╯
+                                                                                                                   ╭ Children 1 ──────────────────────────────────────────────────────────────────────╮
+                                                                                                                   │   • Project code request                                                         │
+                                                                                                                   ╰──────────────────────────────────────────────────────────────────────────────────╯
+                                                                                                                   ╭ Links 3 ─────────────────────────────────────────────────────────────────────────╮
+                                                                                                                   │   https://slurm.schedmd.com/sacctmgr.html                                        │
+                                                                                                                   │   • Onboarding ▰▰▱▱▱ 7/12                                                        │
+                                                                                                                   │   from • Storage quota – notes                                                   │
+                                                                                                                   ╰──────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ a add · r edit · d remove · e note · o open · x archive · tab region · : commands · ? help
+ noted  Cluster notes  Item · Onboard new user: A. Lovelace
+
+archived ascii 200x50
+ Onboard new user: A. Lovelace
+ + Stages 1/4 ----------------------------------------------------------------------------------------------------++ Details -------------------------------------------------------------------------+
+ |   [x] Request Okta PAM OPA  done                                                                               ||   State    [~] in progress                                                       |
+ |   [~] Provision Slurm account  in progress                                                                     ||   Labels   #hpc #onboarding                                                      |
+ |     `- waiting for the project code                                                                            ||   Due      2026-12-20                                                            |
+ |   [ ] Set storage quota  not started                                                                           ||   Workflow new-user-account                                                      |
+ |   [ ] Send welcome mail  not started                                                                           ||   Parent   Cluster operations / Onboarding                                       |
+ +----------------------------------------------------------------------------------------------------------------+|   Progress #.... 1/4                                                             |
+ + Body ----------------------------------------------------------------------------------------------------------+|   Changed  2026-12-14 10:02                                                      |
+ |   Account request from the -> Onboarding.                                                                      |+----------------------------------------------------------------------------------+
+ |                                                                                                                |+ Resources 2 ---------------------------------------------------------------------+
+ |   Create the account with sacctmgr; see https://slurm.schedmd.com/sacctmgr.html.                               || > [archived locally] sacctmgr manual                                             |
+ +----------------------------------------------------------------------------------------------------------------+|     `- archived copy                                                             |
+                                                                                                                   |   [not archived] https://example.org/hpc/onboarding-checklist                    |
+                                                                                                                   |     `- internal checklist, not archived                                          |
+                                                                                                                   +----------------------------------------------------------------------------------+
+                                                                                                                   + Children 1 ----------------------------------------------------------------------+
+                                                                                                                   |   * Project code request                                                         |
+                                                                                                                   +----------------------------------------------------------------------------------+
+                                                                                                                   + Links 3 -------------------------------------------------------------------------+
+                                                                                                                   |   https://slurm.schedmd.com/sacctmgr.html                                        |
+                                                                                                                   |   * Onboarding ##... 7/12                                                        |
+                                                                                                                   |   from * Storage quota – notes                                                   |
+                                                                                                                   +----------------------------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ a add | r edit | d remove | e note | o open | x archive | tab region | : commands | ? help
+ noted  Cluster notes  Item | Onboard new user: A. Lovelace
+
+without colour 160x45
+ Onboarding
+ ╭ Body ───────────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │ › Every new user gets a todo from the workflow new-user-account.                        ││   Labels   #hpc #onboarding                                     │
+ │                                                                                         ││   Parent   Cluster operations                                   │
+ │   Accounts follow the → Slurm account policy.                                           ││   Progress ▰▰▱▱▱ 7/12                                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│   Changed  2026-11-05 18:10                                     │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+                                                                                            ╭ Resources 0 ────────────────────────────────────────────────────╮
+                                                                                            │   No resources. a adds a link, f attaches a file.               │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+                                                                                            ╭ Children 3 ─────────────────────────────────────────────────────╮
+                                                                                            │   ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4                     │
+                                                                                            │   ⊘ Onboard new user: G. Hopper ▰▰▱▱▱ 2/4                       │
+                                                                                            │   ● Onboard new user: K. Johnson ▰▰▰▰▰ 4/4                      │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+                                                                                            ╭ Links 3 ────────────────────────────────────────────────────────╮
+                                                                                            │   • Slurm account policy                                        │
+                                                                                            │   from • Cluster operations ▰▰▱▱▱ 8/15                          │
+                                                                                            │   from ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4                │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ e edit · tab region · esc back · : commands · ? help
+ noted  Cluster notes  Item · Onboarding
+
+without plain 160x45
+ Onboarding
+ ╭ Body ───────────────────────────────────────────────────────────────────────────────────╮╭ Details ────────────────────────────────────────────────────────╮
+ │ › Every new user gets a todo from the workflow new-user-account.                        ││   Labels   #hpc #onboarding                                     │
+ │                                                                                         ││   Parent   Cluster operations                                   │
+ │   Accounts follow the → Slurm account policy.                                           ││   Progress ▰▰▱▱▱ 7/12                                           │
+ ╰─────────────────────────────────────────────────────────────────────────────────────────╯│   Changed  2026-11-05 18:10                                     │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+                                                                                            ╭ Resources 0 ────────────────────────────────────────────────────╮
+                                                                                            │   No resources. a adds a link, f attaches a file.               │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+                                                                                            ╭ Children 3 ─────────────────────────────────────────────────────╮
+                                                                                            │   ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4                     │
+                                                                                            │   ⊘ Onboard new user: G. Hopper ▰▰▱▱▱ 2/4                       │
+                                                                                            │   ● Onboard new user: K. Johnson ▰▰▰▰▰ 4/4                      │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+                                                                                            ╭ Links 3 ────────────────────────────────────────────────────────╮
+                                                                                            │   • Slurm account policy                                        │
+                                                                                            │   from • Cluster operations ▰▰▱▱▱ 8/15                          │
+                                                                                            │   from ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4                │
+                                                                                            ╰─────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ e edit · tab region · esc back · : commands · ? help
+ noted  Cluster notes  Item · Onboarding
+
+without ascii 160x45
+ Onboarding
+ + Body -----------------------------------------------------------------------------------++ Details --------------------------------------------------------+
+ | > Every new user gets a todo from the workflow new-user-account.                        ||   Labels   #hpc #onboarding                                     |
+ |                                                                                         ||   Parent   Cluster operations                                   |
+ |   Accounts follow the -> Slurm account policy.                                          ||   Progress ##... 7/12                                           |
+ +-----------------------------------------------------------------------------------------+|   Changed  2026-11-05 18:10                                     |
+                                                                                            +-----------------------------------------------------------------+
+                                                                                            + Resources 0 ----------------------------------------------------+
+                                                                                            |   No resources. a adds a link, f attaches a file.               |
+                                                                                            +-----------------------------------------------------------------+
+                                                                                            + Children 3 -----------------------------------------------------+
+                                                                                            |   [~] Onboard new user: A. Lovelace #.... 1/4                   |
+                                                                                            |   [!] Onboard new user: G. Hopper ##... 2/4                     |
+                                                                                            |   [x] Onboard new user: K. Johnson ##### 4/4                    |
+                                                                                            +-----------------------------------------------------------------+
+                                                                                            + Links 3 --------------------------------------------------------+
+                                                                                            |   * Slurm account policy                                        |
+                                                                                            |   from * Cluster operations ##... 8/15                          |
+                                                                                            |   from [~] Onboard new user: A. Lovelace #.... 1/4              |
+                                                                                            +-----------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ e edit | tab region | esc back | : commands | ? help
+ noted  Cluster notes  Item | Onboarding
+
+without plain 120x40
+ Onboarding
+ ╭ Body ────────────────────────────────────────────────────────────╮╭ Details ───────────────────────────────────────╮
+ │ › Every new user gets a todo from the workflow new-user-account. ││   Labels   #hpc #onboarding                    │
+ │                                                                  ││   Parent   Cluster operations                  │
+ │   Accounts follow the → Slurm account policy.                    ││   Progress ▰▰▱▱▱ 7/12                          │
+ ╰──────────────────────────────────────────────────────────────────╯│   Changed  2026-11-05 18:10                    │
+                                                                     ╰────────────────────────────────────────────────╯
+                                                                     ╭ Resources 0 ───────────────────────────────────╮
+                                                                     │   No resources. a adds a link, f attaches a    │
+                                                                     │   file.                                        │
+                                                                     ╰────────────────────────────────────────────────╯
+                                                                     ╭ Children 3 ────────────────────────────────────╮
+                                                                     │   ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4    │
+                                                                     │   ⊘ Onboard new user: G. Hopper ▰▰▱▱▱ 2/4      │
+                                                                     │   ● Onboard new user: K. Johnson ▰▰▰▰▰ 4/4     │
+                                                                     ╰────────────────────────────────────────────────╯
+                                                                     ╭ Links 3 ───────────────────────────────────────╮
+                                                                     │   • Slurm account policy                       │
+                                                                     │   from • Cluster operations ▰▰▱▱▱ 8/15         │
+                                                                     │   from ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1 │
+                                                                     ╰────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ e edit · tab region · esc back · : commands · ? help
+ noted  Cluster notes  Item · Onboarding
+
+without ascii 120x40
+ Onboarding
+ + Body ------------------------------------------------------------++ Details ---------------------------------------+
+ | > Every new user gets a todo from the workflow new-user-account. ||   Labels   #hpc #onboarding                    |
+ |                                                                  ||   Parent   Cluster operations                  |
+ |   Accounts follow the -> Slurm account policy.                   ||   Progress ##... 7/12                          |
+ +------------------------------------------------------------------+|   Changed  2026-11-05 18:10                    |
+                                                                     +------------------------------------------------+
+                                                                     + Resources 0 -----------------------------------+
+                                                                     |   No resources. a adds a link, f attaches a    |
+                                                                     |   file.                                        |
+                                                                     +------------------------------------------------+
+                                                                     + Children 3 ------------------------------------+
+                                                                     |   [~] Onboard new user: A. Lovelace #.... 1/4  |
+                                                                     |   [!] Onboard new user: G. Hopper ##... 2/4    |
+                                                                     |   [x] Onboard new user: K. Johnson ##### 4/4   |
+                                                                     +------------------------------------------------+
+                                                                     + Links 3 ---------------------------------------+
+                                                                     |   * Slurm account policy                       |
+                                                                     |   from * Cluster operations ##... 8/15         |
+                                                                     |   from [~] Onboard new user: A. Lovelace #.... |
+                                                                     +------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ e edit | tab region | esc back | : commands | ? help
+ noted  Cluster notes  Item | Onboarding
+
+without plain 200x50
+ Onboarding
+ ╭ Body ──────────────────────────────────────────────────────────────────────────────────────────────────────────╮╭ Details ─────────────────────────────────────────────────────────────────────────╮
+ │ › Every new user gets a todo from the workflow new-user-account.                                               ││   Labels   #hpc #onboarding                                                      │
+ │                                                                                                                ││   Parent   Cluster operations                                                    │
+ │   Accounts follow the → Slurm account policy.                                                                  ││   Progress ▰▰▱▱▱ 7/12                                                            │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯│   Changed  2026-11-05 18:10                                                      │
+                                                                                                                   ╰──────────────────────────────────────────────────────────────────────────────────╯
+                                                                                                                   ╭ Resources 0 ─────────────────────────────────────────────────────────────────────╮
+                                                                                                                   │   No resources. a adds a link, f attaches a file.                                │
+                                                                                                                   ╰──────────────────────────────────────────────────────────────────────────────────╯
+                                                                                                                   ╭ Children 3 ──────────────────────────────────────────────────────────────────────╮
+                                                                                                                   │   ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4                                      │
+                                                                                                                   │   ⊘ Onboard new user: G. Hopper ▰▰▱▱▱ 2/4                                        │
+                                                                                                                   │   ● Onboard new user: K. Johnson ▰▰▰▰▰ 4/4                                       │
+                                                                                                                   ╰──────────────────────────────────────────────────────────────────────────────────╯
+                                                                                                                   ╭ Links 3 ─────────────────────────────────────────────────────────────────────────╮
+                                                                                                                   │   • Slurm account policy                                                         │
+                                                                                                                   │   from • Cluster operations ▰▰▱▱▱ 8/15                                           │
+                                                                                                                   │   from ◐ Onboard new user: A. Lovelace ▰▱▱▱▱ 1/4                                 │
+                                                                                                                   ╰──────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ e edit · tab region · esc back · : commands · ? help
+ noted  Cluster notes  Item · Onboarding
+
+without ascii 200x50
+ Onboarding
+ + Body ----------------------------------------------------------------------------------------------------------++ Details -------------------------------------------------------------------------+
+ | > Every new user gets a todo from the workflow new-user-account.                                               ||   Labels   #hpc #onboarding                                                      |
+ |                                                                                                                ||   Parent   Cluster operations                                                    |
+ |   Accounts follow the -> Slurm account policy.                                                                 ||   Progress ##... 7/12                                                            |
+ +----------------------------------------------------------------------------------------------------------------+|   Changed  2026-11-05 18:10                                                      |
+                                                                                                                   +----------------------------------------------------------------------------------+
+                                                                                                                   + Resources 0 ---------------------------------------------------------------------+
+                                                                                                                   |   No resources. a adds a link, f attaches a file.                                |
+                                                                                                                   +----------------------------------------------------------------------------------+
+                                                                                                                   + Children 3 ----------------------------------------------------------------------+
+                                                                                                                   |   [~] Onboard new user: A. Lovelace #.... 1/4                                    |
+                                                                                                                   |   [!] Onboard new user: G. Hopper ##... 2/4                                      |
+                                                                                                                   |   [x] Onboard new user: K. Johnson ##### 4/4                                     |
+                                                                                                                   +----------------------------------------------------------------------------------+
+                                                                                                                   + Links 3 -------------------------------------------------------------------------+
+                                                                                                                   |   * Slurm account policy                                                         |
+                                                                                                                   |   from * Cluster operations ##... 8/15                                           |
+                                                                                                                   |   from [~] Onboard new user: A. Lovelace #.... 1/4                               |
+                                                                                                                   +----------------------------------------------------------------------------------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ e edit | tab region | esc back | : commands | ? help
+ noted  Cluster notes  Item | Onboarding

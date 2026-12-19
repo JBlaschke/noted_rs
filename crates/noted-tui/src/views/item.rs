@@ -4,7 +4,7 @@ use crate::widgets::panel::Panel;
 use noted_core::{
     Expect, Hash, ItemId, Kind, StageStatus,
     index::links,
-    ops::{NewItem, Placement, StagesEdit},
+    ops::{NewItem, NewResource, Placement, ResourcePatch, StagesEdit},
 };
 use ratatui::{
     Frame,
@@ -14,7 +14,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{Effect, ItemDetail, Message, Msg, ObservedIndex, OpRequest, State, ViewId},
+    app::{Effect, ItemDetail, Message, Msg, ObservedIndex, OpRequest, SizeClass, State, ViewId},
     keymap::{self, Action},
     widgets::{
         progress,
@@ -27,6 +27,8 @@ const OWNER: ViewId = ViewId::Item;
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
     EmptyStages,
+    EmptyResources,
+    Details,
     Relation(ItemId),
     Overflow,
     Stage(String),
@@ -58,8 +60,22 @@ struct StagePrompt {
     stage: Option<String>,
 }
 
+/// The two prompts of a link, the address and then the title; `resource` is the link that is
+/// edited (its id, address and title as stored) and `None` for a new one.
+#[derive(Debug, Clone)]
+struct LinkPrompt {
+    item: ItemId,
+    hash: Hash,
+    resource: Option<(String, String, Option<String>)>,
+    archived: bool,
+    url: String,
+    title: String,
+}
+
 #[derive(Debug, Clone)]
 enum Pending {
+    Link(LinkPrompt),
+    RemoveResource(ItemId, Hash, String),
     Needs(StagePrompt, Vec<(String, String)>),
     Cancel(ItemId, Hash, bool),
     Tags(ItemId, Hash, Vec<String>),
@@ -79,7 +95,8 @@ impl Pending {
     fn source(&self) -> Option<ItemId> {
         match self {
             Self::Needs(stage, _) | Self::Stage(stage, _) => Some(stage.item),
-            Self::Cancel(id, ..) | Self::Tags(id, ..) => Some(*id),
+            Self::Cancel(id, ..) | Self::Tags(id, ..) | Self::RemoveResource(id, ..) => Some(*id),
+            Self::Link(link) => Some(link.item),
             Self::Workflow { place, .. }
             | Self::Title {
                 new: NewItem { place, .. },
@@ -127,6 +144,29 @@ impl ItemState {
         self.rows.get(self.cursor)?.target.as_ref()
     }
 
+    /// The resource that the cursor is on, or in the note and copy rows of.
+    fn resource(&self) -> Option<&noted_core::Resource> {
+        let (Target::Resource(rid) | Target::Copy(rid, _)) = self.target()? else {
+            return None;
+        };
+        self.detail.as_ref()?.item.resource(rid)
+    }
+
+    fn on_resources(&self) -> bool {
+        matches!(
+            self.target(),
+            Some(Target::Resource(_) | Target::Copy(..) | Target::EmptyResources)
+        )
+    }
+
+    fn stage_status(&self) -> Option<StageStatus> {
+        let Some(Target::Stage(id)) = self.target() else {
+            return None;
+        };
+        let todo = self.detail.as_ref()?.item.todo.as_ref()?;
+        todo.stages.iter().find(|s| &s.id == id).map(|s| s.status)
+    }
+
     fn next_row(&self, action: Action) -> Option<usize> {
         let section = self.rows.get(self.cursor)?.section;
         let mut choices = self
@@ -157,11 +197,17 @@ impl ItemState {
         }
         if matches!(self.target(), Some(Target::Resource(_) | Target::Copy(..))) {
             return &[
+                (Action::AddStage, "add"),
+                (Action::Rename, "edit"),
+                (Action::Delete, "remove"),
                 (Action::Edit, "note"),
-                (Action::Archive, "archive"),
                 (Action::OpenLink, "open"),
+                (Action::Archive, "archive"),
                 (Action::NextTab, "region"),
             ];
+        }
+        if matches!(self.target(), Some(Target::EmptyResources)) {
+            return &[(Action::AddStage, "add link"), (Action::NextTab, "region")];
         }
         &[
             (Action::Edit, "edit"),
@@ -174,16 +220,19 @@ impl ItemState {
 
     pub(crate) fn shows_binding(&self, action: Action) -> bool {
         match action {
-            Action::AddStage => self.detail.as_ref().is_some_and(|d| d.item.todo.is_some()),
+            Action::AddStage => {
+                self.on_resources() || self.detail.as_ref().is_some_and(|d| d.item.todo.is_some())
+            }
+            Action::Rename | Action::Delete if self.on_resources() => self.detail.is_some(),
             Action::EditNeeds
             | Action::Rename
             | Action::Delete
             | Action::ReorderUp
             | Action::ReorderDown
-            | Action::SetStatus
-            | Action::Tick => {
+            | Action::SetStatus => {
                 matches!(self.target(), Some(Target::Stage(_))) && self.detail.is_some()
             }
+            Action::Tick => self.stage_status().is_some_and(|s| s != StageStatus::Done),
             _ => true,
         }
     }
@@ -210,6 +259,17 @@ impl ItemState {
             ..Self::default()
         };
         Effect::LoadItem(location.id)
+    }
+}
+
+/// The words for a work state, as the Item view and the Board's `Selected` panel say them.
+pub(crate) fn work_label(status: noted_core::WorkState) -> &'static str {
+    match status {
+        noted_core::WorkState::NotStarted => "not started",
+        noted_core::WorkState::InProgress => "in progress",
+        noted_core::WorkState::Blocked => "blocked",
+        noted_core::WorkState::Done => "done",
+        noted_core::WorkState::Cancelled => "cancelled",
     }
 }
 
@@ -324,6 +384,27 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                     Prompt::line(OWNER, "tags", "edit labels (space-separated)", tags),
                 ));
             }
+            (Pending::Link(mut link), "link_url", Answer::Text(url)) => {
+                link.url = url.trim().to_owned();
+                state.prompt = Some(link_title_prompt(&link));
+                state.item.pending = Some(Pending::Link(link));
+            }
+            (Pending::Link(mut link), "link_title", Answer::Text(title)) => {
+                link.title = title.trim().to_owned();
+                let Some(request) = link_request(&link) else {
+                    state.shared.message = Some(Message::info("nothing changed"));
+                    return Some(vec![]);
+                };
+                let draft = link_url_prompt(&link);
+                return Some(submit(state, request, Pending::Link(link), draft));
+            }
+            (Pending::RemoveResource(id, hash, resource), "resource_remove", Answer::Yes) => {
+                return Some(op(OpRequest::RemoveResource {
+                    id,
+                    resource,
+                    expect: Expect::Hash(hash),
+                }));
+            }
             (Pending::Needs(prompt, ids), "needs", Answer::Picked(picked)) => {
                 let request = OpRequest::EditStages {
                     id: prompt.item,
@@ -401,19 +482,96 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             _ => (),
         },
         Msg::OpDone(done) if done.owner == OWNER => {
-            let i = state
+            let resource_op = matches!(
+                done.request,
+                OpRequest::AddResource { .. }
+                    | OpRequest::EditResource { .. }
+                    | OpRequest::RemoveResource { .. }
+            );
+            let Some(i) = state
                 .item
                 .submitted
                 .iter()
-                .position(|(r, _)| r == &done.request)?;
+                .position(|(r, _)| r == &done.request)
+            else {
+                return resource_op.then(|| resource_done(state, done)).flatten();
+            };
             let (_, draft) = state.item.submitted.remove(i);
             if done.result.is_err() {
                 state.item.rejected.push(draft);
+            }
+            if resource_op {
+                return resource_done(state, done).or(Some(vec![]));
             }
         }
         _ => return None,
     }
     Some(vec![])
+}
+
+/// What a finished link op changes in the view: a stale answer reloads the item, a patch that
+/// found nothing to write says so, and a new link is selected once the item is read again.
+fn resource_done(state: &mut State, done: &crate::app::OpDone) -> Option<Vec<Effect>> {
+    match &done.result {
+        Err(failed) if failed.stale => {
+            state.shared.message = Some(Message::error("changed meanwhile; the item is reloaded"));
+            Some(vec![Effect::Reload])
+        }
+        Ok(ok) => {
+            if let Some(rid) = &ok.resource {
+                state.item.rows.clear();
+                state.item.return_to = Some(("Resources", Target::Resource(rid.clone())));
+            }
+            if matches!(done.request, OpRequest::EditResource { .. }) && ok.changes.is_empty() {
+                state.shared.message = Some(Message::info("nothing written; the link is as typed"));
+            }
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+fn link_title_prompt(link: &LinkPrompt) -> Prompt {
+    Prompt::line(OWNER, "link_title", "link title (empty: none)", &link.title)
+}
+
+fn link_url_prompt(link: &LinkPrompt) -> Prompt {
+    let label = if link.archived {
+        "link address (a new address drops the archive; the stored copy is kept)"
+    } else {
+        "link address"
+    };
+    Prompt::line(OWNER, "link_url", label, &link.url)
+}
+
+/// The request that the two answers make, or `None` when an edit changes nothing.
+fn link_request(link: &LinkPrompt) -> Option<OpRequest> {
+    let expect = Expect::Hash(link.hash);
+    let title = Some(link.title.clone()).filter(|t| !t.is_empty());
+    let Some((resource, url, old_title)) = &link.resource else {
+        return Some(OpRequest::AddResource {
+            id: link.item,
+            new: NewResource {
+                url: link.url.clone(),
+                title,
+                note: None,
+            },
+            expect,
+        });
+    };
+    let patch = ResourcePatch {
+        url: (&link.url != url).then(|| link.url.clone()),
+        title: (&title != old_title).then_some(title),
+    };
+    if patch == ResourcePatch::default() {
+        return None;
+    }
+    Some(OpRequest::EditResource {
+        id: link.item,
+        resource: resource.clone(),
+        patch,
+        expect,
+    })
 }
 
 fn op(request: OpRequest) -> Vec<Effect> {
@@ -499,7 +657,9 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         Action::Edit => {
             use crate::app::TextTarget;
             let target = match item.target() {
-                Some(Target::Relation(_) | Target::Overflow) => return None,
+                Some(Target::Relation(_) | Target::Overflow | Target::EmptyResources) => {
+                    return None;
+                }
                 Some(Target::Stage(stage)) => Some(TextTarget::StageNote {
                     id,
                     stage: stage.clone(),
@@ -546,11 +706,57 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
                 &detail.item.tags.join(" "),
             ));
         }
+        Action::AddStage if item.on_resources() => {
+            let link = LinkPrompt {
+                item: id,
+                hash: detail.hash,
+                resource: None,
+                archived: false,
+                url: String::new(),
+                title: String::new(),
+            };
+            state.prompt = Some(link_url_prompt(&link));
+            item.pending = Some(Pending::Link(link));
+        }
+        Action::Rename if item.on_resources() => {
+            let resource = item.resource()?;
+            if resource.file.is_some() {
+                return None;
+            }
+            let link = LinkPrompt {
+                item: id,
+                hash: detail.hash,
+                resource: Some((
+                    resource.id.clone(),
+                    resource.url.clone(),
+                    resource.title.clone(),
+                )),
+                archived: resource.archive.is_some(),
+                url: resource.url.clone(),
+                title: resource.title.clone().unwrap_or_default(),
+            };
+            state.prompt = Some(link_url_prompt(&link));
+            item.pending = Some(Pending::Link(link));
+        }
+        Action::Delete if item.on_resources() => {
+            let resource = item.resource()?;
+            let name = resource.title.as_deref().unwrap_or(&resource.url);
+            let question = if resource.file.is_some() {
+                format!("remove file {name}? The file stays in the store.")
+            } else {
+                format!("remove link {name}?")
+            };
+            item.pending = Some(Pending::RemoveResource(
+                id,
+                detail.hash,
+                resource.id.clone(),
+            ));
+            state.prompt = Some(Prompt::confirm(OWNER, "resource_remove", &question));
+        }
         Action::CopyLink => return Some(vec![Effect::Copy(format!("noted:{id}"))]),
         Action::Archive => {
-            let (Target::Resource(rid) | Target::Copy(rid, _)) = item.target()? else {
-                return None;
-            };
+            let resource = item.resource().filter(|r| r.file.is_none())?;
+            let rid = &resource.id;
             return Some(vec![Effect::Job(crate::worker::Job::Archive {
                 id,
                 resource: rid.clone(),
@@ -573,7 +779,13 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
                     Effect::Msg(Box::new(Msg::OpenItem(*id)))
                 }
                 Target::Url(url) => Effect::OpenUrl(url.clone()),
-                Target::Resource(rid) => Effect::OpenUrl(detail.item.resource(rid)?.url.clone()),
+                Target::Resource(rid) => {
+                    let resource = detail.item.resource(rid)?;
+                    if resource.file.is_some() {
+                        return None;
+                    }
+                    Effect::OpenUrl(resource.url.clone())
+                }
                 Target::Copy(_, hash) => Effect::OpenBlob(*hash),
                 _ => return None,
             };
@@ -639,6 +851,9 @@ fn stage_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             )
         }
         Action::Tick => {
+            if stages[stage?].status == StageStatus::Done {
+                return Some(vec![]);
+            }
             return Some(op(OpRequest::SetStage {
                 id,
                 stage: stages[stage?].id.clone(),
@@ -726,20 +941,54 @@ fn rebuild(state: &mut State) {
             .unwrap_or_default();
         state.item.needs_key = needs_key;
     }
-    let width = if state.shared.size.0 == 0 {
-        80
+    let (width, side) = if state.shared.size.0 == 0 {
+        (80, 80)
     } else {
-        Panel::inner(crate::app::body_area(state)).width
+        widths(state, crate::app::body_area(state))
     };
     // Navigation needs the physical rows, not their syntax. Only the draw spends the
     // page budget, with a deadline in the live terminal.
     let mut budget = noted_highlight::Budget::bytes(0);
-    let rows = rows(state, detail, width, &mut budget);
+    let rows = rows(state, detail, (width, side), &mut budget);
     let cursor = selected_row(&state.item, &rows);
     state.item.return_to = None;
     state.item.rows = rows;
     state.item.cursor = cursor;
 }
+
+/// Whether the two-column layout is drawn (§9 "Item"); the compact one is v1.2's.
+fn is_wide(state: &State) -> bool {
+    state.shared.class() != SizeClass::Compact
+}
+
+/// The two columns of the wide layout: Stages and Body on the left (58 %), the rest on the right.
+fn columns(state: &State, area: Rect) -> (Rect, Rect) {
+    if !is_wide(state) {
+        return (area, area);
+    }
+    let left = Rect {
+        width: area.width * 58 / 100,
+        ..area
+    };
+    let right = Rect {
+        x: area.x + left.width,
+        width: area.width - left.width,
+        ..area
+    };
+    (left, right)
+}
+
+/// The text widths of the left and of the right panels; one rule for the rows and the draw.
+fn widths(state: &State, area: Rect) -> (u16, u16) {
+    let (left, right) = columns(state, area);
+    (
+        Panel::inner(left).width.max(1),
+        Panel::inner(right).width.max(1),
+    )
+}
+
+/// The panels of the left column; the others are on the right.
+const LEFT: [&str; 2] = ["Stages", "Body"];
 
 fn selected_row(item: &ItemState, rows: &[Row]) -> usize {
     let old = item
@@ -768,9 +1017,10 @@ fn selected_row(item: &ItemState, rows: &[Row]) -> usize {
 fn rows(
     state: &State,
     detail: &ItemDetail,
-    width: u16,
+    (width, side): (u16, u16),
     budget: &mut noted_highlight::Budget,
 ) -> Vec<Row> {
+    let wide = is_wide(state);
     let item = &detail.item;
     let index = &state.shared.index;
     let theme = &state.shared.theme;
@@ -804,73 +1054,68 @@ fn rows(
         .chain(ancestors.iter().map(title))
         .collect::<Vec<_>>()
         .join(" / ");
-    let mut metadata = Vec::new();
-    let mut line = Line::default();
-    if let Some(entry) = index.get(&item.id)
-        && let Some(status) = noted_core::work_state(entry)
-    {
-        line.push_span(theme.todo(status));
-        let label = match status {
-            noted_core::WorkState::NotStarted => "not started",
-            noted_core::WorkState::InProgress => "in progress",
-            noted_core::WorkState::Blocked => "blocked",
-            noted_core::WorkState::Done => "done",
-            noted_core::WorkState::Cancelled => "cancelled",
-        };
-        line.push_span(format!(" {label}"));
-    }
-    if !path.is_empty() {
-        metadata.push(Line::from(path));
-    }
-    if let Some(d) = item.todo.as_ref().and_then(|t| t.due) {
-        metadata.push(Line::from(format!("due {d}")));
-    }
-    if !item.tags.is_empty() {
-        let mut labels = Line::default();
-        for tag in &item.tags {
-            if !labels.spans.is_empty() {
-                labels.push_span(" ");
-            }
-            labels.push_span(Span::styled(
-                format!("#{tag}"),
-                theme.label(state.shared.config.labels.get(tag)),
-            ));
+    if !wide {
+        let mut metadata = Vec::new();
+        let mut line = Line::default();
+        if let Some(entry) = index.get(&item.id)
+            && let Some(status) = noted_core::work_state(entry)
+        {
+            line.push_span(theme.todo(status));
+            line.push_span(format!(" {}", work_label(status)));
         }
-        metadata.push(labels);
-    }
-    if let Some(w) = item.todo.as_ref().and_then(|t| t.workflow.as_ref()) {
-        metadata.push(Line::from(w.clone()));
-    }
-    metadata.push(Line::from(
-        state
-            .shared
-            .zone
-            .to_datetime(item.updated)
-            .strftime("%Y-%m-%d %H:%M")
-            .to_string(),
-    ));
-    for part in metadata {
-        if line.width() > 0 {
-            if line.width() + Line::from(theme.separator()).width() + part.width()
-                > usize::from(width)
-            {
-                push("header", None, line.style(theme.dim()));
-                line = Line::default();
-            } else {
-                line.push_span(theme.separator());
-            }
+        if !path.is_empty() {
+            metadata.push(Line::from(path.clone()));
         }
-        let mut wrapped = crate::theme::wrap(&part, width).into_iter().peekable();
-        while let Some(part) = wrapped.next() {
-            line.spans.extend(part.spans);
-            if wrapped.peek().is_some() {
-                push("header", None, std::mem::take(&mut line).style(theme.dim()));
+        if let Some(d) = item.todo.as_ref().and_then(|t| t.due) {
+            metadata.push(Line::from(format!("due {d}")));
+        }
+        if !item.tags.is_empty() {
+            let mut labels = Line::default();
+            for tag in &item.tags {
+                if !labels.spans.is_empty() {
+                    labels.push_span(" ");
+                }
+                labels.push_span(Span::styled(
+                    format!("#{tag}"),
+                    theme.label(state.shared.config.labels.get(tag)),
+                ));
+            }
+            metadata.push(labels);
+        }
+        if let Some(w) = item.todo.as_ref().and_then(|t| t.workflow.as_ref()) {
+            metadata.push(Line::from(w.clone()));
+        }
+        metadata.push(Line::from(
+            state
+                .shared
+                .zone
+                .to_datetime(item.updated)
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string(),
+        ));
+        for part in metadata {
+            if line.width() > 0 {
+                if line.width() + Line::from(theme.separator()).width() + part.width()
+                    > usize::from(width)
+                {
+                    push("header", None, line.style(theme.dim()));
+                    line = Line::default();
+                } else {
+                    line.push_span(theme.separator());
+                }
+            }
+            let mut wrapped = crate::theme::wrap(&part, width).into_iter().peekable();
+            while let Some(part) = wrapped.next() {
+                line.spans.extend(part.spans);
+                if wrapped.peek().is_some() {
+                    push("header", None, std::mem::take(&mut line).style(theme.dim()));
+                }
             }
         }
+        push("header", None, line.style(theme.dim()));
     }
-    push("header", None, line.style(theme.dim()));
     if let Some(todo) = &item.todo {
-        use crate::widgets::graph::{draw_graph, relation};
+        use crate::widgets::graph::{draw_graph_in, relation};
         use noted_core::graph::{self, Node};
         let links = graph::tracker_links(index, &item.id);
         let selected = state.item.target();
@@ -894,6 +1139,7 @@ fn rows(
             _ => None,
         };
         let content_width = width.saturating_sub(2);
+        let curved = state.shared.class() != crate::app::SizeClass::Compact;
         if todo.stages.is_empty() && links.parent.is_none() && links.child_count == 0 {
             push(
                 "Stages",
@@ -917,8 +1163,15 @@ fn rows(
             {
                 let mut graph_drawn = false;
                 if (!layout.edges.is_empty() || !layout.link_edges.is_empty())
-                    && let Some(lines) =
-                        draw_graph(todo, &links, &layout, selected_node, theme, content_width)
+                    && let Some(lines) = draw_graph_in(
+                        todo,
+                        &links,
+                        &layout,
+                        selected_node,
+                        theme,
+                        content_width,
+                        curved,
+                    )
                 {
                     for line in lines {
                         push("Stages", None, line);
@@ -1095,23 +1348,46 @@ fn rows(
     for id in index.backlinks(&item.id) {
         push("Links", Some(Target::Backlink(*id)), related_row(id, true));
     }
+    let side_width = usize::from(side);
+    if item.resources.is_empty() {
+        let mut first = Some(Target::EmptyResources);
+        for line in crate::theme::wrap(
+            &Line::styled(
+                "No resources. a adds a link, f attaches a file.",
+                theme.dim(),
+            ),
+            side,
+        ) {
+            push("Resources", first.take(), line);
+        }
+    }
     for resource in &item.resources {
         let archive = match resource.archive {
             None => "not archived",
             Some(h) if detail.local_blobs.contains(&h) => "archived locally",
             Some(_) => "archive unavailable locally",
         };
-        let label = resource.title.as_deref().unwrap_or(&resource.url);
+        let is_file = resource.file.is_some();
+        let label =
+            resource
+                .title
+                .as_deref()
+                .unwrap_or(if is_file { "file" } else { &resource.url });
+        let line = if is_file {
+            format!("[file] {label}")
+        } else {
+            format!("[{archive}] {label}")
+        };
         push(
             "Resources",
             Some(Target::Resource(resource.id.clone())),
-            Line::from(format!("[{archive}] {label}")),
+            Line::from(theme.truncate(&line, side_width)),
         );
         if let Some(first) = resource.note.as_deref().and_then(|n| n.lines().next()) {
             push(
                 "Resources",
                 None,
-                theme.detail(theme.truncate(first, width.saturating_sub(4).into())),
+                theme.detail(theme.truncate(first, side_width.saturating_sub(2))),
             );
         }
         if let Some(hash) = resource.archive {
@@ -1122,7 +1398,96 @@ fn rows(
             );
         }
     }
+    if wide {
+        details(state, detail, &path, side, &mut rows);
+        // The right column reads Details, Resources, Children, Links (§9 "Item").
+        let order = |section: &str| match section {
+            "header" => 0,
+            "Stages" => 1,
+            "Body" => 2,
+            "Details" => 3,
+            "Resources" => 4,
+            "Children" => 5,
+            _ => 6,
+        };
+        rows.sort_by_key(|row| order(row.section));
+    }
     rows
+}
+
+/// The rows of the Details panel: one fact each, `State` to `Changed`. The panel takes no key,
+/// so its rows only hold the cursor.
+fn details(state: &State, detail: &ItemDetail, path: &str, side: u16, rows: &mut Vec<Row>) {
+    const KEY: usize = 9;
+    let item = &detail.item;
+    let index = &state.shared.index;
+    let theme = &state.shared.theme;
+    let room = u16::try_from(usize::from(side).saturating_sub(KEY + 1))
+        .unwrap_or(1)
+        .max(1);
+    let mut fact = |key: &str, value: Line<'static>| {
+        let mut wrapped = crate::theme::wrap(&value, room).into_iter();
+        let mut first = true;
+        for rest in wrapped.by_ref() {
+            let head = if first {
+                Span::styled(format!("{key:<KEY$}"), theme.dim())
+            } else {
+                Span::raw(" ".repeat(KEY))
+            };
+            first = false;
+            let mut line = Line::from(head);
+            line.spans.extend(rest.spans);
+            rows.push(Row {
+                section: "Details",
+                target: Some(Target::Details),
+                line,
+            });
+        }
+    };
+    let entry = index.get(&item.id);
+    if let Some(status) = entry.and_then(noted_core::work_state) {
+        let mut line = Line::from(theme.todo(status));
+        line.push_span(format!(" {}", work_label(status)));
+        fact("State", line);
+    }
+    if !item.tags.is_empty() {
+        let mut labels = Line::default();
+        for tag in &item.tags {
+            if !labels.spans.is_empty() {
+                labels.push_span(" ");
+            }
+            labels.push_span(Span::styled(
+                format!("#{tag}"),
+                theme.label(state.shared.config.labels.get(tag)),
+            ));
+        }
+        fact("Labels", labels);
+    }
+    if let Some(due) = item.todo.as_ref().and_then(|t| t.due) {
+        fact("Due", Line::from(due.to_string()));
+    }
+    if let Some(workflow) = item.todo.as_ref().and_then(|t| t.workflow.as_ref()) {
+        fact("Workflow", Line::from(workflow.clone()));
+    }
+    if !path.is_empty() {
+        fact("Parent", Line::from(path.to_owned()));
+    }
+    let progress = match entry {
+        Some(e) if e.todo.is_some() => e.progress,
+        _ => index.rollup(&item.id),
+    };
+    if !progress.is_empty() {
+        let mut line = Line::from(progress::bar(progress, progress::CELLS, theme));
+        line.push_span(format!(" {}", progress::label(progress)));
+        fact("Progress", line);
+    }
+    let changed = state
+        .shared
+        .zone
+        .to_datetime(item.updated)
+        .strftime("%Y-%m-%d %H:%M")
+        .to_string();
+    fact("Changed", Line::from(changed));
 }
 
 /// Draws the item, keeping the cursor visible on short terminals.
@@ -1140,10 +1505,13 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         );
         return;
     };
-    let width = Panel::inner(area).width.max(1);
-    let rows = rows(state, detail, width, &mut state.shared.budget());
+    let rows = rows(
+        state,
+        detail,
+        widths(state, area),
+        &mut state.shared.budget(),
+    );
     let cursor = selected_row(item, &rows);
-    let theme = &state.shared.theme;
     let header = rows.partition_point(|r| r.section == "header");
     let heading_height = u16::try_from(header)
         .unwrap_or(u16::MAX)
@@ -1165,100 +1533,154 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     remaining.y += heading_height;
     remaining.height -= heading_height;
     let current = rows.get(cursor).map(|r| r.section);
-    let mut sections: Vec<_> = rows[header..]
+    let groups: Vec<_> = rows[header..]
         .chunk_by(|a, b| a.section == b.section)
-        .filter(|group| {
-            frame.area().width >= crate::widgets::panel::NARROW || Some(group[0].section) == current
-        })
         .collect();
-    let height = |group: &[Row]| group.len() + 2;
-    if let Some(focus) = sections
-        .iter()
-        .position(|group| Some(group[0].section) == current)
-    {
-        let mut wanted = sections[..=focus].iter().map(|g| height(g)).sum::<usize>();
-        let mut first = 0;
-        while first < focus && wanted > usize::from(remaining.height) {
-            wanted -= height(sections[first]);
-            first += 1;
-        }
-        sections.drain(..first);
-    }
-    for group in sections {
-        if remaining.height < 2 {
-            break;
-        }
-        let name = group[0].section;
-        let focused = Some(name) == current;
-        let count = match name {
-            "Stages" => detail
-                .item
-                .todo
-                .as_ref()
-                .map(|t| progress::label(t.progress())),
-            "Body" => None,
-            _ => Some(
-                group
-                    .iter()
-                    .filter(|r| r.target.is_some() && !matches!(r.target, Some(Target::Copy(..))))
-                    .count()
-                    .to_string(),
-            ),
-        };
-        let pane = Rect {
-            height: remaining
-                .height
-                .min(u16::try_from(height(group)).unwrap_or(u16::MAX)),
-            ..remaining
-        };
-        let inner =
-            Panel::new(name, count, focused && state.prompt.is_none()).draw(theme, frame, pane);
-        let selected = rows
-            .get(cursor)
-            .and_then(|r| group.iter().position(|other| std::ptr::eq(other, r)));
-        let height = usize::from(inner.height);
-        let mut skip = selected.map_or(0, |i| (i + 1).saturating_sub(height));
-        let mut compact = None;
-        if let Some(i) = selected
-            && let Some(Target::Relation(id)) = group[i].target
-        {
-            let continuation = group[i + 1..]
-                .iter()
-                .take_while(|r| r.target.is_none())
-                .count();
-            skip = (i + 1 + continuation).saturating_sub(height).min(i);
-            // On an unusually long title the tail cannot fit beside the selection.
-            // Lead with the state and count rather than losing them below the viewport.
-            if continuation >= height
-                && let Some(entry) = state.shared.index.get(&id)
-            {
-                let links = noted_core::graph::tracker_links(&state.shared.index, &detail.item.id);
-                let role = if links.parent.is_some_and(|parent| parent.id == id) {
-                    "Parent"
-                } else {
-                    "Child"
-                };
-                let summary = crate::widgets::graph::relation_progress(entry);
-                let line = Line::from(format!("{role}: {summary} {}", entry.title));
-                compact = Some(crate::theme::wrap(&line, inner.width.saturating_sub(2)));
-            }
-        }
-        let lines = group
-            .iter()
-            .enumerate()
-            .skip(skip)
-            .take(inner.height.into())
-            .map(|(i, r)| {
-                let line = compact
-                    .as_ref()
-                    .and_then(|lines| lines.get(i - skip))
-                    .unwrap_or(&r.line);
-                theme.row(selected == Some(i), line.clone())
+    let ctx = Column {
+        state,
+        detail,
+        rows: &rows,
+        cursor,
+    };
+    if is_wide(state) {
+        let (left, right) = columns(state, remaining);
+        let (left_groups, right_groups): (Vec<_>, Vec<_>) = groups
+            .into_iter()
+            .partition(|group| LEFT.contains(&group[0].section));
+        ctx.draw(frame, left, left_groups, current);
+        ctx.draw(frame, right, right_groups, current);
+    } else {
+        let sections = groups
+            .into_iter()
+            .filter(|group| {
+                frame.area().width >= crate::widgets::panel::NARROW
+                    || Some(group[0].section) == current
             })
-            .collect::<Vec<_>>();
-        frame.render_widget(Paragraph::new(lines), inner);
-        remaining.y += pane.height;
-        remaining.height -= pane.height;
+            .collect();
+        ctx.draw(frame, remaining, sections, current);
+    }
+}
+
+struct Column<'a> {
+    state: &'a State,
+    detail: &'a ItemDetail,
+    rows: &'a [Row],
+    cursor: usize,
+}
+
+impl Column<'_> {
+    /// Stacks the panels of one column, each as high as its content, and drops the first ones
+    /// when the focused panel would not fit.
+    fn draw(
+        &self,
+        frame: &mut Frame,
+        mut remaining: Rect,
+        mut sections: Vec<&[Row]>,
+        current: Option<&str>,
+    ) {
+        let Self {
+            state,
+            detail,
+            rows,
+            cursor,
+        } = *self;
+        let theme = &state.shared.theme;
+        let height = |group: &[Row]| group.len() + 2;
+        if let Some(focus) = sections
+            .iter()
+            .position(|group| Some(group[0].section) == current)
+        {
+            let mut wanted = sections[..=focus].iter().map(|g| height(g)).sum::<usize>();
+            let mut first = 0;
+            while first < focus && wanted > usize::from(remaining.height) {
+                wanted -= height(sections[first]);
+                first += 1;
+            }
+            sections.drain(..first);
+        }
+        for group in sections {
+            if remaining.height < 2 {
+                break;
+            }
+            let name = group[0].section;
+            let focused = Some(name) == current;
+            let count = match name {
+                "Stages" => detail
+                    .item
+                    .todo
+                    .as_ref()
+                    .map(|t| progress::label(t.progress())),
+                "Body" | "Details" => None,
+                _ => Some(
+                    group
+                        .iter()
+                        .filter(|r| {
+                            r.target.is_some()
+                                && !matches!(
+                                    r.target,
+                                    Some(Target::Copy(..) | Target::EmptyResources)
+                                )
+                        })
+                        .count()
+                        .to_string(),
+                ),
+            };
+            let pane = Rect {
+                height: remaining
+                    .height
+                    .min(u16::try_from(height(group)).unwrap_or(u16::MAX)),
+                ..remaining
+            };
+            let inner =
+                Panel::new(name, count, focused && state.prompt.is_none()).draw(theme, frame, pane);
+            let selected = rows
+                .get(cursor)
+                .and_then(|r| group.iter().position(|other| std::ptr::eq(other, r)));
+            let height = usize::from(inner.height);
+            let mut skip = selected.map_or(0, |i| (i + 1).saturating_sub(height));
+            let mut compact = None;
+            if let Some(i) = selected
+                && let Some(Target::Relation(id)) = group[i].target
+            {
+                let continuation = group[i + 1..]
+                    .iter()
+                    .take_while(|r| r.target.is_none())
+                    .count();
+                skip = (i + 1 + continuation).saturating_sub(height).min(i);
+                // On an unusually long title the tail cannot fit beside the selection.
+                // Lead with the state and count rather than losing them below the viewport.
+                if continuation >= height
+                    && let Some(entry) = state.shared.index.get(&id)
+                {
+                    let links =
+                        noted_core::graph::tracker_links(&state.shared.index, &detail.item.id);
+                    let role = if links.parent.is_some_and(|parent| parent.id == id) {
+                        "Parent"
+                    } else {
+                        "Child"
+                    };
+                    let summary = crate::widgets::graph::relation_progress(entry);
+                    let line = Line::from(format!("{role}: {summary} {}", entry.title));
+                    compact = Some(crate::theme::wrap(&line, inner.width.saturating_sub(2)));
+                }
+            }
+            let lines = group
+                .iter()
+                .enumerate()
+                .skip(skip)
+                .take(inner.height.into())
+                .map(|(i, r)| {
+                    let line = compact
+                        .as_ref()
+                        .and_then(|lines| lines.get(i - skip))
+                        .unwrap_or(&r.line);
+                    theme.row(selected == Some(i), line.clone())
+                })
+                .collect::<Vec<_>>();
+            frame.render_widget(Paragraph::new(lines), inner);
+            remaining.y += pane.height;
+            remaining.height -= pane.height;
+        }
     }
 }
 
@@ -1269,11 +1691,23 @@ pub fn offers(state: &State, action: Action) -> bool {
     };
     let target = state.item.target();
     match action {
-        Action::Edit => !matches!(target, Some(Target::Relation(_) | Target::Overflow)),
-        Action::AddStage | Action::CancelReopen => detail.item.todo.is_some(),
-        Action::EditNeeds | Action::Rename | Action::Delete | Action::SetStatus | Action::Tick => {
+        Action::Edit => !matches!(
+            target,
+            Some(Target::Relation(_) | Target::Overflow | Target::EmptyResources)
+        ),
+        Action::AddStage => detail.item.todo.is_some() || state.item.on_resources(),
+        Action::CancelReopen => detail.item.todo.is_some(),
+        Action::Rename if state.item.on_resources() => {
+            state.item.resource().is_some_and(|r| r.file.is_none())
+        }
+        Action::Delete if state.item.on_resources() => state.item.resource().is_some(),
+        Action::EditNeeds | Action::Rename | Action::Delete | Action::SetStatus => {
             matches!(target, Some(Target::Stage(_)))
         }
+        Action::Tick => state
+            .item
+            .stage_status()
+            .is_some_and(|s| s != StageStatus::Done),
         Action::ReorderUp | Action::ReorderDown => {
             let (Some(Target::Stage(id)), Some(todo)) = (target, &detail.item.todo) else {
                 return false;
@@ -1289,9 +1723,12 @@ pub fn offers(state: &State, action: Action) -> bool {
                     }
                 })
         }
-        Action::Archive => matches!(target, Some(Target::Resource(_) | Target::Copy(..))),
+        Action::Archive => state.item.resource().is_some_and(|r| r.file.is_none()),
         Action::Open | Action::OpenLink => match target {
-            Some(Target::Resource(_) | Target::Copy(..) | Target::Url(_)) => true,
+            Some(Target::Resource(_) | Target::Copy(..)) => {
+                state.item.resource().is_some_and(|r| r.file.is_none())
+            }
+            Some(Target::Url(_)) => true,
             Some(Target::Relation(id) | Target::Item(id) | Target::Backlink(id)) => {
                 state.shared.index.get(id).is_some()
             }

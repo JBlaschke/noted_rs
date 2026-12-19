@@ -1,10 +1,11 @@
 //! The label board over the observed index.
 use crate::{
     Effect, Msg, State, ViewId,
-    app::{Message, ObservedIndex, OpRequest},
+    app::{ItemDetail, Message, ObservedIndex, OpRequest, SizeClass},
     keymap::{self, Action},
     widgets::{
         panel::{NARROW, Panel},
+        progress,
         prompt::{Answer, Prompt},
     },
 };
@@ -25,6 +26,10 @@ use std::{
 };
 
 const VIEW: ViewId = ViewId::Board;
+const SELECTED_ROWS_FROM: u16 = 34;
+const SELECTED_ROWS: u16 = 8;
+const WIDE_MIN: u16 = 26;
+const WIDE_MAX: u16 = 40;
 #[derive(Clone, Debug)]
 enum Pending {
     Confirm(OpRequest),
@@ -32,6 +37,9 @@ enum Pending {
     Add(Vec<String>, usize, Expect),
     Labels(ItemId, Expect, Vec<String>),
     Move(OpRequest, Vec<Option<String>>, Origin),
+    Relabel(Vec<String>, usize, Expect, Vec<String>),
+    RelabelNew(Vec<String>, usize, Expect),
+    RenameTo(String, Hash),
 }
 /// A submitted text prompt retains the observation it was editing on failure.
 #[derive(Clone, Debug)]
@@ -46,6 +54,8 @@ impl Pending {
             Self::Color(..) => ("color", "label colour"),
             Self::Add(..) => ("column", "column label"),
             Self::Labels(..) => ("labels", "labels"),
+            Self::RelabelNew(..) => ("relabel_new", "new column label"),
+            Self::RenameTo(..) => ("rename", "new label name"),
             _ => return None,
         };
         Some(Draft {
@@ -88,6 +98,8 @@ pub struct BoardState {
     moving: Option<Moving>,
     undo: Option<Receipt>,
     tick: Option<(ItemId, Hash)>,
+    detail: Option<ItemDetail>,
+    loading: Option<(ItemId, Hash)>,
 }
 impl BoardState {
     /// Invalidate the receipt at local mutation dispatch, including a move awaiting its reply.
@@ -232,7 +244,7 @@ pub fn offers(s: &State, a: Action) -> bool {
         ReorderDown => row + 1 < c.open.len(),
         ColumnLeft => i > 0 && cols[i - 1].label.is_some(),
         ColumnRight => c.label.is_some() && i + 1 < cols.len(),
-        AddColumn | RemoveColumn | LabelColor => c.label.is_some(),
+        AddColumn | RemoveColumn | LabelColor | ColumnLabel | Rename => c.label.is_some(),
         Open | Edit | ExternalEdit | CopyLink | CancelReopen | EditTags | Move => n > 0,
         Tick => c.open.get(row).is_some_and(|id| {
             s.board.tick.is_none()
@@ -247,7 +259,10 @@ pub fn offers(s: &State, a: Action) -> bool {
 }
 /// Handles board navigation, prompt answers and versioned operation receipts.
 pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
-    let effects = handle_message(s, msg);
+    if let Msg::ItemLoaded(reply) = msg {
+        detail_loaded(s, reply);
+    }
+    let mut effects = handle_message(s, msg);
     if s.view == VIEW
         && s.prompt.is_none()
         && let Some(draft) = s.board.failed.pop_front()
@@ -255,7 +270,64 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         s.board.pending = Some(draft.pending);
         s.prompt = Some(draft.prompt);
     }
+    if let Some(load) = ensure_detail(s) {
+        effects.get_or_insert_default().push(load);
+    }
     effects
+}
+
+/// Whether the `Selected` panel is drawn: a wide frame of at least 34 rows (§9 "Board").
+fn selected_shown(s: &State) -> bool {
+    s.shared.class() != SizeClass::Compact && s.shared.size.1 >= SELECTED_ROWS_FROM
+}
+
+/// The card that the `Selected` panel and the keys speak of.
+fn focused_card(s: &State) -> Option<ItemId> {
+    let cols = columns(s);
+    let c = cols.get(position(s, &cols))?;
+    cards(c, s.board.unfolded)
+        .find(|id| Some(**id) == s.board.selected)
+        .or_else(|| cards(c, s.board.unfolded).next())
+        .copied()
+}
+
+/// Asks for the item behind the `Selected` panel when the one held is not the version drawn.
+fn ensure_detail(s: &mut State) -> Option<Effect> {
+    if s.view != VIEW || !selected_shown(s) {
+        return None;
+    }
+    let id = focused_card(s)?;
+    let hash = s.shared.index.get(&id)?.hash;
+    if s.board
+        .detail
+        .as_ref()
+        .is_some_and(|d| d.item.id == id && d.hash == hash)
+    {
+        return None;
+    }
+    s.board.detail = None;
+    if s.board.loading == Some((id, hash)) {
+        return None;
+    }
+    s.board.loading = Some((id, hash));
+    Some(Effect::LoadItem(id))
+}
+
+fn detail_loaded(s: &mut State, reply: &crate::app::ItemLoaded) {
+    if s.board.loading.is_some_and(|(id, _)| id == reply.id) {
+        s.board.loading = None;
+        s.board.detail = reply
+            .result
+            .as_ref()
+            .ok()
+            .filter(|d| {
+                s.shared
+                    .index
+                    .get(&reply.id)
+                    .is_some_and(|e| e.hash == d.hash)
+            })
+            .cloned();
+    }
 }
 
 fn handle_message(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
@@ -284,6 +356,44 @@ fn handle_message(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                         s.board.moving = Some(Moving::Eligible(origin));
                     }
                     req
+                }
+                (Pending::Relabel(mut columns, i, expect, choices), Answer::Choice(n)) => {
+                    match choices.get(*n) {
+                        Some(label) => {
+                            columns[i].clone_from(label);
+                            OpRequest::SetColumns { columns, expect }
+                        }
+                        None => {
+                            s.board.pending = Some(Pending::RelabelNew(columns, i, expect));
+                            s.prompt =
+                                Some(Prompt::line(VIEW, "relabel_new", "new column label", ""));
+                            return Some(vec![]);
+                        }
+                    }
+                }
+                (Pending::RelabelNew(mut columns, i, expect), Answer::Text(text)) => {
+                    columns[i] = text.trim().into();
+                    OpRequest::SetColumns { columns, expect }
+                }
+                (Pending::RenameTo(from, config), Answer::Text(text)) => {
+                    let to = text.trim().to_owned();
+                    if to.is_empty() || to == from {
+                        s.shared.message = Some(Message::info("the name is unchanged"));
+                        return Some(vec![]);
+                    }
+                    let count = s.shared.index.labelled(&from).len();
+                    let items = if count == 1 { "item" } else { "items" };
+                    s.prompt = Some(Prompt::confirm(
+                        VIEW,
+                        "rename_label",
+                        &format!("Rename {from} to {to} on {count} {items}?"),
+                    ));
+                    s.board.pending = Some(Pending::Confirm(OpRequest::RenameLabel {
+                        from,
+                        to,
+                        config,
+                    }));
+                    return Some(vec![]);
                 }
                 (Pending::Add(mut columns, i, expect), Answer::Text(text)) => {
                     columns.insert(i, text.trim().into());
@@ -427,7 +537,7 @@ fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
     if c.label.is_none()
         && matches!(
             a,
-            AddColumn | RemoveColumn | LabelColor | ColumnLeft | ColumnRight
+            AddColumn | RemoveColumn | LabelColor | ColumnLeft | ColumnRight | ColumnLabel | Rename
         )
     {
         s.shared.message = Some(Message::info("Unsorted is not a column"));
@@ -459,7 +569,7 @@ fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
                 }],
             )
         }
-        ColumnLeft | ColumnRight | AddColumn | RemoveColumn | LabelColor => {
+        ColumnLeft | ColumnRight | AddColumn | RemoveColumn | LabelColor | ColumnLabel | Rename => {
             let label = c.label.clone()?;
             let mut names = s.shared.config.board.columns.clone();
             let pos = names.iter().position(|x| x == &label)?;
@@ -470,6 +580,42 @@ fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
                         columns: names,
                         expect,
                     })]);
+                }
+                ColumnLabel => {
+                    let mut choices: Vec<String> = s
+                        .shared
+                        .config
+                        .labels
+                        .keys()
+                        .cloned()
+                        .chain(s.shared.index.labels().into_iter().map(|l| l.name))
+                        .filter(|l| !names.contains(l))
+                        .collect();
+                    choices.sort();
+                    choices.dedup();
+                    let mut options = choices.clone();
+                    options.push(if s.shared.theme.ascii {
+                        "a new label...".into()
+                    } else {
+                        "a new label…".into()
+                    });
+                    s.prompt = Some(Prompt::choice(
+                        VIEW,
+                        "relabel",
+                        &format!("column {label} is the label"),
+                        options,
+                        0,
+                    ));
+                    s.board.pending = Some(Pending::Relabel(names, pos, expect, choices));
+                }
+                Rename => {
+                    s.prompt = Some(Prompt::line(
+                        VIEW,
+                        "rename",
+                        &format!("new name for the label {label}"),
+                        &label,
+                    ));
+                    s.board.pending = Some(Pending::RenameTo(label, config));
                 }
                 AddColumn => {
                     s.board.pending = Some(Pending::Add(names, pos + 1, expect));
@@ -594,19 +740,39 @@ pub fn draw(s: &State, f: &mut Frame, area: Rect) {
         return;
     }
     let i = position(s, &cols);
-    let count = if area.width < NARROW {
+    let wide = s.shared.class() != SizeClass::Compact;
+    let selected_rows = if selected_shown(s) {
+        SELECTED_ROWS.min(area.height / 2)
+    } else {
+        0
+    };
+    let [area, below] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(selected_rows)]).areas(area);
+    let width = if wide {
+        (area.width.saturating_sub(2) / u16::try_from(cols.len()).unwrap_or(u16::MAX).max(1))
+            .clamp(WIDE_MIN, WIDE_MAX)
+    } else {
+        0
+    };
+    let count = if wide {
+        usize::from(area.width / width)
+    } else if area.width < NARROW {
         1
     } else {
         usize::from(area.width / 26)
     }
-    .min(cols.len());
+    .clamp(1, cols.len());
     let start = (i + 1).saturating_sub(count);
     let [panels, footer] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(u16::from(count < cols.len())),
     ])
     .areas(area);
-    let rects = Layout::horizontal(vec![Constraint::Fill(1); count]).split(panels);
+    let rects = if wide {
+        Layout::horizontal(vec![Constraint::Length(width); count]).split(panels)
+    } else {
+        Layout::horizontal(vec![Constraint::Fill(1); count]).split(panels)
+    };
     let mut hidden = vec![];
     for (j, c) in cols.iter().enumerate() {
         if !(start..start + count).contains(&j) {
@@ -661,6 +827,14 @@ pub fn draw(s: &State, f: &mut Frame, area: Rect) {
                     continue;
                 };
                 let active = j == i && Some(id) == selected;
+                if wide {
+                    let card = wide_card(s, c, e, closed, active, inner.width);
+                    lines.extend(card);
+                    if active {
+                        at = lines.len() - 1;
+                    }
+                    continue;
+                }
                 if active {
                     at = lines.len()
                 }
@@ -711,7 +885,182 @@ pub fn draw(s: &State, f: &mut Frame, area: Rect) {
             inner,
         )
     }
-    f.render_widget(Paragraph::new(hidden.join(" ")).style(theme.dim()), footer)
+    f.render_widget(Paragraph::new(hidden.join(" ")).style(theme.dim()), footer);
+    if selected_rows > 0 {
+        draw_selected(s, f, below);
+    }
+}
+
+/// A card of the wide Board: the title on up to two lines, then the dim facts (§9 "Board").
+fn wide_card(
+    s: &State,
+    column: &Column,
+    e: &noted_core::Entry,
+    closed: bool,
+    active: bool,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let theme = &s.shared.theme;
+    let glyph = theme.glyph(e);
+    let indent = 2 + glyph.width() + 1;
+    let room = usize::from(width).saturating_sub(indent).max(1);
+    let text = |line: &Line<'_>| -> String {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    };
+    let wrapped = crate::theme::wrap(
+        &Line::from(e.title.clone()),
+        u16::try_from(room).unwrap_or(u16::MAX),
+    );
+    let mut titles = vec![text(&wrapped[0])];
+    if wrapped.len() > 1 {
+        let rest = wrapped[1..].iter().map(text).collect::<Vec<_>>().join(" ");
+        titles.push(theme.truncate(&rest, room));
+    }
+    let title_style = if closed {
+        theme.dim()
+    } else {
+        Default::default()
+    };
+    let mut lines = vec![];
+    for (n, title) in titles.into_iter().enumerate() {
+        if n == 0 {
+            lines.push(theme.row(
+                active,
+                Line::from(vec![
+                    glyph.clone(),
+                    Span::raw(" "),
+                    Span::styled(title, title_style),
+                ]),
+            ));
+        } else {
+            let mut line = Line::from(vec![
+                Span::raw(" ".repeat(indent)),
+                Span::styled(title, title_style),
+            ]);
+            if active {
+                line = line.patch_style(theme.selected());
+            }
+            lines.push(line);
+        }
+    }
+    let mut facts: Vec<String> = e
+        .tags
+        .iter()
+        .filter(|l| Some(*l) != column.label.as_ref())
+        .map(|l| format!("#{l}"))
+        .collect();
+    if !e.progress.is_empty() {
+        facts.push(format!(
+            "{} {}",
+            progress::bar(e.progress, progress::CELLS, theme),
+            progress::label(e.progress)
+        ));
+    }
+    if let Some(due) = e.todo.as_ref().and_then(|t| t.due) {
+        facts.push(due.to_string());
+    }
+    if !facts.is_empty() {
+        lines.push(Line::from(vec![
+            Span::raw(" ".repeat(indent)),
+            Span::styled(theme.truncate(&facts.join("  "), room), theme.dim()),
+        ]));
+    }
+    lines
+}
+
+/// The panel under the columns: what the focused card is. It takes no key.
+fn draw_selected(s: &State, f: &mut Frame, area: Rect) {
+    let theme = &s.shared.theme;
+    let inner = Panel::new("Selected", None, false).draw(theme, f, area);
+    let entry = focused_card(s).and_then(|id| s.shared.index.get(&id));
+    let Some(e) = entry else {
+        theme.empty(f, inner, "No card selected");
+        return;
+    };
+    let width = usize::from(inner.width);
+    let mut lines = vec![Line::styled(
+        theme.truncate(&e.title, width),
+        theme.selected(),
+    )];
+    let mut facts = Line::default();
+    if let Some(state) = noted_core::work_state(e) {
+        facts.push_span(theme.todo(state));
+        facts.push_span(format!(" {}", super::item::work_label(state)));
+    }
+    let mut more = vec![];
+    if let Some(todo) = &e.todo {
+        if let Some(workflow) = &todo.workflow {
+            more.push(workflow.clone());
+        }
+        if let Some(due) = todo.due {
+            more.push(format!("due {due}"));
+        }
+    }
+    for part in more {
+        facts.push_span(theme.separator());
+        facts.push_span(part);
+    }
+    lines.push(facts);
+    let mut labels = Line::default();
+    for tag in &e.tags {
+        if !labels.spans.is_empty() {
+            labels.push_span(" ");
+        }
+        labels.push_span(Span::styled(
+            format!("#{tag}"),
+            theme.label(s.shared.config.labels.get(tag)),
+        ));
+    }
+    if labels.spans.is_empty() {
+        labels = Line::styled("no labels", theme.dim());
+    }
+    lines.push(labels);
+    let detail = s
+        .board
+        .detail
+        .as_ref()
+        .filter(|d| d.item.id == e.id && d.hash == e.hash);
+    let mut stages = Line::from(Span::styled(
+        format!("Stages {}  ", progress::label(e.progress)),
+        theme.dim(),
+    ));
+    match detail.and_then(|d| d.item.todo.as_ref()) {
+        Some(todo) if !todo.stages.is_empty() => {
+            for stage in todo.stages.iter().take(4) {
+                stages.push_span(Span::styled(
+                    format!("{} {}  ", theme.stage(stage.status), stage.name),
+                    theme.status(stage.status),
+                ));
+            }
+            if todo.stages.len() > 4 {
+                stages.push_span(Span::styled(
+                    format!("+{} more", todo.stages.len() - 4),
+                    theme.dim(),
+                ));
+            }
+        }
+        Some(_) => stages.push_span(Span::styled("none", theme.dim())),
+        None => {
+            if let Some(next) = e.todo.as_ref().and_then(|t| t.current_stage.as_ref()) {
+                stages.push_span(Span::raw(next.clone()));
+            }
+        }
+    }
+    lines.push(stages);
+    f.render_widget(
+        Paragraph::new(
+            lines
+                .into_iter()
+                .take(inner.height.into())
+                .collect::<Vec<_>>(),
+        ),
+        inner,
+    );
 }
 
 #[cfg(test)]
