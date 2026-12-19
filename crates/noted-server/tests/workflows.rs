@@ -1,9 +1,14 @@
 use noted_server as server;
 pub mod dashboard_forms;
-use axum::http::header;
+use axum::{
+    body::Body,
+    http::{Request, header},
+    response::Response,
+};
 use dashboard_forms::{Browser, Form, text};
 use dom_query::Document;
 use noted_core::{DocPath, Expect, Hash, ItemId, ops};
+use tower::ServiceExt;
 
 #[tokio::test]
 async fn workflow_cards_show_ordered_stages_and_current_usage() {
@@ -1054,4 +1059,161 @@ async fn the_three_row_buttons_are_forms_with_the_shown_hash_and_save_needs_is_g
     assert_eq!(field_values(&only, "hash"), [shown.to_string()]);
     let refused = b.post(&only, 422, false).await;
     assert!(text(refused).await.contains("at least one stage"));
+}
+
+fn preview_form(page: &Document, slug: &str) -> Form {
+    let mut form = draft_form(page);
+    form.action = format!("/workflows/{slug}/preview");
+    form
+}
+
+async fn preview_with(
+    b: &Browser,
+    form: &Form,
+    cookie: Option<&str>,
+    origin: &str,
+    sent: &[(&str, &str)],
+) -> Response {
+    let mut fields = form.fields.clone();
+    for (name, value) in sent {
+        fields.retain(|(field, _)| field != name);
+        fields.push(((*name).to_owned(), (*value).to_owned()));
+    }
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(&fields)
+        .finish();
+    let mut request = Request::post(&form.action)
+        .header("host", "localhost")
+        .header("origin", origin)
+        .header("content-type", "application/x-www-form-urlencoded");
+    if let Some(cookie) = cookie {
+        request = request.header("cookie", cookie);
+    }
+    b.app
+        .clone()
+        .oneshot(request.body(Body::from(body)).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn previewed(b: &Browser, form: &Form, status: u16) -> Document {
+    let response = preview_with(b, form, Some(&b.cookie), "http://localhost", &[]).await;
+    assert_eq!(response.status(), status);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    Document::from(text(response).await)
+}
+
+fn drawn(fragment: &Document, hook: &str) -> Vec<String> {
+    fragment
+        .select(&format!("[{hook}]"))
+        .iter()
+        .map(|el| el.attr(hook).unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn preview_draws_the_draft_order_and_needs_and_writes_nothing() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let page = b.get("/workflows/onboarding").await;
+    let mut form = preview_form(&page, "onboarding");
+    swap_rows(&mut form, 0, 1);
+    form.set("stage_name", 0, "Provision a Slurm account, drafted");
+    let form = with_needs(&form, &["okta:slurm", "mail:okta"]);
+    let before = store_snapshot(&b);
+    let fragment = previewed(&b, &form, 200).await;
+    assert_eq!(store_snapshot(&b), before);
+    assert!(fragment.select("svg[data-dag]").exists());
+    let mut nodes = drawn(&fragment, "data-dag-node");
+    nodes.sort();
+    assert_eq!(nodes, ["mail", "okta", "slurm"]);
+    let mut edges = drawn(&fragment, "data-dag-edge");
+    edges.sort();
+    assert_eq!(edges, ["mail:okta", "okta:slurm"]);
+    assert_eq!(drawn(&fragment, "data-dag-port").len(), 3);
+    assert!(fragment.text().contains("Provision a Slurm"));
+    assert!(!fragment.select("p.workflow-cycle").exists());
+    // The stored workflow is untouched by what the draft says.
+    let (saved, _) = installed(&b, "onboarding");
+    assert_eq!(saved.stages[0].name, "Request Okta PAM OPA");
+}
+
+#[tokio::test]
+async fn preview_for_a_slug_that_does_not_exist_yet_and_for_a_cycle() {
+    let b = Browser::new().await;
+    let page = b.get("/workflows?name=Brand+new&slug=brand-new").await;
+    let mut form = preview_form(&page, "brand-new");
+    form.set("stage_name", 0, "First");
+    // A new workflow's page has the blank row only; a typed name makes it a stage.
+    form.fields.push(("stage_key".into(), "new-2".into()));
+    form.fields.push(("stage_id".into(), String::new()));
+    form.fields.push(("stage_name".into(), "Second".into()));
+    form.fields
+        .push(("stage_description".into(), String::new()));
+    let keys = ["new", "new-2"];
+    let before = store_snapshot(&b);
+    let fragment = previewed(&b, &form, 200).await;
+    assert_eq!(drawn(&fragment, "data-dag-node"), keys);
+    assert!(ops::load_workflow(&b.store, "brand-new").unwrap().is_none());
+    assert_eq!(store_snapshot(&b), before);
+
+    let cyclic = with_needs(&form, &["new:new-2", "new-2:new"]);
+    let fragment = previewed(&b, &cyclic, 200).await;
+    assert_eq!(drawn(&fragment, "data-dag-node").len(), 2);
+    let note = fragment.select("p.workflow-cycle[role=status]");
+    assert!(note.exists());
+    assert!(note.text().starts_with("Cycle: "));
+    assert!(note.text().contains(" needs "));
+    assert_eq!(store_snapshot(&b), before);
+}
+
+#[tokio::test]
+async fn preview_refuses_an_unreadable_field_as_a_fragment_and_still_writes_nothing() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let page = b.get("/workflows/onboarding").await;
+    let mut form = preview_form(&page, "onboarding");
+    form.fields.push(("escaped_text".into(), "true".into()));
+    form.set("stage_description", 0, r"a stray \q escape");
+    let before = store_snapshot(&b);
+    let fragment = previewed(&b, &form, 422).await;
+    assert_eq!(
+        fragment.select("[role=alert]").text().as_ref(),
+        r"use \0 for NUL and \\ for a backslash"
+    );
+    assert!(!fragment.select("svg").exists());
+    assert_eq!(store_snapshot(&b), before);
+}
+
+#[tokio::test]
+async fn preview_needs_a_session_the_csrf_field_and_the_same_origin_and_ignores_the_hash() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let page = b.get("/workflows/onboarding").await;
+    let form = preview_form(&page, "onboarding");
+    let before = store_snapshot(&b);
+    let status = |response: Response| response.status().as_u16();
+    let local = "http://localhost";
+    assert_eq!(status(preview_with(&b, &form, None, local, &[]).await), 401);
+    assert_eq!(
+        status(preview_with(&b, &form, Some(&b.cookie), local, &[("csrf", "forged")]).await),
+        403
+    );
+    assert_eq!(
+        status(preview_with(&b, &form, Some(&b.cookie), "http://elsewhere.test", &[]).await),
+        403
+    );
+    // The preview does not check `hash`: a stale or empty one still draws.
+    for hash in [
+        "",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+    ] {
+        let response = preview_with(&b, &form, Some(&b.cookie), local, &[("hash", hash)]).await;
+        assert_eq!(response.status(), 200, "{hash:?}");
+    }
+    assert_eq!(store_snapshot(&b), before);
 }
