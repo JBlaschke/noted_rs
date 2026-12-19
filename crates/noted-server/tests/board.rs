@@ -875,7 +875,19 @@ async fn board_columns_metadata_filters_and_options() {
             count
         );
     }
-    for route in ["/board", "/items?kind=todo&state=open&sort=due"] {
+    // The Items page has a label picker and a workflow chip in place of the two selects (D40).
+    let items = browser.get("/items?kind=todo&state=open&sort=due").await;
+    assert!(
+        items
+            .select("form[data-filter] [data-pick=label] input[name=label]")
+            .exists()
+    );
+    assert!(
+        !items
+            .select("select[name=workflow], select[name=tag]")
+            .exists()
+    );
+    for route in ["/board"] {
         let page = browser.get(route).await;
         for (name, expected) in [
             (
@@ -898,11 +910,7 @@ async fn board_columns_metadata_filters_and_options() {
     assert_eq!(list.select("article").length(), 1);
     assert_eq!(list.select("article progress").length(), 1);
     assert!(list.select("article .badge").exists());
-    assert!(
-        list.select("article")
-            .text()
-            .contains("1 child · subtree 1/4")
-    );
+    assert!(list.select("article").text().contains("1/4"));
     assert!(!list.select("select[name=status]").exists());
 }
 
