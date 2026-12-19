@@ -6484,7 +6484,11 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
   a script the Labels summary is the pills and its picker (§10.3 "Picker") writes into the
   value of the `tags` text field, and the Parent summary is the parent's title and its picker
   (one choice) sets the `parent` `<select>`; without a script the text field and the `<select>`
-  of v1.2 are the controls. The picker's own inputs carry no `name` here, so the only fields
+  of v1.2 are the controls. With a script they stay in the form and are the only things posted,
+  but are not shown (the `hidden` attribute); the summary is drawn from the picker's rows, which
+  the server draws (a label's pill as the item page draws it, a parent's title without the
+  indent), and follows every change of the field (a tick, Cancel, typing): a word that no row
+  has shows as typed, and no label shows as "None". The picker's own inputs carry no `name` here, so the only fields
   that are posted are the ones listed next. The page is **one form with one `hash`** (the
   item's), with the fields `title`, `tags`, `due`, `parent`, `kind`, `workflow`, `body`,
   `escaped_body`, `hash` and `intent`; no field is added or renamed (`kind` and `workflow` are
