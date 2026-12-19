@@ -587,6 +587,30 @@ fn shift_escape_and_shift_enter_mean_what_escape_and_enter_mean() {
 }
 
 #[test]
+fn tab_out_of_the_line_shows_the_canonical_words_as_enter_does() {
+    for (width, height, back) in [(160, 45, Focus::Preview), (65, 24, Focus::List)] {
+        for (script, tabbed) in [("\t", Focus::List), ("\u{2}", back)] {
+            let (mut state, store, _dir) = fixture("store-v12", width, height);
+            keys(&mut state, &store, "/state:open   kind:todo ");
+            assert_eq!(
+                state.items.line(),
+                "state:open   kind:todo ",
+                "typed as typed"
+            );
+            keys(&mut state, &store, script);
+            let at = format!("{width}x{height} {script:?}");
+            assert_eq!(state.items.focus(), tabbed, "{at}");
+            assert_eq!(words(&state), "kind:todo state:open", "{at}");
+            assert_eq!(
+                state.items.line(),
+                words(&state),
+                "{at}: the line shows the words"
+            );
+        }
+    }
+}
+
+#[test]
 fn state_kind_sort_and_clear_keys_change_one_word_each() {
     let (mut state, store, _dir) = fixture("store-v12", 160, 45);
     assert!(state.items.filter().is_default());

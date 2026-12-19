@@ -719,8 +719,12 @@ fn filter_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
             Some(refilter(state, filter, true))
         }
         KeyCode::Tab | KeyCode::BackTab => {
+            // Leaving the line any way shows the filter as its canonical words, as Enter does.
             let action = keymap::action(ITEMS, key)?;
-            Some(act(state, action))
+            let filter = state.items.filter.clone();
+            let mut effects = refilter(state, filter, true);
+            effects.extend(act(state, action));
+            Some(effects)
         }
         KeyCode::F(1) => Some(vec![Effect::Msg(Box::new(Msg::Go(ViewId::Help)))]),
         KeyCode::Down | KeyCode::Up | KeyCode::PageDown | KeyCode::PageUp if is_plain(key) => {
