@@ -117,7 +117,9 @@ impl LabelsForm {
         let mut seen = std::collections::BTreeSet::new();
         remove.retain(|name| seen.insert(name.clone()));
         if let Some(both) = add.iter().find(|name| remove.contains(name)) {
-            return Err(invalid(format!("{both} cannot be added and removed together")));
+            return Err(invalid(format!(
+                "{both} cannot be added and removed together"
+            )));
         }
         Ok((add, remove))
     }

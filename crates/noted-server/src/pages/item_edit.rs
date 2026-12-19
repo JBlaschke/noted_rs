@@ -442,7 +442,11 @@ fn save_edit(
             status: issue.0,
             reason: issue.1,
             hash: form.hash.clone(),
-            typed: super::item::Typed::Due(if form.clear.is_some() { String::new() } else { form.due.clone() }),
+            typed: super::item::Typed::Due(if form.clear.is_some() {
+                String::new()
+            } else {
+                form.due.clone()
+            }),
         };
         return super::item::item_response(
             s,

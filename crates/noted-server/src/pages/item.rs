@@ -684,7 +684,11 @@ fn due_row(
     layout::side_row(
         "Due",
         html! { @if todo.due.is_some() { (layout::due_date(todo.due, layout::today())) } @else { "None" } },
-        Some(layout::pop(pencil("Change due date"), panel, typed.is_some())),
+        Some(layout::pop(
+            pencil("Change due date"),
+            panel,
+            typed.is_some(),
+        )),
     )
 }
 
@@ -1376,56 +1380,70 @@ mod tests {
                 .to_string(),
         };
         let submitted = Hash::of(b"observed revision");
-        let current = ordinary.select("input[name=hash]").attr("value").unwrap();
+        let current = ordinary
+            .select("[data-item-values] input[name=hash]")
+            .attr("value")
+            .unwrap();
         assert_ne!(current.as_ref(), submitted.to_string());
         for (status, reason) in [
             (StatusCode::CONFLICT, "item changed"),
             (StatusCode::UNPROCESSABLE_ENTITY, "invalid label"),
         ] {
-            let slot = html! { form method="post" action={"/items/" (id) "/labels"} data-unsaved {
-                p role="alert" { (reason) } (layout::version_fields(&user, submitted))
-                input name="add" value="typed & kept"; input name="remove" value="other";
-            } };
+            let draft = Draft {
+                status,
+                reason: reason.into(),
+                hash: Some(submitted.to_string()),
+                typed: Typed::Labels {
+                    label: vec!["typed & kept".into()],
+                    was: vec!["other".into()],
+                    new: "fresh".into(),
+                },
+            };
             let response = render_item(
                 browser.state.clone(),
                 user.clone(),
                 id,
                 ShowQuery::default(),
                 status,
-                Some(slot),
+                Some(draft),
             )
             .await
             .unwrap();
             assert_eq!(response.status(), status);
             let page = Document::from(text(response).await);
-            let draft = page.select("aside form[data-unsaved]");
-            assert_eq!(draft.select("[role=alert]").text().as_ref(), reason);
-            for (key, value) in [
-                ("add", "typed & kept"),
-                ("remove", "other"),
-                ("hash", submitted.to_string().as_str()),
-                ("csrf", &user.csrf),
-            ] {
-                assert_eq!(
-                    draft
-                        .select(&format!("input[name={key}]"))
-                        .attr("value")
-                        .as_deref(),
-                    Some(value)
-                );
-            }
+            let open = page.select("[data-side] details[open]");
+            assert_eq!(open.length(), 1);
+            let form = open.select("form[data-unsaved]");
+            assert_eq!(form.select("[role=alert]").text().as_ref(), reason);
+            let ticked: Vec<_> = form
+                .select("input[name=label][checked]")
+                .iter()
+                .filter_map(|n| n.attr("value").map(|v| v.to_string()))
+                .collect();
+            assert_eq!(ticked, ["fresh", "typed & kept"]);
             assert_eq!(
-                page.select("form[data-state-form] input[name=hash]")
-                    .attr("value")
-                    .as_ref(),
-                Some(&current)
+                form.select("input[name=was]").attr("value").as_deref(),
+                Some("other")
             );
-            for selector in [
-                "main h1",
-                "[data-item-body]",
-                "#child-items",
-                "[data-item-values]",
-            ] {
+            assert_eq!(
+                form.select("input[name=new]").attr("value").as_deref(),
+                None
+            );
+            let version = if status == StatusCode::CONFLICT {
+                current.to_string()
+            } else {
+                submitted.to_string()
+            };
+            assert_eq!(
+                form.select("input[name=hash]").attr("value").as_deref(),
+                Some(version.as_str())
+            );
+            assert_eq!(
+                form.select("input[name=csrf]").attr("value").as_deref(),
+                Some(user.csrf.as_str())
+            );
+            assert_eq!(page.select("form[data-unsaved]").length(), 1);
+            for selector in ["main h1", "[data-item-body]", "#child-items"] {
                 assert!(ordinary.select(selector).exists());
                 assert_eq!(
                     page.select(selector).html(),
@@ -1433,6 +1451,7 @@ mod tests {
                 );
             }
             assert!(!ordinary.select("form[data-unsaved]").exists());
+            assert_eq!(ordinary.select("[data-side] details[open]").length(), 0);
         }
     }
 
