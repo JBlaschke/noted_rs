@@ -265,6 +265,7 @@ impl BoardPage<'_> {
         let panel = html! {
             form method="post" action="/board/columns" data-unsaved[of("change").is_some()] {
                 (self.versions()) input type="hidden" name="column" value=(label);
+                p.menu-title { "Change the label of this column" }
                 (self.label_choice("to", of("change")))
                 (layout::button_row(vec![
                     html! { button name="action" value="change" { "Save" } },
@@ -332,6 +333,7 @@ impl BoardPage<'_> {
         let panel = html! {
             form method="post" action="/board/columns" data-unsaved[draft.is_some()] {
                 (self.versions())
+                p.menu-title { "Add a column for a label" }
                 (self.label_choice("column", draft))
                 (layout::button_row(vec![
                     html! { button name="action" value="add" { "Add" } },
@@ -491,6 +493,19 @@ fn invalid(key: &str, message: &str) -> OpError {
         key: key.into(),
         message: message.into(),
     }])
+}
+
+fn label_name(name: &str) -> Result<(), OpError> {
+    if noted_core::item::is_tag(name) {
+        return Ok(());
+    }
+    Err(invalid(
+        "label",
+        &format!(
+            "use lowercase letters, digits, - and _, from 1 to {} characters",
+            noted_core::limits::MAX_TAG_CHARS
+        ),
+    ))
 }
 
 fn shown_hash(value: &str) -> Result<Hash, OpError> {
@@ -744,14 +759,25 @@ fn position(columns: &[String], name: &str) -> Result<usize, OpError> {
 }
 
 impl ColumnsForm {
-    /// The label that a picker and a typed name together name: exactly one of them.
-    fn chosen<'a>(&'a self, picked: &'a str) -> Result<&'a str, OpError> {
-        match (picked.is_empty(), self.new.is_empty()) {
-            (false, true) => Ok(picked),
-            (true, false) => Ok(&self.new),
-            (true, true) => Err(invalid("to", "choose a label or type a new one")),
-            (false, false) => Err(invalid("to", "choose a label or type a new one, not both")),
+    /// The label that a picker and a typed name together name: exactly one of them, a valid
+    /// name that is not a column yet.
+    fn chosen(&self, picked: &str, columns: &[String]) -> Result<String, OpError> {
+        let name = match (picked.is_empty(), self.new.is_empty()) {
+            (false, true) => picked,
+            (true, false) => &self.new,
+            (true, true) => return Err(invalid("label", "choose a label or type a new one")),
+            (false, false) => {
+                return Err(invalid(
+                    "label",
+                    "choose a label or type a new one, not both",
+                ));
+            }
+        };
+        label_name(name)?;
+        if columns.iter().any(|c| c == name) {
+            return Err(invalid("label", &format!("{name} is already a column")));
         }
+        Ok(name.to_owned())
     }
 
     fn apply(&self, store: &Store, actor: &str) -> Result<(), OpError> {
@@ -762,10 +788,13 @@ impl ColumnsForm {
         }
         let mut columns = config.board.columns;
         match self.action.as_str() {
-            "add" => columns.push(self.chosen(&self.column)?.to_owned()),
+            "add" => {
+                let name = self.chosen(&self.column, &columns)?;
+                columns.push(name);
+            }
             "change" => {
                 let at = position(&columns, &self.column)?;
-                columns[at] = self.chosen(&self.to)?.to_owned();
+                columns[at] = self.chosen(&self.to, &columns)?;
             }
             "left" => {
                 let at = position(&columns, &self.column)?;
@@ -799,6 +828,7 @@ impl ColumnsForm {
             }
             "rename" => {
                 position(&columns, &self.column)?;
+                label_name(&self.to)?;
                 ops::rename_label(store, &self.column, &self.to, &hash, actor)?;
                 return Ok(());
             }

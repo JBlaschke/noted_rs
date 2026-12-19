@@ -113,6 +113,13 @@
     } catch { /* Storage is optional. */ }
   }, true);
 
+  // A refused form is drawn with the typed text as its default, so a reset would keep it:
+  // Cancel there follows its link to the clean board, as it does without a script.
+  main.addEventListener('click', event => {
+    const link = event.target instanceof Element && event.target.closest('a[data-cancel]');
+    if (link?.closest('form[data-unsaved]')) event.stopPropagation();
+  }, true);
+
   main.addEventListener('pointerdown', ({target}) => {
     pressedControl = target.closest('a, button, summary, input, select');
   });
@@ -220,7 +227,8 @@
     const form = main.querySelector('[data-add-column] form');
     if (!form) return;
     const body = new URLSearchParams({csrf: form.elements.csrf.value, hash: form.elements.hash.value, ...fields});
-    return send(form.action, body, {failure: 'The column was not moved'});
+    // `form.action` would be the button named `action`.
+    return send(form.getAttribute('action'), body, {failure: 'The column was not moved'});
   }
 
   document.addEventListener('keydown', event => {

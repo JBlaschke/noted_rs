@@ -971,11 +971,21 @@ async fn change_takes_the_picked_label_or_the_typed_name_and_never_both() {
     let mut taken = change.clone();
     put(&mut taken, "to", "done");
     put(&mut taken, "new", "");
-    refused(&b, &taken, 422).await;
+    let page = refused(&b, &taken, 422).await;
+    assert!(
+        page.select("[data-move-message] [data-toast]")
+            .text()
+            .contains("done is already a column")
+    );
     let mut bad = change.clone();
     put(&mut bad, "to", "");
     put(&mut bad, "new", "BAD NAME");
     let page = refused(&b, &bad, 422).await;
+    assert!(
+        page.select("[data-move-message] [data-toast]")
+            .text()
+            .contains("lowercase letters")
+    );
     assert_eq!(
         page.select("[data-column-menu=doing] form[data-unsaved] input[name=new]")
             .attr("value")
