@@ -611,6 +611,38 @@ mod items_page {
     }
 
     #[tokio::test]
+    async fn a_fresh_load_with_a_filter_draws_every_branch_open_so_every_match_is_visible() {
+        let b = Browser::new("store-v12", false).await;
+        for query in [
+            "kind=todo",
+            "q=lovelace",
+            "kind=todo&state=open",
+            "label=hpc",
+        ] {
+            let page = b.get(&format!("/items?{query}")).await;
+            let count = page.select("[data-items] .items-count").text().to_string();
+            let matches: usize = count.split(" of ").next().unwrap().trim().parse().unwrap();
+            assert!(matches > 0, "{query}: {count}");
+            let branches = page.select("[data-items] details[data-tree-node]");
+            assert!(
+                branches.exists(),
+                "{query}: the fixture has a branch to fold"
+            );
+            assert_eq!(
+                page.select("[data-items] details[data-tree-node]:not([open])")
+                    .length(),
+                0,
+                "{query}: a folded branch on load"
+            );
+            assert_eq!(
+                page.select("[data-items] .tree-row:not(.muted)").length(),
+                matches,
+                "{query}: {count}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn any_other_sort_is_a_flat_list_with_the_parents_title() {
         let b = Browser::new("store-basic", false).await;
         let index = Index::build(&b.store).unwrap();
@@ -817,6 +849,62 @@ mod items_page {
             405
         );
         assert_eq!(before, (b.store.head_seq(), b.store.list().unwrap()));
+    }
+
+    /// Every file under the store directory, `.noted/` included, with its bytes.
+    fn files_of(store: &Store) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        fn walk(
+            dir: &std::path::Path,
+            out: &mut std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+        ) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else {
+                    out.insert(path.clone(), std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        walk(store.dir(), &mut out);
+        out
+    }
+
+    #[tokio::test]
+    async fn peek_writes_nothing_for_an_item_a_missing_item_or_no_session() {
+        let b = Browser::new("store-basic", true).await;
+        let id = "01M9SY6DNVZS8JAG15ZS5YMNRZ";
+        let before = files_of(&b.store);
+        let seq = b.store.head_seq();
+        assert!(!before.is_empty());
+
+        let ok = send(&b, "GET", &format!("/items/{id}/peek"), &SAME).await;
+        assert_eq!(ok.status(), 200);
+        let gone = send(&b, "GET", "/items/01M9SY6DNVZS8JAG15ZS5YMNRQ/peek", &SAME).await;
+        assert_eq!(gone.status(), 404);
+        let anonymous = b
+            .app
+            .clone()
+            .oneshot(
+                Request::get(format!("/items/{id}/peek"))
+                    .header("host", "localhost")
+                    .header("sec-fetch-site", "same-origin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), 401);
+
+        let after = files_of(&b.store);
+        let written: Vec<_> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|path| before.get(*path) != after.get(*path))
+            .collect();
+        assert!(written.is_empty(), "peek wrote {written:?}");
+        assert_eq!(b.store.head_seq(), seq);
     }
 
     #[tokio::test]
