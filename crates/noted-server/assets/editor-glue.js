@@ -1,6 +1,7 @@
 (() => {
   const fine = matchMedia('(pointer: fine)').matches;
   const wide = matchMedia('(min-width: 900px)');
+  const drawerRange = matchMedia('(min-width: 900px) and (max-width: 1279.98px)');
   let bundle;
 
   function loadEditor() {
@@ -37,6 +38,10 @@
     return (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) &&
       field.value !== field.defaultValue;
   }
+  // A control without a name posts nothing and is no draft: the picker's boxes and its search.
+  function dirty(form) {
+    return form.hasAttribute('data-unsaved') || Array.from(form.elements).some(el => el.name && changed(el));
+  }
 
   function group(label) {
     const el = document.createElement('div');
@@ -54,8 +59,21 @@
   }
   function pressed(button, value) { button.setAttribute('aria-pressed', String(value)); }
 
-  function previewField(text, label, controls) {
-    const region = label.parentElement.querySelector('[data-editor-preview]');
+  // The page's own box for the switches (the editor page's bar), when it has one and it is free;
+  // else the switches stand before the field. The "unsaved" mark is the slot's left neighbour.
+  function settings(form, label) {
+    const slot = Array.from(form.querySelectorAll('[role=group]'))
+      .find(el => el.getAttribute('aria-label') === 'Editor settings' && !el.childElementCount);
+    if (slot) return {controls: slot, mark: slot.previousElementSibling?.matches('[role=status]') ? slot.previousElementSibling : null, bar: slot.parentElement};
+    const controls = group('Editor settings');
+    label.before(controls);
+    return {controls, mark: null, bar: null};
+  }
+
+  function previewField(text, label, controls, bar) {
+    const field = label.parentElement;
+    const region = field.querySelector('[data-editor-preview]');
+    const pane = region.parentElement;
     let on = preference('preview', true);
     let reading = false;
     let writeScroller = text;
@@ -68,22 +86,23 @@
       schedule();
     });
     const tabs = group('Editor pane');
-    controls.after(tabs);
+    label.before(tabs);
     const write = button(tabs, 'Write', () => { reading = false; display(); });
-    const read = button(tabs, 'Preview', () => { reading = true; display(); });
+    const read = button(tabs, 'Read', () => { reading = true; display(); });
     const status = document.createElement('small');
     status.setAttribute('role', 'status');
-    region.after(status);
+    pane.append(status);
 
     function display() {
       tabs.hidden = !on || wide.matches;
       if (!tabs.hidden && reading) rememberPosition(); // Before hiding Write.
       label.hidden = !tabs.hidden && reading;
-      region.hidden = !on || (!tabs.hidden && !reading);
+      region.hidden = pane.hidden = !on || (!tabs.hidden && !reading);
       alignPreview();
       pressed(toggle, on);
       pressed(write, !reading);
       pressed(read, reading);
+      bar?.dispatchEvent(new Event('editor-layout'));
     }
     function schedule() {
       clearTimeout(timer);
@@ -130,19 +149,68 @@
     wide.addEventListener('change', display);
     display();
     if (on) void update();
-    return root => {
-      // A new rich editor starts at the top until its scroller reports a position.
-      writeScroller = root ? null : text;
-      if (!label.hidden) writeFraction = 0;
-      root?.addEventListener('scroll', follow, true);
+    return {
+      shown: () => on,
+      track(root) {
+        // A new rich editor starts at the top until its scroller reports a position.
+        writeScroller = root ? null : text;
+        if (!label.hidden) writeFraction = 0;
+        root?.addEventListener('scroll', follow, true);
+      },
     };
+  }
+
+  // The details column becomes a drawer between 900 and 1279 px, while the preview takes its place.
+  function drawer(form, controls, preview) {
+    const column = form.querySelector('[role=group][aria-label=Details]');
+    if (!column || !column.id) return;
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.textContent = 'Details';
+    open.setAttribute('aria-controls', column.id);
+    open.onclick = () => show(open.getAttribute('aria-expanded') !== 'true');
+    controls.after(open);
+    function show(on) {
+      open.setAttribute('aria-expanded', String(on));
+      if (!on && column.contains(document.activeElement)) open.focus();
+    }
+    function layout() {
+      open.hidden = !(drawerRange.matches && preview.shown());
+      if (open.hidden) show(false);
+    }
+    drawerRange.addEventListener('change', layout);
+    controls.parentElement.addEventListener('editor-layout', layout);
+    column.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && open.getAttribute('aria-expanded') === 'true' && !column.querySelector('[data-pop][open]')) {
+        event.preventDefault();
+        show(false);
+      }
+    });
+    show(false);
+    layout();
+  }
+
+  // Native fields of the page that only a script can serve: the picker's pencil, and the kind's
+  // update button (the choice of kind submits itself).
+  function reveal(form) {
+    for (const pick of form.querySelectorAll('[data-pick]')) {
+      const wrapper = pick.closest('[data-pop]')?.parentElement;
+      if (wrapper && wrapper !== form && wrapper.hidden) wrapper.hidden = false;
+    }
+    const kinds = Array.from(form.elements).filter(el => el.name === 'kind' && el.type === 'radio');
+    const update = form.querySelector('button[name=intent][value=configure]');
+    if (update && kinds.length) {
+      update.hidden = true;
+      for (const radio of kinds) radio.addEventListener('change', () => form.requestSubmit(update));
+    }
+    const preview = form.querySelector('button[name=intent][value=preview]');
+    if (preview && form.querySelector('[data-editor-preview]')) preview.hidden = true;
   }
 
   function enhance(text) {
     const form = text.form;
     const label = text.closest('label');
-    const controls = group('Editor settings');
-    label.before(controls);
+    const {controls, mark, bar} = settings(form, label);
     let rich = preference('rich', fine);
     let vim = preference('vim', fine);
     let mount;
@@ -156,15 +224,27 @@
       mount?.setVim(vim);
       pressed(keys, vim);
     });
-    const trackEditor = text.hasAttribute('data-preview') ? previewField(text, label, controls) : null;
+    const trackEditor = text.hasAttribute('data-preview') ? previewField(text, label, controls, bar) : null;
+    if (bar) {
+      reveal(form);
+      if (trackEditor) drawer(form, controls, trackEditor);
+      if (mark) {
+        const refresh = () => { mark.hidden = !dirty(form); };
+        form.addEventListener('input', refresh);
+        form.addEventListener('change', refresh);
+        form.addEventListener('reset', () => setTimeout(refresh, 0));
+        refresh();
+      }
+    }
     function onSave() {
       // The form's primary submitter precedes its optional preview/configure actions.
       const save = Array.from(form.elements).find(el => el.type === 'submit');
       if (save && !save.matches(':disabled')) form.requestSubmit(save);
     }
     function onQuit(force) {
-      if (!force && (form.hasAttribute('data-unsaved') || Array.from(form.elements).some(changed))) return false;
-      form.querySelector('[data-cancel]')?.click();
+      if (!force && dirty(form)) return false;
+      const leave = Array.from(form.querySelectorAll('[data-cancel]')).find(el => !el.closest('[data-pop]'));
+      leave?.click();
     }
     text.addEventListener('keydown', event => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
@@ -176,6 +256,12 @@
     // Text edited before this script could listen to the textarea is seen as its value having moved.
     let typed = document.activeElement === text && text.value !== text.defaultValue;
     text.addEventListener('input', event => { if (event.isTrusted) typed = true; });
+    // From 900 px the editor fills its pane: the bundle caps its box at 70vh and draws a border
+    // and a padding of its own, which the pane already has.
+    const fill = new CSSStyleSheet();
+    fill.replaceSync('@media (min-width: 900px) { .cm-editor { height: 100%; max-height: none; min-height: 0;' +
+      ' border: 0; border-radius: 0 } .cm-editor .cm-scroller .cm-content { padding: 16px 0 }' +
+      ' .cm-editor .cm-scroller .cm-line { padding: 0 16px } }');
     async function configure(fromSwitch) {
       const current = ++generation;
       if (fromSwitch) typed = false;
@@ -185,7 +271,7 @@
       if (!rich) {
         mount?.destroy();
         mount = null;
-        trackEditor?.(null);
+        trackEditor?.track(null);
         return;
       }
       try {
@@ -195,7 +281,9 @@
         const focus = inText || (fromSwitch && document.activeElement === editor);
         // Keys typed after the mount continue the text typed before it, not Vim commands.
         mount = api.mount(text, {vim, insert: inText && typed, onSave, onQuit});
-        trackEditor?.(text.nextElementSibling.shadowRoot);
+        const root = text.nextElementSibling.shadowRoot;
+        if (root) root.adoptedStyleSheets = [...root.adoptedStyleSheets, fill];
+        trackEditor?.track(root);
         if (focus) mount.focus();
       } catch {
         if (current !== generation) return;

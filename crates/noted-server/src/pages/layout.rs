@@ -457,8 +457,8 @@ pub struct EditorField<'a> {
 }
 /// Renders an editor field: the label (the header of the text pane) with its textarea and, with
 /// a preview, a pane of its own with the header "Preview" around the empty preview region. The
-/// pane and the region are `hidden` until a script shows them, and the header never shows
-/// under 900 px, where the script's "Write" and "Read" tabs choose between the two.
+/// pane and the region are `hidden` until a script shows them, and the header shows only from
+/// 900 px; under it the script's "Write" and "Read" tabs choose between the two panes.
 pub fn editor_field(field: &EditorField<'_>) -> maud::Html {
     let preview = field.preview.then(|| {
         field

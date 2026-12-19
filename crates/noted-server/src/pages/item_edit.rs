@@ -359,7 +359,7 @@ fn editor(
             }
             div.editor-grid {
                 div.editor-details id="editor-details" role="group" aria-label="Details" {
-                    p.editor-head { "Details" }
+                    p.editor-head hidden { "Details" }
                     div.editor-details-body { (details(form, current, index, workflows, parent)) }
                 }
                 (layout::editor_field(&layout::EditorField { name:"body", label:"Markdown body", value:&field_text(&form.body,form.escaped_body).0, rows:16, preview:true, item:current.map(|(i,_)| &i.id) }))
