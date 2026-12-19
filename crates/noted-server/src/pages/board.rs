@@ -222,29 +222,32 @@ impl BoardPage<'_> {
     }
 
     fn column(&self, c: &Column, placeable: usize) -> Html {
+        let columns = &self.config.board.columns;
         let label = c.label.as_deref().unwrap_or_default();
-        html! { div.board-column {
-            (self.head(c, placeable))
+        let menu = match &c.label {
+            Some(label) => columns
+                .iter()
+                .position(|c| c == label)
+                .map(|at| self.menu(label, at)),
+            None if placeable > 0 && !columns.is_empty() => Some(self.unsorted_menu(placeable)),
+            None => None,
+        };
+        let refused = c.label.is_some() && self.draft.is_some_and(|d| d.column == label);
+        html! { details.board-column open[!c.open.is_empty() || refused] {
+            summary.column-head {
+                @if let Some(label) = &c.label {
+                    button.column-handle.quiet type="button" hidden data-column-handle=(label)
+                        aria-label={"Move column " (label)} title="Drag to move; with the arrow keys, left or right" { "⠿" }
+                    span.column-title { (layout::linked_label(label, self.config.labels.get(label))) }
+                } @else { span.column-title { "Unsorted" } }
+                span.column-count aria-label={(c.open.len()) " open cards"} { (c.open.len()) }
+            }
+            @if let Some(menu) = menu { (menu) }
             div.column-body data-column=(label) { (self.half(c,&c.open,false)) }
             @if !c.closed.is_empty() { details data-closed=(label) {
                 summary { "Closed (" (c.closed.len()) ")" }
                 div.column-body { (self.half(c,&c.closed,true)) }
             } }
-        } }
-    }
-
-    fn head(&self, c: &Column, placeable: usize) -> Html {
-        let columns = &self.config.board.columns;
-        html! { div.column-head {
-            @if let Some(label) = &c.label {
-                button.column-handle.quiet type="button" hidden data-column-handle=(label)
-                    aria-label={"Move column " (label)} title="Drag to move; with the arrow keys, left or right" { "⠿" }
-                h2.column-title { (layout::linked_label(label, self.config.labels.get(label))) }
-            } @else { h2.column-title { "Unsorted" } }
-            span.column-count aria-label={(c.open.len()) " open cards"} { (c.open.len()) }
-            @if let Some(label) = &c.label {
-                @if let Some(i) = columns.iter().position(|c| c == label) { (self.menu(label, i)) }
-            } @else if placeable > 0 && !columns.is_empty() { (self.unsorted_menu(placeable)) }
         } }
     }
 
@@ -433,7 +436,9 @@ impl BoardPage<'_> {
             (Some(Receipt::Changed(text)), None) => (text, None),
             (None, None) => (String::new(), None),
         };
-        html! { div data-move-message { (layout::toast(html! { (text) }, undo)) } }
+        // A `slot` is `display: contents`: the v1.2 rule for `[data-move-message]` in the
+        // compact part of board.css then draws no bar around the fixed toast.
+        html! { slot data-move-message { (layout::toast(html! { (text) }, undo)) } }
     }
 }
 

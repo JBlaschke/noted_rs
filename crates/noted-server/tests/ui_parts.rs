@@ -436,17 +436,16 @@ fn read_css(name: &str) -> String {
     fs::read_to_string(assets_dir().join("css").join(format!("{name}.css"))).unwrap()
 }
 
-/// Queries of v1.2 in files that a later package rewrites (WP-134 `board.css`, WP-135 `item.css`,
-/// WP-138 `tree.css`); each of them takes its lines out of this list.
-const V12_QUERIES: [(&str, &str); 4] = [
-    ("board", "(min-width: 768px)"),
+/// Queries of v1.2 in files that a later package rewrites (WP-135 `item.css`, WP-138 `tree.css`);
+/// each of them takes its lines out of this list.
+const V12_QUERIES: [(&str, &str); 3] = [
     ("item", "(max-width: 899px) and (pointer: coarse)"),
     ("tree", "(max-width: 767.98px)"),
     ("tree", "(min-width: 768px)"),
 ];
 
-/// Pixel widths of v1.2 on a board column, in a file that WP-134 rewrites.
-const V12_PIXEL_WIDTHS: [(&str, &str); 1] = [("board", ".board-columns")];
+/// Pixel widths of v1.2 on a board column, in a file that a later package rewrites.
+const V12_PIXEL_WIDTHS: [(&str, &str); 0] = [];
 
 #[test]
 fn every_media_query_is_one_of_the_three_breakpoints_or_an_environment_feature() {
