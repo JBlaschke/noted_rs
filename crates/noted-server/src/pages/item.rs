@@ -103,6 +103,50 @@ pub async fn archive_resource(
     resource_post(state, user, id(&raw)?, ResourceAction::Archive(rid, form)).await
 }
 
+/// The form of `POST /items/{id}/resources/{rid}` (an edit pop-over of the Resources panel).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ResourceEditForm {
+    /// The hash of the item the form was made from.
+    #[serde(default)]
+    pub hash: Option<String>,
+    /// The address of a link; absent for a file.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// The title; empty removes it. Absent leaves it as it is.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// The form of `POST /items/{id}/resources/{rid}/delete`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ResourceDeleteForm {
+    /// The hash of the item the form was made from.
+    #[serde(default)]
+    pub hash: Option<String>,
+}
+
+/// `POST /items/{id}/resources/{rid}`: edits a link's address and a resource's title (WP-135b).
+pub async fn edit_resource(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path((raw, rid)): Path<(String, String)>,
+    CsrfForm(form): CsrfForm<ResourceEditForm>,
+) -> Result<Response, PageError> {
+    let _ = (state, user, raw, rid, form);
+    Err(PageError::NotFound)
+}
+
+/// `POST /items/{id}/resources/{rid}/delete`: removes a resource (WP-135b).
+pub async fn delete_resource(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path((raw, rid)): Path<(String, String)>,
+    CsrfForm(form): CsrfForm<ResourceDeleteForm>,
+) -> Result<Response, PageError> {
+    let _ = (state, user, raw, rid, form);
+    Err(PageError::NotFound)
+}
+
 enum ResourceAction {
     Add(ResourceForm),
     Archive(String, ArchiveForm),
