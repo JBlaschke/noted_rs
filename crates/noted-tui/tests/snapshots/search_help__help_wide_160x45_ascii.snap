@@ -1,0 +1,49 @@
+---
+source: crates/noted-tui/tests/search_help.rs
+expression: ascii
+---
+ + Help: Items -----------------------------------------------------------------------------------------------------------------------------------------------+
+ |     j Down: move down                                                         Help controls                                                                |
+ |       k Up: move up                                                                   Up: scroll up                                                        |
+ |     g Home: first row                                                               Down: scroll down                                                      |
+ |      G End: last row                                                                Home: first line                                                       |
+ |     h Left: collapse, or go to the parent                                            End: last line                                                        |
+ |    l Right: expand                                                                                                                                         |
+ |       PgUp: previous page                                                     Global keys                                                                  |
+ |       PgDn: next page                                                                Esc: back                                                             |
+ |      Enter: open                                                                       1: items                                                            |
+ |          a: add a note after this one                                                  2: open todos by due date                                           |
+ |          A: add a note below this one                                                  3: board                                                            |
+ |          t: add a todo (asks for a workflow)                                           4: workflows                                                        |
+ |          T: add a todo below this one                                                  /: filter the items                                                 |
+ |          c: cancel or reopen the todo                                                  S: sync                                                             |
+ |          r: rename                                                                     ?: help                                                             |
+ |          e: edit body                                                           : Ctrl-P: commands                                                         |
+ |          E: edit in $EDITOR                                                            q: quit                                                             |
+ |      Space: tick the stage, or the next open stage                                                                                                         |
+ |          s: choose a stage status                                                                                                                          |
+ |          m: move to a new parent                                                                                                                           |
+ |          J: move down among siblings                                                                                                                       |
+ |          K: move up among siblings                                                                                                                         |
+ |          d: delete (asks first)                                                                                                                            |
+ |          o: open a resource or link                                                                                                                        |
+ |          y: copy a noted: link                                                                                                                             |
+ |        Tab: next panel, tab or section                                                                                                                     |
+ |      S-Tab: previous panel, tab or section                                                                                                                 |
+ |          z: change the sort order                                                                                                                          |
+ |          #: filter by label                                                                                                                                |
+ |          [: previous state                                                                                                                                 |
+ |          ]: next state                                                                                                                                     |
+ |          f: kind: any, note, todo                                                                                                                          |
+ |          0: clear every filter                                                                                                                             |
+ |                                                                                                                                                            |
+ |                                                                                                                                                            |
+ |                                                                                                                                                            |
+ |                                                                                                                                                            |
+ |                                                                                                                                                            |
+ |                                                                                                                                                            |
+ |                                                                                                                                                            |
+ |                                                                                                                                                            |
+ +------------------------------------------------------------------------------------------------------------------------------------------------------------+
+ esc back | : commands | ? help
+ noted  Cluster board  Help

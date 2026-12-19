@@ -8,8 +8,11 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{Effect, Msg, State, ViewId};
+use crate::app::{Effect, Msg, SizeClass, State, ViewId};
 use crate::keymap;
+
+/// The empty cells between the two columns of the wide layout.
+const GAP: u16 = 3;
 
 /// The scroll position in the originating view's key list.
 #[derive(Debug, Clone, Default)]
@@ -31,7 +34,7 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         }
         Msg::Key(key) => {
             let action = keymap::action(ViewId::Help, *key)?;
-            let page = usize::from(Panel::inner(crate::app::body_area(state)).height.max(1));
+            let page = window(state, Panel::inner(crate::app::body_area(state)));
             let last = last_offset(state);
             let scroll = state.help.scroll.min(last);
             state.help.scroll = match action {
@@ -58,29 +61,142 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
         frame,
         area,
     );
-    let lines = lines_for(state, body.width);
+    let page = Page::new(state, body);
     let height = usize::from(body.height);
-    let offset = state.help.scroll.min(lines.len().saturating_sub(height));
-    let text = lines
-        .into_iter()
-        .skip(offset)
-        .take(height)
-        .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(text), body);
+    let offset = state
+        .help
+        .scroll
+        .min(page.lines.len().saturating_sub(page.window));
+    let columns = page.columns(offset);
+    let count = u16::try_from(columns.len()).unwrap_or(1).max(1);
+    let width = if count == 1 {
+        body.width
+    } else {
+        (body.width.saturating_sub(GAP)) / count
+    };
+    for (i, text) in columns.into_iter().enumerate() {
+        let x = body.x + u16::try_from(i).unwrap_or(0) * (width + GAP);
+        let rect = Rect {
+            x,
+            width: width.min(body.x + body.width - x),
+            height: body.height.min(u16::try_from(height).unwrap_or(u16::MAX)),
+            ..body
+        };
+        frame.render_widget(Paragraph::new(text), rect);
+    }
+}
+
+/// The text of Help for one body: one column, or two in the wide classes (§9 "Sync and Help").
+struct Page {
+    lines: Vec<Line<'static>>,
+    /// The number of lines that the columns show together.
+    window: usize,
+    height: usize,
+    two: bool,
+}
+
+impl Page {
+    fn new(state: &State, inner: Rect) -> Self {
+        let height = usize::from(inner.height.max(1));
+        let two = state.shared.class() != SizeClass::Compact && inner.width >= 2 * 16 + GAP;
+        if !two {
+            return Self {
+                lines: lines_for(state, inner.width, true),
+                window: height,
+                height,
+                two,
+            };
+        }
+        let width = (inner.width - GAP) / 2;
+        let mut lines = lines_for(state, width, false);
+        if lines.len() > 2 * height {
+            let mut hint = hint_lines(state, width);
+            hint.append(&mut lines);
+            lines = hint;
+        }
+        Self {
+            lines,
+            window: 2 * height,
+            height,
+            two,
+        }
+    }
+
+    /// What each column shows with the first line `offset`.
+    fn columns(&self, offset: usize) -> Vec<Vec<Line<'static>>> {
+        if !self.two {
+            return vec![
+                self.lines
+                    .iter()
+                    .skip(offset)
+                    .take(self.height)
+                    .cloned()
+                    .collect(),
+            ];
+        }
+        if self.lines.len() <= self.window {
+            let at = balanced_split(&self.lines, self.height);
+            let skip = usize::from(self.lines.get(at).is_some_and(|l| l.width() == 0));
+            return vec![
+                self.lines[..at].to_vec(),
+                self.lines[(at + skip).min(self.lines.len())..].to_vec(),
+            ];
+        }
+        let shown: Vec<_> = self
+            .lines
+            .iter()
+            .skip(offset)
+            .take(self.window)
+            .cloned()
+            .collect();
+        let at = self.height.min(shown.len());
+        vec![shown[..at].to_vec(), shown[at..].to_vec()]
+    }
+}
+
+/// Where a list that fits two columns is cut: near the middle, at a blank line between two
+/// groups when there is one close by, and never taller than a column.
+fn balanced_split(lines: &[Line<'_>], height: usize) -> usize {
+    let mid = lines.len().div_ceil(2);
+    let reach = lines.len() / 4;
+    let at = (mid.saturating_sub(reach)..=(mid + reach).min(lines.len().saturating_sub(1)))
+        .filter(|&i| lines[i].width() == 0)
+        .min_by_key(|&i| i.abs_diff(mid))
+        .unwrap_or(mid);
+    let rest = lines.len() - at - usize::from(at < lines.len() && lines[at].width() == 0);
+    if at > height || rest > height {
+        mid
+    } else {
+        at
+    }
 }
 
 fn origin(state: &State) -> ViewId {
     state.back.last().map(|d| d.view).unwrap_or_default()
 }
 
-fn last_offset(state: &State) -> usize {
-    let area = Panel::inner(crate::app::body_area(state));
-    lines_for(state, area.width)
-        .len()
-        .saturating_sub(usize::from(area.height.max(1)))
+/// The number of lines that one screen of the list shows.
+fn window(state: &State, inner: Rect) -> usize {
+    Page::new(state, inner).window
 }
 
-fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
+fn last_offset(state: &State) -> usize {
+    let page = Page::new(state, Panel::inner(crate::app::body_area(state)));
+    page.lines.len().saturating_sub(page.window)
+}
+
+fn hint_lines(state: &State, width: u16) -> Vec<Line<'static>> {
+    let theme = &state.shared.theme;
+    if width < 16 {
+        return crate::theme::wrap(&Line::from("Up/Down: scroll"), width);
+    }
+    crate::theme::wrap(&Line::from("Up/Down: scroll"), width.saturating_sub(2))
+        .into_iter()
+        .map(|l| theme.row(false, l))
+        .collect()
+}
+
+fn lines_for(state: &State, width: u16, hint: bool) -> Vec<Line<'static>> {
     let origin = origin(state);
     if width == 0 {
         return Vec::new();
@@ -98,7 +214,9 @@ fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
                 .map(|l| theme.row(false, l)),
         );
     };
-    push_wrapped(&mut lines, "Up/Down: scroll", width);
+    if hint {
+        push_wrapped(&mut lines, "Up/Down: scroll", width);
+    }
     if origin == ViewId::Item {
         push_wrapped(
             &mut lines,
@@ -199,8 +317,14 @@ fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
     lines
 }
 
-/// Whether this view binds the action.
-pub fn offers(_state: &State, action: keymap::Action) -> bool {
+/// Whether this view binds the action: a scroll key only where there is something to scroll
+/// that way (UI3-5).
+pub fn offers(state: &State, action: keymap::Action) -> bool {
     use keymap::Action::*;
-    matches!(action, Up | Down | First | Last | PageUp | PageDown)
+    let scroll = state.help.scroll.min(last_offset(state));
+    match action {
+        Up | First | PageUp => scroll > 0,
+        Down | Last | PageDown => scroll < last_offset(state),
+        _ => false,
+    }
 }
