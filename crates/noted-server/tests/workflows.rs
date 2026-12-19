@@ -1,19 +1,32 @@
 use noted_server as server;
 pub mod dashboard_forms;
-use axum::http::header;
+use axum::{
+    body::Body,
+    http::{Request, header},
+    response::Response,
+};
 use dashboard_forms::{Browser, Form, text};
 use dom_query::Document;
 use noted_core::{DocPath, Expect, Hash, ItemId, ops};
+use tower::ServiceExt;
 
 #[tokio::test]
 async fn workflow_cards_show_ordered_stages_and_current_usage() {
     let b = Browser::new().await;
-    let selector = "article.card:has(a[href='/workflows/new-user-account'])";
+    let row = "tr:has(a[href='/workflows/new-user-account'])";
     let page = b.get("/workflows").await;
-    let card = page.select(selector);
-    assert_eq!(card.select("h2").text().as_ref(), "New user account");
-    assert!(card.text().contains("Steps to set up a new cluster user"));
-    let stages: Vec<_> = card
+    assert_eq!(
+        page.select("table thead th")
+            .iter()
+            .map(|th| th.text().trim().to_owned())
+            .collect::<Vec<_>>(),
+        ["Name", "Slug", "Stages", "Used by", "Edit"]
+    );
+    let line = page.select(row);
+    assert_eq!(line.select("th a").text().as_ref(), "New user account");
+    assert!(line.text().contains("Steps to set up a new cluster user"));
+    assert_eq!(line.select("td code").text().as_ref(), "new-user-account");
+    let stages: Vec<_> = line
         .select("ol > li > span:first-child")
         .iter()
         .map(|stage| stage.text().to_string())
@@ -27,7 +40,20 @@ async fn workflow_cards_show_ordered_stages_and_current_usage() {
             "Send welcome mail"
         ]
     );
-    assert_eq!(card.select(".badge").text().as_ref(), "3 todos");
+    assert_eq!(
+        line.select("td:nth-child(4)").text().as_ref(),
+        "Used by 3 todos"
+    );
+    assert!(
+        line.select("a.btn[href='/workflows/new-user-account']")
+            .text()
+            .contains("Edit")
+    );
+    assert!(
+        page.select("details[data-pop] summary")
+            .text()
+            .contains("New workflow")
+    );
 
     ops::create_item(
         &b.store,
@@ -44,11 +70,11 @@ async fn workflow_cards_show_ordered_stages_and_current_usage() {
     assert_eq!(
         b.get("/workflows")
             .await
-            .select(selector)
-            .select(".badge")
+            .select(row)
+            .select("td:nth-child(4)")
             .text()
             .as_ref(),
-        "4 todos"
+        "Used by 4 todos"
     );
 }
 
@@ -74,7 +100,7 @@ async fn workflow_chooser_derives_the_slug_and_the_editor_saves_it() {
         page.select("main form code").text().as_ref(),
         "audit-review-2026"
     );
-    let mut editor = Form::read(page.select("main"), "button[type=submit]");
+    let mut editor = draft_form(&page);
     assert_eq!(editor.action, "/workflows/audit-review-2026");
     editor.set("stage_name", 0, "Review");
     let response = b.post(&editor, 303, false).await;
@@ -208,7 +234,7 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
         .unwrap();
     let template = "/workflows/simple";
     let page = b.get(template).await;
-    let initial = Form::read(page.select("main"), "button[type=submit]");
+    let initial = draft_form(&page);
     let mut invalid_version = initial.clone();
     invalid_version.set("hash", 0, "invalid");
     assert!(
@@ -259,7 +285,7 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
     let observed = comparison.select("input[name=hash]").attr("value").unwrap();
     assert_eq!(observed.as_ref(), Hash::of(&bytes).to_string());
     assert!(!comparison.select("main").text().contains(observed.as_ref()));
-    let mut invalid = Form::read(page.select("main"), "button[type=submit]");
+    let mut invalid = draft_form(&page);
     invalid.set("name", 0, "");
     assert!(
         text(b.post(&invalid, 422, false).await)
@@ -267,7 +293,7 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
             .contains("must not be empty")
     );
     let page = b.get("/workflows?name=Fresh").await;
-    let mut new = Form::read(page.select("main"), "button[type=submit]");
+    let mut new = draft_form(&page);
     new.set("name", 0, "Fresh");
     new.set("stage_name", 0, "First");
     b.post(&new, 303, false).await;
@@ -289,8 +315,17 @@ async fn workflow_rows_stale_invalid_noop_and_template_isolation() {
 fn installed(b: &Browser, slug: &str) -> (noted_core::Workflow, Hash) {
     ops::load_workflow(&b.store, slug).unwrap().unwrap()
 }
+// `Form::read` takes every input; a browser sends only the ticked boxes.
 fn draft_form(page: &Document) -> Form {
-    Form::read(page.select("main"), "button[type=submit]")
+    let mut form = Form::read(page.select("main"), "button[type=submit]");
+    let ticked: Vec<String> = page
+        .select("form[data-draft] input[type=checkbox][name=need][checked]")
+        .iter()
+        .map(|need| need.attr("value").unwrap().to_string())
+        .collect();
+    form.fields
+        .retain(|(name, value)| name != "need" || ticked.contains(value));
+    form
 }
 fn field_values<'a>(form: &'a Form, name: &str) -> Vec<&'a str> {
     form.fields
@@ -428,7 +463,21 @@ async fn all_descriptions_share_one_escape_mode_and_unchanged_line_endings_survi
             .length(),
         3
     );
-    assert!(!page.select("[data-preview],[data-editor-preview]").exists());
+    // Each stage description has the live preview; the workflow's own description is plain.
+    assert_eq!(
+        page.select("form[data-draft] textarea[data-editor][data-preview=\"/preview\"]")
+            .length(),
+        3
+    );
+    assert_eq!(
+        page.select("form[data-draft] [data-editor-preview]")
+            .length(),
+        3
+    );
+    assert!(
+        page.select("textarea[name=description][data-editor]")
+            .is_empty()
+    );
     assert!(page.select("form[data-draft] a[data-cancel]").exists());
     let mut form = draft_form(&page);
     assert_eq!(field_values(&form, "escaped_text"), ["true"]);
@@ -478,14 +527,17 @@ async fn all_descriptions_share_one_escape_mode_and_unchanged_line_endings_survi
     assert!(!b.get(url).await.select("input[name=escaped_text]").exists());
 }
 
-// The controls are underneath the row, but their native HTML form owner is the stage-action form.
+// The buttons are in the row's card, but their native HTML form owner is the stage-action form.
+// The page has no "needs" button any more; that action is still read by the route.
 fn stage_form(page: &Document, row: usize, action: &str, needs: &[usize]) -> Form {
-    let owner = format!("stage-options-{row}");
+    let owner = format!("stage-actions-{row}");
     let form = page.select(&format!("form#{owner}"));
-    let button = page.select(&format!(
-        "button[form={owner}][value={action}]:not([disabled])"
-    ));
-    assert!(button.exists());
+    if action != "needs" {
+        let button = page.select(&format!(
+            "button[form={owner}][value={action}]:not([disabled])"
+        ));
+        assert!(button.exists());
+    }
     let mut fields: Vec<_> = form
         .select("input, select")
         .iter()
@@ -503,11 +555,7 @@ fn stage_form(page: &Document, row: usize, action: &str, needs: &[usize]) -> For
         })
         .collect();
     fields.push(("action".into(), action.into()));
-    for need in needs {
-        let checkbox = page.select(&format!("input[form={owner}][name=need][value='{need}']"));
-        assert!(checkbox.exists());
-        fields.push(("need".into(), need.to_string()));
-    }
+    fields.extend(needs.iter().map(|need| ("need".into(), need.to_string())));
     Form {
         action: form.attr("action").unwrap().to_string(),
         fields,
@@ -560,7 +608,7 @@ async fn workflow_graph_actions_and_template_rows_keep_ids_needs_and_observed_ve
     // Back can restore the old external checkboxes. With their version no longer an option,
     // the native select falls back to its first option and Save needs must refuse the rows.
     let fresh = b.get(&path).await;
-    let options = fresh.select("#stage-options-1 select[form=stage-options-1][name=hash] option");
+    let options = fresh.select("#stage-actions-1 select[form=stage-actions-1][name=hash] option");
     assert!(
         !options
             .iter()
@@ -600,7 +648,7 @@ async fn workflow_graph_actions_and_template_rows_keep_ids_needs_and_observed_ve
     let mut add = draft_form(&b.get(&path).await);
     assert_eq!(&field_values(&add, "stage_id")[..ids.len()], ids);
     // A reordered whole-form submission addresses stages by id, just like a row action.
-    for key in ["stage_id", "stage_name", "stage_description"] {
+    for key in ["stage_id", "stage_key", "stage_name", "stage_description"] {
         let first = field_values(&add, key)[0].to_owned();
         let second = field_values(&add, key)[1].to_owned();
         add.set(key, 0, &second);
@@ -663,4 +711,972 @@ async fn needs_over_the_limit_and_out_of_range_moves_keep_the_submission() {
         assert_eq!(draft.select("input[name=need]").length(), targets.len());
         assert_eq!((b.store.list().unwrap(), b.store.head_seq()), before);
     }
+}
+
+const ONBOARDING: &[u8] =
+    include_bytes!("../../../tests/fixtures/store-v12/workflows/onboarding.toml");
+
+fn save_onboarding(b: &Browser, slug: &str) -> (noted_core::Workflow, Hash) {
+    let workflow = noted_core::Workflow::parse(ONBOARDING).unwrap();
+    ops::save_workflow(&b.store, slug, &workflow, Expect::Absent, "fixture").unwrap();
+    installed(b, slug)
+}
+
+fn with_needs(form: &Form, needs: &[&str]) -> Form {
+    let mut form = form.clone();
+    form.fields.retain(|(name, _)| name != "need");
+    form.fields.extend(
+        needs
+            .iter()
+            .map(|need| ("need".to_owned(), (*need).to_owned())),
+    );
+    form
+}
+
+fn swap_rows(form: &mut Form, a: usize, b: usize) {
+    for key in ["stage_id", "stage_key", "stage_name", "stage_description"] {
+        let (first, second) = (
+            field_values(form, key)[a].to_owned(),
+            field_values(form, key)[b].to_owned(),
+        );
+        form.set(key, a, &second);
+        form.set(key, b, &first);
+    }
+}
+
+fn ticked(page: &Document) -> Vec<String> {
+    let mut needs: Vec<String> = page
+        .select("form[data-draft] input[type=checkbox][name=need][checked]")
+        .iter()
+        .map(|need| need.attr("value").unwrap().to_string())
+        .collect();
+    needs.sort();
+    needs
+}
+
+fn sorted(needs: &[&str]) -> Vec<String> {
+    let mut needs: Vec<String> = needs.iter().map(|need| (*need).to_owned()).collect();
+    needs.sort();
+    needs
+}
+
+#[tokio::test]
+async fn one_form_saves_name_order_and_needs_in_one_write_and_a_second_save_is_stale() {
+    let b = Browser::new().await;
+    let path = DocPath::workflow("onboarding").unwrap();
+    let (_, shown) = save_onboarding(&b, "onboarding");
+    let page = b.get("/workflows/onboarding").await;
+    assert_eq!(
+        ticked(&page),
+        sorted(&["slurm:okta", "mail:okta", "mail:slurm"])
+    );
+    let mut first = draft_form(&page);
+    assert_eq!(field_values(&first, "hash"), [shown.to_string()]);
+    assert_eq!(field_values(&first, "needs_present"), ["1"]);
+    first.set("name", 0, "Onboarding, second edition");
+    swap_rows(&mut first, 0, 1);
+    let first = with_needs(&first, &["okta:slurm", "mail:okta"]);
+    let before = store_snapshot(&b);
+    let response = b.post(&first, 303, false).await;
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "/workflows/onboarding"
+    );
+    let changes = b
+        .store
+        .changes_since(before.2, noted_core::limits::MAX_CHANGE_PAGE)
+        .unwrap()
+        .changes;
+    assert_eq!(changes.iter().map(|c| &c.path).collect::<Vec<_>>(), [&path]);
+    let (saved, saved_hash) = installed(&b, "onboarding");
+    assert_ne!(saved_hash, shown);
+    assert_eq!(saved.name, "Onboarding, second edition");
+    let names: Vec<_> = saved.stages.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Provision Slurm account",
+            "Request Okta PAM OPA",
+            "Send welcome mail"
+        ]
+    );
+    let ids: Vec<_> = saved
+        .stages
+        .iter()
+        .map(|s| s.id.as_deref().unwrap())
+        .collect();
+    assert_eq!(ids, ["slurm", "okta", "mail"]);
+    assert!(saved.stages[0].needs.is_empty());
+    assert_eq!(saved.stages[1].needs, ["slurm"]);
+    assert_eq!(saved.stages[2].needs, ["okta"]);
+
+    // The first form's hash is stale now: nothing is written and the typed draft comes back.
+    let after = store_snapshot(&b);
+    let stale = Document::from(text(b.post(&first, 409, false).await).await);
+    assert_eq!(store_snapshot(&b), after);
+    assert!(
+        stale
+            .select("form.workflow-editor[data-unsaved][data-draft]")
+            .exists()
+    );
+    assert_eq!(
+        stale.select("main [role=alert]").text().as_ref(),
+        "This workflow changed since the page was loaded"
+    );
+    let again = draft_form(&stale);
+    for key in [
+        "hash",
+        "name",
+        "stage_id",
+        "stage_key",
+        "stage_name",
+        "need",
+    ] {
+        assert_eq!(
+            field_values(&again, key),
+            field_values(&first, key),
+            "{key}"
+        );
+    }
+    assert_eq!(ticked(&stale), sorted(&["okta:slurm", "mail:okta"]));
+    assert_eq!(
+        stale.select("input[name=hash]").attr("value").as_deref(),
+        Some(shown.to_string().as_str())
+    );
+    assert!(
+        !stale
+            .select("main")
+            .text()
+            .contains(&saved_hash.to_string())
+    );
+    assert!(stale.select("[data-dag]").exists());
+}
+
+#[tokio::test]
+async fn a_cycle_is_422_naming_the_stages_with_the_typed_graph_and_nothing_written() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let form = with_needs(
+        &draft_form(&b.get("/workflows/onboarding").await),
+        &["okta:slurm", "slurm:mail", "mail:okta"],
+    );
+    let before = store_snapshot(&b);
+    let refused = Document::from(text(b.post(&form, 422, false).await).await);
+    assert_eq!(store_snapshot(&b), before);
+    let alert = refused.select("main [role=alert]").text().to_string();
+    assert!(alert.starts_with("stage cycle: "), "{alert}");
+    for name in [
+        "Request Okta PAM OPA",
+        "Provision Slurm account",
+        "Send welcome mail",
+    ] {
+        assert!(alert.contains(name), "{alert}");
+    }
+    assert!(
+        refused
+            .select("form.workflow-editor[data-unsaved]")
+            .exists()
+    );
+    assert_eq!(
+        ticked(&refused),
+        sorted(&["okta:slurm", "slurm:mail", "mail:okta"])
+    );
+    // The edges that run against the layers of the cycle are not drawn (as in v1.2); the
+    // notes name them, one line each.
+    assert_eq!(refused.select("[data-dag-edge]").length(), 1);
+    assert_eq!(refused.select("p.workflow-cycle").length(), 2);
+    assert!(refused.select("p[role=status]").text().contains("Cycle:"));
+    assert_eq!(
+        field_values(&draft_form(&refused), "hash"),
+        field_values(&form, "hash")
+    );
+}
+
+#[tokio::test]
+async fn a_need_on_a_removed_row_is_dropped_and_the_others_stay() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let mut form = draft_form(&b.get("/workflows/onboarding").await);
+    form.set("stage_name", 1, "");
+    b.post(&form, 303, false).await;
+    let (saved, _) = installed(&b, "onboarding");
+    let names: Vec<_> = saved.stages.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Request Okta PAM OPA", "Send welcome mail"]);
+    assert!(saved.stages[0].needs.is_empty());
+    assert_eq!(saved.stages[1].needs, ["okta"]);
+
+    // A need from or to the blank add row is dropped too.
+    let mut form = draft_form(&b.get("/workflows/onboarding").await);
+    form.fields.push(("need".into(), "new:okta".into()));
+    form.fields.push(("need".into(), "okta:new".into()));
+    let before = store_snapshot(&b);
+    b.post(&form, 303, false).await;
+    assert_eq!(store_snapshot(&b), before);
+}
+
+#[tokio::test]
+async fn repeated_unknown_self_and_too_many_needs_are_422_and_write_nothing() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let base = draft_form(&b.get("/workflows/onboarding").await);
+    let before = store_snapshot(&b);
+    let bad: [(&str, Vec<&str>); 4] = [
+        ("repeated", vec!["slurm:okta", "slurm:okta"]),
+        ("unknown", vec!["slurm:nowhere"]),
+        ("itself", vec!["slurm:slurm"]),
+        ("expected", vec!["slurm"]),
+    ];
+    for (word, needs) in bad {
+        let page = Document::from(text(b.post(&with_needs(&base, &needs), 422, false).await).await);
+        assert!(
+            page.select("main [role=alert]").text().contains(word),
+            "{word}"
+        );
+        assert!(page.select("form[data-unsaved]").exists());
+        assert_eq!(store_snapshot(&b), before);
+    }
+
+    let many = noted_core::limits::MAX_STAGE_NEEDS;
+    let mut wide = base.clone();
+    let mut needs: Vec<String> = vec![];
+    for k in 1..=many + 1 {
+        wide.fields.push(("stage_id".into(), String::new()));
+        wide.fields.push(("stage_key".into(), format!("new-{k}")));
+        wide.fields.push(("stage_name".into(), format!("Step {k}")));
+        wide.fields
+            .push(("stage_description".into(), String::new()));
+        needs.push(format!("okta:new-{k}"));
+    }
+    let refs = |n: usize| needs[..n].iter().map(String::as_str).collect::<Vec<_>>();
+    let refused = Document::from(
+        text(
+            b.post(&with_needs(&wide, &refs(many + 1)), 422, false)
+                .await,
+        )
+        .await,
+    );
+    assert!(
+        refused
+            .select("main [role=alert]")
+            .text()
+            .contains("more than")
+    );
+    assert_eq!(
+        refused.select("input[name=need][checked]").length(),
+        many + 1
+    );
+    assert_eq!(store_snapshot(&b), before);
+    b.post(&with_needs(&wide, &refs(many)), 303, false).await;
+    let (saved, _) = installed(&b, "onboarding");
+    assert_eq!(saved.stages[0].needs.len(), many);
+}
+
+#[tokio::test]
+async fn a_post_without_needs_present_keeps_the_needs_and_with_it_a_row_without_need_has_none() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let full = draft_form(&b.get("/workflows/onboarding").await);
+    let mut v12 = full.clone();
+    v12.fields
+        .retain(|(name, _)| !["need", "needs_present", "stage_key"].contains(&name.as_str()));
+    v12.set("name", 0, "Edited as in v1.2");
+    b.post(&v12, 303, false).await;
+    let (saved, _) = installed(&b, "onboarding");
+    assert_eq!(saved.name, "Edited as in v1.2");
+    assert_eq!(saved.stages[1].needs, ["okta"]);
+    assert_eq!(saved.stages[2].needs, ["okta", "slurm"]);
+
+    let mut fresh = draft_form(&b.get("/workflows/onboarding").await);
+    fresh.fields.retain(|(name, _)| name != "need");
+    b.post(&fresh, 303, false).await;
+    let (saved, _) = installed(&b, "onboarding");
+    assert!(saved.stages.iter().all(|s| s.needs.is_empty()));
+}
+
+#[tokio::test]
+async fn the_three_row_buttons_are_forms_with_the_shown_hash_and_save_needs_is_gone() {
+    let b = Browser::new().await;
+    let (_, shown) = save_onboarding(&b, "onboarding");
+    let page = b.get("/workflows/onboarding").await;
+    assert!(!page.select("main").text().contains("Save needs"));
+    assert!(!page.select("[name=action][value=needs]").exists());
+    for row in 0..3 {
+        let owner = format!("stage-actions-{row}");
+        let form = page.select(&format!("form#{owner}"));
+        assert_eq!(
+            form.attr("action").as_deref(),
+            Some("/workflows/onboarding/stages")
+        );
+        assert_eq!(form.attr("method").as_deref(), Some("post"));
+        assert_eq!(form.select("input[name=csrf]").length(), 1);
+        for action in ["up", "down", "remove"] {
+            let button = page.select(&format!(
+                "form.workflow-editor button[form={owner}][name=action][value={action}]"
+            ));
+            assert!(button.exists(), "{owner} {action}");
+            assert_eq!(
+                button.is("[disabled]"),
+                (action == "up" && row == 0) || (action == "down" && row == 2)
+            );
+        }
+        assert_eq!(
+            stage_form(&page, row, "remove", &[])
+                .fields
+                .iter()
+                .find(|(k, _)| k == "hash")
+                .map(|(_, v)| v.as_str()),
+            Some(shown.to_string().as_str())
+        );
+    }
+    assert!(
+        page.select("form.workflow-editor a[data-cancel]:not([data-pop] *)")
+            .exists()
+    );
+
+    let remove = stage_form(&page, 0, "remove", &[]);
+    assert_eq!(
+        b.post(&remove, 303, false).await.headers()[header::LOCATION],
+        "/workflows/onboarding#stage-0"
+    );
+    let (saved, _) = installed(&b, "onboarding");
+    let names: Vec<_> = saved.stages.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Provision Slurm account", "Send welcome mail"]);
+    assert!(
+        saved
+            .stages
+            .iter()
+            .all(|s| !s.needs.contains(&"okta".to_owned()))
+    );
+    assert_eq!(saved.stages[1].needs, ["slurm"]);
+
+    let before = store_snapshot(&b);
+    let stale = Document::from(text(b.post(&remove, 409, false).await).await);
+    assert!(stale.select("form[data-unsaved]").exists());
+    assert_eq!(store_snapshot(&b), before);
+
+    let (_, shown) = installed(&b, "simple");
+    let only = stage_form(&b.get("/workflows/simple").await, 0, "remove", &[]);
+    assert_eq!(field_values(&only, "hash"), [shown.to_string()]);
+    let refused = b.post(&only, 422, false).await;
+    assert!(text(refused).await.contains("at least one stage"));
+}
+
+fn preview_form(page: &Document, slug: &str) -> Form {
+    let mut form = draft_form(page);
+    form.action = format!("/workflows/{slug}/preview");
+    form
+}
+
+async fn preview_with(
+    b: &Browser,
+    form: &Form,
+    cookie: Option<&str>,
+    origin: &str,
+    sent: &[(&str, &str)],
+) -> Response {
+    let mut fields = form.fields.clone();
+    for (name, value) in sent {
+        fields.retain(|(field, _)| field != name);
+        fields.push(((*name).to_owned(), (*value).to_owned()));
+    }
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(&fields)
+        .finish();
+    let mut request = Request::post(&form.action)
+        .header("host", "localhost")
+        .header("origin", origin)
+        .header("content-type", "application/x-www-form-urlencoded");
+    if let Some(cookie) = cookie {
+        request = request.header("cookie", cookie);
+    }
+    b.app
+        .clone()
+        .oneshot(request.body(Body::from(body)).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn previewed(b: &Browser, form: &Form, status: u16) -> Document {
+    let response = preview_with(b, form, Some(&b.cookie), "http://localhost", &[]).await;
+    assert_eq!(response.status(), status);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    Document::from(text(response).await)
+}
+
+fn drawn(fragment: &Document, hook: &str) -> Vec<String> {
+    fragment
+        .select(&format!("[{hook}]"))
+        .iter()
+        .map(|el| el.attr(hook).unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn preview_draws_the_draft_order_and_needs_and_writes_nothing() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let page = b.get("/workflows/onboarding").await;
+    let mut form = preview_form(&page, "onboarding");
+    swap_rows(&mut form, 0, 1);
+    form.set("stage_name", 0, "Provision a Slurm account, drafted");
+    let form = with_needs(&form, &["okta:slurm", "mail:okta"]);
+    let before = store_snapshot(&b);
+    let fragment = previewed(&b, &form, 200).await;
+    assert_eq!(store_snapshot(&b), before);
+    assert!(fragment.select("svg[data-dag]").exists());
+    let mut nodes = drawn(&fragment, "data-dag-node");
+    nodes.sort();
+    assert_eq!(nodes, ["mail", "okta", "slurm"]);
+    let mut edges = drawn(&fragment, "data-dag-edge");
+    edges.sort();
+    assert_eq!(edges, ["mail:okta", "okta:slurm"]);
+    assert_eq!(drawn(&fragment, "data-dag-port").len(), 3);
+    assert!(fragment.text().contains("Provision a Slurm"));
+    assert!(!fragment.select("p.workflow-cycle").exists());
+    // The stored workflow is untouched by what the draft says.
+    let (saved, _) = installed(&b, "onboarding");
+    assert_eq!(saved.stages[0].name, "Request Okta PAM OPA");
+}
+
+#[tokio::test]
+async fn preview_for_a_slug_that_does_not_exist_yet_and_for_a_cycle() {
+    let b = Browser::new().await;
+    let page = b.get("/workflows?name=Brand+new&slug=brand-new").await;
+    let mut form = preview_form(&page, "brand-new");
+    form.set("stage_name", 0, "First");
+    // A new workflow's page has the blank row only; a typed name makes it a stage.
+    form.fields.push(("stage_key".into(), "new-2".into()));
+    form.fields.push(("stage_id".into(), String::new()));
+    form.fields.push(("stage_name".into(), "Second".into()));
+    form.fields
+        .push(("stage_description".into(), String::new()));
+    let keys = ["new", "new-2"];
+    let before = store_snapshot(&b);
+    let fragment = previewed(&b, &form, 200).await;
+    assert_eq!(drawn(&fragment, "data-dag-node"), keys);
+    assert!(ops::load_workflow(&b.store, "brand-new").unwrap().is_none());
+    assert_eq!(store_snapshot(&b), before);
+
+    let cyclic = with_needs(&form, &["new:new-2", "new-2:new"]);
+    let fragment = previewed(&b, &cyclic, 200).await;
+    assert_eq!(drawn(&fragment, "data-dag-node").len(), 2);
+    let note = fragment.select("p.workflow-cycle[role=status]");
+    assert!(note.exists());
+    assert!(note.text().starts_with("Cycle: "));
+    assert!(note.text().contains(" needs "));
+    assert_eq!(store_snapshot(&b), before);
+}
+
+#[tokio::test]
+async fn preview_refuses_an_unreadable_field_as_a_fragment_and_still_writes_nothing() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let page = b.get("/workflows/onboarding").await;
+    let mut form = preview_form(&page, "onboarding");
+    form.fields.push(("escaped_text".into(), "true".into()));
+    form.set("stage_description", 0, r"a stray \q escape");
+    let before = store_snapshot(&b);
+    let fragment = previewed(&b, &form, 422).await;
+    assert_eq!(
+        fragment.select("[role=alert]").text().as_ref(),
+        r"use \0 for NUL and \\ for a backslash"
+    );
+    assert!(!fragment.select("svg").exists());
+    assert_eq!(store_snapshot(&b), before);
+}
+
+#[tokio::test]
+async fn preview_needs_a_session_the_csrf_field_and_the_same_origin_and_ignores_the_hash() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let page = b.get("/workflows/onboarding").await;
+    let form = preview_form(&page, "onboarding");
+    let before = store_snapshot(&b);
+    let status = |response: Response| response.status().as_u16();
+    let local = "http://localhost";
+    assert_eq!(status(preview_with(&b, &form, None, local, &[]).await), 401);
+    assert_eq!(
+        status(preview_with(&b, &form, Some(&b.cookie), local, &[("csrf", "forged")]).await),
+        403
+    );
+    assert_eq!(
+        status(preview_with(&b, &form, Some(&b.cookie), "http://elsewhere.test", &[]).await),
+        403
+    );
+    // The preview does not check `hash`: a stale or empty one still draws.
+    for hash in [
+        "",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+    ] {
+        let response = preview_with(&b, &form, Some(&b.cookie), local, &[("hash", hash)]).await;
+        assert_eq!(response.status(), 200, "{hash:?}");
+    }
+    assert_eq!(store_snapshot(&b), before);
+}
+
+/// A model of the few parts of the DOM that `dag.js` and `editor-glue.js` read: a tree of
+/// elements with the selectors they use, events that bubble, and a stand-in for the preview
+/// route. It is a Node script, read from standard input; the browser run of the same rules is
+/// the report's.
+const DAG_MODEL: &str = r####"
+const fs = require('node:fs');
+const dagSource = fs.readFileSync(process.env.DAG_JS, 'utf8');
+const glueSource = fs.readFileSync(process.env.GLUE_JS, 'utf8');
+const failures = [];
+const check = (name, ok, detail) => { if (!ok) failures.push(`${name}: ${JSON.stringify(detail)}`); };
+
+const HTML = 'http://www.w3.org/1999/xhtml';
+const SVG = 'http://www.w3.org/2000/svg';
+
+// ---- A tree of elements with the few selectors the two scripts use.
+function compound(token) {
+  const out = {tag: null, attrs: [], pseudos: []};
+  const part = /^([a-zA-Z][\w-]*)|^\[([\w-]+)(?:=([^\]]*))?\]|^:([\w-]+)/;
+  for (let rest = token; rest;) {
+    const m = part.exec(rest);
+    if (!m) throw Error(`selector not modelled: ${token}`);
+    if (m[1]) out.tag = m[1];
+    else if (m[2]) out.attrs.push([m[2], m[3]?.replace(/^"(.*)"$/, '$1') ?? null]);
+    else out.pseudos.push(m[4]);
+    rest = rest.slice(m[0].length);
+  }
+  return out;
+}
+const parsed = new Map();
+function parse(text) {
+  if (!parsed.has(text)) {
+    parsed.set(text, text.split(',').map(chain => {
+      const out = [];
+      let comb = ' ';
+      for (const token of chain.trim().match(/>|[^\s>]+/g)) {
+        if (token === '>') comb = '>';
+        else { out.push({comb, ...compound(token)}); comb = ' '; }
+      }
+      return out;
+    }));
+  }
+  return parsed.get(text);
+}
+function atom(el, c, scope) {
+  if (c.tag && el.localName !== c.tag) return false;
+  for (const [name, value] of c.attrs) {
+    if (!el.attrs.has(name) || (value !== null && el.attrs.get(name) !== value)) return false;
+  }
+  return c.pseudos.every(p => (p === 'checked' ? el.checked : p === 'disabled' ? el.disabled : p === 'scope' ? el === scope : false));
+}
+function chainMatches(el, chain, i, scope) {
+  if (!atom(el, chain[i], scope)) return false;
+  if (i === 0) return true;
+  if (chain[i].comb === '>') return !!el.parentElement && chainMatches(el.parentElement, chain, i - 1, scope);
+  for (let up = el.parentElement; up; up = up.parentElement) if (chainMatches(up, chain, i - 1, scope)) return true;
+  return false;
+}
+
+class Txt {
+  constructor(data) { this.data = data; this.parentElement = null; }
+  get textContent() { return this.data; }
+}
+
+function build(tag, ns = HTML) {
+  const Kind = {input: Input, textarea: TextArea, select: Select}[tag] || El;
+  return new Kind(tag, ns);
+}
+
+class El {
+  constructor(tag, ns = HTML) {
+    Object.assign(this, {
+      localName: tag.toLowerCase(), namespaceURI: ns, attrs: new Map(), nodes: [], parentElement: null, listeners: {},
+      value: '', defaultValue: '', checked: false, defaultChecked: false, box: null, scrolled: 0, clicks: 0,
+    });
+  }
+  get tagName() { return this.localName.toUpperCase(); }
+  get children() { return this.nodes.filter(n => n instanceof El); }
+  get isConnected() { let n = this; while (n.parentElement) n = n.parentElement; return n === doc.body; }
+  get nextElementSibling() { const c = this.parentElement?.children ?? []; return c[c.indexOf(this) + 1] ?? null; }
+  get hidden() { return this.attrs.has('hidden'); }
+  set hidden(on) { on ? this.attrs.set('hidden', '') : this.attrs.delete('hidden'); }
+  get disabled() { return this.attrs.has('disabled'); }
+  set disabled(on) { on ? this.attrs.set('disabled', '') : this.attrs.delete('disabled'); }
+  get name() { return this.attrs.get('name') ?? ''; }
+  set name(v) { this.attrs.set('name', v); }
+  get type() { return this.attrs.get('type') ?? (this.localName === 'input' ? 'text' : this.localName === 'button' ? 'submit' : ''); }
+  set type(v) { this.attrs.set('type', v); }
+  get textContent() { return this.nodes.map(n => n.textContent).join(''); }
+  set textContent(text) { this.replaceChildren(String(text)); }
+  set innerHTML(html) { this.replaceChildren(...hooks.parse(html)); }
+  get form() { return this.closest('form'); }
+  get elements() { return this.querySelectorAll('input, textarea, select, button'); }
+  getAttribute(n) { return this.attrs.has(n) ? this.attrs.get(n) : null; }
+  hasAttribute(n) { return this.attrs.has(n); }
+  setAttribute(n, v) { this.attrs.set(n, String(v)); }
+  removeAttribute(n) { this.attrs.delete(n); }
+  matches(sel) { return parse(sel).some(chain => chainMatches(this, chain, chain.length - 1, null)); }
+  closest(sel) { for (let n = this; n; n = n.parentElement) if (n.matches(sel)) return n; return null; }
+  contains(other) { for (let n = other; n; n = n.parentElement) if (n === this) return true; return false; }
+  all(sel) {
+    const chains = parse(sel);
+    const out = [];
+    const walk = node => {
+      for (const child of node.children) {
+        if (chains.some(chain => chainMatches(child, chain, chain.length - 1, this))) out.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelectorAll(sel) { return this.all(sel); }
+  querySelector(sel) { return this.all(sel)[0] ?? null; }
+  detach() { const p = this.parentElement; if (p) { p.nodes.splice(p.nodes.indexOf(this), 1); this.parentElement = null; } }
+  place(node) { const n = typeof node === 'string' ? new Txt(node) : node; n.detach?.(); n.parentElement = this; return n; }
+  append(...kids) { for (const k of kids) { const n = this.place(k); this.nodes.push(n); } }
+  replaceChildren(...kids) { for (const n of this.nodes) n.parentElement = null; this.nodes = []; this.append(...kids); }
+  insertBefore(node, ref) { const n = this.place(node); this.nodes.splice(ref ? this.nodes.indexOf(ref) : this.nodes.length, 0, n); }
+  before(node) { this.parentElement.insertBefore(node, this); }
+  after(node) { const p = this.parentElement; const n = p.place(node); p.nodes.splice(p.nodes.indexOf(this) + 1, 0, n); }
+  remove() { this.detach(); }
+  cloneNode(deep) {
+    const copy = build(this.localName, this.namespaceURI);
+    for (const [k, v] of this.attrs) copy.attrs.set(k, v);
+    for (const k of ['value', 'defaultValue', 'checked', 'defaultChecked']) copy[k] = this[k];
+    if (deep) for (const n of this.nodes) copy.append(n instanceof El ? n.cloneNode(true) : n.data);
+    return copy;
+  }
+  addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
+  removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] ?? []).filter(f => f !== fn); }
+  focus() { doc.activeElement = this; }
+  select() {}
+  scrollIntoView() { this.scrolled += 1; }
+  click() { this.clicks += 1; }
+  getBoundingClientRect() { return this.box ?? {left: 0, top: 0, width: 0, height: 0}; }
+}
+class Input extends El {}
+class TextArea extends El {}
+class Select extends El {}
+class Form extends El {
+  requestSubmit(by) { (this.submitted ??= []).push(by); }
+}
+
+const hooks = {parse: () => []};
+const doc = {
+  body: new El('body'), head: new El('head'), activeElement: null, listeners: {}, point: null,
+  addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); },
+  removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] ?? []).filter(f => f !== fn); },
+  querySelector(sel) { return this.body.querySelector(sel); },
+  querySelectorAll(sel) { return this.body.querySelectorAll(sel); },
+  createElement(tag) { return build(tag); },
+  createElementNS(ns, tag) { return build(tag, ns); },
+  elementFromPoint() { return this.point; },
+};
+
+function h(tag, attrs = {}, ...kids) {
+  const el = tag === 'form' ? new Form(tag) : build(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'value') el.value = el.defaultValue = v;
+    else if (k === 'checked') el.checked = el.defaultChecked = v;
+    if (k === 'checked') continue;
+    el.attrs.set(k, v === true ? '' : String(v));
+  }
+  el.append(...kids);
+  return el;
+}
+const svg = (tag, attrs = {}, ...kids) => { const el = build(tag, SVG); for (const [k, v] of Object.entries(attrs)) el.attrs.set(k, String(v)); el.append(...kids); return el; };
+
+// ---- The server's picture, as the model draws it: a JSON description in place of markup.
+function picture(draft) {
+  const out = svg('svg', {'data-dag': '', width: 700, height: 96});
+  for (const {key, name} of draft.nodes) {
+    const node = svg('g', {'data-dag-node': key}, svg('rect'), svg('text', {}, name), svg('circle', {'data-dag-port': key}));
+    out.append(node);
+  }
+  for (const edge of draft.edges) out.append(svg('path', {'data-dag-edge': edge, class: 'edge'}));
+  return out;
+}
+
+const STAGES = [
+  {key: 'okta', name: 'Request Okta', needs: []},
+  {key: 'slurm', name: 'Provision Slurm', needs: ['okta']},
+  {key: 'mail', name: 'Send mail', needs: ['okta', 'slurm']},
+  {key: 'docs', name: 'Write docs', needs: []},
+];
+
+function card(stage, others) {
+  const chips = others.map(o => h('label', {}, h('input', {type: 'checkbox', name: 'need', value: `${stage.key}:${o.key}`, checked: stage.needs.includes(o.key)}), h('span', {}, o.name)));
+  return h('li', {},
+    h('input', {type: 'hidden', name: 'stage_id', value: stage.key === 'new' ? '' : stage.key}),
+    h('input', {type: 'hidden', name: 'stage_key', value: stage.key}),
+    h('div', {class: 'stage-head'}, h('strong', {}, ''),
+      h('div', {role: 'group'}, ...['up', 'down', 'remove'].map(v => h('button', {type: 'button', name: 'action', value: v, hidden: stage.key === 'new' ? true : undefined}))),
+    ),
+    h('label', {}, h('input', {type: 'text', name: 'stage_name', value: stage.name})),
+    h('fieldset', {}, ...chips),
+    h('details', {}, h('summary', {}, h('span', {})), h('label', {}, h('textarea', {name: 'stage_description', 'data-editor': ''}))),
+  );
+}
+
+// A fresh page, with dag.js loaded in it (and editor-glue.js when `glue` is set).
+async function load({glue = false} = {}) {
+  doc.body.replaceChildren();
+  doc.head.replaceChildren();
+  doc.listeners = {};
+  doc.activeElement = null;
+  doc.point = null;
+  const named = STAGES.map(({key, name}) => ({key, name}));
+  const cards = [...STAGES.map(s => card(s, STAGES.filter(o => o !== s))), card({key: 'new', name: '', needs: []}, STAGES)];
+  const edges = STAGES.flatMap(s => s.needs.map(n => `${s.key}:${n}`));
+  const drawing = h('div', {}, picture({nodes: named, edges}));
+  const toast = h('div', {'data-toast': ''});
+  const dropButton = h('button', {type: 'button', name: 'remove_need', hidden: true});
+  const addButton = h('button', {type: 'button', name: 'add_stage', hidden: true});
+  const save = h('button', {type: 'submit'});
+  const cancel = h('a', {'data-cancel': '', href: '/workflows'});
+  const form = h('form', {'data-draft': '', action: '/workflows/onboarding'},
+    h('input', {type: 'hidden', name: 'hash', value: 'h1'}), h('input', {type: 'hidden', name: 'needs_present', value: '1'}),
+    h('input', {type: 'text', name: 'name', value: 'Onboarding'}),
+    toast, dropButton, addButton, drawing, h('ol', {}, ...cards), save, cancel);
+  doc.body.append(h('main', {}, form));
+
+  const posts = [];
+  hooks.parse = html => { const draft = JSON.parse(html); return [picture(draft)]; };
+  const timers = [];
+  let ids = 0;
+  const win = {listeners: {}, addEventListener(t, f) { (this.listeners[t] ??= []).push(f); }, NotedEditor: null};
+  const mounts = [];
+  win.NotedEditor = {mount(text, options) { mounts.push({text, ...options}); return {focus() {}, setVim() {}, destroy() {}}; }};
+  class FormData {
+    constructor(f) { this.pairs = f.elements.filter(e => e.name && !e.disabled && (!['checkbox', 'radio'].includes(e.type) || e.checked)).map(e => [e.name, e.value]); }
+    [Symbol.iterator]() { return this.pairs[Symbol.iterator](); }
+  }
+  const fetchStub = async (url, init) => {
+    const body = init.body;
+    posts.push({url, body});
+    const keys = body.getAll('stage_key');
+    const names = body.getAll('stage_name');
+    const nodes = keys.map((key, i) => ({key, name: names[i].trim()})).filter(s => s.name);
+    const kept = new Set(nodes.map(s => s.key));
+    const edges = body.getAll('need').filter(v => v.split(':').every(k => kept.has(k)));
+    return {status: 200, text: async () => JSON.stringify({nodes, edges})};
+  };
+  const common = {
+    document: doc, window: win, fetch: fetchStub, FormData, URLSearchParams, AbortController,
+    setTimeout: (fn, delay) => { timers.push({id: ++ids, fn, delay}); return ids; },
+    clearTimeout: id => { const at = timers.findIndex(t => t.id === id); if (at >= 0) timers.splice(at, 1); },
+    getComputedStyle: () => ({paddingLeft: '0px', paddingRight: '0px'}),
+    matchMedia: () => ({matches: true, addEventListener() {}}),
+    localStorage: {getItem: () => null, setItem() {}}, performance: {getEntriesByType: () => []},
+    HTMLSelectElement: Select, HTMLTextAreaElement: TextArea, HTMLInputElement: Input, HTMLElement: El,
+    queueMicrotask,
+  };
+  form.clientWidth = 1000; drawing.clientWidth = 600;
+  doc.head.append = function (...kids) { El.prototype.append.apply(this, kids); for (const k of kids) if (k.localName === 'script') queueMicrotask(() => k.onload?.()); };
+  const run = source => new Function(...Object.keys(common), source)(...Object.values(common));
+  run(dagSource);
+  if (glue) { run(glueSource); await settle(); }
+  const flush = async () => {
+    for (let round = 0; round < 6 && timers.length; round += 1) {
+      for (const t of timers.splice(0)) await t.fn();
+      await settle();
+    }
+  };
+  const fire = (type, target, extra = {}) => {
+    const event = {
+      type, target, defaultPrevented: false, stopped: false, isTrusted: true, button: 0, key: '',
+      preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...extra,
+    };
+    for (let n = target; n && !event.stopped; n = n.parentElement) for (const f of [...(n.listeners[type] ?? [])]) f(event);
+    if (!event.stopped) for (const f of [...(doc.listeners[type] ?? [])]) f(event);
+    return event;
+  };
+  const q = sel => form.querySelector(sel);
+  const node = key => drawing.querySelector(`[data-dag-node=${key}]`);
+  const port = key => drawing.querySelector(`[data-dag-port=${key}]`);
+  const box = value => form.all('input[name=need]').find(b => b.value === value);
+  const cardOf = key => form.all('input[name=stage_key]').find(i => i.value === key).closest('li');
+  const drag = (from, over) => {
+    drawing.querySelector('[data-dag]').box = {left: 0, top: 0, width: 700, height: 96};
+    fire('pointerdown', port(from), {clientX: 10, clientY: 10});
+    fire('pointermove', doc, {clientX: 60, clientY: 40});
+    const line = drawing.querySelector('line');
+    doc.point = over;
+    fire('pointerup', doc, {clientX: 80, clientY: 40});
+    return line;
+  };
+  return {form, drawing, toast, dropButton, addButton, save, cancel, posts, timers, mounts, win, flush, fire, q, node, port, box, cardOf, drag};
+}
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const state = env => env.form.all('input[name=need]').filter(b => b.checked).map(b => b.value).sort();
+
+(async () => {
+  // Every node and every line can be reached from the keyboard, again after each redraw.
+  {
+    const env = await load();
+    const nodes = env.drawing.querySelectorAll('[data-dag-node]');
+    check('every node has a tab stop, a role and a name', nodes.length === 4 && nodes.every(n => n.getAttribute('tabindex') === '0' && n.getAttribute('role') === 'button' && n.getAttribute('aria-label')), nodes.map(n => [...n.attrs]));
+    const edges = env.drawing.querySelectorAll('[data-dag-edge]');
+    check('every line can be chosen and has a wide twin to hit', edges.length === 3 && edges.every(e => e.getAttribute('role') === 'button' && e.getAttribute('tabindex') === '-1' && e.nextElementSibling.getAttribute('stroke-width') === '14' && !e.nextElementSibling.hasAttribute('data-dag-edge')), edges.length);
+    check('the buttons that need the script show once it runs', !env.addButton.hidden && env.dropButton.hidden, [env.addButton.hidden, env.dropButton.hidden]);
+    env.box('docs:okta').checked = true;
+    env.fire('change', env.box('docs:okta'));
+    await env.flush();
+    const again = env.drawing.querySelectorAll('[data-dag-node]');
+    check('a redrawn picture has its tab stops too', again.length === 4 && again.every(n => n.getAttribute('tabindex') === '0') && !!env.drawing.querySelector('[data-dag-edge="docs:okta"]'), again.length);
+  }
+
+  // A drop that would make a cycle is refused before anything is drawn.
+  {
+    const env = await load();
+    const before = state(env);
+    const line = env.drag('mail', env.node('okta'));
+    await env.flush();
+    check('the drag drew a line while it ran', !!line, null);
+    check('a drop that closes a cycle changes no need', JSON.stringify(state(env)) === JSON.stringify(before), state(env));
+    check('it draws nothing: no preview request, no data-unsaved, no line left', env.posts.length === 0 && !env.form.hasAttribute('data-unsaved') && !env.drawing.querySelector('line') && !env.drawing.querySelector('[data-dag-edge="okta:mail"]'), [env.posts.length, env.form.hasAttribute('data-unsaved')]);
+    check('and says why, naming both stages', /Request Okta cannot need Send mail/.test(env.toast.textContent) && /already depends/.test(env.toast.textContent), env.toast.textContent);
+  }
+  {
+    const env = await load();
+    env.drag('okta', env.node('slurm'));
+    await env.flush();
+    check('a drop on a need that is there says so and changes nothing', /already needs/.test(env.toast.textContent) && env.posts.length === 0 && !env.form.hasAttribute('data-unsaved'), env.toast.textContent);
+  }
+  {
+    const env = await load();
+    env.drag('okta', env.node('docs'));
+    check('a drop on another node ticks that node\'s need box', env.box('docs:okta').checked, state(env));
+    check('it marks the form unsaved at once', env.form.hasAttribute('data-unsaved'), null);
+    await env.flush();
+    check('and the preview route draws the draft once, with the whole form', env.posts.length === 1 && env.posts[0].url === '/workflows/onboarding/preview' && env.posts[0].body.getAll('need').includes('docs:okta') && env.posts[0].body.get('hash') === 'h1' && env.posts[0].body.get('needs_present') === '1', env.posts.map(p => [p.url, p.body.toString()]));
+    check('the new line is drawn from the answer', !!env.drawing.querySelector('[data-dag-edge="docs:okta"]'), null);
+  }
+  {
+    const env = await load();
+    env.drag('okta', null);
+    check('a drop on nothing at all adds no stage', env.form.all('input[name=stage_key]').length === 5 && env.posts.length === 0, env.form.all('input[name=stage_key]').length);
+  }
+  {
+    const env = await load();
+    env.drag('okta', env.drawing.querySelector('[data-dag]'));
+    const keys = env.form.all('input[name=stage_key]').map(i => i.value);
+    check('a drop on empty space adds a stage that needs the one dragged from', keys.join() === 'okta,slurm,mail,docs,new-1,new' && env.box('new-1:okta').checked, keys);
+    const added = env.cardOf('new-1');
+    check('its name is "New stage" and has the focus, the card is scrolled into view', added.querySelector('[name=stage_name]').value === 'New stage' && doc.activeElement === added.querySelector('[name=stage_name]') && added.scrolled === 1, null);
+    check('the new stage is a card made by the script, with its own chips', added.all('input[name=need]').length === 4 && env.form.hasAttribute('data-unsaved'), added.all('input[name=need]').map(b => b.value));
+    await env.flush();
+    check('the preview shows the new stage', !!env.node('new-1') && !!env.drawing.querySelector('[data-dag-edge="new-1:okta"]'), null);
+  }
+
+  // The keyboard: Enter on a node, Delete on a chosen line.
+  {
+    const env = await load();
+    const target = env.node('slurm');
+    const event = env.fire('keydown', target, {key: 'Enter'});
+    check('Enter on a node selects its card, scrolls it into view and focuses its name', event.defaultPrevented && env.cardOf('slurm').getAttribute('aria-current') === 'true' && env.cardOf('slurm').scrolled === 1 && doc.activeElement === env.cardOf('slurm').querySelector('[name=stage_name]') && target.getAttribute('aria-current') === 'true' && !env.cardOf('okta').hasAttribute('aria-current'), null);
+  }
+  {
+    const env = await load();
+    const edge = env.drawing.querySelector('[data-dag-edge="mail:slurm"]');
+    env.fire('click', edge);
+    check('a click on a line chooses it and shows the remove button', edge.getAttribute('aria-current') === 'true' && !env.dropButton.hidden && doc.activeElement === edge, null);
+    const wide = edge.nextElementSibling;
+    env.fire('click', wide);
+    check('a click on its wide twin chooses the same line', edge.getAttribute('aria-current') === 'true', null);
+    const other = env.fire('keydown', edge, {key: 'a'});
+    check('other keys leave the line alone', !other.defaultPrevented && env.box('mail:slurm').checked, null);
+    const event = env.fire('keydown', edge, {key: 'Delete'});
+    check('Delete removes the chosen line by unticking its need', event.defaultPrevented && !env.box('mail:slurm').checked && env.box('mail:okta').checked, state(env));
+    check('it marks the form unsaved before the picture answers', env.form.hasAttribute('data-unsaved') && env.posts.length === 0, null);
+    await env.flush();
+    check('the picture is drawn again without that line, and the node after it has the focus', !env.drawing.querySelector('[data-dag-edge="mail:slurm"]') && doc.activeElement === env.node('mail') && env.dropButton.hidden, doc.activeElement?.attrs);
+  }
+  {
+    const env = await load();
+    env.fire('click', env.drawing.querySelector('[data-dag-edge="slurm:okta"]'));
+    env.fire('click', env.dropButton);
+    check('the remove button does what Delete does', !env.box('slurm:okta').checked && env.form.hasAttribute('data-unsaved'), null);
+  }
+  {
+    const env = await load();
+    env.fire('click', env.drawing.querySelector('[data-dag-edge="slurm:okta"]'));
+    env.fire('keydown', env.drawing, {key: 'Escape', target: env.drawing});
+    check('Escape lets go of a chosen line and removes nothing', env.box('slurm:okta').checked && env.dropButton.hidden && !env.form.hasAttribute('data-unsaved'), null);
+  }
+
+  // The row buttons edit the draft, as the lines do.
+  {
+    const env = await load();
+    const down = env.cardOf('okta').querySelector('button[value=down]');
+    const event = env.fire('click', down);
+    const keys = env.form.all('input[name=stage_key]').map(i => i.value);
+    check('a row button moves the card and posts nothing by itself', event.defaultPrevented && keys.join() === 'slurm,okta,mail,docs,new' && env.form.hasAttribute('data-unsaved'), keys);
+    check('the titles follow the order, and the ends cannot move further', env.cardOf('okta').querySelector('strong').textContent === 'Stage 2' && env.cardOf('slurm').querySelector('button[value=up]').disabled === true, null);
+    const gone = env.fire('click', env.cardOf('mail').querySelector('button[value=remove]'));
+    const hidden = env.cardOf('mail');
+    check('a remove on a stored stage empties its row and hides it', gone.defaultPrevented && hidden.hidden && hidden.querySelector('[name=stage_name]').value === '' && hidden.all('input[name=need]').every(b => !b.checked), null);
+    await env.flush();
+    check('the draft goes to the preview route and the stage is gone from the picture', env.posts.length === 1 && !env.node('mail') && env.posts[0].body.getAll('need').every(v => !v.startsWith('mail:')), env.posts.length);
+  }
+
+  // The editor's own keys, which act on the whole form.
+  {
+    const env = await load({glue: true});
+    check('the editor script mounted a rich editor on the description', env.mounts.length === 5, env.mounts.length);
+    const one = env.mounts[0];
+    one.onSave();
+    check(':w submits the whole form through its Save button', env.form.submitted?.length === 1 && env.form.submitted[0] === env.save, env.form.submitted?.length);
+    check(':q leaves through Cancel when nothing changed', one.onQuit(false) === undefined && env.cancel.clicks === 1, env.cancel.clicks);
+    env.drawing.querySelector('[data-dag-edge="mail:slurm"]');
+    env.fire('click', env.drawing.querySelector('[data-dag-edge="mail:slurm"]'));
+    env.fire('keydown', env.drawing.querySelector('[data-dag-edge="mail:slurm"]'), {key: 'Delete'});
+    check(':q is refused when only the graph changed (data-unsaved)', one.onQuit(false) === false && env.cancel.clicks === 1 && env.form.hasAttribute('data-unsaved'), env.cancel.clicks);
+    env.form.removeAttribute('data-unsaved');
+    check(':q is refused for a changed field too (the need box differs from its default)', one.onQuit(false) === false && env.cancel.clicks === 1, env.cancel.clicks);
+    check(':q! leaves through Cancel and throws the draft away', one.onQuit(true) === undefined && env.cancel.clicks === 2, env.cancel.clicks);
+    check('Cancel is outside every pop-over, inside the form', env.form.contains(env.cancel) && !env.cancel.closest('[data-pop]'), null);
+  }
+  {
+    // A reorder changes no field from its default: only the form's own mark says the draft changed.
+    const env = await load({glue: true});
+    env.fire('click', env.cardOf('okta').querySelector('button[value=down]'));
+    const unchanged = env.form.elements.every(e => e.value === e.defaultValue && e.checked === e.defaultChecked);
+    check('a reorder leaves every field at its default', unchanged, null);
+    check(':q is refused when only the order changed, by data-unsaved alone', env.mounts[0].onQuit(false) === false && env.cancel.clicks === 0 && env.form.hasAttribute('data-unsaved'), env.cancel.clicks);
+  }
+
+  if (failures.length) { console.log(failures.join('\n')); process.exit(1); }
+  console.log('model ok');
+  process.exit(0);
+})().catch(error => { console.log(error.stack || String(error)); process.exit(1); });
+"####;
+
+#[test]
+#[ignore = "needs Node; the report shows the run"]
+fn dag_js_and_the_editor_keys_keep_their_rules_in_a_model_of_the_dom() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let mut node = Command::new("node")
+        .arg("-")
+        .env("DAG_JS", assets.join("js/dag.js"))
+        .env("GLUE_JS", assets.join("editor-glue.js"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    node.stdin
+        .take()
+        .unwrap()
+        .write_all(DAG_MODEL.as_bytes())
+        .unwrap();
+    let out = node.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

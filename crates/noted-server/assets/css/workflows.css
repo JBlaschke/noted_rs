@@ -1,1 +1,64 @@
-/* Stub of WP-131: WP-139 fills in this file. */
+/* The workflow editor: stage cards, the graph beside them, the gestures' look. The compact rules
+   of the sheets are fixed (the compact hash), so every rule here sits in a media block: a phone
+   shows the editor as base.css and pages.css draw it, the graph above the stages. */
+
+/* desktop */
+@media (min-width: 900px) {
+  .workflow-editor { max-width: none; gap: var(--s4); }
+  .workflow-fields { display: grid; gap: var(--s3); max-width: 46rem; }
+  .workflow-fields textarea { min-height: 5rem; }
+  .workflow-columns { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); align-items: start; }
+
+  .workflow-graph { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; padding: var(--s3);
+    border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
+  .workflow-graph-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); }
+  .workflow-graph-head .button-row { margin-block: 0; }
+  .workflow-hint { max-width: 62ch; }
+  .workflow-drawing { flex: 1 1 auto; min-height: 8rem; min-width: 0; overflow: auto; padding-inline-end: var(--s2); }
+  .workflow-drawing svg { display: block; overflow: visible; }
+  .workflow-drawing svg:not([width]) { min-width: 36rem; height: auto; }
+  .workflow-cycle { margin: var(--s2) 0 0; color: var(--bad); }
+
+  .stage-list { display: grid; gap: var(--s3); margin: 0; padding: 0; list-style: none; }
+  .stage-card { display: grid; gap: var(--s2); min-width: 0; padding: var(--s3); scroll-margin-block: var(--s5);
+    border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
+  .stage-card[hidden] { display: none; }
+  .stage-card:target, .stage-card[aria-current=true] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .stage-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+  .stage-buttons { display: flex; gap: var(--s1); }
+  .stage-buttons[hidden] { display: none; }
+  .stage-buttons button { min-width: var(--control-h); padding-inline: var(--s2); }
+  .stage-name input { width: 100%; }
+  .workflow-editor .stage-needs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); padding: 0; border: 0; }
+  .stage-needs legend { margin-block-end: var(--s1); padding: 0; }
+  .stage-needs > span { color: var(--muted); font-size: 13px; }
+  .stage-needs label { padding: 2px var(--s3) 2px var(--s2); border: 1px solid var(--line); border-radius: 999px;
+    background: var(--card); color: var(--fg); font-weight: 500; }
+  .stage-needs label:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 11%, var(--card)); }
+  .stage-needs label:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .stage-description > summary { display: flex; align-items: baseline; gap: var(--s2); min-width: 0; }
+  .stage-description > summary .page-muted { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stage-card .editor-field:has([data-editor-preview]:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+
+  .dag-port { r: 7px; fill: var(--card); stroke: var(--accent); stroke-width: 2; cursor: crosshair; touch-action: none; }
+  .dag-port:hover { fill: var(--accent); }
+  [data-dag-node] { cursor: pointer; }
+  [data-dag-node] text { user-select: none; }
+  [data-dag-node]:focus { outline: none; }
+  [data-dag-node]:focus-visible rect, [data-dag-node][aria-current=true] rect { stroke: var(--accent); stroke-width: 3; }
+  [data-dag-edge] { cursor: pointer; }
+  [data-dag-edge]:focus { outline: none; }
+  [data-dag-edge][aria-current=true] { stroke: var(--accent); stroke-width: 3; }
+  [data-dag] > line { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 4; pointer-events: none; }
+}
+
+@media (min-width: 1280px) {
+  .workflow-columns { grid-template-columns: minmax(0, 9fr) minmax(0, 11fr); }
+  .workflow-stages { grid-column: 1; grid-row: 1; }
+  .workflow-graph { grid-column: 2; grid-row: 1; position: sticky; inset-block-start: var(--s4);
+    height: calc(100vh - 2 * var(--s4)); height: calc(100dvh - 2 * var(--s4)); }
+}
+
+@media (min-width: 1920px) {
+  .workflow-columns { gap: var(--s5); }
+}
