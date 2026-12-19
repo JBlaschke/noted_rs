@@ -194,7 +194,11 @@ pre { white-space: pre-wrap; }
   [data-side] .pop[open] > summary { background: transparent; }
   .side-value:last-child { grid-column: 1 / -1; }
   .side-edit:has(> .pop[open]) { grid-column: 1 / -1; }
-  .side-edit:has(> .pop[open]) > .pop > summary { display: flex; width: fit-content; margin-inline-start: auto; }
+  [data-side] .side-label { line-height: 1.5; }
+  [data-side] .side-row:has(> .side-edit > .pop[open]) { position: relative; }
+  [data-side] .side-edit > .pop[open] { position: static; }
+  .side-edit:has(> .pop[open]) > .pop > summary { position: absolute; inset-block-start: calc(var(--s2) + .86rem * 1.5); inset-inline-end: 0; }
+  [data-side] .side-row:has(> .side-edit > .pop[open]) > .side-value { min-height: var(--control-h); }
   .pick .pick-option:not([hidden]) { display: flex; }
   .rows { width: 100%; }
   .rows :is(th, td) { height: 36px; padding-block: 0; padding-inline: var(--s3); }

@@ -606,8 +606,8 @@ fn parent_title<'a>(index: &'a Index, raw: &str) -> &'a str {
         .and_then(|id| index.get(&id))
         .map_or("Unavailable item", |entry| entry.title.as_str())
 }
-pub(super) fn parent_select(index: &Index, selected: &str, exclude: Option<ItemId>) -> Html {
-    let selected_id = selected.parse().ok();
+/// The items that can be a parent, in tree order with their depth; `exclude` and its subtree are left out.
+fn parent_entries(index: &Index, exclude: Option<ItemId>) -> Vec<(&noted_core::Entry, usize)> {
     let mut pending: Vec<_> = index
         .roots()
         .iter()
@@ -625,6 +625,50 @@ pub(super) fn parent_select(index: &Index, selected: &str, exclude: Option<ItemI
         }
         pending.extend(index.children(id).iter().rev().map(|id| (id, depth + 1)));
     }
+    entries
+}
+
+/// The searchable single-choice list of the Parent pop-over: the radios post `parent`.
+fn parent_picker(index: &Index, selected: &str, exclude: Option<ItemId>) -> Html {
+    let entries = parent_entries(index, exclude);
+    let ids: Vec<String> = entries
+        .iter()
+        .map(|(entry, _)| entry.id.to_string())
+        .collect();
+    let listed = ids.iter().any(|id| id == selected);
+    let mut options = vec![layout::PickOption {
+        value: "",
+        label: html! { "Root" },
+        picked: selected.is_empty(),
+    }];
+    if !selected.is_empty() && !listed {
+        options.push(layout::PickOption {
+            value: selected,
+            label: html! { "Unavailable parent" },
+            picked: true,
+        });
+    }
+    for ((entry, depth), id) in entries.iter().zip(&ids) {
+        options.push(layout::PickOption {
+            value: id,
+            label: html! { ("— ".repeat((*depth).min(16))) (&entry.title) },
+            picked: id == selected,
+        });
+    }
+    layout::picker(
+        "parent",
+        &options,
+        false,
+        layout::PickKind::Own {
+            was: &[],
+            new_field: None,
+        },
+    )
+}
+
+pub(super) fn parent_select(index: &Index, selected: &str, exclude: Option<ItemId>) -> Html {
+    let selected_id = selected.parse().ok();
+    let entries = parent_entries(index, exclude);
     html! {
         select name="parent" {
             option value="" selected[selected.is_empty()] { "Root" }
@@ -653,6 +697,15 @@ fn cancel_link(id: ItemId, text: &str) -> Html {
 }
 
 fn delete_panel(index: &Index, item: &Item, hash: Hash, user: &SignedIn) -> Html {
+    html! {
+        details.delete-ask {
+            summary { "Delete…" }
+            (delete_question(index, item, hash, user))
+        }
+    }
+}
+
+fn delete_question(index: &Index, item: &Item, hash: Hash, user: &SignedIn) -> Html {
     html! {
         p { "Delete this item? This cannot be undone." }
         @for (name, mode, caption) in [("subtree", DeleteMode::Subtree, "Delete subtree"), ("reparent", DeleteMode::Reparent, "Delete and reparent children")] {
@@ -715,7 +768,7 @@ fn parent_row(
         form method="post" action={(path) "/move"} data-draft[typed.is_some()] data-unsaved[typed.is_some()] {
             (layout::csrf_field(user)) (layout::version_field(&version(hash), None))
             @if let Some((d, _)) = typed { (d.alert()) }
-            label { "New parent" (parent_select(index, typed.map_or(current.as_str(), |(_, p)| p), Some(item.id))) }
+            (parent_picker(index, typed.map_or(current.as_str(), |(_, p)| p), Some(item.id)))
             (layout::button_row(vec![
                 html! { button name="action" value="to" { @if typed.is_some_and(|(d, _)| d.status == StatusCode::CONFLICT) { "Apply to current version" } @else { "Move" } } },
                 cancel_link(item.id, "Cancel"),
@@ -852,7 +905,7 @@ fn due_row(
     );
     layout::side_row(
         "Due",
-        html! { @if todo.due.is_some() { (layout::due_date(todo.due, layout::today())) } @else { "None" } },
+        html! { @if todo.due.is_some() { (layout::due_date(todo.due, layout::today())) } @else { "No due date" } },
         Some(layout::pop(
             pencil("Change due date"),
             panel,
@@ -1106,7 +1159,7 @@ fn detail(
         p.side-link { a href={"/items?root=" (item.id)} { "Open in Items" } }
     };
     Ok(html! {
-        article.item-content data-item=(item.id) {
+        article.item-content data-item=(item.id) data-hash=(hash) {
             header.item-heading data-item-heading {
                 (layout::breadcrumb(index,&item.id,&item.title))
                 @if show.is_some() { h1 { (&item.title) } }

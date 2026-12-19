@@ -3,6 +3,9 @@
   // Core does not send the review POST. Consume its acknowledgement on the
   // shared GET, even if another writer has advanced the item in the meantime.
   const appliedReviews = new WeakSet();
+  const changedElsewhere = 'changed elsewhere — reload to see the current version';
+  // 'same' or 'differs': the version of the last reconciled item against the one the page shows.
+  let compared = null;
   // Reconcile the acknowledged item without touching filters or other items' drafts.
   function refreshItem(path, page, saved) {
     const main = document.querySelector('main');
@@ -10,6 +13,9 @@
     const article = main.querySelector(selector);
     if (!article) return;
     const fresh = page.querySelector(selector);
+    // The article keeps the hash it was built from, also when a protected form keeps it in place.
+    const shown = article.dataset.hash;
+    compared = fresh && shown && fresh.dataset.hash === shown ? 'same' : 'differs';
     if (appliedReviews.delete(article)) {
       saved = true;
       // A queued refresh can outlive the call that requested it. Confirm after
@@ -80,12 +86,20 @@
 
   // The notice of a live refresh is shown in the page's toast. core.js keeps its own message
   // element for the text that it and this file compare, so it is hidden, not removed.
-  const toast = document.querySelector('[data-toast]');
+  // core.js says "changed elsewhere" on every refresh that kept a protected panel, also when
+  // the item did not change; that text is shown only when the fresh page has another version.
   const notice = document.querySelector('[data-message]');
-  if (toast && notice && document.querySelector('main > [data-item]')) {
+  if (notice && document.querySelector('main > [data-item]')) {
     notice.hidden = true;
     new MutationObserver(() => {
-      if (notice.textContent) toast.textContent = notice.textContent;
+      const text = notice.textContent;
+      const verdict = compared;
+      compared = null;
+      if (!text) return;
+      if (text === changedElsewhere && verdict === 'same') return;
+      // A refresh replaces everything inside main, the toast included: look it up each time.
+      const toast = document.querySelector('[data-toast]');
+      if (toast) toast.textContent = text;
     }).observe(notice, {childList: true, characterData: true, subtree: true});
   }
 
@@ -110,7 +124,7 @@
 
   function reportReviewedSave() {
     const notice = document.querySelector('[data-message]');
-    if (['', refreshingSavedStage, 'changed elsewhere — reload to see the current version'].includes(notice.textContent)) {
+    if (['', refreshingSavedStage, changedElsewhere].includes(notice.textContent)) {
       notice.textContent = 'stage saved — open forms kept their original versions';
     }
   }

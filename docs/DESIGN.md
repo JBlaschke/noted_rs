@@ -3055,6 +3055,10 @@ parses the values and answers a bad one with the form and status 422.
 **Changed:** `ItemForm` also has a default-false `bool`, `escaped_body`. The edit form sends
 `escaped_body=true` only for the reversible NUL representation of §4.2 and carries it through
 validation and stale comparisons (DATA-2, CONF-1).
+**Changed (v1.3):** `ItemForm` also has `clear: Option<String>`, the field of the Due pop-over's
+"Clear" button (`name=clear`, `value=1`). It is read only with `intent=due`: when present it
+wins over a typed `due` (the date is removed, and a stale save draws the form again with the
+date field empty); absent, `due` is read as before.
 
 | Module | Handler | Route | Further extractors |
 |---|---|---|---|
@@ -6421,7 +6425,7 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
     and its own write:** State (`POST /items/{id}/state`, cancel or reopen, with a one-line
     confirmation), Labels (the picker of §10.3 with `POST /items/{id}/labels`: `label`, `was`,
     `new`), Due (`POST /items/{id}` with `intent=due` and `due`, v1.2's due form; [Save] [Clear]
-    [Cancel]) and Parent (`POST /items/{id}/move` with `action=to` and `parent`, as in v1.2,
+    [Cancel]; "Clear" posts `clear=1` and wins over a typed date) and Parent (`POST /items/{id}/move` with `action=to` and `parent`, as in v1.2,
     with a picker of the possible parents in tree order, indented, the item and its descendants
     left out; the row also has "↑" and "↓", the `up` and `down` actions with their
     `neighbour`). A refused form (409, 422) draws the page

@@ -244,15 +244,18 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     b.submit(&old, 409).await;
     let tree = b.get(&format!("/tree/{parent}")).await;
     assert_eq!(tree.select(".tree-browser a.tree-title").length(), 3);
-    let mut cycle = Form::read(&original, "button[value=to]");
-    assert!(!original.select(&format!("select[name=parent] option[value='{parent}'], select[name=parent] option[value='{kid}']")).exists());
-    assert!(original.select("select[name=parent]").text().contains("— "));
+    let mut cycle = parent_form(&original);
+    assert!(
+        !original
+            .select(&format!(
+                "[data-pick=parent] input[value='{parent}'], [data-pick=parent] input[value='{kid}']"
+            ))
+            .exists()
+    );
+    assert!(original.select("[data-pick=parent]").text().contains("— "));
     cycle.set("parent", parent);
     let rejected = document(b.submit(&cycle, 422).await).await;
-    assert_eq!(
-        Form::read(&rejected, "button[value=to]").values["parent"],
-        parent
-    );
+    assert_eq!(parent_form(&rejected).values["parent"], parent);
     cycle.set("parent", kid);
     b.submit(&cycle, 422).await;
     let down = Form::read(&b.get(&child).await, ".item-actions button[value=down]");
@@ -260,7 +263,7 @@ async fn tree_actions_respect_original_confirmations_and_neighbours() {
     let up = Form::read(&b.get(&child).await, ".item-actions button[value=up]");
     b.submit(&up, 303).await;
     let stale = Form::read(&b.get(&child).await, ".item-actions button[value=down]");
-    let mut to = Form::read(&b.get(&other).await, "button[value=to]");
+    let mut to = parent_form(&b.get(&other).await);
     to.set("parent", "");
     b.submit(&to, 303).await;
     b.submit(&stale, 409).await;
@@ -284,7 +287,7 @@ async fn deleted_move_shows_destination_without_writing() {
     let destination = b.create("Destination", "").await;
     let parent = destination.trim_start_matches("/items/");
     let item = b.get(&b.create("Move this", "").await).await;
-    let mut draft = Form::read(&item, "button[value=to]");
+    let mut draft = parent_form(&item);
     draft.set("parent", parent);
     b.submit(&Form::read(&item, "button[value=subtree]"), 303)
         .await;
@@ -930,6 +933,18 @@ fn state_of(b: &Browser) -> (Vec<(noted_core::DocPath, noted_core::Hash)>, u64) 
     (b.store.list().unwrap(), b.store.head_seq())
 }
 
+/// The Parent form as a browser posts it: `Form::read` keeps the last radio, the checked one is the choice.
+fn parent_form(doc: &dom_query::Document) -> Form {
+    let mut form = Form::read(doc, "aside form:has(input[name=parent]) button[value=to]");
+    let checked = doc.select("aside input[name=parent][checked]");
+    assert_eq!(checked.length(), 1, "one parent is chosen");
+    form.set(
+        "parent",
+        checked.attr("value").as_deref().unwrap_or_default(),
+    );
+    form
+}
+
 fn open_panel(doc: &dom_query::Document, form: &str) -> bool {
     let open = doc.select("aside[data-side] details[open]");
     open.length() == 1 && open.select(&format!("form[data-unsaved]{form}")).length() == 1
@@ -946,14 +961,11 @@ async fn each_side_form_refuses_a_stale_hash_and_a_bad_value_with_its_panel_open
 
     let mut state = Form::read(&page, "aside form[data-state-form] button[value=cancel]");
     let mut due = Form::read(&page, "aside form:has(input[name=due]) button:not([name])");
-    let mut parent = Form::read(
-        &page,
-        "aside form:has(select[name=parent]) button[value=to]",
-    );
+    let mut parent = parent_form(&page);
     for (form, field, bad, shown) in [
         (&mut state, "action", "bogus", "[data-state-form]"),
         (&mut due, "due", "not a date", ":has(input[name=due])"),
-        (&mut parent, "parent", TODO, ":has(select[name=parent])"),
+        (&mut parent, "parent", TODO, ":has(input[name=parent])"),
     ] {
         let saved = form.values[field].clone();
         form.set("hash", &stale);
@@ -1180,7 +1192,7 @@ async fn cancel_is_a_link_that_writes_nothing_and_the_parent_picker_leaves_out_t
     }
     assert!(subtree.len() > 1);
     let offered: Vec<String> = page
-        .select("aside select[name=parent] option")
+        .select("aside [data-pick=parent] input[name=parent]")
         .iter()
         .map(|o| o.attr("value").unwrap().to_string())
         .collect();
@@ -1228,6 +1240,14 @@ async fn side_column_forms_and_hooks_kept_by_the_item_script_are_on_the_page() {
     ] {
         assert!(page.select(hook).exists(), "{hook}");
     }
+    let (_, hash) = ops::load_item(&b.store, &TODO.parse().unwrap()).unwrap();
+    assert_eq!(
+        page.select("main article[data-item]")
+            .attr("data-hash")
+            .as_deref(),
+        Some(hash.to_string().as_str()),
+        "the article names the version it shows, for the toast of item.js"
+    );
     let note = b.get("/items/01M8RQKRF80000000000000001").await;
     assert!(note.select("[data-item-values]").exists());
     let unsaved = document(
@@ -1262,6 +1282,21 @@ async fn open_in_items_delete_redirect_and_the_nul_body_follow_the_contract() {
         "⋯"
     );
     assert!(menu.select("button.danger[name=mode]").exists());
+    let ask = menu.select("div.pop-panel > details.delete-ask:not([open])");
+    assert_eq!(
+        ask.length(),
+        1,
+        "the panel offers a Delete… entry that is shut"
+    );
+    assert_eq!(
+        ask.select("details.delete-ask > summary").text().as_ref(),
+        "Delete…"
+    );
+    assert!(ask.select("p").text().contains("This cannot be undone"));
+    assert!(
+        ask.select("form[action$='/delete'] button.danger[name=mode]")
+            .exists()
+    );
     assert!(!page.select("aside button[name=mode]").exists());
     let mut confirm = Form::read(&page, "button[name=mode][value=subtree]");
     assert_eq!(
@@ -1430,7 +1465,12 @@ class Node_ {
   closest(selector) { for (let e = this; e; e = e.parentNode) if (e.matches && e.matches(selector)) return e; return null; }
   setAttribute(name, value) { this.attrs[name] = value; }
   getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
-  addEventListener() {}
+  addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
+  get listeners() { return this._listeners ??= {}; }
+  get dataset() { const o = {}; for (const k of Object.keys(this.attrs)) if (k.startsWith('data-')) o[k.slice(5)] = this.attrs[k]; return o; }
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
+  replaceWith() {}
   focus() {}
 }
 class Observer {
@@ -1446,17 +1486,17 @@ const flush = () => {
   }
   return rounds;
 };
-const toast = new Node_({'data-toast': ''});
+let toast = new Node_({'data-toast': ''});
 const notice = new Node_({'data-message': ''});
 const main = new Node_();
-const article = new Node_({'data-item': 'X'});
-const found = {'[data-toast]': toast, '[data-message]': notice, 'main > [data-item]': article};
+const article = new Node_({'data-item': 'X', 'data-hash': 'h1'});
+main.querySelector = s => s === '[data-item="X"]' ? article : null;
 const document = {
-  querySelector: s => found[s] ?? null,
+  querySelector: s => ({'[data-toast]': toast, '[data-message]': notice, 'main > [data-item]': article, main}[s] ?? null),
   querySelectorAll: s => s === '[data-toast]' ? [toast] : [],
   addEventListener() {}, createElement: tag => new Node_({tag}), activeElement: null,
 };
-const window = {noted: {holdsDraft: () => false, reconcile: {}, refresh() {}}};
+const window = {noted: {holdsDraft: () => true, reconcile: {}, refresh() {}}};
 const run = file => new Function('document', 'window', 'MutationObserver', 'CSS', fs.readFileSync(file, 'utf8'))(document, window, Observer, {escape: s => s});
 run(process.argv[1]);
 run(process.argv[2]);
@@ -1482,6 +1522,39 @@ flush();
 notice.textContent = 'changed elsewhere — reload to see the current version';
 flush();
 if (texts().length !== 1 || closeButtons() !== 1) fail('a second message after the toast was dismissed', [texts(), closeButtons()]);
+
+const changed = 'changed elsewhere — reload to see the current version';
+const pageOf = hash => ({querySelector: s => s === '[data-item="X"]' ? new Node_({'data-item': 'X', 'data-hash': hash}) : null});
+const announce = hash => {
+  // core.js order: reconcile.item, noted:refreshed, then the message.
+  window.noted.reconcile.item('/items/X', pageOf(hash), false);
+  for (const f of main.listeners['noted:refreshed'] || []) f();
+  notice.textContent = changed;
+  if (flush() > 4) fail('settles in a few rounds', hash);
+};
+// An unprotected refresh replaces everything inside main, the toast included (R135-3).
+toast.replaceChildren();
+flush();
+const detached = toast;
+toast = new Node_({'data-toast': ''});
+for (const f of main.listeners['noted:refreshed'] || []) f();
+notice.textContent = '';
+flush();
+// R135-4: the same version shows nothing, another version shows the toast, in the live toast.
+announce('h1');
+if (toast.textContent !== '' || detached.textContent !== '') fail('the same hash shows no toast', [toast.textContent, detached.textContent]);
+announce('h2');
+if (texts().join() !== changed) fail('another hash shows the toast in the toast that is on the page', texts());
+if (closeButtons() !== 1) fail('ui.js put its close button on the new toast', closeButtons());
+if (detached.childNodes.length) fail('the detached toast is not written', detached.textContent);
+toast.replaceChildren();
+flush();
+announce('h1');
+if (toast.textContent !== '') fail('the same hash again shows no toast', toast.textContent);
+// A refresh that did not reconcile the item (a redirect) has no verdict and shows the notice.
+notice.textContent = changed;
+flush();
+if (texts().join() !== changed) fail('no verdict shows the notice', texts());
 console.log('ok');
 process.exit(0);
 "#;
@@ -1498,6 +1571,229 @@ process.exit(0);
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[tokio::test]
+async fn parent_is_a_searchable_single_choice_list_that_redraws_the_typed_choice() {
+    let b = Browser::new("store-basic", false).await;
+    let first = b.create("First parent", "").await;
+    let second = b.create("Second parent", "").await;
+    let first_id = first.trim_start_matches("/items/");
+    let second_id = second.trim_start_matches("/items/");
+    let child = b.create("Child", first_id).await;
+    let page = b.get(&child).await;
+
+    let pick = page.select("aside [data-pick=parent]");
+    assert!(pick.exists());
+    assert!(!page.select("aside select[name=parent]").exists());
+    assert!(pick.select("input[data-pick-search][hidden]").exists());
+    assert!(
+        pick.select("[data-pick-list] input[type=radio][name=parent]")
+            .length()
+            >= 4
+    );
+    assert!(pick.select("input[type=radio][value='']").exists());
+    assert_eq!(
+        pick.select("input[checked]").attr("value").as_deref(),
+        Some(first_id)
+    );
+    assert!(
+        page.select("aside form:has(input[name=parent]) a[data-cancel]")
+            .exists()
+    );
+
+    let mut form = parent_form(&page);
+    assert_eq!(form.values["action"], "to");
+    let (_, hash) = ops::load_item(
+        &b.store,
+        &child.trim_start_matches("/items/").parse().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(form.values["hash"], hash.to_string());
+    let before = state_of(&b);
+    form.set("parent", second_id);
+    form.set(
+        "hash",
+        &noted_core::Hash::of(b"an older version").to_string(),
+    );
+    let conflict = document(b.submit(&form, 409).await).await;
+    assert!(open_panel(&conflict, ":has(input[name=parent])"));
+    assert_eq!(
+        conflict
+            .select("aside input[name=parent][checked]")
+            .attr("value")
+            .as_deref(),
+        Some(second_id)
+    );
+    assert_eq!(state_of(&b), before);
+
+    let replay = parent_form(&conflict);
+    assert_eq!(replay.values["parent"], second_id);
+    assert_eq!(replay.values["hash"], hash.to_string());
+    b.submit(&replay, 303).await;
+    let id: ItemId = child.trim_start_matches("/items/").parse().unwrap();
+    assert_eq!(
+        ops::load_item(&b.store, &id)
+            .unwrap()
+            .0
+            .parent
+            .map(|p| p.to_string())
+            .as_deref(),
+        Some(second_id)
+    );
+    let mut root = parent_form(&b.get(&child).await);
+    root.set("parent", "");
+    b.submit(&root, 303).await;
+    assert_eq!(ops::load_item(&b.store, &id).unwrap().0.parent, None);
+}
+
+/// What a browser posts for the Labels form of `doc`: its hidden fields, the ticked boxes and the text field.
+fn labels_body(doc: &dom_query::Document) -> String {
+    let form = doc.select("aside form:has(input[name=new])");
+    let values = |selector: &str| -> Vec<String> {
+        form.select(selector)
+            .iter()
+            .map(|e| e.attr("value").unwrap_or_default().to_string())
+            .collect()
+    };
+    let mut body = url::form_urlencoded::Serializer::new(String::new());
+    body.append_pair("csrf", &values("input[name=csrf]")[0])
+        .append_pair("hash", &values("input[name=hash]")[0]);
+    for was in values("input[name=was]") {
+        body.append_pair("was", &was);
+    }
+    for label in values("input[name=label][checked]") {
+        body.append_pair("label", &label);
+    }
+    body.append_pair("new", &values("input[name=new]")[0]);
+    body.finish()
+}
+
+#[tokio::test]
+async fn a_labels_conflict_page_ticks_the_other_writers_label_and_its_replay_keeps_it() {
+    use noted_core::{
+        DocPath, Expect,
+        events::{self, EventKind},
+    };
+    let b = Browser::new("store-v12", false).await;
+    let id: ItemId = TODO.parse().unwrap();
+    let path = format!("/items/{TODO}/labels");
+    let page = b.get(&format!("/items/{TODO}")).await;
+    let csrf = page
+        .select("input[name=csrf]")
+        .attr("value")
+        .unwrap()
+        .to_string();
+    let (_, seen) = ops::load_item(&b.store, &id).unwrap();
+    ops::set_labels(
+        &b.store,
+        &id,
+        &["blocked".into()],
+        &[],
+        Expect::Hash(seen),
+        "other",
+    )
+    .unwrap();
+    let stale = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("csrf", &csrf)
+        .append_pair("hash", &seen.to_string())
+        .append_pair("was", "doing")
+        .append_pair("was", "hpc")
+        .append_pair("label", "doing")
+        .append_pair("new", "")
+        .finish();
+    let log_before = b.store.read(&DocPath::events(&id)).unwrap().unwrap().0;
+    let conflict = document(b.request("POST", &path, &stale, 409).await).await;
+    assert!(open_panel(&conflict, ":has(input[name=new])"));
+    let form = conflict.select("aside form:has(input[name=new])");
+    assert!(
+        form.select("input[name=label][value=blocked][checked]")
+            .exists()
+    );
+    assert!(form.select("input[name=was][value=blocked]").exists());
+    assert!(
+        form.select("input[name=label][value=doing][checked]")
+            .exists()
+    );
+    assert!(
+        !form
+            .select("input[name=label][value=hpc][checked]")
+            .exists()
+    );
+
+    b.request("POST", &path, &labels_body(&conflict), 303).await;
+    let (item, _) = ops::load_item(&b.store, &id).unwrap();
+    assert_eq!(item.tags, ["blocked", "doing"]);
+    let log = b.store.read(&DocPath::events(&id)).unwrap().unwrap().0;
+    let appended = events::parse(log.strip_prefix(log_before.as_slice()).unwrap());
+    assert_eq!(appended.len(), 1);
+    assert_eq!(
+        appended[0].kind,
+        EventKind::Labels {
+            added: vec![],
+            removed: vec!["hpc".into()]
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_labels_post_that_asks_for_no_change_is_303_and_writes_nothing() {
+    let b = Browser::new("store-v12", false).await;
+    let id: ItemId = TODO.parse().unwrap();
+    let path = format!("/items/{TODO}/labels");
+    let page = b.get(&format!("/items/{TODO}")).await;
+    let csrf = page
+        .select("input[name=csrf]")
+        .attr("value")
+        .unwrap()
+        .to_string();
+    let (item, hash) = ops::load_item(&b.store, &id).unwrap();
+    let body = |hash: &str, new: &str| {
+        let mut body = url::form_urlencoded::Serializer::new(String::new());
+        body.append_pair("csrf", &csrf).append_pair("hash", hash);
+        for tag in &item.tags {
+            body.append_pair("was", tag).append_pair("label", tag);
+        }
+        body.append_pair("new", new).finish()
+    };
+    let before = state_of(&b);
+    b.request("POST", &path, &body(&hash.to_string(), ""), 303)
+        .await;
+    assert_eq!(state_of(&b), before, "the current hash and no change");
+    let stale = noted_core::Hash::of(b"an older version").to_string();
+    b.request("POST", &path, &body(&stale, ""), 303).await;
+    assert_eq!(state_of(&b), before, "a stale hash and no change");
+    b.request("POST", &path, &body("not a hash", ""), 422).await;
+    b.request("POST", &path, &body(&stale, "x"), 409).await;
+    assert_eq!(state_of(&b), before);
+    b.request("POST", &path, &body(&hash.to_string(), "extra"), 303)
+        .await;
+    assert_ne!(state_of(&b), before, "a new label is still written");
+}
+
+#[tokio::test]
+async fn a_due_row_without_a_date_says_no_due_date() {
+    let b = Browser::new("store-v12", false).await;
+    let index = noted_core::Index::build(&b.store).unwrap();
+    let mut seen = [false];
+    for entry in index.entries() {
+        let (item, _) = ops::load_item(&b.store, &entry.id).unwrap();
+        let Some(todo) = item.todo else { continue };
+        let page = b.get(&format!("/items/{}", entry.id)).await;
+        let row = page
+            .select("aside .side-row")
+            .iter()
+            .find(|r| r.select(".side-label").text().as_ref() == "Due")
+            .expect("a todo has a Due row");
+        let value = row.select(".side-value").text();
+        if todo.due.is_none() {
+            assert_eq!(value.trim(), "No due date", "{}", entry.id);
+            seen[0] = true;
+        } else {
+            assert_ne!(value.trim(), "No due date", "{}", entry.id);
+        }
+    }
+    assert!(seen[0], "the fixture has a todo without a date");
 }
 
 const BASIC_TODO: &str = "01M9SY6DNVZS8JAG15ZS5YMNRZ";
