@@ -2365,7 +2365,13 @@ package: the first slot that frees · After: WP-135, WP-146
 * Look at it: the item page with a PDF, a text file and an Office file attached, on a copy of
   `store-v12`, at 1280 and 1920 px, light and dark, with Attach, a file's Edit and Delete open;
   a refused upload (stale, too large) at 1280 px; at 390 px only that every control is there.
-  Safari and Firefox are not run: the file input and the pop-overs are the owner's check (Q13).
+  **A real upload of `MAX_BLOB_BYTES + 1` bytes in Chromium**, to the running server, and the
+  report says what the browser showed: the redrawn page with the 413 text, or
+  `ERR_CONNECTION_RESET` because the server answered before it had read the body. If the
+  browser shows the reset, the hint "Up to 64 MiB" beside the file input is the only guard that
+  a person sees, and the report says so (a test through a client that reads the answer first
+  cannot show it). Safari and Firefox are not run: the file input and the pop-overs are the
+  owner's check (Q13).
 * Size: **7 h**.
 
 **WP-148 — Files in the TUI and the CLI** · Tier **M** · second review (a path read from what a
