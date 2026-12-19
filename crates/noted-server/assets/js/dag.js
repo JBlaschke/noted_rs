@@ -245,7 +245,12 @@
     field(card, 'stage_name').focus({preventScroll: true});
   }
 
+  // After a draw that failed the picture shows an older draft. `aria-busy` on its region says so
+  // (the page dims it), and until a draw succeeds none of its lines or ports takes a gesture.
+  const outdated = () => drawing.getAttribute('aria-busy') === 'true';
+
   function choose(value, focus) {
+    if (value && outdated()) return;
     chosen = value;
     for (const edge of drawing.querySelectorAll('[data-dag-edge]')) {
       const on = edge.getAttribute('data-dag-edge') === value;
@@ -266,32 +271,51 @@
     redraw(0);
   }
 
-  // The drawn size of a picture, in the units of its lines, whether or not it is shrunk.
+  // The size of a picture in the units of its lines, whatever size it is drawn at: the server
+  // draws it at that size, and `fit` keeps it in a viewBox once it draws it larger or smaller.
   function sizeOf(svg) {
-    const box = svg.viewBox?.baseVal;
-    return [Number(svg.getAttribute('width')) || box?.width || 0, Number(svg.getAttribute('height')) || box?.height || 0];
+    const box = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    if (box.length === 4 && box[2] > 0 && box[3] > 0) return [box[2], box[3]];
+    return [Number(svg.getAttribute('width')) || 0, Number(svg.getAttribute('height')) || 0];
+  }
+
+  function inside(element) {
+    const style = getComputedStyle(element);
+    return element.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
   }
 
   // The width that a picture may have: its column, and never more than the form, which a picture
   // of its own width would stretch on a narrow page.
   function room() {
-    const style = getComputedStyle(form);
-    const inner = form.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
-    return Math.min(drawing.clientWidth || inner, inner > 0 ? inner : Infinity);
+    const inner = inside(form);
+    const column = inside(drawing);
+    return Math.min(column > 0 ? column : inner, inner > 0 ? inner : Infinity);
   }
 
+  // How much larger than its own size a picture may be drawn where the column is tall (the
+  // two-column page), so that a small workflow does not sit in a corner of a wide column.
+  const GROW = 1.5;
+
   // A picture wider than its room loses its width, so that the page's style shrinks it to the
-  // column (a rule cannot name the camel-cased viewBox, only an absent width).
+  // column (a rule cannot name the camel-cased viewBox, only an absent width). A narrower one is
+  // drawn up to GROW times larger, by the room and the height of the column.
   function fit() {
     const svg = drawing.querySelector('[data-dag]');
     if (!svg) return;
     const [width, height] = sizeOf(svg);
     const space = room();
     if (!(width > 0) || !(space > 0)) return;
+    const wide = typeof matchMedia === 'function' && matchMedia('(min-width: 1280px)').matches;
+    const high = (drawing.clientHeight || Infinity) / height;
+    const scale = wide ? Math.max(1, Math.min(GROW, space / width, high)) : 1;
     if (width > space) {
       svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
       svg.removeAttribute('width');
       svg.removeAttribute('height');
+    } else if (scale > 1.02) {
+      svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+      svg.setAttribute('width', String(Math.floor(width * scale)));
+      svg.setAttribute('height', String(Math.floor(height * scale)));
     } else {
       svg.removeAttribute('viewBox');
       svg.setAttribute('width', String(width));
@@ -342,11 +366,15 @@
       if (response.status !== 200 && response.status !== 422) throw Error();
       const html = await response.text();
       if (mine !== serial) return;
+      drawing.removeAttribute('aria-busy');
       drawing.innerHTML = html;
       decorate();
       for (const done of afterDraw.splice(0)) done();
     } catch {
-      if (mine === serial) say('The graph was not updated');
+      if (mine !== serial) return;
+      choose(null);
+      drawing.setAttribute('aria-busy', 'true');
+      say('The graph was not updated');
     }
   }
 
@@ -403,7 +431,7 @@
 
   drawing.addEventListener('pointerdown', event => {
     const port = event.target.closest?.('[data-dag-port]');
-    if (!port || event.button > 0 || drag) return;
+    if (!port || event.button > 0 || drag || outdated()) return;
     event.preventDefault();
     const box = port.getBoundingClientRect();
     drag = {

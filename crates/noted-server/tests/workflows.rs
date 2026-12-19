@@ -892,6 +892,49 @@ async fn a_cycle_is_422_naming_the_stages_with_the_typed_graph_and_nothing_writt
     );
 }
 
+// A refused form shows the typed draft, whose rows are not the stored ones and whose `hash` is
+// not the current one: a row button that posted on its own would act on another stage and drop
+// the typed text. So the page draws no row forms (DESIGN §10.2 says so), and the way back to a
+// page that has them is its "Reload workflow" link.
+#[tokio::test]
+async fn a_refused_page_draws_no_row_forms_and_its_reload_link_brings_them_back() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let fresh = b.get("/workflows/onboarding").await;
+    let forms = |page: &Document| page.select("form[id^='stage-actions-']").length();
+    let owned = |page: &Document| page.select("button[name=action][form]").length();
+    assert_eq!((forms(&fresh), owned(&fresh)), (3, 9));
+
+    let typed = draft_form(&fresh);
+    let cycle = with_needs(&typed, &["okta:slurm", "slurm:mail", "mail:okta"]);
+    let invalid = Document::from(text(b.post(&cycle, 422, false).await).await);
+    // A save that goes through makes the hash of `typed` stale.
+    let mut first = typed.clone();
+    first.set("name", 0, "Saved first");
+    b.post(&first, 303, false).await;
+    let stale = Document::from(text(b.post(&typed, 409, false).await).await);
+
+    for (what, page) in [("422", &invalid), ("409", &stale)] {
+        assert!(page.select("form[data-unsaved]").exists(), "{what}");
+        assert_eq!((forms(page), owned(page)), (0, 0), "{what}");
+        let buttons = page.select(".stage-buttons button[name=action]");
+        assert_eq!(buttons.length(), 12, "{what}");
+        assert!(
+            buttons.iter().all(|button| button.has_attr("hidden")),
+            "{what}: without a script a button of the draft must not show"
+        );
+        assert_eq!(
+            page.select("a[href='/workflows/onboarding']")
+                .text()
+                .as_ref(),
+            "Reload workflow",
+            "{what}"
+        );
+    }
+    let reloaded = b.get("/workflows/onboarding").await;
+    assert_eq!((forms(&reloaded), owned(&reloaded)), (3, 9));
+}
+
 #[tokio::test]
 async fn a_need_on_a_removed_row_is_dropped_and_the_others_stay() {
     let b = Browser::new().await;
@@ -1061,6 +1104,495 @@ async fn the_three_row_buttons_are_forms_with_the_shown_hash_and_save_needs_is_g
     assert!(text(refused).await.contains("at least one stage"));
 }
 
+fn stage_def(id: Option<&str>, name: &str, needs: &[&str], text: &str) -> noted_core::StageDef {
+    noted_core::StageDef {
+        id: id.map(str::to_owned),
+        name: name.into(),
+        needs: needs.iter().map(|need| (*need).to_owned()).collect(),
+        description: Some(text.into()),
+    }
+}
+
+// Saves a fixture workflow; the stored file's bytes are what the tests compare.
+fn seed(b: &Browser, slug: &str, stages: Vec<noted_core::StageDef>) -> noted_core::Workflow {
+    let workflow = noted_core::Workflow {
+        name: "Fixture".into(),
+        description: None,
+        stages,
+    };
+    ops::save_workflow(&b.store, slug, &workflow, Expect::Absent, "fixture").unwrap();
+    workflow
+}
+
+fn stored_bytes(b: &Browser, slug: &str) -> Vec<u8> {
+    b.store
+        .read(&DocPath::workflow(slug).unwrap())
+        .unwrap()
+        .unwrap()
+        .0
+}
+
+fn bytes_of(workflow: &noted_core::Workflow, order: &[usize]) -> Vec<u8> {
+    noted_core::Workflow {
+        stages: order.iter().map(|&i| workflow.stages[i].clone()).collect(),
+        ..workflow.clone()
+    }
+    .to_bytes()
+}
+
+// R139-1: a row is the stored stage that its key names (`row-N` is stage N as the page showed
+// it), never the stage that happens to sit at its place in the post. The page's script moves
+// whole cards, so after a move the place in the post says nothing about where a row came from.
+#[tokio::test]
+async fn a_swap_of_stages_without_ids_keeps_every_line_ending_and_the_bytes_otherwise() {
+    let b = Browser::new().await;
+    let workflow = seed(
+        &b,
+        "plain",
+        vec![
+            stage_def(None, "One", &[], "first\r\nline"),
+            stage_def(None, "Two", &[], "lone\rcarriage"),
+        ],
+    );
+    assert_eq!(stored_bytes(&b, "plain"), bytes_of(&workflow, &[0, 1]));
+    let page = b.get("/workflows/plain").await;
+    let mut form = draft_form(&page);
+    assert_eq!(field_values(&form, "stage_key")[..2], ["row-0", "row-1"]);
+    swap_rows(&mut form, 0, 1);
+    b.post(&form, 303, false).await;
+    assert_eq!(stored_bytes(&b, "plain"), bytes_of(&workflow, &[1, 0]));
+    assert!(
+        installed(&b, "plain")
+            .0
+            .stages
+            .iter()
+            .all(|s| s.id.is_none())
+    );
+
+    // The same page again: the keys are those of the new order and a second swap undoes it.
+    let mut back = draft_form(&b.get("/workflows/plain").await);
+    swap_rows(&mut back, 0, 1);
+    b.post(&back, 303, false).await;
+    assert_eq!(stored_bytes(&b, "plain"), bytes_of(&workflow, &[0, 1]));
+}
+
+// A swap that is also a rename: the renamed stage keeps its text, the other keeps its bytes.
+#[tokio::test]
+async fn a_swap_and_a_rename_together_keep_the_line_endings_of_both_stages() {
+    let b = Browser::new().await;
+    let workflow = seed(
+        &b,
+        "plain",
+        vec![
+            stage_def(None, "One", &[], "first\r\nline"),
+            stage_def(None, "Two", &[], "lone\rcarriage"),
+            stage_def(None, "Three", &[], "third\nline"),
+        ],
+    );
+    let mut form = draft_form(&b.get("/workflows/plain").await);
+    swap_rows(&mut form, 0, 2);
+    swap_rows(&mut form, 0, 1);
+    // The rows are Two, Three, One now; Two is renamed.
+    assert_eq!(
+        field_values(&form, "stage_name")[..3],
+        ["Two", "Three", "One"]
+    );
+    form.set("stage_name", 0, "Two, renamed");
+    b.post(&form, 303, false).await;
+    let mut expected = workflow.clone();
+    expected.stages[1].name = "Two, renamed".into();
+    assert_eq!(stored_bytes(&b, "plain"), bytes_of(&expected, &[1, 2, 0]));
+}
+
+// An id-less stage that moves onto a place whose stored stage has an id gets no id of its own:
+// only a stage that a need names has one. A workflow with no id and no need, and no byte that
+// asks for schema 2, stays in a schema 1 store.
+#[tokio::test]
+async fn a_stage_without_an_id_moved_onto_a_stage_with_one_gets_no_id() {
+    let b = Browser::new().await;
+    assert_eq!(b.store.config().unwrap().schema, 1);
+    let flat = seed(
+        &b,
+        "flat",
+        vec![
+            stage_def(None, "One", &[], "first"),
+            stage_def(None, "Two", &[], "second"),
+        ],
+    );
+    assert_eq!(b.store.config().unwrap().schema, 1);
+    let mut form = draft_form(&b.get("/workflows/flat").await);
+    swap_rows(&mut form, 0, 1);
+    b.post(&form, 303, false).await;
+    assert_eq!(stored_bytes(&b, "flat"), bytes_of(&flat, &[1, 0]));
+    assert_eq!(b.store.config().unwrap().schema, 1);
+
+    let workflow = seed(
+        &b,
+        "mixed",
+        vec![
+            stage_def(Some("aa"), "Done", &[], "done\r\nline"),
+            stage_def(None, "Review", &[], "review\r\nline"),
+        ],
+    );
+    let mut form = draft_form(&b.get("/workflows/mixed").await);
+    assert_eq!(field_values(&form, "stage_key")[..2], ["aa", "row-1"]);
+    swap_rows(&mut form, 0, 1);
+    b.post(&form, 303, false).await;
+    assert_eq!(stored_bytes(&b, "mixed"), bytes_of(&workflow, &[1, 0]));
+
+    // With a need that names the stage with the id, the stage that needs it still has none.
+    let workflow = seed(
+        &b,
+        "needing",
+        vec![
+            stage_def(Some("aa"), "Done", &[], "done\r\nline"),
+            stage_def(None, "Review", &["aa"], "review\r\nline"),
+            stage_def(None, "Ship", &[], "ship"),
+        ],
+    );
+    let mut form = draft_form(&b.get("/workflows/needing").await);
+    assert_eq!(ticked(&b.get("/workflows/needing").await), ["row-1:aa"]);
+    swap_rows(&mut form, 0, 1);
+    swap_rows(&mut form, 1, 2);
+    // The rows are Review, Ship, Done now; their needs are keys and did not change.
+    b.post(&form, 303, false).await;
+    assert_eq!(stored_bytes(&b, "needing"), bytes_of(&workflow, &[1, 2, 0]));
+}
+
+// A refused save draws the rows with the keys they came with, so the retry still finds them.
+#[tokio::test]
+async fn a_refused_swap_keeps_the_keys_and_the_retry_keeps_the_bytes() {
+    let b = Browser::new().await;
+    let workflow = seed(
+        &b,
+        "plain",
+        vec![
+            stage_def(None, "One", &[], "first\r\nline"),
+            stage_def(None, "Two", &[], "lone\rcarriage"),
+        ],
+    );
+    let mut form = draft_form(&b.get("/workflows/plain").await);
+    swap_rows(&mut form, 0, 1);
+    let cycle = with_needs(&form, &["row-0:row-1", "row-1:row-0"]);
+    let before = store_snapshot(&b);
+    let refused = Document::from(text(b.post(&cycle, 422, false).await).await);
+    assert_eq!(store_snapshot(&b), before);
+    let mut again = draft_form(&refused);
+    assert_eq!(field_values(&again, "stage_key")[..2], ["row-1", "row-0"]);
+    again = with_needs(&again, &[]);
+    b.post(&again, 303, false).await;
+    assert_eq!(stored_bytes(&b, "plain"), bytes_of(&workflow, &[1, 0]));
+}
+
+// Without a script the row buttons are forms of their own; they move the stored stage by its
+// row and its id, and write the same bytes that the swapped form does.
+#[tokio::test]
+async fn the_row_buttons_keep_line_endings_and_give_no_id() {
+    let b = Browser::new().await;
+    let workflow = seed(
+        &b,
+        "plain",
+        vec![
+            stage_def(None, "One", &[], "first\r\nline"),
+            stage_def(None, "Two", &[], "lone\rcarriage"),
+        ],
+    );
+    let up = stage_form(&b.get("/workflows/plain").await, 1, "up", &[]);
+    b.post(&up, 303, false).await;
+    assert_eq!(stored_bytes(&b, "plain"), bytes_of(&workflow, &[1, 0]));
+    let down = stage_form(&b.get("/workflows/plain").await, 0, "down", &[]);
+    b.post(&down, 303, false).await;
+    assert_eq!(stored_bytes(&b, "plain"), bytes_of(&workflow, &[0, 1]));
+}
+
+// A key can name any stored stage that has no id, so a forged key can only attach the line
+// endings of another stage to a text that equals it: the form is checked against the hash it
+// shows first, and what is written is always the text that the row carries.
+#[tokio::test]
+async fn a_forged_row_key_never_writes_without_the_hash_and_never_adds_text() {
+    let b = Browser::new().await;
+    let workflow = seed(
+        &b,
+        "plain",
+        vec![
+            stage_def(None, "One", &[], "same\r\ntext"),
+            stage_def(None, "Two", &[], "same\ntext"),
+            stage_def(None, "Three", &[], "other"),
+        ],
+    );
+    let shown = draft_form(&b.get("/workflows/plain").await);
+    let mut forged = shown.clone();
+    forged.set("stage_key", 0, "row-1");
+    forged.set("stage_key", 1, "row-0");
+    forged.set("stage_key", 2, "row-9");
+    forged.set("stage_description", 2, "typed");
+    let mut stale = forged.clone();
+    stale.set("hash", 0, &Hash::of(b"another version").to_string());
+    let before = store_snapshot(&b);
+    b.post(&stale, 409, false).await;
+    assert_eq!(store_snapshot(&b), before);
+    b.post(&forged, 303, false).await;
+    let saved = installed(&b, "plain").0;
+    let texts: Vec<_> = saved
+        .stages
+        .iter()
+        .map(|s| s.description.as_deref().unwrap())
+        .collect();
+    // The two equal texts swapped their line endings; the third stage is its typed text.
+    assert_eq!(texts, ["same\ntext", "same\r\ntext", "typed"]);
+    assert!(saved.stages.iter().all(|s| s.id.is_none()));
+    assert_eq!(
+        saved.stages.iter().map(|s| &s.name).collect::<Vec<_>>(),
+        workflow.stages.iter().map(|s| &s.name).collect::<Vec<_>>()
+    );
+
+    // A key that is not the canonical `row-N` names nothing; two rows with one key are refused.
+    for odd in ["row-01", "row-+1", "row-1x", "row--1", "ROW-1"] {
+        let mut form = draft_form(&b.get("/workflows/plain").await);
+        form.set("stage_key", 0, odd);
+        form.set("stage_description", 0, "same\ntext");
+        b.post(&form, 303, false).await;
+        let saved = installed(&b, "plain").0;
+        assert_eq!(saved.stages[0].description.as_deref(), Some("same\ntext"));
+    }
+    let mut twice = draft_form(&b.get("/workflows/plain").await);
+    twice.set("stage_key", 0, "row-1");
+    let before = store_snapshot(&b);
+    let refused = Document::from(text(b.post(&twice, 422, false).await).await);
+    assert!(
+        refused
+            .select("main [role=alert]")
+            .text()
+            .contains("repeated")
+    );
+    assert_eq!(store_snapshot(&b), before);
+
+    // A row without an id that claims the stage which has one is refused, as a form that
+    // lost the id of that row always was.
+    let b = Browser::new().await;
+    seed(
+        &b,
+        "mixed",
+        vec![
+            stage_def(Some("aa"), "Done", &[], "x"),
+            stage_def(None, "Review", &[], "y"),
+        ],
+    );
+    let mut lost = draft_form(&b.get("/workflows/mixed").await);
+    lost.set("stage_id", 0, "");
+    lost.set("stage_key", 0, "row-0");
+    lost.set("stage_key", 1, "new-1");
+    let before = store_snapshot(&b);
+    let refused = Document::from(text(b.post(&lost, 422, false).await).await);
+    assert!(
+        refused
+            .select("main [role=alert]")
+            .text()
+            .contains("missing id")
+    );
+    assert_eq!(store_snapshot(&b), before);
+}
+
+// A stored id that looks like one of the page's own keys (`row-N`, `new-N`, `new`) is not used
+// as the key of its row (ids are slugs, so none holds the `:` of a need), so a save that
+// changes nothing is no write.
+#[tokio::test]
+async fn ids_that_look_like_row_keys_stay_out_of_the_keys() {
+    for id in ["row-1", "row-0", "new-1", "new", "row-9"] {
+        let b = Browser::new().await;
+        seed(
+            &b,
+            "odd",
+            vec![
+                stage_def(Some(id), "Odd", &[], "x"),
+                stage_def(None, "Plain", &[id], "y"),
+            ],
+        );
+        let form = draft_form(&b.get("/workflows/odd").await);
+        assert_eq!(field_values(&form, "stage_id")[..2], [id, ""]);
+        assert_eq!(field_values(&form, "stage_key")[..2], ["row-0", "row-1"]);
+        assert_eq!(field_values(&form, "need"), ["row-1:row-0"]);
+        let before = store_snapshot(&b);
+        b.post(&form, 303, false).await;
+        assert_eq!(store_snapshot(&b), before, "{id}");
+    }
+}
+
+// `count` more rows after the ones of the form; `key` gives each row its key (`None`: `new-N`).
+fn with_rows(form: &Form, count: usize, name: &str, key: Option<&str>) -> Form {
+    let mut form = form.clone();
+    for n in 0..count {
+        let key = key.map_or_else(|| format!("new-{n}"), str::to_owned);
+        form.fields.push(("stage_key".into(), key));
+        form.fields.push(("stage_id".into(), String::new()));
+        form.fields.push(("stage_name".into(), name.into()));
+        form.fields
+            .push(("stage_description".into(), String::new()));
+    }
+    form
+}
+
+// R139-2: one post must not make the server build a page that grows with the square of its rows.
+#[tokio::test]
+async fn a_form_holds_at_most_graph_max_nodes_stage_rows_and_a_blank_one() {
+    let max = noted_core::limits::GRAPH_MAX_NODES;
+    let b = Browser::new().await;
+    let blank = draft_form(&b.get("/workflows?name=Big&slug=big").await);
+    assert_eq!(field_values(&blank, "stage_key"), ["new"]);
+
+    // The bound itself is a form that saves: `max` stages and the blank row of the page.
+    let at = with_rows(&blank, max, "Stage", None);
+    b.post(&at, 303, false).await;
+    assert_eq!(installed(&b, "big").0.stages.len(), max);
+
+    // One more row is a refusal that draws nothing of the form, whether the extra row is named,
+    // empty, or the blank row filled in, and whatever the hash says.
+    let before = store_snapshot(&b);
+    let mut shown = blank.clone();
+    shown.set("hash", 0, &installed(&b, "big").1.to_string());
+    let over_named = with_rows(&shown, max + 1, "Stage", None);
+    let over_empty = with_rows(&shown, max + 1, "", None);
+    let mut over_add = with_rows(&shown, max, "Stage", None);
+    over_add.set("stage_name", 0, "Typed in the blank row");
+    let stale = with_rows(&blank, max + 1, "Stage", None);
+    for form in [&over_named, &over_empty, &over_add, &stale] {
+        let refused = Document::from(text(b.post(form, 422, false).await).await);
+        let alert = refused.select("main [role=alert]").text().to_string();
+        assert!(alert.contains("at most 200 stages"), "{alert}");
+        assert!(!refused.select("form.workflow-editor").exists());
+        assert!(!refused.select("label.stage-chip").exists());
+        assert!(refused.select("a[href='/workflows/big']").exists());
+        assert_eq!(store_snapshot(&b), before);
+    }
+}
+
+// Rows that all carry one key were a quadratic search for a free key; they are refused at the
+// bound now, and below it the keys are still made unique.
+#[tokio::test]
+async fn many_rows_with_one_key_are_refused_by_save_and_preview_alike() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let page = b.get("/workflows/onboarding").await;
+    let form = with_rows(&draft_form(&page), 300, "Twin", Some("twin"));
+    let before = store_snapshot(&b);
+    let refused = Document::from(text(b.post(&form, 422, false).await).await);
+    assert!(refused.select("main [role=alert]").exists());
+    assert_eq!(store_snapshot(&b), before);
+
+    let mut preview = form.clone();
+    preview.action = "/workflows/onboarding/preview".into();
+    let fragment = previewed(&b, &preview, 422).await;
+    assert!(
+        fragment
+            .select("p.errors[role=alert]")
+            .text()
+            .contains("at most 200 stages")
+    );
+    assert!(!fragment.select("svg").exists());
+
+    let few = with_rows(&draft_form(&page), 3, "Twin", Some("twin"));
+    let mut preview = few.clone();
+    preview.action = "/workflows/onboarding/preview".into();
+    let fragment = previewed(&b, &preview, 200).await;
+    let mut nodes = drawn(&fragment, "data-dag-node");
+    nodes.sort();
+    assert_eq!(nodes, ["mail", "okta", "slurm", "twin", "twin-2", "twin-3"]);
+    assert_eq!(store_snapshot(&b), before);
+}
+
+// R139-4: the summary of a closed description is the words of its first line, not the marks of
+// its Markdown.
+#[tokio::test]
+async fn a_closed_description_shows_the_words_of_its_first_line_not_the_marks() {
+    let b = Browser::new().await;
+    let texts = [
+        "*okta-requests* and `code`",
+        "# Heading\n\nlater **words**",
+        "[the desk](https://example.test/x) opens it",
+        "\n  \n- first item\n- second",
+        "1. first step",
+        "> quoted line",
+        "keeps snake_case_names and \\*escaped\\* stars",
+        "",
+        &"word ".repeat(40),
+    ];
+    let stages = texts
+        .iter()
+        .enumerate()
+        .map(|(i, text)| stage_def(None, &format!("Stage {i}"), &[], text))
+        .collect();
+    seed(&b, "marks", stages);
+    let page = b.get("/workflows/marks").await;
+    let summaries: Vec<String> = page
+        .select("details.stage-description > summary span.page-muted")
+        .iter()
+        .map(|span| span.text().to_string())
+        .collect();
+    let long = format!(
+        "{}…",
+        "word ".repeat(40).chars().take(79).collect::<String>()
+    );
+    // The last summary is the blank add row's.
+    assert_eq!(
+        summaries,
+        [
+            "okta-requests and code",
+            "Heading",
+            "the desk opens it",
+            "first item",
+            "first step",
+            "quoted line",
+            "keeps snake_case_names and *escaped* stars",
+            "",
+            long.as_str(),
+            "",
+        ]
+    );
+}
+
+// R139-3: the text and its preview are side by side wherever the card is wide enough for two
+// halves (editor.css does that from 900 px, and the 1920 px block again); only the 9 of 20
+// column of 1280 to 1919 px stacks them.
+#[test]
+fn only_the_narrow_stage_column_stacks_the_text_and_its_preview() {
+    let css = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/css/workflows.css"
+    ))
+    .unwrap();
+    let mut depth = 0_usize;
+    let mut block = String::new();
+    let mut rules = Vec::new();
+    for line in css.lines() {
+        let line = line.trim();
+        if depth == 0 && line.starts_with("@media") {
+            block = line.to_owned();
+        }
+        if line.contains("[data-editor-preview]") && line.contains("grid-template-columns") {
+            let columns = line.split("grid-template-columns:").nth(1).unwrap_or("");
+            rules.push((block.clone(), columns.trim().to_owned()));
+        }
+        depth += line.matches('{').count();
+        depth = depth.saturating_sub(line.matches('}').count());
+        if depth == 0 {
+            block.clear();
+        }
+    }
+    assert_eq!(
+        rules,
+        [
+            (
+                "@media (min-width: 1280px) {".to_owned(),
+                "minmax(0, 1fr); }".to_owned()
+            ),
+            (
+                "@media (min-width: 1920px) {".to_owned(),
+                "repeat(2, minmax(0, 1fr)); }".to_owned()
+            ),
+        ]
+    );
+}
+
 fn preview_form(page: &Document, slug: &str) -> Form {
     let mut form = draft_form(page);
     form.action = format!("/workflows/{slug}/preview");
@@ -1215,6 +1747,48 @@ async fn preview_needs_a_session_the_csrf_field_and_the_same_origin_and_ignores_
         let response = preview_with(&b, &form, Some(&b.cookie), local, &[("hash", hash)]).await;
         assert_eq!(response.status(), 200, "{hash:?}");
     }
+    assert_eq!(store_snapshot(&b), before);
+}
+
+#[tokio::test]
+async fn preview_takes_only_a_slug_that_a_workflow_can_have_as_the_page_and_the_save_do() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let form = preview_form(&b.get("/workflows/onboarding").await, "onboarding");
+    let before = store_snapshot(&b);
+    let local = "http://localhost";
+    for slug in [
+        "..%2Fnoted",
+        "%3Cscript%3E",
+        "INVALID",
+        "onboarding%00",
+        "-onboarding",
+        "on--boarding",
+    ] {
+        let mut at = form.clone();
+        at.action = format!("/workflows/{slug}/preview");
+        let response = preview_with(&b, &at, Some(&b.cookie), local, &[]).await;
+        assert_eq!(response.status(), 400, "preview {slug}");
+        let page = b
+            .app
+            .clone()
+            .oneshot(
+                Request::get(format!("/workflows/{slug}"))
+                    .header("host", "localhost")
+                    .header("cookie", &b.cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.status(), 400, "page {slug}");
+    }
+    assert_eq!(store_snapshot(&b), before);
+    // A slug that is valid but has no workflow yet still draws (a new workflow's page asks so).
+    let mut new = form.clone();
+    new.action = "/workflows/brand-new/preview".into();
+    let fragment = previewed(&b, &new, 200).await;
+    assert!(fragment.select("svg[data-dag]").exists());
     assert_eq!(store_snapshot(&b), before);
 }
 
@@ -1419,7 +1993,9 @@ function card(stage, others) {
 }
 
 // A fresh page, with dag.js loaded in it (and editor-glue.js when `glue` is set).
-async function load({glue = false} = {}) {
+// `room` is the width of the drawing's column, `tall` its height (0: not known) and `wide` whether
+// the page is the two-column one (1280 px and more).
+async function load({glue = false, room = 600, tall = 0, wide = true} = {}) {
   doc.body.replaceChildren();
   doc.head.replaceChildren();
   doc.listeners = {};
@@ -1451,9 +2027,12 @@ async function load({glue = false} = {}) {
     constructor(f) { this.pairs = f.elements.filter(e => e.name && !e.disabled && (!['checkbox', 'radio'].includes(e.type) || e.checked)).map(e => [e.name, e.value]); }
     [Symbol.iterator]() { return this.pairs[Symbol.iterator](); }
   }
+  let mode = 'ok';
   const fetchStub = async (url, init) => {
     const body = init.body;
     posts.push({url, body});
+    if (mode === 'reject') throw Error('offline');
+    if (mode === '500') return {status: 500, text: async () => '<p>broken</p>'};
     const keys = body.getAll('stage_key');
     const names = body.getAll('stage_name');
     const nodes = keys.map((key, i) => ({key, name: names[i].trim()})).filter(s => s.name);
@@ -1466,12 +2045,12 @@ async function load({glue = false} = {}) {
     setTimeout: (fn, delay) => { timers.push({id: ++ids, fn, delay}); return ids; },
     clearTimeout: id => { const at = timers.findIndex(t => t.id === id); if (at >= 0) timers.splice(at, 1); },
     getComputedStyle: () => ({paddingLeft: '0px', paddingRight: '0px'}),
-    matchMedia: () => ({matches: true, addEventListener() {}}),
+    matchMedia: () => ({matches: wide, addEventListener() {}}),
     localStorage: {getItem: () => null, setItem() {}}, performance: {getEntriesByType: () => []},
     HTMLSelectElement: Select, HTMLTextAreaElement: TextArea, HTMLInputElement: Input, HTMLElement: El,
     queueMicrotask, CSSStyleSheet: class { replaceSync() {} },
   };
-  form.clientWidth = 1000; drawing.clientWidth = 600;
+  form.clientWidth = Math.max(1000, room); drawing.clientWidth = room; drawing.clientHeight = tall;
   doc.head.append = function (...kids) { El.prototype.append.apply(this, kids); for (const k of kids) if (k.localName === 'script') queueMicrotask(() => k.onload?.()); };
   const run = source => new Function(...Object.keys(common), source)(...Object.values(common));
   run(dagSource);
@@ -1505,7 +2084,8 @@ async function load({glue = false} = {}) {
     fire('pointerup', doc, {clientX: 80, clientY: 40});
     return line;
   };
-  return {form, drawing, toast, dropButton, addButton, save, cancel, posts, timers, mounts, win, flush, fire, q, node, port, box, cardOf, drag};
+  const setMode = next => { mode = next; };
+  return {form, drawing, toast, dropButton, addButton, save, cancel, posts, timers, mounts, win, flush, fire, q, node, port, box, cardOf, drag, setMode};
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const state = env => env.form.all('input[name=need]').filter(b => b.checked).map(b => b.value).sort();
@@ -1524,6 +2104,33 @@ const state = env => env.form.all('input[name=need]').filter(b => b.checked).map
     await env.flush();
     const again = env.drawing.querySelectorAll('[data-dag-node]');
     check('a redrawn picture has its tab stops too', again.length === 4 && again.every(n => n.getAttribute('tabindex') === '0') && !!env.drawing.querySelector('[data-dag-edge="docs:okta"]'), again.length);
+  }
+
+  // The picture (700 by 96) is shrunk to a column that is narrower, drawn up to 1.5 times its size
+  // in a column that has the room on the two-column page, and left alone elsewhere.
+  {
+    const sizes = async options => {
+      const env = await load(options);
+      const read = () => ['viewBox', 'width', 'height'].map(n => env.drawing.querySelector('[data-dag]').getAttribute(n));
+      return {env, read};
+    };
+    const show = values => JSON.stringify(values);
+    let {env, read} = await sizes({room: 600});
+    check('a picture wider than its column is shrunk to it', show(read()) === show(['0 0 700 96', null, null]), read());
+    ({env, read} = await sizes({room: 875}));
+    check('a column with room draws it larger, in its own units', show(read()) === show(['0 0 700 96', '875', '120']), read());
+    env.box('docs:okta').checked = true;
+    env.fire('change', env.box('docs:okta'));
+    await env.flush();
+    check('a redrawn picture is fitted again', show(read()) === show(['0 0 700 96', '875', '120']), read());
+    ({env, read} = await sizes({room: 3000}));
+    check('it grows to 1.5 times and no more', show(read()) === show(['0 0 700 96', '1050', '144']), read());
+    ({env, read} = await sizes({room: 1000, tall: 120}));
+    check('it never grows taller than its column', show(read()) === show(['0 0 700 96', '875', '120']), read());
+    ({env, read} = await sizes({room: 1000, wide: false}));
+    check('on a page of one column it keeps its own size', show(read()) === show([null, '700', '96']), read());
+    ({env, read} = await sizes({room: 704, wide: true}));
+    check('a gain under two percent keeps the own size', show(read()) === show([null, '700', '96']), read());
   }
 
   // A drop that would make a cycle is refused before anything is drawn.
@@ -1603,6 +2210,38 @@ const state = env => env.form.all('input[name=need]').filter(b => b.checked).map
     env.fire('click', env.drawing.querySelector('[data-dag-edge="slurm:okta"]'));
     env.fire('keydown', env.drawing, {key: 'Escape', target: env.drawing});
     check('Escape lets go of a chosen line and removes nothing', env.box('slurm:okta').checked && env.dropButton.hidden && !env.form.hasAttribute('data-unsaved'), null);
+  }
+
+  // A draw that fails leaves the older picture. It says so, and nothing in it can be chosen or
+  // dragged from until a draw succeeds; the draft in the form is kept all the while.
+  for (const failure of ['reject', '500']) {
+    const env = await load();
+    const line = env.drawing.querySelector('[data-dag-edge="mail:slurm"]');
+    env.fire('click', line);
+    check(`(${failure}) a line is chosen before the failure`, line.getAttribute('aria-current') === 'true' && !env.dropButton.hidden, null);
+    env.setMode(failure);
+    env.box('slurm:okta').checked = false;
+    env.fire('change', env.box('slurm:okta'));
+    await env.flush();
+    check(`(${failure}) the draft stays and the toast says the graph was not updated`, env.form.hasAttribute('data-unsaved') && !env.box('slurm:okta').checked && /not updated/.test(env.toast.textContent), env.toast.textContent);
+    check(`(${failure}) the old picture stays, marked as out of date`, env.drawing.getAttribute('aria-busy') === 'true' && !!env.drawing.querySelector('[data-dag-edge="slurm:okta"]'), null);
+    check(`(${failure}) the chosen line is let go`, !line.hasAttribute('aria-current') && env.dropButton.hidden, null);
+    env.fire('click', line);
+    check(`(${failure}) a line of it cannot be chosen`, !line.hasAttribute('aria-current') && env.dropButton.hidden, null);
+    const gone = env.fire('keydown', line, {key: 'Delete'});
+    check(`(${failure}) Delete on it removes nothing`, !gone.defaultPrevented && env.box('mail:slurm').checked, null);
+    const asked = env.posts.length;
+    const started = env.drag('okta', env.node('docs'));
+    await env.flush();
+    check(`(${failure}) a drag from one of its ports does not start`, !started && !env.box('docs:okta').checked && env.posts.length === asked, [!!started, env.posts.length, asked]);
+    env.setMode('ok');
+    env.box('docs:okta').checked = true;
+    env.fire('change', env.box('docs:okta'));
+    await env.flush();
+    check(`(${failure}) a draw that succeeds drops the mark and shows the draft`, !env.drawing.hasAttribute('aria-busy') && !env.drawing.querySelector('[data-dag-edge="slurm:okta"]') && !!env.drawing.querySelector('[data-dag-edge="docs:okta"]'), null);
+    const fresh = env.drawing.querySelector('[data-dag-edge="mail:slurm"]');
+    env.fire('click', fresh);
+    check(`(${failure}) and its lines can be chosen again`, fresh.getAttribute('aria-current') === 'true', null);
   }
 
   // The row buttons edit the draft, as the lines do.

@@ -6531,11 +6531,17 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
   `hash` (empty for a new workflow): the name and the description, and for each stage a card
   with `stage_id`, `stage_key`, `stage_name`, the needs as tick boxes (`need`; one box per
   other stage, never collapsed), "↑", "↓" and "✕" and `stage_description` as an editor field
-  (collapsed to its first line, with the live preview of §10.3 beside it when open; 8 rows). A
-  blank add row follows the last card (key `new`). From 1280 px the stages are on the left and
-  the **graph** (`data-dag`, drawn by `dag::svg` of the draft) on the right, sticky and as tall
-  as the window; under 1280 px the graph is above the stages. **Save** posts the whole form;
-  **Cancel** goes back.
+  (collapsed to its first line, shown as plain words without Markdown marks, with the live
+  preview of §10.3 beside it when open; 8 rows). The preview is beside the text wherever the
+  card can hold two halves (900 to 1279 px, where the stages are one column, and from 1920 px);
+  from 1280 to 1919 px the stage list is 9 parts of 20 and the preview is under the text. The
+  workflow's own description is a plain text box (a one-line caption that the list and the TUI
+  show as it is): no editor, no preview. A blank add row follows the last card (key `new`).
+  From 1280 px the stages are on the left and the **graph** (`data-dag`, drawn by `dag::svg` of
+  the draft) on the right, sticky and as tall as the window; the script draws the picture up to
+  1.5 times its own size where the column has room, and shrinks it to the column where it has
+  not; under 1280 px the graph is above the stages. From 1920 px the name and the description
+  use the width of the form. **Save** posts the whole form; **Cancel** goes back.
   * **With a script** the graph is the way to edit: pressing a node's port (`data-dag-port`)
     and releasing on another node makes that node need the first (a drop that would close a
     cycle is refused before it is drawn); a click on an edge (`data-dag-edge`) then Delete or
@@ -6546,10 +6552,37 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
     /workflows/{slug}/preview`; none of them writes. The page is `data-draft`: no refresh
     replaces it. A stale or invalid save keeps the draft. `:w` in a description saves the form,
     `:q` leaves when the whole form is clean (the graph counts) and `:q!` leaves anyway.
+    When a redraw fails (the network, a 5xx) the draft stays, the toast says "The graph was not
+    updated", and the old picture is **out of date**: the script sets `aria-busy="true"` on the
+    picture's region, the page dims it and says so above it, and until a redraw succeeds none of
+    its lines can be chosen and no drag starts from its ports. The next change redraws, and a
+    success removes the mark.
   * **Without a script** "↑", "↓" and "✕" are forms of their own (`POST
     /workflows/{slug}/stages`, each with the `hash` shown), the need boxes are part of the main
-    form, and the graph is the server's picture at the time of the page.
+    form, and the graph is the server's picture at the time of the page. **One exception:** the
+    page drawn again after a refused save (409, 422) shows the typed draft, whose rows are not
+    the stored ones in number or order and whose `hash` is not the current one, so a row button
+    that posted on its own would act on another stage than the one shown and drop the typed
+    text. That page draws no row forms and its row buttons stay hidden (with a script they edit
+    the draft as everywhere); a reader without a script removes a stage by emptying its name,
+    ticks needs, saves, and moves a row on the page that the save or the "Reload workflow" link
+    gives. (A move on the refused page itself would be a new field of the main form, which this
+    version does not add.)
   * The old page's per-row "Save needs" button and its separate needs form are gone.
+  * **Slug.** `show`, `save`, `POST /workflows/{slug}/stages` and `POST
+    /workflows/{slug}/preview` all check the slug as a workflow's (`DocPath::workflow`) and
+    answer **400** for one that cannot be; a slug that is valid but has no workflow yet is fine
+    (a new workflow's page previews before its first save).
+  * **Size of a post.** A save or a preview holds at most `GRAPH_MAX_NODES` (200) stage rows,
+    not counting the blank add row (key `new`, no name): a card offers a chip for every other
+    row, so a page drawn from a post grows with the square of its rows. More is **422** before
+    anything is built from the form, and before its `hash` is looked at: a save answers a plain
+    page with the reason and a "Reload workflow" link, and does not draw the form again, so a
+    post that big does not keep its typed text (a page never posts that many rows for a
+    workflow of up to 200 stages); a preview answers the reason as a fragment. A stored
+    workflow with more stages is still shown and its "↑", "↓" and "✕" still work (they post no
+    draft), but a save of its form is refused. A need is checked per stage by the op
+    (`MAX_STAGE_NEEDS`) and costs no more than the form's size.
 * **Other pages.** Labels (`/labels`) is the table component full width (pill, description,
   colour, counts, "Edit"); "New label" is a pop-over beside the heading. `/labels/NAME` is two
   columns from 1280 px: its forms on the left, the items that carry it (the Items list for

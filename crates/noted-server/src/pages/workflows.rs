@@ -5,7 +5,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use maud::{Html, html};
 use noted_core::graph::{self, Node};
-use noted_core::limits::MAX_STAGE_NEEDS;
+use noted_core::limits::{GRAPH_MAX_NODES, MAX_STAGE_NEEDS};
 use noted_core::{DocPath, Expect, Hash, Index, Stage, StageDef, Workflow, ops};
 use serde::{Deserialize, Deserializer};
 use std::collections::{HashMap, HashSet};
@@ -113,6 +113,17 @@ struct Draft {
     add_posted: bool,
 }
 
+/// The stored stage that the key `row-N` stands for: stage N of the workflow as the page showed
+/// it (the page gives that key to a stage that has no id). Only the exact spelling that the
+/// page writes names a stage.
+fn stored_row<'a>(old: &'a [StageDef], key: &str) -> Option<&'a StageDef> {
+    let n: usize = key.strip_prefix("row-")?.parse().ok()?;
+    if key != format!("row-{n}") {
+        return None;
+    }
+    old.get(n)
+}
+
 fn unique(wanted: String, used: &HashSet<String>) -> String {
     let mut key = wanted.clone();
     let mut n = 2;
@@ -123,17 +134,64 @@ fn unique(wanted: String, used: &HashSet<String>) -> String {
     key
 }
 
-/// The first line of a description, cut to what a summary can hold.
+/// A line of Markdown as the words it shows: no heading, quote or list mark, no emphasis or code
+/// marks, a link as its text, an escaped mark as itself. Only what a one-line summary needs.
+fn plain_line(line: &str) -> String {
+    let mut rest = line.trim_start();
+    rest = rest.trim_start_matches('#').trim_start();
+    while let Some(quoted) = rest.strip_prefix('>') {
+        rest = quoted.trim_start();
+    }
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    let numbered = rest[digits..]
+        .strip_prefix(['.', ')'])
+        .filter(|after| digits > 0 && after.starts_with(' '));
+    let bulleted = rest
+        .strip_prefix(['-', '*', '+'])
+        .filter(|after| after.starts_with(' '));
+    if let Some(after) = numbered.or(bulleted) {
+        rest = after.trim_start();
+    }
+    let chars: Vec<char> = rest.chars().collect();
+    let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\\' if i + 1 < chars.len() && chars[i + 1].is_ascii_punctuation() => {
+                out.push(chars[i + 1]);
+                i += 1;
+            }
+            '*' | '`' | '[' => {}
+            '!' if chars.get(i + 1) == Some(&'[') => {}
+            '_' if !(i > 0 && word(chars.get(i - 1)) && word(chars.get(i + 1))) => {}
+            ']' if chars.get(i + 1) == Some(&'(') => {
+                match chars[i + 2..].iter().position(|&c| c == ')') {
+                    Some(end) => i += end + 2,
+                    None => out.push(c),
+                }
+            }
+            ']' => {}
+            _ => out.push(c),
+        }
+        i += 1;
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The first line of a description that shows a word, as plain text cut to what a summary can
+/// hold.
 fn excerpt(text: &str) -> String {
     let line = text
         .lines()
-        .map(str::trim)
+        .map(plain_line)
         .find(|l| !l.is_empty())
-        .unwrap_or("");
+        .unwrap_or_default();
     if line.chars().count() > 80 {
         line.chars().take(79).chain(['…']).collect()
     } else {
-        line.to_owned()
+        line
     }
 }
 
@@ -195,7 +253,10 @@ impl WorkflowForm {
             .iter()
             .enumerate()
             .map(|(i, s)| match &s.id {
-                Some(id) if id != ADD_KEY => id.clone(),
+                // An id that a key of the page's own could be mistaken for stays out of the keys.
+                Some(id) if id != ADD_KEY && !id.starts_with("row-") && !id.starts_with("new-") => {
+                    id.clone()
+                }
                 _ => format!("row-{i}"),
             })
             .collect();
@@ -250,6 +311,30 @@ impl WorkflowForm {
         } else {
             Ok((!value.is_empty()).then_some(value))
         }
+    }
+
+    /// The refusal of a form that has more stage rows than the graph can draw. The blank row
+    /// that ends the page's own form does not count. Nothing is built from such a form: a card
+    /// offers a chip for every other row, so the page grows with the square of the rows.
+    fn too_big(&self) -> Option<String> {
+        let posted = [
+            self.stage_name.len(),
+            self.stage_id.len(),
+            self.stage_description.len(),
+            self.stage_key.len(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        let blank_add = (0..posted).any(|i| {
+            let key = self.stage_key.get(i).filter(|k| !k.is_empty());
+            key.or(self.stage_id.get(i)).is_some_and(|k| k == ADD_KEY)
+                && self.stage_name.get(i).is_none_or(|n| n.trim().is_empty())
+        });
+        let rows = posted - usize::from(blank_add);
+        (rows > GRAPH_MAX_NODES).then(|| {
+            format!("a workflow form holds at most {GRAPH_MAX_NODES} stages; this one has {rows}")
+        })
     }
 
     /// Whether every description can be read in the form's escape mode.
@@ -458,12 +543,17 @@ impl WorkflowForm {
                 continue;
             }
             let target = self.stage_id.get(i).filter(|s| !s.is_empty());
+            // A row without an id is the stored stage that its key names, not the one that
+            // sits at its place in the post: the script moves whole cards.
+            let claimed = match target {
+                Some(_) => None,
+                None => stored_row(old, &keys[i]).or_else(|| by_id.get(keys[i].as_str()).copied()),
+            };
             let original = match target {
                 Some(id) => by_id.get(id.as_str()).copied(),
-                None => old.get(i).filter(|s| s.id.is_none()),
+                None => claimed.filter(|s| s.id.is_none()),
             };
-            if target.is_none()
-                && let Some(id) = old.get(i).and_then(|stage| stage.id.as_deref())
+            if let Some(id) = claimed.and_then(|stage| stage.id.as_deref())
                 && !submitted_ids.contains(id)
             {
                 return Err(format!(
@@ -999,6 +1089,25 @@ pub async fn save(
 ) -> Result<Response, PageError> {
     validate_slug(&slug)?;
     let dashboard = state.dashboard();
+    if let Some(reason) = form.too_big() {
+        // The form is not drawn again, so its typed text is not kept (§10.2).
+        let frame = Layout {
+            editor: false,
+            title: &slug,
+            user: Some(&user),
+            tab: Some(Tab::Workflows),
+            store: dashboard,
+        };
+        let content = html! {
+            p.errors role="alert" { (reason) }
+            a href={"/workflows/" (&slug)} { "Reload workflow" }
+        };
+        return Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            layout::page(&frame, content),
+        )
+            .into_response());
+    }
     state
         .blocking(move |store, index| save_template(store, index, &user, dashboard, &slug, &form))
         .await
@@ -1180,7 +1289,16 @@ pub async fn preview(
     Path(slug): Path<String>,
     CsrfForm(form): CsrfForm<WorkflowForm>,
 ) -> Result<Response, PageError> {
+    validate_slug(&slug)?;
     let headers = [(header::CACHE_CONTROL, "no-store")];
+    if let Some(reason) = form.too_big() {
+        return Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            headers,
+            html! { p.errors role="alert" { (reason) } },
+        )
+            .into_response());
+    }
     if let Err(reason) = form.readable() {
         return Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1242,4 +1360,40 @@ pub async fn edit_stages(
         let layout = Layout {editor: current.is_some(), user: Some(&user), title: &slug, tab: Some(Tab::Workflows), store: dashboard};
         Ok((status, layout::page(&layout, content)).into_response())
     }).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{excerpt, plain_line};
+
+    #[test]
+    fn marks_go_and_words_stay() {
+        for (line, shown) in [
+            ("**bold** and _em_ and ~~gone~~", "bold and em and ~~gone~~"),
+            ("snake_case and _a_", "snake_case and a"),
+            ("![alt text](pic.png) after", "alt text after"),
+            ("[open link](https://x.test/a_b) now", "open link now"),
+            ("[no end](https://x.test", "no end](https://x.test"),
+            ("2) second", "second"),
+            ("2024. a year", "a year"),
+            ("3.5 stars", "3.5 stars"),
+            ("*", ""),
+            ("-dash stays", "-dash stays"),
+            ("  ###  Title ##", "Title ##"),
+            ("a `b  c` d", "a b c d"),
+            ("\\_not em\\_ and \\x", "_not em_ and \\x"),
+            ("ünïcode *wörds* ✓", "ünïcode wörds ✓"),
+        ] {
+            assert_eq!(plain_line(line), shown, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_excerpt_is_the_first_line_that_shows_a_word_cut_at_eighty() {
+        assert_eq!(excerpt("\n\n***\n\nfirst *line*\nsecond"), "first line");
+        assert_eq!(excerpt(""), "");
+        assert_eq!(excerpt(&"é".repeat(81)).chars().count(), 80);
+        assert_eq!(excerpt(&"é".repeat(80)).chars().count(), 80);
+        assert!(!excerpt(&"é".repeat(80)).ends_with('…'));
+    }
 }

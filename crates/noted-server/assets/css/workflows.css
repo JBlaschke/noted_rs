@@ -18,6 +18,10 @@
   .workflow-drawing svg { display: block; overflow: visible; }
   .workflow-drawing svg:not([width]) { min-width: 36rem; height: auto; }
   .workflow-cycle { margin: var(--s2) 0 0; color: var(--bad); }
+  .workflow-drawing[aria-busy=true] svg { opacity: .45; }
+  .workflow-drawing[aria-busy=true] :is([data-dag-edge], .dag-port) { cursor: default; }
+  .workflow-drawing[aria-busy=true]::before { content: "Out of date: it is drawn again at the next change"; display: block;
+    margin-block-end: var(--s2); color: var(--muted); font-size: 13px; }
 
   .stage-list { display: grid; gap: var(--s3); margin: 0; padding: 0; list-style: none; }
   .stage-card { display: grid; gap: var(--s2); min-width: 0; padding: var(--s3); scroll-margin-block: var(--s5);
@@ -38,7 +42,6 @@
   .stage-needs label:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
   .stage-description > summary { display: flex; align-items: baseline; gap: var(--s2); min-width: 0; }
   .stage-description > summary .page-muted { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .stage-card .editor-field:has([data-editor-preview]:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
 
   .dag-port { r: 7px; fill: var(--card); stroke: var(--accent); stroke-width: 2; cursor: crosshair; touch-action: none; }
   .dag-port:hover { fill: var(--accent); }
@@ -57,8 +60,13 @@
   .workflow-stages { grid-column: 1; grid-row: 1; }
   .workflow-graph { grid-column: 2; grid-row: 1; position: sticky; inset-block-start: var(--s4);
     height: calc(100vh - 2 * var(--s4)); height: calc(100dvh - 2 * var(--s4)); }
+  /* The stage list is 9 parts of 20 here, a card too narrow for the text and its preview side by
+     side (editor.css puts them side by side from 900 px, and the 1920 px block again): they stack. */
+  .stage-card .editor-field:has([data-editor-preview]:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (min-width: 1920px) {
   .workflow-columns { gap: var(--s5); }
+  .workflow-fields { max-width: none; grid-template-columns: minmax(16rem, 24rem) minmax(0, 1fr); align-items: start; }
+  .stage-card .editor-field:has([data-editor-preview]:not([hidden])) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
