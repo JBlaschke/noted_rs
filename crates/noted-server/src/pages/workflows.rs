@@ -5,7 +5,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use maud::{Html, html};
 use noted_core::graph::{self, Node};
-use noted_core::limits::MAX_STAGE_NEEDS;
+use noted_core::limits::{GRAPH_MAX_NODES, MAX_STAGE_NEEDS};
 use noted_core::{DocPath, Expect, Hash, Index, Stage, StageDef, Workflow, ops};
 use serde::{Deserialize, Deserializer};
 use std::collections::{HashMap, HashSet};
@@ -264,6 +264,30 @@ impl WorkflowForm {
         } else {
             Ok((!value.is_empty()).then_some(value))
         }
+    }
+
+    /// The refusal of a form that has more stage rows than the graph can draw. The blank row
+    /// that ends the page's own form does not count. Nothing is built from such a form: a card
+    /// offers a chip for every other row, so the page grows with the square of the rows.
+    fn too_big(&self) -> Option<String> {
+        let posted = [
+            self.stage_name.len(),
+            self.stage_id.len(),
+            self.stage_description.len(),
+            self.stage_key.len(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        let blank_add = (0..posted).any(|i| {
+            let key = self.stage_key.get(i).filter(|k| !k.is_empty());
+            key.or(self.stage_id.get(i)).is_some_and(|k| k == ADD_KEY)
+                && self.stage_name.get(i).is_none_or(|n| n.trim().is_empty())
+        });
+        let rows = posted - usize::from(blank_add);
+        (rows > GRAPH_MAX_NODES).then(|| {
+            format!("a workflow form holds at most {GRAPH_MAX_NODES} stages; this one has {rows}")
+        })
     }
 
     /// Whether every description can be read in the form's escape mode.
@@ -1018,6 +1042,25 @@ pub async fn save(
 ) -> Result<Response, PageError> {
     validate_slug(&slug)?;
     let dashboard = state.dashboard();
+    if let Some(reason) = form.too_big() {
+        // The form is not drawn again, so its typed text is not kept (§10.2).
+        let frame = Layout {
+            editor: false,
+            title: &slug,
+            user: Some(&user),
+            tab: Some(Tab::Workflows),
+            store: dashboard,
+        };
+        let content = html! {
+            p.errors role="alert" { (reason) }
+            a href={"/workflows/" (&slug)} { "Reload workflow" }
+        };
+        return Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            layout::page(&frame, content),
+        )
+            .into_response());
+    }
     state
         .blocking(move |store, index| save_template(store, index, &user, dashboard, &slug, &form))
         .await
@@ -1200,6 +1243,14 @@ pub async fn preview(
     CsrfForm(form): CsrfForm<WorkflowForm>,
 ) -> Result<Response, PageError> {
     let headers = [(header::CACHE_CONTROL, "no-store")];
+    if let Some(reason) = form.too_big() {
+        return Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            headers,
+            html! { p.errors role="alert" { (reason) } },
+        )
+            .into_response());
+    }
     if let Err(reason) = form.readable() {
         return Ok((
             StatusCode::UNPROCESSABLE_ENTITY,

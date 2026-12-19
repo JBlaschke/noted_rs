@@ -6550,6 +6550,16 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
     /workflows/{slug}/stages`, each with the `hash` shown), the need boxes are part of the main
     form, and the graph is the server's picture at the time of the page.
   * The old page's per-row "Save needs" button and its separate needs form are gone.
+  * **Size of a post.** A save or a preview holds at most `GRAPH_MAX_NODES` (200) stage rows,
+    not counting the blank add row (key `new`, no name): a card offers a chip for every other
+    row, so a page drawn from a post grows with the square of its rows. More is **422** before
+    anything is built from the form, and before its `hash` is looked at: a save answers a plain
+    page with the reason and a "Reload workflow" link, and does not draw the form again, so a
+    post that big does not keep its typed text (a page never posts that many rows for a
+    workflow of up to 200 stages); a preview answers the reason as a fragment. A stored
+    workflow with more stages is still shown and its "↑", "↓" and "✕" still work (they post no
+    draft), but a save of its form is refused. A need is checked per stage by the op
+    (`MAX_STAGE_NEEDS`) and costs no more than the form's size.
 * **Other pages.** Labels (`/labels`) is the table component full width (pill, description,
   colour, counts, "Edit"); "New label" is a pop-over beside the heading. `/labels/NAME` is two
   columns from 1280 px: its forms on the left, the items that carry it (the Items list for

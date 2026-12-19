@@ -1375,6 +1375,88 @@ async fn ids_that_look_like_row_keys_stay_out_of_the_keys() {
     }
 }
 
+// `count` more rows after the ones of the form; `key` gives each row its key (`None`: `new-N`).
+fn with_rows(form: &Form, count: usize, name: &str, key: Option<&str>) -> Form {
+    let mut form = form.clone();
+    for n in 0..count {
+        let key = key.map_or_else(|| format!("new-{n}"), str::to_owned);
+        form.fields.push(("stage_key".into(), key));
+        form.fields.push(("stage_id".into(), String::new()));
+        form.fields.push(("stage_name".into(), name.into()));
+        form.fields
+            .push(("stage_description".into(), String::new()));
+    }
+    form
+}
+
+// R139-2: one post must not make the server build a page that grows with the square of its rows.
+#[tokio::test]
+async fn a_form_holds_at_most_graph_max_nodes_stage_rows_and_a_blank_one() {
+    let max = noted_core::limits::GRAPH_MAX_NODES;
+    let b = Browser::new().await;
+    let blank = draft_form(&b.get("/workflows?name=Big&slug=big").await);
+    assert_eq!(field_values(&blank, "stage_key"), ["new"]);
+
+    // The bound itself is a form that saves: `max` stages and the blank row of the page.
+    let at = with_rows(&blank, max, "Stage", None);
+    b.post(&at, 303, false).await;
+    assert_eq!(installed(&b, "big").0.stages.len(), max);
+
+    // One more row is a refusal that draws nothing of the form, whether the extra row is named,
+    // empty, or the blank row filled in, and whatever the hash says.
+    let before = store_snapshot(&b);
+    let mut shown = blank.clone();
+    shown.set("hash", 0, &installed(&b, "big").1.to_string());
+    let over_named = with_rows(&shown, max + 1, "Stage", None);
+    let over_empty = with_rows(&shown, max + 1, "", None);
+    let mut over_add = with_rows(&shown, max, "Stage", None);
+    over_add.set("stage_name", 0, "Typed in the blank row");
+    let stale = with_rows(&blank, max + 1, "Stage", None);
+    for form in [&over_named, &over_empty, &over_add, &stale] {
+        let refused = Document::from(text(b.post(form, 422, false).await).await);
+        let alert = refused.select("main [role=alert]").text().to_string();
+        assert!(alert.contains("at most 200 stages"), "{alert}");
+        assert!(!refused.select("form.workflow-editor").exists());
+        assert!(!refused.select("label.stage-chip").exists());
+        assert!(refused.select("a[href='/workflows/big']").exists());
+        assert_eq!(store_snapshot(&b), before);
+    }
+}
+
+// Rows that all carry one key were a quadratic search for a free key; they are refused at the
+// bound now, and below it the keys are still made unique.
+#[tokio::test]
+async fn many_rows_with_one_key_are_refused_by_save_and_preview_alike() {
+    let b = Browser::new().await;
+    save_onboarding(&b, "onboarding");
+    let page = b.get("/workflows/onboarding").await;
+    let form = with_rows(&draft_form(&page), 300, "Twin", Some("twin"));
+    let before = store_snapshot(&b);
+    let refused = Document::from(text(b.post(&form, 422, false).await).await);
+    assert!(refused.select("main [role=alert]").exists());
+    assert_eq!(store_snapshot(&b), before);
+
+    let mut preview = form.clone();
+    preview.action = "/workflows/onboarding/preview".into();
+    let fragment = previewed(&b, &preview, 422).await;
+    assert!(
+        fragment
+            .select("p.errors[role=alert]")
+            .text()
+            .contains("at most 200 stages")
+    );
+    assert!(!fragment.select("svg").exists());
+
+    let few = with_rows(&draft_form(&page), 3, "Twin", Some("twin"));
+    let mut preview = few.clone();
+    preview.action = "/workflows/onboarding/preview".into();
+    let fragment = previewed(&b, &preview, 200).await;
+    let mut nodes = drawn(&fragment, "data-dag-node");
+    nodes.sort();
+    assert_eq!(nodes, ["mail", "okta", "slurm", "twin", "twin-2", "twin-3"]);
+    assert_eq!(store_snapshot(&b), before);
+}
+
 fn preview_form(page: &Document, slug: &str) -> Form {
     let mut form = draft_form(page);
     form.action = format!("/workflows/{slug}/preview");
