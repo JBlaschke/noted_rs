@@ -467,7 +467,11 @@ fn item_row(ctx: &Rows<'_>, row: &ItemRow, flat: bool) -> Html {
         span.item-ref {
             (layout::kind_glyph(entry.kind))
             @if let Some(state) = layout::work_state(entry) { (layout::state_badge(state)) }
-            a.tree-title href={"/items/" (entry.id)} title=[path.as_deref()] { span { (&entry.title) } }
+            @if flat {
+                h2 role="none" { a.tree-title href={"/items/" (entry.id)} title=[path.as_deref()] { span { (&entry.title) } } }
+            } @else {
+                a.tree-title href={"/items/" (entry.id)} title=[path.as_deref()] { span { (&entry.title) } }
+            }
         }
         span.tree-meta {
             span.item-progress { (layout::progress(ctx.index.rollup(&entry.id))) }

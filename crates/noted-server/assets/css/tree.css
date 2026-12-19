@@ -5,7 +5,7 @@
 .tree-actions, .tree-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .tree-row { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: .1rem; align-items: center; }
 .tree-row > .item-ref { display: flex; flex-wrap: nowrap; min-width: 0; }
-.tree-row > .item-ref > :not(.tree-title) { flex: none; white-space: nowrap; }
+.tree-row > .item-ref > :not(.tree-title, h2) { flex: none; white-space: nowrap; }
 .tree-title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-title span { display: block; overflow: hidden; text-overflow: ellipsis; }
 .tree-row.muted .tree-title { font-weight: 400; color: var(--muted); }
@@ -22,3 +22,4 @@
 .tree-browser ul ul { padding-inline-start: .45rem; }
 .item-next { min-width: 0; }
 .item-next button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-browser .tree-row h2 { font: inherit; margin: 0; min-width: 0; overflow: hidden; }
