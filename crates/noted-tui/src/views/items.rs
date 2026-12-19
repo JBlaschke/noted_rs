@@ -379,6 +379,7 @@ fn refilter(state: &mut State, filter: ItemFilter, canonical: bool) -> Vec<Effec
 /// `None` means the view has no use for the key and the global keys apply.
 pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     let effects = handle_message(state, msg);
+    leave_hidden_preview(state);
     if state.view == ITEMS
         && state.prompt.is_none()
         && let Some(draft) = state.items.failed.pop_front()
@@ -387,6 +388,15 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         state.prompt = Some(draft.prompt);
     }
     effects
+}
+
+/// The focus goes back to the list when the preview that had it is not drawn (a smaller
+/// terminal, or a filter that leaves no row in a compact frame), so that `offers` and the keys
+/// speak of the panel the user sees.
+fn leave_hidden_preview(state: &mut State) {
+    if state.items.focus == Focus::Preview && !preview_shown(state) {
+        state.items.focus = Focus::List;
+    }
 }
 
 fn handle_message(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {

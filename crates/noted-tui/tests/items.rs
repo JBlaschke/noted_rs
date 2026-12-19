@@ -255,6 +255,66 @@ fn tab_visits_filter_list_and_preview() {
     assert_eq!(state.items.line(), "j");
 }
 
+/// The id of the selected row, or `None` when nothing is selected.
+fn selection(state: &mut State, store: &Store) -> Option<noted_core::ItemId> {
+    match keys(state, store, "y").as_slice() {
+        [Effect::Copy(link)] => Some(link.strip_prefix("noted:").unwrap().parse().unwrap()),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_focus_leaves_a_preview_that_is_no_longer_drawn() {
+    // Wide to compact: the preview had the focus and the frame has none any more.
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "2");
+    let first = selection(&mut state, &store);
+    keys(&mut state, &store, "\t");
+    assert_eq!(state.items.focus(), Focus::Preview);
+    resize(&mut state, &store, 60, 24);
+    assert_eq!(state.items.focus(), Focus::List);
+    assert!(
+        available(&state)
+            .iter()
+            .any(|(b, _)| b.action == Action::Down)
+    );
+    keys(&mut state, &store, "jjj");
+    assert_ne!(selection(&mut state, &store), first, "j moves the list");
+    // The focus does not come back when the frame grows again.
+    resize(&mut state, &store, 160, 45);
+    assert_eq!(state.items.focus(), Focus::List);
+
+    // A compact frame wide enough for a preview loses it when the filter leaves no row.
+    let (mut state, store, _dir) = fixture("store-v12", 80, 24);
+    keys(&mut state, &store, "2\t");
+    assert_eq!(state.items.focus(), Focus::Preview);
+    keys(&mut state, &store, "]");
+    assert_eq!(state.items.focus(), Focus::Preview, "the preview is drawn");
+    // A label that no item has: the label prompt of `#` leaves no row.
+    keys(&mut state, &store, "#nolabel\n");
+    let rows = state
+        .shared
+        .index
+        .items(state.items.filter(), state.shared.today(), 2000)
+        .rows
+        .len();
+    assert_eq!(rows, 0);
+    assert_eq!(state.items.focus(), Focus::List);
+    assert!(
+        !available(&state)
+            .iter()
+            .any(|(b, _)| b.action == Action::Down),
+        "an empty list has nothing to move over"
+    );
+
+    // The filter line is not a preview: a resize leaves it where it is.
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "/sl");
+    resize(&mut state, &store, 60, 24);
+    assert_eq!(state.items.focus(), Focus::Filter);
+    assert_eq!(state.items.line(), "sl");
+}
+
 #[test]
 fn state_kind_sort_and_clear_keys_change_one_word_each() {
     let (mut state, store, _dir) = fixture("store-v12", 160, 45);
