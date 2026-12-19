@@ -1631,3 +1631,92 @@ async fn parent_is_a_searchable_single_choice_list_that_redraws_the_typed_choice
     b.submit(&root, 303).await;
     assert_eq!(ops::load_item(&b.store, &id).unwrap().0.parent, None);
 }
+
+/// What a browser posts for the Labels form of `doc`: its hidden fields, the ticked boxes and the text field.
+fn labels_body(doc: &dom_query::Document) -> String {
+    let form = doc.select("aside form:has(input[name=new])");
+    let values = |selector: &str| -> Vec<String> {
+        form.select(selector)
+            .iter()
+            .map(|e| e.attr("value").unwrap_or_default().to_string())
+            .collect()
+    };
+    let mut body = url::form_urlencoded::Serializer::new(String::new());
+    body.append_pair("csrf", &values("input[name=csrf]")[0])
+        .append_pair("hash", &values("input[name=hash]")[0]);
+    for was in values("input[name=was]") {
+        body.append_pair("was", &was);
+    }
+    for label in values("input[name=label][checked]") {
+        body.append_pair("label", &label);
+    }
+    body.append_pair("new", &values("input[name=new]")[0]);
+    body.finish()
+}
+
+#[tokio::test]
+async fn a_labels_conflict_page_ticks_the_other_writers_label_and_its_replay_keeps_it() {
+    use noted_core::{
+        DocPath, Expect,
+        events::{self, EventKind},
+    };
+    let b = Browser::new("store-v12", false).await;
+    let id: ItemId = TODO.parse().unwrap();
+    let path = format!("/items/{TODO}/labels");
+    let page = b.get(&format!("/items/{TODO}")).await;
+    let csrf = page
+        .select("input[name=csrf]")
+        .attr("value")
+        .unwrap()
+        .to_string();
+    let (_, seen) = ops::load_item(&b.store, &id).unwrap();
+    ops::set_labels(
+        &b.store,
+        &id,
+        &["blocked".into()],
+        &[],
+        Expect::Hash(seen),
+        "other",
+    )
+    .unwrap();
+    let stale = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("csrf", &csrf)
+        .append_pair("hash", &seen.to_string())
+        .append_pair("was", "doing")
+        .append_pair("was", "hpc")
+        .append_pair("label", "doing")
+        .append_pair("new", "")
+        .finish();
+    let log_before = b.store.read(&DocPath::events(&id)).unwrap().unwrap().0;
+    let conflict = document(b.request("POST", &path, &stale, 409).await).await;
+    assert!(open_panel(&conflict, ":has(input[name=new])"));
+    let form = conflict.select("aside form:has(input[name=new])");
+    assert!(
+        form.select("input[name=label][value=blocked][checked]")
+            .exists()
+    );
+    assert!(form.select("input[name=was][value=blocked]").exists());
+    assert!(
+        form.select("input[name=label][value=doing][checked]")
+            .exists()
+    );
+    assert!(
+        !form
+            .select("input[name=label][value=hpc][checked]")
+            .exists()
+    );
+
+    b.request("POST", &path, &labels_body(&conflict), 303).await;
+    let (item, _) = ops::load_item(&b.store, &id).unwrap();
+    assert_eq!(item.tags, ["blocked", "doing"]);
+    let log = b.store.read(&DocPath::events(&id)).unwrap().unwrap().0;
+    let appended = events::parse(log.strip_prefix(log_before.as_slice()).unwrap());
+    assert_eq!(appended.len(), 1);
+    assert_eq!(
+        appended[0].kind,
+        EventKind::Labels {
+            added: vec![],
+            removed: vec!["hpc".into()]
+        }
+    );
+}

@@ -127,8 +127,10 @@ impl LabelsForm {
 
 impl LabelsForm {
     /// What the picker shows again after a refusal: the v1.2 fields become ticked and
-    /// unticked boxes, so a retry posts the same difference.
-    fn typed(&self) -> item::Typed {
+    /// unticked boxes, so a retry posts the same difference. A label in `current` that the
+    /// page did not show (another writer added it) is ticked and joins `was`, so the retry
+    /// keeps it and the picture is right.
+    fn typed(&self, current: &[String]) -> item::Typed {
         let mut label = self.label.clone();
         let mut was = self.was.clone();
         for name in &self.add {
@@ -139,6 +141,14 @@ impl LabelsForm {
         for name in &self.remove {
             if !was.contains(name) {
                 was.push(name.clone());
+            }
+        }
+        for name in current {
+            if !was.contains(name) {
+                was.push(name.clone());
+                if !label.contains(name) {
+                    label.push(name.clone());
+                }
             }
         }
         item::Typed::Labels {
@@ -474,24 +484,30 @@ pub async fn set_labels(
     {
         return Err(PageError::BadRequest("invalid return path".into()));
     }
-    let (f, result) = state
+    let (f, result, current) = state
         .blocking(move |s, _| {
             let result = version(&f.hash).and_then(|h| {
                 let (add, remove) = f.changes()?;
-                ops::set_labels(s, &id, &add, &remove, Expect::Hash(h), &actor)
+                ops::set_labels(s, &id, &add, &remove, Expect::Hash(h), &actor).map(|_| ())
             });
-            (f, result)
+            let current = match &result {
+                Ok(()) => Vec::new(),
+                Err(_) => ops::load_item(s, &id)
+                    .map(|(item, _)| item.tags)
+                    .unwrap_or_default(),
+            };
+            (f, result, current)
         })
         .await;
     match result {
-        Ok(_) => Ok(Redirect::to(&next).into_response()),
+        Ok(()) => Ok(Redirect::to(&next).into_response()),
         Err(e) => {
             let (status, reason) = rejection(e)?;
             let draft = item::Draft {
                 status,
                 reason,
                 hash: Some(f.hash.clone()),
-                typed: f.typed(),
+                typed: f.typed(&current),
             };
             item::render_item(state, user, id, Default::default(), status, Some(draft)).await
         }
