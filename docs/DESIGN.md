@@ -3857,10 +3857,20 @@ answers "changed meanwhile; the file is stored, press `f` again" and reloads the
 description is in the store** (a pull brings every description), on the worker thread like any
 job. The answer "not here yet" with the reason is for the case where that fails (no remote, the
 eager policy where sync brings the bytes, the remote lacks them, no network); no new op is
-needed. `OpenFile` then copies the verified bytes into a new directory below the user's
-temporary directory (created with mode 0700, the file named as §9 says), starts `open` (macOS)
-or `xdg-open` (Linux) on it with no shell, and removes the directory when the TUI exits; a crash
-leaves it (Q25).
+needed. `OpenFile` acts **only on a file whose stored type** is one of the table of §4.6 other
+than `application/octet-stream`, `text/html`, `application/xml` and `image/svg+xml` (the types
+that the browser may show or that open in a viewer; the rest is a type that a program may run or
+interpret); it copies the verified bytes into a new directory below the user's temporary
+directory (created with mode 0700) and names the copy by **the cleaned stem of the stored name
+and the extension that belongs to the type** (the first one that §4.6's table lists for it:
+`pdf` for `application/pdf`, `jpg` for `image/jpeg`, `pptx` for the Open XML presentation, …),
+never the stored extension; it starts `open` (macOS) or `xdg-open` (Linux) on the copy with no
+shell, and removes the directory when the TUI exits; a crash leaves it. The opener chooses the
+program by the extension, and the stored name may come from a peer, a token holder or a hand
+edit (§4.6, "first description wins"); a copy that `noted` writes has no quarantine mark, so the
+system would not ask before it ran a `.terminal`, `.command` or `.webloc` file, a `.jar` or a
+`.desktop` file (Q25). `update` and `offers` decide from the description's type, so a type that
+is not on the list never reaches the worker.
 
 
 ---------------------------------------------------------------------------------------------------
@@ -5386,8 +5396,8 @@ this paragraph, and not the table "Keys (v1.3)", lists them:
 | `r` | edit the selected resource: for a link the address, then the title, each prefilled; for a file the title | `OpRequest::EditResource` |
 | `e` | edit the note, as in v1.2 | `OpRequest::SetResourceNote` |
 | `d` | delete the selected resource, asks first (`y` only, as every confirmation): "remove link TITLE?"; for a file "remove file TITLE? The file stays in the store." | `OpRequest::RemoveResource` |
-| `o` | a link: the address in the system browser, as today. A file whose type is `text/*`, `application/json` or `application/xml`: the verified text preview that archives have, with `s` to save. Any other type: the message "PDF, 1.2 MB: O opens it, s saves a copy" | `Effect::OpenUrl`, `Effect::OpenBlob` |
-| `O` | a file: open it with the system viewer through a copy in a private temporary directory (`Effect::OpenFile`, "Resources in the TUI" in §5.6); the copy goes when the TUI exits | `Job::OpenFile` |
+| `o` | a link: the address in the system browser, as today. A file whose type is `text/*`, `application/json` or `application/xml`: the verified text preview that archives have, with `s` to save. Any other type: the message "PDF, 1.2 MB: O opens it, s saves a copy" for a type that `O` acts on, and "TYPE, SIZE: s saves a copy" for one that it does not | `Effect::OpenUrl`, `Effect::OpenBlob` |
+| `O` | a file whose stored type is one of the safe list of §5.6 (§4.6's table without `application/octet-stream`, `text/html`, `application/xml` and `image/svg+xml`): open it with the system viewer through a copy in a private temporary directory, named by the cleaned stem and the extension that belongs to the type (`Effect::OpenFile`, "Resources in the TUI" in §5.6); the copy goes when the TUI exits. For any other type `O` is **not offered** (`offers` is false) and its key says "`s` saves a copy" | `Job::OpenFile` |
 | `s` | a file: save a copy; the prompt is prefilled with `./NAME`; an existing path is refused, never overwritten | `Job::SaveBlob`, as the preview's `s` |
 | `x` | archive the selected link, as in v1.2; `offers` is false on a file | `Job::Archive` |
 
@@ -8279,7 +8289,10 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     messages of §9 and the prompt stays open with what was typed; a stale hash answers "changed
     meanwhile; the file is stored, press f again" and `f` with the same path attaches the same
     blob; the row of the new file shows the kind, title, type and size; `O` opens only a file whose
-    bytes verify and says so for one that does not; `s` prefills `./NAME` with the cleaned name and
+    bytes verify and says so for one that does not, and only a file of the safe types of §5.6: for
+    `application/octet-stream`, `text/html`, `application/xml` and `image/svg+xml` it is not
+    offered and says "`s` saves a copy", and a description that names `evil.command` with the type
+    `application/pdf` gives the copy `evil.pdf` (never the stored extension); `s` prefills `./NAME` with the cleaned name and
     refuses an existing path; `o` on a text type shows the verified preview and on a PDF the
     message of §9; `d` on a file asks with "The file stays in the store"; a file whose bytes are
     missing is listed as not here yet, `offers` lists `r`, `d` and `e` and, with its description
@@ -8458,7 +8471,7 @@ Each has a default so that work is not blocked. Changing one later costs most wh
 | Q22 | Is 64 MiB the right limit for an attached file? | 64 MiB (`limits::MAX_BLOB_BYTES`, the bound that sync already enforces; D44, D45, §8). A larger file makes no sense to push: 64 MiB inside `BLOB_UPLOAD_TIMEOUT` (300 s) needs about 1.8 Mbit/s | low to lower it; medium to raise it (the constant, the route's body limit, sync's bound and the upload time all move together) |
 | Q23 | What does deleting a file resource do with its bytes, and is a clean-up command wanted later? | (1) nothing: the reference goes, the blob and its description stay, and the confirmation says "The file stays in the store" (D44, §4.7, §8). No clean-up package in M10. (2) *Yes or no: a clean-up command (`noted doctor --prune-blobs` or the like) as a later package?* default no; about 4 agent hours for a local one that lists first and deletes only on `--yes` (it cannot know what another device still needs, so it removes only what no item on this device refers to; the server's copy stays), and more for one that reaches the server, which needs a blob-delete route and so a decision about the protocol | in plain words: **every attached file stays on every device and on the server for good, also after the resource is removed.** Deleting files under `blobs/` by hand frees nothing for long (an eager sync fetches them again) and can stop sync (a push of an item whose file is missing here and on the server stops, every round, until it is fixed). Getting the space back needs the clean-up command of (2), which does not exist |
 | Q24 | Which file types does the browser show instead of downloading? | PDF, PNG, JPEG, GIF, WebP, plain text and HTML, always in the sandbox of §8; SVG, Office files, archives and every other type download. WP-147 looks at whether Chromium draws a PDF under the sandbox and says so | low: a table in `pages/blobs.rs` |
-| Q25 | May the TUI start the system's viewer on a copy of a file (`O`, §9)? | yes: `open` or `xdg-open`, no shell, on a copy in a private temporary directory that goes when the TUI exits; `o` shows text in the TUI itself | low: remove the key |
+| Q25 | May the TUI start the system's viewer on a copy of a file (`O`, §9)? | yes, for a short list of types only (PDF, the common images, plain text, Markdown, CSV and JSON, Office and Open Document files, zip and gzip): `open` or `xdg-open`, no shell, on a copy in a private temporary directory that goes when the TUI exits, named by the file's name and the extension that belongs to the **type**. **Why a list:** the opener picks the program by the extension, and the stored name can come from another device, a token holder or the server; a name such as `.terminal`, `.command`, `.webloc` or `.jar` (macOS), or `.desktop` (Linux), would make the system run something, and a copy that `noted` writes has no quarantine mark, so the system would not ask the way it asks for a browser download. For every other type `O` is not offered and `s` saves a copy that the person opens himself. `o` shows text in the TUI itself | low: remove the key; the risk is in widening the list |
 | Q26 | Does changing a link's address drop its archived copy? | yes: the copy is of the old page; its blob stays and the page offers to archive again (§5.4) | low: one rule in `edit_resource` |
 | Q27 | May `axum`'s `multipart` feature (the library `multer`, MIT, `multer 3`) be a dependency? | yes, the one new library of the feature (D45): without it a plain upload needs a hand-written parser of untrusted bytes, or a script (Q17), or base64 in a form (a third larger and held whole, so 64 MiB is out of reach under `MAX_FORM_BYTES`). WP-147 first checks that it builds with Rust 1.88 and reads its licence; Rust crate notices are not in `THIRD_PARTY_NOTICES` today | medium: the alternatives above |
 | Q28 | May a file be replaced in place, keeping its id, title and note? | no: attach the new file and remove the old one (two steps, §5.4) | low: one more op that is `attach_file` with an existing id |

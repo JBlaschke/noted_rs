@@ -886,8 +886,10 @@ without the host or the size column. The keys, the requests and the rules are DE
 * **Which types open in the browser** (Q24): PDF, the common image types, plain text and HTML, all
   inside the same sandbox as archives today. Everything else, SVG and Office files included, is a
   download.
-* **The TUI opens a file** with `O` through a private temporary copy and the system viewer, and
-  with `o` shows text in the preview that archives already have (Q25).
+* **The TUI opens a file** with `O` through a private temporary copy and the system viewer, only
+  for a short list of types (PDF, images, text, Office files, zip), because the stored name must
+  not choose what the system runs (Q25); for every other type `s` saves a copy. With `o` it shows
+  text in the preview that archives already have.
 
 ## 10. Parity: what each front end can do today (D43)
 

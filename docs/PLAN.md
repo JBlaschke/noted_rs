@@ -2384,8 +2384,9 @@ person types, a file handed to a system program) · wave 4 · After: WP-140, WP-
   * **The TUI:** `f` asks for a path and then a title and sends `OpRequest::AttachFile` with the
     path as typed and the hash as drawn; the worker (`Job::AttachFile`) expands `~`, runs
     `ops::import_file` and `ops::attach_file` and answers with the messages of §9; `O`
-    (`Job::OpenFile`) copies a verified file to a private temporary directory (mode 0700) and
-    starts the system's viewer without a shell, the copy going when the TUI exits (Q25); `O`
+    (`Job::OpenFile`, offered only for the safe types of §5.6) copies a verified file to a private
+    temporary directory (mode 0700), named by the cleaned stem and the extension of the type,
+    and starts the system's viewer without a shell, the copy going when the TUI exits (Q25); `O`
     and `s` get the bytes through `StoreJobs::open_blob`, which fetches a missing blob under the
     lazy policy; `s` saves; `o` shows text in the TUI; `d` on a file says that the file stays in
     the store; a file row shows its kind, title, type and size, or "not here yet".
