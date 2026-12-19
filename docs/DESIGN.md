@@ -770,9 +770,13 @@ Slides for the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
    `title`; `attach_file` writes the cleaned file name as the title when the author gave none,
    so a page needs no second read to draw its list, and the author can rename it.
 3. **Reading is tolerant.** The blob or its description may be missing (a pull in progress, a
-   damaged copy): the resource is shown by its title as "not here yet" and is never an error;
-   `noted doctor` lists a `file` whose blob or description is missing as a diagnostic (the
-   second class), and nothing refuses a write or a transfer for it.
+   damaged copy, or, under `[remote] blobs = "lazy"`, a blob that was never fetched because no
+   one has opened it): the resource is shown by its title as "not here yet" and is never an
+   error. `noted doctor` lists a `file` whose **description** is missing as a diagnostic (the
+   second class). A missing **blob** is listed only for a store that has no remote or whose
+   policy is `eager`, and as a note (`note: …`), not as a problem: `doctor` exits 1 on any
+   problem (`cmd/doctor.rs`), and a lazy device lacks every blob until it is opened, an eager
+   one between a pull and its fetch. Nothing refuses a write for either.
 4. **Order and schema.** `file` follows `url` (rule 4 above). A file resource is schema 2
    content (D37): `Item::needs_schema_2` is true for it, and the pre-filter of the byte
    classifier in `store::required_schema` (which looks for `needs`, `"""`, `'''` and a
@@ -1356,8 +1360,10 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
   on the kind. A merge whose result has both keys or neither is unmergeable (a conflict, as
   `merge/item.rs` makes of any item that `validate` refuses, and both copies are kept), never a
   silent choice. (e) **Sync** sends the bytes of a `file` before its description and
-  the description before the item, exactly as for an `archive` (§7.1), and a pull fetches the
-  blob of every description it has. (f) **Nothing removes a blob.** `remove_resource`, an
+  the description before the item, exactly as for an `archive` (§7.1). A pull fetches the
+  blob of every description it has under the eager policy (the default); under
+  `[remote] blobs = "lazy"` a blob is fetched when it is opened, as an archive's is
+  (`GET /blobs/{sha256}` and the TUI's `StoreJobs::open_blob`). (f) **Nothing removes a blob.** `remove_resource`, an
   item's deletion, `doctor` and sync leave the bytes in `blobs/`; no count of references
   exists across items and devices, and an unreferenced blob costs only disk (Q23).
 
@@ -3837,9 +3843,15 @@ and the backslash before a space (a path dropped on the terminal arrives that wa
 answers a failure as a message (`no such file: PATH`, `PATH is a directory`, `PATH is larger
 than 64 MiB`, `PATH is empty`; `OpFailed` as for every op), never a panic. A stale `expect`
 answers "changed meanwhile; the file is stored, press `f` again" and reloads the item.
-`OpenFile` copies the verified bytes into a new directory below the user's temporary directory
-(created with mode 0700, the file named by `clean_file_name`), starts `open` (macOS) or
-`xdg-open` (Linux) on it with no shell, and removes the directory when the TUI exits; a crash
+`OpenFile` and the `s` save get the bytes through `StoreJobs::open_blob`
+(`noted-tui/src/worker.rs`, which `Job::Preview` uses already): it verifies the hash and, under
+`[remote] blobs = "lazy"`, **fetches a blob that is missing from the remote when its
+description is in the store** (a pull brings every description), on the worker thread like any
+job. The answer "not here yet" with the reason is for the case where that fails (no remote, the
+eager policy where sync brings the bytes, the remote lacks them, no network); no new op is
+needed. `OpenFile` then copies the verified bytes into a new directory below the user's
+temporary directory (created with mode 0700, the file named as §9 says), starts `open` (macOS)
+or `xdg-open` (Linux) on it with no shell, and removes the directory when the TUI exits; a crash
 leaves it (Q25).
 
 
@@ -5373,9 +5385,14 @@ Rules. A prompt is one line, `Esc` cancels, and nothing is written before the la
 path of `f` is read by the worker, never by `update` (§5.6). A missing, empty or too large file
 is a message in the status line and the prompt stays open with what was typed. A stale hash
 (`OpFailed::stale`) reloads the item and says "changed meanwhile"; for `f` it says that the
-file is stored and `f` again attaches it without a second copy. A resource whose blob is not in the
-store is listed as "TITLE (file, not here yet)", and `o`, `O` and `s` say so instead of failing;
-`offers` is true for `r`, `d` and `e`. Every row shows the kind (`link` or `file`), the
+file is stored and `f` again attaches it without a second copy. A resource whose bytes are not in the
+store is listed as "TITLE (file PDF 1.2 MB, not here yet)", with the type and size when its
+description is there and as "TITLE (file, not here yet)" when it is not. `o`, `O` and `s` first
+try to get the bytes (`StoreJobs::open_blob`: under the lazy policy a missing blob is fetched
+from the remote when its description is in the store, §5.6) and say "not here yet" with the
+reason only when that fails, instead of failing; `offers` is true for `r`, `d` and `e`, and for
+`o`, `O` and `s` whenever the description is there (a lazy device lists every file as not here
+yet until it is opened). Every row shows the kind (`link` or `file`), the
 title, and for a file its type and size (`PDF 1.2 MB`), the way the browser's card does (§10.2).
 Each key is an entry of the command section only while its `offers` is true. A drag of a file
 onto the terminal pastes its path and works as a typed path. Rejected: a file picker widget
@@ -6021,7 +6038,8 @@ and is always drawn, so that its two add buttons are always there. A card shows,
 a kind word (`Link` or `File`), the name (a link's title or host; a file's title, else the name
 in its description), muted under it for a link the host and for a file the type and size
 (`PDF · 2.4 MB`, from the description; "not here yet" when the blob or the description is
-missing), the note rendered as Markdown, and the buttons **side by side in one row**: for a
+missing; under `blobs = "lazy"` *Open* of a file whose bytes are missing fetches them, as it does
+for an archived copy, `pages/blobs.rs`), the note rendered as Markdown, and the buttons **side by side in one row**: for a
 link *Open* (the address, `rel="noopener noreferrer"`, in a new tab), *Archive* or *Archived
 copy*, *Note*, *Edit*, *Delete*; for a file *Open* (`/blobs/{sha256}`; the browser shows or
 downloads it by §8), *Download* (the same address with the `download` attribute), *Note*,
@@ -8235,8 +8253,10 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     exit 1 with the op's message and write nothing; `noted unlink REF RID` removes a link or a
     file resource, prints it, exits 1 for an unknown id, touches no other item and leaves the
     blob; `noted show --json` of a file has `file`, `media_type`, `size` and no `url`; `noted
-    archive` skips a file resource; `noted doctor` lists a file whose blob or description is
-    missing, exits as it does for any other diagnostic and refuses no write; the commands are in
+    archive` skips a file resource; `noted doctor` lists a file whose description is
+    missing as a problem (exit 1, no write refused) and, for a store without a remote or with
+    the eager policy, a missing blob as a `note:` line that does not make it fail; under
+    `blobs = "lazy"` it lists no missing blob; the commands are in
     `noted --help` and in the README's commands (`readme_commands.rs` reads them).
   * **WP-148, the TUI** (`noted-tui/tests/files.rs`, new, with its snapshots `item_files_*`): `f` prompts for a path and then a title and
     sends `AttachFile` with the typed path **unchanged** and the item's hash as drawn (the case uses
@@ -8248,8 +8268,11 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
     blob; the row of the new file shows the kind, title, type and size; `O` opens only a file whose
     bytes verify and says so for one that does not; `s` prefills `./NAME` with the cleaned name and
     refuses an existing path; `o` on a text type shows the verified preview and on a PDF the
-    message of §9; `d` on a file asks with "The file stays in the store"; a file whose blob is
-    missing is listed as not here yet and `offers` lists `r`, `d` and `e` only; the temporary
+    message of §9; `d` on a file asks with "The file stays in the store"; a file whose bytes are
+    missing is listed as not here yet, `offers` lists `r`, `d` and `e` and, with its description
+    present, `o`, `O` and `s` too, and the worker answers "not here yet" with its reason when
+    the store has no remote (the lazy fetch is `open_blob`'s existing code and has no case of its
+    own here); the temporary
     copy of `O` is in a directory of mode 0700 and is removed when the TUI exits; snapshots as for
     WP-140 with a file resource.
 * **What changes in the present tests (v1.3).** The assertions about markup, class names,

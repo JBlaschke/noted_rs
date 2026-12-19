@@ -2385,12 +2385,14 @@ person types, a file handed to a system program) · wave 4 · After: WP-140, WP-
     path as typed and the hash as drawn; the worker (`Job::AttachFile`) expands `~`, runs
     `ops::import_file` and `ops::attach_file` and answers with the messages of §9; `O`
     (`Job::OpenFile`) copies a verified file to a private temporary directory (mode 0700) and
-    starts the system's viewer without a shell, the copy going when the TUI exits (Q25); `s`
-    saves; `o` shows text in the TUI; `d` on a file says that the file stays in the store; a
-    file row shows its kind, title, type and size, or "not here yet".
+    starts the system's viewer without a shell, the copy going when the TUI exits (Q25); `O`
+    and `s` get the bytes through `StoreJobs::open_blob`, which fetches a missing blob under the
+    lazy policy; `s` saves; `o` shows text in the TUI; `d` on a file says that the file stays in
+    the store; a file row shows its kind, title, type and size, or "not here yet".
   * **The CLI:** `noted attach REF FILE [--title TEXT]`, `noted unlink REF RESOURCE`, the file
-    fields of `show --json`, `archive` skipping a file resource, and a `doctor` diagnostic for a
-    file whose blob or description is missing (never a reason to refuse a write); the two lines
+    fields of `show --json`, `archive` skipping a file resource, and a `doctor` problem for a
+    file whose description is missing and a `note:` for a missing blob under the eager policy or
+    without a remote, never for the lazy policy and never a reason to refuse a write; the two lines
     of the README's commands block that `readme_commands.rs` compares.
 * Accept: the case WP-148 of §11, both parts, each line by a test; `readme_commands.rs`
   passes; snapshots with a file resource at 160×45 and 120×40, colour and `NO_COLOR` and
