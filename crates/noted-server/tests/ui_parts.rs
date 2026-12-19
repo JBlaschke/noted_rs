@@ -662,6 +662,75 @@ fn text_on_the_hover_and_selected_tints_reads_at_4_5_to_1_in_both_themes() {
     }
 }
 
+/// The declarations of the rule with exactly this selector in a flat block, as (name, value).
+fn declarations(block: &str, selector: &str) -> Option<Vec<(String, String)>> {
+    let mut found: Option<Vec<(String, String)>> = None;
+    for rule in block.split('}') {
+        let Some((head, body)) = rule.split_once('{') else {
+            continue;
+        };
+        let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
+        if head.split(',').any(|part| part.trim() == selector) {
+            let mut list = found.take().unwrap_or_default();
+            list.extend(body.split(';').filter_map(|declaration| {
+                let (name, value) = declaration.split_once(':')?;
+                Some((name.trim().to_string(), value.trim().to_string()))
+            }));
+            found = Some(list);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_pop_over_in_the_side_column_is_drawn_in_the_flow_and_an_open_edit_cell_spans_the_row() {
+    let css = read_css("base");
+    let (_, queries) = split_media(&css);
+    let (_, desktop) = queries
+        .iter()
+        .find(|(condition, _)| condition == "(min-width: 900px)")
+        .expect("the 900 px block");
+    let has = |selector: &str, name: &str, value: &str| {
+        declarations(desktop, selector)
+            .unwrap_or_else(|| panic!("no rule for {selector}"))
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .is_some_and(|(_, v)| v == value)
+    };
+    for (name, value) in [
+        ("position", "static"),
+        ("width", "auto"),
+        ("max-width", "none"),
+        ("max-height", "none"),
+        ("overflow", "visible"),
+    ] {
+        assert!(
+            has("[data-side] .pop-panel", name, value),
+            "[data-side] .pop-panel needs {name}: {value}, or the column's own scroll clips it"
+        );
+    }
+    assert!(
+        has("[data-side]", "overflow", "auto") && has("[data-side]", "position", "sticky"),
+        "the column scrolls by itself, so a panel in the flow is reached by scrolling it"
+    );
+    assert!(
+        has(".side-edit:has(> .pop[open])", "grid-column", "1 / -1"),
+        "an open pencil cell spans the row, or its panel is as wide as the pencil"
+    );
+    assert!(
+        has(".pick .pick-option:not([hidden])", "display", "flex"),
+        "a list inside `.attributes form` keeps its rows, whatever `.attributes form label` says"
+    );
+    let side = declarations(desktop, "[data-side] .pop-panel").unwrap();
+    assert!(
+        !side
+            .iter()
+            .any(|(name, value)| name == "position" && value == "absolute"),
+        "no floating panel in the side column"
+    );
+}
+
 fn compact_part() -> String {
     STYLESHEETS
         .iter()
@@ -695,27 +764,142 @@ fn script(name: &str) -> String {
     fs::read_to_string(assets_dir().join("js").join(name)).unwrap()
 }
 
-/// The selectors a script hands to `querySelector`, `querySelectorAll`, `matches` or `closest`.
-fn selectors(source: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    for call in [
-        "querySelectorAll(",
-        "querySelector(",
-        "matches(",
-        "closest(",
-    ] {
-        let mut rest = source;
-        while let Some(at) = rest.find(call) {
-            rest = &rest[at + call.len()..];
-            let mut chars = rest.chars();
-            if let Some(quote @ ('\'' | '"' | '`')) = chars.next()
-                && let Some(end) = rest[1..].find(quote)
-            {
-                found.push(rest[1..1 + end].to_string());
+/// The text of every string and template literal of a script, comments left out. A `${}` in a
+/// template stands for one letter, so that a selector built from a template is still read as one.
+/// A selector may sit in a constant, an array or a template: reading only the first argument of
+/// `querySelector` would miss all three.
+fn literals(source: &str) -> Vec<String> {
+    let mut lexer = Lexer {
+        chars: source.chars().collect(),
+        at: 0,
+        found: Vec::new(),
+    };
+    lexer.code(false);
+    lexer.found
+}
+
+struct Lexer {
+    chars: Vec<char>,
+    at: usize,
+    found: Vec<String>,
+}
+
+impl Lexer {
+    fn peek(&self, ahead: usize) -> Option<char> {
+        self.chars.get(self.at + ahead).copied()
+    }
+
+    /// Reads code to the end of the source, or to the `}` that closes a `${` when `nested`.
+    fn code(&mut self, nested: bool) {
+        let mut depth = 0usize;
+        let mut last = None;
+        while let Some(ch) = self.peek(0) {
+            match ch {
+                '/' if self.peek(1) == Some('/') => {
+                    while self.peek(0).is_some_and(|c| c != '\n') {
+                        self.at += 1;
+                    }
+                    continue;
+                }
+                '/' if self.peek(1) == Some('*') => {
+                    self.at += 2;
+                    while self.peek(0).is_some()
+                        && !(self.peek(0) == Some('*') && self.peek(1) == Some('/'))
+                    {
+                        self.at += 1;
+                    }
+                    self.at += 2;
+                    continue;
+                }
+                '/' if last.is_none_or(|c| "(,=:[!&|?{};".contains(c)) => self.regex(),
+                '\'' | '"' => self.quoted(ch),
+                '`' => self.template(),
+                '{' => {
+                    depth += 1;
+                    self.at += 1;
+                }
+                '}' if nested && depth == 0 => return,
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    self.at += 1;
+                }
+                _ => self.at += 1,
+            }
+            if !ch.is_whitespace() {
+                last = Some(ch);
             }
         }
     }
-    found
+
+    /// Skips a regular expression literal: a quote in it does not start a string.
+    fn regex(&mut self) {
+        self.at += 1;
+        let mut class = false;
+        while let Some(ch) = self.peek(0) {
+            self.at += 1;
+            match ch {
+                '\\' => self.at += 1,
+                '[' => class = true,
+                ']' => class = false,
+                '/' if !class => return,
+                '\n' => return,
+                _ => {}
+            }
+        }
+    }
+
+    /// Reads a `'` or `"` string; one that runs into a line end was not a string, and is dropped.
+    fn quoted(&mut self, quote: char) {
+        self.at += 1;
+        let mut text = String::new();
+        while let Some(ch) = self.peek(0) {
+            match ch {
+                '\\' => {
+                    text.extend(self.peek(1));
+                    self.at += 2;
+                }
+                '\n' => return,
+                _ if ch == quote => {
+                    self.at += 1;
+                    self.found.push(text);
+                    return;
+                }
+                _ => {
+                    text.push(ch);
+                    self.at += 1;
+                }
+            }
+        }
+    }
+
+    /// Reads a template; the code of a `${}` is read for the literals in it.
+    fn template(&mut self) {
+        self.at += 1;
+        let mut text = String::new();
+        while let Some(ch) = self.peek(0) {
+            match ch {
+                '\\' => {
+                    text.extend(self.peek(1));
+                    self.at += 2;
+                }
+                '`' => {
+                    self.at += 1;
+                    break;
+                }
+                '$' if self.peek(1) == Some('{') => {
+                    self.at += 2;
+                    text.push('x');
+                    self.code(true);
+                    self.at += 1;
+                }
+                _ => {
+                    text.push(ch);
+                    self.at += 1;
+                }
+            }
+        }
+        self.found.push(text);
+    }
 }
 
 /// Whether a selector names a class (a `.` outside brackets, quotes and numbers).
@@ -743,11 +927,13 @@ fn names_a_class(selector: &str) -> bool {
 fn the_new_scripts_find_markup_only_by_data_hooks() {
     for name in ["ui.js", "items.js", "dag.js"] {
         let source = script(name);
-        for selector in selectors(&source) {
-            assert!(!names_a_class(&selector), "{name}: {selector}");
+        for text in literals(&source) {
+            assert!(!names_a_class(&text), "{name}: {text}");
         }
         assert!(
-            !source.contains("classList") && !source.contains("className"),
+            !source.contains("classList")
+                && !source.contains("className")
+                && !source.contains("getElementsByClassName"),
             "{name}"
         );
     }
@@ -780,10 +966,40 @@ fn the_selector_scanner_finds_classes() {
     assert!(names_a_class(".pick"));
     assert!(!names_a_class("[data-pick] > label"));
     assert!(!names_a_class("a[href='x.y']"));
+}
+
+#[test]
+fn the_literal_reader_finds_a_selector_wherever_it_is_held() {
+    let hits = |source: &str| {
+        literals(source)
+            .iter()
+            .filter(|text| names_a_class(text))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        selectors("a.querySelector('[data-x] .y'); b.closest(\"a\")"),
+        literals("a.querySelector('[data-x] .y'); b.closest(\"a\")"),
         ["[data-x] .y", "a"]
     );
+    assert_eq!(hits("const pick = '.pick'; x.closest(pick);"), [".pick"]);
+    assert_eq!(
+        hits("const all = ['a[data-x]', \"a.btn\", `.card`];"),
+        ["a.btn", ".card"]
+    );
+    assert_eq!(hits("x.matches(`.${name}`)"), [".x"]);
+    assert_eq!(
+        hits("x.matches(`[data-${kind}] .${name}`)"),
+        ["[data-x] .x"]
+    );
+    assert_eq!(hits("f(`a ${b.c} ${g('.d')}`)"), [".d"]);
+    assert!(hits("const text = `${shown} of ${labels.length}`;").is_empty());
+    assert!(hits("// .pick\n/* .pick */ let x = 1;").is_empty());
+    assert!(hits("const text = 'No match. Type a new name...';").is_empty());
+    assert!(hits("const words = text.split(/[\"'.,]+/).filter(Boolean); f('a');").is_empty());
+    assert_eq!(hits("const words = text.split(/[\"']+/); f('.d');"), [".d"]);
+    assert_eq!(hits("let half = n / 2; f('.d');"), [".d"]);
+    assert_eq!(hits("let stray = it's\nf('.d');"), [".d"]);
+    assert_eq!(hits("f('it\\'s'); g('.d');"), [".d"]);
 }
 
 #[test]
@@ -805,6 +1021,259 @@ fn every_script_passes_node_check() {
             .unwrap();
         assert!(status.success(), "{name}");
     }
+}
+
+/// A model of the few parts of the DOM that `ui.js` reads, and the cases that need no browser.
+/// It is a Node script, read from standard input; the browser run of the same rules is the
+/// report's.
+const UI_MODEL: &str = r####"const fs = require('node:fs');
+const source = fs.readFileSync(process.env.UI_JS, 'utf8');
+const failures = [];
+const check = (name, ok, detail) => { if (!ok) failures.push(`${name}: ${JSON.stringify(detail)}`); };
+
+class Fake {
+  constructor(props = {}) {
+    Object.assign(this, {nodeType: 1, attrs: {}, is: [], one: {}, all: {}, up: {}, inside: [], hidden: false, textContent: '', events: []}, props);
+  }
+  getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
+  hasAttribute(name) { return name in this.attrs; }
+  setAttribute(name, value) { this.attrs[name] = value; }
+  matches(selector) { return this.is.includes(selector); }
+  closest(selector) { return selector in this.up ? this.up[selector] : (this.matches(selector) ? this : null); }
+  querySelector(selector) { return this.one[selector] ?? null; }
+  querySelectorAll(selector) { return this.all[selector] ?? []; }
+  contains(other) { return other === this || this.inside.includes(other); }
+  addEventListener() {}
+  dispatchEvent(event) { this.events.push(event.type); return true; }
+  focus() {}
+  click() { this.clicked = true; }
+}
+
+// A fresh script on a fresh document; `setup` fills the document before the script runs.
+function load(setup = () => {}) {
+  const registry = [];
+  const observers = [];
+  const doc = {all: {}, one: {}};
+  const document = {
+    addEventListener(type, fn, capture) { registry.push({type, fn, capture: capture === true}); },
+    querySelectorAll(selector) { return doc.all[selector] ?? []; },
+    querySelector(selector) { return doc.one[selector] ?? null; },
+    createElement(tag) { return new Fake({tagName: tag.toUpperCase()}); },
+    activeElement: null,
+  };
+  const window = {noted: {holdsDraft: node => node.draft === true}};
+  class MutationObserver {
+    constructor(fn) { observers.push(fn); }
+    observe() {}
+    takeRecords() { return []; }
+    disconnect() {}
+  }
+  setup(doc);
+  new Function('document', 'window', 'HTMLElement', 'MutationObserver', source)(document, window, Fake, MutationObserver);
+  const fire = (type, target, extra = {}) => {
+    const event = {
+      type, target, defaultPrevented: false, stopped: false, isTrusted: true, button: 0,
+      preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...extra,
+    };
+    for (const l of registry.filter(l => l.type === type && l.capture)) l.fn(event);
+    if (!event.stopped) for (const l of registry.filter(l => l.type === type && !l.capture)) l.fn(event);
+    return event;
+  };
+  return {doc, fire, observers};
+}
+
+// An `Into` picker: unnamed boxes that fill the field `tags` of the form around the pop-over.
+function into(fieldValue, offered, type = 'checkbox') {
+  const field = new Fake({tagName: 'INPUT', name: 'tags', value: fieldValue});
+  const form = new Fake({elements: [field], is: ['form'], draft: false, reset() { this.resets = (this.resets || 0) + 1; }});
+  const pick = new Fake({attrs: {'data-pick': 'tags'}, up: {form}});
+  const boxes = offered.map(value => new Fake({
+    tagName: 'INPUT', type, value, checked: false, is: ['input[type=checkbox], input[type=radio]'], up: {'[data-pick]': pick},
+  }));
+  const labels = boxes.map(box => new Fake({textContent: box.value, one: {input: box}}));
+  Object.assign(pick.all, {
+    '[data-pick-list] input': boxes, '[data-pick-list] input:not([name])': boxes,
+    '[data-pick-list] input[type=radio]': boxes, '[data-pick-list] > label': labels,
+  });
+  pick.inside = boxes;
+  const pop = new Fake({open: true, is: ['[data-pop]'], all: {'[data-pick]': [pick], 'input, select, textarea': boxes}});
+  pop.inside = [pick, ...boxes];
+  pick.up['[data-pop]'] = pop;
+  const cancel = new Fake({is: ['a[data-cancel]'], up: {form, '[data-pop]': pop}});
+  cancel.up['a[data-cancel]'] = cancel;
+  pop.inside.push(cancel);
+  form.all['a[data-cancel]'] = [cancel];
+  return {field, form, pick, pop, boxes, cancel, ticked: () => boxes.filter(box => box.checked).map(box => box.value)};
+}
+function ticker(ui, fire) {
+  return (value, on = true) => {
+    const box = ui.boxes.find(box => box.value === value);
+    box.checked = on;
+    fire('change', box);
+  };
+}
+function opened(fieldValue, offered, type) {
+  const ui = into(fieldValue, offered, type);
+  const env = load(doc => { doc.all['[data-pop][open]'] = [ui.pop]; });
+  env.fire('toggle', ui.pop);
+  return {...ui, ...env, tick: ticker(ui, env.fire)};
+}
+
+{
+  const ui = opened('done, ops', ['done', 'hpc', 'ops']);
+  check('opening sets the boxes from the words of the field', ui.ticked().join() === 'done,ops', ui.ticked());
+  ui.tick('hpc');
+  check('a tick keeps a word that was typed (T2)', ui.field.value === 'done, ops, hpc', ui.field.value);
+}
+{
+  const ui = opened('done hpc', ['done', 'hpc', 'ops']);
+  ui.tick('done', false);
+  check('an untick removes the word of a space-separated field (T6)', ui.field.value === 'hpc', ui.field.value);
+}
+{
+  const ui = opened('done,ops   extra', ['done', 'hpc', 'ops']);
+  ui.tick('hpc');
+  const added = ui.field.value;
+  ui.tick('hpc', false);
+  const back = ui.field.value;
+  ui.tick('done', false);
+  check('commas and runs of white space split words', added === 'done, ops, extra, hpc' && back === 'done, ops, extra' && ui.field.value === 'ops, extra', [added, back, ui.field.value]);
+}
+{
+  const ui = opened('done,  ops', ['done', 'hpc', 'ops']);
+  ui.tick('done');
+  check('a tick of a word that is there leaves the text and sends nothing', ui.field.value === 'done,  ops' && ui.field.events.length === 0, [ui.field.value, ui.field.events]);
+  ui.tick('hpc', false);
+  check('an untick of a word that is not there does the same', ui.field.value === 'done,  ops' && ui.field.events.length === 0, [ui.field.value, ui.field.events]);
+}
+{
+  const ui = opened('ops ops done', ['done', 'hpc', 'ops']);
+  ui.tick('ops', false);
+  check('an untick removes every repeat, the server does not deduplicate', ui.field.value === 'done', ui.field.value);
+}
+{
+  const ui = opened('done\u00a0ops\u3000hpc', ['done', 'hpc', 'ops']);
+  check('white space is the server\'s: no-break and ideographic spaces split', ui.ticked().join() === 'done,hpc,ops', ui.ticked());
+}
+{
+  const ui = opened('weird done', ['done', 'hpc', 'ops'], 'radio');
+  check('a single choice shows the first offered word', ui.ticked().join() === 'done', ui.ticked());
+  ui.boxes.find(box => box.value === 'done').checked = false;
+  ui.tick('hpc');
+  check('a single choice replaces the offered word and keeps the typed one', ui.field.value === 'weird, hpc' && ui.ticked().join() === 'hpc', [ui.field.value, ui.ticked()]);
+}
+{
+  const ui = into('', ['a', 'b']);
+  const select = new Fake({tagName: 'SELECT', name: 'tags', value: ''});
+  ui.form.elements[0] = select;
+  const env = load(doc => { doc.all['[data-pop][open]'] = [ui.pop]; });
+  env.fire('toggle', ui.pop);
+  ticker(ui, env.fire)('b');
+  check('a select field keeps its handling', select.value === 'b' && select.events.join() === 'change', [select.value, select.events]);
+}
+
+// Cancel of a pop-over inside a larger form puts back what the pop-over changed (R131-3).
+{
+  const ui = opened('done', ['done', 'hpc', 'ops']);
+  ui.tick('ops');
+  const event = ui.fire('click', ui.cancel);
+  check('Cancel inside a larger form restores the field to what it held when the pop opened', ui.field.value === 'done', ui.field.value);
+  check('Cancel inside a larger form does not reset the form around it', !ui.form.resets, ui.form.resets);
+  check('Cancel inside a larger form stays on the page and closes the pop', event.defaultPrevented && ui.pop.open === false, [event.defaultPrevented, ui.pop.open]);
+  check('the boxes are put back with the field', ui.ticked().join() === 'done', ui.ticked());
+}
+{
+  const ui = opened('done', ['done', 'hpc', 'ops']);
+  const bar = new Fake({is: ['a[data-cancel]'], up: {'a[data-cancel]': null, '[data-pop]': null, form: ui.form}});
+  bar.up['a[data-cancel]'] = bar;
+  ui.form.all['a[data-cancel]'] = [ui.cancel, bar];
+  ui.tick('ops');
+  const event = ui.fire('click', ui.cancel, {isTrusted: false});
+  check('a script click on the pop\'s Cancel goes on to the form\'s own Cancel (the editor\'s :q)', bar.clicked === true && event.defaultPrevented && ui.field.value === 'done, ops' && ui.pop.open === true, [bar.clicked, event.defaultPrevented, ui.field.value, ui.pop.open]);
+}
+
+// Cancel of a pop-over with its own form follows its link unless another form holds a draft (R131-4).
+function own(elsewhereDraft) {
+  const form = new Fake({is: ['form'], draft: false, reset() { this.resets = (this.resets || 0) + 1; }});
+  const pop = new Fake({open: true, is: ['[data-pop]'], all: {'[data-pick]': []}});
+  const cancel = new Fake({is: ['a[data-cancel]'], up: {form, '[data-pop]': pop}});
+  cancel.up['a[data-cancel]'] = cancel;
+  pop.inside = [form, cancel];
+  const other = new Fake({is: ['form'], draft: elsewhereDraft});
+  const main = new Fake({all: {'form, [data-draft]': [form, other]}});
+  const env = load(doc => { doc.one.main = main; });
+  return {form, pop, cancel, ...env};
+}
+{
+  const ui = own(false);
+  const event = ui.fire('click', ui.cancel);
+  check('Cancel of a pop with its own form follows its link when no other form holds a draft', !event.defaultPrevented && !ui.form.resets, [event.defaultPrevented, ui.form.resets]);
+}
+{
+  const ui = own(true);
+  const event = ui.fire('click', ui.cancel);
+  check('Cancel of a pop with its own form stays when another form holds typed text', event.defaultPrevented && ui.form.resets === 1 && ui.pop.open === false, [event.defaultPrevented, ui.form.resets, ui.pop.open]);
+}
+
+// Looking through a list is not a draft: core.js listens on main and must never hear of it (R131-4).
+{
+  const env = load();
+  const search = new Fake({is: ['[data-pick-search]'], up: {'[data-pick]': null}});
+  const typed = env.fire('input', search);
+  const changed = env.fire('change', search);
+  const other = env.fire('input', new Fake({is: ['input']}));
+  check('input and change of the picker search stop before main', typed.stopped && changed.stopped, [typed.stopped, changed.stopped]);
+  check('every other input still reaches main', !other.stopped, other.stopped);
+}
+
+// A toast whose children a script replaced gets its close button back (R131-6).
+{
+  const text = () => new Fake({nodeType: 3, textContent: 'Moved'});
+  class Toast extends Fake {
+    append(...nodes) { this.childNodes.push(...nodes); }
+    replaceChildren(...nodes) { this.childNodes = nodes; }
+    contains(node) { return node === this || this.childNodes.includes(node); }
+  }
+  const toast = new Toast({is: ['[data-toast]'], childNodes: [text()]});
+  toast.up['[data-toast]'] = toast;
+  const env = load(doc => { doc.all['[data-toast]'] = [toast]; });
+  const close = toast.childNodes.find(node => node.tagName === 'BUTTON');
+  check('a toast with text gets a close button', !!close, toast.childNodes.length);
+  toast.replaceChildren(text());
+  env.observers.forEach(observe => observe([{target: toast}]));
+  check('the close button is back after a script replaced the children', toast.childNodes.includes(close), toast.childNodes.length);
+}
+
+if (failures.length) { console.log(failures.join('\n')); process.exit(1); }
+console.log('model ok');
+process.exit(0);
+"####;
+
+#[test]
+#[ignore = "needs Node; the report shows the run"]
+fn ui_js_keeps_its_rules_in_a_model_of_the_dom() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut node = Command::new("node")
+        .arg("-")
+        .env("UI_JS", assets_dir().join("js/ui.js"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    node.stdin
+        .take()
+        .unwrap()
+        .write_all(UI_MODEL.as_bytes())
+        .unwrap();
+    let out = node.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 fn texts(selection: &Selection<'_>) -> Vec<String> {

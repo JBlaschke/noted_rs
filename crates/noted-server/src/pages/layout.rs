@@ -477,6 +477,15 @@ pub fn sidebar(sections: maud::Html) -> maud::Html {
 /// A pop-over: a `<details>` whose summary is the value in compact form and whose panel opens
 /// under it. `open` draws the panel open, for a form that was refused. A panel that holds a
 /// form is `data-protect-open`, so a live refresh leaves it alone.
+///
+/// The helper takes no other hook. A page that needs one (`data-column-menu`) puts it on a
+/// wrapper around the pop-over: `ui.js` finds a pop-over by its own hook and never by its
+/// parent, so a wrapper changes nothing. In the side column of the desktop layout the open panel
+/// is part of its row, not a floating box. A Cancel link in the panel (`a[data-cancel]`): with
+/// the panel's own form it follows its link, unless another form of the page holds typed text,
+/// and then it only puts back the panel's own controls; inside a larger form it puts back only
+/// what the pop-over changed and never resets the form. Esc and a click outside only close:
+/// ticks and typed text stay.
 pub fn pop(summary: Html, panel: Html, open: bool) -> Html {
     let protect = panel.clone().into_string().contains("<form");
     html! {
@@ -521,6 +530,11 @@ pub enum PickKind<'a> {
 /// or for a larger form (see [`PickKind`]). Without a script an `Own` list is a scrolling box
 /// of plain boxes (only the search field, which does nothing then, is hidden); Save and Cancel
 /// are the caller's [`button_row`].
+///
+/// A search typed into the list is no draft: it posts nothing and live refresh goes on. An
+/// `Into` picker reads the form's field when its pop-over opens, splitting at a comma or any
+/// white space as the server does, and a tick or an untick then adds or removes that one word;
+/// the other words stay as they were typed.
 pub fn picker(field: &str, options: &[PickOption<'_>], multi: bool, kind: PickKind<'_>) -> Html {
     let box_type = if multi { "checkbox" } else { "radio" };
     let (name, was, new_field) = match kind {
@@ -550,6 +564,9 @@ pub fn picker(field: &str, options: &[PickOption<'_>], multi: bool, kind: PickKi
 
 /// The toast: one fixed box per page, present from the load and empty when there is nothing to
 /// say. `undo` is the Undo form, if any. A script fills the box, times it and closes it.
+///
+/// A page script may replace all children of the box with a new message: `ui.js` puts the close
+/// button back. A hook of the page (`data-move-message`) goes on a wrapper around the box.
 pub fn toast(text: Html, undo: Option<Html>) -> Html {
     html! {
         div.toast data-toast role="status" aria-live="polite" {
@@ -562,7 +579,8 @@ pub fn toast(text: Html, undo: Option<Html>) -> Html {
 }
 
 /// A row of the side column: the label, the value and, where it can be edited, the pencil
-/// (the caller's pop-over or link, with its accessible name).
+/// (the caller's pop-over or link, with its accessible name). On the desktop layout the pencil's
+/// open panel is drawn in the flow under the row and the edit cell spans the row while it is open.
 pub fn side_row(label: &str, value: Html, edit: Option<Html>) -> Html {
     html! {
         div.side-row {

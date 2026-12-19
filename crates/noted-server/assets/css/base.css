@@ -188,7 +188,14 @@ pre { white-space: pre-wrap; }
   .header-search form { margin: 0; flex-wrap: nowrap; align-items: center; }
   .header-search input { width: 220px; }
   [data-side] { position: sticky; inset-block-start: 0; align-self: start; max-height: calc(100dvh - var(--header-h) - 2 * var(--s5)); overflow: auto; }
-  [data-side] .pop-panel { inset-inline: 0; width: auto; max-width: none; min-width: 0; }
+  [data-side] .pop-panel { position: static; width: auto; min-width: 0; max-width: none; max-height: none; overflow: visible;
+    margin-top: var(--s2); padding: 0; border: 0; background: none; box-shadow: none; }
+  [data-side] .pop[open] { padding: var(--s1) var(--s2) var(--s3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
+  [data-side] .pop[open] > summary { background: transparent; }
+  .side-value:last-child { grid-column: 1 / -1; }
+  .side-edit:has(> .pop[open]) { grid-column: 1 / -1; }
+  .side-edit:has(> .pop[open]) > .pop > summary { display: flex; width: fit-content; margin-inline-start: auto; }
+  .pick .pick-option:not([hidden]) { display: flex; }
   .rows { width: 100%; }
   .rows :is(th, td) { height: 36px; padding-block: 0; padding-inline: var(--s3); }
   .rows thead th { position: sticky; inset-block-start: 0; z-index: 1; background: var(--bg); }
