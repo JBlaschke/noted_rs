@@ -13,6 +13,8 @@ use noted_server::{AppState, ServeConfig, ServerConfig, auth, config::UserEntry,
 use tower::ServiceExt;
 
 const ARCHIVE: &str = "4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78";
+/// What `description()`'s hostile file name becomes after cleaning and percent-encoding.
+const CLEANED: &str = "untrusted%22.html%20X-Injected%3A%20yes";
 const ARCHIVE_POLICY: &str = "sandbox; default-src 'none'; form-action 'none'; img-src data:; font-src data:; media-src data:; style-src 'unsafe-inline' data:";
 
 #[tokio::test]
@@ -168,7 +170,10 @@ async fn archived_fixture_requires_session_and_serves_html_inline() {
         response.headers()[header::CONTENT_LENGTH],
         expected.len().to_string()
     );
-    assert!(!response.headers().contains_key(header::CONTENT_DISPOSITION));
+    assert_eq!(
+        response.headers()[header::CONTENT_DISPOSITION],
+        "inline; filename*=UTF-8''sacctmgr.html"
+    );
     assert_eq!(bytes(response).await, expected);
 }
 
@@ -179,8 +184,18 @@ async fn inline_types_and_download_fallbacks() {
     let app = app(store.clone(), vec![]);
     for (media_type, content_type, inline) in [
         (Some("IMAGE/png"), "IMAGE/png", true),
+        (Some("image/jpeg"), "image/jpeg", true),
+        (Some("image/gif"), "image/gif", true),
+        (Some("image/webp"), "image/webp", true),
         (Some("application/pdf"), "application/pdf", true),
         (Some("text/plain"), "text/plain", true),
+        (Some("text/html"), "text/html", true),
+        (Some("image/svg+xml"), "image/svg+xml", false),
+        (
+            Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            false,
+        ),
         (
             Some("application/x-unknown"),
             "application/x-unknown",
@@ -221,12 +236,28 @@ async fn inline_types_and_download_fallbacks() {
         );
         assert_eq!(response.headers()[header::CONTENT_TYPE], content_type);
         assert!(!response.headers().contains_key("x-injected"));
-        if inline {
-            assert!(!response.headers().contains_key(header::CONTENT_DISPOSITION));
+        let kind = if inline { "inline" } else { "attachment" };
+        if media_type.is_some_and(|t| !t.contains([';', '\n'])) {
+            assert_eq!(
+                response.headers()[header::CONTENT_DISPOSITION],
+                format!("{kind}; filename*=UTF-8''{CLEANED}").as_str(),
+                "{media_type:?}"
+            );
         } else {
+            // No readable description (absent, or damaged so that it does not parse), so no
+            // name: the headers are those of before names were kept.
             assert_eq!(
                 response.headers()[header::CONTENT_DISPOSITION],
                 "attachment"
+            );
+        }
+        for (name, value) in response.headers() {
+            assert!(
+                value
+                    .as_bytes()
+                    .iter()
+                    .all(|b| !matches!(b, b'\r' | b'\n' | b'"') && *b <= 0x7e),
+                "{name}: {value:?}"
             );
         }
         assert_eq!(bytes(response).await, data.as_bytes());
@@ -266,6 +297,14 @@ async fn single_ranges_head_and_empty_blobs() {
         .write(
             &DocPath::blob_meta(&hash),
             &description(hash, 50, "text/plain").to_bytes(),
+            Expect::Absent,
+            "fixture",
+        )
+        .unwrap();
+    store
+        .write(
+            &DocPath::blob_meta(&empty),
+            &description(empty, 0, "application/octet-stream").to_bytes(),
             Expect::Absent,
             "fixture",
         )
@@ -335,8 +374,115 @@ async fn single_ranges_head_and_empty_blobs() {
         assert_eq!(response.headers()[header::CONTENT_LENGTH], "0");
         assert_eq!(
             response.headers()[header::CONTENT_DISPOSITION],
-            "attachment"
+            format!("attachment; filename*=UTF-8''{CLEANED}").as_str()
         );
         assert!(bytes(response).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_blob_without_a_file_name_keeps_the_headers_it_had() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path(), "fixture").unwrap();
+    let shown = store.put_blob(b"plain words").unwrap();
+    let saved = store.put_blob(b"PK\x03\x04").unwrap();
+    for (hash, media_type, size) in [(shown, "text/plain", 11), (saved, "application/zip", 4)] {
+        let mut meta = description(hash, size, media_type);
+        meta.file_name = None;
+        store
+            .write(
+                &DocPath::blob_meta(&hash),
+                &meta.to_bytes(),
+                Expect::Absent,
+                "fixture",
+            )
+            .unwrap();
+    }
+    let app = app(store, vec![]);
+
+    let shown = send(&app, blob_request(Method::GET, shown)).await;
+    assert_eq!(shown.status(), StatusCode::OK);
+    assert_eq!(shown.headers()[header::CONTENT_TYPE], "text/plain");
+    assert!(!shown.headers().contains_key(header::CONTENT_DISPOSITION));
+    let saved = send(&app, blob_request(Method::GET, saved)).await;
+    assert_eq!(saved.status(), StatusCode::OK);
+    assert_eq!(saved.headers()[header::CONTENT_TYPE], "application/zip");
+    assert_eq!(saved.headers()[header::CONTENT_DISPOSITION], "attachment");
+}
+
+fn seal(store: &Store, name: &str, data: &[u8]) -> noted_core::ops::StoredFile {
+    use std::io::Write;
+    let mut writer = store.blob_writer().unwrap();
+    writer.write_all(data).unwrap();
+    noted_core::ops::seal_file(store, writer, name, data).unwrap()
+}
+
+#[tokio::test]
+async fn a_file_is_shown_or_saved_by_its_stored_type_and_not_by_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path(), "fixture").unwrap();
+    let app = app(store.clone(), vec![]);
+    let pdf = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n";
+    let script = b"<html><script>alert(1)</script></html>";
+    let svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>";
+    for (name, data, content_type, disposition) in [
+        (
+            "report \u{2019}26.pdf",
+            &pdf[..],
+            "application/pdf",
+            "inline; filename*=UTF-8''report%20%E2%80%9926.pdf",
+        ),
+        (
+            "fake.pdf",
+            &b"not a pdf at all"[..],
+            "application/octet-stream",
+            "attachment; filename*=UTF-8''fake.pdf",
+        ),
+        (
+            "drawing.svg",
+            &svg[..],
+            "image/svg+xml",
+            "attachment; filename*=UTF-8''drawing.svg",
+        ),
+        (
+            "memo.docx",
+            &b"PK\x03\x04 pretend office document"[..],
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "attachment; filename*=UTF-8''memo.docx",
+        ),
+        (
+            "page.html",
+            &script[..],
+            "text/html",
+            "inline; filename*=UTF-8''page.html",
+        ),
+    ] {
+        let stored = seal(&store, name, data);
+        assert_eq!(stored.media_type, content_type, "{name}");
+        let response = send(&app, blob_request(Method::GET, stored.blob)).await;
+        assert_eq!(response.status(), StatusCode::OK, "{name}");
+        assert_eq!(
+            response.headers()[header::CONTENT_SECURITY_POLICY],
+            ARCHIVE_POLICY,
+            "{name}"
+        );
+        assert_eq!(response.headers()[header::CONTENT_TYPE], content_type);
+        assert_eq!(response.headers()[header::CONTENT_DISPOSITION], disposition);
+        assert_eq!(bytes(response).await, data);
+
+        let part = send(
+            &app,
+            blob_request(Method::GET, stored.blob).header(header::RANGE, "bytes=1-3"),
+        )
+        .await;
+        assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT, "{name}");
+        assert_eq!(
+            part.headers()[header::CONTENT_SECURITY_POLICY],
+            ARCHIVE_POLICY,
+            "{name}"
+        );
+        assert_eq!(part.headers()[header::CONTENT_DISPOSITION], disposition);
+        assert_eq!(part.headers()[header::CONTENT_TYPE], content_type);
+        assert_eq!(bytes(part).await, &data[1..4]);
     }
 }
