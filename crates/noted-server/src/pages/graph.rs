@@ -68,13 +68,7 @@ struct Shown {
     class: &'static str,
 }
 
-fn stage_shown(
-    item: &ItemId,
-    node: Node,
-    stage: &Stage,
-    current: bool,
-    waits: &[&Stage],
-) -> Shown {
+fn stage_shown(item: &ItemId, node: Node, stage: &Stage, current: bool, waits: &[&Stage]) -> Shown {
     let glyph = match stage.status {
         StageStatus::NotStarted => "○",
         StageStatus::InProgress => "◐",

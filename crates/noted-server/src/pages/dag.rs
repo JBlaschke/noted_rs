@@ -28,13 +28,18 @@ pub const OFFSET_X: usize = 2;
 pub const OFFSET_Y: usize = 4;
 
 const CHANNEL: f64 = (COLUMN - NODE_W) as f64;
-// A curve ends this far before the dependent's edge: the arrowhead (9 px) sits on a straight run.
-const STUB: f64 = 10.0;
+// A curve ends this far before the dependent's edge, so that the arrowhead's tip sits on a
+// straight run; five lanes 8 px apart still fit the rest of the channel.
+const STUB: f64 = 4.0;
 const CURVE_END: f64 = CHANNEL - STUB;
-// Five lanes at most; the middle of a curve may lie in a band that keeps its bends round.
 const LANES: usize = 5;
 const LANE_STEP: f64 = 8.0;
-const LANE_BAND: f64 = 19.0;
+// The steep part of a curve stays inside this band of the channel. Nearer the source it would run
+// along the edge of the node under or over it (a curve must keep 2 px from every box); nearer the
+// target the curve would no longer end on a straight run. Up to four lines are 8 px apart in
+// it; five are squeezed to 6.25 px.
+const BAND_START: f64 = 11.0;
+const BAND_END: f64 = 36.0;
 
 /// Top-left corner of the cell at `layer` and `row`.
 pub fn origin(layer: usize, row: usize) -> (usize, usize) {
@@ -43,7 +48,12 @@ pub fn origin(layer: usize, row: usize) -> (usize, usize) {
 
 /// Width and height of the SVG for a layout; `None` when it has no node.
 pub fn size(layout: &Layout) -> Option<(usize, usize)> {
-    let rows = layout.layers.iter().map(Vec::len).max().filter(|n| *n > 0)?;
+    let rows = layout
+        .layers
+        .iter()
+        .map(Vec::len)
+        .max()
+        .filter(|n| *n > 0)?;
     let layers = layout.layers.len();
     Some((
         (layers - 1) * COLUMN + OFFSET_X + NODE_W + OFFSET_X,
@@ -123,17 +133,19 @@ fn routes(layout: &Layout) -> Vec<Route> {
     for &(from, to) in &layout.link_edges {
         add(from, to, &[], true);
     }
+    routes.sort_by_key(|r| (r.dashed, node_key(r.from), node_key(r.to)));
     routes
 }
 
 /// The x of both control points, from the channel's left edge, of the lane `position` of `count`.
 fn lane(position: usize, count: usize) -> f64 {
     let step = if count > 1 {
-        LANE_STEP.min(LANE_BAND / (count - 1) as f64)
+        LANE_STEP.min((BAND_END - BAND_START) / (count - 1) as f64)
     } else {
         0.0
     };
-    let middle = CURVE_END / 2.0 + (position as f64 - (count - 1) as f64 / 2.0) * step;
+    let middle =
+        (BAND_START + BAND_END) / 2.0 + (position as f64 - (count - 1) as f64 / 2.0) * step;
     // The curve's x at t = 1/2 is (x0 + 6 * control + x3) / 8.
     (8.0 * middle - CURVE_END) / 6.0
 }
@@ -144,8 +156,10 @@ fn lane(position: usize, count: usize) -> f64 {
 // the one nearest the source layer.
 fn lanes(routes: &[Route]) -> Vec<Vec<Option<f64>>> {
     type Key = (u8, usize, usize, (u8, usize), (u8, usize), usize);
-    let mut lanes: Vec<Vec<Option<f64>>> =
-        routes.iter().map(|r| vec![None; r.cells.len() - 1]).collect();
+    let mut lanes: Vec<Vec<Option<f64>>> = routes
+        .iter()
+        .map(|r| vec![None; r.cells.len() - 1])
+        .collect();
     let mut channels: BTreeMap<usize, Vec<(Key, usize, usize)>> = BTreeMap::new();
     for (index, route) in routes.iter().enumerate() {
         for (hop, pair) in route.cells.windows(2).enumerate() {
@@ -216,9 +230,9 @@ fn path_data(route: &Route, lanes: &[Option<f64>]) -> String {
     d
 }
 
-/// One path per drawn edge of the layout: the needs in layout order, then the link edges. A
-/// cycle's closing edge (`Edge::broken`) is not drawn, as in v1.2. The same input gives the same
-/// bytes.
+/// One path per drawn edge of the layout: the needs, then the link edges, each by source and
+/// then target, whatever the order of the layout's edge lists. A cycle's closing edge
+/// (`Edge::broken`) is not drawn, as in v1.2. The same input gives the same bytes.
 pub fn paths(layout: &Layout) -> Vec<EdgePath> {
     let routes = routes(layout);
     let lanes = lanes(&routes);
@@ -332,12 +346,7 @@ pub fn svg_marked(layout: &Layout, nodes: &[DagNode<'_>], editable: bool, marker
     for node in nodes {
         by_node.entry(node.node).or_insert(node);
     }
-    let key = |node: Node| {
-        by_node
-            .get(&node)
-            .and_then(|n| n.key)
-            .filter(|_| editable)
-    };
+    let key = |node: Node| by_node.get(&node).and_then(|n| n.key).filter(|_| editable);
     let end = format!("url(#{marker})");
     html! {
         svg width=(width) height=(height) data-dag[editable] {
