@@ -878,3 +878,318 @@ async fn the_stage_text_and_resource_note_pages_have_no_details_column_and_keep_
         assert!(page.select(".editor-field .editor-preview").exists());
     }
 }
+
+// The two checks that need a browser: `editor-glue.js` with a stub editor, and the geometry of the
+// three panes. Both start Node (no npm) with Chromium over the DevTools pipe; set `CHROME_BIN` to use
+// another Chromium than Google Chrome on macOS.
+
+/// The driver: `node driver.mjs ORIGIN MODE PATH`, exit status 0 when every check held.
+const DRIVER: &str = r####"
+import {spawn} from 'node:child_process';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+
+const [origin, mode, path] = process.argv.slice(2);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const failed = [];
+const check = (name, ok, detail = '') => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ' ' + detail}`);
+  if (!ok) failed.push(name);
+};
+const near = (a, b, by = 0.6) => Math.abs(a - b) <= by;
+
+const profile = await mkdtemp(join(tmpdir(), 'noted-editor-'));
+const chrome = spawn(process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
+  '--headless', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--disable-background-networking',
+  '--no-first-run', '--disable-component-update', '--disable-sync', '--no-proxy-server', '--hide-scrollbars',
+  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost', 'about:blank',
+], {stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe']});
+const closed = new Promise(resolve => chrome.once('close', resolve));
+const pending = new Map();
+const listeners = [];
+let serial = 0, buffer = '';
+chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
+  const parts = (buffer + chunk).split('\0');
+  buffer = parts.pop();
+  for (const part of parts) {
+    const packet = JSON.parse(part);
+    pending.get(packet.id)?.(packet);
+    for (const listener of listeners) listener(packet);
+  }
+});
+const call = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+  const id = ++serial;
+  const timer = setTimeout(() => reject(Error(`timeout: ${method}`)), 20000);
+  pending.set(id, packet => {
+    clearTimeout(timer);
+    pending.delete(id);
+    if (packet.error) reject(Error(JSON.stringify(packet.error))); else resolve(packet.result);
+  });
+  chrome.stdio[3].write(JSON.stringify({id, method, params, sessionId}) + '\0');
+});
+
+try {
+  const {targetId} = await call('Target.createTarget', {url: 'about:blank'});
+  const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true});
+  const send = (method, params) => call(method, params, sessionId);
+  await send('Page.enable');
+  await send('Runtime.enable');
+  const js = async expression => {
+    const {result, exceptionDetails} = await send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
+    if (exceptionDetails) throw Error(exceptionDetails.exception?.description || exceptionDetails.text);
+    return result.value;
+  };
+  const until = async (expression, what) => {
+    for (let i = 0; i < 100; i++) {
+      if (await js(expression)) return;
+      await sleep(100);
+    }
+    throw Error('timed out waiting for ' + what);
+  };
+  const go = async url => {
+    let done;
+    const loaded = new Promise(resolve => { done = resolve; });
+    const listener = packet => { if (packet.method === 'Page.loadEventFired') done(); };
+    listeners.push(listener);
+    await send('Page.navigate', {url});
+    await Promise.race([loaded, sleep(15000)]);
+    listeners.splice(listeners.indexOf(listener), 1);
+  };
+  const view = async (width, height) => {
+    await send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
+    await send('Emulation.setEmulatedMedia', {features: [{name: 'pointer', value: 'fine'}]});
+  };
+  await go(origin + '/login');
+  await js(`fetch('/login', {method: 'POST', redirect: 'manual', headers: {'content-type': 'application/x-www-form-urlencoded'},
+    body: 'name=browser&password=fake-test-password'}).then(r => r.type)`);
+
+  if (mode === 'keys') {
+    await send('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
+      const stub = {mounts: [], mount(text, opts) {
+        const host = document.createElement('div');
+        host.attachShadow({mode: 'open'});
+        text.after(host);
+        const mount = {text, opts, vim: opts.vim, setVim(on) { mount.vim = on; }, destroy() { host.remove(); }, focus() {}};
+        stub.mounts.push(mount);
+        return mount;
+      }};
+      window.__stub = stub;
+      Object.defineProperty(window, 'NotedEditor', {get: () => stub, set: () => {}, configurable: true});
+    })()`});
+    await view(1280, 800);
+    await go(origin + path);
+    await until(`window.__stub.mounts.length === 1`, 'the stub editor to be mounted');
+    await js(`(() => {
+      window.__log = {submits: [], left: 0};
+      const form = document.querySelector('form[data-draft]');
+      form.addEventListener('submit', e => {
+        e.preventDefault();
+        window.__log.submits.push({by: e.submitter && e.submitter.textContent, title: form.elements.title.value});
+      });
+      document.querySelector('a[data-cancel]').addEventListener('click', e => { e.preventDefault(); window.__log.left++; });
+      window.__set = (name, value) => {
+        const field = form.elements[name];
+        field.value = value;
+        field.dispatchEvent(new Event('input', {bubbles: true}));
+      };
+      window.__first = Object.fromEntries(['title', 'tags', 'body'].map(name => [name, form.elements[name].value]));
+    })()`);
+    const log = () => js('JSON.stringify(window.__log)').then(JSON.parse);
+    const quit = force => js(`window.__stub.mounts[0].opts.onQuit(${force})`);
+    check('the editor is mounted once with the options of the page', await js(
+      `window.__stub.mounts[0].opts.vim === true && typeof window.__stub.mounts[0].opts.onSave === 'function'`));
+
+    await js(`window.__stub.mounts[0].opts.onSave()`);
+    let state = await log();
+    check(':w submits the form through its Save button', state.submits.length === 1 && state.submits[0].by === 'Save',
+      JSON.stringify(state));
+    await js(`window.__set('title', 'Changed')`);
+    await js(`window.__stub.mounts[0].opts.onSave()`);
+    state = await log();
+    check(':w saves the whole form: the typed title goes with the text', state.submits.length === 2 && state.submits[1].title === 'Changed',
+      JSON.stringify(state));
+
+    check(':q refuses while a detail is changed', (await quit(false)) === false && (await log()).left === 0);
+    await js(`window.__set('title', window.__first.title)`);
+    check(':q leaves when the whole form is clean', (await quit(false)) !== false && (await log()).left === 1);
+    for (const name of ['tags', 'body']) {
+      await js(`window.__set(${JSON.stringify(name)}, window.__first[${JSON.stringify(name)}] + ' more')`);
+      const before = (await log()).left;
+      check(`:q refuses while ${name} is changed`, (await quit(false)) === false && (await log()).left === before);
+      await js(`window.__set(${JSON.stringify(name)}, window.__first[${JSON.stringify(name)}])`);
+    }
+    await js(`(() => {
+      const search = document.querySelector('[data-pick-search]');
+      search.value = 'zz';
+      search.dispatchEvent(new Event('input', {bubbles: true}));
+      for (const box of document.querySelectorAll('[data-pick=tags] input[type=checkbox]')) box.click();
+    })()`);
+    const before = (await log()).left;
+    await js(`window.__set('tags', window.__first.tags)`);
+    check(':q ignores what the pickers hold that no field posts', (await quit(false)) !== false && (await log()).left === before + 1);
+    await js(`window.__set('title', 'Changed again')`);
+    const kept = (await log()).left;
+    await quit(true);
+    check(':q! leaves with a changed form', (await log()).left === kept + 1);
+
+    for (const [width, tabs] of [[1280, false], [600, true]]) {
+      await view(width, 800);
+      await go(origin + path);
+      await until(`window.__stub.mounts.length === 1`, 'the stub editor to be mounted');
+      const seen = await js(`(() => {
+        const group = document.querySelector('[role=group][aria-label="Editor pane"]');
+        const buttons = group ? [...group.querySelectorAll('button')].map(b => b.textContent) : [];
+        const all = [...document.querySelectorAll('[aria-pressed]')].map(b => b.textContent);
+        return {shown: !!group && !group.hidden && group.offsetParent !== null, buttons, all};
+      })()`);
+      check(`at ${width} px the tabs are ${tabs ? 'Write and Read' : 'not shown'}`,
+        seen.shown === tabs && seen.buttons.join() === 'Write,Read', JSON.stringify(seen));
+      check(`at ${width} px the switch is "Preview", and no tab is`,
+        seen.all.includes('Preview') && !seen.buttons.includes('Preview'), JSON.stringify(seen));
+      if (tabs) {
+        await js(`[...document.querySelectorAll('[role=group][aria-label="Editor pane"] button')].find(b => b.textContent === 'Read').click()`);
+        const read = await js(`({text: document.querySelector('textarea[data-editor]').closest('label').hidden,
+          preview: document.querySelector('[data-editor-preview]').hidden})`);
+        check('Read shows the preview and hides the text', read.text === true && read.preview === false, JSON.stringify(read));
+      }
+    }
+  } else if (mode === 'measure') {
+    for (const rich of [true, false]) {
+      for (const [width, height] of [[1280, 800], [1920, 1000]]) {
+        await view(width, height);
+        await go(origin + '/login');
+        await js(`localStorage.setItem('noted.editor.rich', '${rich ? 'on' : 'off'}'); localStorage.setItem('noted.editor.preview', 'on')`);
+        await go(origin + path);
+        await until(`document.querySelector('[data-editor-preview]')?.textContent.trim().length > 0`, 'the preview');
+        if (rich) await until(`!!document.querySelector('textarea[data-editor]').nextElementSibling?.shadowRoot?.querySelector('.cm-line')`, 'the editor');
+        await sleep(400);
+        const m = await js(`(() => {
+          const r = el => { const b = el.getBoundingClientRect(); return {top: b.top, height: b.height, bottom: b.bottom, right: b.right, width: b.width}; };
+          const ta = document.querySelector('textarea[data-editor]');
+          const root = ta.nextElementSibling?.shadowRoot;
+          const region = document.querySelector('[data-editor-preview]');
+          const line = root?.querySelector('.cm-line');
+          const text = rich_ => rich_ ? {font: getComputedStyle(line).fontSize, left: getComputedStyle(line).paddingLeft,
+            top: getComputedStyle(root.querySelector('.cm-content')).paddingTop} :
+            {font: getComputedStyle(ta).fontSize, left: getComputedStyle(ta).paddingLeft, top: getComputedStyle(ta).paddingTop};
+          const label = ta.closest('label');
+          const scroller = root?.querySelector('.cm-scroller') ?? ta;
+          scroller.scrollTop = (scroller.scrollHeight - scroller.clientHeight) / 2;
+          const fraction = el => el.scrollTop / (el.scrollHeight - el.clientHeight);
+          return {
+            text: r(label), preview: r(region.parentElement), details: r(document.querySelector('[role=group][aria-label=Details]')),
+            cancel: r(document.querySelector('a[data-cancel]')), grid: r(document.querySelector('.editor-grid')),
+            heads: [...document.querySelectorAll('.editor-head')].filter(h => h.offsetParent).map(h => r(h).height),
+            side: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--side')),
+            textMetrics: text(${rich}), region: {font: getComputedStyle(region).fontSize, left: getComputedStyle(region).paddingLeft, top: getComputedStyle(region).paddingTop},
+            page: [document.documentElement.scrollHeight, innerHeight, document.querySelector('main').scrollHeight, document.querySelector('main').clientHeight],
+            scrollerFraction: fraction(scroller),
+            area: r(${rich} ? root.querySelector('.cm-editor') : ta),
+          };
+        })()`);
+        await sleep(300);
+        const follow = await js(`(() => {
+          const ta = document.querySelector('textarea[data-editor]');
+          const scroller = ta.nextElementSibling?.shadowRoot?.querySelector('.cm-scroller') ?? ta;
+          const region = document.querySelector('[data-editor-preview]');
+          return [scroller.scrollTop / (scroller.scrollHeight - scroller.clientHeight), region.scrollTop / (region.scrollHeight - region.clientHeight)];
+        })()`);
+        const tag = `${rich ? 'editor' : 'textarea'} at ${width} px`;
+        console.log(tag, JSON.stringify(m));
+        check(`${tag}: text pane, preview pane and details start at the same top`, near(m.text.top, m.preview.top) && near(m.text.top, m.details.top),
+          [m.text.top, m.preview.top, m.details.top].join());
+        check(`${tag}: and have the same height`, near(m.text.height, m.preview.height) && near(m.text.height, m.details.height),
+          [m.text.height, m.preview.height, m.details.height].join());
+        check(`${tag}: the headers are 36 px`, m.heads.length === 3 && m.heads.every(h => near(h, 37, 1.1) || near(h, 36, 0.6)), m.heads.join());
+        check(`${tag}: text and preview have the same font size and padding`,
+          m.textMetrics.font === m.region.font && m.textMetrics.left === m.region.left && m.textMetrics.top === m.region.top &&
+          m.region.left === '16px', JSON.stringify([m.textMetrics, m.region]));
+        check(`${tag}: the editor fills its pane below the header`, near(m.area.top, m.text.top + 37, 1.6) && near(m.area.bottom, m.text.bottom, 2.1),
+          JSON.stringify([m.area, m.text]));
+        check(`${tag}: the details column is as wide as --side and ends at the bar's right edge`,
+          near(m.details.width, m.side) && near(m.details.right, m.cancel.right) && near(m.details.right, m.grid.right), JSON.stringify([m.details, m.side, m.cancel, m.grid]));
+        check(`${tag}: the window and the page do not scroll`, m.page[0] <= m.page[1] && m.page[2] <= m.page[3], m.page.join());
+        check(`${tag}: the preview follows the text by fraction`, Math.abs(follow[0] - follow[1]) < 0.03 && follow[0] > 0.3, follow.join());
+      }
+    }
+  }
+} finally {
+  chrome.kill();
+  await closed;
+  await rm(profile, {recursive: true, force: true, maxRetries: 8, retryDelay: 100});
+}
+if (failed.length) { console.log('failed:', failed.join('; ')); process.exit(1); }
+"####;
+
+/// Serves a copy of `store-v12` with one long note, and runs the driver against `path` in `mode`.
+async fn run_driver(mode: &'static str, path: impl FnOnce(&ItemId) -> String) {
+    let dir = tempfile::tempdir().unwrap();
+    by_fixture::copy(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/store-v12"),
+        dir.path(),
+    );
+    let store = noted_core::Store::open(dir.path()).unwrap();
+    let body: String = (1..=120)
+        .map(|n| format!("Line {n} of the long body with **bold**, `code` and a [link](https://example.org).\n\n"))
+        .collect();
+    let new = ops::NewItem {
+        title: "A long note".into(),
+        kind: Kind::Note,
+        body: format!("## Section\n\n{body}"),
+        ..Default::default()
+    };
+    let id = ops::create_item(
+        &store,
+        &Index::build(&store).unwrap(),
+        new,
+        "fixture-device",
+    )
+    .unwrap()
+    .0;
+    let server = noted_server::start(noted_server::ServeConfig {
+        store,
+        bind: "127.0.0.1:0".into(),
+        config: noted_server::ServerConfig {
+            users: vec![noted_server::config::UserEntry {
+                name: "browser".into(),
+                password_hash: noted_server::auth::hash_password("fake-test-password").unwrap(),
+            }],
+            ..noted_server::ServerConfig::default()
+        },
+        allow_hosts: vec![],
+        open_browser: false,
+    })
+    .await
+    .unwrap();
+    let origin = server.url().trim_end_matches('/').to_owned();
+    let script = tempfile::tempdir().unwrap();
+    std::fs::write(script.path().join("driver.mjs"), DRIVER).unwrap();
+    let (driver, path) = (script.path().join("driver.mjs"), path(&id));
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("node")
+            .arg(driver)
+            .args([&origin, mode, &path])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    server.shutdown().await.unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    println!("{text}{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("ok  "), "no check ran: {text}");
+}
+
+#[tokio::test]
+#[ignore = "requires Node and a Chromium (CHROME_BIN, or Google Chrome on macOS); no npm"]
+async fn the_editor_glue_saves_and_quits_by_the_whole_form_with_a_stub_editor() {
+    run_driver("keys", |id| format!("/items/{id}/edit")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Node and a Chromium (CHROME_BIN, or Google Chrome on macOS); no npm"]
+async fn the_panes_of_the_editor_page_have_one_top_one_height_one_font_and_one_padding() {
+    run_driver("measure", |id| format!("/items/{id}/edit")).await;
+}
