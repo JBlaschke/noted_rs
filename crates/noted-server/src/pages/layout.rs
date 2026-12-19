@@ -455,7 +455,10 @@ pub struct EditorField<'a> {
     pub item: Option<&'a ItemId>,
     pub rows: u32,
 }
-/// Renders an editor field.
+/// Renders an editor field: the label (the header of the text pane) with its textarea and, with
+/// a preview, a pane of its own with the header "Preview" around the empty preview region. The
+/// pane and the region are `hidden` until a script shows them, and the header never shows
+/// under 900 px, where the script's "Write" and "Read" tabs choose between the two.
 pub fn editor_field(field: &EditorField<'_>) -> maud::Html {
     let preview = field.preview.then(|| {
         field
@@ -463,10 +466,15 @@ pub fn editor_field(field: &EditorField<'_>) -> maud::Html {
             .map_or_else(|| "/preview".into(), |id| format!("/preview?item={id}"))
     });
     html! { div.editor-field {
-        label { (field.label) textarea name=(field.name) rows=(field.rows) data-editor data-preview=[preview] {
+        label { span.editor-head { (field.label) } textarea name=(field.name) rows=(field.rows) data-editor data-preview=[preview] {
             "\n" (field.value)
         } }
-        @if field.preview { div.markdown data-editor-preview hidden {} }
+        @if field.preview {
+            div.editor-preview hidden {
+                p.editor-head hidden { "Preview" }
+                div.markdown data-editor-preview hidden {}
+            }
+        }
     } }
 }
 /// Wraps sections in the item sidebar.
