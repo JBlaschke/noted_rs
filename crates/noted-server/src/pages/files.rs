@@ -392,3 +392,239 @@ async fn attach(
         Err(error) => Ok(Err(Refusal::Other(error.to_string()))),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Router,
+        body::{Body, Bytes},
+        extract::DefaultBodyLimit,
+        http::{Request, header},
+        routing::post,
+    };
+    use futures_util::StreamExt;
+    use noted_core::Store;
+    use std::collections::BTreeSet;
+    use std::convert::Infallible;
+    use std::path::Path as FsPath;
+    use std::time::Duration;
+    use tower::ServiceExt;
+
+    const ITEM: &str = "01M8RQKRF80000000000000001";
+    const BOUNDARY: &str = "fake-boundary-unit";
+
+    #[test]
+    fn sizes_are_in_powers_of_1000() {
+        for (bytes, text) in [
+            (0, "0 bytes"),
+            (1, "1 byte"),
+            (999, "999 bytes"),
+            (1000, "1.0 kB"),
+            (2_400, "2.4 kB"),
+            (9_940, "9.9 kB"),
+            (9_950, "10 kB"),
+            (812_000, "812 kB"),
+            (999_499, "999 kB"),
+            (999_500, "1.0 MB"),
+            (2_400_000, "2.4 MB"),
+            (64 * 1024 * 1024, "67 MB"),
+            (5_000_000_000, "5.0 GB"),
+        ] {
+            assert_eq!(size_text(bytes), text, "{bytes}");
+        }
+    }
+
+    #[test]
+    fn a_stored_type_has_a_word_or_is_shown_as_it_is() {
+        assert_eq!(type_word("application/pdf"), "PDF");
+        assert_eq!(type_word("Application/PDF"), "PDF");
+        assert_eq!(type_word("text/plain"), "Text");
+        assert_eq!(
+            type_word("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            "Document"
+        );
+        assert_eq!(type_word("application/octet-stream"), "File");
+        assert_eq!(
+            type_word("application/x-fake-type"),
+            "application/x-fake-type"
+        );
+    }
+
+    fn copy(src: &FsPath, dst: &FsPath) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let target = dst.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    fn paths(root: &FsPath) -> BTreeSet<String> {
+        fn walk(dir: &FsPath, root: &FsPath, out: &mut BTreeSet<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                if rel == ".noted" {
+                    continue;
+                }
+                if path.is_dir() {
+                    walk(&path, root, out);
+                } else {
+                    out.insert(rel);
+                }
+            }
+        }
+        let mut out = BTreeSet::new();
+        walk(root, root, &mut out);
+        out
+    }
+
+    fn part(name: &str, value: &str) -> Bytes {
+        Bytes::from(format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        ))
+    }
+
+    /// The handler with a deadline that a test can wait for.
+    async fn short(
+        State(state): State<AppState>,
+        user: SignedIn,
+        Path(raw): Path<String>,
+        form: CsrfMultipart,
+    ) -> Result<Response, PageError> {
+        attach_with(
+            state,
+            user,
+            raw,
+            form,
+            tokio::time::sleep(Duration::from_millis(400)),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_body_that_stops_arriving_times_out_and_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        copy(
+            &FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/store-v12"),
+            dir.path(),
+        );
+        let state = AppState::new(&crate::ServeConfig {
+            store: Store::open(dir.path()).unwrap(),
+            bind: "127.0.0.1:0".into(),
+            config: Default::default(),
+            allow_hosts: vec![],
+            open_browser: false,
+        })
+        .unwrap();
+        let app = crate::router(state.clone());
+        let get = |path: &str, cookie: Option<&str>| {
+            let mut request = Request::get(path).header("host", "localhost");
+            if let Some(cookie) = cookie {
+                request = request.header(header::COOKIE, cookie);
+            }
+            request.body(Body::empty()).unwrap()
+        };
+        let listing = app.clone().oneshot(get("/items", None)).await.unwrap();
+        let cookie = listing.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let page = app
+            .clone()
+            .oneshot(get(&format!("/items/{ITEM}"), Some(&cookie)))
+            .await
+            .unwrap();
+        let page = axum::body::to_bytes(page.into_body(), 1 << 22)
+            .await
+            .unwrap();
+        let doc = dom_query::Document::from(std::str::from_utf8(&page).unwrap());
+        let form = doc.select("form[data-upload]");
+        let value = |name: &str| {
+            form.select(&format!("input[name={name}]"))
+                .attr("value")
+                .unwrap()
+                .to_string()
+        };
+        let (csrf, hash) = (value("csrf"), value("hash"));
+        let before = paths(dir.path());
+
+        let mut head = Vec::new();
+        for (name, value) in [
+            ("csrf", &csrf),
+            ("hash", &hash),
+            ("title", &"Stalled".to_owned()),
+        ] {
+            head.extend_from_slice(&part(name, value));
+        }
+        head.extend_from_slice(
+            format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"stalled.bin\"\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        head.extend_from_slice(&[b's'; 64 * 1024]);
+        let body = Body::from_stream(
+            futures_util::stream::iter([Ok::<_, Infallible>(Bytes::from(head))])
+                .chain(futures_util::stream::pending()),
+        );
+        let route = Router::new()
+            .route("/up/{id}", post(short))
+            .layer(DefaultBodyLimit::max(
+                (limits::MAX_BLOB_BYTES + limits::MAX_FORM_BYTES) as usize,
+            ))
+            .with_state(state.clone());
+        let request = Request::post(format!("/up/{ITEM}"))
+            .header("host", "localhost")
+            .header(header::COOKIE, &cookie)
+            .header("origin", "http://localhost")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={BOUNDARY}"),
+            )
+            .body(body)
+            .unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(20), route.oneshot(request))
+            .await
+            .expect("the deadline ended the request")
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        let text = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(&text[..], b"the upload took too long");
+
+        for _ in 0..100 {
+            if paths(dir.path()) == before {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            paths(dir.path()),
+            before,
+            "nothing was left, not even a temporary file"
+        );
+        let slots: Vec<_> = (0..limits::MAX_BLOB_UPLOADS)
+            .map(|_| {
+                state
+                    .upload_slot()
+                    .expect("the slot of the timed out upload is free")
+            })
+            .collect();
+        assert_eq!(slots.len(), limits::MAX_BLOB_UPLOADS);
+        assert!(state.upload_slot().is_err());
+    }
+}
