@@ -93,7 +93,34 @@ pub struct LabelsForm {
     pub hash: String,
     pub add: Vec<String>,
     pub remove: Vec<String>,
+    /// The ticked boxes of the picker; read with `was` and `new` (v1.3).
+    pub label: Vec<String>,
+    /// The labels that were ticked when the page was drawn.
+    pub was: Vec<String>,
+    /// One more label to add, or empty.
+    pub new: String,
     pub next: String,
+}
+
+impl LabelsForm {
+    /// The names to add and to remove: the v1.2 fields, then what the picker changed.
+    fn changes(&self) -> Result<(Vec<String>, Vec<String>), OpError> {
+        let mut add = self.add.clone();
+        let mut remove = self.remove.clone();
+        add.extend(self.label.iter().filter(|l| !self.was.contains(l)).cloned());
+        remove.extend(self.was.iter().filter(|w| !self.label.contains(w)).cloned());
+        if !self.new.is_empty() {
+            add.push(self.new.clone());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        add.retain(|name| seen.insert(name.clone()));
+        let mut seen = std::collections::BTreeSet::new();
+        remove.retain(|name| seen.insert(name.clone()));
+        if let Some(both) = add.iter().find(|name| remove.contains(name)) {
+            return Err(invalid(format!("{both} cannot be added and removed together")));
+        }
+        Ok((add, remove))
+    }
 }
 
 fn invalid(message: impl ToString) -> OpError {
@@ -423,8 +450,10 @@ pub async fn set_labels(
     }
     let (f, result) = state
         .blocking(move |s, _| {
-            let result = version(&f.hash)
-                .and_then(|h| ops::set_labels(s, &id, &f.add, &f.remove, Expect::Hash(h), &actor));
+            let result = version(&f.hash).and_then(|h| {
+                let (add, remove) = f.changes()?;
+                ops::set_labels(s, &id, &add, &remove, Expect::Hash(h), &actor)
+            });
             (f, result)
         })
         .await;
@@ -432,37 +461,17 @@ pub async fn set_labels(
         Ok(_) => Ok(Redirect::to(&next).into_response()),
         Err(e) => {
             let (status, reason) = rejection(e)?;
-            let form = || {
-                html! {form.label-editor method="post" action={"/items/" (id) "/labels"} data-draft data-unsaved {
-                    p.errors role="alert" {(reason)} (hidden(&user,&f.hash)) input type="hidden" name="next" value=(&next);
-                    @for (key,values) in [("add",&f.add),("remove",&f.remove)] { @for v in values {label {(key) input name=(key) value=(v);}} }
-                    button.btn {"Save labels"}
-                }}
-            };
-            match item::render_item(
-                state.clone(),
-                user.clone(),
-                id,
-                Default::default(),
+            let draft = item::Draft {
                 status,
-                Some(form()),
-            )
-            .await
-            {
-                Err(PageError::NotFound) if status == StatusCode::CONFLICT => {
-                    let content = html! {
-                        p { "Item " code { (id) } " no longer exists." }
-                        (form())
-                        a href="/tree" { "Back to tree" }
-                    };
-                    Ok((
-                        status,
-                        page(&state, &user, "Item no longer exists", content),
-                    )
-                        .into_response())
-                }
-                result => result,
-            }
+                reason,
+                hash: Some(f.hash.clone()),
+                typed: item::Typed::Labels {
+                    label: f.label.clone(),
+                    was: f.was.clone(),
+                    new: f.new.clone(),
+                },
+            };
+            item::render_item(state, user, id, Default::default(), status, Some(draft)).await
         }
     }
 }
