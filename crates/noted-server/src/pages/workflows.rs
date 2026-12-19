@@ -134,17 +134,64 @@ fn unique(wanted: String, used: &HashSet<String>) -> String {
     key
 }
 
-/// The first line of a description, cut to what a summary can hold.
+/// A line of Markdown as the words it shows: no heading, quote or list mark, no emphasis or code
+/// marks, a link as its text, an escaped mark as itself. Only what a one-line summary needs.
+fn plain_line(line: &str) -> String {
+    let mut rest = line.trim_start();
+    rest = rest.trim_start_matches('#').trim_start();
+    while let Some(quoted) = rest.strip_prefix('>') {
+        rest = quoted.trim_start();
+    }
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    let numbered = rest[digits..]
+        .strip_prefix(['.', ')'])
+        .filter(|after| digits > 0 && after.starts_with(' '));
+    let bulleted = rest
+        .strip_prefix(['-', '*', '+'])
+        .filter(|after| after.starts_with(' '));
+    if let Some(after) = numbered.or(bulleted) {
+        rest = after.trim_start();
+    }
+    let chars: Vec<char> = rest.chars().collect();
+    let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\\' if i + 1 < chars.len() && chars[i + 1].is_ascii_punctuation() => {
+                out.push(chars[i + 1]);
+                i += 1;
+            }
+            '*' | '`' | '[' => {}
+            '!' if chars.get(i + 1) == Some(&'[') => {}
+            '_' if !(i > 0 && word(chars.get(i - 1)) && word(chars.get(i + 1))) => {}
+            ']' if chars.get(i + 1) == Some(&'(') => {
+                match chars[i + 2..].iter().position(|&c| c == ')') {
+                    Some(end) => i += end + 2,
+                    None => out.push(c),
+                }
+            }
+            ']' => {}
+            _ => out.push(c),
+        }
+        i += 1;
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The first line of a description that shows a word, as plain text cut to what a summary can
+/// hold.
 fn excerpt(text: &str) -> String {
     let line = text
         .lines()
-        .map(str::trim)
+        .map(plain_line)
         .find(|l| !l.is_empty())
-        .unwrap_or("");
+        .unwrap_or_default();
     if line.chars().count() > 80 {
         line.chars().take(79).chain(['…']).collect()
     } else {
-        line.to_owned()
+        line
     }
 }
 
@@ -1312,4 +1359,40 @@ pub async fn edit_stages(
         let layout = Layout {editor: current.is_some(), user: Some(&user), title: &slug, tab: Some(Tab::Workflows), store: dashboard};
         Ok((status, layout::page(&layout, content)).into_response())
     }).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{excerpt, plain_line};
+
+    #[test]
+    fn marks_go_and_words_stay() {
+        for (line, shown) in [
+            ("**bold** and _em_ and ~~gone~~", "bold and em and ~~gone~~"),
+            ("snake_case and _a_", "snake_case and a"),
+            ("![alt text](pic.png) after", "alt text after"),
+            ("[open link](https://x.test/a_b) now", "open link now"),
+            ("[no end](https://x.test", "no end](https://x.test"),
+            ("2) second", "second"),
+            ("2024. a year", "a year"),
+            ("3.5 stars", "3.5 stars"),
+            ("*", ""),
+            ("-dash stays", "-dash stays"),
+            ("  ###  Title ##", "Title ##"),
+            ("a `b  c` d", "a b c d"),
+            ("\\_not em\\_ and \\x", "_not em_ and \\x"),
+            ("ünïcode *wörds* ✓", "ünïcode wörds ✓"),
+        ] {
+            assert_eq!(plain_line(line), shown, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_excerpt_is_the_first_line_that_shows_a_word_cut_at_eighty() {
+        assert_eq!(excerpt("\n\n***\n\nfirst *line*\nsecond"), "first line");
+        assert_eq!(excerpt(""), "");
+        assert_eq!(excerpt(&"é".repeat(81)).chars().count(), 80);
+        assert_eq!(excerpt(&"é".repeat(80)).chars().count(), 80);
+        assert!(!excerpt(&"é".repeat(80)).ends_with('…'));
+    }
 }

@@ -1457,6 +1457,99 @@ async fn many_rows_with_one_key_are_refused_by_save_and_preview_alike() {
     assert_eq!(store_snapshot(&b), before);
 }
 
+// R139-4: the summary of a closed description is the words of its first line, not the marks of
+// its Markdown.
+#[tokio::test]
+async fn a_closed_description_shows_the_words_of_its_first_line_not_the_marks() {
+    let b = Browser::new().await;
+    let texts = [
+        "*okta-requests* and `code`",
+        "# Heading\n\nlater **words**",
+        "[the desk](https://example.test/x) opens it",
+        "\n  \n- first item\n- second",
+        "1. first step",
+        "> quoted line",
+        "keeps snake_case_names and \\*escaped\\* stars",
+        "",
+        &"word ".repeat(40),
+    ];
+    let stages = texts
+        .iter()
+        .enumerate()
+        .map(|(i, text)| stage_def(None, &format!("Stage {i}"), &[], text))
+        .collect();
+    seed(&b, "marks", stages);
+    let page = b.get("/workflows/marks").await;
+    let summaries: Vec<String> = page
+        .select("details.stage-description > summary span.page-muted")
+        .iter()
+        .map(|span| span.text().to_string())
+        .collect();
+    let long = format!(
+        "{}…",
+        "word ".repeat(40).chars().take(79).collect::<String>()
+    );
+    // The last summary is the blank add row's.
+    assert_eq!(
+        summaries,
+        [
+            "okta-requests and code",
+            "Heading",
+            "the desk opens it",
+            "first item",
+            "first step",
+            "quoted line",
+            "keeps snake_case_names and *escaped* stars",
+            "",
+            long.as_str(),
+            "",
+        ]
+    );
+}
+
+// R139-3: the text and its preview are side by side wherever the card is wide enough for two
+// halves (editor.css does that from 900 px, and the 1920 px block again); only the 9 of 20
+// column of 1280 to 1919 px stacks them.
+#[test]
+fn only_the_narrow_stage_column_stacks_the_text_and_its_preview() {
+    let css = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/css/workflows.css"
+    ))
+    .unwrap();
+    let mut depth = 0_usize;
+    let mut block = String::new();
+    let mut rules = Vec::new();
+    for line in css.lines() {
+        let line = line.trim();
+        if depth == 0 && line.starts_with("@media") {
+            block = line.to_owned();
+        }
+        if line.contains("[data-editor-preview]") && line.contains("grid-template-columns") {
+            let columns = line.split("grid-template-columns:").nth(1).unwrap_or("");
+            rules.push((block.clone(), columns.trim().to_owned()));
+        }
+        depth += line.matches('{').count();
+        depth = depth.saturating_sub(line.matches('}').count());
+        if depth == 0 {
+            block.clear();
+        }
+    }
+    assert_eq!(
+        rules,
+        [
+            (
+                "@media (min-width: 1280px) {".to_owned(),
+                "minmax(0, 1fr); }".to_owned()
+            ),
+            (
+                "@media (min-width: 1920px) {".to_owned(),
+                "repeat(2, minmax(0, 1fr)); }".to_owned()
+            ),
+        ]
+    );
+}
+
 fn preview_form(page: &Document, slug: &str) -> Form {
     let mut form = draft_form(page);
     form.action = format!("/workflows/{slug}/preview");
@@ -1815,7 +1908,9 @@ function card(stage, others) {
 }
 
 // A fresh page, with dag.js loaded in it (and editor-glue.js when `glue` is set).
-async function load({glue = false} = {}) {
+// `room` is the width of the drawing's column, `tall` its height (0: not known) and `wide` whether
+// the page is the two-column one (1280 px and more).
+async function load({glue = false, room = 600, tall = 0, wide = true} = {}) {
   doc.body.replaceChildren();
   doc.head.replaceChildren();
   doc.listeners = {};
@@ -1862,12 +1957,12 @@ async function load({glue = false} = {}) {
     setTimeout: (fn, delay) => { timers.push({id: ++ids, fn, delay}); return ids; },
     clearTimeout: id => { const at = timers.findIndex(t => t.id === id); if (at >= 0) timers.splice(at, 1); },
     getComputedStyle: () => ({paddingLeft: '0px', paddingRight: '0px'}),
-    matchMedia: () => ({matches: true, addEventListener() {}}),
+    matchMedia: () => ({matches: wide, addEventListener() {}}),
     localStorage: {getItem: () => null, setItem() {}}, performance: {getEntriesByType: () => []},
     HTMLSelectElement: Select, HTMLTextAreaElement: TextArea, HTMLInputElement: Input, HTMLElement: El,
     queueMicrotask, CSSStyleSheet: class { replaceSync() {} },
   };
-  form.clientWidth = 1000; drawing.clientWidth = 600;
+  form.clientWidth = Math.max(1000, room); drawing.clientWidth = room; drawing.clientHeight = tall;
   doc.head.append = function (...kids) { El.prototype.append.apply(this, kids); for (const k of kids) if (k.localName === 'script') queueMicrotask(() => k.onload?.()); };
   const run = source => new Function(...Object.keys(common), source)(...Object.values(common));
   run(dagSource);
@@ -1920,6 +2015,33 @@ const state = env => env.form.all('input[name=need]').filter(b => b.checked).map
     await env.flush();
     const again = env.drawing.querySelectorAll('[data-dag-node]');
     check('a redrawn picture has its tab stops too', again.length === 4 && again.every(n => n.getAttribute('tabindex') === '0') && !!env.drawing.querySelector('[data-dag-edge="docs:okta"]'), again.length);
+  }
+
+  // The picture (700 by 96) is shrunk to a column that is narrower, drawn up to 1.5 times its size
+  // in a column that has the room on the two-column page, and left alone elsewhere.
+  {
+    const sizes = async options => {
+      const env = await load(options);
+      const read = () => ['viewBox', 'width', 'height'].map(n => env.drawing.querySelector('[data-dag]').getAttribute(n));
+      return {env, read};
+    };
+    const show = values => JSON.stringify(values);
+    let {env, read} = await sizes({room: 600});
+    check('a picture wider than its column is shrunk to it', show(read()) === show(['0 0 700 96', null, null]), read());
+    ({env, read} = await sizes({room: 875}));
+    check('a column with room draws it larger, in its own units', show(read()) === show(['0 0 700 96', '875', '120']), read());
+    env.box('docs:okta').checked = true;
+    env.fire('change', env.box('docs:okta'));
+    await env.flush();
+    check('a redrawn picture is fitted again', show(read()) === show(['0 0 700 96', '875', '120']), read());
+    ({env, read} = await sizes({room: 3000}));
+    check('it grows to 1.5 times and no more', show(read()) === show(['0 0 700 96', '1050', '144']), read());
+    ({env, read} = await sizes({room: 1000, tall: 120}));
+    check('it never grows taller than its column', show(read()) === show(['0 0 700 96', '875', '120']), read());
+    ({env, read} = await sizes({room: 1000, wide: false}));
+    check('on a page of one column it keeps its own size', show(read()) === show([null, '700', '96']), read());
+    ({env, read} = await sizes({room: 704, wide: true}));
+    check('a gain under two percent keeps the own size', show(read()) === show([null, '700', '96']), read());
   }
 
   // A drop that would make a cycle is refused before anything is drawn.

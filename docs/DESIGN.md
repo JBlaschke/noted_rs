@@ -6531,11 +6531,17 @@ Every page has the frame and the common parts of §10.3, and every action keeps 
   `hash` (empty for a new workflow): the name and the description, and for each stage a card
   with `stage_id`, `stage_key`, `stage_name`, the needs as tick boxes (`need`; one box per
   other stage, never collapsed), "↑", "↓" and "✕" and `stage_description` as an editor field
-  (collapsed to its first line, with the live preview of §10.3 beside it when open; 8 rows). A
-  blank add row follows the last card (key `new`). From 1280 px the stages are on the left and
-  the **graph** (`data-dag`, drawn by `dag::svg` of the draft) on the right, sticky and as tall
-  as the window; under 1280 px the graph is above the stages. **Save** posts the whole form;
-  **Cancel** goes back.
+  (collapsed to its first line, shown as plain words without Markdown marks, with the live
+  preview of §10.3 beside it when open; 8 rows). The preview is beside the text wherever the
+  card can hold two halves (900 to 1279 px, where the stages are one column, and from 1920 px);
+  from 1280 to 1919 px the stage list is 9 parts of 20 and the preview is under the text. The
+  workflow's own description is a plain text box (a one-line caption that the list and the TUI
+  show as it is): no editor, no preview. A blank add row follows the last card (key `new`).
+  From 1280 px the stages are on the left and the **graph** (`data-dag`, drawn by `dag::svg` of
+  the draft) on the right, sticky and as tall as the window; the script draws the picture up to
+  1.5 times its own size where the column has room, and shrinks it to the column where it has
+  not; under 1280 px the graph is above the stages. From 1920 px the name and the description
+  use the width of the form. **Save** posts the whole form; **Cancel** goes back.
   * **With a script** the graph is the way to edit: pressing a node's port (`data-dag-port`)
     and releasing on another node makes that node need the first (a drop that would close a
     cycle is refused before it is drawn); a click on an edge (`data-dag-edge`) then Delete or
