@@ -941,7 +941,9 @@ async fn the_pickers_hold_the_rows_that_a_script_shows_in_the_summaries() {
         assert_eq!(wrapper.length(), 1, "{name}");
         assert!(wrapper.select("[data-pop] > summary").exists(), "{name}");
         assert!(
-            wrapper.select("[data-pop] .pop-panel a[data-cancel]").exists(),
+            wrapper
+                .select("[data-pop] .pop-panel a[data-cancel]")
+                .exists(),
             "{name}"
         );
     }
@@ -1372,6 +1374,91 @@ try {
         check('Read shows the preview and hides the text', read.text === true && read.preview === false, JSON.stringify(read));
       }
     }
+  } else if (mode === 'summary') {
+    await view(1280, 800);
+    await go(origin + path);
+    await until(`!!document.querySelector('[data-pick=tags]') && !document.querySelector('[data-pick=tags]').closest('[data-pop]').parentElement.hidden`, 'the pickers');
+    const clickAt = async selector => {
+      const at = await js(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        el.scrollIntoView({block: 'center'});
+        const b = el.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2;
+        const top = document.elementFromPoint(x, y);
+        return el.contains(top) ? [x, y] : [NaN, NaN, top ? top.outerHTML.slice(0, 120) : 'nothing'];
+      })()`);
+      if (!at.every(Number.isFinite)) throw Error(`${selector} is covered by ${at[2]}`);
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await send('Input.dispatchMouseEvent', {type, x: at[0], y: at[1], button: 'left', clickCount: 1});
+      }
+    };
+    const summaries = () => js(`(() => {
+      const of = name => document.querySelector('[data-pick=' + name + ']').closest('[data-pop]').querySelector('summary');
+      const form = document.querySelector('form[data-draft]');
+      const pills = of('tags').querySelectorAll('.label');
+      return {
+        tags: [...pills].map(p => p.textContent), classes: [...pills].map(p => p.className),
+        paint: [...pills].map(p => getComputedStyle(p).backgroundColor),
+        parent: of('parent').textContent.replace('✎', '').replace('Choose parent', '').trim(),
+        posted: {tags: new FormData(form).get('tags'), parent: new FormData(form).get('parent')},
+        shown: {tags: form.elements.tags.offsetParent !== null, parent: form.elements.parent.offsetParent !== null},
+        open: [...document.querySelectorAll('[data-pop][open]')].length,
+      };
+    })()`);
+
+    let s = await summaries();
+    check('Labels show as the pills of the page, each with its colour', s.tags.join() === 'doing,hpc' &&
+      s.classes.join() === 'label l-doing,label l-hpc' && s.paint.every(c => c !== 'rgba(0, 0, 0, 0)'), JSON.stringify(s));
+    check('Parent shows as the title of the parent', s.parent === 'Operations', JSON.stringify(s));
+    check('the field and the select are not shown, and post what they held', !s.shown.tags && !s.shown.parent &&
+      s.posted.tags === 'doing, hpc' && s.posted.parent === '01M8RQKRF80000000000000001', JSON.stringify(s));
+
+    // A pop-over remembers what it held when its toggle event arrives, which Chromium sends with a frame.
+    await js(`window.__toggles = 0; document.addEventListener('toggle', () => window.__toggles++, true)`);
+    const openPop = async name => {
+      const seen = await js('window.__toggles');
+      await clickAt(`.pop:has([data-pick=${name}]) > summary`);
+      await until(`window.__toggles > ${seen} && !!document.querySelector('.pop[open] [data-pick=${name}]')`, `the ${name} pop-over`);
+    };
+    await openPop('tags');
+    await js(`[...document.querySelectorAll('[data-pick=tags] input[type=checkbox]')].find(b => b.value === 'reading').click()`);
+    s = await summaries();
+    check('a tick adds a pill, a label without a colour shows plain', s.tags.join() === 'doing,hpc,reading' &&
+      s.classes[2] === 'label' && s.posted.tags === 'doing, hpc, reading', JSON.stringify(s));
+    await js(`[...document.querySelectorAll('[data-pick=tags] input[type=checkbox]')].find(b => b.value === 'doing').click()`);
+    s = await summaries();
+    check('an untick takes its pill away', s.tags.join() === 'hpc,reading', JSON.stringify(s));
+    await clickAt('.pop[open] a[data-cancel]');
+    await sleep(200);
+    s = await summaries();
+    check('Cancel puts the pills and the field back and closes the pop-over', s.tags.join() === 'doing,hpc' &&
+      s.posted.tags === 'doing, hpc' && s.open === 0, JSON.stringify(s));
+
+    await js(`(() => { const f = document.querySelector('form[data-draft]').elements.tags; f.value = 'hpc newword'; f.dispatchEvent(new Event('input', {bubbles: true})); })()`);
+    s = await summaries();
+    check('a word that no row of the picker has shows as typed', s.tags.join() === 'hpc' &&
+      (await js(`document.querySelector('[data-pick=tags]').closest('[data-pop]').querySelector('summary').textContent`)).includes('newword'), JSON.stringify(s));
+    await js(`(() => { const f = document.querySelector('form[data-draft]').elements.tags; f.value = ''; f.dispatchEvent(new Event('input', {bubbles: true})); })()`);
+    check('no labels show as "None"', (await js(`document.querySelector('[data-pick=tags]').closest('[data-pop]').querySelector('summary').textContent`)).includes('None'));
+    await js(`(() => { const f = document.querySelector('form[data-draft]').elements.tags; f.value = 'doing, hpc'; f.dispatchEvent(new Event('input', {bubbles: true})); })()`);
+
+    await openPop('parent');
+    await js(`[...document.querySelectorAll('[data-pick=parent] input')].find(b => b.value === '01M8RQKTDR0000000000000003').click()`);
+    s = await summaries();
+    check('a pick of a parent shows its title, without the indent', s.parent === 'Onboard new user: G. Hopper' &&
+      s.posted.parent === '01M8RQKTDR0000000000000003', JSON.stringify(s));
+    await clickAt('.pop[open] a[data-cancel]');
+    await sleep(200);
+    s = await summaries();
+    check('Cancel puts the parent back', s.parent === 'Operations' && s.posted.parent === '01M8RQKRF80000000000000001' && s.open === 0, JSON.stringify(s));
+
+    await view(390, 800);
+    await go(origin + path);
+    await until(`!!document.querySelector('[data-pick=tags]')`, 'the page');
+    const narrow = await js(`(() => ({
+      overflow: document.documentElement.scrollWidth > innerWidth,
+      fields: !!document.querySelector('input[name=tags]') && !!document.querySelector('select[name=parent]'),
+    }))()`);
+    check('at 390 px the page does not overflow sideways', !narrow.overflow && narrow.fields, JSON.stringify(narrow));
   } else if (mode === 'measure') {
     for (const rich of [true, false]) {
       for (const [width, height] of [[1280, 800], [1920, 1000]]) {
@@ -1504,6 +1591,15 @@ async fn run_driver(mode: &'static str, path: impl FnOnce(&ItemId) -> String) {
 #[ignore = "requires Node and a Chromium (CHROME_BIN, or Google Chrome on macOS); no npm"]
 async fn the_editor_glue_saves_and_quits_by_the_whole_form_with_a_stub_editor() {
     run_driver("keys", |id| format!("/items/{id}/edit")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Node and a Chromium (CHROME_BIN, or Google Chrome on macOS); no npm"]
+async fn the_summaries_of_labels_and_parent_follow_a_pick_and_a_cancel() {
+    run_driver("summary", |_| {
+        "/items/01M8RQKSEG0000000000000002/edit".to_owned()
+    })
+    .await;
 }
 
 #[tokio::test]
