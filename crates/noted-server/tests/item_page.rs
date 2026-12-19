@@ -1385,3 +1385,108 @@ console.log(JSON.stringify([...queried]));
         assert!(page.select(selector).exists(), "{selector}");
     }
 }
+
+#[test]
+#[ignore = "needs Node; the report shows the run"]
+fn item_js_mirrors_the_core_message_into_the_toast_and_ui_js_does_not_loop_with_it() {
+    let script = r#"
+const fs = require('fs');
+const observers = [];
+function note(node) {
+  for (const o of observers) {
+    if (o.targets.some(t => t.contains(node))) o.pending.push({target: node});
+  }
+}
+class Text { constructor(v) { this.nodeType = 3; this.textContent = v; this.parentNode = null; } }
+class Node_ {
+  constructor(attrs = {}) { this.nodeType = 1; this.attrs = attrs; this.childNodes = []; this.parentNode = null; this.hidden = false; }
+  get textContent() { return this.childNodes.map(c => c.textContent).join(''); }
+  set textContent(v) {
+    for (const c of this.childNodes) c.parentNode = null;
+    this.childNodes = [];
+    if (v !== '') { const t = new Text(v); t.parentNode = this; this.childNodes.push(t); }
+    note(this);
+  }
+  append(...nodes) { for (const n of nodes) { n.parentNode = this; this.childNodes.push(n); } note(this); }
+  replaceChildren(...nodes) { for (const c of this.childNodes) c.parentNode = null; this.childNodes = []; this.append(...nodes); }
+  remove() {
+    const parent = this.parentNode;
+    if (!parent) return;
+    parent.childNodes = parent.childNodes.filter(c => c !== this);
+    this.parentNode = null;
+    note(parent);
+  }
+  contains(other) { for (let e = other; e; e = e.parentNode) if (e === this) return true; return false; }
+  matches(selector) { return selector === '[data-toast]' && 'data-toast' in this.attrs; }
+  closest(selector) { for (let e = this; e; e = e.parentNode) if (e.matches && e.matches(selector)) return e; return null; }
+  setAttribute(name, value) { this.attrs[name] = value; }
+  getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
+  addEventListener() {}
+  focus() {}
+}
+class Observer {
+  constructor(fn) { this.fn = fn; this.targets = []; this.pending = []; this.calls = 0; observers.push(this); }
+  observe(target) { this.targets.push(target); }
+  takeRecords() { const out = this.pending; this.pending = []; return out; }
+}
+const flush = () => {
+  let rounds = 0;
+  while (observers.some(o => o.pending.length)) {
+    if (++rounds > 20) throw new Error('observers keep triggering each other');
+    for (const o of observers) { const records = o.takeRecords(); if (records.length) { o.calls++; o.fn(records); } }
+  }
+  return rounds;
+};
+const toast = new Node_({'data-toast': ''});
+const notice = new Node_({'data-message': ''});
+const main = new Node_();
+const article = new Node_({'data-item': 'X'});
+const found = {'[data-toast]': toast, '[data-message]': notice, 'main > [data-item]': article};
+const document = {
+  querySelector: s => found[s] ?? null,
+  querySelectorAll: s => s === '[data-toast]' ? [toast] : [],
+  addEventListener() {}, createElement: tag => new Node_({tag}), activeElement: null,
+};
+const window = {noted: {holdsDraft: () => false, reconcile: {}, refresh() {}}};
+const run = file => new Function('document', 'window', 'MutationObserver', 'CSS', fs.readFileSync(file, 'utf8'))(document, window, Observer, {escape: s => s});
+run(process.argv[1]);
+run(process.argv[2]);
+const fail = (what, detail) => { console.log(what + ': ' + JSON.stringify(detail)); process.exit(1); };
+const closeButtons = () => toast.childNodes.filter(n => n.attrs && n.attrs.tag === 'button').length;
+const texts = () => toast.childNodes.filter(n => n.nodeType === 3).map(n => n.textContent);
+
+if (!notice.hidden) fail('core message hidden', notice.hidden);
+const before = observers.map(o => o.calls);
+notice.textContent = 'changed elsewhere — reload to see the current version';
+const rounds = flush();
+if (texts().join() !== notice.textContent) fail('the toast shows the message', texts());
+if (closeButtons() !== 1) fail('ui.js put its close button back after the replacement', closeButtons());
+if (rounds > 4) fail('settles in a few rounds', rounds);
+const settled = observers.map(o => o.calls);
+if (flush() !== 0 || observers.map(o => o.calls).join() !== settled.join()) fail('nothing fires after it settled', settled);
+const mine = observers.filter(o => o.targets.includes(notice));
+if (mine.length !== 1 || mine[0].calls !== 1) fail('the item.js observer ran once for one message', mine.map(o => o.calls));
+if (notice.childNodes.length !== 1 || notice.textContent === '') fail('ui.js never writes to the core message', notice.textContent);
+
+toast.replaceChildren();
+flush();
+notice.textContent = 'changed elsewhere — reload to see the current version';
+flush();
+if (texts().length !== 1 || closeButtons() !== 1) fail('a second message after the toast was dismissed', [texts(), closeButtons()]);
+console.log('ok');
+process.exit(0);
+"#;
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/js");
+    let output = std::process::Command::new("node")
+        .args(["-e", script, "--"])
+        .arg(assets.join("ui.js"))
+        .arg(assets.join("item.js"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
