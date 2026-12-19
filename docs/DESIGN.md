@@ -3134,7 +3134,15 @@ Rules of the server:
   `ops::seal_file` (name from the part's file name, `head` from the first chunks) and
   `ops::attach_file` with the `hash`. Answers: 303 on success; 409 (stale), 422, 413 and 503
   draw the item page again with the Attach pop-over open, the typed `title`, `data-unsaved`
-  and the words "choose the file again" (§10.2); a forged request is a bare 403.
+  and the words "choose the file again" (§10.2); a forged request is a bare 403. Three
+  details that the list above leaves out: the page's hidden `revision-…` control posts an
+  empty text part, so a text part of another name is read within `MAX_FORM_BYTES` and dropped
+  (a part of another name that carries a file name is a 400); the handler reads to the closing
+  boundary before it calls `ops::seal_file`, so a body that is cut after the file names nothing
+  in the store; and the extractor hands the multipart reader a body that reports pending after
+  256 KiB in a row, because `multer` reads its source until the source is pending and a body
+  that is always ready (a fast peer, a test stream) would otherwise be read into memory up to
+  the route's limit before the handler saw the first byte of the file.
 * **`GET /blobs/{sha256}` (v1.3)** changes today's answer in two ways, for every blob and so
   for archived copies too, and in nothing else (the session, the sandbox policy, `nosniff`, the
   stored type as `Content-Type`, ranges, `HEAD` and the error answers are as before):
