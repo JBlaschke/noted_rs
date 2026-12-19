@@ -270,6 +270,7 @@ pub(super) fn due_form(
         form method="post" action={"/items/" (id)} data-draft[issue.is_some()] data-unsaved[issue.is_some()] {
             (layout::csrf_field(user)) (layout::version_field(version, None))
             input type="hidden" name="intent" value="due";
+            @if let Some(issue) = issue { p.errors role="alert" { (&issue.1) } }
             label { "Due date" input type="date" name="due" value=(due); }
             @if !due.is_empty() && parse_due(due).is_err() { p.errors { "Submitted date: " (due) } }
             (layout::button_row(vec![
