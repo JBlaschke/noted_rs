@@ -103,6 +103,161 @@ pub async fn archive_resource(
     resource_post(state, user, id(&raw)?, ResourceAction::Archive(rid, form)).await
 }
 
+/// The form of `POST /items/{id}/resources/{rid}` (an edit pop-over of the Resources panel).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ResourceEditForm {
+    /// The hash of the item the form was made from.
+    #[serde(default)]
+    pub hash: Option<String>,
+    /// The address of a link; absent for a file.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// The title; empty removes it. Absent leaves it as it is.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// The form of `POST /items/{id}/resources/{rid}/delete`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ResourceDeleteForm {
+    /// The hash of the item the form was made from.
+    #[serde(default)]
+    pub hash: Option<String>,
+}
+
+/// `POST /items/{id}/resources/{rid}`: edits a link's address and a resource's title (WP-135b).
+pub async fn edit_resource(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path((raw, rid)): Path<(String, String)>,
+    CsrfForm(form): CsrfForm<ResourceEditForm>,
+) -> Result<Response, PageError> {
+    let id = id(&raw)?;
+    let dashboard = state.dashboard();
+    state
+        .blocking(move |store, index| {
+            let post = ResourcePost {
+                store,
+                index,
+                user: &user,
+                dashboard,
+                id,
+                rid: &rid,
+                hash: form.hash.clone(),
+                typed: Typed::ResourceEdit {
+                    resource: rid.clone(),
+                    url: form.url.clone(),
+                    title: form.title.clone(),
+                },
+                stale: "The item changed since the page was loaded. Look at the current values and save again.",
+                done: format!("/items/{id}#resource-{rid}"),
+            };
+            let patch = ops::ResourcePatch {
+                // A browser strips the blanks around a `type=url` value; so does this.
+                url: form.url.as_deref().map(|url| url.trim().to_owned()),
+                title: form.title.map(Some),
+            };
+            post.run(|expect| {
+                ops::edit_resource(store, &id, &rid, patch, Expect::Hash(expect), &user.actor)
+            })
+        })
+        .await
+}
+
+/// `POST /items/{id}/resources/{rid}/delete`: removes a resource (WP-135b).
+pub async fn delete_resource(
+    State(state): State<AppState>,
+    user: SignedIn,
+    Path((raw, rid)): Path<(String, String)>,
+    CsrfForm(form): CsrfForm<ResourceDeleteForm>,
+) -> Result<Response, PageError> {
+    let id = id(&raw)?;
+    let dashboard = state.dashboard();
+    state
+        .blocking(move |store, index| {
+            let post = ResourcePost {
+                store,
+                index,
+                user: &user,
+                dashboard,
+                id,
+                rid: &rid,
+                hash: form.hash,
+                typed: Typed::ResourceDelete {
+                    resource: rid.clone(),
+                },
+                stale: "The item changed; look again and delete.",
+                done: format!("/items/{id}#resources"),
+            };
+            post.run(|expect| {
+                ops::remove_resource(store, &id, &rid, Expect::Hash(expect), &user.actor)
+            })
+        })
+        .await
+}
+
+/// What the Edit and Delete handlers share: the write, and the page drawn again when it is refused.
+struct ResourcePost<'a> {
+    store: &'a Store,
+    index: &'a Index,
+    user: &'a SignedIn,
+    dashboard: layout::Dashboard,
+    id: ItemId,
+    rid: &'a str,
+    /// The `hash` as posted.
+    hash: Option<String>,
+    /// The posted values, shown again in the pop-over that was refused.
+    typed: Typed,
+    /// The reason of a 409.
+    stale: &'static str,
+    /// Where a write goes to.
+    done: String,
+}
+
+impl ResourcePost<'_> {
+    /// Checks the posted version, then runs `write` with it; a refusal draws the page again.
+    fn run<T>(self, write: impl FnOnce(Hash) -> Result<T, OpError>) -> Result<Response, PageError> {
+        let (item, current) = load(self.store, self.id)?;
+        let expect = match expected(&self.hash, current) {
+            Ok(expect) => expect,
+            Err(issue) => return self.refuse(issue),
+        };
+        if item.resource(self.rid).is_none() {
+            return Err(PageError::NotFound);
+        }
+        match write(expect) {
+            Ok(_) => Ok(Redirect::to(&self.done).into_response()),
+            Err(e) => {
+                let issue = Issue::op(e)?;
+                self.refuse(issue)
+            }
+        }
+    }
+
+    fn refuse(self, issue: Issue) -> Result<Response, PageError> {
+        let draft = Draft {
+            status: issue.0,
+            reason: if issue.0 == StatusCode::CONFLICT {
+                self.stale.to_owned()
+            } else {
+                issue.1
+            },
+            hash: self.hash,
+            typed: self.typed,
+        };
+        item_response(
+            self.store,
+            self.index,
+            self.user,
+            self.dashboard,
+            self.id,
+            &ShowQuery::default(),
+            draft.status,
+            Some(&draft),
+        )
+    }
+}
+
 enum ResourceAction {
     Add(ResourceForm),
     Archive(String, ArchiveForm),
@@ -236,7 +391,7 @@ fn resource_form(user: &SignedIn, id: ItemId, hash: Hash, draft: Option<&Resourc
         form data-unsaved[draft.is_some()] method="post" action={"/items/" (id) "/resources"} {
             (layout::version_fields(user, hash))
             (resource_inputs(draft.unwrap_or(&ResourceForm::default())))
-            button { "Add link" }
+            (layout::button_row(vec![html! { button { "Add link" } }, cancel_link(id, "Cancel")]))
         }
     }
 }
@@ -409,6 +564,14 @@ pub(super) enum Typed {
     Due(String),
     /// The submitted `parent` of the Parent form.
     Parent(String),
+    /// The `url` and `title` posted by the Edit form of the resource `resource` (`None`: not sent).
+    ResourceEdit {
+        resource: String,
+        url: Option<String>,
+        title: Option<String>,
+    },
+    /// The Delete form of the resource `resource`.
+    ResourceDelete { resource: String },
 }
 
 /// A refused row form (409 or 422): the page is drawn again with its panel open.
@@ -477,6 +640,12 @@ pub(super) fn parent_select(index: &Index, selected: &str, exclude: Option<ItemI
 
 fn pencil(what: &str) -> Html {
     html! { span aria-hidden="true" { "✎" } span.sr-only { (what) } }
+}
+
+/// Cancel of a pop-over in a resource card: the item page again. The empty query keeps the href
+/// from being the exact `/items/ID` of the links that the notes in the list make (`tests/render.rs`).
+fn card_cancel(id: ItemId) -> Html {
+    html! { a.btn.secondary data-cancel href={"/items/" (id) "?"} { "Cancel" } }
 }
 
 fn cancel_link(id: ItemId, text: &str) -> Html {
@@ -692,12 +861,136 @@ fn due_row(
     )
 }
 
+/// What the cards of the Resources panel are drawn from.
+struct Cards<'a> {
+    user: &'a SignedIn,
+    item: &'a Item,
+    hash: Hash,
+    markdown: &'a MarkdownPage<'a>,
+    descriptions: BTreeMap<Hash, Option<noted_core::BlobMeta>>,
+    draft: Option<&'a Draft>,
+}
+
+impl Cards<'_> {
+    /// The refused Edit form of the resource `rid`, if that is what `draft` holds.
+    fn edit_draft(&self, rid: &str) -> Option<(&Draft, Option<&str>, Option<&str>)> {
+        let d = self.draft?;
+        match &d.typed {
+            Typed::ResourceEdit {
+                resource,
+                url,
+                title,
+            } if resource == rid => Some((d, url.as_deref(), title.as_deref())),
+            _ => None,
+        }
+    }
+
+    /// The refused Delete form of the resource `rid`, if that is what `draft` holds.
+    fn delete_draft(&self, rid: &str) -> Option<&Draft> {
+        let d = self.draft?;
+        match &d.typed {
+            Typed::ResourceDelete { resource } if resource == rid => Some(d),
+            _ => None,
+        }
+    }
+
+    fn edit_pop(&self, r: &noted_core::Resource) -> Html {
+        let item = self.item;
+        let typed = self.edit_draft(&r.id);
+        let version = typed.map_or_else(|| self.hash.to_string(), |(d, ..)| d.version(self.hash));
+        let url = typed.and_then(|(_, url, _)| url).unwrap_or(&r.url);
+        let title = typed
+            .and_then(|(_, _, title)| title)
+            .unwrap_or_else(|| r.title.as_deref().unwrap_or_default());
+        let conflict = typed.is_some_and(|(d, ..)| d.status == StatusCode::CONFLICT);
+        let panel = html! {
+            form method="post" action={"/items/" (item.id) "/resources/" (&r.id)} data-draft[typed.is_some()] data-unsaved[typed.is_some()] {
+                (layout::csrf_field(self.user)) (layout::version_field(&version, None))
+                @if let Some((d, ..)) = typed { (d.alert()) }
+                label { "Address" input name="url" type="url" value=(url) required autofocus[typed.is_some()]; }
+                label { "Title" input name="title" value=(title); }
+                @if r.archive.is_some() { p.resource-hint { "Changing the address removes the archived copy." } }
+                (layout::button_row(vec![
+                    html! { button { @if conflict { "Apply to current version" } @else { "Save" } } },
+                    card_cancel(item.id),
+                ]))
+            }
+        };
+        layout::pop(html! { "Edit" }, panel, typed.is_some())
+    }
+
+    fn delete_pop(&self, r: &noted_core::Resource) -> Html {
+        let item = self.item;
+        let typed = self.delete_draft(&r.id);
+        let version = typed.map_or_else(|| self.hash.to_string(), |d| d.version(self.hash));
+        let panel = html! {
+            form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/delete"} data-draft[typed.is_some()] data-unsaved[typed.is_some()] {
+                (layout::csrf_field(self.user)) (layout::version_field(&version, None))
+                @if let Some(d) = typed { (d.alert()) }
+                p { "Remove this link?" }
+                (layout::button_row(vec![
+                    html! { button.danger autofocus[typed.is_some()] { "Delete" } },
+                    card_cancel(item.id),
+                ]))
+            }
+        };
+        layout::pop(html! { "Delete" }, panel, typed.is_some())
+    }
+
+    fn card(&self, i: usize, r: &noted_core::Resource) -> Html {
+        let item = self.item;
+        let url = url::Url::parse(&r.url)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"));
+        let host = url
+            .as_ref()
+            .and_then(|url| url.host_str())
+            .unwrap_or_default();
+        let title = r.title.as_deref().filter(|s| !s.trim().is_empty());
+        let name = title.unwrap_or(if host.is_empty() { &r.url } else { host });
+        let description = r.archive.and_then(|a| self.descriptions.get(&a)?.as_ref());
+        html! {
+            li.card.resource id={"resource-" (&r.id)} {
+                div.resource-head {
+                    span.resource-kind { "Link" }
+                    div.resource-title {
+                        span.resource-name { (name) }
+                        p.resource-meta {
+                            @if !host.is_empty() { (host) " · " }
+                            @if r.archive.is_some() {
+                                "archived"
+                                @if let Some(at) = r.archived_at { " " (layout::timestamp(at)) }
+                                @if let Some(meta) = description { " · " (meta.size) " bytes · " (&meta.media_type) }
+                                @else { " · archive description unavailable" }
+                            } @else { "Not archived" }
+                        }
+                    }
+                }
+                @if let Some(note) = &r.note { div.markdown {
+                    (Html::from_already_escaped(self.markdown.render(note, Some(&format!("resource:{i}")))))
+                } }
+                div.resource-actions data-resource-actions {
+                    @if let Some(url) = &url { a.btn.secondary.small href=(url.as_str()) target="_blank" rel="noopener noreferrer" { "Open" } }
+                    @if let Some(archive) = r.archive { a.btn.secondary.small href={"/blobs/" (archive)} { "Archived copy" } }
+                    @else { form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/archive"} {
+                        (layout::version_fields(self.user, self.hash)) button.btn.secondary.small { "Archive" }
+                    } }
+                    a.btn.secondary.small href={"/items/" (item.id) "/resources/" (&r.id) "/note"} { "Note" }
+                    (self.edit_pop(r))
+                    (self.delete_pop(r))
+                }
+            }
+        }
+    }
+}
+
 fn resources(
     store: &Store,
     item: &Item,
     hash: Hash,
     user: &SignedIn,
     markdown: &MarkdownPage<'_>,
+    draft: Option<&Draft>,
 ) -> Result<Html, PageError> {
     let mut descriptions = BTreeMap::new();
     for hash in item.resources.iter().filter_map(|r| r.archive) {
@@ -712,38 +1005,33 @@ fn resources(
             entry.insert(description);
         }
     }
+    let gone = draft.filter(|d| match &d.typed {
+        Typed::ResourceEdit { resource, .. } | Typed::ResourceDelete { resource } => {
+            item.resource(resource).is_none()
+        }
+        _ => false,
+    });
+    let cards = Cards {
+        user,
+        item,
+        hash,
+        markdown,
+        descriptions,
+        draft,
+    };
     Ok(html! {
-        section.card {
+        section.card id="resources" {
             h2 { "Resources" }
-            ul.resources data-resource-list { @for (i, r) in item.resources.iter().enumerate() {
-                li.card.resource id={"resource-" (&r.id)} {
-                    div.resource-head {
-                        div.resource-title {
-                            @if let Ok(url) = url::Url::parse(&r.url) && matches!(url.scheme(), "http" | "https") {
-                                a href=(url.as_str()) { (r.title.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&r.url)) }
-                                p.resource-meta { (url.host_str().unwrap_or_default()) }
-                            } @else { (&r.url) }
-                        }
-                        div.resource-actions data-resource-actions {
-                            @if r.archive.is_none() { form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/archive"} {
-                                (layout::version_fields(user, hash)) button.btn.secondary.small { "Archive" }
-                            } }
-                            a.btn.secondary.small href={"/items/" (item.id) "/resources/" (&r.id) "/note"} { "Edit note" }
-                        }
-                    }
-                    @if let Some(note) = &r.note { div.markdown {
-                        (Html::from_already_escaped(markdown.render(note, Some(&format!("resource:{i}")))))
-                    } }
-                    @if let Some(archive) = r.archive { p {
-                        a href={"/blobs/" (archive)} { "Archived copy" }
-                        @if let Some(at) = r.archived_at { " · " (layout::timestamp(at)) }
-                        @if let Some(Some(meta)) = descriptions.get(&archive) { " · " (meta.size) " bytes · " (&meta.media_type) }
-                        @else { " · archive description unavailable" }
-                    } }
-                    @else { p.resource-meta { "Not archived" } }
-                }
-            } }
-            details data-protect-open { summary { "Add link" } (resource_form(user,item.id,hash,None)) }
+            @if let Some(d) = gone {
+                (d.alert())
+                p { "This resource is gone. Nothing was saved; what you typed is below." }
+                (d.typed.summary(d.hash.as_deref()))
+            }
+            ul.resources data-resource-list {
+                @for (i, r) in item.resources.iter().enumerate() { (cards.card(i, r)) }
+                @if item.resources.is_empty() { li.resource-empty { "No resources yet." } }
+            }
+            div.resource-add { (layout::pop(html! { "Add link" }, resource_form(user, item.id, hash, None), false)) }
         }
     })
 }
@@ -855,7 +1143,7 @@ fn detail(
                     section.card id="linked-items" data-linked-items { h2 { "Linked items" } h3 { "Links from this item" } (links(index,index.links(&item.id)))
                         div.backlinks { h3 { "Backlinks" } (links(index,index.backlinks(&item.id))) }
                     }
-                    (resources(store,item,hash,user,&page)?)
+                    (resources(store,item,hash,user,&page,draft)?)
                     (activity(store,item,index,defs)?)
                 }
                 (layout::sidebar(side))
@@ -975,6 +1263,11 @@ impl Typed {
                     },
                     Self::Due(due) => { label { "Due" (one("due", due)) } },
                     Self::Parent(parent) => { label { "Parent" (one("parent", parent)) } },
+                    Self::ResourceEdit { url, title, .. } => {
+                        @if let Some(url) = url { label { "Address" (one("url", url)) } }
+                        @if let Some(title) = title { label { "Title" (one("title", title)) } }
+                    },
+                    Self::ResourceDelete { resource } => { label { "Remove the resource" (one("resource", resource)) } },
                 }
                 button disabled { "Save" }
             }

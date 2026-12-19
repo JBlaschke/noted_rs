@@ -403,6 +403,11 @@ fn page_routes(has_remote: bool) -> Router<AppState> {
         .route("/items/{id}/move", post(item::move_item))
         .route("/items/{id}/delete", post(item::delete))
         .route("/items/{id}/resources", post(item::add_resource))
+        .route("/items/{id}/resources/{rid}", post(item::edit_resource))
+        .route(
+            "/items/{id}/resources/{rid}/delete",
+            post(item::delete_resource),
+        )
         .route(
             "/items/{id}/resources/{rid}/archive",
             post(item::archive_resource),

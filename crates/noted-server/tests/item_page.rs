@@ -1499,3 +1499,306 @@ process.exit(0);
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+const BASIC_TODO: &str = "01M9SY6DNVZS8JAG15ZS5YMNRZ";
+const ARCHIVE: &str = "4c3a0d1273d48bc09510b822cd326ac1a29604d65beb72f5d29b1b8727f62a78";
+
+fn changed_paths(
+    before: &[(noted_core::DocPath, noted_core::Hash)],
+    after: &[(noted_core::DocPath, noted_core::Hash)],
+) -> Vec<String> {
+    let mut paths = after
+        .iter()
+        .filter(|entry| !before.contains(entry))
+        .map(|(path, _)| path.to_string())
+        .chain(
+            before
+                .iter()
+                .filter(|(path, _)| after.iter().all(|(other, _)| other != path))
+                .map(|(path, _)| path.to_string()),
+        )
+        .collect::<Vec<_>>();
+    paths.sort();
+    paths
+}
+
+fn item_paths(id: &str) -> Vec<String> {
+    let id: ItemId = id.parse().unwrap();
+    vec![noted_core::DocPath::item(&id).to_string()]
+}
+
+fn resource_of(b: &Browser, id: &str, rid: &str) -> noted_core::Resource {
+    let (item, _) = ops::load_item(&b.store, &id.parse().unwrap()).unwrap();
+    item.resource(rid).unwrap().clone()
+}
+
+#[tokio::test]
+async fn the_resources_panel_is_drawn_without_a_resource_and_a_card_has_one_row_of_buttons() {
+    let b = Browser::new("store-basic", false).await;
+    let empty = document(
+        b.request("GET", &b.create("A note without links", "").await, "", 200)
+            .await,
+    )
+    .await;
+    assert!(empty.select("section#resources h2").exists());
+    assert!(empty.select("ul.resources[data-resource-list]").exists());
+    assert!(!empty.select("ul.resources li.resource[id]").exists());
+    let add = empty.select("details[data-pop]:has(form[action$='/resources'])");
+    assert_eq!(add.length(), 1);
+    assert_eq!(add.select("summary").text().trim(), "Add link");
+    assert_eq!(add.attr("open"), None);
+    let form = add.select("form[action$='/resources']");
+    assert!(form.select("input[name=hash]").attr("value").is_some());
+    assert!(form.select("input[name=csrf]").length() <= 1);
+    assert_eq!(form.select("a[data-cancel]").length(), 1);
+
+    let page = b.get(&format!("/items/{BASIC_TODO}")).await;
+    for (rid, archived) in [("r8c1dn", true), ("j2v6ys", false)] {
+        let card = page.select(&format!("li.resource#resource-{rid}"));
+        assert_eq!(card.length(), 1, "{rid}");
+        let row = card.select("[data-resource-actions]");
+        assert_eq!(row.length(), 1);
+        let labels = row
+            .children()
+            .iter()
+            .map(|c| {
+                if c.is("details") {
+                    c.select("summary").text().trim().to_owned()
+                } else if c.is("form") {
+                    c.select("button").text().trim().to_owned()
+                } else {
+                    c.text().trim().to_owned()
+                }
+            })
+            .collect::<Vec<_>>();
+        let second = if archived { "Archived copy" } else { "Archive" };
+        assert_eq!(labels, ["Open", second, "Note", "Edit", "Delete"], "{rid}");
+        assert_eq!(card.select("details[data-pop]").length(), 2);
+        let edit = card.select(&format!("form[action$='/resources/{rid}']"));
+        let hint = edit.select(".resource-hint").text();
+        assert_eq!(
+            hint.contains("Changing the address removes the archived copy."),
+            archived,
+            "{rid}"
+        );
+        let delete = card.select(&format!("form[action$='/resources/{rid}/delete']"));
+        assert!(delete.text().contains("Remove this link?"));
+        for form in [&edit, &delete] {
+            assert!(form.select("input[name=hash]").attr("value").is_some());
+            let cancel = form.select("a[data-cancel]");
+            assert_eq!(
+                cancel.attr("href").as_deref(),
+                Some(format!("/items/{BASIC_TODO}?").as_str())
+            );
+            assert_eq!(form.select("[class~=button-row] > *").length(), 2);
+            let href = cancel.attr("href").unwrap().to_string();
+            assert!(b.get(&href).await.select("section#resources").exists());
+        }
+    }
+    let note = page.select("#resource-j2v6ys .markdown");
+    assert_eq!(note.length(), 1);
+    assert_eq!(
+        page.html()
+            .matches("internal checklist, not archived")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn resource_edit_and_delete_with_a_stale_hash_are_409_and_write_nothing() {
+    let b = Browser::new("store-basic", false).await;
+    let path = format!("/items/{BASIC_TODO}");
+    let page = b.get(&path).await;
+    let stale = noted_core::Hash::of(b"an older version").to_string();
+    let (_, hash) = ops::load_item(&b.store, &BASIC_TODO.parse().unwrap()).unwrap();
+    let before = state_of(&b);
+    for rid in ["r8c1dn", "j2v6ys"] {
+        let mut edit = Form::read(
+            &page,
+            &format!("form[action$='/resources/{rid}'] button:not([name])"),
+        );
+        edit.set("hash", &stale);
+        edit.set("url", "https://typed.invalid/kept");
+        edit.set("title", "typed title");
+        let conflict = document(b.submit(&edit, 409).await).await;
+        let open = conflict.select("li.resource details[open]");
+        assert_eq!(open.length(), 1, "{rid}");
+        assert!(
+            open.select(&format!("form[data-unsaved][action$='/resources/{rid}']"))
+                .exists()
+        );
+        assert!(open.select("[role=alert]").exists());
+        assert_eq!(
+            open.select("input[name=url]").attr("value").as_deref(),
+            Some("https://typed.invalid/kept")
+        );
+        assert_eq!(
+            open.select("input[name=title]").attr("value").as_deref(),
+            Some("typed title")
+        );
+        assert_eq!(
+            open.select("input[name=hash]").attr("value").as_deref(),
+            Some(hash.to_string().as_str())
+        );
+        assert_eq!(state_of(&b), before, "{rid} edit");
+
+        let mut delete = Form::read(
+            &page,
+            &format!("form[action$='/resources/{rid}/delete'] button"),
+        );
+        delete.set("hash", &stale);
+        let conflict = document(b.submit(&delete, 409).await).await;
+        let open = conflict.select("li.resource details[open]");
+        assert_eq!(open.length(), 1, "{rid}");
+        assert!(open.select("form[data-unsaved]").exists());
+        assert!(open.select("[role=alert]").exists());
+        assert_eq!(state_of(&b), before, "{rid} delete");
+    }
+    // A stale hash is refused before a resource that is not there.
+    let mut gone = Form::read(&page, "form[action$='/resources/j2v6ys/delete'] button");
+    gone.action = format!("{path}/resources/nosuch/delete");
+    gone.set("hash", &stale);
+    b.submit(&gone, 409).await;
+    gone.set("hash", &hash.to_string());
+    b.submit(&gone, 404).await;
+    assert_eq!(state_of(&b), before);
+}
+
+#[tokio::test]
+async fn resource_edit_refuses_a_bad_address_and_a_bad_title_and_keeps_the_typed_text() {
+    let b = Browser::new("store-basic", false).await;
+    let page = b.get(&format!("/items/{BASIC_TODO}")).await;
+    let (_, hash) = ops::load_item(&b.store, &BASIC_TODO.parse().unwrap()).unwrap();
+    let before = state_of(&b);
+    let mut edit = Form::read(
+        &page,
+        "form[action$='/resources/r8c1dn'] button:not([name])",
+    );
+    let long = "t".repeat(limits::MAX_TITLE_CHARS + 1);
+    for (field, bad) in [
+        ("url", "not an address"),
+        ("url", ""),
+        ("title", "two\nlines"),
+        ("title", long.as_str()),
+    ] {
+        let saved = edit.values[field].clone();
+        edit.set(field, bad);
+        let invalid = document(b.submit(&edit, 422).await).await;
+        let open = invalid.select("li.resource details[open]");
+        assert_eq!(open.length(), 1, "{field} {bad:?}");
+        assert!(open.select("form[data-unsaved]").exists());
+        assert!(open.select("[role=alert]").exists());
+        assert_eq!(
+            open.select(&format!("input[name={field}]"))
+                .attr("value")
+                .as_deref(),
+            Some(bad),
+            "{field} keeps the typed text"
+        );
+        assert_eq!(
+            open.select("input[name=hash]").attr("value").as_deref(),
+            Some(hash.to_string().as_str())
+        );
+        assert_eq!(state_of(&b), before, "{field} {bad:?}");
+        edit.set(field, &saved);
+    }
+}
+
+#[tokio::test]
+async fn resource_edit_drops_the_archived_copy_only_for_a_new_address_and_delete_keeps_the_blob() {
+    let b = Browser::new("store-basic", false).await;
+    let path = format!("/items/{BASIC_TODO}");
+    let blob = noted_core::DocPath::blob_meta(&ARCHIVE.parse().unwrap());
+    assert!(b.store.read(&blob).unwrap().is_some());
+    let page = b.get(&path).await;
+    let mut edit = Form::read(
+        &page,
+        "form[action$='/resources/r8c1dn'] button:not([name])",
+    );
+
+    // The same address with a new title keeps the archived copy; a blank title removes it.
+    edit.set("title", "renamed");
+    let before = state_of(&b);
+    let done = b.submit(&edit, 303).await;
+    assert_eq!(
+        done.headers()[header::LOCATION],
+        format!("{path}#resource-r8c1dn").as_str()
+    );
+    let after = state_of(&b);
+    assert_eq!(changed_paths(&before.0, &after.0), item_paths(BASIC_TODO));
+    let r = resource_of(&b, BASIC_TODO, "r8c1dn");
+    assert_eq!(r.title.as_deref(), Some("renamed"));
+    assert_eq!(r.archive.map(|h| h.to_string()).as_deref(), Some(ARCHIVE));
+    assert!(r.archived_at.is_some());
+
+    // Saving what the page shows writes nothing.
+    let page = b.get(&path).await;
+    let same = Form::read(
+        &page,
+        "form[action$='/resources/r8c1dn'] button:not([name])",
+    );
+    let before = state_of(&b);
+    b.submit(&same, 303).await;
+    assert_eq!(state_of(&b), before);
+
+    let mut blank = same.clone();
+    blank.set("title", "  ");
+    b.submit(&blank, 303).await;
+    assert_eq!(resource_of(&b, BASIC_TODO, "r8c1dn").title, None);
+
+    // A new address removes the archived copy but not the blob.
+    let page = b.get(&path).await;
+    let mut moved = Form::read(
+        &page,
+        "form[action$='/resources/r8c1dn'] button:not([name])",
+    );
+    moved.set("url", "https://example.org/moved");
+    let before = state_of(&b);
+    b.submit(&moved, 303).await;
+    let r = resource_of(&b, BASIC_TODO, "r8c1dn");
+    assert_eq!(r.url, "https://example.org/moved");
+    assert!(r.archive.is_none() && r.archived_at.is_none());
+    assert_eq!(
+        changed_paths(&before.0, &state_of(&b).0),
+        item_paths(BASIC_TODO)
+    );
+    assert!(b.store.read(&blob).unwrap().is_some());
+    let page = b.get(&path).await;
+    assert!(!page.select("#resource-r8c1dn a[href^='/blobs/']").exists());
+    assert!(
+        !page
+            .select("#resource-r8c1dn form[action$='/resources/r8c1dn'] .resource-hint")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn resource_delete_removes_one_resource_and_leaves_the_blob() {
+    let b = Browser::new("store-basic", false).await;
+    let path = format!("/items/{BASIC_TODO}");
+    let blob = noted_core::DocPath::blob_meta(&ARCHIVE.parse().unwrap());
+    let page = b.get(&path).await;
+    let delete = Form::read(&page, "form[action$='/resources/r8c1dn/delete'] button");
+    let before = state_of(&b);
+    let done = b.submit(&delete, 303).await;
+    assert_eq!(
+        done.headers()[header::LOCATION],
+        format!("{path}#resources").as_str()
+    );
+    let (item, _) = ops::load_item(&b.store, &BASIC_TODO.parse().unwrap()).unwrap();
+    assert_eq!(
+        item.resources
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        ["j2v6ys"]
+    );
+    assert_eq!(
+        changed_paths(&before.0, &state_of(&b).0),
+        item_paths(BASIC_TODO)
+    );
+    assert!(b.store.read(&blob).unwrap().is_some());
+    // The same post again finds no such resource.
+    b.submit(&delete, 409).await;
+}

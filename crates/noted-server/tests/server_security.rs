@@ -481,6 +481,68 @@ async fn loopback_forms_require_the_browser_cookie_csrf_and_origin() {
     assert_eq!(text(probe.oneshot(request).await.unwrap()).await, "A,B");
 }
 
+const RESOURCE_POSTS: [&str; 2] = [
+    "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/resources/r8c1dn",
+    "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/resources/r8c1dn/delete",
+];
+
+#[tokio::test]
+async fn resource_edit_and_delete_posts_need_a_session_csrf_and_the_same_site() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(AppState::new(&config(dir.path())).unwrap());
+    let session = cookie(&accessible(&app, get("/tree")).await);
+    let token = csrf(accessible(&app, get("/tree").header(header::COOKIE, &session)).await).await;
+    let form = |path: &str| {
+        post(path)
+            .header(header::COOKIE, &session)
+            .header("sec-fetch-site", "same-origin")
+    };
+    let hash = format!("hash={}", Hash::of(b"fake version"));
+    for path in RESOURCE_POSTS {
+        for body in [
+            String::new(),
+            hash.clone(),
+            format!("csrf=fake-wrong&{hash}"),
+            format!("{hash}&csrf={token}x"),
+        ] {
+            send(&app, form(path), body, StatusCode::FORBIDDEN).await;
+        }
+        let valid = format!("csrf={token}&{hash}");
+        send(
+            &app,
+            post(path).header(header::COOKIE, &session),
+            valid.clone(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        send(
+            &app,
+            form(path).header("sec-fetch-site", "cross-site"),
+            valid.clone(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        send(
+            &app,
+            form(path).header("origin", "http://elsewhere.test:7890"),
+            valid.clone(),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        // Past the guards the store decides: this one has no such item.
+        send(&app, form(path), valid, StatusCode::NOT_FOUND).await;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.config.users.push(user());
+    let app = router(AppState::new(&cfg).unwrap());
+    for path in RESOURCE_POSTS {
+        send(&app, post(path), "", StatusCode::UNAUTHORIZED).await;
+        send(&app, post(path), hash.clone(), StatusCode::UNAUTHORIZED).await;
+    }
+}
+
 #[tokio::test]
 async fn safe_session_survives_restart_and_logout_revokes_it() {
     let dir = tempfile::tempdir().unwrap();
