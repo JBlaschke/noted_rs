@@ -919,7 +919,13 @@ fn board_observed(s: &State) -> String {
 
 #[test]
 fn offers_is_exactly_what_a_key_does() {
-    let scenes: [(&str, &str, (u16, u16), &[&str]); 8] = [
+    type Scene = (
+        &'static str,
+        &'static str,
+        (u16, u16),
+        &'static [&'static str],
+    );
+    let scenes: [Scene; 8] = [
         ("first column", "store-v12", (160, 45), &[]),
         ("second column", "store-v12", (160, 45), &["l"]),
         ("a card", "store-v12", (160, 45), &["l", "j"]),
