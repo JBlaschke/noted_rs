@@ -8266,12 +8266,13 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
       succeeds; an item
       that a v1.2 server holds under a schema 1 `noted.toml` is refused.
     * *Old binary* (`noted-sync/tests/schema.rs`, `#[ignore = "requires NOTED_V11 …"]` like its
-      neighbours): the v1.1 binary on a store that holds a file resource refuses it at open (the
-      source says `schema 2 is not supported, this noted reads schema 1`) and no file of the store
-      has changed (a hash over every file before and after); a second step puts the same item
+      neighbours): the v1.1 binary on a store that holds a file resource refuses it at open (it prints
+      `the store has schema 2; this version of noted supports schema 1`, exit 1) and no file of the
+      store has changed (a hash over every file before and after); a second step puts the same item
       under a schema 1 `noted.toml` by hand (the state that a v1.1 process left running meets) and
       runs `noted show` and `noted doctor` on it: the item is unreadable because `url` is missing,
-      is never shown without its resource, and again no file has changed. The report says what both
+      is never shown without its resource, and again no document, blob or marker has changed (v1.1
+      rewrites only its own `.noted/index.json` and `.noted/changes.jsonl`). The report says what both
       steps printed; the source predicts them and the run confirms them or corrects §4.7(b). This
       case is the owner's check that a v1.1 process does not lose the reference.
   * **WP-135b** (`noted-server/tests/item_page.rs`, wave 3; links only, WP-135 adds no button
