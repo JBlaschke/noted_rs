@@ -1343,9 +1343,12 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
   a run answers (§11 "Resources and files", WP-146; its report says what the binary printed). (c) **A
   pre-release v1.2 build** from before WP-146 reads the same item as unreadable, the first
   class of damage; such builds have no stores that matter. (d) **Merge** (§7.3) matches
-  resources by `id`; `file` is a scalar like `url`, and since the author can never change a
-  resource from a link to a file or the reverse (the ops have no such edit), both sides of a
-  merge agree on the kind. (e) **Sync** sends the bytes of a `file` before its description and
+  resources by `id`; `file` is a scalar like `url`, and `same_resource` compares it (WP-146). A
+  whole-file edit (`ops::save_edited_item`, `noted edit`, the TUI's `$EDITOR`, a hand edit that
+  sync then carries) can change a resource's kind or its hash, so the two sides need not agree
+  on the kind. A merge whose result has both keys or neither is unmergeable (a conflict, as
+  `merge/item.rs` makes of any item that `validate` refuses, and both copies are kept), never a
+  silent choice. (e) **Sync** sends the bytes of a `file` before its description and
   the description before the item, exactly as for an `archive` (§7.1), and a pull fetches the
   blob of every description it has. (f) **Nothing removes a blob.** `remove_resource`, an
   item's deletion, `doctor` and sync leave the bytes in `blobs/`; no count of references
@@ -4517,9 +4520,11 @@ TOML NaNs compare alike, including in item extensions: the canonical writer emit
   side; an entry changed on both merges key by key; an entry removed on one side and unchanged on
   the other is removed; removed on one side and changed on the other is kept. Resource order
   is remote first, then local-only entries in local order. **v1.3:** a resource's `url` and
-  `file` are scalars like `title`; no op changes one into the other, so both sides agree on the
-  kind of a resource, and a resource with both or neither, as a merge could never make, is
-  caught by `validate` before it is installed. **Changed:** SYNC-3: compare the
+  `file` are scalars like `title`, and `same_resource` compares `file` as it compares `url`. A
+  whole-file edit (`ops::save_edited_item`, `noted edit`, the TUI's `$EDITOR`, a hand edit that
+  sync carries) can change a resource's kind or its hash, so the two sides need not agree on the
+  kind: a merge whose result has both `url` and `file` or neither is unmergeable (a conflict, the
+  item fails `validate` and both copies are kept), never a silent choice. **Changed:** SYNC-3: compare the
   relative order of each pair of shared checklist ids with the base and take a change by
   either side. Jointly added ids must agree on their relative position. Place additions
   and explicitly repositioned survivors in their gaps between the shared ids; independent
@@ -8131,8 +8136,14 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
       `x.svg`, and the same answer for upper and lower case extensions.
     * *Merge:* two devices that attach different files to one item keep both resources (remote
       first); both edit the title of one file resource, the scalar rule; one removes it and the
-      other changes its title, the change is kept (§7.3); a resource whose kind would change is
-      not producible by any op and the merge result still passes `Item::validate`.
+      other changes its title, the change is kept (§7.3); one side changes only `file` (a whole-file
+      edit that names another hash) and the other changes the title: the result has the new `file`
+      and the new title, once each; one side changes only `file` and the other removes the
+      resource: the resource is kept with the new `file`; one side turns a link into a file
+      (`url` removed, `file` added) while the other edits that link's `url`: the merge is
+      unmergeable, the sync engine parks the local bytes as a conflict and both copies are kept
+      (`merge/item.rs` `unmergeable`); every merged result that is not a conflict passes
+      `Item::validate`.
     * *Sync* (`noted-sync/tests/files.rs`, the server of `noted-server` as a dev-dependency):
       **a file round-trips byte for byte through upload, sync and download**: store A imports a
       file of 3 MiB of non-text bytes and attaches it; A pushes; a second store B pulls; B's

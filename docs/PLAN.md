@@ -2308,7 +2308,7 @@ After: WP-145
   * **The format** (`DESIGN.md` §4.2 "File resources", §4.6 "Blob descriptions of files", §4.7
     "File resources"): `Resource::file` and the reader and writer (`url` is empty for a file; the
     key order of §4.2), the rules of `Item::validate`, `Item::needs_schema_2`, the byte
-    classifier of `required_schema`, the field in `merge_resource`, the three constants of
+    classifier of `required_schema`, `same_resource` and `merge_resource` (both compare and merge `file`), the three constants of
     `limits` (§5.1).
   * **The ops** (§5.4): `clean_file_name`, `media_type_for`, `seal_file`, `import_file`,
     `attach_file` and `StoredFile` in `ops/files.rs`; `set_archive` refuses a file and
