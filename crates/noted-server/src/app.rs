@@ -15,8 +15,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::ServerConfig;
 use crate::pages::{
-    blobs, board, item, item_edit, items, labels, login, preview, search, stages, sync, todos,
-    tree, workflows,
+    blobs, board, files, item, item_edit, items, labels, login, preview, search, stages, sync,
+    todos, tree, workflows,
 };
 use crate::{ServeConfig, api, assets, events};
 
@@ -402,6 +402,12 @@ fn page_routes(has_remote: bool) -> Router<AppState> {
         .route("/items/{id}/edit", get(item_edit::edit_form))
         .route("/items/{id}/move", post(item::move_item))
         .route("/items/{id}/delete", post(item::delete))
+        .route(
+            "/items/{id}/files",
+            post(files::attach_file).layer(axum::extract::DefaultBodyLimit::max(
+                (limits::MAX_BLOB_BYTES + limits::MAX_FORM_BYTES) as usize,
+            )),
+        )
         .route("/items/{id}/resources", post(item::add_resource))
         .route("/items/{id}/resources/{rid}", post(item::edit_resource))
         .route(

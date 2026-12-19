@@ -572,6 +572,8 @@ pub(super) enum Typed {
     },
     /// The Delete form of the resource `resource`.
     ResourceDelete { resource: String },
+    /// The `title` typed into the Attach file form (`None`: not sent); the file is not kept.
+    Attach { title: Option<String> },
 }
 
 /// A refused row form (409 or 422): the page is drawn again with its panel open.
@@ -1321,6 +1323,9 @@ impl Typed {
                         @if let Some(title) = title { label { "Title" (one("title", title)) } }
                     },
                     Self::ResourceDelete { resource } => { label { "Remove the resource" (one("resource", resource)) } },
+                    Self::Attach { title } => {
+                        @if let Some(title) = title { label { "Title" (one("title", title)) } }
+                    },
                 }
                 button disabled { "Save" }
             }
