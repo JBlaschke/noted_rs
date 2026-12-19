@@ -292,7 +292,7 @@ fn import_file_refuses_more_than_the_bound_on_its_size_before_it_reads_a_byte() 
     {
         use std::os::unix::fs::PermissionsExt;
         // Nobody can read this file: the size is judged from its metadata, not from a read.
-        fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
         let readable = fs::File::open(&path).is_ok();
         let error = refused_import(&s, &path);
         if !readable {
@@ -322,7 +322,7 @@ fn import_file_reports_an_unreadable_file_with_the_systems_reason() {
     let (_dir, s) = fixture("store-basic");
     let outside = tempfile::tempdir().unwrap();
     let path = external(&outside, "secret.txt", b"text");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
     if fs::File::open(&path).is_ok() {
         return; // a process that can read anything: nothing to refuse
     }
@@ -376,7 +376,7 @@ fn attach_file_adds_the_resource_in_one_write_of_the_item() {
         "the item alone, and no event line"
     );
     let page = s.changes_since(head, 10).unwrap();
-    assert_eq!(page.changes, [change.clone()]);
+    assert_eq!(page.changes, std::slice::from_ref(&change));
     assert_eq!(change.actor, ACTOR);
     let now = item(&s, &lovelace);
     assert_eq!(now.validate(), []);
@@ -903,7 +903,7 @@ fn clean_file_name_follows_the_rules_of_the_contract() {
         assert_eq!(clean_file_name(&got), got, "not idempotent: {raw:?}");
         assert!(got.len() <= MAX_FILE_NAME_BYTES, "{raw:?}");
     }
-    assert!(MAX_FILE_EXT_BYTES == 16 && MAX_FILE_NAME_BYTES == 120);
+    const { assert!(MAX_FILE_EXT_BYTES == 16 && MAX_FILE_NAME_BYTES == 120) };
 }
 
 fn forbidden(c: char) -> bool {

@@ -1247,11 +1247,7 @@ fn without_resource(text: &str, id: &str) -> String {
         .find(|part| part.starts_with(&format!("id = '{id}'")))
         .unwrap();
     let cut = entry.split_once("+++").map_or(entry, |(head, _)| head);
-    let mut out = text.replacen(&format!("[[resources]]\n{cut}"), "", 1);
-    if !out.contains("\n+++\n\n") {
-        out = out.replacen("+++\n\nfirst", "+++\n\nfirst", 1);
-    }
-    out
+    text.replacen(&format!("[[resources]]\n{cut}"), "", 1)
 }
 
 fn with_entry(text: &str, entry: &str) -> String {
@@ -1605,7 +1601,7 @@ fn variant(n: usize) -> Option<String> {
         4 => format!("file = '{H1}'\ntitle = 'a'\n"),
         5 => format!("file = '{H2}'\ntitle = 'a'\n"),
         6 => format!("file = '{H2}'\ntitle = 'b'\n"),
-        _ => format!("url = 'https://example.org/2'\nnote = 'n'\n"),
+        _ => "url = 'https://example.org/2'\nnote = 'n'\n".to_owned(),
     };
     Some(format!("[[resources]]\nid = 'resvar'\n{entry}"))
 }
