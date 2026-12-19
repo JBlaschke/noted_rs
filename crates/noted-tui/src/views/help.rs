@@ -102,7 +102,7 @@ fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
     if origin == ViewId::Item {
         push_wrapped(
             &mut lines,
-            "Use Tree (1) to rename or delete the item itself",
+            "Use Items (1) to rename or delete the item itself",
             width,
         );
     }
@@ -162,6 +162,13 @@ fn lines_for(state: &State, width: u16) -> Vec<Line<'static>> {
             lines.push(theme.heading("Global keys", None, false));
         }
         if !keymap::visible_in_help(state, binding) {
+            continue;
+        }
+        // `?` opens Help everywhere; the view's `F1` is the filter line's own, where `?` is text.
+        if !typing
+            && binding.action == keymap::Action::ViewHelp
+            && binding.scope != keymap::Scope::Global
+        {
             continue;
         }
         // The line's cursor keys are the ones its hint above lists.

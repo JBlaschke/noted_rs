@@ -5,7 +5,7 @@ use noted_core::{Store, ops};
 use noted_tui::{
     Msg, State, ViewId,
     app::{drive, render_to_string, snapshot},
-    keymap::{BINDINGS, Scope},
+    keymap::{Action, BINDINGS, Scope},
 };
 
 fn key(code: KeyCode) -> Msg {
@@ -121,6 +121,7 @@ fn fixture_search_results_and_item_round_trip() {
     keys(&mut state, &store, [KeyCode::Enter]);
     assert_eq!(state.view, ViewId::Items);
     assert_eq!(state.items.focus(), noted_tui::views::items::Focus::List);
+    let list = render_to_string(&state, 80, 10);
     keys(&mut state, &store, [KeyCode::Enter]);
     assert_eq!(state.view, ViewId::Item);
     assert!(
@@ -132,6 +133,7 @@ fn fixture_search_results_and_item_round_trip() {
     );
     keys(&mut state, &store, [KeyCode::Esc]);
     assert_eq!(state.view, ViewId::Items);
+    assert_eq!(render_to_string(&state, 80, 10), list);
     keys(&mut state, &store, [KeyCode::Esc]);
     assert!(state.items.filter().is_default());
     assert_eq!(state.view, ViewId::Items);
@@ -295,9 +297,13 @@ fn generated_help_snapshots_cover_every_binding() {
             .chain(body.iter().copied().skip_while(|&l| l != "Global keys"))
             .collect();
         for binding in BINDINGS {
+            // The view's `F1` is the filter line's own key (`?` is help everywhere else):
+            // Help lists it from the line only.
             let applies = match binding.scope {
                 Scope::Global => true,
-                Scope::Views(views) => views.contains(&origin),
+                Scope::Views(views) => {
+                    views.contains(&origin) && binding.action != Action::ViewHelp
+                }
             };
             if !filter_line {
                 assert_eq!(

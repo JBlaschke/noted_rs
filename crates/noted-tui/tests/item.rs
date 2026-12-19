@@ -1214,7 +1214,7 @@ fn help_distinguishes_notes_todos_and_selected_stages() {
     open(&mut state, &store, NOTE);
     keys(&mut state, &store, "?");
     let note = render_to_string(&state, 80, 40);
-    assert!(note.contains("Use Tree (1) to rename or delete the item itself"));
+    assert!(note.contains("Use Items (1) to rename or delete the item itself"));
     assert!(!note.contains("stage"));
     keys(&mut state, &store, "\x1b");
     open(&mut state, &store, TODO);

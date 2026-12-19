@@ -379,6 +379,7 @@ fn refilter(state: &mut State, filter: ItemFilter, canonical: bool) -> Vec<Effec
 /// `None` means the view has no use for the key and the global keys apply.
 pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     let effects = handle_message(state, msg);
+    leave_hidden_preview(state);
     if state.view == ITEMS
         && state.prompt.is_none()
         && let Some(draft) = state.items.failed.pop_front()
@@ -389,21 +390,19 @@ pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     effects
 }
 
+/// The focus goes back to the list when the preview that had it is not drawn (a smaller
+/// terminal, or a filter that leaves no row in a compact frame), so that `offers` and the keys
+/// speak of the panel the user sees.
+fn leave_hidden_preview(state: &mut State) {
+    if state.items.focus == Focus::Preview && !preview_shown(state) {
+        state.items.focus = Focus::List;
+    }
+}
+
 fn handle_message(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     match msg {
         Msg::Key(key) => key_pressed(state, *key),
-        Msg::Paste(text) if typing(state) => {
-            let mut changed = false;
-            for c in text.chars() {
-                let c = if c.is_control() { ' ' } else { c };
-                changed |= state
-                    .items
-                    .line
-                    .handle(InputRequest::InsertChar(c))
-                    .is_some();
-            }
-            Some(if changed { retype(state) } else { vec![] })
-        }
+        Msg::Paste(text) if typing(state) => Some(paste(state, text)),
         Msg::Reloaded(_) => Some(reloaded(state)),
         Msg::ItemLoaded(reply) => Some(item_loaded(state, reply)),
         Msg::OpDone(done) if done.owner == ITEMS => {
@@ -675,7 +674,7 @@ fn key_pressed(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
     if state.items.focus == Focus::Filter {
         return filter_key(state, key);
     }
-    if key.code == KeyCode::Esc && key.modifiers.is_empty() {
+    if key.code == KeyCode::Esc && is_plain(key) {
         if state.items.focus == Focus::Preview {
             state.items.focus = Focus::List;
             return Some(vec![]);
@@ -714,14 +713,18 @@ fn filter_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
         return Some(if changed { retype(state) } else { vec![] });
     }
     match key.code {
-        KeyCode::Enter | KeyCode::Esc if key.modifiers.is_empty() => {
+        KeyCode::Enter | KeyCode::Esc if is_plain(key) => {
             state.items.focus = Focus::List;
             let filter = state.items.filter.clone();
             Some(refilter(state, filter, true))
         }
         KeyCode::Tab | KeyCode::BackTab => {
+            // Leaving the line any way shows the filter as its canonical words, as Enter does.
             let action = keymap::action(ITEMS, key)?;
-            Some(act(state, action))
+            let filter = state.items.filter.clone();
+            let mut effects = refilter(state, filter, true);
+            effects.extend(act(state, action));
+            Some(effects)
         }
         KeyCode::F(1) => Some(vec![Effect::Msg(Box::new(Msg::Go(ViewId::Help)))]),
         KeyCode::Down | KeyCode::Up | KeyCode::PageDown | KeyCode::PageUp if is_plain(key) => {
@@ -730,6 +733,26 @@ fn filter_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
         }
         _ => None,
     }
+}
+
+/// A paste is one edit at the cursor and one read of the words, as the other single-line fields
+/// take it: a line break or a tab is a space (CR LF one), other control characters are dropped.
+fn paste(state: &mut State, text: &str) -> Vec<Effect> {
+    let text = text.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    if text.is_empty() {
+        return vec![];
+    }
+    let line = &state.items.line;
+    let mut value = line.value().to_owned();
+    let at = value
+        .char_indices()
+        .nth(line.cursor())
+        .map_or(value.len(), |(at, _)| at);
+    value.insert_str(at, &text);
+    let cursor = line.cursor() + text.chars().count();
+    state.items.line = Input::new(value).with_cursor(cursor);
+    retype(state)
 }
 
 /// Typing re-reads the words of the line and redraws at once.
@@ -744,15 +767,16 @@ fn page(state: &State) -> usize {
 
 fn move_selection(state: &mut State, action: Action) -> Vec<Effect> {
     if state.items.focus == Focus::Preview {
-        let max = preview_len(state).saturating_sub(page(state));
+        let (lines, height) = preview_metrics(state);
+        let (max, page) = (lines.saturating_sub(height), height.max(1));
         let scroll = state.items.scroll.min(max);
         state.items.scroll = match action {
             Action::Down => (scroll + 1).min(max),
             Action::Up => scroll.saturating_sub(1),
             Action::First => 0,
             Action::Last => max,
-            Action::PageDown => (scroll + page(state)).min(max),
-            Action::PageUp => scroll.saturating_sub(page(state)),
+            Action::PageDown => (scroll + page).min(max),
+            Action::PageUp => scroll.saturating_sub(page),
             _ => scroll,
         };
         return vec![];
@@ -1072,11 +1096,56 @@ fn panels(state: &State) -> Vec<Focus> {
 
 /// Whether the frame has a preview next to the list (from the size, as `draw` decides).
 fn preview_shown(state: &State) -> bool {
+    let (width, height) = state.shared.size;
+    let has_rows = || !Listing::new(state).rows.is_empty();
+    split(state, width, Rect::new(0, 0, width, height), has_rows)
+        .preview
+        .is_some()
+}
+
+/// The panels of the view in `area`, which is `width` columns of a frame. `draw` and the scroll
+/// of the preview both take their sizes from here, so that a key never works to a size that is
+/// not the one on screen.
+struct Split {
+    filter: Option<Rect>,
+    list: Rect,
+    preview: Option<Rect>,
+}
+
+fn split(state: &State, width: u16, area: Rect, has_rows: impl FnOnce() -> bool) -> Split {
     match state.shared.class() {
-        SizeClass::Compact => {
-            state.shared.size.0 >= PREVIEW_FROM && !Listing::new(state).rows.is_empty()
+        SizeClass::Compact if width >= PREVIEW_FROM && has_rows() => {
+            // At the split threshold leave room for the ASCII stage glyph and its name.
+            let list_width = (u32::from(area.width) * 56 / 100) as u16;
+            let list_width = list_width.min(50).min(area.width.saturating_sub(32));
+            let [list, preview] =
+                Layout::horizontal([Constraint::Length(list_width), Constraint::Fill(1)])
+                    .areas(area);
+            Split {
+                filter: None,
+                list,
+                preview: Some(preview),
+            }
         }
-        SizeClass::Wide | SizeClass::Extra => true,
+        SizeClass::Compact => Split {
+            filter: None,
+            list: area,
+            preview: None,
+        },
+        class => {
+            let [filter, rest] =
+                Layout::vertical([Constraint::Length(3), Constraint::Fill(1)]).areas(area);
+            let percent = if class == SizeClass::Extra { 50 } else { 45 };
+            let preview = (u32::from(area.width) * percent / 100) as u16;
+            let preview = preview.max(PREVIEW_MIN).min(area.width);
+            let [list, preview] =
+                Layout::horizontal([Constraint::Fill(1), Constraint::Length(preview)]).areas(rest);
+            Split {
+                filter: Some(filter),
+                list,
+                preview: Some(preview),
+            }
+        }
     }
 }
 
@@ -1152,24 +1221,17 @@ pub fn draw(state: &State, frame: &mut Frame, area: Rect) {
     let listing = Listing::new(state);
     match state.shared.class() {
         SizeClass::Compact => draw_compact(state, &listing, frame, area),
-        class => draw_wide(state, &listing, class, frame, area),
+        SizeClass::Wide | SizeClass::Extra => draw_wide(state, &listing, frame, area),
     }
 }
 
 fn draw_compact(state: &State, listing: &Listing, frame: &mut Frame, area: Rect) {
     let theme = &state.shared.theme;
-    let (list_area, preview_area) = if frame.area().width >= PREVIEW_FROM
-        && !listing.rows.is_empty()
-    {
-        // At the split threshold leave room for the ASCII stage glyph and its name.
-        let list_width = (u32::from(area.width) * 56 / 100) as u16;
-        let list_width = list_width.min(50).min(area.width.saturating_sub(32));
-        let [list, preview] =
-            Layout::horizontal([Constraint::Length(list_width), Constraint::Fill(1)]).areas(area);
-        (list, Some(preview))
-    } else {
-        (area, None)
-    };
+    let Split {
+        list: list_area,
+        preview: preview_area,
+        ..
+    } = split(state, frame.area().width, area, || !listing.rows.is_empty());
     let inner = Panel::new(
         "Items",
         Some(listing.matches.to_string()),
@@ -1196,17 +1258,19 @@ fn draw_compact(state: &State, listing: &Listing, frame: &mut Frame, area: Rect)
     }
 }
 
-fn draw_wide(state: &State, listing: &Listing, class: SizeClass, frame: &mut Frame, area: Rect) {
+fn draw_wide(state: &State, listing: &Listing, frame: &mut Frame, area: Rect) {
     let theme = &state.shared.theme;
-    let [filter, rest] = Layout::vertical([Constraint::Length(3), Constraint::Fill(1)]).areas(area);
+    let Split {
+        filter: Some(filter),
+        list,
+        preview: Some(preview_area),
+    } = split(state, frame.area().width, area, || true)
+    else {
+        return;
+    };
     let focus = |panel: Focus| state.prompt.is_none() && state.items.focus == panel;
     let inner = Panel::new("Filter", None, focus(Focus::Filter)).draw(theme, frame, filter);
     draw_line(state, listing, frame, inner);
-    let percent = if class == SizeClass::Extra { 50 } else { 45 };
-    let preview = (u32::from(area.width) * percent / 100) as u16;
-    let preview = preview.max(PREVIEW_MIN).min(area.width);
-    let [list, preview_area] =
-        Layout::horizontal([Constraint::Fill(1), Constraint::Length(preview)]).areas(rest);
     let inner = Panel::new(
         "Items",
         Some(listing.matches.to_string()),
@@ -1784,11 +1848,18 @@ fn draw_preview(state: &State, listing: &Listing, frame: &mut Frame, area: Rect,
     frame.render_widget(Paragraph::new(shown), inner);
 }
 
-/// How long the preview of the selected item is, at the width it has in this frame.
-fn preview_len(state: &State) -> usize {
+/// How many lines the preview of the selected item has and how many of them its panel draws,
+/// at the size `draw` gives it. `(0, 0)` when no preview is drawn or it has nothing to show.
+fn preview_metrics(state: &State) -> (usize, usize) {
     let listing = Listing::new(state);
+    let (width, _) = state.shared.size;
+    let area = crate::app::body_area(state);
+    let panels = split(state, width, area, || !listing.rows.is_empty());
+    let Some(preview) = panels.preview else {
+        return (0, 0);
+    };
     let Some(entry) = listing.id().and_then(|id| state.shared.index.get(&id)) else {
-        return 0;
+        return (0, 0);
     };
     let Some(detail) = state
         .items
@@ -1796,17 +1867,12 @@ fn preview_len(state: &State) -> usize {
         .as_ref()
         .filter(|d| d.item.id == entry.id && d.hash == entry.hash)
     else {
-        return 0;
+        return (0, 0);
     };
-    let (columns, _) = state.shared.size;
+    let inner = Panel::inner(preview);
     let wide = state.shared.class() != SizeClass::Compact;
-    let width = if wide {
-        (u32::from(columns) * 45 / 100).max(u32::from(PREVIEW_MIN))
-    } else {
-        u32::from(columns).saturating_sub(50)
-    };
-    let width = u16::try_from(width).unwrap_or(u16::MAX).saturating_sub(4);
-    preview_lines(state, entry, detail, width, wide).len()
+    let lines = preview_lines(state, entry, detail, inner.width, wide).len();
+    (lines, usize::from(inner.height))
 }
 
 fn preview_lines(

@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use noted_core::{ItemFilter, ItemSort, ItemState, Kind, Preset, Store, TodoFilter, TodoView};
 use noted_tui::{
     Effect, Msg, State, ViewId,
-    app::{drive, render_styled, render_to_string, update},
+    app::{SizeClass, drive, render_styled, render_to_string, size_class, update},
     keymap::{Action, BINDINGS, Scope, available, press},
     views::items::Focus,
 };
@@ -99,7 +99,7 @@ fn observed(state: &State) -> String {
         .collect();
     open.sort();
     format!(
-        "{:?} {:?} {:?} {:?} {} {open:?} prompt:{} view:{:?} back:{} {:?}",
+        "{:?} {:?} {:?} {:?} {} {open:?} prompt:{} view:{:?} back:{} {:?} quit:{}",
         state.items.filter(),
         state.items.line(),
         state.items.focus(),
@@ -109,6 +109,7 @@ fn observed(state: &State) -> String {
         state.view,
         state.back.len(),
         state.shared.message.is_some(),
+        state.quit,
     )
 }
 
@@ -229,6 +230,77 @@ fn enter_and_escape_move_between_the_line_and_the_list() {
     assert!(state.items.filter().is_default());
 }
 
+fn paste(state: &mut State, store: &Store, text: &str) -> Vec<Effect> {
+    drive(state, store, [Msg::Paste(text.into())])
+}
+
+#[test]
+fn a_paste_goes_into_the_filter_line_and_nowhere_else() {
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "/");
+    assert!(paste(&mut state, &store, "kind:todo state:open").is_empty());
+    assert_eq!(state.items.line(), "kind:todo state:open");
+    assert_eq!(state.items.focus(), Focus::Filter);
+    // The list shows the words at once, as typing does.
+    assert_eq!(words(&state), "kind:todo state:open");
+    assert!(render_to_string(&state, 160, 45).contains("5 of 9"));
+
+    // It goes in at the cursor, as one edit; a line break, a tab and a carriage return
+    // return become one space each (CR LF one), other control characters are dropped.
+    drive(
+        &mut state,
+        &store,
+        [Msg::Key(KeyEvent::new(
+            KeyCode::Char('u'),
+            KeyModifiers::CONTROL,
+        ))],
+    );
+    assert_eq!(state.items.line(), "");
+    keys(&mut state, &store, "ab");
+    drive(&mut state, &store, [Msg::Key(press("Left").unwrap())]);
+    paste(&mut state, &store, "1\r\n2\n3\t4\r5\u{7}6");
+    assert_eq!(state.items.line(), "a1 2 3 4 56b");
+
+    // Without the line a paste has no target: nothing changes, nothing fails.
+    keys(&mut state, &store, "\n");
+    assert_eq!(state.items.focus(), Focus::List);
+    let before = observed(&state);
+    assert!(paste(&mut state, &store, "kind:note").is_empty());
+    assert_eq!(observed(&state), before);
+    keys(&mut state, &store, "3");
+    assert_eq!(state.view, ViewId::Board);
+    let line = state.items.line().to_owned();
+    paste(&mut state, &store, "kind:note");
+    assert_eq!(state.items.line(), line);
+
+    // The open command section takes it, not the line behind it.
+    keys(&mut state, &store, "/");
+    let line = state.items.line().to_owned();
+    drive(&mut state, &store, [Msg::Key(press("Ctrl-P").unwrap())]);
+    paste(&mut state, &store, "help");
+    assert_eq!(state.items.line(), line);
+    assert!(render_to_string(&state, 160, 45).contains(": help"));
+}
+
+#[test]
+fn a_very_long_paste_is_one_edit_with_one_refilter() {
+    // No limit of `noted_core::limits` applies to a line that is never stored; the paste is
+    // taken whole, and the filter is read once for it, not once per character.
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "/");
+    let text = "word ".repeat(40_000);
+    let start = std::time::Instant::now();
+    paste(&mut state, &store, &text);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(state.items.line(), text);
+    assert_eq!(state.items.focus(), Focus::Filter);
+    let frame = render_to_string(&state, 160, 45);
+    assert!(frame.lines().all(|l| l.chars().count() <= 160));
+    keys(&mut state, &store, "\x1b");
+    assert_eq!(state.items.focus(), Focus::List);
+    assert_eq!(state.items.line(), words(&state));
+}
+
 #[test]
 fn tab_visits_filter_list_and_preview() {
     let (mut state, store, _dir) = fixture("store-v12", 160, 45);
@@ -252,6 +324,378 @@ fn tab_visits_filter_list_and_preview() {
     assert_eq!(state.items.focus(), Focus::Filter);
     keys(&mut state, &store, "j");
     assert_eq!(state.items.line(), "j");
+}
+
+/// The id of the selected row, or `None` when nothing is selected.
+fn selection(state: &mut State, store: &Store) -> Option<noted_core::ItemId> {
+    match keys(state, store, "y").as_slice() {
+        [Effect::Copy(link)] => Some(link.strip_prefix("noted:").unwrap().parse().unwrap()),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_focus_leaves_a_preview_that_is_no_longer_drawn() {
+    // Wide to compact: the preview had the focus and the frame has none any more.
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "2");
+    let first = selection(&mut state, &store);
+    keys(&mut state, &store, "\t");
+    assert_eq!(state.items.focus(), Focus::Preview);
+    resize(&mut state, &store, 60, 24);
+    assert_eq!(state.items.focus(), Focus::List);
+    assert!(
+        available(&state)
+            .iter()
+            .any(|(b, _)| b.action == Action::Down)
+    );
+    keys(&mut state, &store, "jjj");
+    assert_ne!(selection(&mut state, &store), first, "j moves the list");
+    // The focus does not come back when the frame grows again.
+    resize(&mut state, &store, 160, 45);
+    assert_eq!(state.items.focus(), Focus::List);
+
+    // A compact frame wide enough for a preview loses it when the filter leaves no row.
+    let (mut state, store, _dir) = fixture("store-v12", 80, 24);
+    keys(&mut state, &store, "2\t");
+    assert_eq!(state.items.focus(), Focus::Preview);
+    keys(&mut state, &store, "]");
+    assert_eq!(state.items.focus(), Focus::Preview, "the preview is drawn");
+    // A label that no item has: the label prompt of `#` leaves no row.
+    keys(&mut state, &store, "#nolabel\n");
+    let rows = state
+        .shared
+        .index
+        .items(state.items.filter(), state.shared.today(), 2000)
+        .rows
+        .len();
+    assert_eq!(rows, 0);
+    assert_eq!(state.items.focus(), Focus::List);
+    assert!(
+        !available(&state)
+            .iter()
+            .any(|(b, _)| b.action == Action::Down),
+        "an empty list has nothing to move over"
+    );
+
+    // The filter line is not a preview: a resize leaves it where it is.
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "/sl");
+    resize(&mut state, &store, 60, 24);
+    assert_eq!(state.items.focus(), Focus::Filter);
+    assert_eq!(state.items.line(), "sl");
+}
+
+#[test]
+fn the_command_section_in_the_line_offers_no_back() {
+    // Esc in the line leaves the line and keeps the filter; "back" would be a lie, and Help
+    // does not list it there either.
+    for (width, height) in [(160, 45), (80, 24)] {
+        let (mut state, store, _dir) = fixture("store-v12", width, height);
+        keys(&mut state, &store, "/");
+        let offered = available(&state);
+        assert!(!offered.is_empty());
+        assert!(
+            offered
+                .iter()
+                .all(|(b, key)| b.action != Action::Back && *key != "Esc"),
+            "{width}x{height}: {:?}",
+            offered
+                .iter()
+                .map(|(b, k)| (b.action, *k))
+                .collect::<Vec<_>>()
+        );
+        // The same line, the same choices: every one that is listed does what it names.
+        keys(&mut state, &store, "x\x1b");
+        assert_eq!(state.items.focus(), Focus::List);
+        assert_eq!(state.view, ViewId::Items);
+        // Outside the line the list's Esc is back (or clear), and the section lists it.
+        assert!(
+            available(&state)
+                .iter()
+                .any(|(b, _)| b.action == Action::Back)
+        );
+    }
+}
+
+/// Everything Help shows from where the view is: its frames from the top to the end.
+fn help_text(state: &mut State, store: &Store, width: u16, height: u16) -> String {
+    let mut text = render_to_string(state, width, height);
+    for _ in 0..12 {
+        drive(state, store, [Msg::Key(press("PgDn").unwrap())]);
+        text.push_str(&render_to_string(state, width, height));
+    }
+    text
+}
+
+#[test]
+fn help_lists_f1_only_where_it_acts() {
+    // `?` is help in the list (DESIGN 9 "Keys (v1.3)"); `F1` is the filter line's key, where
+    // `?` is text. A row that names a key that does nothing is a lie.
+    for (width, height) in [(160, 45), (80, 24)] {
+        let (mut state, store, _dir) = fixture("store-v12", width, height);
+        keys(&mut state, &store, "?");
+        assert_eq!(state.view, ViewId::Help);
+        let text = help_text(&mut state, &store, width, height);
+        assert!(text.contains("?: help"), "{width}x{height}\n{text}");
+        assert!(!text.contains("F1"), "{width}x{height}\n{text}");
+
+        keys(&mut state, &store, "\x1b/");
+        assert_eq!(state.items.focus(), Focus::Filter);
+        keys(&mut state, &store, "\u{1}");
+        assert_eq!(state.view, ViewId::Help);
+        let text = help_text(&mut state, &store, width, height);
+        assert!(text.contains("F1: help"), "{width}x{height}\n{text}");
+        keys(&mut state, &store, "\x1b");
+        assert_eq!(state.view, ViewId::Items);
+        assert_eq!(state.items.focus(), Focus::Filter);
+    }
+}
+
+/// The Items view over a copy of `store-basic` whose Lovelace item has a long body, at a size.
+fn long_preview(width: u16, height: u16) -> (State, Store, tempfile::TempDir) {
+    let (_, store, dir) = common::fixture("store-basic");
+    let path = dir.path().join("items/01M9SY6DNVZS8JAG15ZS5YMNRZ.md");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    for n in 0..80 {
+        text.push_str(&format!(
+            "\nline {n} {}\n",
+            "and a few more words to wrap at the width of the panel ".repeat(n % 3)
+        ));
+    }
+    std::fs::write(&path, text).unwrap();
+    let mut state = State::new(
+        noted_tui::app::snapshot(&store).unwrap(),
+        &noted_tui::TuiOptions::default(),
+        false,
+    );
+    resize(&mut state, &store, width, height);
+    keys(&mut state, &store, "/Lovelace\n\t");
+    assert_eq!(state.items.focus(), Focus::Preview, "{width}x{height}");
+    (state, store, dir)
+}
+
+fn press_key(state: &mut State, store: &Store, name: &str) {
+    drive(state, store, [Msg::Key(press(name).unwrap())]);
+}
+
+#[test]
+fn the_preview_scrolls_as_far_as_it_is_drawn() {
+    // Wide, Extra and a compact frame with a preview: the end of the scroll is the end of what
+    // the panel draws, whatever share of the width and of the height the layout gives it.
+    for (width, height) in [(120, 30), (160, 45), (200, 30), (80, 24), (100, 20)] {
+        let (mut state, store, _dir) = long_preview(width, height);
+        let top = render_to_string(&state, width, height);
+        assert!(top.contains("line 0"), "{width}x{height}: the top\n{top}");
+
+        press_key(&mut state, &store, "End");
+        let end = render_to_string(&state, width, height);
+        assert!(
+            end.contains("line 79"),
+            "{width}x{height}: End shows the last line\n{end}"
+        );
+        // One more Down is the end already: nothing moves, not even the stored scroll.
+        let at = state.items.scroll();
+        press_key(&mut state, &store, "Down");
+        assert_eq!(state.items.scroll(), at, "{width}x{height}");
+        press_key(&mut state, &store, "PgDn");
+        assert_eq!(state.items.scroll(), at, "{width}x{height}");
+        assert_eq!(render_to_string(&state, width, height), end);
+
+        // And one Up moves what is drawn at once, Down brings the end back.
+        press_key(&mut state, &store, "Up");
+        let up = render_to_string(&state, width, height);
+        assert_ne!(
+            up, end,
+            "{width}x{height}: Up from the end moves the preview"
+        );
+        press_key(&mut state, &store, "Down");
+        assert_eq!(render_to_string(&state, width, height), end);
+
+        // A page is what the panel shows: Home, PgDn and PgUp meet at the top again.
+        press_key(&mut state, &store, "Home");
+        assert_eq!(render_to_string(&state, width, height), top);
+        press_key(&mut state, &store, "PgDn");
+        let page = render_to_string(&state, width, height);
+        assert_ne!(page, top);
+        let first = page.lines().find_map(|l| {
+            l.split("line ")
+                .nth(1)
+                .map(|n| n.split_whitespace().next().unwrap().to_owned())
+        });
+        assert!(
+            first.is_some_and(|n| n.parse::<usize>().unwrap() > 0),
+            "{width}x{height}: a page moves past the first lines\n{page}"
+        );
+        press_key(&mut state, &store, "PgUp");
+        assert_eq!(render_to_string(&state, width, height), top);
+    }
+}
+
+fn shifted(state: &mut State, store: &Store, code: KeyCode) -> Vec<Effect> {
+    drive(
+        state,
+        store,
+        [Msg::Key(KeyEvent::new(code, KeyModifiers::SHIFT))],
+    )
+}
+
+#[test]
+fn shift_escape_and_shift_enter_mean_what_escape_and_enter_mean() {
+    // The keymap reads Shift-Esc as Esc; the view has to as well, or the key that leaves the
+    // line falls through to the global Back and leaves the view.
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "3");
+    assert_eq!(state.view, ViewId::Board);
+    keys(&mut state, &store, "/sl");
+    assert_eq!(
+        (state.view, state.items.focus()),
+        (ViewId::Items, Focus::Filter)
+    );
+    shifted(&mut state, &store, KeyCode::Esc);
+    assert_eq!(
+        (state.view, state.items.focus()),
+        (ViewId::Items, Focus::List)
+    );
+    assert_eq!(words(&state), "sl");
+
+    // In the list a filter that is not the default is cleared first, as Esc does.
+    shifted(&mut state, &store, KeyCode::Esc);
+    assert_eq!(state.view, ViewId::Items);
+    assert!(state.items.filter().is_default());
+    // With the default filter it goes back, as Esc does.
+    shifted(&mut state, &store, KeyCode::Esc);
+    assert_eq!(state.view, ViewId::Board);
+
+    // On the preview it returns to the list.
+    keys(&mut state, &store, "2\t");
+    assert_eq!(state.items.focus(), Focus::Preview);
+    shifted(&mut state, &store, KeyCode::Esc);
+    assert_eq!(
+        (state.view, state.items.focus()),
+        (ViewId::Items, Focus::List)
+    );
+
+    // Shift-Enter in the line applies it, as Enter does.
+    keys(&mut state, &store, "/kind:todo  state:open");
+    shifted(&mut state, &store, KeyCode::Enter);
+    assert_eq!(
+        (state.view, state.items.focus()),
+        (ViewId::Items, Focus::List)
+    );
+    assert_eq!(state.items.line(), "kind:todo state:open");
+}
+
+#[test]
+fn tab_out_of_the_line_shows_the_canonical_words_as_enter_does() {
+    for (width, height, back) in [(160, 45, Focus::Preview), (65, 24, Focus::List)] {
+        for (script, tabbed) in [("\t", Focus::List), ("\u{2}", back)] {
+            let (mut state, store, _dir) = fixture("store-v12", width, height);
+            keys(&mut state, &store, "/state:open   kind:todo ");
+            assert_eq!(
+                state.items.line(),
+                "state:open   kind:todo ",
+                "typed as typed"
+            );
+            keys(&mut state, &store, script);
+            let at = format!("{width}x{height} {script:?}");
+            assert_eq!(state.items.focus(), tabbed, "{at}");
+            assert_eq!(words(&state), "kind:todo state:open", "{at}");
+            assert_eq!(
+                state.items.line(),
+                words(&state),
+                "{at}: the line shows the words"
+            );
+        }
+    }
+}
+
+#[test]
+fn vim_keys_are_text_in_the_filter_line_and_motion_in_the_list() {
+    // `shared.vim` is the editor's; the line types `j`, `k`, `:` and `/` as it does without it,
+    // and Esc leaves it with the text kept.
+    for vim in [false, true] {
+        let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+        state.shared.vim = vim;
+        keys(&mut state, &store, "/");
+        assert_eq!(state.items.focus(), Focus::Filter, "vim {vim}");
+        keys(&mut state, &store, "jk:/h");
+        assert_eq!(state.items.line(), "jk:/h", "vim {vim}: typed as text");
+        assert_eq!(state.items.focus(), Focus::Filter, "vim {vim}");
+        assert_eq!(state.view, ViewId::Items, "vim {vim}");
+        keys(&mut state, &store, "\x1b");
+        assert_eq!(
+            (state.view, state.items.focus()),
+            (ViewId::Items, Focus::List),
+            "vim {vim}: Esc leaves the line"
+        );
+        // Leaving writes the canonical words: the text is the same, quoted for its colon.
+        assert_eq!(
+            state.items.filter().text.as_deref(),
+            Some("jk:/h"),
+            "vim {vim}: the text is kept"
+        );
+        assert_eq!(state.items.line(), words(&state), "vim {vim}");
+
+        // In the list `j` and `k` move, with Vim on or off.
+        keys(&mut state, &store, "\x1b0");
+        let top = selected(&mut state, &store);
+        keys(&mut state, &store, "j");
+        let next = selected(&mut state, &store);
+        assert_ne!(top, next, "vim {vim}");
+        keys(&mut state, &store, "k");
+        assert_eq!(selected(&mut state, &store), top, "vim {vim}");
+    }
+}
+
+#[test]
+fn a_list_longer_than_the_row_limit_is_drawn_and_walked_to_its_end() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Store::init(dir.path(), "limit").unwrap());
+    std::fs::create_dir_all(dir.path().join("items")).unwrap();
+    let total = noted_core::limits::MAX_ITEM_ROWS + 100;
+    for n in 0..total {
+        let id = noted_core::ItemId::from_parts(0, n as u128);
+        let doc = format!(
+            "+++\nid = \"{id}\"\nkind = \"note\"\ntitle = \"Note {n}\"\nposition = \"U\"\n\
+             created = \"1970-01-01T00:00:00Z\"\nupdated = \"1970-01-01T00:00:00Z\"\n+++\n\nBody {n}.\n"
+        );
+        std::fs::write(dir.path().join(format!("items/{id}.md")), doc).unwrap();
+    }
+    let store = Store::open(dir.path()).unwrap();
+    let mut state = State::new(
+        noted_tui::app::snapshot(&store).unwrap(),
+        &noted_tui::TuiOptions::default(),
+        false,
+    );
+    resize(&mut state, &store, 160, 45);
+    let frame = render_to_string(&state, 160, 45);
+    assert!(frame.contains(&format!("{total}+ of {total}")), "{frame}");
+
+    // `G` is the last row drawn, the 2,000th, and a step further stays there.
+    keys(&mut state, &store, "G");
+    let last = selected(&mut state, &store);
+    keys(&mut state, &store, "j");
+    assert_eq!(selected(&mut state, &store), last);
+    keys(&mut state, &store, "g");
+    let first = selected(&mut state, &store);
+    assert_ne!(first, last);
+    let steps = noted_tui::app::drive(
+        &mut state,
+        &store,
+        std::iter::repeat_n(Msg::Key(plain('j')), noted_core::limits::MAX_ITEM_ROWS - 1),
+    );
+    assert!(steps.is_empty());
+    assert_eq!(
+        selected(&mut state, &store),
+        last,
+        "1,999 steps from the top"
+    );
+
+    // A narrower filter lifts the mark: 100 notes match and the line says so without a plus.
+    keys(&mut state, &store, "/Note 19");
+    let frame = render_to_string(&state, 160, 45);
+    assert!(!frame.contains("+ of"), "{frame}");
 }
 
 #[test]
@@ -497,97 +941,269 @@ fn the_keys_of_the_tree_still_mean_what_they_meant() {
     );
 }
 
+/// The key that moves the other way along the same track.
+fn opposite(action: Action) -> &'static str {
+    match action {
+        Action::Down => "Up",
+        Action::Up => "Down",
+        Action::PageDown => "PgUp",
+        Action::PageUp => "PgDn",
+        Action::Last => "Home",
+        Action::First => "End",
+        _ => unreachable!("{action:?} is not a movement"),
+    }
+}
+
+fn is_movement(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Up
+            | Action::Down
+            | Action::First
+            | Action::Last
+            | Action::PageUp
+            | Action::PageDown
+    )
+}
+
+/// Whether the frame draws the preview (§9: wide always, compact from 70 columns with a row).
+fn preview_drawn(state: &State) -> bool {
+    let (width, height) = state.shared.size;
+    size_class((width, height)) != SizeClass::Compact
+        || (width >= 70 && state.items.selected().is_some())
+}
+
+/// One scenario of `offers_is_exactly_what_a_key_does`: a script at a size, then maybe a resize.
+struct Scene {
+    script: &'static str,
+    size: (u16, u16),
+    then: Option<(u16, u16)>,
+}
+
+impl Scene {
+    fn build(&self) -> (State, Store, tempfile::TempDir) {
+        let (mut state, store, dir) = fixture("store-v12", self.size.0, self.size.1);
+        keys(&mut state, &store, self.script);
+        if let Some((width, height)) = self.then {
+            resize(&mut state, &store, width, height);
+        }
+        (state, store, dir)
+    }
+}
+
+/// What the command section offers: the binding and the key it would press. The palette itself
+/// is not in the section (`app::available`).
+fn offered(state: &State) -> Vec<(Action, &'static str, &'static str)> {
+    available(state)
+        .into_iter()
+        .filter(|(binding, _)| binding.action != Action::Palette)
+        .map(|(binding, key)| (binding.action, binding.keys, key))
+        .collect()
+}
+
 #[test]
 fn offers_is_exactly_what_a_key_does() {
-    let scenarios: [(&str, &str, u16, u16); 12] = [
-        ("tree, on a collapsed branch", "", 160, 45),
-        ("tree, on a stage-carrying todo", "lj", 160, 45),
-        ("due sort, on a todo", "2", 160, 45),
-        ("title sort, on a note", "zzzG", 160, 45),
-        ("blocked todos", "2]]", 160, 45),
-        ("filter line", "/", 160, 45),
-        ("filter line with text", "/slurm", 160, 45),
-        ("the preview", "\t", 160, 45),
-        ("no match", "/zzzzzz\n", 160, 45),
-        ("compact, tree", "l", 80, 24),
-        ("compact, preview-less", "2", 65, 24),
-        ("compact, filter line", "/", 80, 24),
+    let scenes = [
+        ("tree, on a collapsed branch", "", (160, 45), None, false),
+        (
+            "tree, on a stage-carrying todo",
+            "lj",
+            (160, 45),
+            None,
+            false,
+        ),
+        ("due sort, on a todo", "2", (160, 45), None, false),
+        ("title sort, on a note", "zzzG", (160, 45), None, false),
+        ("blocked todos, one row", "2]]", (160, 45), None, true),
+        ("filter line", "/", (160, 45), None, false),
+        ("filter line, one match", "/slurm", (160, 45), None, true),
+        (
+            "filter line on the last row",
+            "/\x1b2G/",
+            (160, 45),
+            None,
+            false,
+        ),
+        ("the preview", "\t", (160, 45), None, false),
+        ("the preview of a todo", "2\t", (120, 40), None, false),
+        ("no match", "/zzzzzz\n", (160, 45), None, false),
+        ("compact, tree", "l", (80, 24), None, false),
+        ("compact, preview-less", "2", (65, 24), None, false),
+        ("compact, filter line", "/", (80, 24), None, false),
+        ("compact, the preview", "2\t", (80, 24), None, false),
+        (
+            "wide to compact, preview was focused",
+            "2\t",
+            (160, 45),
+            Some((60, 24)),
+            false,
+        ),
+        (
+            "wide to compact, line was focused",
+            "/sl",
+            (160, 45),
+            Some((60, 24)),
+            false,
+        ),
+        (
+            "compact to wide, line",
+            "/",
+            (80, 24),
+            Some((160, 45)),
+            false,
+        ),
+        ("list, with a history", "3/\x1b", (160, 45), None, false),
+        (
+            "list, with a filter to clear",
+            "/hpc\n",
+            (160, 45),
+            None,
+            false,
+        ),
     ];
     let mut tried = 0;
-    for (name, script, width, height) in scenarios {
-        let (mut state, store, _dir) = fixture("store-v12", width, height);
-        keys(&mut state, &store, script);
+    let mut problems: Vec<String> = vec![];
+    macro_rules! check {
+        ($ok:expr, $($arg:tt)*) => {
+            if !$ok {
+                problems.push(format!($($arg)*));
+            }
+        };
+    }
+    for (name, script, size, then, one_row) in scenes {
+        let scene = Scene { script, size, then };
+        let (state, ..) = scene.build();
         assert_eq!(state.view, ViewId::Items, "{name}");
-        let offered: Vec<_> = available(&state)
-            .iter()
-            .map(|(b, _)| (b.action, b.keys))
-            .collect();
+        let typing = state.items.focus() == Focus::Filter;
+        let shown = offered(&state);
         for binding in BINDINGS {
-            let Scope::Views(views) = binding.scope else {
-                continue;
+            let in_items = match binding.scope {
+                Scope::Views(views) => views.contains(&ViewId::Items),
+                Scope::Global => true,
             };
-            if !views.contains(&ViewId::Items) {
+            if !in_items {
                 continue;
             }
+            let listed = shown
+                .iter()
+                .any(|(action, keys, _)| (*action, *keys) == (binding.action, binding.keys));
             for key in binding.keys.split(' ') {
-                // The command section and Help read the same list: a binding is in it
-                // exactly when the view offers it, minus the keys a line takes as text.
                 let Some(event) = press(key) else { continue };
-                let (mut fresh, fresh_store, _d) = fixture("store-v12", width, height);
-                keys(&mut fresh, &fresh_store, script);
-                let typing = fresh.items.focus() == Focus::Filter;
+                let named = key.len() > 1 && key != "Space";
+                if binding.action == Action::Palette {
+                    // The section does not list itself; `Ctrl-P` is tried by the palette tests.
+                    continue;
+                }
+                if typing && !named {
+                    // The line takes every printable character as text.
+                    check!(
+                        !shown.iter().any(|(_, _, shown_key)| *shown_key == key),
+                        "{name}: {key} is text in the line but the section offers it"
+                    );
+                    continue;
+                }
+                let (mut fresh, ..) = scene.build();
                 let before = observed(&fresh);
                 let effects = effects_of(&mut fresh, event);
                 let changed = observed(&fresh) != before || !effects.is_empty();
-                let acts_on_a_line = matches!(
-                    binding.action,
-                    Action::Down
-                        | Action::Up
-                        | Action::PageDown
-                        | Action::PageUp
-                        | Action::NextTab
-                        | Action::PrevTab
-                        | Action::ViewHelp
-                );
-                let listed = offered.contains(&(binding.action, binding.keys));
-                if typing && matches!(key, "Enter" | "Esc") {
-                    // The line's own keys: the hint row of the command section names them.
-                    continue;
-                }
-                if typing && !acts_on_a_line {
-                    // Every printable key is text there; a named key is not offered.
-                    assert!(
-                        !listed || key.len() > 1,
-                        "{name}: {key} is listed in the filter line"
-                    );
-                    continue;
-                }
                 tried += 1;
-                if !listed {
-                    assert!(
-                        !changed,
-                        "{name}: {key} ({:?}) is not offered but acts",
-                        binding.action
+                let label = format!("{name}: {key} ({:?})", binding.action);
+                if typing && matches!(key, "Enter" | "Esc") {
+                    // The line's own keys: they act, and no command is offered under them.
+                    check!(changed, "{label} does nothing in the line");
+                    check!(
+                        !shown.iter().any(|(_, _, shown_key)| *shown_key == key),
+                        "{label} is offered, but in the line the key means `apply` or `done`"
                     );
-                } else if !matches!(
-                    binding.action,
-                    Action::Up
-                        | Action::Down
-                        | Action::First
-                        | Action::Last
-                        | Action::PageUp
-                        | Action::PageDown
-                ) {
-                    assert!(
-                        changed,
-                        "{name}: {key} ({:?}) is offered but does nothing",
-                        binding.action
-                    );
+                    continue;
                 }
+                if !listed {
+                    if binding.action == Action::SyncNow {
+                        // Without a remote the key is not offered and answers with a notice.
+                        fresh.shared.message = None;
+                        check!(observed(&fresh) == before, "{label} acts beyond a notice");
+                        continue;
+                    }
+                    check!(!changed, "{label} is not offered but acts");
+                    continue;
+                }
+                if changed {
+                    continue;
+                }
+                if binding.action == Action::Back
+                    && state.back.is_empty()
+                    && state.items.filter().is_default()
+                    && state.items.focus() == Focus::List
+                {
+                    // The first view of a session has no history; every view offers `back`
+                    // there and it does nothing.
+                    continue;
+                }
+                let shown_already = match binding.action {
+                    Action::ViewItems => true,
+                    Action::ViewTodos => {
+                        *state.items.filter() == ItemFilter::preset(Preset::OpenTodos)
+                    }
+                    _ => false,
+                };
+                if shown_already && state.items.focus() == Focus::List {
+                    // Every view lists the switch to itself; there it has nothing left to do.
+                    continue;
+                }
+                // Offered and inert. Only a movement at the end of its track may be: the key
+                // that goes the other way then does move.
+                if !is_movement(binding.action) {
+                    problems.push(format!("{label} is offered but does nothing"));
+                    continue;
+                }
+                if state.items.focus() == Focus::Preview && preview_drawn(&state) {
+                    // A short body has nothing to scroll; `the_preview_scrolls_as_far_as_it_is_drawn`
+                    // checks the keys against a long one.
+                    continue;
+                }
+                if one_row {
+                    let rows =
+                        state
+                            .shared
+                            .index
+                            .items(state.items.filter(), state.shared.today(), 2000);
+                    check!(rows.rows.len() == 1, "{name}: not one row");
+                    continue;
+                }
+                let (mut other, ..) = scene.build();
+                let before = observed(&other);
+                let effects = effects_of(&mut other, press(opposite(binding.action)).unwrap());
+                check!(
+                    observed(&other) != before || !effects.is_empty(),
+                    "{label} is offered but moves nothing, and neither does {}",
+                    opposite(binding.action)
+                );
             }
         }
+        if typing {
+            // While a line takes the text, the section offers only what keys with a name do
+            // there and what their names say.
+            let mut actions: Vec<_> = shown.iter().map(|(action, ..)| *action).collect();
+            actions.sort_by_key(|action| format!("{action:?}"));
+            let mut allowed = vec![
+                Action::Down,
+                Action::Up,
+                Action::PageDown,
+                Action::PageUp,
+                Action::NextTab,
+                Action::PrevTab,
+                Action::ViewHelp,
+            ];
+            allowed.retain(|action| actions.contains(action));
+            allowed.sort_by_key(|action| format!("{action:?}"));
+            check!(
+                actions == allowed,
+                "{name}: offered in the line: {actions:?}"
+            );
+        }
     }
-    assert!(tried > 200, "{tried}");
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(tried > 300, "{tried}");
 }
 
 #[test]

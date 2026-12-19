@@ -678,6 +678,8 @@ fn route_message(state: &mut State, msg: Msg) -> Vec<Effect> {
                 prompt.paste(text);
             } else if state.view == ViewId::Editor {
                 effects = views::editor::handle(state, &msg).unwrap_or_default();
+            } else if views::items::typing(state) {
+                effects = views::items::handle(state, &msg).unwrap_or_default();
             }
         }
         Msg::Key(key) if state.preview.is_some() => {

@@ -586,11 +586,14 @@ pub fn available(state: &crate::State) -> Vec<(&'static Binding, &'static str)> 
         ViewId::Help => crate::views::help::offers,
         ViewId::Editor => crate::views::editor::offers,
     };
+    // In the filter line `Esc` is the line's own key (leave it, keep the filter), as Help says
+    // by not listing Back there: the command section lists no "back" that would not go back.
+    let typing = crate::views::items::typing(state);
     executable(state)
         .into_iter()
         .filter(|(b, _)| match b.scope {
             Scope::Views(_) => offers(state, b.action),
-            Scope::Global => visible_in_help(state, b),
+            Scope::Global => visible_in_help(state, b) && !(typing && b.action == Action::Back),
         })
         .collect()
 }
