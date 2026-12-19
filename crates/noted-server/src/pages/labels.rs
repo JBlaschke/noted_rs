@@ -125,6 +125,30 @@ impl LabelsForm {
     }
 }
 
+impl LabelsForm {
+    /// What the picker shows again after a refusal: the v1.2 fields become ticked and
+    /// unticked boxes, so a retry posts the same difference.
+    fn typed(&self) -> item::Typed {
+        let mut label = self.label.clone();
+        let mut was = self.was.clone();
+        for name in &self.add {
+            if !label.contains(name) {
+                label.push(name.clone());
+            }
+        }
+        for name in &self.remove {
+            if !was.contains(name) {
+                was.push(name.clone());
+            }
+        }
+        item::Typed::Labels {
+            label,
+            was,
+            new: self.new.clone(),
+        }
+    }
+}
+
 fn invalid(message: impl ToString) -> OpError {
     OpError::Invalid(vec![Problem {
         key: "label".into(),
@@ -467,11 +491,7 @@ pub async fn set_labels(
                 status,
                 reason,
                 hash: Some(f.hash.clone()),
-                typed: item::Typed::Labels {
-                    label: f.label.clone(),
-                    was: f.was.clone(),
-                    new: f.new.clone(),
-                },
+                typed: f.typed(),
             };
             item::render_item(state, user, id, Default::default(), status, Some(draft)).await
         }

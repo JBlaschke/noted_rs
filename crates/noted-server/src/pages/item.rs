@@ -924,7 +924,7 @@ pub(super) fn item_response(
                 status,
                 html! {
                     p { "Item " code { (id) } " no longer exists or cannot be read. The change was not saved." }
-                    (draft.typed.summary())
+                    (draft.typed.summary(draft.hash.as_deref()))
                     a href="/items" { "Back to Items" }
                 },
             ));
@@ -948,20 +948,29 @@ pub(super) fn item_response(
 }
 
 impl Typed {
-    fn summary(&self) -> Html {
-        let list = |values: &[String]| values.join(", ");
-        html! { dl.values {
-            @match self {
-                Self::State(action) => { dt { "State" } dd { (action) } },
-                Self::Labels { label, was, new } => {
-                    dt { "Labels" } dd { (list(label)) }
-                    dt { "Labels when shown" } dd { (list(was)) }
-                    @if !new.is_empty() { dt { "New label" } dd { (new) } }
-                },
-                Self::Due(due) => { dt { "Due" } dd { (due) } },
-                Self::Parent(parent) => { dt { "Parent" } dd { (parent) } },
+    /// The typed values of a refused form of an item that is gone, kept in a form whose only
+    /// button is off, so they stay on the page and nothing can post them.
+    fn summary(&self, hash: Option<&str>) -> Html {
+        let shown = |name: &str, values: &[String]| {
+            html! { @for v in values { input type="text" readonly name=(name) value=(v); } }
+        };
+        let one = |name: &str, value: &str| shown(name, &[value.to_owned()]);
+        html! {
+            form.card data-draft data-unsaved {
+                @if let Some(hash) = hash { input type="hidden" name="hash" value=(hash); }
+                @match self {
+                    Self::State(action) => { label { "State change" (one("action", action)) } },
+                    Self::Labels { label, was, new } => {
+                        label { "Labels" (shown("label", label)) }
+                        label { "Labels when shown" (shown("was", was)) }
+                        @if !new.is_empty() { label { "New label" (one("new", new)) } }
+                    },
+                    Self::Due(due) => { label { "Due" (one("due", due)) } },
+                    Self::Parent(parent) => { label { "Parent" (one("parent", parent)) } },
+                }
+                button disabled { "Save" }
             }
-        } }
+        }
     }
 }
 

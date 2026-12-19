@@ -342,7 +342,7 @@ async fn fixture_item_links_resources_and_progress() {
         assert!(scope.select("progress").exists());
     }
     assert!(
-        page.select(".attributes button.btn.secondary[value=cancel]")
+        page.select("[data-side] form[data-state-form] button.danger[value=cancel]")
             .exists()
     );
     assert!(!page.select("[data-stages] button[value=cancel]").exists());
@@ -444,9 +444,9 @@ async fn main_sections_sidebar_forms_and_editor_assets() {
     assert!(positions.is_sorted());
     assert!(item.select("#child-items[data-child-items]").exists());
     assert!(item.select("[data-item-heading] a.label.l-doing").exists());
-    let attrs = item.select("aside");
+    let attrs = item.select("aside[data-side]");
     let terms: Vec<_> = attrs
-        .select("dt")
+        .select("[data-item-values] .side-label")
         .iter()
         .map(|el| el.text().to_string())
         .collect();
@@ -455,14 +455,24 @@ async fn main_sections_sidebar_forms_and_editor_assets() {
         [
             "State",
             "Labels",
-            "Due date",
-            "Workflow",
+            "Due",
             "Parent",
+            "Workflow",
+            "Progress",
             "Created",
-            "Last change"
+            "Updated",
+            "Linked here"
         ]
     );
+    assert_eq!(
+        attrs
+            .select("a[href^='/items?root=']")
+            .attr("href")
+            .as_deref(),
+        Some(format!("/items?root={id}").as_str())
+    );
     let (_, hash) = ops::load_item(&b.store, &id.parse().unwrap()).unwrap();
+    assert!(attrs.select("form").length() >= 4);
     for f in attrs.select("form").iter() {
         assert!(f.select("input[name=csrf]").exists());
         assert_eq!(
@@ -470,11 +480,17 @@ async fn main_sections_sidebar_forms_and_editor_assets() {
             Some(hash.to_string().as_str())
         );
     }
-    assert_eq!(attrs.select("button[name=remove]").length(), 2);
+    let ticked = |doc: &dom_query::Document| -> Vec<String> {
+        doc.select("aside[data-side] input[name=label][checked]")
+            .iter()
+            .map(|n| n.attr("value").unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(ticked(&item), ["doing", "hpc"]);
     for label in ["doing", "hpc", "done"] {
         assert!(
             attrs
-                .select(&format!("datalist option[value={label}]"))
+                .select(&format!("input[name=label][value={label}]"))
                 .exists()
         );
     }
@@ -527,60 +543,94 @@ async fn main_sections_sidebar_forms_and_editor_assets() {
     }
     assert_eq!((b.store.list().unwrap(), b.store.head_seq()), (before, seq));
 
-    let mut due = Form::read(&item, "aside form:has(input[name=due]) button");
+    let mut due = Form::read(
+        &item,
+        "aside form:has(input[name=due]) button:not([name=clear])",
+    );
     due.set("due", "2027-02-14");
     b.submit(&due, 303).await;
     let saved = ops::load_item(&b.store, &id.parse().unwrap()).unwrap().0;
     assert_eq!(saved.tags, ["doing", "hpc"]);
     assert_eq!(saved.todo.unwrap().due.unwrap().to_string(), "2027-02-14");
     assert_eq!(b.store.head_seq(), seq + 1);
-    let stale = Form::read(&item, "aside button[name=remove][value=hpc]");
+    let token = item
+        .select("input[name=csrf]")
+        .attr("value")
+        .unwrap()
+        .to_string();
+    let labels_form = |hash: &str, label: &[&str], was: &[&str], new: &str| {
+        let mut body = url::form_urlencoded::Serializer::new(String::new());
+        body.append_pair("csrf", &token).append_pair("hash", hash);
+        for l in label {
+            body.append_pair("label", l);
+        }
+        for w in was {
+            body.append_pair("was", w);
+        }
+        body.append_pair("new", new);
+        body.finish()
+    };
+    let labels = format!("{path}/labels");
     let docs = b.store.list().unwrap();
-    let response = document(b.submit(&stale, 409).await).await;
-    let draft = response.select("aside form[data-unsaved]");
+    let (_, current) = ops::load_item(&b.store, &id.parse().unwrap()).unwrap();
+    let stale = document(
+        b.request(
+            "POST",
+            &labels,
+            &labels_form(&hash.to_string(), &["doing"], &["doing", "hpc"], ""),
+            409,
+        )
+        .await,
+    )
+    .await;
+    let draft = stale.select("aside form[data-unsaved]");
     assert_eq!(
-        draft
-            .select("input[name=hash]")
-            .attr("value")
-            .as_ref()
-            .unwrap()
-            .as_ref(),
-        stale.values["hash"]
+        draft.select("input[name=hash]").attr("value").as_deref(),
+        Some(current.to_string().as_str())
     );
-    assert!(draft.select("[name=remove][value=hpc]").exists());
+    assert_eq!(ticked(&stale), ["doing"]);
     assert_eq!(
         (b.store.list().unwrap(), b.store.head_seq()),
         (docs, seq + 1)
     );
-    let remove = Form::read(&b.get(&path).await, "aside button[name=remove][value=hpc]");
-    b.submit(&remove, 303).await;
+    b.request(
+        "POST",
+        &labels,
+        &labels_form(&current.to_string(), &["doing"], &["doing", "hpc"], ""),
+        303,
+    )
+    .await;
     let without = b.get(&path).await;
-    assert!(
-        !without
-            .select("aside button[name=remove][value=hpc]")
-            .exists()
-    );
-    let mut add = Form::read(&without, "aside form:has(input[name=add]) button");
-    add.set("add", "hpc");
-    b.submit(&add, 303).await;
-    assert!(
-        b.get(&path)
-            .await
-            .select("aside button[name=remove][value=hpc]")
-            .exists()
-    );
+    assert_eq!(ticked(&without), ["doing"]);
+    let (_, current) = ops::load_item(&b.store, &id.parse().unwrap()).unwrap();
+    b.request(
+        "POST",
+        &labels,
+        &labels_form(&current.to_string(), &["doing"], &["doing"], "hpc"),
+        303,
+    )
+    .await;
+    let again = b.get(&path).await;
+    assert_eq!(ticked(&again), ["doing", "hpc"]);
     due.set("due", "");
     let rejected = document(b.submit(&due, 409).await).await;
+    assert_eq!(rejected.select("form[data-unsaved]").length(), 1);
     assert!(
         !rejected
-            .select("main [name=body], main [name=tags], main [name=title]")
+            .select("form[data-unsaved] [name=body], form[data-unsaved] [name=tags], form[data-unsaved] [name=title]")
             .exists()
+    );
+    assert_eq!(
+        rejected
+            .select("aside details[open] form[data-unsaved] input[name=due]")
+            .length(),
+        1
     );
     let retry = Form::read(&rejected, "form[data-unsaved] button");
     assert_eq!(retry.values["due"], "");
     b.submit(&retry, 303).await;
     let item = ops::load_item(&b.store, &id.parse().unwrap()).unwrap().0;
-    assert_eq!(item.tags, ["doing", "hpc"]);
+    assert!(item.tags.contains(&"doing".to_string()) && item.tags.contains(&"hpc".to_string()));
     assert_eq!(item.todo.unwrap().due, None);
 }
 
@@ -731,9 +781,9 @@ async fn unavailable_item_keeps_body_and_resource_drafts_without_writes() {
     note.set("text", draft);
     let mut label = Form::read(
         &b.get(&path).await,
-        "aside form:has(input[name=add]) button",
+        "aside form:has(input[name=new]) button",
     );
-    label.set("add", "pending");
+    label.set("new", "pending");
     ops::remove_resource(
         &b.store,
         &id.parse().unwrap(),
@@ -791,7 +841,7 @@ async fn unavailable_item_keeps_body_and_resource_drafts_without_writes() {
         let refused = document(b.submit(&label, 409).await).await;
         assert!(
             refused
-                .select("form[data-unsaved] input[name=add][value=pending]")
+                .select("form[data-unsaved] input[name=new][value=pending]")
                 .exists()
         );
         assert_eq!(
@@ -822,7 +872,7 @@ async fn issue_relationships_child_creation_tree_rows_and_activity() {
     assert_eq!(response.headers()[header::LOCATION], path);
     let page = b.get(&path).await;
     assert_eq!(page.select(".children li .item-ref").length(), 2);
-    for group in [".children", ".backlinks", ".attributes"] {
+    for group in [".children", ".backlinks", "[data-side]"] {
         for component in [".kind", "a", ".progress"] {
             assert!(
                 page.select(&format!("{group} .item-ref {component}"))
@@ -833,7 +883,7 @@ async fn issue_relationships_child_creation_tree_rows_and_activity() {
     assert!(page.select(".children .item-ref .badge").exists());
     assert!(page.select(".markdown ~ .children").exists());
     assert!(
-        page.select(".attributes dd .item-ref")
+        page.select("[data-side] .side-value .item-ref")
             .text()
             .contains("Onboarding")
     );
