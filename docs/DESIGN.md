@@ -1354,8 +1354,10 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
   contains none and does not change, and no fixture tree is added (a test makes its store with
   `ops::attach_file`, §11). (b) **A v1.1 binary** that is started on a store that holds one
   refuses it at open: `Store::open` parses `noted.toml` first, and v1.1's `StoreConfig::parse`
-  refuses every `schema` but its own (`schema 2 is not supported, this noted reads schema 1`,
-  `StoreError::Schema`), as for any schema 2 content; nothing is read or written. Behind that
+  refuses every `schema` but its own; v1.1's `parse_config` turns that into `StoreError::Schema`,
+  which prints `the store has schema 2; this version of noted supports schema 1` (the text
+  `schema 2 is not supported, this noted reads schema 1` is the inner config error that it
+  replaces), as for any schema 2 content; nothing is read or written. Behind that
   gate: a v1.1 process that was started before the store was raised (the upgrade rule, Q10)
   meets the item with `file` and no `url`; v1.1's `read_resource` requires `url`, so the table
   is a `FormatError` and `Item::parse` fails for the **whole item**. The item is unreadable,
