@@ -316,6 +316,12 @@ impl CsrfMultipart {
                 *slot = Some(text_field(field).await?);
                 Ok(Part::Field)
             }
+            // As `serde` ignores a key that a form does not name (the page's `revision-…` control
+            // posts one), a text part of another name is read within the bound and dropped.
+            _ if field.file_name().is_none() => {
+                text_field(field).await?;
+                Ok(Part::Field)
+            }
             _ => Err(plain(StatusCode::BAD_REQUEST, "unknown field")),
         }
     }

@@ -4,7 +4,7 @@
 //! below belong to the work package that implements the handler.
 
 use crate::pages::{
-    activity,
+    activity, files,
     layout::{escape_nuls, lf},
     stages,
 };
@@ -923,10 +923,20 @@ struct Cards<'a> {
     hash: Hash,
     markdown: &'a MarkdownPage<'a>,
     descriptions: BTreeMap<Hash, Option<noted_core::BlobMeta>>,
+    /// The blobs of the item's files whose bytes are in this store.
+    present: BTreeSet<Hash>,
+    /// Whether a blob that is missing here is fetched from the remote when it is asked for.
+    fetchable: bool,
     draft: Option<&'a Draft>,
 }
 
 impl Cards<'_> {
+    /// The refused Attach form, if that is what `draft` holds.
+    fn attach_draft(&self) -> Option<&Draft> {
+        self.draft
+            .filter(|d| matches!(d.typed, Typed::Attach { .. }))
+    }
+
     /// The refused Edit form of the resource `rid`, if that is what `draft` holds.
     fn edit_draft(&self, rid: &str) -> Option<(&Draft, Option<&str>, Option<&str>)> {
         let d = self.draft?;
@@ -962,8 +972,10 @@ impl Cards<'_> {
             form method="post" action={"/items/" (item.id) "/resources/" (&r.id)} data-draft[typed.is_some()] data-unsaved[typed.is_some()] {
                 (layout::csrf_field(self.user)) (layout::version_field(&version, None))
                 @if let Some((d, ..)) = typed { (d.alert()) }
-                label { "Address" input name="url" type="url" value=(url) required autofocus[typed.is_some()]; }
-                label { "Title" input name="title" value=(title); }
+                @if r.file.is_none() {
+                    label { "Address" input name="url" type="url" value=(url) required autofocus[typed.is_some()]; }
+                }
+                label { "Title" input name="title" value=(title) autofocus[typed.is_some() && r.file.is_some()]; }
                 @if r.archive.is_some() { p.resource-hint { "Changing the address removes the archived copy." } }
                 (layout::button_row(vec![
                     html! { button { @if conflict { "Apply to current version" } @else { "Save" } } },
@@ -982,7 +994,8 @@ impl Cards<'_> {
             form method="post" action={"/items/" (item.id) "/resources/" (&r.id) "/delete"} data-draft[typed.is_some()] data-unsaved[typed.is_some()] {
                 (layout::csrf_field(self.user)) (layout::version_field(&version, None))
                 @if let Some(d) = typed { (d.alert()) }
-                p { "Remove this link?" }
+                @if r.file.is_some() { p { "Remove this file? The file stays in the store." } }
+                @else { p { "Remove this link?" } }
                 (layout::button_row(vec![
                     html! { button.danger autofocus[typed.is_some()] { "Delete" } },
                     card_cancel(item.id),
@@ -992,7 +1005,79 @@ impl Cards<'_> {
         layout::pop(html! { "Delete" }, panel, typed.is_some())
     }
 
+    fn attach_pop(&self) -> Html {
+        let item = self.item;
+        let typed = self.attach_draft();
+        let version = typed.map_or_else(|| self.hash.to_string(), |d| d.version(self.hash));
+        let title = match typed.map(|d| &d.typed) {
+            Some(Typed::Attach { title }) => title.as_deref().unwrap_or_default(),
+            _ => "",
+        };
+        let panel = html! {
+            form method="post" action={"/items/" (item.id) "/files"} enctype="multipart/form-data" data-upload data-draft[typed.is_some()] data-unsaved[typed.is_some()] {
+                (layout::csrf_field(self.user)) (layout::version_field(&version, None))
+                @if let Some(d) = typed { (d.alert()) }
+                label { "Title" input name="title" value=(title) placeholder="Name; empty: the file's name"; }
+                label { "File" input type="file" name="file" required autofocus[typed.is_some()]; }
+                p.resource-hint { "Up to " (noted_core::limits::MAX_BLOB_BYTES >> 20) " MiB" }
+                (layout::button_row(vec![html! { button { "Attach file" } }, card_cancel(item.id)]))
+            }
+        };
+        layout::pop(html! { "Attach file" }, panel, typed.is_some())
+    }
+
+    /// The card of a file resource: kind, name, type and size from the stored description, and
+    /// the buttons. Nothing is promised that the bytes cannot keep (§10.2 "Resources").
+    fn file_card(&self, i: usize, r: &noted_core::Resource, file: Hash) -> Html {
+        let item = self.item;
+        let description = self.descriptions.get(&file).and_then(|d| d.as_ref());
+        let present = self.present.contains(&file);
+        let name = r
+            .title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                description
+                    .and_then(|d| d.file_name.as_deref())
+                    .map(ops::clean_file_name)
+            })
+            .unwrap_or_else(|| "file".to_owned());
+        let can_open = present || (self.fetchable && description.is_some());
+        html! {
+            li.card.resource id={"resource-" (&r.id)} data-file=(file) {
+                div.resource-head {
+                    span.resource-kind { "File" }
+                    div.resource-title {
+                        span.resource-name { (name) }
+                        p.resource-meta {
+                            @if let Some(meta) = description {
+                                (files::type_word(&meta.media_type)) " · " (files::size_text(meta.size))
+                                @if !can_open { " · not here yet" }
+                            } @else { "not here yet" }
+                        }
+                    }
+                }
+                @if let Some(note) = &r.note { div.markdown {
+                    (Html::from_already_escaped(self.markdown.render(note, Some(&format!("resource:{i}")))))
+                } }
+                div.resource-actions data-resource-actions {
+                    @if can_open {
+                        a.btn.secondary.small href={"/blobs/" (file)} target="_blank" rel="noopener noreferrer" { "Open" }
+                        a.btn.secondary.small href={"/blobs/" (file)} download { "Download" }
+                    }
+                    a.btn.secondary.small href={"/items/" (item.id) "/resources/" (&r.id) "/note"} { "Note" }
+                    (self.edit_pop(r))
+                    (self.delete_pop(r))
+                }
+            }
+        }
+    }
+
     fn card(&self, i: usize, r: &noted_core::Resource) -> Html {
+        if let Some(file) = r.file {
+            return self.file_card(i, r, file);
+        }
         let item = self.item;
         let url = url::Url::parse(&r.url)
             .ok()
@@ -1048,7 +1133,26 @@ fn resources(
     draft: Option<&Draft>,
 ) -> Result<Html, PageError> {
     let mut descriptions = BTreeMap::new();
-    for hash in item.resources.iter().filter_map(|r| r.archive) {
+    let present: BTreeSet<Hash> = item
+        .resources
+        .iter()
+        .filter_map(|r| r.file)
+        .filter(|hash| store.has_blob(hash))
+        .collect();
+    let fetchable = item
+        .resources
+        .iter()
+        .filter_map(|r| r.file)
+        .any(|hash| !present.contains(&hash))
+        && noted_core::config::LocalConfig::load(store.dir())
+            .ok()
+            .and_then(|local| local.remote)
+            .is_some_and(|remote| remote.blobs == noted_core::config::BlobPolicy::Lazy);
+    for hash in item
+        .resources
+        .iter()
+        .flat_map(|r| r.archive.into_iter().chain(r.file))
+    {
         if let std::collections::btree_map::Entry::Vacant(entry) = descriptions.entry(hash) {
             let description = match store.blob_meta(&hash) {
                 Err(
@@ -1072,6 +1176,8 @@ fn resources(
         hash,
         markdown,
         descriptions,
+        present,
+        fetchable,
         draft,
     };
     Ok(html! {
@@ -1086,7 +1192,10 @@ fn resources(
                 @for (i, r) in item.resources.iter().enumerate() { (cards.card(i, r)) }
                 @if item.resources.is_empty() { li.resource-empty { "No resources yet." } }
             }
-            div.resource-add { (layout::pop(html! { "Add link" }, resource_form(user, item.id, hash, None), false)) }
+            div.resource-add {
+                (layout::pop(html! { "Add link" }, resource_form(user, item.id, hash, None), false))
+                (cards.attach_pop())
+            }
         }
     })
 }

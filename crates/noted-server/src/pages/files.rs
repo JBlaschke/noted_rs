@@ -21,8 +21,63 @@ use crate::auth::{CsrfMultipart, FilePart, Part, SignedIn};
 use crate::pages::item::{self, Draft, ShowQuery, Typed};
 use crate::pages::layout::PageError;
 
-/// The bytes of a refused upload that were never stored, so the page asks for the file again.
+/// A file input cannot be refilled, so a refused upload asks for the file again.
 const CHOOSE_AGAIN: &str = "choose the file again";
+
+/// The short word for a stored media type that the file card shows (`PDF`, `Text`); a type that
+/// has none is shown as it is stored.
+pub(super) fn type_word(media_type: &str) -> String {
+    match media_type.to_ascii_lowercase().as_str() {
+        "application/pdf" => "PDF",
+        "image/png" => "PNG",
+        "image/jpeg" => "JPEG",
+        "image/gif" => "GIF",
+        "image/webp" => "WebP",
+        "image/svg+xml" => "SVG",
+        "text/plain" => "Text",
+        "text/markdown" => "Markdown",
+        "text/csv" => "CSV",
+        "text/html" => "HTML",
+        "application/json" => "JSON",
+        "application/xml" => "XML",
+        "application/zip" => "ZIP",
+        "application/gzip" => "gzip",
+        "application/msword"
+        | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        | "application/vnd.oasis.opendocument.text" => "Document",
+        "application/vnd.ms-powerpoint"
+        | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        | "application/vnd.oasis.opendocument.presentation"
+        | "application/vnd.apple.keynote" => "Presentation",
+        "application/vnd.ms-excel"
+        | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        | "application/vnd.oasis.opendocument.spreadsheet" => "Spreadsheet",
+        "application/octet-stream" => "File",
+        _ => return media_type.to_owned(),
+    }
+    .to_owned()
+}
+
+/// A size for people: `812 bytes`, `2.4 MB` (powers of 1000, one decimal below 10).
+pub(super) fn size_text(bytes: u64) -> String {
+    if bytes < 1000 {
+        return format!("{bytes} byte{}", if bytes == 1 { "" } else { "s" });
+    }
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = "kB";
+    for next in ["MB", "GB"] {
+        if value.round() < 1000.0 {
+            break;
+        }
+        value /= 1000.0;
+        unit = next;
+    }
+    if value < 9.95 {
+        format!("{value:.1} {unit}")
+    } else {
+        format!("{value:.0} {unit}")
+    }
+}
 
 /// What the handler tells the person when it draws the page again.
 enum Refusal {
@@ -45,18 +100,14 @@ impl Refusal {
 
     fn reason(&self) -> String {
         match self {
-            Self::Stale => {
-                format!(
-                    "the item changed since the page was loaded; the file is stored, {CHOOSE_AGAIN} and attach it"
-                )
-            }
+            Self::Stale => format!("the item changed since the page was loaded; {CHOOSE_AGAIN}"),
             Self::TooLarge => format!(
-                "the file is larger than {} MiB; choose a smaller file",
+                "the file is larger than {} MiB; {CHOOSE_AGAIN}",
                 limits::MAX_BLOB_BYTES >> 20
             ),
             Self::NoFile => "choose a file".into(),
-            Self::Busy => "busy, try again".into(),
-            Self::Other(reason) => reason.clone(),
+            Self::Busy => format!("busy, try again; {CHOOSE_AGAIN}"),
+            Self::Other(reason) => format!("{reason}; {CHOOSE_AGAIN}"),
         }
     }
 }
