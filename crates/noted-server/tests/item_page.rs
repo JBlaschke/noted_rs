@@ -973,6 +973,15 @@ async fn each_side_form_refuses_a_stale_hash_and_a_bad_value_with_its_panel_open
         let invalid = document(b.submit(form, 422).await).await;
         assert!(open_panel(&invalid, shown), "{field} 422");
         assert!(invalid.select("aside [role=alert]").exists(), "{field}");
+        if field == "due" {
+            assert_eq!(
+                invalid
+                    .select("aside input[name=due]")
+                    .attr("value")
+                    .as_deref(),
+                Some(bad)
+            );
+        }
         assert_eq!(
             invalid
                 .select("aside form[data-unsaved] input[name=hash]")
