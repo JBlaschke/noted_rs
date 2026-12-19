@@ -213,6 +213,17 @@ impl ItemState {
     }
 }
 
+/// The words for a work state, as the Item view and the Board's `Selected` panel say them.
+pub(crate) fn work_label(status: noted_core::WorkState) -> &'static str {
+    match status {
+        noted_core::WorkState::NotStarted => "not started",
+        noted_core::WorkState::InProgress => "in progress",
+        noted_core::WorkState::Blocked => "blocked",
+        noted_core::WorkState::Done => "done",
+        noted_core::WorkState::Cancelled => "cancelled",
+    }
+}
+
 /// Handles keys and asynchronous store replies for the item view.
 pub fn handle(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
     let result = handle_item(state, msg);

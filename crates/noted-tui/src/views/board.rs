@@ -5,6 +5,7 @@ use crate::{
     keymap::{self, Action},
     widgets::{
         panel::{NARROW, Panel},
+        progress,
         prompt::{Answer, Prompt},
     },
 };
@@ -739,19 +740,39 @@ pub fn draw(s: &State, f: &mut Frame, area: Rect) {
         return;
     }
     let i = position(s, &cols);
-    let count = if area.width < NARROW {
+    let wide = s.shared.class() != SizeClass::Compact;
+    let selected_rows = if selected_shown(s) {
+        SELECTED_ROWS.min(area.height / 2)
+    } else {
+        0
+    };
+    let [area, below] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(selected_rows)]).areas(area);
+    let width = if wide {
+        (area.width.saturating_sub(2) / u16::try_from(cols.len()).unwrap_or(u16::MAX).max(1))
+            .clamp(WIDE_MIN, WIDE_MAX)
+    } else {
+        0
+    };
+    let count = if wide {
+        usize::from(area.width / width)
+    } else if area.width < NARROW {
         1
     } else {
         usize::from(area.width / 26)
     }
-    .min(cols.len());
+    .clamp(1, cols.len());
     let start = (i + 1).saturating_sub(count);
     let [panels, footer] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(u16::from(count < cols.len())),
     ])
     .areas(area);
-    let rects = Layout::horizontal(vec![Constraint::Fill(1); count]).split(panels);
+    let rects = if wide {
+        Layout::horizontal(vec![Constraint::Length(width); count]).split(panels)
+    } else {
+        Layout::horizontal(vec![Constraint::Fill(1); count]).split(panels)
+    };
     let mut hidden = vec![];
     for (j, c) in cols.iter().enumerate() {
         if !(start..start + count).contains(&j) {
@@ -806,6 +827,14 @@ pub fn draw(s: &State, f: &mut Frame, area: Rect) {
                     continue;
                 };
                 let active = j == i && Some(id) == selected;
+                if wide {
+                    let card = wide_card(s, c, e, closed, active, inner.width);
+                    lines.extend(card);
+                    if active {
+                        at = lines.len() - 1;
+                    }
+                    continue;
+                }
                 if active {
                     at = lines.len()
                 }
@@ -856,7 +885,182 @@ pub fn draw(s: &State, f: &mut Frame, area: Rect) {
             inner,
         )
     }
-    f.render_widget(Paragraph::new(hidden.join(" ")).style(theme.dim()), footer)
+    f.render_widget(Paragraph::new(hidden.join(" ")).style(theme.dim()), footer);
+    if selected_rows > 0 {
+        draw_selected(s, f, below);
+    }
+}
+
+/// A card of the wide Board: the title on up to two lines, then the dim facts (§9 "Board").
+fn wide_card(
+    s: &State,
+    column: &Column,
+    e: &noted_core::Entry,
+    closed: bool,
+    active: bool,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let theme = &s.shared.theme;
+    let glyph = theme.glyph(e);
+    let indent = 2 + glyph.width() + 1;
+    let room = usize::from(width).saturating_sub(indent).max(1);
+    let text = |line: &Line<'_>| -> String {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    };
+    let wrapped = crate::theme::wrap(
+        &Line::from(e.title.clone()),
+        u16::try_from(room).unwrap_or(u16::MAX),
+    );
+    let mut titles = vec![text(&wrapped[0])];
+    if wrapped.len() > 1 {
+        let rest = wrapped[1..].iter().map(text).collect::<Vec<_>>().join(" ");
+        titles.push(theme.truncate(&rest, room));
+    }
+    let title_style = if closed {
+        theme.dim()
+    } else {
+        Default::default()
+    };
+    let mut lines = vec![];
+    for (n, title) in titles.into_iter().enumerate() {
+        if n == 0 {
+            lines.push(theme.row(
+                active,
+                Line::from(vec![
+                    glyph.clone(),
+                    Span::raw(" "),
+                    Span::styled(title, title_style),
+                ]),
+            ));
+        } else {
+            let mut line = Line::from(vec![
+                Span::raw(" ".repeat(indent)),
+                Span::styled(title, title_style),
+            ]);
+            if active {
+                line = line.patch_style(theme.selected());
+            }
+            lines.push(line);
+        }
+    }
+    let mut facts: Vec<String> = e
+        .tags
+        .iter()
+        .filter(|l| Some(*l) != column.label.as_ref())
+        .map(|l| format!("#{l}"))
+        .collect();
+    if !e.progress.is_empty() {
+        facts.push(format!(
+            "{} {}",
+            progress::bar(e.progress, progress::CELLS, theme),
+            progress::label(e.progress)
+        ));
+    }
+    if let Some(due) = e.todo.as_ref().and_then(|t| t.due) {
+        facts.push(due.to_string());
+    }
+    if !facts.is_empty() {
+        lines.push(Line::from(vec![
+            Span::raw(" ".repeat(indent)),
+            Span::styled(theme.truncate(&facts.join("  "), room), theme.dim()),
+        ]));
+    }
+    lines
+}
+
+/// The panel under the columns: what the focused card is. It takes no key.
+fn draw_selected(s: &State, f: &mut Frame, area: Rect) {
+    let theme = &s.shared.theme;
+    let inner = Panel::new("Selected", None, false).draw(theme, f, area);
+    let entry = focused_card(s).and_then(|id| s.shared.index.get(&id));
+    let Some(e) = entry else {
+        theme.empty(f, inner, "No card selected");
+        return;
+    };
+    let width = usize::from(inner.width);
+    let mut lines = vec![Line::styled(
+        theme.truncate(&e.title, width),
+        theme.selected(),
+    )];
+    let mut facts = Line::default();
+    if let Some(state) = noted_core::work_state(e) {
+        facts.push_span(theme.todo(state));
+        facts.push_span(format!(" {}", super::item::work_label(state)));
+    }
+    let mut more = vec![];
+    if let Some(todo) = &e.todo {
+        if let Some(workflow) = &todo.workflow {
+            more.push(workflow.clone());
+        }
+        if let Some(due) = todo.due {
+            more.push(format!("due {due}"));
+        }
+    }
+    for part in more {
+        facts.push_span(theme.separator());
+        facts.push_span(part);
+    }
+    lines.push(facts);
+    let mut labels = Line::default();
+    for tag in &e.tags {
+        if !labels.spans.is_empty() {
+            labels.push_span(" ");
+        }
+        labels.push_span(Span::styled(
+            format!("#{tag}"),
+            theme.label(s.shared.config.labels.get(tag)),
+        ));
+    }
+    if labels.spans.is_empty() {
+        labels = Line::styled("no labels", theme.dim());
+    }
+    lines.push(labels);
+    let detail = s
+        .board
+        .detail
+        .as_ref()
+        .filter(|d| d.item.id == e.id && d.hash == e.hash);
+    let mut stages = Line::from(Span::styled(
+        format!("Stages {}  ", progress::label(e.progress)),
+        theme.dim(),
+    ));
+    match detail.and_then(|d| d.item.todo.as_ref()) {
+        Some(todo) if !todo.stages.is_empty() => {
+            for stage in todo.stages.iter().take(4) {
+                stages.push_span(Span::styled(
+                    format!("{} {}  ", theme.stage(stage.status), stage.name),
+                    theme.status(stage.status),
+                ));
+            }
+            if todo.stages.len() > 4 {
+                stages.push_span(Span::styled(
+                    format!("+{} more", todo.stages.len() - 4),
+                    theme.dim(),
+                ));
+            }
+        }
+        Some(_) => stages.push_span(Span::styled("none", theme.dim())),
+        None => {
+            if let Some(next) = e.todo.as_ref().and_then(|t| t.current_stage.as_ref()) {
+                stages.push_span(Span::raw(next.clone()));
+            }
+        }
+    }
+    lines.push(stages);
+    f.render_widget(
+        Paragraph::new(
+            lines
+                .into_iter()
+                .take(inner.height.into())
+                .collect::<Vec<_>>(),
+        ),
+        inner,
+    );
 }
 
 #[cfg(test)]
