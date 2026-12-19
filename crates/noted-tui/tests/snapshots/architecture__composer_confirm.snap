@@ -2,15 +2,15 @@
 source: crates/noted-tui/tests/architecture.rs
 expression: "render_to_string(&state, 40, 12)"
 ---
-╭ Tree 3 ──────────────────────────────╮
+╭ Items 12 ────────────────────────────╮
+│ / text  kind:todo  state:o… 12 of 12 │
 │ › ▸ • Cluster operations  ▰▰▱▱▱ 8/15 │
 │   ▸ • Reading list                   │
 │     ○ Read the "Slurm ac… ▱▱▱▱▱ 0/1  │
-│                                      │
 │                                      │
 │                                      │
 ╰──────────────────────────────────────╯
 ╭ Delete item? ────────────────────────╮
 │ › [y] yes   [n/Enter] no             │
 ╰───────y yes · enter/n no · esc cancel╯
-noted  Cluster notes  Tree
+noted  Cluster notes  Items

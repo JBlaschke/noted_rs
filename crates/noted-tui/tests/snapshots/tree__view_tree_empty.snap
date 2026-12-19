@@ -2,8 +2,8 @@
 source: crates/noted-tui/tests/tree.rs
 expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
-╭ Tree 0 ────────────────────────────────────────╮
-│                                                │
+╭ Items 0 ───────────────────────────────────────╮
+│ / text  kind:todo  state:open  #label … 0 of 0 │
 │                                                │
 │                                                │
 │                                                │
@@ -21,14 +21,19 @@ expression: "format!(\"{text}\\n\\n{styles}\")"
 │                                                │
 ╰────────────────────────────────────────────────╯
 a add · t todo · : commands · ? help
-noted  Empty  Tree
+noted  Empty  Items
 
 0:0..2 Cyan/Reset NONE "╭"
-0:2..6 Cyan/Reset BOLD "Tree"
-0:6..8 Reset/Reset DIM " 0"
-0:8..50 Cyan/Reset NONE " ────────────────────────────────────────╮"
+0:2..7 Cyan/Reset BOLD "Items"
+0:7..9 Reset/Reset DIM " 0"
+0:9..50 Cyan/Reset NONE " ───────────────────────────────────────╮"
 1:0..1 Cyan/Reset NONE "│"
-1:1..49 Reset/Reset NONE ""
+1:1..2 Reset/Reset NONE ""
+1:2..4 Cyan/Reset BOLD "/"
+1:4..41 Reset/Reset DIM "text  kind:todo  state:open  #label …"
+1:41..42 Reset/Reset NONE ""
+1:42..48 Reset/Reset DIM "0 of 0"
+1:48..49 Reset/Reset NONE ""
 1:49..50 Cyan/Reset NONE "│"
 2:0..1 Cyan/Reset NONE "│"
 2:1..49 Reset/Reset NONE ""
@@ -89,4 +94,4 @@ noted  Empty  Tree
 18:36..50 Reset/Reset NONE ""
 19:0..5 Cyan/Reset BOLD "noted"
 19:5..12 Reset/Reset DIM "  Empty"
-19:12..50 Reset/Reset NONE "  Tree"
+19:12..50 Reset/Reset NONE "  Items"

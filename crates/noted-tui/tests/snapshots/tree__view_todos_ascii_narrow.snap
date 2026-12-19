@@ -2,103 +2,89 @@
 source: crates/noted-tui/tests/tree.rs
 expression: "format!(\"{text}\\n\\n{styles}\")"
 ---
-+ Todos 4 ---------------------------------------+
-| Active | Blocked | Open | Done | All  sort: du |
-|       Title                      Progress      |
-| > [~] Onboard new user: A. Love~ #.... 1/4     |
-|   [~] Maintenance window in Jan~ #.... 1/3     |
-|   [!] Onboard new user: G. Hopp~ ##... 2/4     |
-|   [ ] Read the "Slurm accountin~ ..... 0/1     |
++ Items 4 ---------------------------------------+
+| / kind:todo state:open sort:due        4 of 12 |
+| >   [~] Onboard new user: A. Lovela~ #.... 1/4 |
+|     [~] Maintenance window in Janua~ #.... 1/3 |
+|     [!] Onboard new user: G. Hopper  ##... 2/4 |
+|     [ ] Read the "Slurm accounting"~ ..... 0/1 |
+|                                                |
+|                                                |
+|                                                |
+|                                                |
+|                                                |
+|                                                |
+|                                                |
+|                                                |
 |   `- Stage: Provision Slurm account            |
 |   `- Due: 2026-12-20                           |
 |   `- Labels: hpc, onboarding                   |
-|                                                |
-|                                                |
-|                                                |
-|                                                |
-|                                                |
-|                                                |
-|                                                |
 +------------------------------------------------+
-e edit | space tick | : commands | ? help
-noted  Cluster notes  Todos | Open
+a add | t todo | : commands | ? help
+noted  Cluster notes  Items | kind:todo state:ope~
 
 0:0..2 Cyan/Reset NONE "+"
-0:2..7 Cyan/Reset BOLD "Todos"
+0:2..7 Cyan/Reset BOLD "Items"
 0:7..9 Reset/Reset DIM " 4"
 0:9..50 Cyan/Reset NONE " ---------------------------------------+"
 1:0..1 Cyan/Reset NONE "|"
 1:1..2 Reset/Reset NONE ""
-1:2..21 Reset/Reset DIM "Active | Blocked |"
-1:21..25 Cyan/Reset BOLD "Open"
-1:25..48 Reset/Reset DIM " | Done | All  sort: du"
+1:2..4 Cyan/Reset BOLD "/"
+1:4..41 Reset/Reset NONE "kind:todo state:open sort:due"
+1:41..48 Reset/Reset DIM "4 of 12"
 1:48..49 Reset/Reset NONE ""
 1:49..50 Cyan/Reset NONE "|"
 2:0..1 Cyan/Reset NONE "|"
 2:1..2 Reset/Reset NONE ""
-2:2..4 Cyan/Reset NONE ""
-2:4..8 Reset/Reset NONE ""
-2:8..13 Reset/Reset DIM "Title"
-2:13..35 Reset/Reset NONE ""
-2:35..43 Reset/Reset DIM "Progress"
-2:43..49 Reset/Reset NONE ""
+2:2..4 Cyan/Reset BOLD ">"
+2:4..5 Reset/Reset BOLD | DIM ""
+2:5..6 Reset/Reset BOLD ""
+2:6..9 Blue/Reset BOLD "[~]"
+2:9..38 Reset/Reset BOLD " Onboard new user: A. Lovela~"
+2:38..48 Reset/Reset BOLD | DIM " #.... 1/4"
+2:48..49 Reset/Reset NONE ""
 2:49..50 Cyan/Reset NONE "|"
 3:0..1 Cyan/Reset NONE "|"
 3:1..2 Reset/Reset NONE ""
-3:2..4 Cyan/Reset BOLD ">"
-3:4..7 Blue/Reset BOLD "[~]"
-3:7..35 Reset/Reset BOLD " Onboard new user: A. Love~"
-3:35..40 Reset/Reset BOLD | DIM "#...."
-3:40..41 Reset/Reset BOLD ""
-3:41..44 Reset/Reset BOLD | DIM "1/4"
-3:44..48 Reset/Reset BOLD ""
+3:2..4 Cyan/Reset NONE ""
+3:4..5 Reset/Reset DIM ""
+3:5..6 Reset/Reset NONE ""
+3:6..9 Blue/Reset NONE "[~]"
+3:9..38 Reset/Reset NONE " Maintenance window in Janua~"
+3:38..48 Reset/Reset DIM " #.... 1/3"
 3:48..49 Reset/Reset NONE ""
 3:49..50 Cyan/Reset NONE "|"
 4:0..1 Cyan/Reset NONE "|"
 4:1..2 Reset/Reset NONE ""
 4:2..4 Cyan/Reset NONE ""
-4:4..7 Blue/Reset NONE "[~]"
-4:7..35 Reset/Reset NONE " Maintenance window in Jan~"
-4:35..40 Reset/Reset DIM "#...."
-4:40..41 Reset/Reset NONE ""
-4:41..44 Reset/Reset DIM "1/3"
-4:44..49 Reset/Reset NONE ""
+4:4..5 Reset/Reset DIM ""
+4:5..6 Reset/Reset NONE ""
+4:6..9 Red/Reset NONE "[!]"
+4:9..38 Reset/Reset NONE " Onboard new user: G. Hopper"
+4:38..48 Reset/Reset DIM " ##... 2/4"
+4:48..49 Reset/Reset NONE ""
 4:49..50 Cyan/Reset NONE "|"
 5:0..1 Cyan/Reset NONE "|"
 5:1..2 Reset/Reset NONE ""
 5:2..4 Cyan/Reset NONE ""
-5:4..7 Red/Reset NONE "[!]"
-5:7..35 Reset/Reset NONE " Onboard new user: G. Hopp~"
-5:35..40 Reset/Reset DIM "##..."
-5:40..41 Reset/Reset NONE ""
-5:41..44 Reset/Reset DIM "2/4"
-5:44..49 Reset/Reset NONE ""
+5:4..5 Reset/Reset DIM ""
+5:5..6 Reset/Reset NONE ""
+5:6..9 Reset/Reset DIM "[ ]"
+5:9..38 Reset/Reset NONE " Read the \"Slurm accounting\"~"
+5:38..48 Reset/Reset DIM " ..... 0/1"
+5:48..49 Reset/Reset NONE ""
 5:49..50 Cyan/Reset NONE "|"
 6:0..1 Cyan/Reset NONE "|"
-6:1..2 Reset/Reset NONE ""
-6:2..4 Cyan/Reset NONE ""
-6:4..7 Reset/Reset DIM "[ ]"
-6:7..35 Reset/Reset NONE " Read the \"Slurm accountin~"
-6:35..40 Reset/Reset DIM "....."
-6:40..41 Reset/Reset NONE ""
-6:41..44 Reset/Reset DIM "0/1"
-6:44..49 Reset/Reset NONE ""
+6:1..49 Reset/Reset NONE ""
 6:49..50 Cyan/Reset NONE "|"
 7:0..1 Cyan/Reset NONE "|"
-7:1..2 Reset/Reset NONE ""
-7:2..37 Reset/Reset DIM "  `- Stage: Provision Slurm account"
-7:37..49 Reset/Reset NONE ""
+7:1..49 Reset/Reset NONE ""
 7:49..50 Cyan/Reset NONE "|"
 8:0..1 Cyan/Reset NONE "|"
-8:1..2 Reset/Reset NONE ""
-8:2..7 Reset/Reset DIM "  `-"
-8:7..22 Red/Reset NONE "Due: 2026-12-20"
-8:22..49 Reset/Reset NONE ""
+8:1..49 Reset/Reset NONE ""
 8:49..50 Cyan/Reset NONE "|"
 9:0..1 Cyan/Reset NONE "|"
-9:1..2 Reset/Reset NONE ""
-9:2..30 Reset/Reset DIM "  `- Labels: hpc, onboarding"
-9:30..49 Reset/Reset NONE ""
+9:1..49 Reset/Reset NONE ""
 9:49..50 Cyan/Reset NONE "|"
 10:0..1 Cyan/Reset NONE "|"
 10:1..49 Reset/Reset NONE ""
@@ -113,24 +99,31 @@ noted  Cluster notes  Todos | Open
 13:1..49 Reset/Reset NONE ""
 13:49..50 Cyan/Reset NONE "|"
 14:0..1 Cyan/Reset NONE "|"
-14:1..49 Reset/Reset NONE ""
+14:1..2 Reset/Reset NONE ""
+14:2..37 Reset/Reset DIM "  `- Stage: Provision Slurm account"
+14:37..49 Reset/Reset NONE ""
 14:49..50 Cyan/Reset NONE "|"
 15:0..1 Cyan/Reset NONE "|"
-15:1..49 Reset/Reset NONE ""
+15:1..2 Reset/Reset NONE ""
+15:2..7 Reset/Reset DIM "  `-"
+15:7..22 Red/Reset NONE "Due: 2026-12-20"
+15:22..49 Reset/Reset NONE ""
 15:49..50 Cyan/Reset NONE "|"
 16:0..1 Cyan/Reset NONE "|"
-16:1..49 Reset/Reset NONE ""
+16:1..2 Reset/Reset NONE ""
+16:2..30 Reset/Reset DIM "  `- Labels: hpc, onboarding"
+16:30..49 Reset/Reset NONE ""
 16:49..50 Cyan/Reset NONE "|"
 17:0..50 Cyan/Reset NONE "+------------------------------------------------+"
-18:0..1 Reset/Reset NONE "e"
-18:1..9 Reset/Reset DIM " edit |"
-18:9..14 Reset/Reset NONE "space"
-18:14..22 Reset/Reset DIM " tick |"
-18:22..23 Reset/Reset NONE ":"
-18:23..35 Reset/Reset DIM " commands |"
-18:35..36 Reset/Reset NONE "?"
-18:36..41 Reset/Reset DIM " help"
-18:41..50 Reset/Reset NONE ""
+18:0..1 Reset/Reset NONE "a"
+18:1..8 Reset/Reset DIM " add |"
+18:8..9 Reset/Reset NONE "t"
+18:9..17 Reset/Reset DIM " todo |"
+18:17..18 Reset/Reset NONE ":"
+18:18..30 Reset/Reset DIM " commands |"
+18:30..31 Reset/Reset NONE "?"
+18:31..36 Reset/Reset DIM " help"
+18:36..50 Reset/Reset NONE ""
 19:0..5 Cyan/Reset BOLD "noted"
 19:5..20 Reset/Reset DIM "  Cluster notes"
-19:20..50 Reset/Reset NONE "  Todos | Open"
+19:20..50 Reset/Reset NONE "  Items | kind:todo state:ope~"

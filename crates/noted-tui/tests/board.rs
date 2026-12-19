@@ -289,7 +289,7 @@ fn offered_commands_replay_through_the_view() {
             height: 40,
         },
     );
-    for view in [ViewId::Todos, ViewId::Board] {
+    for view in [ViewId::Items, ViewId::Board] {
         app::update(&mut s, Msg::Go(view));
         for step in 0..5 {
             if view == ViewId::Board && step > 0 {
@@ -318,7 +318,7 @@ fn offered_commands_replay_through_the_view() {
                 let handle = if view == ViewId::Board {
                     views::board::handle
                 } else {
-                    views::todos::handle
+                    views::items::handle
                 };
                 assert!(
                     handle(&mut s.clone(), &msg).is_some(),
@@ -398,7 +398,7 @@ fn item_operations_in_both_views_use_only_the_observation_and_keep_text() {
     let id = "01M8RQKSEG0000000000000002".parse().unwrap();
     for (view, actions) in [
         (ViewId::Board, &["#", "Space", "c"][..]),
-        (ViewId::Todos, &["r", "d", "s", "Space"][..]),
+        (ViewId::Items, &["r", "d", "s", "Space"][..]),
     ] {
         for &action in actions {
             for stale in [false, true] {
@@ -540,7 +540,8 @@ fn confirmations_cancel_without_mutation_and_empty_board_init_sets_default_colum
         assert!(key(&mut s, "n").is_empty());
         assert!(s.prompt.is_none());
     }
-    app::update(&mut s, Msg::Go(ViewId::Todos));
+    app::update(&mut s, Msg::Go(ViewId::Items));
+    key(&mut s, "2");
     for a in ["c", "d"] {
         key(&mut s, a);
         assert!(s.prompt.is_some());
@@ -755,7 +756,7 @@ fn edit_or_queued_cancel_expires_undo_before_any_reply() {
 
 #[test]
 fn concurrent_rejections_preserve_each_draft_and_original_version() {
-    for view in [ViewId::Board, ViewId::Todos] {
+    for view in [ViewId::Board, ViewId::Items] {
         let (mut s, store, _d) = common::fixture("store-v12");
         board(&mut s, &["l"]);
         app::update(&mut s, Msg::Go(view));

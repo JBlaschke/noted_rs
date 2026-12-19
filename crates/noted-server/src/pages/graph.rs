@@ -1,14 +1,14 @@
 use std::collections::HashMap;
-use std::fmt::Write;
 
 use maud::{Html, html};
 
 use noted_core::{
     ItemId, Stage, StageStatus, Todo,
-    graph::{Edge, Layout, Node, TrackerLinks},
+    graph::{Layout, Node, TrackerLinks},
     work_state,
 };
 
+use super::dag::{self, DagNode};
 use super::layout::{stage_words, state_words};
 
 pub(super) fn stage_url(item: &ItemId, stage: &str) -> String {
@@ -58,27 +58,17 @@ fn relation(item: &ItemId, links: &TrackerLinks<'_>, node: Node) -> Option<Link>
     })
 }
 
-fn status_class(status: StageStatus) -> String {
-    format!("s-{}", status.as_str().replace('_', "-"))
+struct Shown {
+    node: Node,
+    caption: String,
+    detail: String,
+    name: String,
+    href: Option<String>,
+    status: Option<StageStatus>,
+    class: &'static str,
 }
 
-fn node_label(link: &Link, class: &str) -> Html {
-    html! { a href=(&link.href) aria-label=(&link.name) class=(class) {
-        title { (&link.name) }
-        rect.tracker-hit y="-4" width="200" height="44" {}
-        rect width="200" height="36" rx="6" {}
-        svg width="196" height="36" {
-            text x="7" y=(if link.detail.is_empty() {23} else {15}) { (&link.caption) }
-            @if !link.detail.is_empty() { text.tracker-detail x="7" y="30" { (&link.detail) } }
-        }
-    } }
-}
-
-fn coordinates(layer: usize, row: usize) -> (usize, usize) {
-    (2 + layer * 248, 4 + row * 52)
-}
-
-fn stage_node(item: &ItemId, stage: &Stage, current: bool, waits: &[&Stage]) -> Html {
+fn stage_shown(item: &ItemId, node: Node, stage: &Stage, current: bool, waits: &[&Stage]) -> Shown {
     let glyph = match stage.status {
         StageStatus::NotStarted => "○",
         StageStatus::InProgress => "◐",
@@ -86,13 +76,8 @@ fn stage_node(item: &ItemId, stage: &Stage, current: bool, waits: &[&Stage]) -> 
         StageStatus::Blocked => "⊘",
         StageStatus::Skipped => "⊖",
     };
-    let mut class = status_class(stage.status);
-    if current {
-        class.push_str(" current");
-    }
     let mut name = format!("{} — {}", stage.name, stage_words(stage.status));
     if !waits.is_empty() {
-        class.push_str(" waiting");
         name.push_str(", waiting for ");
         name.push_str(
             &waits
@@ -102,70 +87,77 @@ fn stage_node(item: &ItemId, stage: &Stage, current: bool, waits: &[&Stage]) -> 
                 .join(", "),
         );
     }
-    let link = Link {
-        href: stage_url(item, &stage.id),
-        name,
+    Shown {
+        node,
         caption: format!("{glyph} {}", shorten(&stage.name, 24)),
         detail: String::new(),
-    };
-    node_label(&link, &class)
-}
-
-fn need_path(edge: &Edge, positions: &HashMap<Node, (usize, usize)>) -> String {
-    let (x, y) = positions[&Node::Stage(edge.from)];
-    let mut path = format!("M{} {}", x + 200, y + 18);
-    for &(layer, row) in &edge.bends {
-        let (x, y) = coordinates(layer, row);
-        let _ = write!(path, " L{} {}", x + 100, y + 18);
+        name,
+        href: Some(stage_url(item, &stage.id)),
+        status: Some(stage.status),
+        class: match (current, waits.is_empty()) {
+            (true, true) => "current",
+            (true, false) => "current waiting",
+            (false, true) => "",
+            (false, false) => "waiting",
+        },
     }
-    let (x, y) = positions[&Node::Stage(edge.to)];
-    let _ = write!(path, " L{x} {}", y + 18);
-    path
 }
 
 fn diagram(item: &ItemId, todo: &Todo, layout: &Layout, relations: &HashMap<Node, Link>) -> Html {
     let marker = format!("arrow-{item}");
-    let end = format!("url(#{marker})");
-    let positions: HashMap<_, _> = layout
+    let current = todo.next_stage();
+    let shown: Vec<Shown> = layout
         .layers
         .iter()
-        .enumerate()
-        .flat_map(|(layer, nodes)| {
-            nodes
-                .iter()
-                .enumerate()
-                .map(move |(row, node)| (*node, coordinates(layer, row)))
+        .flatten()
+        .filter_map(|&node| match node {
+            Node::Bend(_) => None,
+            Node::Stage(i) => {
+                let stage = todo.stages.get(i)?;
+                let waits = noted_core::graph::waiting_for(todo, &stage.id);
+                let current = current.is_some_and(|s| std::ptr::eq(s, stage));
+                Some(stage_shown(item, node, stage, current, &waits))
+            }
+            Node::Here => Some(Shown {
+                node,
+                caption: "This todo".to_owned(),
+                detail: String::new(),
+                name: String::new(),
+                href: None,
+                status: None,
+                class: "",
+            }),
+            _ => relations.get(&node).map(|link| Shown {
+                node,
+                caption: link.caption.clone(),
+                detail: link.detail.clone(),
+                name: link.name.clone(),
+                href: Some(link.href.clone()),
+                status: None,
+                class: "relation-node",
+            }),
         })
         .collect();
-    let current = todo.next_stage();
-    let Some(rows) = layout.layers.iter().map(Vec::len).max().filter(|n| *n > 0) else {
+    let nodes: Vec<DagNode<'_>> = shown
+        .iter()
+        .map(|s| DagNode {
+            node: s.node,
+            caption: &s.caption,
+            status: s.status,
+            href: s.href.as_deref(),
+            key: None,
+            name: s.href.is_some().then_some(s.name.as_str()),
+            detail: Some(s.detail.as_str()),
+            class: s.class,
+        })
+        .collect();
+    let drawing = dag::svg_marked(layout, &nodes, false, &marker);
+    if drawing.clone().into_string().is_empty() {
         return html! {};
-    };
+    }
     html! {
         p.tracker-hint id={"tracker-hint-" (item)} { "Scroll sideways or use the arrow keys to explore the tracker." }
-        div.tracker-scroll role="region" aria-label="Stage tracker" aria-describedby={"tracker-hint-" (item)} tabindex="0" {
-            svg width=(layout.layers.len()*248-44) height=(rows*52-8) {
-                defs { marker id=(&marker) viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto" { path d="M0 0L10 5L0 10z" {} } }
-                @for edge in layout.edges.iter().filter(|e| !e.broken) {
-                    path class={"tracker-edge " (status_class(todo.stages[edge.from].status))}
-                        d=(need_path(edge,&positions)) marker-end=(&end) {}
-                }
-                @for (from,to) in &layout.link_edges {
-                    @let (x,y) = positions[from]; @let (tx,ty) = positions[to];
-                    path.tracker-edge.relation-edge d={ "M" (x+200) " " (y+18) " L" (tx) " " (ty+18) } marker-end=(&end) {}
-                }
-                @for nodes in &layout.layers { @for node in nodes {
-                    @let (x,y) = positions[node];
-                    @if !matches!(node, Node::Bend(_)) { g transform={"translate(" (x) " " (y) ")"} {
-                        @if let Node::Stage(i) = *node {
-                            @let stage = &todo.stages[i];
-                            (stage_node(item,stage,current.is_some_and(|s| std::ptr::eq(s,stage)),&noted_core::graph::waiting_for(todo,&stage.id)))
-                        } @else if let Some(link) = relations.get(node) { (node_label(link,"relation-node")) }
-                        @else { rect width="200" height="36" rx="6" {} text x="7" y="23" { "This todo" } }
-                    } }
-                } }
-            }
-        }
+        div.tracker-scroll role="region" aria-label="Stage tracker" aria-describedby={"tracker-hint-" (item)} tabindex="0" { (drawing) }
         @for edge in layout.edges.iter().filter(|e| e.broken) { p.tracker-hint { "Cycle: " (&todo.stages[edge.to].name) " needs " (&todo.stages[edge.from].name) } }
     }
 }

@@ -35,6 +35,9 @@ fn selected(s: &mut State, store: &Store) -> ItemId {
     };
     link.strip_prefix("noted:").unwrap().parse().unwrap()
 }
+fn words(s: &State) -> String {
+    s.items.filter().to_words()
+}
 fn reload(s: &mut State, store: &Store) {
     drive(
         s,
@@ -44,16 +47,35 @@ fn reload(s: &mut State, store: &Store) {
 }
 
 #[test]
-fn five_tabs_and_sorts() {
+fn state_cycle_and_sorts() {
     let (mut s, store, _dir) = common::fixture("store-basic");
     keys(&mut s, &store, "2");
-    for tab in ["open", "done", "all", "active", "blocked"] {
-        insta::assert_snapshot!(format!("todos_{tab}"), render_to_string(&s, 112, 12));
-        keys(&mut s, &store, "\t");
+    for state in ["open", "active", "blocked", "done", "cancelled", "all"] {
+        // `all` is the default state and has no word of its own.
+        assert_eq!(
+            words(&s).contains(&format!("state:{state}")),
+            state != "all",
+            "{state}: {}",
+            words(&s)
+        );
+        insta::assert_snapshot!(
+            format!("todos_state_{state}"),
+            render_to_string(&s, 112, 12)
+        );
+        keys(&mut s, &store, "]");
     }
-    for sort in ["updated", "tree", "due"] {
+    assert!(words(&s).contains("state:open"));
+    keys(&mut s, &store, "[");
+    assert!(!words(&s).contains("state:"));
+    keys(&mut s, &store, "]");
+    for sort in ["updated", "title", "tree", "due"] {
         keys(&mut s, &store, "z");
-        assert!(render_to_string(&s, 80, 12).contains(&format!("sort: {sort}")));
+        // `tree` is the default sort and has no word of its own.
+        assert_eq!(words(&s).contains(&format!("sort:{sort}")), sort != "tree");
+        assert_eq!(
+            render_to_string(&s, 80, 12).contains(&format!("sort:{sort}")),
+            sort != "tree"
+        );
     }
 }
 
@@ -71,7 +93,7 @@ fn tick_last_and_manage_filtered_row() {
     );
     assert_eq!(keys(&mut s, &store, "E"), [Effect::Edit(id, hash)]);
     keys(&mut s, &store, " ");
-    assert!(render_to_string(&s, 112, 12).contains("no matching todos"));
+    assert!(render_to_string(&s, 112, 12).contains("no matching items"));
     assert_eq!(
         ops::load_item(&store, &id)
             .unwrap()
@@ -81,9 +103,9 @@ fn tick_last_and_manage_filtered_row() {
             .derived_state(),
         TodoState::Done
     );
-    keys(&mut s, &store, "\t");
+    keys(&mut s, &store, "]]]");
     let done_frame = render_to_string(&s, 160, 12);
-    assert!(done_frame.contains("Todos · Done"));
+    assert!(words(&s).contains("state:done"));
     assert!(done_frame.contains(&item.title));
     assert_eq!(selected(&mut s, &store), id);
     keys(&mut s, &store, "\n");
@@ -126,13 +148,13 @@ fn narrow_todos_show_metadata_for_the_selected_row() {
     assert!(frame.contains("Stage: Provision Slurm account"));
     assert!(frame.contains("Due: 2026-12-20") && frame.contains("Labels: hpc, onboarding"));
     keys(&mut s, &store, "j");
-    let frame = render_to_string(&s, 40, 8);
+    let frame = render_to_string(&s, 40, 10);
     assert!(frame.contains("Due: 2027-01-12") && frame.contains("Labels: hpc, maintenance"));
     assert!(!frame.contains("2026-12-20"));
 }
 
 #[test]
-fn wide_titles_and_progress_align_in_both_themes() {
+fn titles_and_progress_align_in_both_themes_and_every_class() {
     let (mut s, store, _dir) = common::fixture("store-basic");
     keys(&mut s, &store, "2");
     let id = selected(&mut s, &store);
@@ -148,17 +170,42 @@ fn wide_titles_and_progress_align_in_both_themes() {
     )
     .unwrap();
     reload(&mut s, &store);
-    for (ascii, ellipsis, bar) in [(false, "…", "▰"), (true, "~", "#")] {
+    for (ascii, ellipsis) in [(false, "…"), (true, "~")] {
         s.shared.theme.ascii = ascii;
-        for width in [30, 81, 112] {
-            let frame = render_to_string(&s, width, 12);
-            let mut lines = frame.lines().skip(2);
-            let header = lines.next().unwrap();
-            let row = lines.next().unwrap();
-            assert!(row.contains(ellipsis));
-            let col = header.split_once("Progress").unwrap().0.width();
-            assert_eq!(row.split_once(bar).unwrap().0.width(), col);
-            assert!(row.width() <= usize::from(width));
+        for (width, height) in [
+            (30, 12),
+            (81, 12),
+            (112, 12),
+            (120, 40),
+            (160, 45),
+            (200, 50),
+        ] {
+            let frame = render_to_string(&s, width, height);
+            let row = frame
+                .lines()
+                .find(|l| l.contains('界') && l.contains("1/4"))
+                .unwrap();
+            assert!(row.contains(ellipsis), "{frame}");
+            assert!(frame.lines().all(|l| l.width() <= usize::from(width)));
+            if width < 80 {
+                continue;
+            }
+            let border = if ascii { '|' } else { '│' };
+            let columns: Vec<_> = frame
+                .lines()
+                .filter_map(|line| {
+                    let list = line.split(border).nth(1)?;
+                    let chars: Vec<_> = list.chars().collect();
+                    let at = chars
+                        .windows(5)
+                        .position(|w| w.iter().all(|c| matches!(c, '▰' | '▱' | '#' | '.')))?;
+                    Some(chars[..at].iter().collect::<String>().width())
+                })
+                .collect();
+            assert!(
+                columns.len() >= 4 && columns.windows(2).all(|p| p[0] == p[1]),
+                "{columns:?}\n{frame}"
+            );
         }
     }
 }
@@ -233,18 +280,30 @@ fn tick_uses_the_displayed_version_and_only_the_next_open_stage() {
 }
 
 #[test]
-fn navigation_follows_each_core_sort() {
+fn navigation_follows_each_items_sort() {
+    use noted_core::{ItemFilter, ItemSort, Preset, limits};
     let (mut state, store, _dir) = common::fixture("store-basic");
     keys(&mut state, &store, "2");
     for sort in [
-        noted_core::TodoSort::Due,
-        noted_core::TodoSort::Updated,
-        noted_core::TodoSort::Tree,
+        ItemSort::Due,
+        ItemSort::Updated,
+        ItemSort::Title,
+        ItemSort::Tree,
     ] {
-        let ids = state.shared.index.todos(&noted_core::TodoFilter {
+        let filter = ItemFilter {
             sort,
-            ..Default::default()
-        });
+            ..ItemFilter::preset(Preset::OpenTodos)
+        };
+        assert_eq!(*state.items.filter(), filter);
+        let today = state.shared.today();
+        let ids: Vec<_> = state
+            .shared
+            .index
+            .items(&filter, today, limits::MAX_ITEM_ROWS)
+            .rows
+            .iter()
+            .map(|row| row.id)
+            .collect();
         keys(&mut state, &store, "G");
         assert_eq!(Some(&selected(&mut state, &store)), ids.last());
         keys(&mut state, &store, "g");
@@ -256,6 +315,48 @@ fn navigation_follows_each_core_sort() {
         assert_eq!(selected(&mut state, &store), ids[ids.len() - 2]);
         keys(&mut state, &store, "z");
     }
+}
+
+#[test]
+fn each_old_todo_view_is_a_state_of_the_items_filter() {
+    use noted_core::{ItemFilter, ItemState, Kind, TodoFilter, TodoView, limits};
+    let (mut state, store, _dir) = common::fixture("store-v12");
+    keys(&mut state, &store, "2");
+    for (view, item_state) in [
+        (TodoView::Open, ItemState::Open),
+        (TodoView::Active, ItemState::Active),
+        (TodoView::Blocked, ItemState::Blocked),
+        (TodoView::Done, ItemState::Done),
+        (TodoView::Cancelled, ItemState::Cancelled),
+        (TodoView::All, ItemState::All),
+    ] {
+        let old = state.shared.index.todos(&TodoFilter {
+            view,
+            ..Default::default()
+        });
+        let filter = ItemFilter {
+            kind: Some(Kind::Todo),
+            state: item_state,
+            sort: noted_core::ItemSort::Due,
+            ..Default::default()
+        };
+        assert_eq!(*state.items.filter(), filter, "{view:?}");
+        let today = state.shared.today();
+        let rows = state
+            .shared
+            .index
+            .items(&filter, today, limits::MAX_ITEM_ROWS);
+        let matched: Vec<_> = rows
+            .rows
+            .iter()
+            .filter(|r| r.matched)
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(matched, old, "{view:?}");
+        assert_eq!(rows.matches, old.len());
+        keys(&mut state, &store, "]");
+    }
+    assert!(words(&state).contains("state:open"));
 }
 
 #[test]

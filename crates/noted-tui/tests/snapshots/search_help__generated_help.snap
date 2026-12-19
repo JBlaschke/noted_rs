@@ -2,7 +2,7 @@
 source: crates/noted-tui/tests/search_help.rs
 expression: "frames.join(\"\\n\\n\")"
 ---
- ╭ Help: Tree ──────────────────────────────────────────────────────╮
+ ╭ Help: Items ─────────────────────────────────────────────────────╮
  │   Up/Down: scroll                                                │
  │     j Down: move down                                            │
  │       k Up: move up                                              │
@@ -10,6 +10,8 @@ expression: "frames.join(\"\\n\\n\")"
  │      G End: last row                                             │
  │     h Left: collapse, or go to the parent                        │
  │    l Right: expand                                               │
+ │       PgUp: previous page                                        │
+ │       PgDn: next page                                            │
  │      Enter: open                                                 │
  │          a: add a note after this one                            │
  │          A: add a note below this one                            │
@@ -20,43 +22,41 @@ expression: "frames.join(\"\\n\\n\")"
  │          e: edit body                                            │
  │          E: edit in $EDITOR                                      │
  │      Space: tick the stage, or the next open stage               │
+ │          s: choose a stage status                                │
  │          m: move to a new parent                                 │
  │          J: move down among siblings                             │
  │          K: move up among siblings                               │
  │          d: delete (asks first)                                  │
  │          o: open a resource or link                              │
  │          y: copy a noted: link                                   │
+ │        Tab: next panel, tab or section                           │
+ │      S-Tab: previous panel, tab or section                       │
+ │          z: change the sort order                                │
+ │          #: filter by label                                      │
+ │          [: previous state                                       │
+ │          ]: next state                                           │
+ │          f: kind: any, note, todo                                │
+ │          0: clear every filter                                   │
+ │         F1: help                                                 │
  │                                                                  │
  │ Help controls                                                    │
  │         Up: scroll up                                            │
  │       Down: scroll down                                          │
  │       Home: first line                                           │
  │        End: last line                                            │
- │       PgUp: previous page                                        │
- │       PgDn: next page                                            │
  │                                                                  │
  │ Global keys                                                      │
  │        Esc: back                                                 │
  │          u: sync now                                             │
- │          1: tree                                                 │
- │          2: todos                                                │
+ │          1: items                                                │
+ │          2: open todos by due date                               │
  │          3: board                                                │
  │          4: workflows                                            │
- │          /: search                                               │
+ │          /: filter the items                                     │
  │          S: sync                                                 │
  │          ?: help                                                 │
  │   : Ctrl-P: commands                                             │
  │          q: quit                                                 │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
  │                                                                  │
  │                                                                  │
  │                                                                  │
@@ -107,11 +107,11 @@ expression: "frames.join(\"\\n\\n\")"
  │ Global keys                                                      │
  │        Esc: back                                                 │
  │          u: sync now                                             │
- │          1: tree                                                 │
- │          2: todos                                                │
+ │          1: items                                                │
+ │          2: open todos by due date                               │
  │          3: board                                                │
  │          4: workflows                                            │
- │          /: search                                               │
+ │          /: filter the items                                     │
  │          S: sync                                                 │
  │          ?: help                                                 │
  │   : Ctrl-P: commands                                             │
@@ -146,8 +146,8 @@ expression: "frames.join(\"\\n\\n\")"
  │          J: move the selected stage down                         │
  │          K: move the selected stage up                           │
  │          d: delete the selected stage (asks first)               │
- │        Tab: next tab or section                                  │
- │      S-Tab: previous tab or section                              │
+ │        Tab: next panel, tab or section                           │
+ │      S-Tab: previous panel, tab or section                       │
  │                                                                  │
  │ Help controls                                                    │
  │         Up: scroll up                                            │
@@ -160,11 +160,11 @@ expression: "frames.join(\"\\n\\n\")"
  │ Global keys                                                      │
  │        Esc: back                                                 │
  │          u: sync now                                             │
- │          1: tree                                                 │
- │          2: todos                                                │
+ │          1: items                                                │
+ │          2: open todos by due date                               │
  │          3: board                                                │
  │          4: workflows                                            │
- │          /: search                                               │
+ │          /: filter the items                                     │
  │          S: sync                                                 │
  │          ?: help                                                 │
  │   : Ctrl-P: commands                                             │
@@ -172,71 +172,6 @@ expression: "frames.join(\"\\n\\n\")"
  │                                                                  │
  │                                                                  │
  │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- │                                                                  │
- ╰──────────────────────────────────────────────────────────────────╯
- down scroll · esc back · : commands · ? help
- noted  Cluster notes  Help                                  ✓ synced
-
- ╭ Help: Todos ─────────────────────────────────────────────────────╮
- │   Up/Down: scroll                                                │
- │     j Down: move down                                            │
- │       k Up: move up                                              │
- │     g Home: first row                                            │
- │      G End: last row                                             │
- │      Enter: open                                                 │
- │          c: cancel or reopen the todo                            │
- │          r: rename                                               │
- │          e: edit body                                            │
- │          E: edit in $EDITOR                                      │
- │      Space: tick the stage, or the next open stage               │
- │          s: choose a stage status                                │
- │          d: delete (asks first)                                  │
- │          y: copy a noted: link                                   │
- │        Tab: next tab or section                                  │
- │      S-Tab: previous tab or section                              │
- │          z: change the sort order                                │
- │          #: filter by label                                      │
- │                                                                  │
- │ Help controls                                                    │
- │         Up: scroll up                                            │
- │       Down: scroll down                                          │
- │       Home: first line                                           │
- │        End: last line                                            │
- │       PgUp: previous page                                        │
- │       PgDn: next page                                            │
- │                                                                  │
- │ Global keys                                                      │
- │        Esc: back                                                 │
- │          u: sync now                                             │
- │          1: tree                                                 │
- │          2: todos                                                │
- │          3: board                                                │
- │          4: workflows                                            │
- │          /: search                                               │
- │          S: sync                                                 │
- │          ?: help                                                 │
- │   : Ctrl-P: commands                                             │
- │          q: quit                                                 │
  │                                                                  │
  │                                                                  │
  │                                                                  │
@@ -286,8 +221,8 @@ expression: "frames.join(\"\\n\\n\")"
  │          d: delete the selected stage (asks first)               │
  │          o: open a resource or link                              │
  │          y: copy a noted: link                                   │
- │        Tab: next tab or section                                  │
- │      S-Tab: previous tab or section                              │
+ │        Tab: next panel, tab or section                           │
+ │      S-Tab: previous panel, tab or section                       │
  │          #: edit labels                                          │
  │          x: archive the selected link                            │
  │                                                                  │
@@ -302,11 +237,11 @@ expression: "frames.join(\"\\n\\n\")"
  │ Global keys                                                      │
  │        Esc: back                                                 │
  │          u: sync now                                             │
- │          1: tree                                                 │
- │          2: todos                                                │
+ │          1: items                                                │
+ │          2: open todos by due date                               │
  │          3: board                                                │
  │          4: workflows                                            │
- │          /: search                                               │
+ │          /: filter the items                                     │
  │          S: sync                                                 │
  │          ?: help                                                 │
  │   : Ctrl-P: commands                                             │
@@ -350,11 +285,11 @@ expression: "frames.join(\"\\n\\n\")"
  │ Global keys                                                      │
  │        Esc: back                                                 │
  │          u: sync now                                             │
- │          1: tree                                                 │
- │          2: todos                                                │
+ │          1: items                                                │
+ │          2: open todos by due date                               │
  │          3: board                                                │
  │          4: workflows                                            │
- │          /: search                                               │
+ │          /: filter the items                                     │
  │          S: sync                                                 │
  │          ?: help                                                 │
  │   : Ctrl-P: commands                                             │
@@ -392,16 +327,19 @@ expression: "frames.join(\"\\n\\n\")"
  down scroll · esc back · : commands · ? help
  noted  Cluster notes  Help                              ! 1 conflict
 
- ╭ Help: Search ────────────────────────────────────────────────────╮
+ ╭ Help: Items ─────────────────────────────────────────────────────╮
  │   Up/Down: scroll                                                │
- │   Type to search                                                 │
- │   Left Right: move the query cursor                              │
- │   Backspace Delete: edit the query                               │
+ │   Type to filter                                                 │
+ │   Left Right Home End: move the cursor                           │
+ │   Backspace Delete: edit the filter                              │
+ │   Enter: apply the filter and go to the list                     │
+ │   Esc: leave the line, keeping the filter                        │
  │     Down: move down                                              │
  │       Up: move up                                                │
- │     Home: first row                                              │
- │      End: last row                                               │
- │    Enter: open                                                   │
+ │     PgUp: previous page                                          │
+ │     PgDn: next page                                              │
+ │      Tab: next panel, tab or section                             │
+ │    S-Tab: previous panel, tab or section                         │
  │       F1: help                                                   │
  │                                                                  │
  │ Help controls                                                    │
@@ -409,11 +347,8 @@ expression: "frames.join(\"\\n\\n\")"
  │     Down: scroll down                                            │
  │     Home: first line                                             │
  │      End: last line                                              │
- │     PgUp: previous page                                          │
- │     PgDn: next page                                              │
  │                                                                  │
  │ Global keys                                                      │
- │      Esc: back                                                   │
  │   Ctrl-P: commands                                               │
  │                                                                  │
  │                                                                  │

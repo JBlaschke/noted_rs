@@ -1,0 +1,16 @@
+---
+source: crates/noted-tui/tests/todos.rs
+expression: "render_to_string(&s, 112, 12)"
+---
+ ╭ Items 1 ───────────────────────────────────────╮╭ Onboard new user: K. Johnson ────────────────────────────╮
+ │ / kind:todo state:done sort:due        1 of 12 ││ ● Request Okta PAM OPA                                   │
+ │ ›   ● Onboard new user: K. Johnson ▰▰▰▰▰ 4/4 … ││ ● Provision Slurm account                                │
+ │                                                ││ ⊖ Set storage quota                                      │
+ │                                                ││ ● Send welcome mail                                      │
+ │                                                ││                                                          │
+ │   └ Stage: -                                   ││ Done on the second day.                                  │
+ │   └ Due: -                                     ││                                                          │
+ │   └ Labels: onboarding                         ││                                                          │
+ ╰────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
+ a add · t todo · T child todo · e edit · : commands · ? help
+ noted  Cluster notes  Items · kind:todo state:done sort:due

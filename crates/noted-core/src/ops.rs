@@ -1249,6 +1249,76 @@ pub fn add_resource(
     Ok((resource_id, change))
 }
 
+/// What `edit_resource` changes; a `None` field is left as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ResourcePatch {
+    /// A link's new address, an absolute `http` or `https` URL.
+    pub url: Option<String>,
+    /// `Some(None)`, or a title of blanks, removes the title.
+    pub title: Option<Option<String>>,
+}
+
+/// Changes a link's address and the title of a resource in one write that checks `expect`.
+/// A new address drops the archived copy (`archive`, `archived_at`; the blob stays). `Ok(None)`:
+/// the patch changes nothing and nothing is written.
+pub fn edit_resource(
+    store: &Store,
+    id: &ItemId,
+    resource: &str,
+    patch: ResourcePatch,
+    expect: Expect,
+    actor: &str,
+) -> Result<Option<Change>, OpError> {
+    let (mut probe, _) = checked_item(store, id, expect)?;
+    if !patch_resource(&mut probe, resource, &patch)? {
+        return Ok(None);
+    }
+    change(store, id, expect, actor, |item| {
+        patch_resource(item, resource, &patch)?;
+        Ok(None)
+    })
+    .map(Some)
+}
+
+// Applies the patch and reports whether the resource differs afterwards.
+fn patch_resource(item: &mut Item, resource: &str, patch: &ResourcePatch) -> Result<bool, OpError> {
+    let i = resource_index(item, resource)?;
+    let title = match &patch.title {
+        None => None,
+        Some(title) => {
+            let title = title.as_deref().filter(|t| !t.trim().is_empty());
+            if let Some(t) = title {
+                let key = format!("resources[{i}].title");
+                if t.contains(['\r', '\n']) {
+                    return Err(invalid(&key, "expected one line"));
+                }
+                let max = crate::limits::MAX_TITLE_CHARS;
+                if t.chars().count() > max {
+                    return Err(invalid(&key, format!("expected at most {max} characters")));
+                }
+            }
+            Some(title.map(str::to_owned))
+        }
+    };
+    let r = &mut item.resources[i];
+    let mut changed = false;
+    if let Some(title) = title
+        && r.title != title
+    {
+        r.title = title;
+        changed = true;
+    }
+    if let Some(url) = &patch.url
+        && r.url != *url
+    {
+        r.url = url.clone();
+        r.archive = None;
+        r.archived_at = None;
+        changed = true;
+    }
+    Ok(changed)
+}
+
 /// Removes the resource with the id `resource`. The archived blob, if any, stays in the store.
 pub fn remove_resource(
     store: &Store,

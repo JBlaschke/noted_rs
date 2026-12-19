@@ -1,0 +1,54 @@
+---
+source: crates/noted-tui/tests/items.rs
+expression: ascii
+---
+ + Filter --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+ | / kind:todo state:open sort:due                                                                                                                                                             5 of 9 |
+ +----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+ + Items 5 ----------------------------------------------------------------------------------------++ Onboard new user: A. Lovelace ------------------------------------------------------------------+
+ | > [~] Onboard new user: A. Lovelace in Operations      #.... 1/3    doing      #doing #hpc      || [~] in progress | onboarding                                                                    |
+ |   [ ] Onboard new user: G. Hopper in Operations        ..... 0/3    todo       #hpc #todo       || #doing #hpc                                                                                     |
+ |   [~] Rebuild the login node in Operations             #.... 1/3    doing      #blocked #doing  ||                                                                                                 |
+ |   [!] Order spare disks                                ..... 0/2    blocked    #blocked #hardw~ || [x] Request Okta PAM OPA                                                                        |
+ |   [ ] Renew the TLS certificate                        ..... 0/1    todo                        || [~] Provision Slurm account                                                                     |
+ |                                                                                                 || [ ] Send welcome mail                                                                           |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ |                                                                                                 ||                                                                                                 |
+ +-------------------------------------------------------------------------------------------------++-------------------------------------------------------------------------------------------------+
+ a add | t todo | T child todo | e edit | space tick | : commands | ? help
+ noted  Cluster board  Items | kind:todo state:open sort:due

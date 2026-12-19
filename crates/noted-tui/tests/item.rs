@@ -958,7 +958,8 @@ fn late_open_leaves_navigation_prompt_and_recovery_message_alone() {
         }],
     );
     assert_eq!(render_to_string(&state, 80, 32), after_fetch(&search));
-    keys(&mut state, &store, "\x1b");
+    // The first Esc leaves the filter line, the second clears the filter, the third goes back.
+    keys(&mut state, &store, "\x1b\x1b\x1b");
     let (request, _) = requested_blob(keys(&mut state, &store, "o"));
     assert!(matches!(
         keys(&mut state, &store, "E").as_slice(),
@@ -1510,7 +1511,7 @@ fn uncached_copy_and_original_remain_separately_selectable() {
 #[test]
 fn back_from_item_link_restores_source_and_selected_link() {
     let (mut state, store, _dir) = common::fixture("store-basic");
-    keys(&mut state, &store, "/Storage quota");
+    keys(&mut state, &store, "/Storage quota\n");
     let search = render_to_string(&state, 80, 24);
     keys(&mut state, &store, "\n\t");
     let source = render_to_string(&state, 80, 8);
