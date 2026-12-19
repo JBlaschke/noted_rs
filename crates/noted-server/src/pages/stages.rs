@@ -130,7 +130,7 @@ pub(crate) fn stage_controls(
                 @let waits = graph::waiting_for(todo,&stage.id);
                 @let needs = graph::effective_needs(todo,&stage.id);
                 @let status_form = html! {
-                    form.stage-status data-stage-form method="post" action=(&url) {
+                    form.stage-status.stage-option data-stage-form method="post" action=(&url) {
                         (fields)
                         label { "Status" select name="status" {
                             @for value in StageStatus::ALL {
@@ -161,29 +161,31 @@ pub(crate) fn stage_controls(
                     a href={(&url) "/text"} { "Edit text" }
                     details data-protect-open data-stage-controls {
                         summary { "Options" }
+                        div.stage-options {
                         (status_form)
-                        form method="post" action=(&stages) {
+                        form.stage-option method="post" action=(&stages) {
                             (fields) input type="hidden" name="stage" value=(&stage.id);
                             label { "Name" input name="text" value=(&stage.name); }
                             button name="action" value="rename" { "Save name" }
                         }
-                        form method="post" action=(&stages) {
+                        form.stage-option method="post" action=(&stages) {
                             (fields) input type="hidden" name="stage" value=(&stage.id);
                             fieldset { legend { "Needs" } @for other in todo.stages.iter().filter(|s| s.id != stage.id) {
                                 label { input type="checkbox" name="need" value=(&other.id) checked[needs.contains(&other.id.as_str())]; (&other.name) }
                             } }
                             button name="action" value="needs" { "Save needs" }
                         }
-                        form method="post" action=(&stages) {
+                        form.stage-option.stage-order method="post" action=(&stages) {
                             (fields) input type="hidden" name="stage" value=(&stage.id);
-                            button name="action" value="up" disabled[i == 0] { "Move up" }
-                            button name="action" value="down" disabled[i + 1 == todo.stages.len()] { "Move down" }
-                            button name="action" value="remove" { "Remove" }
+                            button.secondary name="action" value="up" disabled[i == 0] { "Move up" }
+                            button.secondary name="action" value="down" disabled[i + 1 == todo.stages.len()] { "Move down" }
+                            button.secondary name="action" value="remove" { "Remove" }
+                        }
                         }
                     }
                 }
             }
-            form method="post" action=(&stages) {
+            form.stage-add method="post" action=(&stages) {
                 (fields) label { "Stage name" input name="text"; }
                 button name="action" value="add" { "Add stage" }
             }

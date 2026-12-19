@@ -438,9 +438,8 @@ fn read_css(name: &str) -> String {
 
 /// Queries of v1.2 in files that a later package rewrites (WP-134 `board.css`, WP-135 `item.css`,
 /// WP-138 `tree.css`); each of them takes its lines out of this list.
-const V12_QUERIES: [(&str, &str); 4] = [
+const V12_QUERIES: [(&str, &str); 3] = [
     ("board", "(min-width: 768px)"),
-    ("item", "(max-width: 899px) and (pointer: coarse)"),
     ("tree", "(max-width: 767.98px)"),
     ("tree", "(min-width: 768px)"),
 ];

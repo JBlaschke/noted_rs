@@ -1,39 +1,52 @@
-.item-editor { display: grid; align-items: stretch; max-width: 46rem; }
+.todo-comparison { max-width: 46rem; }
+[data-comparison] { margin: 0 0 1rem; }
+.item-editor { display: grid; align-items: stretch; max-width: 46rem; gap: .9rem; }
+.item-editor textarea { font-family: ui-monospace, monospace; font-weight: normal; }
+.editor-buttons [hidden] { display: none; }
+.editor-secondary { display: inline-flex; gap: .6rem; }
 .markdown { max-width: 75ch; overflow: auto; }
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
 .table-scroll { overflow-x: auto; }
 .table-hint { font-size: .875rem; margin-bottom: .25rem; }
+
 .item-content, .item-columns, .item-main { display: grid; gap: 1rem; align-items: start; min-width: 0; }
-.item-toolbar, .editor-buttons { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.item-main > * { min-width: 0; }
+.item-main .markdown { max-width: none; }
 .item-heading .breadcrumb { display: block; }
-@media (max-width: 899px) and (pointer: coarse) {
-  .item-heading .breadcrumb a { text-align: start; }
-  /* Let Tree's touch target extend into the gutter and separator, outside the text flow. */
-  .item-heading .breadcrumb a:first-child { padding-inline: .8em; margin-inline: -.8em; }
-}
 .item-heading h1 { margin: .35rem 0 .55rem; }
+.item-toolbar, .editor-buttons { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.item-actions-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s3); }
+.item-actions-bar .pop-panel { max-width: 34rem; }
+.delete-mode { margin-block: var(--s3); padding-top: var(--s3); border-top: 1px solid var(--line); }
+.delete-mode:first-of-type { border-top: 0; padding-top: 0; }
+.delete-mode h3 { margin: 0 0 var(--s2); }
 .item-content h2 { margin: 0 0 .8rem; }
 .item-content h3 { color: var(--muted); font-size: .9rem; }
 .item-content ul:not(.markdown ul) { list-style: none; margin: .4rem 0; padding: 0; }
 .item-content li:not(.markdown li) { padding: .35rem 0; }
-.item-content li + li:not(.markdown li), .item-actions details, .children details { border-top: 1px solid var(--line); }
+.item-content li + li:not(.markdown li), .children details { border-top: 1px solid var(--line); }
 .item-content details > summary { padding-block: .35rem; }
-.item-main .markdown { max-width: none; }
-.item-main > *, .item-stages { min-width: 0; }
+
+.side-value .item-ref { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
+.side-value .item-actions { display: flex; gap: var(--s2); margin-top: var(--s1); }
+.side-value .item-actions form { margin: 0; }
+.side-row .tags { display: flex; flex-wrap: wrap; gap: var(--s1); }
+.side-link { margin: var(--s3) 0 0; padding-top: var(--s3); border-top: 1px solid var(--line); }
+.attributes .pick-list label { margin: 0; }
+.attributes .button-row { margin-bottom: 0; }
+
 .resources { display: grid; gap: .75rem; }
 .item-content .resources > li.card { padding: .8rem 1rem; }
+.resource-head { display: flex; align-items: start; justify-content: space-between; gap: var(--s3); }
+.resource-title { min-width: 0; overflow-wrap: anywhere; }
+.resource-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: var(--s2); flex: none; }
+.resource-actions form { margin: 0; }
 .resources .markdown { margin-block: .75rem; }
 .resource-meta { color: var(--muted); margin: .2rem 0 .5rem; }
-.attributes dd > details, .attributes dd > form { margin-block: .45rem; }
-.attributes form label { display: grid; min-width: 0; }
-.markdown > :first-child { margin-top: 0; }
-.markdown > :last-child { margin-bottom: 0; }
-.attributes .values { display: block; }
-.attributes dt { margin-top: .8rem; }
-.item-editor { gap: .9rem; }
-.editor-secondary { display: inline-flex; gap: .6rem; }
-.editor-buttons [hidden] { display: none; }
-.item-editor textarea { font-family: ui-monospace, monospace; font-weight: normal; }
+
 @media (min-width: 900px) {
-  .item-main { grid-column: 1; }
-  .attributes { grid-column: 2; }
+  .side-row { position: relative; }
+  .side-edit .pop { position: static; }
+  .attributes .side-row .pop-panel { z-index: 31; }
 }
