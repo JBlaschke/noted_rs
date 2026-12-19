@@ -776,7 +776,12 @@ Slides for the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
    second class). A missing **blob** is listed only for a store that has no remote or whose
    policy is `eager`, and as a note (`note: …`), not as a problem: `doctor` exits 1 on any
    problem (`cmd/doctor.rs`), and a lazy device lacks every blob until it is opened, an eager
-   one between a pull and its fetch. Nothing refuses a write for either.
+   one between a pull and its fetch. Nothing refuses a write for either. A push of an item
+   whose file bytes are missing both here and on the server **stops the push**, as it does for
+   an archive today (`upload_blob` answers "blob bytes are missing" and the error ends the
+   round, `engine.rs`), and `noted doctor` names the item (as a note, above); nothing is lost,
+   and the push goes through again once the bytes or the reference are back. When the server
+   has the bytes, the push does not need them here.
 4. **Order and schema.** `file` follows `url` (rule 4 above). A file resource is schema 2
    content (D37): `Item::needs_schema_2` is true for it, and the pre-filter of the byte
    classifier in `store::required_schema` (which looks for `needs`, `"""`, `'''` and a
@@ -1365,7 +1370,10 @@ is the first `limits::FILE_HEAD_BYTES` (8 KiB). The two functions are pure and g
   `[remote] blobs = "lazy"` a blob is fetched when it is opened, as an archive's is
   (`GET /blobs/{sha256}` and the TUI's `StoreJobs::open_blob`). (f) **Nothing removes a blob.** `remove_resource`, an
   item's deletion, `doctor` and sync leave the bytes in `blobs/`; no count of references
-  exists across items and devices, and an unreferenced blob costs only disk (Q23).
+  exists across items and devices, and an unreferenced blob costs disk on every device and the
+  server for good: deleting under `blobs/` by hand frees nothing for long (an eager sync fetches
+  the blob again) and can stop a push (rule 3 of §4.2), so there is no way to reclaim it until a
+  clean-up command exists (Q23).
 
 ---------------------------------------------------------------------------------------------------
 
@@ -4772,8 +4780,10 @@ address is resolved and nothing is fetched. What applies:
   item that attaches the same bytes shares the blob, and a link to `/blobs/{sha256}` works for
   everyone who is signed in.
 * **Delete** removes the reference and not the bytes (D44, Q23). The disk cost of a removed
-  attachment stays until a clean-up exists that can tell, across devices, that nothing refers
-  to it; none exists, and the confirmation says "the file stays in the store".
+  attachment stays, on every device and the server, until a clean-up exists that can tell, across
+  devices, that nothing refers to it; none exists, deleting under `blobs/` by hand does not free
+  it (sync fetches it again) and can stop a push, and the confirmation says "the file stays in the
+  store".
 
 ## 9. Terminal UI
 
@@ -8192,8 +8202,11 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
       file of 3 MiB of non-text bytes and attaches it; A pushes; a second store B pulls; B's
       `open_blob` returns the same bytes, the same SHA-256 and the same description, and B's item
       has the same `file`; the bytes were sent before their description and the description before
-      the item (the order of the requests); a push of an item whose file bytes are missing locally
-      fails that item the way a missing `archive` blob does today and loses nothing else; an item
+      the item (the order of the requests); a push of an item whose file bytes are missing both locally and on the server
+      stops the push with the error that a missing `archive` blob gives today ("blob bytes are
+      missing": the whole round, not only that item, as `engine.rs` does), loses nothing and goes
+      through once the bytes are back; with the bytes on the server and not here, the same push
+      succeeds; an item
       that a v1.2 server holds under a schema 1 `noted.toml` is refused.
     * *Old binary* (`noted-sync/tests/schema.rs`, `#[ignore = "requires NOTED_V11 …"]` like its
       neighbours): the v1.1 binary on a store that holds a file resource refuses it at open and no
@@ -8443,7 +8456,7 @@ Each has a default so that work is not blocked. Changing one later costs most wh
 | Q20 | Where does the TUI's wide layout start? | at 120 columns and 28 rows (`WIDE_COLS`, `WIDE_ROWS`), the Board's Selected panel at 34 rows, the extra class at 180 columns (D39, §9); below, the layouts of v1.2 | low: three constants and the snapshots at the edges |
 | Q21 | Do `/tree`, `/tree/{id}`, `/todos`, `/search` and the keys `1`, `2` and `/` keep redirecting to Items for good? | yes: the redirects cost nothing, and a v1.1 or v1.2 bookmark keeps working (D40, §10.2); the login's default destination is still `/tree` | low: remove four routes and their tests |
 | Q22 | Is 64 MiB the right limit for an attached file? | 64 MiB (`limits::MAX_BLOB_BYTES`, the bound that sync already enforces; D44, D45, §8). A larger file makes no sense to push: 64 MiB inside `BLOB_UPLOAD_TIMEOUT` (300 s) needs about 1.8 Mbit/s | low to lower it; medium to raise it (the constant, the route's body limit, sync's bound and the upload time all move together) |
-| Q23 | What does deleting a file resource do with its bytes? | nothing: the reference goes, the blob and its description stay, and the confirmation says "The file stays in the store" (D44, §4.7, §8) | medium: a clean-up must prove across devices and the server that no item refers to a blob, and sync has no reference count; it would be a package of its own (and a decision about a copy that another device still needs) |
+| Q23 | What does deleting a file resource do with its bytes, and is a clean-up command wanted later? | (1) nothing: the reference goes, the blob and its description stay, and the confirmation says "The file stays in the store" (D44, §4.7, §8). No clean-up package in M10. (2) *Yes or no: a clean-up command (`noted doctor --prune-blobs` or the like) as a later package?* default no; about 4 agent hours for a local one that lists first and deletes only on `--yes` (it cannot know what another device still needs, so it removes only what no item on this device refers to; the server's copy stays), and more for one that reaches the server, which needs a blob-delete route and so a decision about the protocol | in plain words: **every attached file stays on every device and on the server for good, also after the resource is removed.** Deleting files under `blobs/` by hand frees nothing for long (an eager sync fetches them again) and can stop sync (a push of an item whose file is missing here and on the server stops, every round, until it is fixed). Getting the space back needs the clean-up command of (2), which does not exist |
 | Q24 | Which file types does the browser show instead of downloading? | PDF, PNG, JPEG, GIF, WebP, plain text and HTML, always in the sandbox of §8; SVG, Office files, archives and every other type download. WP-147 looks at whether Chromium draws a PDF under the sandbox and says so | low: a table in `pages/blobs.rs` |
 | Q25 | May the TUI start the system's viewer on a copy of a file (`O`, §9)? | yes: `open` or `xdg-open`, no shell, on a copy in a private temporary directory that goes when the TUI exits; `o` shows text in the TUI itself | low: remove the key |
 | Q26 | Does changing a link's address drop its archived copy? | yes: the copy is of the old page; its blob stays and the page offers to archive again (§5.4) | low: one rule in `edit_resource` |

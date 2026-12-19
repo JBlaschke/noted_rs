@@ -878,7 +878,10 @@ without the host or the size column. The keys, the requests and the rules are DE
   (D45), which needs one new library, `multer`, through a feature of `axum` that is already a
   dependency (Q27).
 * **Deleting a file resource keeps its bytes** (Q23), because nothing can tell across devices that
-  no other item refers to them. The confirmation says so; it costs disk only.
+  no other item refers to them. The confirmation says so. The cost is disk on every device and the
+  server for good, and the owner cannot get it back by deleting under `blobs/` (sync fetches it
+  again, and a push can stop); a clean-up command is a later package that the owner may ask for
+  (Q23).
 * **Changing a link's address drops its archived copy** (Q26): the copy shows the old page.
 * **Which types open in the browser** (Q24): PDF, the common image types, plain text and HTML, all
   inside the same sandbox as archives today. Everything else, SVG and Office files included, is a
