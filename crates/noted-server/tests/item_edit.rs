@@ -594,3 +594,287 @@ async fn a_line_break_or_nul_in_a_detail_is_422_and_nothing_is_written() {
     b.submit(&new, 422).await;
     assert_eq!(b.store.head_seq(), seq);
 }
+
+/// The names of the form's controls, once each, in order; the CSRF token and the revision
+/// control belong to every form and are left out.
+fn control_names(doc: &dom_query::Document) -> Vec<String> {
+    let mut names: Vec<String> = doc
+        .select("form.item-editor input[name], form.item-editor select[name], form.item-editor textarea[name], form.item-editor button[name]")
+        .iter()
+        .filter_map(|c| c.attr("name").map(|n| n.to_string()))
+        .filter(|n| n != "csrf" && !n.starts_with("revision-"))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[tokio::test]
+async fn the_named_controls_are_exactly_the_ones_the_save_reads() {
+    let b = Browser::new("store-basic", false).await;
+    let task = put(&b, "Task", Kind::Todo, Placement::Last(None));
+    let edit = b.get(&format!("/items/{task}/edit")).await;
+    assert_eq!(
+        control_names(&edit),
+        ["body", "due", "hash", "intent", "parent", "tags", "title"]
+    );
+    // The pickers belong to a script and post nothing.
+    let picks = edit.select("[data-pick]");
+    assert_eq!(picks.length(), 2);
+    assert!(
+        !edit
+            .select("[data-pick] [name], [data-pick][name]")
+            .exists()
+    );
+    assert!(edit.select("input[name=csrf]").exists());
+    assert_eq!(edit.select("input[name^=revision-]").length(), 1);
+    // Kind and Workflow are controls where an item is created, and `child` says it is a child.
+    let new = b.get(&format!("/items/new?kind=todo&parent={task}")).await;
+    assert_eq!(
+        control_names(&new),
+        [
+            "body", "due", "intent", "kind", "parent", "tags", "title", "workflow"
+        ]
+    );
+    // A body with a NUL is posted escaped, and says so.
+    let patch = ops::ItemPatch {
+        body: Some("a\0b".into()),
+        ..Default::default()
+    };
+    ops::update_item(&b.store, &task, patch, Expect::Any, "fixture-device").unwrap();
+    let escaped = b.get(&format!("/items/{task}/edit")).await;
+    assert_eq!(
+        control_names(&escaped),
+        [
+            "body",
+            "due",
+            "escaped_body",
+            "hash",
+            "intent",
+            "parent",
+            "tags",
+            "title"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn kind_and_workflow_are_controls_only_where_an_item_is_created() {
+    let b = Browser::new("store-basic", false).await;
+    let index = Index::build(&b.store).unwrap();
+    let new = ops::NewItem {
+        title: "Flow".into(),
+        kind: Kind::Todo,
+        workflow: Some("new-user-account".into()),
+        ..Default::default()
+    };
+    let task = ops::create_item(&b.store, &index, new, "fixture-device")
+        .unwrap()
+        .0;
+    let edit = b.get(&format!("/items/{task}/edit")).await;
+    assert!(!edit.select("[name=kind], [name=workflow]").exists());
+    let details = edit.select("[aria-label=Details]").text();
+    assert!(details.contains("Todo"), "{details}");
+    assert!(details.contains("New user account"), "{details}");
+    let created = b.get("/items/new?kind=todo").await;
+    assert_eq!(created.select("input[type=radio][name=kind]").length(), 2);
+    assert!(
+        created
+            .select("input[type=radio][name=kind][value=todo]")
+            .is("[checked]")
+    );
+    assert!(
+        created
+            .select("select[name=workflow] option[value=new-user-account]")
+            .exists()
+    );
+    let before = b.store.read(&DocPath::item(&task)).unwrap().unwrap().0;
+    let mut form = read_edit(&b, task).await;
+    form.values.insert("kind".into(), "note".into());
+    form.values.insert("workflow".into(), "other".into());
+    form.set("title", "Flow again");
+    b.submit(&form, 303).await;
+    let after = stored(&b, task);
+    assert_eq!(after.kind, Kind::Todo);
+    assert_eq!(
+        after.todo.as_ref().unwrap().workflow.as_deref(),
+        Some("new-user-account")
+    );
+    assert_eq!(after.title, "Flow again");
+    assert_ne!(
+        b.store.read(&DocPath::item(&task)).unwrap().unwrap().0,
+        before
+    );
+    // A kind that does not parse is not read from an existing item at all.
+    let mut form = read_edit(&b, task).await;
+    form.values.insert("kind".into(), "nonsense".into());
+    b.submit(&form, 303).await;
+    assert_eq!(stored(&b, task).kind, Kind::Todo);
+}
+
+#[tokio::test]
+async fn a_labels_change_through_the_pickers_value_in_tags_writes_once() {
+    let b = Browser::new("store-basic", false).await;
+    let note = put(&b, "Note", Kind::Note, Placement::Last(None));
+    let patch = ops::ItemPatch {
+        tags: Some(vec!["alpha".into(), "beta".into()]),
+        ..Default::default()
+    };
+    ops::update_item(&b.store, &note, patch, Expect::Any, "fixture-device").unwrap();
+    let mut form = read_edit(&b, note).await;
+    assert_eq!(form.values["tags"], "alpha, beta");
+    // What the picker does to the text field: one word added, one word removed.
+    form.set("tags", "alpha, gamma");
+    form.set("body", "and the text beside it");
+    let seq = b.store.head_seq();
+    b.submit(&form, 303).await;
+    assert_eq!(stored(&b, note).tags, ["alpha", "gamma"]);
+    assert_eq!(stored(&b, note).body, "and the text beside it");
+    assert_eq!(
+        written_since(&b, seq),
+        [
+            DocPath::item(&note).to_string(),
+            DocPath::events(&note).to_string()
+        ]
+    );
+    assert_eq!(
+        events_of(&b, note).matches("\"type\":\"labels\"").count(),
+        2,
+        "one event for the first change and one for this"
+    );
+    // The same labels in another order are no change of the set: no event.
+    let mut form = read_edit(&b, note).await;
+    form.set("tags", "gamma alpha");
+    let seq = b.store.head_seq();
+    b.submit(&form, 303).await;
+    assert!(
+        !written_since(&b, seq).contains(&DocPath::events(&note).to_string()),
+        "a reorder keeps the set"
+    );
+}
+
+#[tokio::test]
+async fn a_create_never_replaces_an_item_and_checks_that_the_path_is_absent() {
+    let b = Browser::new("store-basic", false).await;
+    let mut form = Form::read(&b.get("/items/new").await, ".item-editor button");
+    form.set("title", "Twice");
+    form.set("body", "typed once");
+    let first = location(&b.submit(&form, 303).await);
+    let second = location(&b.submit(&form, 303).await);
+    assert_ne!(first, second, "each post makes a new item");
+    for path in [&first, &second] {
+        let id: ItemId = path.strip_prefix("/items/").unwrap().parse().unwrap();
+        assert_eq!(stored(&b, id).title, "Twice");
+        assert_eq!(stored(&b, id).body, "typed once");
+    }
+    // Under a parent, in the same form: the item is the parent's last child.
+    let parent: ItemId = first.strip_prefix("/items/").unwrap().parse().unwrap();
+    let mut child = Form::read(
+        &b.get(&format!("/items/new?parent={parent}")).await,
+        ".item-editor button",
+    );
+    assert_eq!(child.values["parent"], parent.to_string());
+    child.set("title", "Below");
+    let path = location(&b.submit(&child, 303).await);
+    let id: ItemId = path.strip_prefix("/items/").unwrap().parse().unwrap();
+    assert_eq!(stored(&b, id).parent, Some(parent));
+}
+
+#[tokio::test]
+async fn the_panes_are_named_by_the_page_and_the_tabs_and_switch_by_the_script() {
+    let b = Browser::new("store-basic", false).await;
+    let task = put(&b, "Task", Kind::Todo, Placement::Last(None));
+    let page = b.get(&format!("/items/{task}/edit")).await;
+    assert_eq!(
+        page.select(".editor-field > label > .editor-head")
+            .text()
+            .as_ref(),
+        "Markdown body"
+    );
+    let preview = page.select(".editor-preview");
+    assert!(preview.is("[hidden]"));
+    assert_eq!(preview.select(".editor-head").text().as_ref(), "Preview");
+    assert!(preview.select("[data-editor-preview][hidden]").exists());
+    assert_eq!(
+        page.select("[aria-label=Details] > .editor-head")
+            .text()
+            .as_ref(),
+        "Details"
+    );
+    // No tab or switch is in the markup: the script adds them for the window it is in.
+    assert!(!page.select("[aria-pressed]").exists());
+    assert!(
+        !page
+            .select("[role=group][aria-label='Editor pane']")
+            .exists()
+    );
+    let glue = include_str!("../assets/editor-glue.js");
+    assert!(glue.contains("button(tabs, 'Write'"));
+    assert!(glue.contains("button(tabs, 'Read'"));
+    assert!(glue.contains("button(controls, 'Preview'"));
+    assert!(!glue.contains("button(tabs, 'Preview'"));
+    assert!(!glue.contains("button(tabs, 'Edit'"));
+    // The submit button without a script stays and renders the draft under the panes.
+    let mut form = Form::read(&page, "button[value=preview]");
+    assert_eq!(
+        page.select("button[value=preview]").text().as_ref(),
+        "Preview"
+    );
+    form.set("body", "**drafted**");
+    let drawn = document(b.submit(&form, 200).await).await;
+    assert_eq!(
+        drawn.select("section.editor-draft strong").text().as_ref(),
+        "drafted"
+    );
+    assert_eq!(
+        drawn.select("section.editor-draft > h2").text().as_ref(),
+        "Preview"
+    );
+    assert!(drawn.select("form[data-unsaved]").exists());
+}
+
+#[tokio::test]
+async fn the_stage_text_and_resource_note_pages_have_no_details_column_and_keep_their_forms() {
+    let b = Browser::new("store-basic", false).await;
+    for (path, name, action, hidden) in [
+        (
+            "/items/01M9FFQXW3BXVFA0N05TY65W3N/stages/x0n4ke/text",
+            "text",
+            "/items/01M9FFQXW3BXVFA0N05TY65W3N/stages",
+            "action",
+        ),
+        (
+            "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/resources/r8c1dn/note",
+            "text",
+            "/items/01M9SY6DNVZS8JAG15ZS5YMNRZ/resources/r8c1dn/note",
+            "hash",
+        ),
+    ] {
+        let page = b.get(path).await;
+        let form = page.select("form.item-editor");
+        assert_eq!(form.attr("action").unwrap().as_ref(), action, "{path}");
+        assert!(form.is("[data-draft]"));
+        assert!(
+            page.select(&format!("textarea[name={name}][data-editor][data-preview]"))
+                .exists()
+        );
+        assert!(
+            page.select(&format!("form [name={hidden}]")).exists(),
+            "{path}"
+        );
+        assert!(page.select("a[data-cancel]").exists());
+        assert!(
+            !page
+                .select("[aria-label=Details], .editor-details, .editor-bar, .editor-grid")
+                .exists(),
+            "{path}"
+        );
+        assert!(
+            !page
+                .select("[name=title], [name=tags], [name=due], [name=parent], [name=kind]")
+                .exists(),
+            "{path}"
+        );
+        assert!(page.select(".editor-field .editor-preview").exists());
+    }
+}
