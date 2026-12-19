@@ -1019,7 +1019,7 @@ async fn advance_versions_events_and_local_return() {
             .filter(|e| matches!(e.kind, noted_core::events::EventKind::Stage { .. }))
             .count()
     };
-    let path = "/items?q=chapter&kind=todo&state=all&sort=due";
+    let path = "/items?q=chapter&kind=todo&sort=due";
     let row_selector = format!("article[data-item='{id}']");
     for (old, new) in [("Not started", "In progress"), ("In progress", "Done")] {
         let page = b.get(path).await;

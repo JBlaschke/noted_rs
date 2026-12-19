@@ -144,7 +144,7 @@ impl Browser {
         response
     }
     pub async fn chapter(&self) -> Document {
-        self.get("/items?q=chapter&kind=todo&state=all&sort=due").await
+        self.get("/items?q=chapter&kind=todo&sort=due").await
     }
     pub async fn chapter_item(&self) -> Document {
         self.get("/items/01M9FFQXW3BXVFA0N05TY65W3N").await

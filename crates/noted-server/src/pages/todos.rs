@@ -50,8 +50,14 @@ pub async fn list(
         _ => ItemSort::Due,
     };
     let mut pairs = url::form_urlencoded::Serializer::new(String::new());
-    pairs.append_pair("kind", "todo").append_pair("state", state.as_str());
-    for (key, value) in [("label", &query.tag), ("workflow", &query.workflow), ("q", &query.q)] {
+    pairs
+        .append_pair("kind", "todo")
+        .append_pair("state", state.as_str());
+    for (key, value) in [
+        ("label", &query.tag),
+        ("workflow", &query.workflow),
+        ("q", &query.q),
+    ] {
         if let Some(value) = value.as_deref().filter(|v| !v.is_empty()) {
             pairs.append_pair(key, value);
         }

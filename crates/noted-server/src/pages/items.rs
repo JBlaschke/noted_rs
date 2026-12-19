@@ -207,8 +207,9 @@ fn draw(
     };
     html! {
         div.items-layout {
-            div.items-main data-live="items" data-items {
+            div.items-main {
                 (bar(index, user, config, workflows, &filter, named_root.as_deref(), flat))
+                div data-live="items" data-items {
                 p.items-count role="status" {
                     (result.matches) " of " (result.total) " items"
                     @if result.truncated { " · first " (limit) "; narrow the filter" }
@@ -218,7 +219,7 @@ fn draw(
                     p.msgbox { "No matching items" }
                 } @else if !result.rows.is_empty() {
                     div.items-head hidden aria-hidden="true" {
-                        span {} span { "Item" } span { "State" } span { "Progress" } span { "Due" } span { "Labels" }
+                        span { "Item" } span { "Progress" } span { "Due" } span { "Labels" }
                         @if flat { span { "Next stage" } }
                     }
                     div.tree-browser.card.items-list aria-label="Items" {
@@ -234,6 +235,7 @@ fn draw(
                         h2 { "Unreadable items" }
                         ul { @for bad in index.unreadable() { li title=(bad.path) { (bad.error) } } }
                     }
+                }
                 }
             }
             aside.items-peek data-peek hidden aria-label="Preview" tabindex="-1" {}
@@ -397,7 +399,7 @@ fn bar(
                         a.clear-all href="/items" { "Clear all" }
                     }
                 }
-                span.items-new {
+                span.tree-actions.items-new {
                     a.btn.secondary href="/items/new?kind=note" { "New note" }
                     a.btn.secondary href="/items/new?kind=todo" { "New todo" }
                 }
@@ -466,10 +468,12 @@ fn item_row(ctx: &Rows<'_>, row: &ItemRow, flat: bool) -> Html {
         titles.join(" / ")
     });
     let cells = html! {
-        (layout::kind_glyph(entry.kind))
-        a.tree-title href={"/items/" (entry.id)} title=[path.as_deref()] { span { (&entry.title) } }
+        span.item-ref {
+            (layout::kind_glyph(entry.kind))
+            @if let Some(state) = layout::work_state(entry) { (layout::state_badge(state)) }
+            a.tree-title href={"/items/" (entry.id)} title=[path.as_deref()] { span { (&entry.title) } }
+        }
         span.tree-meta {
-            span.item-state { @if let Some(state) = layout::work_state(entry) { (layout::state_badge(state)) } }
             span.item-progress { (layout::progress(ctx.index.rollup(&entry.id))) }
             span.item-due { (layout::due_date(todo.and_then(|t| t.due), ctx.today)) }
             span.item-labels { (layout::labels(&entry.tags, &ctx.config.labels)) }
@@ -539,16 +543,16 @@ pub async fn peek(
                 Err(error) => return Err(PageError::from(error)),
             };
             let config = store.config()?;
-            Ok(fragment(StatusCode::OK, preview(index, &item, &config.labels)))
+            Ok(fragment(
+                StatusCode::OK,
+                preview(index, &item, &config.labels),
+            ))
         })
         .await
 }
 
 fn missing() -> Response {
-    fragment(
-        StatusCode::NOT_FOUND,
-        html! { p.msgbox { "No such item" } },
-    )
+    fragment(StatusCode::NOT_FOUND, html! { p.msgbox { "No such item" } })
 }
 
 /// The fragment: the item's values, its body, its stages and the link to its page.

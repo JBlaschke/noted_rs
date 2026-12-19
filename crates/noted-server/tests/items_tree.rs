@@ -11,7 +11,7 @@ use noted_server::AppState;
 #[tokio::test]
 async fn damaged_tree_shows_lost_items_children_and_backlinks() {
     let b = Browser::new("store-damaged", false).await;
-    let tree = b.get("/tree").await;
+    let tree = b.get("/items").await;
     assert!(
         tree.select(".tree-actions a[href='/items/new?kind=note']")
             .exists()
@@ -59,11 +59,11 @@ async fn dashboard_navigation_tracks_each_page() {
     let edit = format!("{fixture_item}/edit");
     for (page, section) in [
         ("/board", "/board"),
-        ("/tree", "/items"),
+        ("/items", "/items"),
         (fixture_item, "/items"),
         (edit.as_str(), "/items"),
-        ("/todos", "/items"),
-        ("/search", "/items"),
+        ("/items?kind=todo&state=open&sort=due", "/items"),
+        ("/items?sort=best", "/items"),
         ("/workflows", "/workflows"),
         ("/workflows/new-user-account", "/workflows"),
         ("/items/new", "/items/new"),
@@ -105,7 +105,7 @@ async fn unchanged_requests_share_an_index_and_an_external_write_is_visible_imme
     .await;
     let state = state.unwrap();
     let before = state.index().await.unwrap();
-    b.get("/search?q=unseen").await;
+    b.get("/items?q=unseen&sort=best").await;
     assert!(Arc::ptr_eq(&before, &state.index().await.unwrap()));
     let other = Store::open(b.store.dir()).unwrap();
     let (id, _) = ops::create_item(
@@ -118,7 +118,7 @@ async fn unchanged_requests_share_an_index_and_an_external_write_is_visible_imme
         "fixture",
     )
     .unwrap();
-    let search = b.get("/search?q=Independent+writer").await;
+    let search = b.get("/items?q=Independent+writer&sort=best").await;
     assert!(search.select(&format!("ol a[href='/items/{id}']")).exists());
     assert!(before.get(&id).is_none());
     assert!(state.index().await.unwrap().get(&id).is_some());
@@ -229,8 +229,8 @@ async fn overdue_on_all_pages_uses_the_servers_civil_date() {
     for (page, container) in [
         (path, "[data-item-values]"),
         ("/board", "article"),
-        ("/todos", "article"),
-        ("/tree", ".tree-row"),
+        ("/items?kind=todo&state=open&sort=due", "article"),
+        ("/items", ".tree-row"),
         ("/items/01M6DPMPN23TA05G041K85P5Y0", ".children li"),
     ] {
         let doc = b.get(page).await;
@@ -242,5 +242,509 @@ async fn overdue_on_all_pages_uses_the_servers_civil_date() {
         let badge = doc.select(&selector);
         assert_eq!(badge.length(), 1, "{page}");
         assert_eq!(badge.text().contains("overdue"), due < local, "{page}");
+    }
+}
+
+mod items_page {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use noted_core::{Index, ItemFilter, Preset};
+    use tower::ServiceExt;
+
+    async fn send(b: &Browser, method: &str, path: &str, extra: &[(&str, &str)]) -> Response {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "localhost");
+        if !b.cookie.is_empty() {
+            request = request.header("cookie", &b.cookie);
+        }
+        for (name, value) in extra {
+            request = request.header(*name, *value);
+        }
+        b.app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    fn location(response: &Response) -> String {
+        response.headers()[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    use axum::response::Response;
+
+    #[tokio::test]
+    async fn old_addresses_redirect_with_their_filters_mapped() {
+        let b = Browser::new("store-basic", false).await;
+        let id = "01M9SY6DNVZS8JAG15ZS5YMNRZ";
+        for (old, new) in [
+            ("/tree", "/items".to_owned()),
+            ("/tree?x=1", "/items".to_owned()),
+            (&format!("/tree/{id}"), format!("/items?root={id}")),
+            ("/tree/not-an-id", "/items?root=not-an-id".to_owned()),
+            ("/todos", "/items?kind=todo&state=open&sort=due".into()),
+            (
+                "/todos?view=blocked&tag=hpc&workflow=simple&sort=updated",
+                "/items?kind=todo&state=blocked&label=hpc&workflow=simple&sort=updated".into(),
+            ),
+            (
+                "/todos?view=bogus&sort=bogus&junk=1",
+                "/items?kind=todo&state=open&sort=due".into(),
+            ),
+            (
+                "/todos?view=all&sort=tree&q=a%20b",
+                "/items?q=a%20b&kind=todo".into(),
+            ),
+            (
+                "/todos?tag=&workflow=&q=",
+                "/items?kind=todo&state=open&sort=due".into(),
+            ),
+            ("/search?q=slurm", "/items?q=slurm&sort=best".into()),
+            ("/search", "/items?sort=best".into()),
+            (
+                "/search?q=a%26b+c&other=1",
+                "/items?q=a%26b%20c&sort=best".into(),
+            ),
+        ] {
+            let response = b.request("GET", old, "", 302).await;
+            assert_eq!(location(&response), new, "{old}");
+            assert_eq!(
+                b.request("POST", old.split('?').next().unwrap(), "", 405)
+                    .await
+                    .status(),
+                405
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn old_addresses_without_a_session_go_to_the_login_as_written() {
+        let b = Browser::new("store-basic", true).await;
+        for (old, next) in [
+            ("/tree", "%2Ftree"),
+            ("/todos?view=all", "%2Ftodos%3Fview%3Dall"),
+            ("/search?q=x", "%2Fsearch%3Fq%3Dx"),
+        ] {
+            let response = b
+                .app
+                .clone()
+                .oneshot(
+                    Request::get(old)
+                        .header("host", "localhost")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 303, "{old}");
+            assert_eq!(location(&response), format!("/login?next={next}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_page_is_a_get_form_beside_a_live_list() {
+        let b = Browser::new("store-basic", false).await;
+        let page = b.get("/items").await;
+        let form = page.select("form[data-filter]");
+        assert!(form.is("[data-draft][method=get][action='/items']"));
+        assert!(form.select("button[type=submit]").text().contains("Apply"));
+        let items = page.select("[data-items]");
+        assert_eq!(items.length(), 1);
+        assert!(items.is("[data-live=items]"));
+        assert!(!items.select("[data-draft], form[data-filter]").exists());
+        assert!(form.select("[data-items]").is_empty());
+        assert!(page.select("[data-peek]").exists());
+        for (name, words) in [
+            (
+                "due",
+                ["Any", "Overdue", "This week", "Has a date", "No date"].as_slice(),
+            ),
+            (
+                "sort",
+                [
+                    "Tree order",
+                    "Best match",
+                    "Due date",
+                    "Last change",
+                    "Title",
+                ]
+                .as_slice(),
+            ),
+        ] {
+            let options: Vec<String> = form
+                .select(&format!("select[name={name}] option"))
+                .iter()
+                .map(|o| o.text().to_string())
+                .collect();
+            assert_eq!(options, words, "{name}");
+        }
+        assert!(form.select("input[type=search][name=q]").exists());
+        assert!(form.select("select[name=kind]").exists());
+        assert!(form.select("select[name=state]").exists());
+        assert!(form.select("[data-pop] [data-pick=label]").exists());
+        assert!(!form.select("[name=workflow]").exists());
+        assert!(page.select("[data-tree-node]").exists());
+        assert!(
+            page.select("details[data-tree-node][open][id^='tree-']")
+                .exists()
+        );
+    }
+
+    #[tokio::test]
+    async fn chips_presets_and_clear_all_carry_the_filter_and_no_other_key() {
+        let b = Browser::new("store-basic", false).await;
+        let page = b
+            .get("/items?q=%20psu%20&kind=todo&state=blocked&label=b&label=a&due=overdue&sort=updated&junk=1")
+            .await;
+        let chips = page.select("form[data-filter] .chips");
+        let texts: Vec<String> = chips
+            .select(".chip")
+            .iter()
+            .map(|c| c.text().split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "Search: “psu” ✕",
+                "Kind: Todos ✕",
+                "State: Blocked ✕",
+                "Label: a ✕",
+                "Label: b ✕",
+                "Due: Overdue ✕",
+                "Sort: Last change ✕"
+            ]
+        );
+        let full =
+            "/items?q=%20psu%20&kind=todo&state=blocked&label=a&label=b&due=overdue&sort=updated";
+        let without = chips
+            .select(".chip a")
+            .iter()
+            .map(|a| a.attr("href").unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            without,
+            [
+                "/items?kind=todo&state=blocked&label=a&label=b&due=overdue&sort=updated",
+                "/items?q=%20psu%20&state=blocked&label=a&label=b&due=overdue&sort=updated",
+                "/items?q=%20psu%20&kind=todo&label=a&label=b&due=overdue&sort=updated",
+                "/items?q=%20psu%20&kind=todo&state=blocked&label=b&due=overdue&sort=updated",
+                "/items?q=%20psu%20&kind=todo&state=blocked&label=a&due=overdue&sort=updated",
+                "/items?q=%20psu%20&kind=todo&state=blocked&label=a&label=b&sort=updated",
+                "/items?q=%20psu%20&kind=todo&state=blocked&label=a&label=b&due=overdue",
+            ]
+        );
+        assert!(without.iter().all(|href| !href.contains("junk")));
+        assert_eq!(
+            chips.select("a.clear-all").attr("href").unwrap().as_ref(),
+            "/items"
+        );
+        let presets = page.select("nav[aria-label=Presets] a");
+        let names: Vec<String> = presets.iter().map(|a| a.text().to_string()).collect();
+        assert_eq!(names, ["All", "Open todos", "Blocked", "Overdue", "Done"]);
+        for (link, preset) in presets.iter().zip([
+            Preset::All,
+            Preset::OpenTodos,
+            Preset::Blocked,
+            Preset::Overdue,
+            Preset::Done,
+        ]) {
+            let query = ItemFilter::preset(preset).to_query();
+            let expected = if query.is_empty() {
+                "/items".to_owned()
+            } else {
+                format!("/items?{query}")
+            };
+            assert_eq!(link.attr("href").unwrap().as_ref(), expected);
+        }
+        let blocked = b.get("/items?kind=todo&state=blocked&sort=due").await;
+        let current: Vec<String> = blocked
+            .select("nav[aria-label=Presets] a[aria-current=page]")
+            .iter()
+            .map(|a| a.text().to_string())
+            .collect();
+        assert_eq!(current, ["Blocked"]);
+        assert!(!b.get("/items").await.select(".chips").exists());
+    }
+
+    #[tokio::test]
+    async fn workflow_is_a_chip_with_a_hidden_field_and_no_control() {
+        let b = Browser::new("store-basic", false).await;
+        let page = b.get("/items?workflow=simple&kind=todo").await;
+        let form = page.select("form[data-filter]");
+        assert!(
+            !form
+                .select("select[name=workflow], input[type=text][name=workflow]")
+                .exists()
+        );
+        assert_eq!(
+            form.select("input[type=hidden][name=workflow]")
+                .attr("value")
+                .unwrap()
+                .as_ref(),
+            "simple"
+        );
+        let chip = form
+            .select(".chip")
+            .iter()
+            .find(|c| c.text().contains("Workflow:"))
+            .unwrap();
+        assert_eq!(
+            chip.select("a").attr("href").unwrap().as_ref(),
+            "/items?kind=todo"
+        );
+        assert_eq!(
+            form.select("a.clear-all").attr("href").unwrap().as_ref(),
+            "/items"
+        );
+        let unknown = b.get("/items?workflow=no-such-flow").await;
+        assert!(
+            unknown
+                .select(".chip")
+                .text()
+                .contains("Workflow: no-such-flow")
+        );
+        assert!(unknown.select("[data-items]").text().contains("0 of"));
+        assert!(unknown.select("[data-items] [data-item]").is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_value_is_dropped_and_a_missing_root_says_so() {
+        let b = Browser::new("store-basic", false).await;
+        let page = b
+            .get(
+                "/items?kind=bogus&state=nope&sort=zzz&due=x&label=%00&root=nonsense&open=nonsense",
+            )
+            .await;
+        assert!(
+            !page
+                .select(".chips .chip a:not(.clear-all)")
+                .text()
+                .contains("Kind")
+        );
+        assert!(
+            page.select("select[name=kind] option[selected]")
+                .attr("value")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            page.select("select[name=state] option[selected]")
+                .attr("value")
+                .unwrap()
+                .as_ref(),
+            "all"
+        );
+        assert_eq!(
+            page.select("select[name=sort] option[selected]")
+                .attr("value")
+                .unwrap()
+                .as_ref(),
+            "tree"
+        );
+        assert!(page.select("[data-items]").text().contains("No such item"));
+        let gone = b.get("/items?root=01M9SY6DNVZS8JAG15ZS5YMNRQ").await;
+        assert!(gone.select("[data-items]").text().contains("No such item"));
+        let fine = b.get("/items?sort=zzz&state=nope").await;
+        assert!(!fine.select("[data-items]").text().contains("No such item"));
+        assert!(fine.select("[data-items] [data-item]").exists());
+    }
+
+    fn nested(index: &Index) -> (noted_core::Entry, noted_core::Entry) {
+        let child = index
+            .entries()
+            .iter()
+            .find(|e| {
+                e.parent.is_some_and(|p| index.get(&p).is_some()) && {
+                    let filter =
+                        ItemFilter::from_query(&format!("q={}", e.title.replace(' ', "+")));
+                    let rows = index
+                        .items(&filter, "2026-01-01".parse().unwrap(), 2000)
+                        .rows;
+                    rows.iter().filter(|r| r.matched).count() == 1
+                }
+            })
+            .map(|e| noted_core::Entry::clone(e))
+            .unwrap();
+        let parent = index.get(&child.parent.unwrap()).unwrap().clone();
+        (parent, child)
+    }
+
+    #[tokio::test]
+    async fn a_match_below_a_collapsed_branch_shows_its_ancestors_muted_and_the_branch_open() {
+        let b = Browser::new("store-basic", false).await;
+        let index = Index::build(&b.store).unwrap();
+        let (parent, child) = nested(&index);
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", &child.title)
+            .finish();
+        let page = b.get(&format!("/items?{query}")).await;
+        let row =
+            |id: &noted_core::ItemId| page.select(&format!("[data-items] [data-item='{id}']"));
+        assert!(row(&child.id).exists(), "the match is drawn");
+        assert!(!row(&child.id).is("[class~=muted]"));
+        assert!(
+            row(&parent.id).is("[class~=muted]"),
+            "its ancestor is muted"
+        );
+        assert!(
+            page.select(&format!(
+                "details[data-tree-node]:has(> summary [data-item='{}']) [data-item='{}']",
+                parent.id, child.id
+            ))
+            .exists()
+        );
+        assert!(
+            page.select(&format!(
+                "details[data-tree-node][open]:has(> summary [data-item='{}'])",
+                parent.id
+            ))
+            .exists(),
+            "the branch with the match is open"
+        );
+        let tree = page.select("[data-items] .tree-row:not(.muted)").length();
+        assert!(tree >= 1);
+    }
+
+    #[tokio::test]
+    async fn any_other_sort_is_a_flat_list_with_the_parents_title() {
+        let b = Browser::new("store-basic", false).await;
+        let index = Index::build(&b.store).unwrap();
+        let (parent, child) = nested(&index);
+        for sort in ["title", "updated", "due"] {
+            let page = b.get(&format!("/items?sort={sort}")).await;
+            assert!(
+                !page.select("[data-items] details[data-tree-node]").exists(),
+                "{sort}"
+            );
+            let row = page.select(&format!("[data-items] [data-item='{}']", child.id));
+            assert!(row.exists(), "{sort}");
+            assert!(
+                row.select(".item-parent").text().contains(&parent.title),
+                "{sort}"
+            );
+            assert_eq!(row.select("a.tree-title").attr("title").is_some(), true);
+        }
+        let titles: Vec<String> = b
+            .get("/items?sort=title")
+            .await
+            .select("[data-items] a.tree-title span")
+            .iter()
+            .map(|t| t.text().to_lowercase())
+            .collect();
+        let mut sorted = titles.clone();
+        sorted.sort();
+        assert_eq!(titles, sorted);
+    }
+
+    #[tokio::test]
+    async fn lost_items_follow_the_others_under_lost_and_found() {
+        let b = Browser::new("store-damaged", false).await;
+        let page = b.get("/items").await;
+        let list = page.select("[data-items] .items-list");
+        let html = list.html().to_string();
+        let heading = html.find("Lost and found").unwrap();
+        let lost = html.find("Child of the orphan").unwrap();
+        assert!(heading < lost);
+        for (title, row) in [("Cycle, first half", 1)] {
+            assert!(html.find(title).is_some(), "{title} {row}");
+        }
+        let flat = b.get("/items?sort=title").await;
+        assert!(
+            flat.select("[data-items] .items-list")
+                .text()
+                .contains("Lost and found")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_count_line_and_the_bound_are_said() {
+        let b = Browser::new("store-basic", false).await;
+        let index = Index::build(&b.store).unwrap();
+        let total = index.entries().len();
+        let page = b.get("/items").await;
+        assert_eq!(
+            page.select("[data-items] .items-count").text().as_ref(),
+            format!("{total} of {total} items")
+        );
+        let narrowed = b.get("/items?kind=todo&state=blocked").await;
+        let line = narrowed
+            .select("[data-items] .items-count")
+            .text()
+            .to_string();
+        assert!(line.ends_with(&format!(" of {total} items")), "{line}");
+        assert!(!line.contains("narrow the filter"));
+        assert_eq!(noted_core::limits::MAX_ITEM_ROWS, 2000);
+    }
+
+    #[tokio::test]
+    async fn the_page_without_a_script_filters_by_its_form() {
+        let b = Browser::new("store-basic", false).await;
+        let page = b.get("/items").await;
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        let form = page.select("form[data-filter]");
+        for field in form.select("input[name], select[name]").iter() {
+            let name = field.attr("name").unwrap().to_string();
+            if field.is("input[type=checkbox]") && !field.is("[checked]") {
+                continue;
+            }
+            let value = if field.is("select") {
+                field
+                    .select("option[selected]")
+                    .attr("value")
+                    .unwrap()
+                    .to_string()
+            } else {
+                field.attr("value").unwrap_or_default().to_string()
+            };
+            pairs.push((name, value));
+        }
+        let set = |pairs: &mut Vec<(String, String)>, key: &str, value: &str| {
+            pairs.iter_mut().find(|(k, _)| k == key).unwrap().1 = value.into();
+        };
+        set(&mut pairs, "kind", "todo");
+        set(&mut pairs, "state", "all");
+        set(&mut pairs, "sort", "title");
+        pairs.push(("label".into(), "maintenance".into()));
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(&pairs)
+            .finish();
+        let action = form.attr("action").unwrap().to_string();
+        let result = b.get(&format!("{action}?{query}")).await;
+        let titles = result
+            .select("[data-items] a.tree-title span")
+            .iter()
+            .map(|t| t.text().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(titles.len(), 1, "{titles:?}");
+        assert!(titles[0].contains("Maintenance"));
+        assert!(result.select(".chip").text().contains("Label: maintenance"));
+        assert!(
+            result
+                .select("input[type=checkbox][name=label][value=maintenance][checked]")
+                .exists()
+        );
+    }
+
+    #[tokio::test]
+    async fn post_items_still_creates_an_item() {
+        let b = Browser::new("store-basic", false).await;
+        let editor = b.get("/items/new").await;
+        let form = Form::read(&editor, ".item-editor button");
+        assert_eq!(form.action, "/items");
+        let path = b.create("Made through the Items address", "").await;
+        let found = b
+            .get("/items?q=Made+through+the+Items+address&sort=best")
+            .await;
+        assert!(
+            found
+                .select(&format!("[data-items] a[href='{path}']"))
+                .exists()
+        );
     }
 }
