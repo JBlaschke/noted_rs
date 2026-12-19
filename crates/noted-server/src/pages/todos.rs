@@ -1,16 +1,17 @@
-//! The todo list and its filters and card summaries.
+//! The old todo list address, which redirects to the Items page (D40), and the filter fields
+//! and card summaries that the Board uses.
 
-use axum::extract::{OriginalUri, Query, State};
-use axum::response::{IntoResponse, Response};
+use axum::extract::{Query, State};
+use axum::response::Response;
 use maud::{Html, html};
 use noted_core::{
-    Entry, Index, TodoFilter, TodoSort, TodoState, TodoView, WorkState, config::StoreConfig,
+    Entry, Index, ItemFilter, ItemSort, ItemState, TodoFilter, WorkState, config::StoreConfig,
 };
 use serde::Deserialize;
 
 use crate::app::AppState;
 use crate::auth::SignedIn;
-use crate::pages::layout::{self, Layout, PageError, Tab};
+use crate::pages::layout::{self, PageError};
 
 /// The query of `GET /todos`. Unknown values fall back to the defaults.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -32,78 +33,33 @@ pub struct TodosQuery {
     pub sort: Option<String>,
 }
 
-/// Lists filtered todos with controls that work without a script.
+/// `GET /todos?view&tag&workflow&q&sort` redirects to the Items address of the same todos
+/// (`kind=todo`, `state` from `view`, `label` from `tag`).
 pub async fn list(
-    State(state): State<AppState>,
-    user: SignedIn,
-    OriginalUri(uri): OriginalUri,
+    State(_): State<AppState>,
+    _user: SignedIn,
     Query(query): Query<TodosQuery>,
 ) -> Result<Response, PageError> {
-    let views = [
-        (TodoView::Open, "Open"),
-        (TodoView::Active, "Active"),
-        (TodoView::Blocked, "Blocked"),
-        (TodoView::Done, "Done"),
-        (TodoView::Cancelled, "Cancelled"),
-        (TodoView::All, "All"),
-    ];
-    let sorts = [TodoSort::Due, TodoSort::Updated, TodoSort::Tree];
-    let filter = TodoFilter {
-        view: views
-            .into_iter()
-            .map(|(view, _)| view)
-            .find(|v| Some(v.as_str()) == query.view.as_deref())
-            .unwrap_or_default(),
-        sort: sorts
-            .into_iter()
-            .find(|v| Some(v.as_str()) == query.sort.as_deref())
-            .unwrap_or_default(),
-        tag: query.tag.filter(|s| !s.is_empty()),
-        workflow: query.workflow.filter(|s| !s.is_empty()),
-        text: query.q.filter(|s| !s.is_empty()),
+    let state = query
+        .view
+        .as_deref()
+        .and_then(ItemState::parse)
+        .unwrap_or(ItemState::Open);
+    let sort = match query.sort.as_deref().and_then(ItemSort::parse) {
+        Some(sort @ (ItemSort::Due | ItemSort::Updated | ItemSort::Tree)) => sort,
+        _ => ItemSort::Due,
     };
-    let index = state.index().await?;
-    let config = state.blocking(|store, _| store.config()).await?;
-    let controls = html! {
-        nav.filters aria-label="Todo views" { @for (view, label) in views {
-            @let count = index.todos(&TodoFilter { view, ..filter.clone() }).len();
-            @let mut query = url::form_urlencoded::Serializer::new(String::new());
-            @let params = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()).filter(|(key,_)| key != "view");
-            @let href = format!("/todos?{}",query.extend_pairs(params).append_pair("view",view.as_str()).finish());
-            (layout::filter_pill(&href, &format!("{label} {count}"), view == filter.view))
-        } }
-        form action="/todos" method="get" {
-            input type="hidden" name="view" value=(filter.view.as_str());
-            (filter_fields(&index,&filter))
-            label { "Sort" select data-autosubmit name="sort" {
-                @for (v,label) in sorts.into_iter().zip(["Due date","Last change","Tree order"]) { option value=(v.as_str()) selected[v == filter.sort] { (label) } }
-            } }
-            button { "Filter" }
+    let mut pairs = url::form_urlencoded::Serializer::new(String::new());
+    pairs.append_pair("kind", "todo").append_pair("state", state.as_str());
+    for (key, value) in [("label", &query.tag), ("workflow", &query.workflow), ("q", &query.q)] {
+        if let Some(value) = value.as_deref().filter(|v| !v.is_empty()) {
+            pairs.append_pair(key, value);
         }
-    };
-    let frame = Layout {
-        editor: false,
-        title: "Todos",
-        user: Some(&user),
-        tab: Some(Tab::Items),
-        store: state.dashboard(),
-    };
-    let content = html! {
-        div data-live="todos" { (controls)
-            @for entry in index.todos(&filter).iter().filter_map(|id|index.get(id)) {
-                article.card.todo-preview data-item=(entry.id) {
-                    (summary(&index, entry, &config, None, false))
-                    @if let Some(todo) = &entry.todo && todo.state == TodoState::Open && todo.waits_for.is_empty() && let Some(stage) = &todo.current_stage {
-                        form data-advance-form method="post" action={"/items/" (entry.id) "/advance"} {
-                            (layout::version_fields(&user,entry.hash)) input type="hidden" name="next" value=(uri);
-                            button.small.secondary title=(stage) { "✓ " (stage) }
-                        }
-                    }
-                }
-            }
-        }
-    };
-    Ok(layout::page(&frame, content).into_response())
+    }
+    pairs.append_pair("sort", sort.as_str());
+    // The filter drops what an address of Items would drop, and writes the canonical order.
+    let filter = ItemFilter::from_query(&pairs.finish());
+    Ok(super::tree::found(&format!("/items?{}", filter.to_query())))
 }
 
 pub(super) fn filter_fields(index: &Index, filter: &TodoFilter) -> Html {
