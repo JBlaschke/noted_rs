@@ -563,7 +563,11 @@ fn picture(draft: &Draft) -> Html {
         .filter(|row| row.named())
         .collect();
     if named.is_empty() {
-        return html! {};
+        // The script redraws inside the region of this element.
+        return html! {
+            svg data-dag width="0" height="0" aria-hidden="true" {}
+            p.page-muted { "Name a stage to draw it here." }
+        };
     }
     let keys: HashSet<&str> = named.iter().map(|row| row.key.as_str()).collect();
     let stages: Vec<Stage> = named
@@ -649,12 +653,11 @@ fn stage_card(card: &Card<'_>) -> Html {
             @if keep(has.key) { input type="hidden" name="stage_key" value=(&row.key); }
             div.stage-head {
                 strong.stage-title { (title) }
-                @if let Some(n) = card.number {
-                    div.stage-buttons role="group" aria-label={"Stage " (n)} {
-                        (button("up", "↑", format!("Move stage {n} up"), card.first))
-                        (button("down", "↓", format!("Move stage {n} down"), card.last))
-                        (button("remove", "✕", format!("Remove stage {n}"), false))
-                    }
+                // The blank row has no buttons until the script copies it into a stage.
+                div.stage-buttons role="group" aria-label={"Stage " (card.number.map_or_else(String::new, |n| n.to_string()))} hidden[card.number.is_none()] {
+                    (button("up", "↑", format!("Move stage {} up", card.number.unwrap_or_default()), card.first))
+                    (button("down", "↓", format!("Move stage {} down", card.number.unwrap_or_default()), card.last))
+                    (button("remove", "✕", format!("Remove stage {}", card.number.unwrap_or_default()), false))
                 }
             }
             @if keep(has.name) {
@@ -740,12 +743,16 @@ fn editor(
                 aside.workflow-graph aria-labelledby="graph-heading" {
                     div.workflow-graph-head {
                         h2 id="graph-heading" { "Graph" }
-                        button.btn.secondary type="button" name="add_stage" hidden { "+ Add stage" }
+                        div.button-row {
+                            button.btn.secondary type="button" name="remove_need" hidden { "✕ Remove the line" }
+                            button.btn.secondary type="button" name="add_stage" hidden { "+ Add stage" }
+                        }
                     }
                     p.page-muted.workflow-hint {
-                        "The graph shows the needs of the stages. With a script, drag from the dot of a stage onto another stage to make it a prerequisite, or click a line and press Delete to remove it."
+                        "The graph shows what each stage needs. Tick the stages that a stage needs in its card. With a script you can also drag from the dot of a stage onto another stage to make it a prerequisite, drop on an empty place to add a stage, or click a line and press Delete to remove it."
                     }
-                    div.workflow-drawing { (picture(&draft)) }
+                    p.workflow-message role="status" aria-live="polite" hidden {}
+                    div.workflow-drawing.tracker-scroll { (picture(&draft)) }
                 }
                 section.workflow-stages aria-labelledby="stages-heading" {
                     h2 id="stages-heading" { "Stages" }
