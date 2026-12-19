@@ -172,7 +172,7 @@
         saved = true;
         // Shared refresh leaves a list with a draft alone. In that case the
         // redirect already supplied the acknowledged row; keep its filter connected.
-        const list = main.querySelector('[data-live="todos"]');
+        const list = main.querySelector('[data-live="items"]');
         if (list && holdsDraft(list)) refreshItem(path.replace(/\/advance$/, ''), await responsePage(response), true);
       } else {
         if (response.redirected) throw Error();

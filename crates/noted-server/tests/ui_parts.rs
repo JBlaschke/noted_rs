@@ -438,10 +438,7 @@ fn read_css(name: &str) -> String {
 
 /// Queries of v1.2 in a file that a later package rewrites (WP-138 `tree.css`); it takes its
 /// lines out of this list.
-const V12_QUERIES: [(&str, &str); 2] = [
-    ("tree", "(max-width: 767.98px)"),
-    ("tree", "(min-width: 768px)"),
-];
+const V12_QUERIES: [(&str, &str); 0] = [];
 
 /// Pixel widths of v1.2 on a board column, in a file that a later package rewrites.
 const V12_PIXEL_WIDTHS: [(&str, &str); 0] = [];

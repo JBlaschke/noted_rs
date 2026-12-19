@@ -218,10 +218,6 @@ fn draw(
                 @if result.rows.is_empty() && !root_missing {
                     p.msgbox { "No matching items" }
                 } @else if !result.rows.is_empty() {
-                    div.items-head hidden aria-hidden="true" {
-                        span { "Item" } span { "Progress" } span { "Due" } span { "Labels" }
-                        @if flat { span { "Next stage" } }
-                    }
                     div.tree-browser.card.items-list aria-label="Items" {
                         @if !found.is_empty() { (show(&found)) }
                         @if !lost.is_empty() {
