@@ -80,12 +80,13 @@
 
   // The notice of a live refresh is shown in the page's toast. core.js keeps its own message
   // element for the text that it and this file compare, so it is hidden, not removed.
-  const toast = document.querySelector('[data-toast]');
   const notice = document.querySelector('[data-message]');
-  if (toast && notice && document.querySelector('main > [data-item]')) {
+  if (notice && document.querySelector('main > [data-item]')) {
     notice.hidden = true;
     new MutationObserver(() => {
-      if (notice.textContent) toast.textContent = notice.textContent;
+      // A refresh replaces everything inside main, the toast included: look it up each time.
+      const toast = document.querySelector('[data-toast]');
+      if (notice.textContent && toast) toast.textContent = notice.textContent;
     }).observe(notice, {childList: true, characterData: true, subtree: true});
   }
 

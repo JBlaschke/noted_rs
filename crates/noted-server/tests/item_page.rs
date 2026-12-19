@@ -1430,7 +1430,12 @@ class Node_ {
   closest(selector) { for (let e = this; e; e = e.parentNode) if (e.matches && e.matches(selector)) return e; return null; }
   setAttribute(name, value) { this.attrs[name] = value; }
   getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
-  addEventListener() {}
+  addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
+  get listeners() { return this._listeners ??= {}; }
+  get dataset() { const o = {}; for (const k of Object.keys(this.attrs)) if (k.startsWith('data-')) o[k.slice(5)] = this.attrs[k]; return o; }
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
+  replaceWith() {}
   focus() {}
 }
 class Observer {
@@ -1446,17 +1451,17 @@ const flush = () => {
   }
   return rounds;
 };
-const toast = new Node_({'data-toast': ''});
+let toast = new Node_({'data-toast': ''});
 const notice = new Node_({'data-message': ''});
 const main = new Node_();
-const article = new Node_({'data-item': 'X'});
-const found = {'[data-toast]': toast, '[data-message]': notice, 'main > [data-item]': article};
+const article = new Node_({'data-item': 'X', 'data-hash': 'h1'});
+main.querySelector = s => s === '[data-item="X"]' ? article : null;
 const document = {
-  querySelector: s => found[s] ?? null,
+  querySelector: s => ({'[data-toast]': toast, '[data-message]': notice, 'main > [data-item]': article, main}[s] ?? null),
   querySelectorAll: s => s === '[data-toast]' ? [toast] : [],
   addEventListener() {}, createElement: tag => new Node_({tag}), activeElement: null,
 };
-const window = {noted: {holdsDraft: () => false, reconcile: {}, refresh() {}}};
+const window = {noted: {holdsDraft: () => true, reconcile: {}, refresh() {}}};
 const run = file => new Function('document', 'window', 'MutationObserver', 'CSS', fs.readFileSync(file, 'utf8'))(document, window, Observer, {escape: s => s});
 run(process.argv[1]);
 run(process.argv[2]);
@@ -1482,6 +1487,28 @@ flush();
 notice.textContent = 'changed elsewhere — reload to see the current version';
 flush();
 if (texts().length !== 1 || closeButtons() !== 1) fail('a second message after the toast was dismissed', [texts(), closeButtons()]);
+
+const changed = 'changed elsewhere — reload to see the current version';
+const pageOf = hash => ({querySelector: s => s === '[data-item="X"]' ? new Node_({'data-item': 'X', 'data-hash': hash}) : null});
+const announce = hash => {
+  // core.js order: reconcile.item, noted:refreshed, then the message.
+  window.noted.reconcile.item('/items/X', pageOf(hash), false);
+  for (const f of main.listeners['noted:refreshed'] || []) f();
+  notice.textContent = changed;
+  if (flush() > 4) fail('settles in a few rounds', hash);
+};
+// An unprotected refresh replaces everything inside main, the toast included (R135-3).
+toast.replaceChildren();
+flush();
+const detached = toast;
+toast = new Node_({'data-toast': ''});
+for (const f of main.listeners['noted:refreshed'] || []) f();
+notice.textContent = '';
+flush();
+announce('h2');
+if (texts().join() !== changed) fail('another hash shows the toast in the toast that is on the page', texts());
+if (closeButtons() !== 1) fail('ui.js put its close button on the new toast', closeButtons());
+if (detached.childNodes.length) fail('the detached toast is not written', detached.textContent);
 console.log('ok');
 process.exit(0);
 "#;
