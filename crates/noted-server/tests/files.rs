@@ -614,7 +614,7 @@ async fn a_file_of_exactly_the_limit_is_accepted_and_the_form_limit_is_not_its_b
         b.store.blob_meta(&hash).unwrap().unwrap().size,
         limits::MAX_BLOB_BYTES
     );
-    assert!(limits::MAX_BLOB_BYTES > limits::MAX_FORM_BYTES);
+    const { assert!(limits::MAX_BLOB_BYTES > limits::MAX_FORM_BYTES) };
 }
 
 #[tokio::test]

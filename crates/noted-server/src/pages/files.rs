@@ -188,7 +188,7 @@ fn store_failure(error: StoreError) -> Result<Refusal, PageError> {
 /// Reads the bytes of the `file` part into the store and seals them.
 async fn read_file<D: Future<Output = ()>>(
     state: &AppState,
-    mut file: FilePart<'_>,
+    mut file: Box<FilePart<'_>>,
     mut deadline: Pin<&mut D>,
 ) -> Result<Result<Read, Received>, PageError> {
     let name = match file.file_name.as_deref() {

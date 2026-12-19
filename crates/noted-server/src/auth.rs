@@ -169,7 +169,7 @@ pub enum Part<'a> {
     /// A text field (`hash` or `title`) was read; its value is in [`CsrfMultipart::fields`].
     Field,
     /// The `file` part, with its bytes still to be read.
-    File(FilePart<'a>),
+    File(Box<FilePart<'a>>),
     /// There is no other part.
     End,
 }
@@ -342,11 +342,11 @@ impl CsrfMultipart {
                     return Err(plain(StatusCode::BAD_REQUEST, "fields come first"));
                 }
                 let file_name = field.file_name().map(str::to_owned);
-                Ok(Part::File(FilePart {
+                Ok(Part::File(Box::new(FilePart {
                     fields: self.fields.clone(),
                     file_name,
                     field,
-                }))
+                })))
             }
             Some(name @ ("hash" | "title")) => {
                 let slot = if name == "hash" {
