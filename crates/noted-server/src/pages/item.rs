@@ -901,7 +901,7 @@ impl Cards<'_> {
             form method="post" action={"/items/" (item.id) "/resources/" (&r.id)} data-draft[typed.is_some()] data-unsaved[typed.is_some()] {
                 (layout::csrf_field(self.user)) (layout::version_field(&version, None))
                 @if let Some((d, ..)) = typed { (d.alert()) }
-                label { "Address" input name="url" type="url" value=(url) required; }
+                label { "Address" input name="url" type="url" value=(url) required autofocus[typed.is_some()]; }
                 label { "Title" input name="title" value=(title); }
                 @if r.archive.is_some() { p.resource-hint { "Changing the address removes the archived copy." } }
                 (layout::button_row(vec![
@@ -923,7 +923,7 @@ impl Cards<'_> {
                 @if let Some(d) = typed { (d.alert()) }
                 p { "Remove this link?" }
                 (layout::button_row(vec![
-                    html! { button.danger { "Delete" } },
+                    html! { button.danger autofocus[typed.is_some()] { "Delete" } },
                     cancel_link(item.id, "Cancel"),
                 ]))
             }
