@@ -657,7 +657,9 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
         Action::Edit => {
             use crate::app::TextTarget;
             let target = match item.target() {
-                Some(Target::Relation(_) | Target::Overflow) => return None,
+                Some(Target::Relation(_) | Target::Overflow | Target::EmptyResources) => {
+                    return None;
+                }
                 Some(Target::Stage(stage)) => Some(TextTarget::StageNote {
                     id,
                     stage: stage.clone(),

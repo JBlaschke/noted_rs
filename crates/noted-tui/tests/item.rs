@@ -1770,3 +1770,322 @@ fn the_graph_rule_never_crosses_a_node_on_the_fixtures() {
     }
     assert!(checked >= 12, "{checked}");
 }
+
+/// A copy of `store-v12` whose T1 item also has a file resource; the item is open.
+fn item_with_file(size: (u16, u16), script: &str) -> (State, Store) {
+    let (mut state, store, dir) = common::fixture("store-v12");
+    std::mem::forget(state.shared.index.clone());
+    let source = dir.path().join("notes.txt");
+    std::fs::write(&source, b"some bytes\n").unwrap();
+    let id = state.shared.index.resolve(T1).unwrap();
+    let file = ops::import_file(&store, &source).unwrap();
+    let hash = state.shared.index.get(&id).unwrap().hash;
+    ops::attach_file(&store, &id, &file, None, Expect::Hash(hash), "fixture").unwrap();
+    std::mem::forget(dir);
+    drive(
+        &mut state,
+        &store,
+        [
+            reload(&store),
+            Msg::Resize {
+                width: size.0,
+                height: size.1,
+            },
+            Msg::OpenItem(id),
+        ],
+    );
+    keys(&mut state, &store, script);
+    (state, store)
+}
+
+fn item_observed(state: &State) -> String {
+    format!(
+        "{} prompt:{} view:{:?} message:{:?} quit:{}",
+        render_to_string(state, state.shared.size.0, state.shared.size.1),
+        state.prompt.is_some(),
+        state.view,
+        state.shared.message.as_ref().map(|m| &m.text),
+        state.quit,
+    )
+}
+
+#[test]
+fn offers_is_exactly_what_a_key_does() {
+    use noted_tui::{
+        ViewId,
+        keymap::{self, Action, Scope},
+    };
+    type Build = Box<dyn Fn() -> (State, Store)>;
+    let linked = |size, script: &'static str| -> Build {
+        Box::new(move || item_scene("store-v12", T1, size, script))
+    };
+    let basic = |prefix: &'static str, size, script: &'static str| -> Build {
+        Box::new(move || item_scene("store-basic", prefix, size, script))
+    };
+    let scenes: Vec<(&str, Build)> = vec![
+        ("stage, done (UI3-1)", linked((160, 45), "")),
+        ("stage, running", linked((160, 45), "j")),
+        ("stage, not started", linked((160, 45), "jj")),
+        ("details", linked((160, 45), "\t")),
+        ("link", linked((160, 45), "\t\t")),
+        ("link, compact", linked((80, 24), "\t\t")),
+        ("compact, first row", linked((80, 24), "")),
+        ("archived link", basic(LINKED_BASIC, (160, 45), "\t\t\t")),
+        ("archived copy", basic(LINKED_BASIC, (160, 45), "\t\t\tj")),
+        ("children", basic(LINKED_BASIC, (160, 45), "\t\t\t\t\t")),
+        ("note, no resources", basic(NOTE, (160, 45), "")),
+        ("note, the empty panel", basic(NOTE, (160, 45), "\t\t")),
+        (
+            "file resource",
+            Box::new(|| item_with_file((160, 45), "\t\tj")),
+        ),
+        (
+            "file, compact",
+            Box::new(|| item_with_file((80, 24), "\t\tj")),
+        ),
+    ];
+    let mut tried = 0;
+    let mut problems = vec![];
+    for (name, build) in &scenes {
+        let (shown, _store) = build();
+        let offered = noted_tui::app::available(&shown);
+        for binding in keymap::BINDINGS {
+            let Scope::Views(views) = binding.scope else {
+                continue;
+            };
+            if !views.contains(&ViewId::Item) {
+                continue;
+            }
+            let listed = offered
+                .iter()
+                .any(|b| (b.action, b.keys) == (binding.action, binding.keys));
+            for k in binding.keys.split(' ') {
+                let Some(event) = keymap::press(k) else {
+                    continue;
+                };
+                let (mut fresh, _store) = build();
+                let before = item_observed(&fresh);
+                let effects = update(&mut fresh, Msg::Key(event));
+                let changed = item_observed(&fresh) != before || !effects.is_empty();
+                tried += 1;
+                let label = format!("{name}: {k} ({:?})", binding.action);
+                if !listed && changed {
+                    problems.push(format!("{label} is not offered but acts"));
+                }
+                if listed && !changed {
+                    let movement = matches!(
+                        binding.action,
+                        Action::Up
+                            | Action::Down
+                            | Action::First
+                            | Action::Last
+                            | Action::PageUp
+                            | Action::PageDown
+                            | Action::NextTab
+                            | Action::PrevTab
+                            | Action::Back
+                    );
+                    if !movement {
+                        problems.push(format!("{label} is offered but does nothing"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(tried > 200, "{tried}");
+}
+
+fn resources_of(store: &Store, id: &ItemId) -> Vec<noted_core::Resource> {
+    ops::load_item(store, id).unwrap().0.resources
+}
+
+fn id_of(state: &State, prefix: &str) -> ItemId {
+    state.shared.index.resolve(prefix).unwrap()
+}
+
+#[test]
+fn a_adds_a_link_with_an_address_then_a_title_and_selects_it() {
+    let (mut state, store) = item_scene("store-basic", LINKED_BASIC, (160, 45), "\t\t\t");
+    let id = id_of(&state, LINKED_BASIC);
+    let before = resources_of(&store, &id);
+    keys(&mut state, &store, "ahttps://example.org/new\n");
+    // Nothing is written before the last answer.
+    assert_eq!(resources_of(&store, &id), before);
+    assert!(render_to_string(&state, 160, 45).contains("link title"));
+    keys(&mut state, &store, "A new link\n");
+    let after = resources_of(&store, &id);
+    assert_eq!(after.len(), before.len() + 1);
+    let added = after.last().unwrap();
+    assert_eq!(added.url, "https://example.org/new");
+    assert_eq!(added.title.as_deref(), Some("A new link"));
+    assert!(render_to_string(&state, 160, 45).contains("› [not archived] A new link"));
+    // An empty title is none.
+    keys(&mut state, &store, "ahttps://example.org/two\n\n");
+    assert_eq!(resources_of(&store, &id).last().unwrap().title, None);
+}
+
+#[test]
+fn a_in_the_empty_panel_adds_the_first_link_and_a_bad_address_keeps_the_text() {
+    let (mut state, store) = item_scene("store-basic", NOTE, (160, 45), "\t\t");
+    let id = id_of(&state, NOTE);
+    assert!(resources_of(&store, &id).is_empty());
+    keys(&mut state, &store, "anot an address\n\n");
+    assert!(state.shared.message.as_ref().unwrap().error);
+    assert!(resources_of(&store, &id).is_empty());
+    // The prompt is open again with what was typed.
+    assert!(render_to_string(&state, 160, 45).contains("not an address"));
+    keys(&mut state, &store, "\x1b");
+    keys(&mut state, &store, "ahttps://example.org/first\nFirst\n");
+    let resources = resources_of(&store, &id);
+    assert_eq!(resources.len(), 1);
+    assert_eq!(resources[0].title.as_deref(), Some("First"));
+}
+
+#[test]
+fn r_edits_the_address_then_the_title_and_sends_only_what_changed() {
+    let (mut state, store) = item_scene("store-basic", LINKED_BASIC, (160, 45), "\t\t\t");
+    let id = id_of(&state, LINKED_BASIC);
+    let before = resources_of(&store, &id);
+    let first = before[0].clone();
+    assert!(first.archive.is_some());
+    let head = store.preview_snapshot().unwrap().head;
+    keys(&mut state, &store, "r");
+    let frame = render_to_string(&state, 160, 45);
+    assert!(frame.contains(&first.url), "prefilled\n{frame}");
+    assert!(frame.contains("drops the archive"), "{frame}");
+    keys(&mut state, &store, "\n\n");
+    assert_eq!(store.preview_snapshot().unwrap().head, head);
+    assert_eq!(
+        state.shared.message.as_ref().unwrap().text,
+        "nothing changed"
+    );
+    // Only the title changes: the archive stays.
+    keys(&mut state, &store, "r\n!\n");
+    let titled = resources_of(&store, &id)[0].clone();
+    assert_eq!(
+        titled.title.as_deref(),
+        Some(format!("{}!", first.title.clone().unwrap()).as_str())
+    );
+    assert_eq!(titled.archive, first.archive);
+    // A new address drops the archive and keeps the blob.
+    keys(&mut state, &store, "r/x\n\n");
+    let moved = resources_of(&store, &id)[0].clone();
+    assert_eq!(moved.url, format!("{}/x", first.url));
+    assert_eq!(moved.archive, None);
+    assert!(store.has_blob(&first.archive.unwrap()));
+}
+
+#[test]
+fn d_asks_first_and_removes_the_link() {
+    let (mut state, store) = item_scene("store-basic", LINKED_BASIC, (160, 45), "\t\t\t");
+    let id = id_of(&state, LINKED_BASIC);
+    let before = resources_of(&store, &id);
+    keys(&mut state, &store, "d");
+    let title = before[0].title.clone().unwrap();
+    assert!(render_to_string(&state, 160, 45).contains(&format!("remove link {title}?")));
+    // Enter and `n` cancel: only `y` confirms.
+    keys(&mut state, &store, "\n");
+    assert_eq!(resources_of(&store, &id), before);
+    keys(&mut state, &store, "dn");
+    assert_eq!(resources_of(&store, &id), before);
+    keys(&mut state, &store, "dy");
+    assert_eq!(resources_of(&store, &id), before[1..]);
+}
+
+#[test]
+fn a_stale_link_edit_says_changed_meanwhile_reloads_and_keeps_the_text() {
+    for key in ["a", "r", "d"] {
+        let (mut state, store) = item_scene("store-basic", LINKED_BASIC, (160, 45), "\t\t\t");
+        let id = id_of(&state, LINKED_BASIC);
+        let script = match key {
+            "a" => "ahttps://example.org/late\n",
+            "r" => "r/late\n",
+            _ => "d",
+        };
+        keys(&mut state, &store, script);
+        // Another writer gets in before the last answer.
+        let (_, hash) = ops::load_item(&store, &id).unwrap();
+        ops::set_stage(
+            &store,
+            &id,
+            "p7m2xa",
+            StageStatus::Done,
+            Expect::Hash(hash),
+            "phone",
+        )
+        .unwrap();
+        let before = resources_of(&store, &id);
+        keys(&mut state, &store, if key == "d" { "y" } else { "L\n" });
+        assert_eq!(resources_of(&store, &id), before, "{key}");
+        let message = state.shared.message.as_ref().unwrap();
+        assert!(
+            message.error && message.text.contains("changed meanwhile"),
+            "{key}: {message:?}"
+        );
+        if key != "d" {
+            // The prompt that was open again holds the typed address.
+            let frame = render_to_string(&state, 160, 45);
+            assert!(
+                frame.contains(if key == "a" {
+                    "example.org/late"
+                } else {
+                    "/late"
+                }),
+                "{key}\n{frame}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_file_resource_offers_only_remove_and_note_and_asks_by_its_own_words() {
+    use noted_tui::keymap::Action;
+    let (mut state, store) = item_with_file((160, 45), "\t\tj");
+    let id = id_of(&state, T1);
+    let file = resources_of(&store, &id)
+        .into_iter()
+        .find(|r| r.file.is_some())
+        .unwrap();
+    assert!(render_to_string(&state, 160, 45).contains("› [file] notes.txt"));
+    for (action, offered) in [
+        (Action::Rename, false),
+        (Action::Archive, false),
+        (Action::OpenLink, false),
+        (Action::Delete, true),
+        (Action::Edit, true),
+        (Action::AddStage, true),
+    ] {
+        assert_eq!(
+            noted_tui::views::item::offers(&state, action),
+            offered,
+            "{action:?}"
+        );
+    }
+    keys(&mut state, &store, "d");
+    assert!(
+        render_to_string(&state, 160, 45)
+            .contains("remove file notes.txt? The file stays in the store.")
+    );
+    keys(&mut state, &store, "y");
+    assert!(
+        resources_of(&store, &id)
+            .iter()
+            .all(|r| r.file.is_none() && r.id != file.id)
+    );
+    assert!(store.has_blob(&file.file.unwrap()));
+}
+
+#[test]
+fn space_is_not_offered_on_a_done_stage() {
+    use noted_tui::keymap::Action;
+    let (mut state, store) = item_scene("store-basic", TODO, (160, 45), "");
+    let frame = render_to_string(&state, 160, 45);
+    assert!(!noted_tui::views::item::offers(&state, Action::Tick));
+    assert!(!frame.contains("space tick"), "{frame}");
+    let effects = item_key(&mut state, " ");
+    assert!(effects.is_none_or(|e| e.is_empty()));
+    keys(&mut state, &store, "j");
+    assert!(noted_tui::views::item::offers(&state, Action::Tick));
+    assert!(render_to_string(&state, 160, 45).contains("space tick"));
+}
