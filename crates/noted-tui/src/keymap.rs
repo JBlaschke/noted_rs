@@ -20,6 +20,7 @@ pub enum Action {
     ColumnRight,
     AddColumn,
     RemoveColumn,
+    ColumnLabel,
     LabelColor,
     BoardInit,
     UndoMove,
@@ -470,6 +471,18 @@ pub const BINDINGS: &[Binding] = &[
         "move the column right",
     ),
     bind("N", Action::AddColumn, Scope::Views(BOARD), "add a column"),
+    bind(
+        "f",
+        Action::ColumnLabel,
+        Scope::Views(BOARD),
+        "change which label the column is",
+    ),
+    bind(
+        "r",
+        Action::Rename,
+        Scope::Views(BOARD),
+        "rename the column's label (asks first)",
+    ),
     bind(
         "D",
         Action::RemoveColumn,

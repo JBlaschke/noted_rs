@@ -1,7 +1,7 @@
 //! The label board over the observed index.
 use crate::{
     Effect, Msg, State, ViewId,
-    app::{Message, ObservedIndex, OpRequest},
+    app::{ItemDetail, Message, ObservedIndex, OpRequest, SizeClass},
     keymap::{self, Action},
     widgets::{
         panel::{NARROW, Panel},
@@ -25,6 +25,10 @@ use std::{
 };
 
 const VIEW: ViewId = ViewId::Board;
+const SELECTED_ROWS_FROM: u16 = 34;
+const SELECTED_ROWS: u16 = 8;
+const WIDE_MIN: u16 = 26;
+const WIDE_MAX: u16 = 40;
 #[derive(Clone, Debug)]
 enum Pending {
     Confirm(OpRequest),
@@ -32,6 +36,9 @@ enum Pending {
     Add(Vec<String>, usize, Expect),
     Labels(ItemId, Expect, Vec<String>),
     Move(OpRequest, Vec<Option<String>>, Origin),
+    Relabel(Vec<String>, usize, Expect, Vec<String>),
+    RelabelNew(Vec<String>, usize, Expect),
+    RenameTo(String, Hash),
 }
 /// A submitted text prompt retains the observation it was editing on failure.
 #[derive(Clone, Debug)]
@@ -46,6 +53,8 @@ impl Pending {
             Self::Color(..) => ("color", "label colour"),
             Self::Add(..) => ("column", "column label"),
             Self::Labels(..) => ("labels", "labels"),
+            Self::RelabelNew(..) => ("relabel_new", "new column label"),
+            Self::RenameTo(..) => ("rename", "new label name"),
             _ => return None,
         };
         Some(Draft {
@@ -88,6 +97,8 @@ pub struct BoardState {
     moving: Option<Moving>,
     undo: Option<Receipt>,
     tick: Option<(ItemId, Hash)>,
+    detail: Option<ItemDetail>,
+    loading: Option<(ItemId, Hash)>,
 }
 impl BoardState {
     /// Invalidate the receipt at local mutation dispatch, including a move awaiting its reply.
@@ -232,7 +243,7 @@ pub fn offers(s: &State, a: Action) -> bool {
         ReorderDown => row + 1 < c.open.len(),
         ColumnLeft => i > 0 && cols[i - 1].label.is_some(),
         ColumnRight => c.label.is_some() && i + 1 < cols.len(),
-        AddColumn | RemoveColumn | LabelColor => c.label.is_some(),
+        AddColumn | RemoveColumn | LabelColor | ColumnLabel | Rename => c.label.is_some(),
         Open | Edit | ExternalEdit | CopyLink | CancelReopen | EditTags | Move => n > 0,
         Tick => c.open.get(row).is_some_and(|id| {
             s.board.tick.is_none()
@@ -247,7 +258,10 @@ pub fn offers(s: &State, a: Action) -> bool {
 }
 /// Handles board navigation, prompt answers and versioned operation receipts.
 pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
-    let effects = handle_message(s, msg);
+    if let Msg::ItemLoaded(reply) = msg {
+        detail_loaded(s, reply);
+    }
+    let mut effects = handle_message(s, msg);
     if s.view == VIEW
         && s.prompt.is_none()
         && let Some(draft) = s.board.failed.pop_front()
@@ -255,7 +269,64 @@ pub fn handle(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
         s.board.pending = Some(draft.pending);
         s.prompt = Some(draft.prompt);
     }
+    if let Some(load) = ensure_detail(s) {
+        effects.get_or_insert_default().push(load);
+    }
     effects
+}
+
+/// Whether the `Selected` panel is drawn: a wide frame of at least 34 rows (§9 "Board").
+fn selected_shown(s: &State) -> bool {
+    s.shared.class() != SizeClass::Compact && s.shared.size.1 >= SELECTED_ROWS_FROM
+}
+
+/// The card that the `Selected` panel and the keys speak of.
+fn focused_card(s: &State) -> Option<ItemId> {
+    let cols = columns(s);
+    let c = cols.get(position(s, &cols))?;
+    cards(c, s.board.unfolded)
+        .find(|id| Some(**id) == s.board.selected)
+        .or_else(|| cards(c, s.board.unfolded).next())
+        .copied()
+}
+
+/// Asks for the item behind the `Selected` panel when the one held is not the version drawn.
+fn ensure_detail(s: &mut State) -> Option<Effect> {
+    if s.view != VIEW || !selected_shown(s) {
+        return None;
+    }
+    let id = focused_card(s)?;
+    let hash = s.shared.index.get(&id)?.hash;
+    if s.board
+        .detail
+        .as_ref()
+        .is_some_and(|d| d.item.id == id && d.hash == hash)
+    {
+        return None;
+    }
+    s.board.detail = None;
+    if s.board.loading == Some((id, hash)) {
+        return None;
+    }
+    s.board.loading = Some((id, hash));
+    Some(Effect::LoadItem(id))
+}
+
+fn detail_loaded(s: &mut State, reply: &crate::app::ItemLoaded) {
+    if s.board.loading.is_some_and(|(id, _)| id == reply.id) {
+        s.board.loading = None;
+        s.board.detail = reply
+            .result
+            .as_ref()
+            .ok()
+            .filter(|d| {
+                s.shared
+                    .index
+                    .get(&reply.id)
+                    .is_some_and(|e| e.hash == d.hash)
+            })
+            .cloned();
+    }
 }
 
 fn handle_message(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
@@ -284,6 +355,44 @@ fn handle_message(s: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                         s.board.moving = Some(Moving::Eligible(origin));
                     }
                     req
+                }
+                (Pending::Relabel(mut columns, i, expect, choices), Answer::Choice(n)) => {
+                    match choices.get(*n) {
+                        Some(label) => {
+                            columns[i].clone_from(label);
+                            OpRequest::SetColumns { columns, expect }
+                        }
+                        None => {
+                            s.board.pending = Some(Pending::RelabelNew(columns, i, expect));
+                            s.prompt =
+                                Some(Prompt::line(VIEW, "relabel_new", "new column label", ""));
+                            return Some(vec![]);
+                        }
+                    }
+                }
+                (Pending::RelabelNew(mut columns, i, expect), Answer::Text(text)) => {
+                    columns[i] = text.trim().into();
+                    OpRequest::SetColumns { columns, expect }
+                }
+                (Pending::RenameTo(from, config), Answer::Text(text)) => {
+                    let to = text.trim().to_owned();
+                    if to.is_empty() || to == from {
+                        s.shared.message = Some(Message::info("the name is unchanged"));
+                        return Some(vec![]);
+                    }
+                    let count = s.shared.index.labelled(&from).len();
+                    let items = if count == 1 { "item" } else { "items" };
+                    s.prompt = Some(Prompt::confirm(
+                        VIEW,
+                        "rename_label",
+                        &format!("Rename {from} to {to} on {count} {items}?"),
+                    ));
+                    s.board.pending = Some(Pending::Confirm(OpRequest::RenameLabel {
+                        from,
+                        to,
+                        config,
+                    }));
+                    return Some(vec![]);
                 }
                 (Pending::Add(mut columns, i, expect), Answer::Text(text)) => {
                     columns.insert(i, text.trim().into());
@@ -427,7 +536,7 @@ fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
     if c.label.is_none()
         && matches!(
             a,
-            AddColumn | RemoveColumn | LabelColor | ColumnLeft | ColumnRight
+            AddColumn | RemoveColumn | LabelColor | ColumnLeft | ColumnRight | ColumnLabel | Rename
         )
     {
         s.shared.message = Some(Message::info("Unsorted is not a column"));
@@ -459,7 +568,7 @@ fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
                 }],
             )
         }
-        ColumnLeft | ColumnRight | AddColumn | RemoveColumn | LabelColor => {
+        ColumnLeft | ColumnRight | AddColumn | RemoveColumn | LabelColor | ColumnLabel | Rename => {
             let label = c.label.clone()?;
             let mut names = s.shared.config.board.columns.clone();
             let pos = names.iter().position(|x| x == &label)?;
@@ -470,6 +579,42 @@ fn act(s: &mut State, a: Action) -> Option<Vec<Effect>> {
                         columns: names,
                         expect,
                     })]);
+                }
+                ColumnLabel => {
+                    let mut choices: Vec<String> = s
+                        .shared
+                        .config
+                        .labels
+                        .keys()
+                        .cloned()
+                        .chain(s.shared.index.labels().into_iter().map(|l| l.name))
+                        .filter(|l| !names.contains(l))
+                        .collect();
+                    choices.sort();
+                    choices.dedup();
+                    let mut options = choices.clone();
+                    options.push(if s.shared.theme.ascii {
+                        "a new label...".into()
+                    } else {
+                        "a new label…".into()
+                    });
+                    s.prompt = Some(Prompt::choice(
+                        VIEW,
+                        "relabel",
+                        &format!("column {label} is the label"),
+                        options,
+                        0,
+                    ));
+                    s.board.pending = Some(Pending::Relabel(names, pos, expect, choices));
+                }
+                Rename => {
+                    s.prompt = Some(Prompt::line(
+                        VIEW,
+                        "rename",
+                        &format!("new name for the label {label}"),
+                        &label,
+                    ));
+                    s.board.pending = Some(Pending::RenameTo(label, config));
                 }
                 AddColumn => {
                     s.board.pending = Some(Pending::Add(names, pos + 1, expect));
