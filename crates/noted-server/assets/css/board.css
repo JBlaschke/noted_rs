@@ -49,6 +49,7 @@
   .column-menu { position:sticky; inset-block-start:0; z-index:3; margin-block-start:calc(-1 * var(--head-h)); pointer-events:none; }
   .column-menu .pop > summary { display:flex; align-items:center; justify-content:center; height:var(--head-h); width:var(--control-h); margin-inline-start:auto; padding:0; list-style:none; pointer-events:auto; }
   .column-menu .pop > summary::-webkit-details-marker { display:none; }
+  .column-menu .pop > summary:hover, .column-menu .pop[open] > summary { background:transparent; }
   .column-menu .pop-panel { position:static; width:auto; min-width:0; max-width:none; max-height:none; overflow:visible; margin-block:0 var(--s2); padding:var(--s3); background:var(--card); border:1px solid var(--line); border-radius:var(--radius); box-shadow:none; pointer-events:auto; }
   .column-menu .pop-panel > * + * { margin-block-start:var(--s3); }
   .menu-title { margin-block:0 var(--s2); font-weight:600; }
