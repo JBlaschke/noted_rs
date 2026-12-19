@@ -2098,3 +2098,309 @@ async fn resource_delete_removes_one_resource_and_leaves_the_blob() {
     // The same post again finds no such resource.
     b.submit(&delete, 409).await;
 }
+
+/// A file that is in the store and attached to `id` as the last resource.
+fn attach_stored(
+    b: &Browser,
+    id: &str,
+    name: &str,
+    data: &[u8],
+    title: Option<&str>,
+) -> (String, noted_core::Hash) {
+    use std::io::Write;
+    let mut writer = b.store.blob_writer().unwrap();
+    writer.write_all(data).unwrap();
+    let head = &data[..data.len().min(limits::FILE_HEAD_BYTES)];
+    let stored = ops::seal_file(&b.store, writer, name, head).unwrap();
+    let item: ItemId = id.parse().unwrap();
+    let (_, hash) = ops::load_item(&b.store, &item).unwrap();
+    let (rid, _) = ops::attach_file(
+        &b.store,
+        &item,
+        &stored,
+        title.map(str::to_owned),
+        noted_core::Expect::Hash(hash),
+        "fixture",
+    )
+    .unwrap();
+    (rid, stored.blob)
+}
+
+fn blob_files(hash: &noted_core::Hash) -> (std::path::PathBuf, std::path::PathBuf) {
+    let meta = noted_core::DocPath::blob_meta(hash).to_string();
+    let bytes = meta.trim_end_matches(".json").to_owned();
+    (bytes.into(), meta.into())
+}
+
+fn file_card<'a>(page: &'a dom_query::Document, rid: &str) -> dom_query::Selection<'a> {
+    let card = page.select(&format!("li.resource#resource-{rid}"));
+    assert_eq!(card.length(), 1);
+    card
+}
+
+fn action_labels(card: &dom_query::Selection<'_>) -> Vec<String> {
+    card.select("[data-resource-actions]")
+        .children()
+        .iter()
+        .map(|c| {
+            if c.is("details") {
+                c.select("summary").text().trim().to_owned()
+            } else {
+                c.text().trim().to_owned()
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_file_card_has_its_kind_type_size_and_the_buttons_of_a_file() {
+    let b = Browser::new("store-basic", false).await;
+    let pdf = b"%PDF-1.7\n1 0 obj\n<< >>\nendobj\n%%EOF\n".to_vec();
+    let (pdf_rid, pdf_hash) = attach_stored(&b, BASIC_TODO, "Plan 2026.pdf", &pdf, None);
+    let (doc_rid, doc_hash) = attach_stored(
+        &b,
+        BASIC_TODO,
+        "minutes.docx",
+        &[b"PK\x03\x04".as_slice(), &[0u8; 2400]].concat(),
+        Some("Minutes of May"),
+    );
+    let page = b.get(&format!("/items/{BASIC_TODO}")).await;
+
+    assert_eq!(page.select("li.resource[data-file]").length(), 2);
+    assert_eq!(page.select("li.resource:not([data-file])").length(), 2);
+    assert_eq!(page.select("form[data-upload]").length(), 1);
+    assert!(
+        !page
+            .select("li.resource:not([data-file]) [data-upload]")
+            .exists()
+    );
+
+    let card = page.select(&format!("li.resource[data-file=\"{pdf_hash}\"]"));
+    assert_eq!(card.length(), 1);
+    assert_eq!(
+        card.attr("id").as_deref(),
+        Some(format!("resource-{pdf_rid}").as_str())
+    );
+    assert_eq!(card.select(".resource-kind").text().trim(), "File");
+    assert_eq!(card.select(".resource-name").text().trim(), "Plan 2026.pdf");
+    assert_eq!(
+        card.select(".resource-meta").text().trim(),
+        format!("PDF · {} bytes", pdf.len())
+    );
+    assert_eq!(
+        action_labels(&card),
+        ["Open", "Download", "Note", "Edit", "Delete"]
+    );
+    let open = card.select(&format!("a[href=\"/blobs/{pdf_hash}\"]:not([download])"));
+    assert_eq!(open.text().trim(), "Open");
+    assert_eq!(open.attr("target").as_deref(), Some("_blank"));
+    assert!(open.attr("rel").unwrap().contains("noopener"));
+    let download = card.select(&format!("a[href=\"/blobs/{pdf_hash}\"][download]"));
+    assert_eq!(download.text().trim(), "Download");
+    assert!(
+        !card
+            .select("a[href^=\"http\"], form[action$='/archive']")
+            .exists()
+    );
+    assert!(
+        card.select(&format!("a[href$='/resources/{pdf_rid}/note']"))
+            .exists()
+    );
+
+    let edit = card.select(&format!("form[action$='/resources/{pdf_rid}']"));
+    let names: Vec<String> = edit
+        .select("input[name]")
+        .iter()
+        .map(|i| i.attr("name").unwrap().to_string())
+        .filter(|name| !name.starts_with("revision-"))
+        .collect();
+    assert_eq!(
+        names,
+        ["csrf", "hash", "title"],
+        "a file's Edit holds the title only"
+    );
+    assert!(!edit.select("input[name=url]").exists());
+    assert_eq!(edit.select("a[data-cancel]").length(), 1);
+    let delete = card.select(&format!("form[action$='/resources/{pdf_rid}/delete']"));
+    assert!(
+        delete
+            .text()
+            .contains("Remove this file? The file stays in the store.")
+    );
+    assert!(!delete.text().contains("Remove this link?"));
+    assert!(card.select("details[data-pop]").length() == 2);
+
+    let card = page.select(&format!("li.resource[data-file=\"{doc_hash}\"]"));
+    assert_eq!(
+        card.attr("id").as_deref(),
+        Some(format!("resource-{doc_rid}").as_str())
+    );
+    assert_eq!(
+        card.select(".resource-name").text().trim(),
+        "Minutes of May"
+    );
+    assert_eq!(
+        card.select(".resource-meta").text().trim(),
+        "Document · 2.4 kB"
+    );
+}
+
+#[tokio::test]
+async fn a_file_card_promises_only_the_bytes_that_are_there() {
+    let b = Browser::new("store-basic", false).await;
+    let data = b"Plain words that are not here for long\n".to_vec();
+    let (rid, hash) = attach_stored(&b, BASIC_TODO, "words.txt", &data, None);
+    let (bytes, description) = blob_files(&hash);
+    let dir = b.store.dir().to_path_buf();
+    let path = format!("/items/{BASIC_TODO}");
+
+    let page = b.get(&path).await;
+    assert_eq!(
+        action_labels(&file_card(&page, &rid)),
+        ["Open", "Download", "Note", "Edit", "Delete"]
+    );
+    assert!(
+        !file_card(&page, &rid)
+            .select(".resource-meta")
+            .text()
+            .contains("not here yet")
+    );
+
+    std::fs::remove_file(dir.join(&bytes)).unwrap();
+    let page = b.get(&path).await;
+    let one = file_card(&page, &rid);
+    assert_eq!(
+        one.select(".resource-meta").text().trim(),
+        format!("Text · {} bytes · not here yet", data.len())
+    );
+    assert_eq!(action_labels(&one), ["Note", "Edit", "Delete"]);
+    assert!(!one.select("a[href^='/blobs/']").exists());
+    assert_eq!(
+        one.select("[data-file]").length() + usize::from(one.is("[data-file]")),
+        1
+    );
+
+    std::fs::remove_file(dir.join(&description)).unwrap();
+    let page = b.get(&path).await;
+    let one = file_card(&page, &rid);
+    assert_eq!(one.select(".resource-meta").text().trim(), "not here yet");
+    assert_eq!(one.select(".resource-name").text().trim(), "words.txt");
+    assert_eq!(action_labels(&one), ["Note", "Edit", "Delete"]);
+    assert!(!one.select("a[href^='/blobs/']").exists());
+}
+
+#[tokio::test]
+async fn a_file_card_escapes_the_title_and_the_name() {
+    let b = Browser::new("store-basic", false).await;
+    let (rid, _) = attach_stored(
+        &b,
+        BASIC_TODO,
+        "<b>bold</b>\"><img src=x onerror=alert(1)>.txt",
+        b"bytes\n",
+        None,
+    );
+    let (titled, _) = attach_stored(
+        &b,
+        BASIC_TODO,
+        "other.txt",
+        b"other bytes\n",
+        Some("<script>alert(2)</script>"),
+    );
+    let page = b.get(&format!("/items/{BASIC_TODO}")).await;
+    let html = page.html().to_string();
+    assert!(
+        !html.contains("<img src=x") && !html.contains("<script>alert"),
+        "{html}"
+    );
+    for id in [&rid, &titled] {
+        let card = page.select(&format!("li.resource#resource-{id}"));
+        assert!(
+            !card
+                .select(".resource-head b, .resource-head img, .resource-head script")
+                .exists()
+        );
+        assert!(!card.select("[onerror]").exists());
+    }
+    assert!(
+        page.select(&format!("#resource-{titled} .resource-name"))
+            .text()
+            .contains("<script>alert(2)</script>")
+    );
+}
+
+#[tokio::test]
+async fn a_file_is_renamed_and_removed_through_the_edit_and_delete_forms_and_its_blob_stays() {
+    let b = Browser::new("store-basic", false).await;
+    let data = b"%PDF-1.4\nfake pdf\n".to_vec();
+    let (rid, hash) = attach_stored(&b, BASIC_TODO, "report.pdf", &data, None);
+    let path = format!("/items/{BASIC_TODO}");
+    let (bytes, description) = blob_files(&hash);
+    let dir = b.store.dir().to_path_buf();
+
+    let page = b.get(&path).await;
+    let mut edit = Form::read(
+        &page,
+        &format!("form[action$='/resources/{rid}'] button:not([name])"),
+    );
+    assert!(!edit.values.contains_key("url"));
+    edit.set("title", "Quarterly report");
+    let before = state_of(&b);
+    let done = b.submit(&edit, 303).await;
+    assert_eq!(
+        done.headers()[header::LOCATION],
+        format!("{path}#resource-{rid}").as_str()
+    );
+    assert_eq!(
+        changed_paths(&before.0, &state_of(&b).0),
+        item_paths(BASIC_TODO)
+    );
+    let r = resource_of(&b, BASIC_TODO, &rid);
+    assert_eq!(r.title.as_deref(), Some("Quarterly report"));
+    assert_eq!(r.file, Some(hash));
+    assert_eq!(r.url, "");
+
+    // A file keeps a title: a blank one is refused, the typed text comes back and nothing is written.
+    let page = b.get(&path).await;
+    let mut blank = Form::read(
+        &page,
+        &format!("form[action$='/resources/{rid}'] button:not([name])"),
+    );
+    blank.set("title", "  ");
+    let before = state_of(&b);
+    let refused = document(b.submit(&blank, 422).await).await;
+    assert_eq!(state_of(&b), before);
+    let form = refused.select(&format!("form[action$='/resources/{rid}'][data-unsaved]"));
+    assert_eq!(form.length(), 1);
+    assert!(
+        form.select("[role=alert]")
+            .text()
+            .contains("a file needs a title")
+    );
+    assert_eq!(
+        form.select("input[name=title]").attr("value").as_deref(),
+        Some("  ")
+    );
+    assert!(refused.select("details.pop[open]").exists());
+    let page = b.get(&path).await;
+
+    let delete = Form::read(
+        &page,
+        &format!("form[action$='/resources/{rid}/delete'] button"),
+    );
+    let before = state_of(&b);
+    let done = b.submit(&delete, 303).await;
+    assert_eq!(
+        done.headers()[header::LOCATION],
+        format!("{path}#resources").as_str()
+    );
+    assert_eq!(
+        changed_paths(&before.0, &state_of(&b).0),
+        item_paths(BASIC_TODO)
+    );
+    let (item, _) = ops::load_item(&b.store, &BASIC_TODO.parse().unwrap()).unwrap();
+    assert!(item.resource(&rid).is_none());
+    assert_eq!(std::fs::read(dir.join(bytes)).unwrap(), data);
+    assert!(dir.join(description).exists());
+    assert!(b.store.has_blob(&hash));
+    b.submit(&delete, 409).await;
+}
