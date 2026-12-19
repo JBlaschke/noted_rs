@@ -1457,9 +1457,9 @@ async fn every_signed_in_page_has_the_header_and_the_bars() {
     // `GET /items` is an adapter that redirects to `/tree` until WP-138; the page it shows marks Items.
     for (path, section) in [
         ("/board", "/board"),
-        ("/tree", "/items"),
-        ("/todos", "/items"),
-        ("/search", "/items"),
+        ("/items", "/items"),
+        ("/items?kind=todo&state=open&sort=due", "/items"),
+        ("/items?sort=best", "/items"),
         ("/workflows", "/workflows"),
         ("/labels", "/labels"),
         ("/items/new", "/items/new"),

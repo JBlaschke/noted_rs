@@ -120,7 +120,7 @@ async fn native_metadata_form_keeps_body_bytes_and_accepts_literal_replacement()
 #[tokio::test]
 async fn deleted_item_retains_the_open_edit_without_writing() {
     let b = Browser::new("store-basic", false).await;
-    let tree = b.get("/tree").await;
+    let tree = b.get("/items").await;
     let todo = tree
         .select(".tree-browser a")
         .iter()
@@ -180,7 +180,7 @@ async fn fifty_redirects_and_searches_observe_every_creation() {
         let path = b.create(&title, "").await;
         assert_eq!(b.get(&path).await.select("main h1").text().as_ref(), title);
         // Search consumes AppState's index, whereas the v1 item handler loads the file.
-        let search = b.get(&format!("/search?q=Creation+round+{round}")).await;
+        let search = b.get(&format!("/items?q=Creation+round+{round}&sort=best")).await;
         assert!(search.select(&format!("ol a[href='{path}']")).exists());
     }
 }

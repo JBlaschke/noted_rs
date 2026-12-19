@@ -111,7 +111,7 @@ async fn immediate_restart_with_abandoned_login_and_pending_store_write() {
         drop(lock);
         stop.await.unwrap().unwrap();
         server = start(cfg.clone()).await.unwrap();
-        let mut signed_in = request(server.local_addr(), &format!("GET /tree HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n")).await;
+        let mut signed_in = request(server.local_addr(), &format!("GET /items HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n")).await;
         line.clear();
         signed_in.read_line(&mut line).await.unwrap();
         assert!(line.starts_with("HTTP/1.1 200"));
