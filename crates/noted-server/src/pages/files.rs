@@ -112,11 +112,18 @@ impl Refusal {
     }
 }
 
-/// What came of reading the file part.
+/// What came of the request when it did not end in a refusal that the handler draws.
 enum Received {
     Stored(StoredFile),
     Refused(Refusal),
     Reply(Response),
+}
+
+/// A file that has arrived whole into a temporary file; nothing is written under its name yet.
+struct Read {
+    upload: Upload,
+    name: String,
+    head: Vec<u8>,
 }
 
 struct UploadFile {
@@ -183,13 +190,13 @@ async fn read_file<D: Future<Output = ()>>(
     state: &AppState,
     mut file: FilePart<'_>,
     mut deadline: Pin<&mut D>,
-) -> Result<Received, PageError> {
+) -> Result<Result<Read, Received>, PageError> {
     let name = match file.file_name.as_deref() {
         Some(name) if !name.trim().is_empty() => name.to_owned(),
-        _ => return Ok(Received::Refused(Refusal::NoFile)),
+        _ => return Ok(Err(Received::Refused(Refusal::NoFile))),
     };
     let Ok(slot) = state.upload_slot() else {
-        return Ok(Received::Refused(Refusal::Busy));
+        return Ok(Err(Received::Refused(Refusal::Busy)));
     };
     let mut slot = Some(slot);
     let mut upload: Option<Upload> = None;
@@ -198,9 +205,9 @@ async fn read_file<D: Future<Output = ()>>(
         let chunk = tokio::select! {
             biased;
             () = deadline.as_mut() => {
-                return Ok(Received::Reply(
+                return Ok(Err(Received::Reply(
                     (StatusCode::REQUEST_TIMEOUT, "the upload took too long").into_response(),
-                ));
+                )));
             }
             chunk = file.chunk() => chunk,
         };
@@ -209,9 +216,9 @@ async fn read_file<D: Future<Output = ()>>(
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
             Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                return Ok(Received::Refused(Refusal::TooLarge));
+                return Ok(Err(Received::Refused(Refusal::TooLarge)));
             }
-            Err(error) => return Ok(Received::Reply(error.into_response())),
+            Err(error) => return Ok(Err(Received::Reply(error.into_response()))),
         };
         head.extend_from_slice(&chunk[..chunk.len().min(limits::FILE_HEAD_BYTES - head.len())]);
         let current = match upload.take() {
@@ -234,23 +241,20 @@ async fn read_file<D: Future<Output = ()>>(
         };
         match state.blocking(move |_, _| current.append(&chunk)).await {
             Ok(current) => upload = Some(current),
-            Err(error) => return store_failure(error).map(Received::Refused),
+            Err(error) => {
+                return store_failure(error).map(|refusal| Err(Received::Refused(refusal)));
+            }
         }
     }
     let Some(upload) = upload else {
-        return Ok(Received::Refused(Refusal::NoFile));
+        return Ok(Err(Received::Refused(Refusal::NoFile)));
     };
-    match state
-        .blocking(move |store, _| upload.seal(store, &name, &head))
-        .await
-    {
-        Ok(stored) => Ok(Received::Stored(stored)),
-        Err(OpError::Store(error)) => store_failure(error).map(Received::Refused),
-        Err(error) => Ok(Received::Refused(Refusal::Other(error.to_string()))),
-    }
+    Ok(Ok(Read { upload, name, head }))
 }
 
-/// Reads the whole request: the fields, then the file, and finally that the body is complete.
+/// Reads the whole request: the fields, then the file, then that the body is complete, and only
+/// then names the file in the store; a body that is cut short leaves nothing but a removed
+/// temporary file.
 async fn receive<D: Future<Output = ()>>(
     state: &AppState,
     form: &mut CsrfMultipart,
@@ -267,18 +271,36 @@ async fn receive<D: Future<Output = ()>>(
             part = form.next_part() => part,
         };
         match part {
-            Err(reply) => break Received::Reply(reply),
+            Err(reply) => break Err(Received::Reply(reply)),
             Ok(Part::Field) => continue,
-            Ok(Part::End) => break Received::Refused(Refusal::NoFile),
+            Ok(Part::End) => break Err(Received::Refused(Refusal::NoFile)),
             Ok(Part::File(file)) => break read_file(state, file, deadline.as_mut()).await?,
         }
     };
-    if let Received::Stored(_) = received
-        && let Err(reply) = form.finish().await
-    {
+    let Read { upload, name, head } = match received {
+        Ok(read) => read,
+        Err(received) => return Ok(received),
+    };
+    let complete = tokio::select! {
+        biased;
+        () = deadline.as_mut() => {
+            return Ok(Received::Reply(
+                (StatusCode::REQUEST_TIMEOUT, "the upload took too long").into_response(),
+            ));
+        }
+        complete = form.finish() => complete,
+    };
+    if let Err(reply) = complete {
         return Ok(Received::Reply(reply));
     }
-    Ok(received)
+    match state
+        .blocking(move |store, _| upload.seal(store, &name, &head))
+        .await
+    {
+        Ok(stored) => Ok(Received::Stored(stored)),
+        Err(OpError::Store(error)) => store_failure(error).map(Received::Refused),
+        Err(error) => Ok(Received::Refused(Refusal::Other(error.to_string()))),
+    }
 }
 
 /// `POST /items/{id}/files`: stores the uploaded file and attaches it to the item (D45).

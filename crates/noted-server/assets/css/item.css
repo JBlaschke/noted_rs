@@ -44,6 +44,8 @@
 .resource-actions form { margin: 0; }
 .resources .markdown { margin-block: .75rem; }
 .resource-meta { color: var(--muted); margin: .2rem 0 .5rem; }
+.resource-add { display: flex; flex-wrap: wrap; gap: var(--s2); }
+[data-upload] input[type=file] { max-width: 100%; }
 
 @media (min-width: 900px) {
   .resource-head { justify-content: start; align-items: baseline; gap: 0; }
