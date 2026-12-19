@@ -266,8 +266,33 @@
     redraw(0);
   }
 
+  // The drawn size of a picture, in the units of its lines, whether or not it is shrunk.
+  function sizeOf(svg) {
+    const box = svg.viewBox?.baseVal;
+    return [Number(svg.getAttribute('width')) || box?.width || 0, Number(svg.getAttribute('height')) || box?.height || 0];
+  }
+
+  // A picture wider than its column loses its width, so that the page's style shrinks it to the
+  // column (a rule cannot name the camel-cased viewBox, only an absent width).
+  function fit() {
+    const svg = drawing.querySelector('[data-dag]');
+    if (!svg) return;
+    const [width, height] = sizeOf(svg);
+    if (!(width > 0)) return;
+    if (drawing.clientWidth > 0 && width > drawing.clientWidth) {
+      svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+      svg.removeAttribute('width');
+      svg.removeAttribute('height');
+    } else {
+      svg.removeAttribute('viewBox');
+      svg.setAttribute('width', String(width));
+      svg.setAttribute('height', String(height));
+    }
+  }
+
   // The nodes and lines of a fresh picture can be reached, chosen and dropped.
   function decorate() {
+    fit();
     for (const node of drawing.querySelectorAll('[data-dag-node]')) {
       node.setAttribute('tabindex', '0');
       node.setAttribute('role', 'button');
@@ -335,14 +360,17 @@
     if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < LEAST_DRAG) return;
     drag.moved = true;
     const area = drag.svg.getBoundingClientRect();
+    // Pixels on the screen to units of the picture, which may be drawn smaller than it is.
+    const unit = area.width > 0 ? sizeOf(drag.svg)[0] / area.width || 1 : 1;
+    const put = (name, from, to) => drag.line.setAttribute(name, String((from - to) * unit));
     if (!drag.line) {
       drag.line = document.createElementNS(drag.svg.namespaceURI, 'line');
-      drag.line.setAttribute('x1', String(drag.at.x - area.left));
-      drag.line.setAttribute('y1', String(drag.at.y - area.top));
       drag.svg.append(drag.line);
+      put('x1', drag.at.x, area.left);
+      put('y1', drag.at.y, area.top);
     }
-    drag.line.setAttribute('x2', String(event.clientX - area.left));
-    drag.line.setAttribute('y2', String(event.clientY - area.top));
+    put('x2', event.clientX, area.left);
+    put('y2', event.clientY, area.top);
   }
 
   function dragKey(event) {
@@ -425,6 +453,7 @@
     redraw(300);
   });
 
+  window.addEventListener('resize', fit);
   addButton?.addEventListener('click', () => addStage([]));
   dropButton?.addEventListener('click', dropEdge);
 

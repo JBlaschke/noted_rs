@@ -14,8 +14,9 @@
   .workflow-graph-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); }
   .workflow-graph-head .button-row { margin-block: 0; }
   .workflow-hint { max-width: 62ch; }
-  .workflow-drawing { flex: 1 1 auto; min-height: 8rem; min-width: 0; overflow: auto; }
-  .workflow-drawing svg { display: block; }
+  .workflow-drawing { flex: 1 1 auto; min-height: 8rem; min-width: 0; overflow: auto; padding-inline-end: var(--s2); }
+  .workflow-drawing svg { display: block; overflow: visible; }
+  .workflow-drawing svg:not([width]) { min-width: 36rem; height: auto; }
   .workflow-cycle { margin: var(--s2) 0 0; color: var(--bad); }
 
   .stage-list { display: grid; gap: var(--s3); margin: 0; padding: 0; list-style: none; }
@@ -28,7 +29,7 @@
   .stage-buttons[hidden] { display: none; }
   .stage-buttons button { min-width: var(--control-h); padding-inline: var(--s2); }
   .stage-name input { width: 100%; }
-  .stage-needs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); padding: 0; border: 0; }
+  .workflow-editor .stage-needs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); padding: 0; border: 0; }
   .stage-needs legend { margin-block-end: var(--s1); padding: 0; }
   .stage-needs > span { color: var(--muted); font-size: 13px; }
   .stage-needs label { padding: 2px var(--s3) 2px var(--s2); border: 1px solid var(--line); border-radius: 999px;
@@ -39,13 +40,14 @@
   .stage-description > summary .page-muted { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .stage-card .editor-field:has([data-editor-preview]:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
 
-  .dag-port { fill: var(--card); stroke: var(--accent); stroke-width: 2; cursor: crosshair; touch-action: none; }
+  .dag-port { r: 7px; fill: var(--card); stroke: var(--accent); stroke-width: 2; cursor: crosshair; touch-action: none; }
   .dag-port:hover { fill: var(--accent); }
   [data-dag-node] { cursor: pointer; }
   [data-dag-node] text { user-select: none; }
   [data-dag-node]:focus { outline: none; }
   [data-dag-node]:focus-visible rect, [data-dag-node][aria-current=true] rect { stroke: var(--accent); stroke-width: 3; }
   [data-dag-edge] { cursor: pointer; }
+  [data-dag-edge]:focus { outline: none; }
   [data-dag-edge][aria-current=true] { stroke: var(--accent); stroke-width: 3; }
   [data-dag] > line { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 4; pointer-events: none; }
 }
