@@ -230,8 +230,15 @@ fn palette_entries(state: &State) -> Vec<String> {
 fn other_view_palettes_keep_their_executable_entries() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let root = state.shared.index.roots()[0];
-    for msg in [Msg::Go(ViewId::Items), Msg::OpenItem(root)] {
-        drive(&mut state, &store, [msg]);
+    // The filter line is the view whose text field takes every printable character (it was
+    // Search's before the Items view): only its keys with a name are executable there.
+    for msgs in [
+        vec![Msg::Go(ViewId::Items)],
+        vec![Msg::OpenItem(root)],
+        vec![Msg::Go(ViewId::Items), ch('/')],
+    ] {
+        drive(&mut state, &store, msgs);
+        let typing = noted_tui::views::items::typing(&state);
         let available = noted_tui::app::available(&state);
         let ordered: Vec<_> = noted_tui::keymap::bindings_for(state.view)
             .into_iter()
@@ -241,14 +248,21 @@ fn other_view_palettes_keep_their_executable_entries() {
         let expected: Vec<_> = available.iter().map(|b| b.help).collect();
         let options = palette_entries(&state);
         assert_eq!(options, expected, "{:?}", state.view);
-        let (offered, absent) = match state.view {
-            ViewId::Items => ("rename", "cancel or reopen the todo"),
-            ViewId::Item => ("edit labels", "change the sort order"),
+        let (offered, absent) = match (state.view, typing) {
+            (ViewId::Items, false) => ("rename", "cancel or reopen the todo"),
+            (ViewId::Item, _) => ("edit labels", "change the sort order"),
+            (ViewId::Items, true) => ("help", "open"),
             _ => unreachable!(),
         };
         assert!(options.iter().any(|entry| entry == offered), "{offered}");
         for disabled in [absent, "commands", "sync now"] {
             assert!(!options.iter().any(|entry| entry == disabled), "{disabled}");
+        }
+        if typing {
+            // The line owns `q` as text and `Esc` as `done`: neither is a command there.
+            for disabled in ["quit", "back"] {
+                assert!(!options.iter().any(|entry| entry == disabled), "{disabled}");
+            }
         }
     }
 }
@@ -257,17 +271,23 @@ fn other_view_palettes_keep_their_executable_entries() {
 fn other_view_hint_rows_are_unchanged() {
     let (mut state, store, _dir) = common::fixture("store-basic");
     let root = state.shared.index.roots()[0];
-    for (msg, expected) in [
+    for (msgs, expected) in [
         (
-            Msg::Go(ViewId::Items),
+            vec![Msg::Go(ViewId::Items)],
             " a add · t todo · T child todo · e edit · : commands · ? help",
         ),
         (
-            Msg::OpenItem(root),
+            vec![Msg::OpenItem(root)],
             " e edit · tab region · esc back · : commands · ? help",
         ),
+        (
+            // Search's row was `esc back · Ctrl-P commands · F1 help`: the filter line's is
+            // the same with `esc` meaning `done` and `enter` applying the filter.
+            vec![Msg::Go(ViewId::Items), ch('/')],
+            " enter apply · esc done · Ctrl-P commands · F1 help",
+        ),
     ] {
-        drive(&mut state, &store, [msg]);
+        drive(&mut state, &store, msgs);
         assert_eq!(
             render_to_string(&state, 100, 30).lines().nth_back(1),
             Some(expected)

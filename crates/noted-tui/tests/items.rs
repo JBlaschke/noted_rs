@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use noted_core::{ItemFilter, ItemSort, ItemState, Kind, Preset, Store, TodoFilter, TodoView};
 use noted_tui::{
     Effect, Msg, State, ViewId,
-    app::{drive, render_styled, render_to_string, update},
+    app::{SizeClass, drive, render_styled, render_to_string, size_class, update},
     keymap::{Action, BINDINGS, Scope, available, press},
     views::items::Focus,
 };
@@ -99,7 +99,7 @@ fn observed(state: &State) -> String {
         .collect();
     open.sort();
     format!(
-        "{:?} {:?} {:?} {:?} {} {open:?} prompt:{} view:{:?} back:{} {:?}",
+        "{:?} {:?} {:?} {:?} {} {open:?} prompt:{} view:{:?} back:{} {:?} quit:{}",
         state.items.filter(),
         state.items.line(),
         state.items.focus(),
@@ -109,6 +109,7 @@ fn observed(state: &State) -> String {
         state.view,
         state.back.len(),
         state.shared.message.is_some(),
+        state.quit,
     )
 }
 
@@ -497,97 +498,269 @@ fn the_keys_of_the_tree_still_mean_what_they_meant() {
     );
 }
 
+/// The key that moves the other way along the same track.
+fn opposite(action: Action) -> &'static str {
+    match action {
+        Action::Down => "Up",
+        Action::Up => "Down",
+        Action::PageDown => "PgUp",
+        Action::PageUp => "PgDn",
+        Action::Last => "Home",
+        Action::First => "End",
+        _ => unreachable!("{action:?} is not a movement"),
+    }
+}
+
+fn is_movement(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Up
+            | Action::Down
+            | Action::First
+            | Action::Last
+            | Action::PageUp
+            | Action::PageDown
+    )
+}
+
+/// Whether the frame draws the preview (§9: wide always, compact from 70 columns with a row).
+fn preview_drawn(state: &State) -> bool {
+    let (width, height) = state.shared.size;
+    size_class((width, height)) != SizeClass::Compact
+        || (width >= 70 && state.items.selected().is_some())
+}
+
+/// One scenario of `offers_is_exactly_what_a_key_does`: a script at a size, then maybe a resize.
+struct Scene {
+    script: &'static str,
+    size: (u16, u16),
+    then: Option<(u16, u16)>,
+}
+
+impl Scene {
+    fn build(&self) -> (State, Store, tempfile::TempDir) {
+        let (mut state, store, dir) = fixture("store-v12", self.size.0, self.size.1);
+        keys(&mut state, &store, self.script);
+        if let Some((width, height)) = self.then {
+            resize(&mut state, &store, width, height);
+        }
+        (state, store, dir)
+    }
+}
+
+/// What the command section offers: the binding and the key it would press. The palette itself
+/// is not in the section (`app::available`).
+fn offered(state: &State) -> Vec<(Action, &'static str, &'static str)> {
+    available(state)
+        .into_iter()
+        .filter(|(binding, _)| binding.action != Action::Palette)
+        .map(|(binding, key)| (binding.action, binding.keys, key))
+        .collect()
+}
+
 #[test]
 fn offers_is_exactly_what_a_key_does() {
-    let scenarios: [(&str, &str, u16, u16); 12] = [
-        ("tree, on a collapsed branch", "", 160, 45),
-        ("tree, on a stage-carrying todo", "lj", 160, 45),
-        ("due sort, on a todo", "2", 160, 45),
-        ("title sort, on a note", "zzzG", 160, 45),
-        ("blocked todos", "2]]", 160, 45),
-        ("filter line", "/", 160, 45),
-        ("filter line with text", "/slurm", 160, 45),
-        ("the preview", "\t", 160, 45),
-        ("no match", "/zzzzzz\n", 160, 45),
-        ("compact, tree", "l", 80, 24),
-        ("compact, preview-less", "2", 65, 24),
-        ("compact, filter line", "/", 80, 24),
+    let scenes = [
+        ("tree, on a collapsed branch", "", (160, 45), None, false),
+        (
+            "tree, on a stage-carrying todo",
+            "lj",
+            (160, 45),
+            None,
+            false,
+        ),
+        ("due sort, on a todo", "2", (160, 45), None, false),
+        ("title sort, on a note", "zzzG", (160, 45), None, false),
+        ("blocked todos, one row", "2]]", (160, 45), None, true),
+        ("filter line", "/", (160, 45), None, false),
+        ("filter line, one match", "/slurm", (160, 45), None, true),
+        (
+            "filter line on the last row",
+            "/\x1b2G/",
+            (160, 45),
+            None,
+            false,
+        ),
+        ("the preview", "\t", (160, 45), None, false),
+        ("the preview of a todo", "2\t", (120, 40), None, false),
+        ("no match", "/zzzzzz\n", (160, 45), None, false),
+        ("compact, tree", "l", (80, 24), None, false),
+        ("compact, preview-less", "2", (65, 24), None, false),
+        ("compact, filter line", "/", (80, 24), None, false),
+        ("compact, the preview", "2\t", (80, 24), None, false),
+        (
+            "wide to compact, preview was focused",
+            "2\t",
+            (160, 45),
+            Some((60, 24)),
+            false,
+        ),
+        (
+            "wide to compact, line was focused",
+            "/sl",
+            (160, 45),
+            Some((60, 24)),
+            false,
+        ),
+        (
+            "compact to wide, line",
+            "/",
+            (80, 24),
+            Some((160, 45)),
+            false,
+        ),
+        ("list, with a history", "3/\x1b", (160, 45), None, false),
+        (
+            "list, with a filter to clear",
+            "/hpc\n",
+            (160, 45),
+            None,
+            false,
+        ),
     ];
     let mut tried = 0;
-    for (name, script, width, height) in scenarios {
-        let (mut state, store, _dir) = fixture("store-v12", width, height);
-        keys(&mut state, &store, script);
+    let mut problems: Vec<String> = vec![];
+    macro_rules! check {
+        ($ok:expr, $($arg:tt)*) => {
+            if !$ok {
+                problems.push(format!($($arg)*));
+            }
+        };
+    }
+    for (name, script, size, then, one_row) in scenes {
+        let scene = Scene { script, size, then };
+        let (state, ..) = scene.build();
         assert_eq!(state.view, ViewId::Items, "{name}");
-        let offered: Vec<_> = available(&state)
-            .iter()
-            .map(|(b, _)| (b.action, b.keys))
-            .collect();
+        let typing = state.items.focus() == Focus::Filter;
+        let shown = offered(&state);
         for binding in BINDINGS {
-            let Scope::Views(views) = binding.scope else {
-                continue;
+            let in_items = match binding.scope {
+                Scope::Views(views) => views.contains(&ViewId::Items),
+                Scope::Global => true,
             };
-            if !views.contains(&ViewId::Items) {
+            if !in_items {
                 continue;
             }
+            let listed = shown
+                .iter()
+                .any(|(action, keys, _)| (*action, *keys) == (binding.action, binding.keys));
             for key in binding.keys.split(' ') {
-                // The command section and Help read the same list: a binding is in it
-                // exactly when the view offers it, minus the keys a line takes as text.
                 let Some(event) = press(key) else { continue };
-                let (mut fresh, fresh_store, _d) = fixture("store-v12", width, height);
-                keys(&mut fresh, &fresh_store, script);
-                let typing = fresh.items.focus() == Focus::Filter;
+                let named = key.len() > 1 && key != "Space";
+                if binding.action == Action::Palette {
+                    // The section does not list itself; `Ctrl-P` is tried by the palette tests.
+                    continue;
+                }
+                if typing && !named {
+                    // The line takes every printable character as text.
+                    check!(
+                        !shown.iter().any(|(_, _, shown_key)| *shown_key == key),
+                        "{name}: {key} is text in the line but the section offers it"
+                    );
+                    continue;
+                }
+                let (mut fresh, ..) = scene.build();
                 let before = observed(&fresh);
                 let effects = effects_of(&mut fresh, event);
                 let changed = observed(&fresh) != before || !effects.is_empty();
-                let acts_on_a_line = matches!(
-                    binding.action,
-                    Action::Down
-                        | Action::Up
-                        | Action::PageDown
-                        | Action::PageUp
-                        | Action::NextTab
-                        | Action::PrevTab
-                        | Action::ViewHelp
-                );
-                let listed = offered.contains(&(binding.action, binding.keys));
-                if typing && matches!(key, "Enter" | "Esc") {
-                    // The line's own keys: the hint row of the command section names them.
-                    continue;
-                }
-                if typing && !acts_on_a_line {
-                    // Every printable key is text there; a named key is not offered.
-                    assert!(
-                        !listed || key.len() > 1,
-                        "{name}: {key} is listed in the filter line"
-                    );
-                    continue;
-                }
                 tried += 1;
-                if !listed {
-                    assert!(
-                        !changed,
-                        "{name}: {key} ({:?}) is not offered but acts",
-                        binding.action
+                let label = format!("{name}: {key} ({:?})", binding.action);
+                if typing && matches!(key, "Enter" | "Esc") {
+                    // The line's own keys: they act, and no command is offered under them.
+                    check!(changed, "{label} does nothing in the line");
+                    check!(
+                        !shown.iter().any(|(_, _, shown_key)| *shown_key == key),
+                        "{label} is offered, but in the line the key means `apply` or `done`"
                     );
-                } else if !matches!(
-                    binding.action,
-                    Action::Up
-                        | Action::Down
-                        | Action::First
-                        | Action::Last
-                        | Action::PageUp
-                        | Action::PageDown
-                ) {
-                    assert!(
-                        changed,
-                        "{name}: {key} ({:?}) is offered but does nothing",
-                        binding.action
-                    );
+                    continue;
                 }
+                if !listed {
+                    if binding.action == Action::SyncNow {
+                        // Without a remote the key is not offered and answers with a notice.
+                        fresh.shared.message = None;
+                        check!(observed(&fresh) == before, "{label} acts beyond a notice");
+                        continue;
+                    }
+                    check!(!changed, "{label} is not offered but acts");
+                    continue;
+                }
+                if changed {
+                    continue;
+                }
+                if binding.action == Action::Back
+                    && state.back.is_empty()
+                    && state.items.filter().is_default()
+                    && state.items.focus() == Focus::List
+                {
+                    // The first view of a session has no history; every view offers `back`
+                    // there and it does nothing.
+                    continue;
+                }
+                let shown_already = match binding.action {
+                    Action::ViewItems => true,
+                    Action::ViewTodos => {
+                        *state.items.filter() == ItemFilter::preset(Preset::OpenTodos)
+                    }
+                    _ => false,
+                };
+                if shown_already && state.items.focus() == Focus::List {
+                    // Every view lists the switch to itself; there it has nothing left to do.
+                    continue;
+                }
+                // Offered and inert. Only a movement at the end of its track may be: the key
+                // that goes the other way then does move.
+                if !is_movement(binding.action) {
+                    problems.push(format!("{label} is offered but does nothing"));
+                    continue;
+                }
+                if state.items.focus() == Focus::Preview && preview_drawn(&state) {
+                    // A short body has nothing to scroll; `the_preview_scrolls_as_far_as_it_is_drawn`
+                    // checks the keys against a long one.
+                    continue;
+                }
+                if one_row {
+                    let rows =
+                        state
+                            .shared
+                            .index
+                            .items(state.items.filter(), state.shared.today(), 2000);
+                    check!(rows.rows.len() == 1, "{name}: not one row");
+                    continue;
+                }
+                let (mut other, ..) = scene.build();
+                let before = observed(&other);
+                let effects = effects_of(&mut other, press(opposite(binding.action)).unwrap());
+                check!(
+                    observed(&other) != before || !effects.is_empty(),
+                    "{label} is offered but moves nothing, and neither does {}",
+                    opposite(binding.action)
+                );
             }
         }
+        if typing {
+            // While a line takes the text, the section offers only what keys with a name do
+            // there and what their names say.
+            let mut actions: Vec<_> = shown.iter().map(|(action, ..)| *action).collect();
+            actions.sort_by_key(|action| format!("{action:?}"));
+            let mut allowed = vec![
+                Action::Down,
+                Action::Up,
+                Action::PageDown,
+                Action::PageUp,
+                Action::NextTab,
+                Action::PrevTab,
+                Action::ViewHelp,
+            ];
+            allowed.retain(|action| actions.contains(action));
+            allowed.sort_by_key(|action| format!("{action:?}"));
+            check!(
+                actions == allowed,
+                "{name}: offered in the line: {actions:?}"
+            );
+        }
     }
-    assert!(tried > 200, "{tried}");
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(tried > 300, "{tried}");
 }
 
 #[test]
