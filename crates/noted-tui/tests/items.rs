@@ -452,6 +452,86 @@ fn help_lists_f1_only_where_it_acts() {
     }
 }
 
+/// The Items view over a copy of `store-basic` whose Lovelace item has a long body, at a size.
+fn long_preview(width: u16, height: u16) -> (State, Store, tempfile::TempDir) {
+    let (_, store, dir) = common::fixture("store-basic");
+    let path = dir.path().join("items/01M9SY6DNVZS8JAG15ZS5YMNRZ.md");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    for n in 0..80 {
+        text.push_str(&format!(
+            "\nline {n} {}\n",
+            "and a few more words to wrap at the width of the panel ".repeat(n % 3)
+        ));
+    }
+    std::fs::write(&path, text).unwrap();
+    let mut state = State::new(
+        noted_tui::app::snapshot(&store).unwrap(),
+        &noted_tui::TuiOptions::default(),
+        false,
+    );
+    resize(&mut state, &store, width, height);
+    keys(&mut state, &store, "/Lovelace\n\t");
+    assert_eq!(state.items.focus(), Focus::Preview, "{width}x{height}");
+    (state, store, dir)
+}
+
+fn press_key(state: &mut State, store: &Store, name: &str) {
+    drive(state, store, [Msg::Key(press(name).unwrap())]);
+}
+
+#[test]
+fn the_preview_scrolls_as_far_as_it_is_drawn() {
+    // Wide, Extra and a compact frame with a preview: the end of the scroll is the end of what
+    // the panel draws, whatever share of the width and of the height the layout gives it.
+    for (width, height) in [(120, 30), (160, 45), (200, 30), (80, 24), (100, 20)] {
+        let (mut state, store, _dir) = long_preview(width, height);
+        let top = render_to_string(&state, width, height);
+        assert!(top.contains("line 0"), "{width}x{height}: the top\n{top}");
+
+        press_key(&mut state, &store, "End");
+        let end = render_to_string(&state, width, height);
+        assert!(
+            end.contains("line 79"),
+            "{width}x{height}: End shows the last line\n{end}"
+        );
+        // One more Down is the end already: nothing moves, not even the stored scroll.
+        let at = state.items.scroll();
+        press_key(&mut state, &store, "Down");
+        assert_eq!(state.items.scroll(), at, "{width}x{height}");
+        press_key(&mut state, &store, "PgDn");
+        assert_eq!(state.items.scroll(), at, "{width}x{height}");
+        assert_eq!(render_to_string(&state, width, height), end);
+
+        // And one Up moves what is drawn at once, Down brings the end back.
+        press_key(&mut state, &store, "Up");
+        let up = render_to_string(&state, width, height);
+        assert_ne!(
+            up, end,
+            "{width}x{height}: Up from the end moves the preview"
+        );
+        press_key(&mut state, &store, "Down");
+        assert_eq!(render_to_string(&state, width, height), end);
+
+        // A page is what the panel shows: Home, PgDn and PgUp meet at the top again.
+        press_key(&mut state, &store, "Home");
+        assert_eq!(render_to_string(&state, width, height), top);
+        press_key(&mut state, &store, "PgDn");
+        let page = render_to_string(&state, width, height);
+        assert_ne!(page, top);
+        let first = page.lines().find_map(|l| {
+            l.split("line ")
+                .nth(1)
+                .map(|n| n.split_whitespace().next().unwrap().to_owned())
+        });
+        assert!(
+            first.is_some_and(|n| n.parse::<usize>().unwrap() > 0),
+            "{width}x{height}: a page moves past the first lines\n{page}"
+        );
+        press_key(&mut state, &store, "PgUp");
+        assert_eq!(render_to_string(&state, width, height), top);
+    }
+}
+
 #[test]
 fn state_kind_sort_and_clear_keys_change_one_word_each() {
     let (mut state, store, _dir) = fixture("store-v12", 160, 45);
