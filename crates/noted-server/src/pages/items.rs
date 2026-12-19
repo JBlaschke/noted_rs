@@ -592,3 +592,50 @@ fn preview(index: &Index, item: &noted_core::Item, defs: &BTreeMap<String, Label
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use noted_core::{Store, ops};
+
+    fn page(limit: usize) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path(), "fixture").unwrap();
+        for n in 0..5 {
+            let index = Index::build(&store).unwrap();
+            ops::create_item(
+                &store,
+                &index,
+                ops::NewItem {
+                    title: format!("Item {n}"),
+                    ..Default::default()
+                },
+                "fixture",
+            )
+            .unwrap();
+        }
+        let index = Index::build(&store).unwrap();
+        let user = SignedIn {
+            actor: "fixture".into(),
+            csrf: "fake-token".into(),
+        };
+        let config = store.config().unwrap();
+        let today = jiff::civil::date(2026, 12, 19);
+        draw(&index, &user, &config, &[], "", today, limit).into_string()
+    }
+
+    #[test]
+    fn the_count_line_says_how_many_rows_are_kept_only_when_they_are_cut() {
+        let cut = page(2);
+        assert!(cut.contains("5 of 5 items"), "{cut}");
+        assert!(cut.contains("first 2; narrow the filter"));
+        assert_eq!(cut.matches("data-item=").count(), 2);
+
+        for limit in [5, limits::MAX_ITEM_ROWS] {
+            let whole = page(limit);
+            assert!(whole.contains("5 of 5 items"));
+            assert!(!whole.contains("narrow the filter"), "limit {limit}");
+            assert_eq!(whole.matches("data-item=").count(), 5);
+        }
+    }
+}
