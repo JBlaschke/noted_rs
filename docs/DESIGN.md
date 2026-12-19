@@ -761,7 +761,9 @@ Slides for the [onboarding notes](noted:01JF3Z7A0000000000000000AB).
    problem of `Item::validate` (key `resources[n].file`, "a resource is a link or a file"), so
    the first class of the table above. `file` has the syntax of `archive`: `sha256:` and 64
    lower-case hex digits. A file resource has no `archive` and no `archived_at` (a problem
-   otherwise): there is no page to copy, and `ops::set_archive` refuses it.
+   otherwise): there is no page to copy, and `ops::set_archive` refuses it. The writer writes
+   `url` only for a link and `file` only for a file (today it always writes `url`; WP-146 changes
+   that line of `Item::to_bytes`).
 2. **The item holds the reference, the blob holds the rest.** The type, the size and the
    original file name are in the blob's description (§4.6), not in the item: the same bytes
    attached twice are one blob, and a description is immutable. The name that is shown is
