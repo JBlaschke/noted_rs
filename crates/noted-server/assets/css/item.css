@@ -17,7 +17,6 @@
 .item-heading h1 { margin: .35rem 0 .55rem; }
 .item-toolbar, .editor-buttons { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .item-actions-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s3); }
-.item-actions-bar .pop-panel { max-width: 34rem; }
 .delete-mode { margin-block: var(--s3); padding-top: var(--s3); border-top: 1px solid var(--line); }
 .delete-mode:first-of-type { border-top: 0; padding-top: 0; }
 .delete-mode h3 { margin: 0 0 var(--s2); }
@@ -44,9 +43,3 @@
 .resource-actions form { margin: 0; }
 .resources .markdown { margin-block: .75rem; }
 .resource-meta { color: var(--muted); margin: .2rem 0 .5rem; }
-
-@media (min-width: 900px) {
-  .side-row { position: relative; }
-  .side-edit .pop { position: static; }
-  .attributes .side-row .pop-panel { z-index: 31; }
-}
