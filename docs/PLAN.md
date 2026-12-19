@@ -102,8 +102,12 @@ M10 WP-122 → WP-131 | WP-132
     WP-131 + WP-133 → WP-139
     WP-131 + WP-135 → WP-137
     WP-131 + WP-132 + WP-135 → WP-138
-    WP-134 + WP-135 + WP-137 + WP-138 + WP-139 → WP-142
-    WP-138 + WP-139 → WP-143
+    WP-134 + WP-135 + WP-135b + WP-137 + WP-138 + WP-139 + WP-147 → WP-142
+    WP-138 + WP-139 + WP-148 → WP-143
+    WP-145 → WP-146 | WP-140         (the core of the resources; beside wave 2; WP-140 also needs WP-136)
+    WP-135 + WP-145 → WP-135b
+    WP-135b + WP-146 → WP-147
+    WP-140 + WP-146 → WP-148
 ```
 
 * M2 (TUI) and M3 (web) are independent of each other and can run at the same time.
@@ -1821,14 +1825,16 @@ these hold for every WP of this milestone:
   needs more than the list stops and reports it. Everything else of "What stays" holds: one
   version on every write, 409 and 422 draw the form again with the typed text, every action
   works without JavaScript, the CSP, every bound from `limits`, scripts find markup by hooks.
-  **Where it rides.** Link parity (add, edit, delete a link) is a part of WP-135 (web) and
-  WP-140 (TUI), which own the files; the file artefacts are packages of their own that run
-  after them (WP-147 web, WP-148 TUI and CLI); WP-145 and WP-146 are the core. **Batch 1 and its
-  preview do not wait for any of it.** **Lines in files that WP-131 froze:** WP-135 adds two
-  route lines to `page_routes` in `noted-server/src/app.rs` (`edit_resource`,
-  `delete_resource`) and WP-147 one (`attach_file`) with `pub mod files;` in `lib.rs` and the
-  import in `app.rs`, each in the first commit of the package and after WP-131 is merged;
-  nothing else of those files. **Fixtures:** none changes; a test that needs a file resource
+  **Where it rides.** Link parity in the browser (edit and delete a link, and *Add link* as a
+  pop-over) is a package of its own, **WP-135b**, which runs in wave 3 after WP-135 and owns only
+  the Resources lines of the item page; WP-135 itself keeps the panel's v1.2 actions and leaves
+  room in each row for the buttons. In the TUI it is a part of WP-140, which owns the files. The
+  file artefacts are packages of their own that run after them (WP-147 web, WP-148 TUI and CLI);
+  WP-145 and WP-146 are the core. **Batch 1 and its preview do not wait for any of it.**
+  **Lines in files that WP-131 froze:** WP-135b adds two route lines to `page_routes` in
+  `noted-server/src/app.rs` (`edit_resource`, `delete_resource`) and WP-147 one (`attach_file`)
+  with `pub mod files;` in `lib.rs` and the import in `app.rs`, each in the first commit of the
+  package and after WP-131 is merged; nothing else of those files. **Fixtures:** none changes; a test that needs a file resource
   makes it with `ops::attach_file` on a copy of `store-v12` or `store-basic` (`DESIGN.md` §11
   "Resources and files"). **Tests that read `DESIGN.md`:** §4.2 has a third example block (a
   file resource); `item_format.rs` and `config.rs` find the two blocks and the seven TOML
@@ -1854,48 +1860,56 @@ orchestrator checks it as for M9). The TUI line runs beside the web line.
 web   WP-131 → WP-133 | WP-134 | WP-135 → WP-137 | WP-138 | WP-139 → WP-142
 core  WP-132 (beside WP-131) → WP-138, WP-136
 tui   WP-132 → WP-136 → WP-140 → WP-141
-res   WP-145 → WP-146 → WP-147 (After WP-135) → WP-142 | WP-148 (After WP-140) → WP-143
+res   WP-145 → WP-146
+      WP-135 + WP-145 → WP-135b → WP-147 (also After WP-146) → WP-142
+      WP-140 + WP-146 → WP-148 → WP-143
 last  WP-138 + WP-139 + WP-148 → WP-143
 waves 1. WP-131 | WP-132 (WP-136 may start when WP-132 is merged, beside WP-131)
-         | WP-145, then WP-146 (the free slots; WP-145 first and alone, it is two hours)
       2. WP-133 | WP-134 | WP-135 | WP-136
-      3. WP-137 | WP-138 | WP-139 | WP-140 | WP-147 (the first slot that frees)
+         | WP-145, then WP-146 (the free slot; WP-145 first and alone, it is two hours)
+      3. WP-137 | WP-138 | WP-139 | WP-140 | WP-135b | WP-147 (the last two in the first slots that free)
       4. WP-141 | WP-142 | WP-143 | WP-148
 ```
 
 WP-145 and WP-146 own files that no other package of M10 owns (WP-132 owns `index/` and one line
-of `lib.rs`), so they run beside wave 1 in its two free slots and are merged before WP-135
-(WP-145) and WP-147 (WP-146) start. WP-147 is the fifth package of wave 3: the orchestrator
-starts it in the first slot that frees, and it is merged before WP-142 starts. WP-148 starts
-when WP-140 is merged; WP-143 starts when WP-148 is merged (the README's commands block).
+of `lib.rs`). WP-144 was written after wave 1 was merged, so they run beside wave 2 in the one
+slot that it leaves free: WP-145 first and alone, WP-146 when WP-145 is merged (both change
+`ops.rs`, so never together). WP-145 is merged before WP-135b and WP-140 start; WP-146 (9 hours
+after WP-145's 2, against WP-135's 8) may run about 3 hours into wave 3, and only WP-147 and
+WP-148 wait for it. WP-135b and WP-147 are the fifth and sixth packages of wave 3: the
+orchestrator starts each in the first slot that frees. WP-135b owns only the Resources lines of
+`item.rs`, `item.css` and `item_page.rs`, after WP-135 is merged, and is small; WP-147 starts when
+WP-135b and WP-146 are merged (it adds the file card to the same lines), and is merged before
+WP-142 starts. WP-148 starts when WP-140 and WP-146 are merged; WP-143 starts when WP-148 is
+merged (the README's commands block).
 
 Batches the owner sees: **batch 1** = waves 1 and 2 (the new frame, the Board with in-place
 columns and the small Undo, the item page with its side column and curved connectors, the TUI's
 Items view); **batch 2** = wave 3 (the editor page, Items in the browser, the workflow editor,
 the TUI Board and Item); **batch 3** = wave 4 (the TUI workflow editor, Sync and Help, the
 browser suite green again, the other pages and the README).
-The resources feature has no batch of its own: **batch 1** brings add, edit and delete of a link
-in the browser (WP-135, the Resources panel; WP-145 is merged long before); **batch 2** brings
-the same keys in the TUI (WP-140) and attaching, opening and downloading a file in the browser
-(WP-147); **batch 3** brings files in the TUI and the CLI (WP-148). The core packages WP-145 and
-WP-146 are not seen by the owner.
+The resources feature has no batch of its own: **batch 1** shows the Resources panel as it is
+(WP-135 keeps its v1.2 actions); **batch 2** brings add, edit and delete of a link in the browser
+(WP-135b), the same keys in the TUI (WP-140) and attaching, opening and downloading a file in the
+browser (WP-147); **batch 3** brings files in the TUI and the CLI (WP-148). The core packages
+WP-145 and WP-146 are not seen by the owner.
 
 **Shared files and who owns them, in order**
 
 | File | Owners in order |
 |---|---|
-| `noted-server/src/{lib,app,assets}.rs` | WP-131 alone, except the lines named under "Resources and files" above (WP-135: two routes; WP-147: one route, one module, one import) |
+| `noted-server/src/{lib,app,assets}.rs` | WP-131 alone, except the lines named under "Resources and files" above (WP-135b: two routes; WP-147: one route, one module, one import) |
 | `pages/layout.rs`, `assets/css/base.css`, `js/ui.js` | WP-131; then only WP-137 (the `editor_field` tabs, UI3-4) and WP-143 (what the shots of the last wave show) |
-| `pages/item.rs` (1,692 lines), `tests/tree_items.rs` (1,516 lines) | WP-131 splits each by a pure move (no line of behaviour changes; the tests into `items_tree.rs`, `item_page.rs` and `item_edit.rs`, by the page each case draws, with `copy` and `document` shared through `tests/dashboard_forms/`; `save_edit` moves **whole**, with its `intent=due` and `intent=attributes` branches and the redraw they use, so `item.rs` keeps no write of the edit form) → WP-135 (`item.rs`, `item_page.rs`; the Resources panel's link cards and its Add, Edit and Delete pop-overs) → WP-147 (only the lines of the Resources panel that draw a file card and the Attach pop-over, and their cases) |
+| `pages/item.rs` (1,692 lines), `tests/tree_items.rs` (1,516 lines) | WP-131 splits each by a pure move (no line of behaviour changes; the tests into `items_tree.rs`, `item_page.rs` and `item_edit.rs`, by the page each case draws, with `copy` and `document` shared through `tests/dashboard_forms/`; `save_edit` moves **whole**, with its `intent=due` and `intent=attributes` branches and the redraw they use, so `item.rs` keeps no write of the edit form) → WP-135 (`item.rs`, `item_page.rs`; the Resources panel keeps its v1.2 actions and each row an action area) → WP-135b (only the lines of the Resources panel: the link card's buttons, the pop-overs *Add link*, *Edit* and *Delete*, the handlers `edit_resource` and `delete_resource`, and their cases) → WP-147 (only the lines of the Resources panel that draw a file card and the Attach pop-over, and their cases) |
 | `pages/item_edit.rs`, `tests/item_edit.rs` | WP-131 (receives the edit, create and save code and its cases, a pure move) → **WP-135 in wave 2, only** the lines of the `intent=due` and `intent=attributes` branches of `save_edit`, the redraw they use (the item page with that row's panel open) and their cases → WP-137 (the files) |
-| `pages/{stages,graph}.rs`, `css/{item,stages}.css`, `js/item.js` | WP-133 (`graph.rs`, `dag.rs`) → WP-135 → WP-138 (one line of `item.js`: the name of the live region) → WP-147 (`item.css` only: the rules of the file card and its pop-over; no script) |
+| `pages/{stages,graph}.rs`, `css/{item,stages}.css`, `js/item.js` | WP-133 (`graph.rs`, `dag.rs`) → WP-135 → WP-135b (`item.css` only: the rules of the link card's buttons and pop-overs; no script) → WP-138 (one line of `item.js`: the name of the live region) → WP-147 (`item.css` only: the rules of the file card and its pop-over; no script) |
 | `pages/board.rs`, `css/board.css`, `js/board.js`, `tests/board.rs` | WP-134 |
 | `pages/{tree,todos,search,items}.rs`, `css/{tree,items}.css`, `js/items.js`, `tests/{items_tree,todos,search}.rs` | WP-138 |
 | `pages/workflows.rs`, `css/workflows.css`, `js/dag.js`, `tests/workflows.rs` | WP-139 |
 | `css/editor.css`, `editor-glue.js`, `pages/preview.rs`, `tests/preview.rs` | WP-137 |
 | `pages/{labels,sync,login,blobs}.rs`, `css/{pages,labels}.css`, `tests/{labels,sync_page}.rs` | WP-135 in wave 2, only in `labels.rs` the lines of `LabelsForm` and `set_labels` (the fields `label`, `was`, `new`; the 409 and 422 page with the Labels panel open) and in `tests/labels.rs` the cases of `POST /items/{id}/labels` → WP-147 in wave 3, only in `blobs.rs` the lines of the name header and of the types that are shown (`DESIGN.md` §5.6, §8 "Files") and in `tests/blobs.rs` the three cases that §11 names → WP-143 |
 | `tests/browser.mjs`, `tests/shots.mjs`, `tests/browser.rs` | WP-142 alone; others only report which cells they expect to change |
-| `tests/{frame,server_security}.rs` | WP-131 (the navigation, the new routes) → WP-135 (the two resource routes) → WP-138 (the lines that request `/tree`, `/todos` or `/search`) → WP-147 (the file route) → WP-142 (the cross-page lines of the browser suite) |
+| `tests/{frame,server_security}.rs` | WP-131 (the navigation, the new routes) → WP-135b (the two resource routes) → WP-138 (the lines that request `/tree`, `/todos` or `/search`) → WP-147 (the file route) → WP-142 (the cross-page lines of the browser suite) |
 | `tests/{stages,board,labels,sync_page}.rs` | their page's WP (WP-135, WP-134, WP-135 then WP-143, WP-143); WP-138 only the lines that request `/tree`, `/todos` or `/search` |
 | `tests/dashboard_forms/mod.rs` | WP-131 (`copy`, `document`) → WP-138 (only the line that requests `/tree`, `/todos` or `/search`: `chapter()` GETs `/todos?view=all&q=chapter` and becomes `/items?kind=todo&state=all&q=chapter`; `workflows.rs` uses it) → WP-142 |
 | `noted-core/src/index/{items,mod}.rs` | WP-132 |
@@ -2040,15 +2054,14 @@ After: WP-131
 * Size: **7 h**.
 
 **WP-135 — Item page: side column, pickers and stage options** · Tier **M** · second review
-(every write form keeps its `hash`) · wave 2 · After: WP-131, WP-145 · WP-133 for the tracker
+(every write form keeps its `hash`) · wave 2 · After: WP-131 · WP-133 for the tracker
 * Owns: `noted-server/src/pages/{item,stages}.rs`, `assets/css/{item,stages}.css`,
   `assets/js/item.js`, `tests/{stages,item_page}.rs`, and, only where its entry names them: in
   `pages/labels.rs` the lines of `LabelsForm` and `set_labels` and in `tests/labels.rs` the cases
   of `POST /items/{id}/labels` (WP-143 owns the files after it, in wave 4); in `pages/item_edit.rs`
   the lines of the `intent=due` and `intent=attributes` branches of `save_edit` and of the redraw
   they use, and in `tests/item_edit.rs` their cases (WP-131 moves `save_edit` there whole, and
-  WP-137 owns both files in wave 3); in `app.rs` the two route lines of the Resources forms and
-  in `tests/server_security.rs` their lines (D43, "Resources and files" above).
+  WP-137 owns both files in wave 3).
 * Do: `ui-rework-1.md` §4.2: two columns with the sticky side column; its rows State, Labels,
   Due and Parent as pop-overs, **each its own native form with the item `hash`** (a 409 draws
   the page with that panel open and `data-unsaved`); Delete in the `⋯` pop-over (its redirect
@@ -2059,17 +2072,9 @@ After: WP-131
   labels posts to `POST /items/{id}/labels` with `label` and `was` (D41); the old fields
   still work. The page renders its body with the one renderer the editor's preview uses (UI3-3:
   a NUL in the body shows as the preview shows it).
-  **Resources, links only** (D43, `ui-rework-1.md` §9.1, `DESIGN.md` §10.2 "Resources"): the
-  panel is always drawn; one card per resource with its buttons in one row (Open, Archive or
-  Archived copy, Note, Edit, Delete); *Edit*, *Delete* and *Add link* are pop-overs, **each its
-  own form with the item `hash`**; the handlers `edit_resource` (over `ops::edit_resource`,
-  WP-145: a changed address drops the archived copy and the pop-over says so, Q26) and
-  `delete_resource` (over `ops::remove_resource`) in `item.rs` for the routes
-  `POST /items/{id}/resources/{rid}` and `…/delete`; a 409 or 422 draws the page with that
-  pop-over open, the typed text and `data-unsaved`. A card for a resource that has `file` is
-  WP-147's: WP-135 draws links, and nothing can make a file resource before WP-147 and WP-148.
-* Accept: the case WP-135 of §11, and its part "Resources and files" (every Edit and Delete
-  with a stale `hash` is 409 and writes nothing; the same posts without JavaScript): among others every row's write with a stale `hash`
+  The Resources panel keeps its v1.2 actions, and each resource's row leaves room at its right
+  end for the buttons that WP-135b adds (D43); WP-135 adds no route, form or handler for them.
+* Accept: the case WP-135 of §11: among others every row's write with a stale `hash`
   (409, nothing written, panel open, text kept), the labels picker's difference from `was`
   (a label another writer added after the GET: a post with the stale `hash` is 409 and writes
   nothing; a post with the current `hash` and a `was` that lacks it adds and removes only the
@@ -2080,9 +2085,39 @@ After: WP-131
 * Tests that change: `item_page.rs` and `stages.rs` where they read the Attributes card, the
   label forms or the move controls (§11 lists them).
 * Look at it: the item page at 1280 and 1920 px, light and dark, with the labels, due and parent
-  pop-overs open, one stage's options open and, in the Resources panel, a link's Edit and
-  Delete and Add link open; at 390 px only that every control is there.
-* Size: **10 h**: 8 for the page and 2 for the Resources panel.
+  pop-overs open and one stage's options open; at 390 px only that every control is there.
+* Size: **8 h**.
+
+**WP-135b — Item page: edit and delete a resource, and Add link as a pop-over** · Tier **M** ·
+wave 3 (the first slot that frees) · After: WP-135, WP-145
+* Owns: in `noted-server/src/pages/item.rs` only the lines of the Resources panel (`resources`,
+  the card's button row, and `resource_form` and `resource_inputs` of *Add link*, as WP-135 left
+  them) and the new handlers `edit_resource` and `delete_resource` with their forms; in
+  `assets/css/item.css` the rules of that panel; in `tests/item_page.rs` the cases that read the
+  old resource list and the new ones; in `app.rs` the two route lines of `POST
+  /items/{id}/resources/{rid}` and `…/delete` (the first commit, after WP-135 is merged) and in
+  `tests/server_security.rs` their lines (D43, "Resources and files" above). It changes no other
+  line of those files, nothing of `pages/item_edit.rs` or `tests/item_edit.rs` (WP-137 owns them
+  in this wave) and no script.
+* Do: `ui-rework-1.md` §9.1, `DESIGN.md` §10.2 "Resources". **Links only:** the panel is always
+  drawn; one card per resource with its buttons in one row, in the action area that WP-135 left
+  (Open, Archive or Archived copy, Note, Edit, Delete); *Edit*, *Delete* and *Add link* are
+  pop-overs (`pop` and `button_row` of `pages/layout.rs`), **each its own form with the item
+  `hash`**; the handlers `edit_resource` (over `ops::edit_resource`, WP-145: a changed address
+  drops the archived copy and the pop-over says so, Q26) and `delete_resource` (over
+  `ops::remove_resource`) for the routes `POST /items/{id}/resources/{rid}` and `…/delete`; a 409
+  or 422 draws the page with that pop-over open, the typed text and `data-unsaved`. A card for a
+  resource that has `file` is WP-147's: nothing can make a file resource before WP-147 and
+  WP-148, so this package draws links.
+* Accept: the case WP-135b of §11 (every *Edit* and *Delete* with a stale `hash` is 409 and
+  writes nothing; the same posts without JavaScript; a post without `csrf` is 403); `git diff
+  --stat` names only the files above; the three gates.
+* Tests that change: the cases of `item_page.rs` that read the old resource list (§11 "What
+  changes in the present tests", WP-135b).
+* Look at it: the item page at 1280 and 1920 px, light and dark, with a link's *Edit* and
+  *Delete* and *Add link* open, on a copy of `store-v12`, in Chromium; at 390 px only that every
+  control is there; Safari and Firefox are not run (Q13).
+* Size: **3 h**: two for the panel and one for the package's own reading, shots and gates.
 
 **WP-136 — TUI: size classes, frame and the Items view** · Tier **H** · second review (key
 routing) · wave 2 (may start in wave 1) · After: WP-132
@@ -2239,7 +2274,7 @@ one-form decision; the draft against 409 and 422) · wave 3 · After: WP-131, WP
 * Size: **6 h**.
 
 **WP-142 — The browser suite for M10** · Tier **M**, run by **another model than the page
-authors** · wave 4 · After: WP-134, WP-135, WP-137, WP-138, WP-139, WP-147
+authors** · wave 4 · After: WP-134, WP-135, WP-135b, WP-137, WP-138, WP-139, WP-147
 * Owns: `noted-server/tests/{browser.mjs,shots.mjs,browser.rs}`, and `dashboard_forms/` and
   the cross-page lines of `tests/server_security.rs` and `tests/frame.rs`.
 * Do: repair the 845 cells of the opt-in suite for the new markup, in this order: the six
@@ -2278,8 +2313,8 @@ After: WP-138, WP-139, WP-148
   390 px (still works); the README's pictures come from these shots.
 * Size: **5 h**.
 
-**WP-145 — Resources: `edit_resource`** · Tier **M** · wave 1 (a free slot, first) · After: M9
-merged · beside WP-131 and WP-132
+**WP-145 — Resources: `edit_resource`** · Tier **M** · beside wave 2 (its free slot, first) ·
+After: M9 merged and this design merged
 * Owns: `noted-core/src/ops.rs` (only the lines that add `ResourcePatch` and `edit_resource`
   beside `add_resource`) and `noted-core/tests/resources.rs` (new).
 * Do: `DESIGN.md` §5.4 "Resources (v1.3)", for links. `edit_resource` is one item write through
@@ -2293,11 +2328,11 @@ merged · beside WP-131 and WP-132
   the three gates; no other test changes.
 * Tests that change: none.
 * Look at it: nothing (no page, no frame).
-* Size: **2 h**. It gates the Edit of WP-135 and WP-140; the orchestrator starts it first.
+* Size: **2 h**. It gates WP-135b and WP-140; the orchestrator starts it first.
 
 **WP-146 — File resources in the core** · Tier **H** · second review (a stored format, the
-schema rule, what an old binary does with the store, what a push sends) · beside waves 1 and 2 ·
-After: WP-145
+schema rule, what an old binary does with the store, what a push sends) · beside wave 2, in the same slot, when WP-145 is merged (both change
+`ops.rs`) · After: WP-145
 * Owns: the files that the table above gives to WP-146: `noted-core/src/{item,limits}.rs`,
   `store/mod.rs` (the classifier of `required_schema` only), `merge/item.rs`, `ops/files.rs`
   (new), the lines of `ops.rs` and `ops/labels.rs` named there, `noted-core/tests/item_format.rs`,
@@ -2330,8 +2365,8 @@ After: WP-145
 * Size: **9 h**.
 
 **WP-147 — Attach, open and download a file in the browser** · Tier **H** · second review (an
-upload of untrusted bytes, a new library, headers built from a name) · wave 3, the fifth
-package: the first slot that frees · After: WP-135, WP-146
+upload of untrusted bytes, a new library, headers built from a name) · wave 3, the sixth
+package: the first slot that frees after WP-135b is merged · After: WP-135b, WP-146
 * Owns: `noted-server/src/pages/files.rs` (new), `noted-server/src/auth.rs`, the `axum` line of
   `[workspace.dependencies]` in `Cargo.toml`, `Cargo.lock`, `noted-server/tests/files.rs` (new);
   and the lines that the table above names in `lib.rs`, `app.rs`, `pages/{item,blobs}.rs`,
@@ -2409,14 +2444,14 @@ person types, a file handed to a system program) · wave 4 · After: WP-140, WP-
 * Size: **7 h**.
 
 **Sizes.** Agent hours of one worker (reading, building, looking, the gates), not elapsed
-time: WP-131 7, WP-132 3, WP-133 4, WP-134 7, WP-135 10, WP-136 8, WP-137 6, WP-138 6,
+time: WP-131 7, WP-132 3, WP-133 4, WP-134 7, WP-135 8, WP-135b 3, WP-136 8, WP-137 6, WP-138 6,
 WP-139 8, WP-140 8, WP-141 6, WP-142 11, WP-143 5, WP-145 2, WP-146 9, WP-147 7, WP-148 7:
-**114 hours** in all, of which **30 are the resources feature** (D43 to D45: WP-145 to WP-148
-and the two hours each that WP-135 and WP-140 gained, the one that WP-142 gained). With four
-workers and the order above, about 17 hours to the end of batch 1 (WP-135 is two hours
-longer; WP-145 and WP-146 run beside wave 1 and cost no time on the way), 10 for batch 2 (WP-147
-is the fifth package of wave 3) and 12 for batch 3 (WP-143 waits for WP-148), plus the
-orchestrator's review between waves. Phone and small terminal are not in it.
+**115 hours** in all, of which **31 are the resources feature** (D43 to D45: WP-145 to WP-148
+and WP-135b, the two hours that WP-140 gained and the one that WP-142 gained). With four
+workers and the order above, about 15 hours to the end of batch 1 (WP-145 and WP-146 run beside
+wave 2 and cost no time on the way), 11 for batch 2 (WP-135b and WP-147 are the fifth and sixth
+packages of wave 3) and 12 for batch 3 (WP-143 waits for WP-148), plus the orchestrator's
+review between waves. Phone and small terminal are not in it.
 
 **The five Low findings of WP-120** (`ui-3.md`) go with the package that touches the file:
 UI3-1 (TUI `Space` on a done stage) WP-140; UI3-2 (the NUL text of §10.3) is corrected in
