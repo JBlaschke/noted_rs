@@ -121,6 +121,7 @@ fn fixture_search_results_and_item_round_trip() {
     keys(&mut state, &store, [KeyCode::Enter]);
     assert_eq!(state.view, ViewId::Items);
     assert_eq!(state.items.focus(), noted_tui::views::items::Focus::List);
+    let list = render_to_string(&state, 80, 10);
     keys(&mut state, &store, [KeyCode::Enter]);
     assert_eq!(state.view, ViewId::Item);
     assert!(
@@ -132,6 +133,7 @@ fn fixture_search_results_and_item_round_trip() {
     );
     keys(&mut state, &store, [KeyCode::Esc]);
     assert_eq!(state.view, ViewId::Items);
+    assert_eq!(render_to_string(&state, 80, 10), list);
     keys(&mut state, &store, [KeyCode::Esc]);
     assert!(state.items.filter().is_default());
     assert_eq!(state.view, ViewId::Items);

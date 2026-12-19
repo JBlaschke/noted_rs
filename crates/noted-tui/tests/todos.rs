@@ -187,9 +187,6 @@ fn titles_and_progress_align_in_both_themes_and_every_class() {
                 .unwrap();
             assert!(row.contains(ellipsis), "{frame}");
             assert!(frame.lines().all(|l| l.width() <= usize::from(width)));
-            if width < 80 {
-                continue;
-            }
             let border = if ascii { '|' } else { '│' };
             let columns: Vec<_> = frame
                 .lines()
