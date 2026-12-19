@@ -611,6 +611,94 @@ fn tab_out_of_the_line_shows_the_canonical_words_as_enter_does() {
 }
 
 #[test]
+fn vim_keys_are_text_in_the_filter_line_and_motion_in_the_list() {
+    // `shared.vim` is the editor's; the line types `j`, `k`, `:` and `/` as it does without it,
+    // and Esc leaves it with the text kept.
+    for vim in [false, true] {
+        let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+        state.shared.vim = vim;
+        keys(&mut state, &store, "/");
+        assert_eq!(state.items.focus(), Focus::Filter, "vim {vim}");
+        keys(&mut state, &store, "jk:/h");
+        assert_eq!(state.items.line(), "jk:/h", "vim {vim}: typed as text");
+        assert_eq!(state.items.focus(), Focus::Filter, "vim {vim}");
+        assert_eq!(state.view, ViewId::Items, "vim {vim}");
+        keys(&mut state, &store, "\x1b");
+        assert_eq!(
+            (state.view, state.items.focus()),
+            (ViewId::Items, Focus::List),
+            "vim {vim}: Esc leaves the line"
+        );
+        // Leaving writes the canonical words: the text is the same, quoted for its colon.
+        assert_eq!(
+            state.items.filter().text.as_deref(),
+            Some("jk:/h"),
+            "vim {vim}: the text is kept"
+        );
+        assert_eq!(state.items.line(), words(&state), "vim {vim}");
+
+        // In the list `j` and `k` move, with Vim on or off.
+        keys(&mut state, &store, "\x1b0");
+        let top = selected(&mut state, &store);
+        keys(&mut state, &store, "j");
+        let next = selected(&mut state, &store);
+        assert_ne!(top, next, "vim {vim}");
+        keys(&mut state, &store, "k");
+        assert_eq!(selected(&mut state, &store), top, "vim {vim}");
+    }
+}
+
+#[test]
+fn a_list_longer_than_the_row_limit_is_drawn_and_walked_to_its_end() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Store::init(dir.path(), "limit").unwrap());
+    std::fs::create_dir_all(dir.path().join("items")).unwrap();
+    let total = noted_core::limits::MAX_ITEM_ROWS + 100;
+    for n in 0..total {
+        let id = noted_core::ItemId::from_parts(0, n as u128);
+        let doc = format!(
+            "+++\nid = \"{id}\"\nkind = \"note\"\ntitle = \"Note {n}\"\nposition = \"U\"\n\
+             created = \"1970-01-01T00:00:00Z\"\nupdated = \"1970-01-01T00:00:00Z\"\n+++\n\nBody {n}.\n"
+        );
+        std::fs::write(dir.path().join(format!("items/{id}.md")), doc).unwrap();
+    }
+    let store = Store::open(dir.path()).unwrap();
+    let mut state = State::new(
+        noted_tui::app::snapshot(&store).unwrap(),
+        &noted_tui::TuiOptions::default(),
+        false,
+    );
+    resize(&mut state, &store, 160, 45);
+    let frame = render_to_string(&state, 160, 45);
+    assert!(frame.contains(&format!("{total}+ of {total}")), "{frame}");
+
+    // `G` is the last row drawn, the 2,000th, and a step further stays there.
+    keys(&mut state, &store, "G");
+    let last = selected(&mut state, &store);
+    keys(&mut state, &store, "j");
+    assert_eq!(selected(&mut state, &store), last);
+    keys(&mut state, &store, "g");
+    let first = selected(&mut state, &store);
+    assert_ne!(first, last);
+    let steps = noted_tui::app::drive(
+        &mut state,
+        &store,
+        std::iter::repeat_n(Msg::Key(plain('j')), noted_core::limits::MAX_ITEM_ROWS - 1),
+    );
+    assert!(steps.is_empty());
+    assert_eq!(
+        selected(&mut state, &store),
+        last,
+        "1,999 steps from the top"
+    );
+
+    // A narrower filter lifts the mark: 100 notes match and the line says so without a plus.
+    keys(&mut state, &store, "/Note 19");
+    let frame = render_to_string(&state, 160, 45);
+    assert!(!frame.contains("+ of"), "{frame}");
+}
+
+#[test]
 fn state_kind_sort_and_clear_keys_change_one_word_each() {
     let (mut state, store, _dir) = fixture("store-v12", 160, 45);
     assert!(state.items.filter().is_default());
