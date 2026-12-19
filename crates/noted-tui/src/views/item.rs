@@ -4,7 +4,7 @@ use crate::widgets::panel::Panel;
 use noted_core::{
     Expect, Hash, ItemId, Kind, StageStatus,
     index::links,
-    ops::{NewItem, Placement, StagesEdit},
+    ops::{NewItem, NewResource, Placement, ResourcePatch, StagesEdit},
 };
 use ratatui::{
     Frame,
@@ -14,7 +14,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{Effect, ItemDetail, Message, Msg, ObservedIndex, OpRequest, State, ViewId},
+    app::{Effect, ItemDetail, Message, Msg, ObservedIndex, OpRequest, SizeClass, State, ViewId},
     keymap::{self, Action},
     widgets::{
         progress,
@@ -27,6 +27,8 @@ const OWNER: ViewId = ViewId::Item;
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
     EmptyStages,
+    EmptyResources,
+    Details,
     Relation(ItemId),
     Overflow,
     Stage(String),
@@ -58,8 +60,22 @@ struct StagePrompt {
     stage: Option<String>,
 }
 
+/// The two prompts of a link, the address and then the title; `resource` is the link that is
+/// edited (its id, address and title as stored) and `None` for a new one.
+#[derive(Debug, Clone)]
+struct LinkPrompt {
+    item: ItemId,
+    hash: Hash,
+    resource: Option<(String, String, Option<String>)>,
+    archived: bool,
+    url: String,
+    title: String,
+}
+
 #[derive(Debug, Clone)]
 enum Pending {
+    Link(LinkPrompt),
+    RemoveResource(ItemId, Hash, String),
     Needs(StagePrompt, Vec<(String, String)>),
     Cancel(ItemId, Hash, bool),
     Tags(ItemId, Hash, Vec<String>),
@@ -79,7 +95,8 @@ impl Pending {
     fn source(&self) -> Option<ItemId> {
         match self {
             Self::Needs(stage, _) | Self::Stage(stage, _) => Some(stage.item),
-            Self::Cancel(id, ..) | Self::Tags(id, ..) => Some(*id),
+            Self::Cancel(id, ..) | Self::Tags(id, ..) | Self::RemoveResource(id, ..) => Some(*id),
+            Self::Link(link) => Some(link.item),
             Self::Workflow { place, .. }
             | Self::Title {
                 new: NewItem { place, .. },
@@ -127,6 +144,29 @@ impl ItemState {
         self.rows.get(self.cursor)?.target.as_ref()
     }
 
+    /// The resource that the cursor is on, or in the note and copy rows of.
+    fn resource(&self) -> Option<&noted_core::Resource> {
+        let (Target::Resource(rid) | Target::Copy(rid, _)) = self.target()? else {
+            return None;
+        };
+        self.detail.as_ref()?.item.resource(rid)
+    }
+
+    fn on_resources(&self) -> bool {
+        matches!(
+            self.target(),
+            Some(Target::Resource(_) | Target::Copy(..) | Target::EmptyResources)
+        )
+    }
+
+    fn stage_status(&self) -> Option<StageStatus> {
+        let Some(Target::Stage(id)) = self.target() else {
+            return None;
+        };
+        let todo = self.detail.as_ref()?.item.todo.as_ref()?;
+        todo.stages.iter().find(|s| &s.id == id).map(|s| s.status)
+    }
+
     fn next_row(&self, action: Action) -> Option<usize> {
         let section = self.rows.get(self.cursor)?.section;
         let mut choices = self
@@ -157,11 +197,17 @@ impl ItemState {
         }
         if matches!(self.target(), Some(Target::Resource(_) | Target::Copy(..))) {
             return &[
+                (Action::AddStage, "add"),
+                (Action::Rename, "edit"),
+                (Action::Delete, "remove"),
                 (Action::Edit, "note"),
-                (Action::Archive, "archive"),
                 (Action::OpenLink, "open"),
+                (Action::Archive, "archive"),
                 (Action::NextTab, "region"),
             ];
+        }
+        if matches!(self.target(), Some(Target::EmptyResources)) {
+            return &[(Action::AddStage, "add link"), (Action::NextTab, "region")];
         }
         &[
             (Action::Edit, "edit"),
@@ -174,16 +220,19 @@ impl ItemState {
 
     pub(crate) fn shows_binding(&self, action: Action) -> bool {
         match action {
-            Action::AddStage => self.detail.as_ref().is_some_and(|d| d.item.todo.is_some()),
+            Action::AddStage => {
+                self.on_resources() || self.detail.as_ref().is_some_and(|d| d.item.todo.is_some())
+            }
+            Action::Rename | Action::Delete if self.on_resources() => self.detail.is_some(),
             Action::EditNeeds
             | Action::Rename
             | Action::Delete
             | Action::ReorderUp
             | Action::ReorderDown
-            | Action::SetStatus
-            | Action::Tick => {
+            | Action::SetStatus => {
                 matches!(self.target(), Some(Target::Stage(_))) && self.detail.is_some()
             }
+            Action::Tick => self.stage_status().is_some_and(|s| s != StageStatus::Done),
             _ => true,
         }
     }
@@ -335,6 +384,27 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
                     Prompt::line(OWNER, "tags", "edit labels (space-separated)", tags),
                 ));
             }
+            (Pending::Link(mut link), "link_url", Answer::Text(url)) => {
+                link.url = url.trim().to_owned();
+                state.prompt = Some(link_title_prompt(&link));
+                state.item.pending = Some(Pending::Link(link));
+            }
+            (Pending::Link(mut link), "link_title", Answer::Text(title)) => {
+                link.title = title.trim().to_owned();
+                let Some(request) = link_request(&link) else {
+                    state.shared.message = Some(Message::info("nothing changed"));
+                    return Some(vec![]);
+                };
+                let draft = link_url_prompt(&link);
+                return Some(submit(state, request, Pending::Link(link), draft));
+            }
+            (Pending::RemoveResource(id, hash, resource), "resource_remove", Answer::Yes) => {
+                return Some(op(OpRequest::RemoveResource {
+                    id,
+                    resource,
+                    expect: Expect::Hash(hash),
+                }));
+            }
             (Pending::Needs(prompt, ids), "needs", Answer::Picked(picked)) => {
                 let request = OpRequest::EditStages {
                     id: prompt.item,
@@ -412,19 +482,96 @@ fn handle_item(state: &mut State, msg: &Msg) -> Option<Vec<Effect>> {
             _ => (),
         },
         Msg::OpDone(done) if done.owner == OWNER => {
-            let i = state
+            let resource_op = matches!(
+                done.request,
+                OpRequest::AddResource { .. }
+                    | OpRequest::EditResource { .. }
+                    | OpRequest::RemoveResource { .. }
+            );
+            let Some(i) = state
                 .item
                 .submitted
                 .iter()
-                .position(|(r, _)| r == &done.request)?;
+                .position(|(r, _)| r == &done.request)
+            else {
+                return resource_op.then(|| resource_done(state, done)).flatten();
+            };
             let (_, draft) = state.item.submitted.remove(i);
             if done.result.is_err() {
                 state.item.rejected.push(draft);
+            }
+            if resource_op {
+                return resource_done(state, done).or(Some(vec![]));
             }
         }
         _ => return None,
     }
     Some(vec![])
+}
+
+/// What a finished link op changes in the view: a stale answer reloads the item, a patch that
+/// found nothing to write says so, and a new link is selected once the item is read again.
+fn resource_done(state: &mut State, done: &crate::app::OpDone) -> Option<Vec<Effect>> {
+    match &done.result {
+        Err(failed) if failed.stale => {
+            state.shared.message = Some(Message::error("changed meanwhile; the item is reloaded"));
+            Some(vec![Effect::Reload])
+        }
+        Ok(ok) => {
+            if let Some(rid) = &ok.resource {
+                state.item.rows.clear();
+                state.item.return_to = Some(("Resources", Target::Resource(rid.clone())));
+            }
+            if matches!(done.request, OpRequest::EditResource { .. }) && ok.changes.is_empty() {
+                state.shared.message = Some(Message::info("nothing written; the link is as typed"));
+            }
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+fn link_title_prompt(link: &LinkPrompt) -> Prompt {
+    Prompt::line(OWNER, "link_title", "link title (empty: none)", &link.title)
+}
+
+fn link_url_prompt(link: &LinkPrompt) -> Prompt {
+    let label = if link.archived {
+        "link address (a new address drops the archive; the stored copy is kept)"
+    } else {
+        "link address"
+    };
+    Prompt::line(OWNER, "link_url", label, &link.url)
+}
+
+/// The request that the two answers make, or `None` when an edit changes nothing.
+fn link_request(link: &LinkPrompt) -> Option<OpRequest> {
+    let expect = Expect::Hash(link.hash);
+    let title = Some(link.title.clone()).filter(|t| !t.is_empty());
+    let Some((resource, url, old_title)) = &link.resource else {
+        return Some(OpRequest::AddResource {
+            id: link.item,
+            new: NewResource {
+                url: link.url.clone(),
+                title,
+                note: None,
+            },
+            expect,
+        });
+    };
+    let patch = ResourcePatch {
+        url: (&link.url != url).then(|| link.url.clone()),
+        title: (&title != old_title).then_some(title),
+    };
+    if patch == ResourcePatch::default() {
+        return None;
+    }
+    Some(OpRequest::EditResource {
+        id: link.item,
+        resource: resource.clone(),
+        patch,
+        expect,
+    })
 }
 
 fn op(request: OpRequest) -> Vec<Effect> {
@@ -557,11 +704,57 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
                 &detail.item.tags.join(" "),
             ));
         }
+        Action::AddStage if item.on_resources() => {
+            let link = LinkPrompt {
+                item: id,
+                hash: detail.hash,
+                resource: None,
+                archived: false,
+                url: String::new(),
+                title: String::new(),
+            };
+            state.prompt = Some(link_url_prompt(&link));
+            item.pending = Some(Pending::Link(link));
+        }
+        Action::Rename if item.on_resources() => {
+            let resource = item.resource()?;
+            if resource.file.is_some() {
+                return None;
+            }
+            let link = LinkPrompt {
+                item: id,
+                hash: detail.hash,
+                resource: Some((
+                    resource.id.clone(),
+                    resource.url.clone(),
+                    resource.title.clone(),
+                )),
+                archived: resource.archive.is_some(),
+                url: resource.url.clone(),
+                title: resource.title.clone().unwrap_or_default(),
+            };
+            state.prompt = Some(link_url_prompt(&link));
+            item.pending = Some(Pending::Link(link));
+        }
+        Action::Delete if item.on_resources() => {
+            let resource = item.resource()?;
+            let name = resource.title.as_deref().unwrap_or(&resource.url);
+            let question = if resource.file.is_some() {
+                format!("remove file {name}? The file stays in the store.")
+            } else {
+                format!("remove link {name}?")
+            };
+            item.pending = Some(Pending::RemoveResource(
+                id,
+                detail.hash,
+                resource.id.clone(),
+            ));
+            state.prompt = Some(Prompt::confirm(OWNER, "resource_remove", &question));
+        }
         Action::CopyLink => return Some(vec![Effect::Copy(format!("noted:{id}"))]),
         Action::Archive => {
-            let (Target::Resource(rid) | Target::Copy(rid, _)) = item.target()? else {
-                return None;
-            };
+            let resource = item.resource().filter(|r| r.file.is_none())?;
+            let rid = &resource.id;
             return Some(vec![Effect::Job(crate::worker::Job::Archive {
                 id,
                 resource: rid.clone(),
@@ -584,7 +777,13 @@ fn key_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
                     Effect::Msg(Box::new(Msg::OpenItem(*id)))
                 }
                 Target::Url(url) => Effect::OpenUrl(url.clone()),
-                Target::Resource(rid) => Effect::OpenUrl(detail.item.resource(rid)?.url.clone()),
+                Target::Resource(rid) => {
+                    let resource = detail.item.resource(rid)?;
+                    if resource.file.is_some() {
+                        return None;
+                    }
+                    Effect::OpenUrl(resource.url.clone())
+                }
                 Target::Copy(_, hash) => Effect::OpenBlob(*hash),
                 _ => return None,
             };
@@ -650,6 +849,9 @@ fn stage_action(state: &mut State, action: Action) -> Option<Vec<Effect>> {
             )
         }
         Action::Tick => {
+            if stages[stage?].status == StageStatus::Done {
+                return Some(vec![]);
+            }
             return Some(op(OpRequest::SetStage {
                 id,
                 stage: stages[stage?].id.clone(),
@@ -1288,11 +1490,23 @@ pub fn offers(state: &State, action: Action) -> bool {
     };
     let target = state.item.target();
     match action {
-        Action::Edit => !matches!(target, Some(Target::Relation(_) | Target::Overflow)),
-        Action::AddStage | Action::CancelReopen => detail.item.todo.is_some(),
-        Action::EditNeeds | Action::Rename | Action::Delete | Action::SetStatus | Action::Tick => {
+        Action::Edit => !matches!(
+            target,
+            Some(Target::Relation(_) | Target::Overflow | Target::EmptyResources)
+        ),
+        Action::AddStage => detail.item.todo.is_some() || state.item.on_resources(),
+        Action::CancelReopen => detail.item.todo.is_some(),
+        Action::Rename if state.item.on_resources() => {
+            state.item.resource().is_some_and(|r| r.file.is_none())
+        }
+        Action::Delete if state.item.on_resources() => state.item.resource().is_some(),
+        Action::EditNeeds | Action::Rename | Action::Delete | Action::SetStatus => {
             matches!(target, Some(Target::Stage(_)))
         }
+        Action::Tick => state
+            .item
+            .stage_status()
+            .is_some_and(|s| s != StageStatus::Done),
         Action::ReorderUp | Action::ReorderDown => {
             let (Some(Target::Stage(id)), Some(todo)) = (target, &detail.item.todo) else {
                 return false;
@@ -1308,9 +1522,12 @@ pub fn offers(state: &State, action: Action) -> bool {
                     }
                 })
         }
-        Action::Archive => matches!(target, Some(Target::Resource(_) | Target::Copy(..))),
+        Action::Archive => state.item.resource().is_some_and(|r| r.file.is_none()),
         Action::Open | Action::OpenLink => match target {
-            Some(Target::Resource(_) | Target::Copy(..) | Target::Url(_)) => true,
+            Some(Target::Resource(_) | Target::Copy(..)) => {
+                state.item.resource().is_some_and(|r| r.file.is_none())
+            }
+            Some(Target::Url(_)) => true,
             Some(Target::Relation(id) | Target::Item(id) | Target::Backlink(id)) => {
                 state.shared.index.get(id).is_some()
             }
