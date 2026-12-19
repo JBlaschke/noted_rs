@@ -3341,6 +3341,7 @@ fn check_blob_repair(damage: impl FnOnce(&Path)) {
     item.resources.push(noted_core::Resource {
         id: "res001".into(),
         url: "https://example.invalid/archive".into(),
+        file: None,
         title: None,
         note: None,
         archive: Some(h),

@@ -38,6 +38,13 @@ pub const AUTO_SYNC_IDLE: Duration = Duration::from_secs(10);
 /// Default for `remote.interval`.
 pub const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(300);
 
+/// Most bytes of a cleaned file name that a file resource keeps: 120.
+pub const MAX_FILE_NAME_BYTES: usize = 120;
+/// Most bytes of a file name's extension that the cleaning keeps when it cuts a long name: 16.
+pub const MAX_FILE_EXT_BYTES: usize = 16;
+/// Bytes at the start of a file that decide its media type: 8 KiB.
+pub const FILE_HEAD_BYTES: usize = 8 * 1024;
+
 /// Most characters in an item title.
 pub const MAX_TITLE_CHARS: usize = 200;
 /// Most characters in a stage name.

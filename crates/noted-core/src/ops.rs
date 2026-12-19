@@ -1238,6 +1238,7 @@ pub fn add_resource(
         item.resources.push(Resource {
             id: resource_id.clone(),
             url: new.url,
+            file: None,
             title: new.title,
             note: new.note,
             archive: None,
