@@ -3502,10 +3502,19 @@ pub struct EdgePath { pub from: noted_core::graph::Node, pub to: noted_core::gra
 pub fn paths(layout: &noted_core::graph::Layout) -> Vec<EdgePath>;   // §10.3 "Connectors"; one per edge, link
                                                                  // edges dashed; the same input gives the same bytes
 pub struct DagNode<'a> { pub node: noted_core::graph::Node, pub caption: &'a str,
-                         pub status: Option<noted_core::StageStatus>, pub href: Option<&'a str> }
+                         pub status: Option<noted_core::StageStatus>, pub href: Option<&'a str>,
+                         pub key: Option<&'a str>,               // the row's `stage_key`: the value of `data-dag-node`,
+                                                                 // `data-dag-port` and the ends of `data-dag-edge`
+                         pub name: Option<&'a str>,              // the accessible name of a link (else the caption)
+                         pub detail: Option<&'a str>,            // a second line under the caption
+                         pub class: &'a str }                    // classes besides the status class
+                                                                 // (`DagNode::new(node, caption)` sets the rest to none)
 pub fn svg(layout: &noted_core::graph::Layout, nodes: &[DagNode<'_>], editable: bool) -> maud::Html;
                                                                  // the <svg> of the tracker and of the workflow graph;
                                                                  // `editable` adds the `data-dag*` hooks and the ports
+pub fn svg_marked(layout: &noted_core::graph::Layout, nodes: &[DagNode<'_>], editable: bool, marker: &str)
+    -> maud::Html;                                               // `svg` with the id of the arrowhead's <marker>
+                                                                 // (`svg` is `arrow`; the tracker's is `arrow-{item id}`)
 // pages/graph.rs: `tracker` draws through `dag::svg` and keeps its signature and its hooks.
 
 // noted-server: pages/items.rs, pages/item_edit.rs
@@ -6547,12 +6556,17 @@ form post without JavaScript.
   2. an edge leaves the right edge of its prerequisite at mid-height and enters the left edge
      of its dependent at mid-height, ending in an arrow;
   3. between two neighbouring layers it is one cubic Bézier with horizontal tangents at both
-     ends, inside the channel, where no node can be;
+     ends, inside the channel, where no node can be; it ends 4 px before the dependent's edge
+     and a straight run to the port carries the arrowhead;
   4. an edge that skips layers enters each bend cell on its left, runs straight across it at
      the bend's row and leaves on its right, so it passes above or below the nodes of that
      layer and never through one;
-  5. lines in one channel get their own lane, 8 px apart in the order of source row and then
-     target row, five lanes, and the sixth line takes the first lane again;
+  5. lines in one channel get their own lane, five lanes, and the sixth line takes the first
+     lane again. The lanes lie in the part of the channel where a curve's steep run keeps 2 px
+     from every box (11 to 36 px from the source layer): 8 px apart for up to four lines, 6.25 px
+     for five. Lines that turn down come first, from the lowest source row up and the farthest
+     target first, then the lines that turn up, from the highest source row down; each line
+     then bends before the ones it would cross;
   6. the class of an edge is the prerequisite's status as in v1.2; link (relation) edges are
      dashed;
   7. the function is pure: the same layout gives the same bytes. Its test samples every path
