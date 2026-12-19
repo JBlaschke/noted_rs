@@ -1631,3 +1631,142 @@ fn partial_progress_header_and_stage_labels() {
     assert!(frame.contains("not started"));
     assert!(!frame.contains(" / Onboard new user:"));
 }
+
+fn item_scene(fixture: &str, prefix: &str, size: (u16, u16), script: &str) -> (State, Store) {
+    let (mut state, store, dir) = common::fixture(fixture);
+    // The store is read again by later steps of the same test; the directory stays until exit.
+    std::mem::forget(dir);
+    let id = state.shared.index.resolve(prefix).unwrap();
+    drive(
+        &mut state,
+        &store,
+        [
+            Msg::Resize {
+                width: size.0,
+                height: size.1,
+            },
+            Msg::OpenItem(id),
+        ],
+    );
+    keys(&mut state, &store, script);
+    (state, store)
+}
+
+const LINKED_BASIC: &str = "01M9SY6DNV";
+
+#[test]
+fn wide_item_frames() {
+    let mut frames = String::new();
+    for (name, fixture, prefix, script) in [
+        ("linked", "store-v12", T1, ""),
+        ("linked_on_resources", "store-v12", T1, "\t\t"),
+        ("archived", "store-basic", LINKED_BASIC, "\t\t\t"),
+        ("without", "store-basic", NOTE, ""),
+    ] {
+        for (w, h) in [(160, 45), (120, 40), (200, 50)] {
+            for mode in ["colour", "plain", "ascii"] {
+                let (mut state, _store) = item_scene(fixture, prefix, (w, h), script);
+                state.shared.theme.ascii = mode == "ascii";
+                state.shared.theme.no_color = mode == "plain";
+                let frame = render_to_string(&state, w, h);
+                let styles = noted_tui::app::render_styled(&state, w, h);
+                let context = format!("{name} {w}x{h} {mode}");
+                assert!(!styles.contains("REVERSED"), "{context}");
+                assert!(
+                    styles.lines().all(|l| l
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap()
+                        .ends_with("/Reset")),
+                    "{context}: a cell has a background"
+                );
+                assert!(
+                    mode != "plain" || styles.lines().all(|l| l.contains("Reset/Reset")),
+                    "{context}"
+                );
+                // Item text such as a title keeps its characters; the drawing uses none of its own.
+                assert!(
+                    mode != "ascii" || !frame.contains(|c| "╭╮╯╰│─┬┴┼▶●◐○▰▱›…".contains(c)),
+                    "{context}\n{frame}"
+                );
+                assert_eq!(frame.lines().count(), usize::from(h), "{context}");
+                assert!(
+                    frame
+                        .lines()
+                        .all(|l| unicode_width::UnicodeWidthStr::width(l) <= usize::from(w)),
+                    "{context}\n{frame}"
+                );
+                // Two columns: the Details panel sits at the right of the first panel.
+                let first = if name == "without" { "Body" } else { "Stages" };
+                assert!(
+                    frame
+                        .lines()
+                        .any(|l| l.contains(first) && l.contains("Details")),
+                    "{context}\n{frame}"
+                );
+                assert!(frame.contains("Resources"), "{context}");
+                if mode == "colour" && (w, h) != (160, 45) && name != "linked" {
+                    continue;
+                }
+                frames.push_str(&format!("{name} {mode} {w}x{h}\n{frame}\n\n"));
+            }
+        }
+    }
+    insta::assert_snapshot!("wide_frames", frames);
+}
+
+#[test]
+fn the_graph_rule_never_crosses_a_node_on_the_fixtures() {
+    let mut checked = 0;
+    for fixture in ["store-v12", "store-basic"] {
+        let (state, store, _dir) = common::fixture(fixture);
+        let todos: Vec<_> = state
+            .shared
+            .index
+            .entries()
+            .iter()
+            .map(|e| e.id)
+            .filter(|id| {
+                let (item, _) = ops::load_item(&store, id).unwrap();
+                item.todo.is_some_and(|t| t.stages.len() > 1)
+            })
+            .collect();
+        for id in todos {
+            for (w, h) in [(160, 45), (200, 50), (120, 40)] {
+                for ascii in [false, true] {
+                    let (mut state, _) = item_scene(fixture, &id.to_string()[..10], (w, h), "");
+                    state.shared.theme.ascii = ascii;
+                    let frame = render_to_string(&state, w, h);
+                    let rows: Vec<_> = frame
+                        .lines()
+                        .skip_while(|l| !l.contains("Stages"))
+                        .skip(1)
+                        .take_while(|l| {
+                            let inner: String = l
+                                .chars()
+                                .skip(1)
+                                .take(usize::from(w) * 58 / 100 - 4)
+                                .collect();
+                            !inner.trim().is_empty()
+                        })
+                        .collect();
+                    let todo = ops::load_item(&store, &id).unwrap().0.todo.unwrap();
+                    let left: Vec<String> = rows
+                        .iter()
+                        .map(|l| l.chars().take(usize::from(w) * 58 / 100).collect())
+                        .collect();
+                    for stage in &todo.stages {
+                        let name: String = stage.name.chars().take(12).collect();
+                        // A node is drawn whole on one row: no rule glyph inside its label.
+                        assert!(
+                            left.iter().any(|l| l.contains(&name)),
+                            "{id} {w}x{h} ascii:{ascii}: {name:?} is not whole\n{frame}"
+                        );
+                    }
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked >= 12, "{checked}");
+}
