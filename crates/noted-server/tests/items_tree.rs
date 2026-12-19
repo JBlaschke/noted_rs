@@ -847,3 +847,179 @@ mod items_page {
         assert!(!html.contains("href=\"javascript:"));
     }
 }
+
+const ITEMS_JS_MODEL: &str = r####"
+const fs = require('fs');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const failures = [];
+const check = (ok, what) => { if (!ok) failures.push(what); };
+
+class El {
+  constructor(tag, attrs = {}) {
+    this.tag = tag; this.attrs = attrs; this.children = []; this.parent = null;
+    this.listeners = {}; this.hidden = 'hidden' in attrs; this.value = ''; this.name = attrs.name || '';
+    this.type = attrs.type || ''; this.submits = 0; this.focused = 0; this.dataset = {};
+    for (const [k, v] of Object.entries(attrs)) if (k.startsWith('data-item')) this.dataset.item = v;
+  }
+  add(child) { child.parent = this; this.children.push(child); return child; }
+  contains(other) { for (let e = other; e; e = e.parent) if (e === this) return true; return false; }
+  matches(selector) {
+    return selector.split(',').map(s => s.trim()).some(part => {
+      if (!part || part.includes(' ') || part.includes(':')) return false;
+      const tag = /^[a-z]+/.exec(part)?.[0];
+      if (tag && tag !== this.tag) return false;
+      for (const m of part.matchAll(/\[([a-z-]+)(?:=([^\]]+))?\]/g)) {
+        if (!(m[1] in this.attrs)) return false;
+        if (m[2] !== undefined && this.attrs[m[1]] !== m[2]) return false;
+      }
+      return true;
+    });
+  }
+  closest(selector) {
+    if (selector === '[data-items] [data-item]') {
+      for (let e = this; e; e = e.parent) {
+        if ('data-item' in e.attrs) for (let a = e.parent; a; a = a.parent) if ('data-items' in a.attrs) return e;
+      }
+      return null;
+    }
+    for (let e = this; e; e = e.parent) if (e.matches(selector)) return e;
+    return null;
+  }
+  all(test, out = []) { for (const c of this.children) { if (test(c)) out.push(c); c.all(test, out); } return out; }
+  querySelector(selector) {
+    if (selector === 'input[type=search][name=q]') return this.all(e => e.tag === 'input' && e.type === 'search' && e.name === 'q')[0] || null;
+    return this.all(e => e.matches(selector))[0] || null;
+  }
+  get elements() { return this.all(e => e.name); }
+  get childNodes() { return this.children; }
+  replaceChildren(...nodes) { this.children = []; for (const n of nodes) this.add(n); }
+  setAttribute(name, value) { this.attrs[name] = value; }
+  removeAttribute(name) { delete this.attrs[name]; }
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+  requestSubmit() { this.submits += 1; fire(this, 'submit', {target: this}); }
+  focus() { this.focused += 1; document.activeElement = this; }
+  select() { this.selected = true; }
+  getBoundingClientRect() { return {left: 0}; }
+}
+function fire(el, type, event) {
+  event.defaultPrevented = false;
+  event.preventDefault = () => { event.defaultPrevented = true; };
+  for (const fn of el.listeners[type] || []) fn(event);
+  return event;
+}
+
+const main = new El('main');
+const form = main.add(new El('form', {'data-filter': '', 'data-draft': ''}));
+const search = form.add(new El('input', {type: 'search', name: 'q'}));
+const kind = form.add(new El('select', {name: 'kind'}));
+const pickSearch = form.add(new El('input', {type: 'search', 'data-pick-search': ''}));
+const live = main.add(new El('div', {'data-live': 'items', 'data-items': ''}));
+const row = live.add(new El('article', {'data-item': 'ID1'}));
+const empty = row.add(new El('span'));
+const link = row.add(new El('a', {href: '/items/ID1'}));
+const row2 = live.add(new El('article', {'data-item': 'ID2'}));
+const pane = main.add(new El('aside', {'data-peek': '', hidden: ''}));
+const outside = new El('div');
+
+const timers = [];
+const fetched = [];
+const replaced = [];
+let wide = true;
+const media = {get matches() { return wide; }, addEventListener() {}};
+const document = {
+  activeElement: null, listeners: {},
+  querySelector: s => s === 'main' ? main : main.querySelector(s),
+  querySelectorAll: s => s === '[data-items] [data-item]' ? live.all(e => 'data-item' in e.attrs) : [],
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+};
+function key(target, k) { return fire(document, 'keydown', {key: k, target}); }
+function click(target, extra = {}) { return fire(document, 'click', {target, button: 0, clientX: 100, ...extra}); }
+function fire_(el, type, event) { return fire(el, type, event); }
+const store = {};
+let search_ = '';
+globalThis.document = document;
+globalThis.window = {matchMedia: () => media};
+globalThis.location = {href: 'http://localhost/items?kind=todo' + search_};
+globalThis.history = {state: null, replaceState(_s, _t, url) { replaced.push(String(url)); globalThis.location.href = String(url); }};
+globalThis.sessionStorage = {getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; }, removeItem: k => { delete store[k]; }};
+globalThis.setTimeout = (fn, ms) => { timers.push({fn, ms, live: true}); return timers.length; };
+globalThis.clearTimeout = id => { if (timers[id - 1]) timers[id - 1].live = false; };
+globalThis.fetch = async url => {
+  fetched.push(url);
+  return {ok: !String(url).includes('MISSING'), text: async () => '<p>preview</p>'};
+};
+globalThis.DOMParser = class { parseFromString() { const body = new El('body'); body.add(new El('p')); return {body}; } };
+const run = () => (0, eval)(source);
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+(async () => {
+  run();
+  // `/` outside a field focuses the search; inside a field it types.
+  check(key(outside, '/').defaultPrevented && search.focused === 1, '/ focuses the search');
+  check(!key(search, '/').defaultPrevented && search.focused === 1, '/ in a field is left alone');
+  // The form applies 250 ms after the last change; the picker's own search never applies it.
+  fire(form, 'input', {target: pickSearch});
+  check(timers.length === 0, 'a control without a name starts no timer');
+  fire(form, 'input', {target: search});
+  fire(form, 'input', {target: search});
+  const live_ = timers.filter(t => t.live);
+  check(live_.length === 1 && live_[0].ms === 250, 'one 250 ms timer after two inputs');
+  document.activeElement = search;
+  live_[0].live = false;
+  live_[0].fn();
+  check(form.submits === 1, 'the form is submitted once');
+  check(JSON.parse(store['noted-items-focus']).name === 'q', 'the focused control is kept for the next page');
+  fire(form, 'change', {target: kind});
+  fire(form, 'submit', {target: form});
+  check(timers.filter(t => t.live).length === 0, 'a submit cancels the timer');
+  // The preview pane.
+  click(link);
+  click(form);
+  await settle();
+  check(fetched.length === 0, 'a link or a control does not open the pane');
+  click(empty);
+  await settle();
+  check(fetched.join() === '/items/ID1/peek', 'a click on the empty part fetches the peek');
+  check(!pane.hidden && pane.children.length === 1, 'the pane shows the fragment');
+  check(replaced.at(-1).endsWith('open=ID1'), 'the address names the open item');
+  check(row.attrs['aria-current'] === 'true' && !('aria-current' in row2.attrs), 'the row is marked');
+  click(empty);
+  check(pane.hidden && !replaced.at(-1).includes('open='), 'a second click closes the pane');
+  click(row2);
+  await settle();
+  key(outside, 'Escape');
+  check(pane.hidden, 'Escape closes the pane');
+  wide = false;
+  fetched.length = 0;
+  click(row);
+  await settle();
+  check(fetched.length === 0 && pane.hidden, 'below 1280 px nothing is fetched');
+  // open=ID on load.
+  wide = true;
+  globalThis.location.href = 'http://localhost/items?open=ID2';
+  document.listeners = {};
+  run();
+  await settle();
+  check(fetched.join() === '/items/ID2/peek' && !pane.hidden, 'open=ID opens the pane on load');
+  if (failures.length) { console.log(failures.join('\n')); process.exit(1); }
+  console.log('model ok');
+  process.exit(0);
+})();
+"####;
+
+#[test]
+#[ignore = "needs Node; the report shows the run"]
+fn items_js_keeps_its_rules_in_a_model_of_the_dom() {
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/js/items.js");
+    let output = std::process::Command::new("node")
+        .args(["-e", ITEMS_JS_MODEL, "--"])
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("model ok"),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
