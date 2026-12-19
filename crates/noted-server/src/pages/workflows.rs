@@ -113,6 +113,17 @@ struct Draft {
     add_posted: bool,
 }
 
+/// The stored stage that the key `row-N` stands for: stage N of the workflow as the page showed
+/// it (the page gives that key to a stage that has no id). Only the exact spelling that the
+/// page writes names a stage.
+fn stored_row<'a>(old: &'a [StageDef], key: &str) -> Option<&'a StageDef> {
+    let n: usize = key.strip_prefix("row-")?.parse().ok()?;
+    if key != format!("row-{n}") {
+        return None;
+    }
+    old.get(n)
+}
+
 fn unique(wanted: String, used: &HashSet<String>) -> String {
     let mut key = wanted.clone();
     let mut n = 2;
@@ -195,7 +206,10 @@ impl WorkflowForm {
             .iter()
             .enumerate()
             .map(|(i, s)| match &s.id {
-                Some(id) if id != ADD_KEY => id.clone(),
+                // An id that a key of the page's own could be mistaken for stays out of the keys.
+                Some(id) if id != ADD_KEY && !id.starts_with("row-") && !id.starts_with("new-") => {
+                    id.clone()
+                }
                 _ => format!("row-{i}"),
             })
             .collect();
@@ -458,12 +472,17 @@ impl WorkflowForm {
                 continue;
             }
             let target = self.stage_id.get(i).filter(|s| !s.is_empty());
+            // A row without an id is the stored stage that its key names, not the one that
+            // sits at its place in the post: the script moves whole cards.
+            let claimed = match target {
+                Some(_) => None,
+                None => stored_row(old, &keys[i]).or_else(|| by_id.get(keys[i].as_str()).copied()),
+            };
             let original = match target {
                 Some(id) => by_id.get(id.as_str()).copied(),
-                None => old.get(i).filter(|s| s.id.is_none()),
+                None => claimed.filter(|s| s.id.is_none()),
             };
-            if target.is_none()
-                && let Some(id) = old.get(i).and_then(|stage| stage.id.as_deref())
+            if let Some(id) = claimed.and_then(|stage| stage.id.as_deref())
                 && !submitted_ids.contains(id)
             {
                 return Err(format!(

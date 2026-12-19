@@ -1061,6 +1061,320 @@ async fn the_three_row_buttons_are_forms_with_the_shown_hash_and_save_needs_is_g
     assert!(text(refused).await.contains("at least one stage"));
 }
 
+fn stage_def(id: Option<&str>, name: &str, needs: &[&str], text: &str) -> noted_core::StageDef {
+    noted_core::StageDef {
+        id: id.map(str::to_owned),
+        name: name.into(),
+        needs: needs.iter().map(|need| (*need).to_owned()).collect(),
+        description: Some(text.into()),
+    }
+}
+
+// Saves a fixture workflow; the stored file's bytes are what the tests compare.
+fn seed(b: &Browser, slug: &str, stages: Vec<noted_core::StageDef>) -> noted_core::Workflow {
+    let workflow = noted_core::Workflow {
+        name: "Fixture".into(),
+        description: None,
+        stages,
+    };
+    ops::save_workflow(&b.store, slug, &workflow, Expect::Absent, "fixture").unwrap();
+    workflow
+}
+
+fn stored_bytes(b: &Browser, slug: &str) -> Vec<u8> {
+    b.store
+        .read(&DocPath::workflow(slug).unwrap())
+        .unwrap()
+        .unwrap()
+        .0
+}
+
+fn bytes_of(workflow: &noted_core::Workflow, order: &[usize]) -> Vec<u8> {
+    noted_core::Workflow {
+        stages: order.iter().map(|&i| workflow.stages[i].clone()).collect(),
+        ..workflow.clone()
+    }
+    .to_bytes()
+}
+
+// R139-1: a row is the stored stage that its key names (`row-N` is stage N as the page showed
+// it), never the stage that happens to sit at its place in the post. The page's script moves
+// whole cards, so after a move the place in the post says nothing about where a row came from.
+#[tokio::test]
+async fn a_swap_of_stages_without_ids_keeps_every_line_ending_and_the_bytes_otherwise() {
+    let b = Browser::new().await;
+    let workflow = seed(
+        &b,
+        "plain",
+        vec![
+            stage_def(None, "One", &[], "first\r\nline"),
+            stage_def(None, "Two", &[], "lone\rcarriage"),
+        ],
+    );
+    assert_eq!(stored_bytes(&b, "plain"), bytes_of(&workflow, &[0, 1]));
+    let page = b.get("/workflows/plain").await;
+    let mut form = draft_form(&page);
+    assert_eq!(field_values(&form, "stage_key")[..2], ["row-0", "row-1"]);
+    swap_rows(&mut form, 0, 1);
+    b.post(&form, 303, false).await;
+    assert_eq!(stored_bytes(&b, "plain"), bytes_of(&workflow, &[1, 0]));
+    assert!(
+        installed(&b, "plain")
+            .0
+            .stages
+            .iter()
+            .all(|s| s.id.is_none())
+    );
+
+    // The same page again: the keys are those of the new order and a second swap undoes it.
+    let mut back = draft_form(&b.get("/workflows/plain").await);
+    swap_rows(&mut back, 0, 1);
+    b.post(&back, 303, false).await;
+    assert_eq!(stored_bytes(&b, "plain"), bytes_of(&workflow, &[0, 1]));
+}
+
+// A swap that is also a rename: the renamed stage keeps its text, the other keeps its bytes.
+#[tokio::test]
+async fn a_swap_and_a_rename_together_keep_the_line_endings_of_both_stages() {
+    let b = Browser::new().await;
+    let workflow = seed(
+        &b,
+        "plain",
+        vec![
+            stage_def(None, "One", &[], "first\r\nline"),
+            stage_def(None, "Two", &[], "lone\rcarriage"),
+            stage_def(None, "Three", &[], "third\nline"),
+        ],
+    );
+    let mut form = draft_form(&b.get("/workflows/plain").await);
+    swap_rows(&mut form, 0, 2);
+    swap_rows(&mut form, 0, 1);
+    // The rows are Two, Three, One now; Two is renamed.
+    assert_eq!(
+        field_values(&form, "stage_name")[..3],
+        ["Two", "Three", "One"]
+    );
+    form.set("stage_name", 0, "Two, renamed");
+    b.post(&form, 303, false).await;
+    let mut expected = workflow.clone();
+    expected.stages[1].name = "Two, renamed".into();
+    assert_eq!(stored_bytes(&b, "plain"), bytes_of(&expected, &[1, 2, 0]));
+}
+
+// An id-less stage that moves onto a place whose stored stage has an id gets no id of its own:
+// only a stage that a need names has one. A workflow with no id and no need, and no byte that
+// asks for schema 2, stays in a schema 1 store.
+#[tokio::test]
+async fn a_stage_without_an_id_moved_onto_a_stage_with_one_gets_no_id() {
+    let b = Browser::new().await;
+    assert_eq!(b.store.config().unwrap().schema, 1);
+    let flat = seed(
+        &b,
+        "flat",
+        vec![
+            stage_def(None, "One", &[], "first"),
+            stage_def(None, "Two", &[], "second"),
+        ],
+    );
+    assert_eq!(b.store.config().unwrap().schema, 1);
+    let mut form = draft_form(&b.get("/workflows/flat").await);
+    swap_rows(&mut form, 0, 1);
+    b.post(&form, 303, false).await;
+    assert_eq!(stored_bytes(&b, "flat"), bytes_of(&flat, &[1, 0]));
+    assert_eq!(b.store.config().unwrap().schema, 1);
+
+    let workflow = seed(
+        &b,
+        "mixed",
+        vec![
+            stage_def(Some("aa"), "Done", &[], "done\r\nline"),
+            stage_def(None, "Review", &[], "review\r\nline"),
+        ],
+    );
+    let mut form = draft_form(&b.get("/workflows/mixed").await);
+    assert_eq!(field_values(&form, "stage_key")[..2], ["aa", "row-1"]);
+    swap_rows(&mut form, 0, 1);
+    b.post(&form, 303, false).await;
+    assert_eq!(stored_bytes(&b, "mixed"), bytes_of(&workflow, &[1, 0]));
+
+    // With a need that names the stage with the id, the stage that needs it still has none.
+    let workflow = seed(
+        &b,
+        "needing",
+        vec![
+            stage_def(Some("aa"), "Done", &[], "done\r\nline"),
+            stage_def(None, "Review", &["aa"], "review\r\nline"),
+            stage_def(None, "Ship", &[], "ship"),
+        ],
+    );
+    let mut form = draft_form(&b.get("/workflows/needing").await);
+    assert_eq!(ticked(&b.get("/workflows/needing").await), ["row-1:aa"]);
+    swap_rows(&mut form, 0, 1);
+    swap_rows(&mut form, 1, 2);
+    // The rows are Review, Ship, Done now; their needs are keys and did not change.
+    b.post(&form, 303, false).await;
+    assert_eq!(stored_bytes(&b, "needing"), bytes_of(&workflow, &[1, 2, 0]));
+}
+
+// A refused save draws the rows with the keys they came with, so the retry still finds them.
+#[tokio::test]
+async fn a_refused_swap_keeps_the_keys_and_the_retry_keeps_the_bytes() {
+    let b = Browser::new().await;
+    let workflow = seed(
+        &b,
+        "plain",
+        vec![
+            stage_def(None, "One", &[], "first\r\nline"),
+            stage_def(None, "Two", &[], "lone\rcarriage"),
+        ],
+    );
+    let mut form = draft_form(&b.get("/workflows/plain").await);
+    swap_rows(&mut form, 0, 1);
+    let cycle = with_needs(&form, &["row-0:row-1", "row-1:row-0"]);
+    let before = store_snapshot(&b);
+    let refused = Document::from(text(b.post(&cycle, 422, false).await).await);
+    assert_eq!(store_snapshot(&b), before);
+    let mut again = draft_form(&refused);
+    assert_eq!(field_values(&again, "stage_key")[..2], ["row-1", "row-0"]);
+    again = with_needs(&again, &[]);
+    b.post(&again, 303, false).await;
+    assert_eq!(stored_bytes(&b, "plain"), bytes_of(&workflow, &[1, 0]));
+}
+
+// Without a script the row buttons are forms of their own; they move the stored stage by its
+// row and its id, and write the same bytes that the swapped form does.
+#[tokio::test]
+async fn the_row_buttons_keep_line_endings_and_give_no_id() {
+    let b = Browser::new().await;
+    let workflow = seed(
+        &b,
+        "plain",
+        vec![
+            stage_def(None, "One", &[], "first\r\nline"),
+            stage_def(None, "Two", &[], "lone\rcarriage"),
+        ],
+    );
+    let up = stage_form(&b.get("/workflows/plain").await, 1, "up", &[]);
+    b.post(&up, 303, false).await;
+    assert_eq!(stored_bytes(&b, "plain"), bytes_of(&workflow, &[1, 0]));
+    let down = stage_form(&b.get("/workflows/plain").await, 0, "down", &[]);
+    b.post(&down, 303, false).await;
+    assert_eq!(stored_bytes(&b, "plain"), bytes_of(&workflow, &[0, 1]));
+}
+
+// A key can name any stored stage that has no id, so a forged key can only attach the line
+// endings of another stage to a text that equals it: the form is checked against the hash it
+// shows first, and what is written is always the text that the row carries.
+#[tokio::test]
+async fn a_forged_row_key_never_writes_without_the_hash_and_never_adds_text() {
+    let b = Browser::new().await;
+    let workflow = seed(
+        &b,
+        "plain",
+        vec![
+            stage_def(None, "One", &[], "same\r\ntext"),
+            stage_def(None, "Two", &[], "same\ntext"),
+            stage_def(None, "Three", &[], "other"),
+        ],
+    );
+    let shown = draft_form(&b.get("/workflows/plain").await);
+    let mut forged = shown.clone();
+    forged.set("stage_key", 0, "row-1");
+    forged.set("stage_key", 1, "row-0");
+    forged.set("stage_key", 2, "row-9");
+    forged.set("stage_description", 2, "typed");
+    let mut stale = forged.clone();
+    stale.set("hash", 0, &Hash::of(b"another version").to_string());
+    let before = store_snapshot(&b);
+    b.post(&stale, 409, false).await;
+    assert_eq!(store_snapshot(&b), before);
+    b.post(&forged, 303, false).await;
+    let saved = installed(&b, "plain").0;
+    let texts: Vec<_> = saved
+        .stages
+        .iter()
+        .map(|s| s.description.as_deref().unwrap())
+        .collect();
+    // The two equal texts swapped their line endings; the third stage is its typed text.
+    assert_eq!(texts, ["same\ntext", "same\r\ntext", "typed"]);
+    assert!(saved.stages.iter().all(|s| s.id.is_none()));
+    assert_eq!(
+        saved.stages.iter().map(|s| &s.name).collect::<Vec<_>>(),
+        workflow.stages.iter().map(|s| &s.name).collect::<Vec<_>>()
+    );
+
+    // A key that is not the canonical `row-N` names nothing; two rows with one key are refused.
+    for odd in ["row-01", "row-+1", "row-1x", "row--1", "ROW-1"] {
+        let mut form = draft_form(&b.get("/workflows/plain").await);
+        form.set("stage_key", 0, odd);
+        form.set("stage_description", 0, "same\ntext");
+        b.post(&form, 303, false).await;
+        let saved = installed(&b, "plain").0;
+        assert_eq!(saved.stages[0].description.as_deref(), Some("same\ntext"));
+    }
+    let mut twice = draft_form(&b.get("/workflows/plain").await);
+    twice.set("stage_key", 0, "row-1");
+    let before = store_snapshot(&b);
+    let refused = Document::from(text(b.post(&twice, 422, false).await).await);
+    assert!(
+        refused
+            .select("main [role=alert]")
+            .text()
+            .contains("repeated")
+    );
+    assert_eq!(store_snapshot(&b), before);
+
+    // A row without an id that claims the stage which has one is refused, as a form that
+    // lost the id of that row always was.
+    let b = Browser::new().await;
+    seed(
+        &b,
+        "mixed",
+        vec![
+            stage_def(Some("aa"), "Done", &[], "x"),
+            stage_def(None, "Review", &[], "y"),
+        ],
+    );
+    let mut lost = draft_form(&b.get("/workflows/mixed").await);
+    lost.set("stage_id", 0, "");
+    lost.set("stage_key", 0, "row-0");
+    lost.set("stage_key", 1, "new-1");
+    let before = store_snapshot(&b);
+    let refused = Document::from(text(b.post(&lost, 422, false).await).await);
+    assert!(
+        refused
+            .select("main [role=alert]")
+            .text()
+            .contains("missing id")
+    );
+    assert_eq!(store_snapshot(&b), before);
+}
+
+// A stored id that looks like one of the page's own keys (`row-N`, `new-N`, `new`) is not used
+// as the key of its row (ids are slugs, so none holds the `:` of a need), so a save that
+// changes nothing is no write.
+#[tokio::test]
+async fn ids_that_look_like_row_keys_stay_out_of_the_keys() {
+    for id in ["row-1", "row-0", "new-1", "new", "row-9"] {
+        let b = Browser::new().await;
+        seed(
+            &b,
+            "odd",
+            vec![
+                stage_def(Some(id), "Odd", &[], "x"),
+                stage_def(None, "Plain", &[id], "y"),
+            ],
+        );
+        let form = draft_form(&b.get("/workflows/odd").await);
+        assert_eq!(field_values(&form, "stage_id")[..2], [id, ""]);
+        assert_eq!(field_values(&form, "stage_key")[..2], ["row-0", "row-1"]);
+        assert_eq!(field_values(&form, "need"), ["row-1:row-0"]);
+        let before = store_snapshot(&b);
+        b.post(&form, 303, false).await;
+        assert_eq!(store_snapshot(&b), before, "{id}");
+    }
+}
+
 fn preview_form(page: &Document, slug: &str) -> Form {
     let mut form = draft_form(page);
     form.action = format!("/workflows/{slug}/preview");
