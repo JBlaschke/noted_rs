@@ -1026,6 +1026,17 @@ function opened(fieldValue, offered, type) {
   check('a select field keeps its handling', select.value === 'b' && select.events.join() === 'change', [select.value, select.events]);
 }
 
+// Looking through a list is not a draft: core.js listens on main and must never hear of it (R131-4).
+{
+  const env = load();
+  const search = new Fake({is: ['[data-pick-search]'], up: {'[data-pick]': null}});
+  const typed = env.fire('input', search);
+  const changed = env.fire('change', search);
+  const other = env.fire('input', new Fake({is: ['input']}));
+  check('input and change of the picker search stop before main', typed.stopped && changed.stopped, [typed.stopped, changed.stopped]);
+  check('every other input still reaches main', !other.stopped, other.stopped);
+}
+
 // A toast whose children a script replaced gets its close button back (R131-6).
 {
   const text = () => new Fake({nodeType: 3, textContent: 'Moved'});

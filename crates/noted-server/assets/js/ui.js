@@ -103,12 +103,18 @@
     field.dispatchEvent(new Event('input', {bubbles: true}));
   }
 
+  // Looking through a list posts nothing and is not a draft: core.js never hears of it.
   document.addEventListener('input', event => {
     const target = elementOf(event.target);
     if (!target || !target.matches('[data-pick-search]')) return;
+    event.stopPropagation();
     const pick = target.closest('[data-pick]');
     if (pick) refreshPick(pick);
-  });
+  }, true);
+
+  document.addEventListener('change', event => {
+    if (elementOf(event.target)?.matches('[data-pick-search]')) event.stopPropagation();
+  }, true);
 
   document.addEventListener('change', event => {
     const box = elementOf(event.target);
