@@ -354,7 +354,7 @@ this one feature, and as far as the need is shown, four rules of M10 do not hold
 op* (`edit_resource`, `attach_file`, `seal_file`, `import_file` and the pure `clean_file_name`
 and `media_type_for` of §5.4 "Resources (v1.3)"), *file formats untouched* (the key `file` of
 §4.2, with its rule in §4.7) and *no dependency change* (the feature `multipart` of `axum`, which
-adds `multer` to `Cargo.lock`, nothing else) and *§4.7 is not edited* (the bullets "File resources"
+adds `multer` and the crates of its tree that `Cargo.lock` lacks (today `spin`), nothing else) and *§4.7 is not edited* (the bullets "File resources"
 in §4.7 are written by WP-144 and no other line of it changes). They are lifted for these packages and these items
 only: (1) `Resource::file`, `Item::needs_schema_2` and the byte classifier of
 `store::required_schema`, the merge of `file` (`merge/item.rs`) and the blobs that a push
@@ -363,9 +363,11 @@ re-exports, and the three constants of `limits.rs` that its names and types need
 (`MAX_FILE_NAME_BYTES`, `MAX_FILE_EXT_BYTES`, `FILE_HEAD_BYTES`, §5.1); (3) the routes `POST /items/{id}/resources/{rid}`, `POST /items/{id}/resources/{rid}/delete`
 and `POST /items/{id}/files`, the module `pages/files.rs` and `auth::CsrfMultipart` (§5.6);
 (4) the `data-` hooks `data-file` and `data-upload` (§10.2 "Resources"); (5) the TUI's
-`OpRequest::{EditResource, AttachFile}`, `Job::AttachFile` and the keys of §9 "Resources";
+`OpRequest::{EditResource, AttachFile}`, `Job::{AttachFile, OpenFile}`, `Effect::OpenFile` and
+the keys of §9 "Resources";
 (6) the CLI's `noted attach` and `noted unlink`; (7) the line `axum = { …, features = ["macros",
-"multipart"] }` of `[workspace.dependencies]`. Everything else of "What stays" holds: one
+"multipart"] }` of `[workspace.dependencies]`, which adds `multer` and the crates of its tree that `Cargo.lock` lacks (today `spin`) to `Cargo.lock`
+(an agent has no network: the orchestrator runs `cargo fetch` for it, PLAN.md WP-147). Everything else of "What stays" holds: one
 mutation path, a version on every write, 409 and 422 draw the form again with the typed text,
 every action works without a script, the CSP, every bound from `limits`, scripts find markup by
 `data-` hooks only. A dependency other than `multer` is not lifted (Q27 asks the owner about
@@ -8477,6 +8479,6 @@ Each has a default so that work is not blocked. Changing one later costs most wh
 | Q24 | Which file types does the browser show instead of downloading? | PDF, PNG, JPEG, GIF, WebP, plain text and HTML, always in the sandbox of §8; SVG, Office files, archives and every other type download. WP-147 looks at whether Chromium draws a PDF under the sandbox and says so | low: a table in `pages/blobs.rs` |
 | Q25 | May the TUI start the system's viewer on a copy of a file (`O`, §9)? | yes, for a short list of types only (PDF, the common images, plain text, Markdown, CSV and JSON, Office and Open Document files, zip and gzip): `open` or `xdg-open`, no shell, on a copy in a private temporary directory that goes when the TUI exits, named by the file's name and the extension that belongs to the **type**. **Why a list:** the opener picks the program by the extension, and the stored name can come from another device, a token holder or the server; a name such as `.terminal`, `.command`, `.webloc` or `.jar` (macOS), or `.desktop` (Linux), would make the system run something, and a copy that `noted` writes has no quarantine mark, so the system would not ask the way it asks for a browser download. For every other type `O` is not offered and `s` saves a copy that the person opens himself. `o` shows text in the TUI itself | low: remove the key; the risk is in widening the list |
 | Q26 | Does changing a link's address drop its archived copy? | yes: the copy is of the old page; its blob stays and the page offers to archive again (§5.4) | low: one rule in `edit_resource` |
-| Q27 | May `axum`'s `multipart` feature (the library `multer`, MIT, `multer 3`) be a dependency? | yes, the one new library of the feature (D45): without it a plain upload needs a hand-written parser of untrusted bytes, or a script (Q17), or base64 in a form (a third larger and held whole, so 64 MiB is out of reach under `MAX_FORM_BYTES`). WP-147 first checks that it builds with Rust 1.88 and reads its licence; Rust crate notices are not in `THIRD_PARTY_NOTICES` today | medium: the alternatives above |
+| Q27 | May `axum`'s `multipart` feature (the library `multer`, MIT, `multer 3`) be a dependency? | yes, the one new library of the feature (D45): without it a plain upload needs a hand-written parser of untrusted bytes, or a script (Q17), or base64 in a form (a third larger and held whole, so 64 MiB is out of reach under `MAX_FORM_BYTES`). WP-147 first checks that it builds with Rust 1.88 and reads its licence, after the orchestrator has run `cargo fetch` (the agents work offline, and neither `multer` nor `spin` is in `Cargo.lock` or the local cache today); Rust crate notices are not in `THIRD_PARTY_NOTICES` today | medium: the alternatives above |
 | Q28 | May a file be replaced in place, keeping its id, title and note? | no: attach the new file and remove the old one (two steps, §5.4) | low: one more op that is `attach_file` with an existing id |
 | Q29 | Are the six gaps outside resources of the parity table (`ui-rework-1.md` §10: the TUI cannot set a due date, describe, rename or delete a label that is no column, create a workflow or edit its name and description) closed in M10? | no: they are listed and sized (about 7 agent hours: 1 + 3 + 3) for a later round with the owner; D43 treats them as open defects, not as exceptions | low: each is a prompt and an `OpRequest` of an op that already exists |

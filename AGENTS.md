@@ -255,7 +255,8 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
     `clean_file_name`, `media_type_for`, `StoredFile`) and three constants of `limits`;
     (WP-135, WP-147) the routes `POST /items/{id}/resources/{rid}`, `…/delete` and
     `POST /items/{id}/files`, `pages/files.rs`, `auth::CsrfMultipart`, the hooks `data-file` and
-    `data-upload`, and `axum`'s feature `multipart` (it adds `multer` to `Cargo.lock`); (WP-140,
+    `data-upload`, and `axum`'s feature `multipart` (it adds `multer` and the crates of its tree that `Cargo.lock` lacks (today `spin`) to `Cargo.lock`, and the
+    orchestrator runs `cargo fetch` for it, because an agent has no network); (WP-140,
     WP-148) `OpRequest::{EditResource, AttachFile}`, `Job::{AttachFile, OpenFile}`,
     `Effect::OpenFile`, the keys of §9 "Resources", `noted attach` and `noted unlink`. The
     lines that WP-135 and WP-147 add to `app.rs` and `lib.rs` are in PLAN.md M10 "Resources and

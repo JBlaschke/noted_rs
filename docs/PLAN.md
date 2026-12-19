@@ -1816,7 +1816,7 @@ these hold for every WP of this milestone:
   "Changed (v1.3): what D43 to D45 lift" lists, *no new op* (`edit_resource`, `seal_file`,
   `import_file`, `attach_file`, `clean_file_name`, `media_type_for`), *formats untouched* (the
   key `file` of §4.2, three constants of `limits`) and *no new dependency* (`axum`'s feature
-  `multipart`, which adds `multer` to `Cargo.lock`; Q27) and *§4.7 is not edited* (the bullets
+  `multipart`, which adds `multer` and the crates of its tree that `Cargo.lock` lacks (today `spin`); Q27) and *§4.7 is not edited* (the bullets
   "File resources" in it are WP-144's; no other line of §4.7 changes) do not hold. A package that finds it
   needs more than the list stops and reports it. Everything else of "What stays" holds: one
   version on every write, 409 and 422 draw the form again with the typed text, every action
@@ -2195,7 +2195,7 @@ one-form decision; the draft against 409 and 422) · wave 3 · After: WP-131, WP
   needs chips and the buttons work.
 * Size: **8 h**.
 
-**WP-140 — TUI Board and Item, wide** · Tier **M** · wave 3 · After: WP-136
+**WP-140 — TUI Board and Item, wide** · Tier **M** · wave 3 · After: WP-136, WP-145
 * Owns: `noted-tui/src/views/{board,item}.rs`, `widgets/graph.rs`, `tests/{board,item}.rs`,
   their snapshots, and in `app.rs` and `keymap.rs` the lines of the keys `f`, `r` of the Board
   and, for the Resources panel (D43), the lines of the link keys `a`, `r`, `d`, `e` and of
@@ -2337,11 +2337,15 @@ package: the first slot that frees · After: WP-135, WP-146
   and the lines that the table above names in `lib.rs`, `app.rs`, `pages/{item,blobs}.rs`,
   `css/item.css` and `tests/{item_page,blobs,server_security}.rs`.
 * Do: `DESIGN.md` §5.6 "Upload", §8 "Files", §10.2 "Resources", `ui-rework-1.md` §9.1.
-  * **The dependency first.** `axum` gets the feature `multipart` (D45), and `Cargo.lock` gains
-    `multer` and the crates of its tree that the lock lacks, and nothing else. Before any other
-    line the package checks that the workspace builds with Rust 1.88
-    (`cargo +1.88 build --workspace --locked`) and reads `multer`'s licence; if either fails it
-    stops and reports (Q27).
+  * **The dependency first, and it needs the network.** `axum` gets the feature `multipart`
+    (D45), and `Cargo.lock` gains `multer` and the crates of its tree that `Cargo.lock` lacks (today `spin`), and nothing else. An agent has no
+    network, so this is the one step that the orchestrator takes part in: the package's first
+    commit is the feature on the `axum` line of `Cargo.toml`, and then it stops and reports
+    BLOCKED (the dispatch prompt says so); **the orchestrator runs `cargo fetch`** in its
+    worktree with the network on, commits the lock, and dispatches the package again. Until then
+    WP-147 is blocked. Then, before any other line, the package checks that the workspace builds
+    with Rust 1.88 (`cargo +1.88 build --workspace --locked`) and reads `multer`'s licence; if
+    either fails it stops and reports (Q27).
   * **The extractor** `auth::CsrfMultipart` and **the handler** `pages::files::attach_file`: the
     order of checks, the route's own body limit, the permits, the timeout and the streaming into
     `Store::blob_writer` of §5.6; then `ops::seal_file` and `ops::attach_file` with the `hash`;
@@ -2358,8 +2362,8 @@ package: the first slot that frees · After: WP-135, WP-146
   `MAX_BLOB_BYTES + 1` bytes is 413 without being held whole and leaves nothing; a `csrf` that
   comes late is 403 before a temporary file exists; a cut connection leaves nothing; a hostile
   name reaches no header or page raw; the same upload works without JavaScript;
-  `cargo +1.88 build --workspace --locked` passes and `Cargo.lock` differs by `multer` and its
-  tree; the three gates.
+  `cargo +1.88 build --workspace --locked` passes and `Cargo.lock` differs by `multer` and the
+  crates of its tree that it lacked (`spin`); the three gates.
 * Tests that change: three cases of `blobs.rs` (§11 "What changes in the present tests", WP-147:
   old and new invariant in the report).
 * Look at it: the item page with a PDF, a text file and an Office file attached, on a copy of
@@ -2380,7 +2384,7 @@ person types, a file handed to a system program) · wave 4 · After: WP-140, WP-
   `app.rs`, `keymap.rs` and `worker.rs` that the table above names, `noted-tui/tests/files.rs`
   (new) with its snapshots `item_files_*`; `crates/noted/src/cli.rs`, `cmd/items.rs`, `cmd/doctor.rs` and `cmd/archive.rs`,
   `crates/noted/tests/files_commands.rs` (new); of `README.md` only the commands block.
-* Do: `DESIGN.md` §5.7 "Resources in the TUI", §6, §9 "Resources", `ui-rework-1.md` §9.2 and §9.3.
+* Do: `DESIGN.md` §5.6 "Resources in the TUI", §6, §9 "Resources", `ui-rework-1.md` §9.2 and §9.3.
   * **The TUI:** `f` asks for a path and then a title and sends `OpRequest::AttachFile` with the
     path as typed and the hash as drawn; the worker (`Job::AttachFile`) expands `~`, runs
     `ops::import_file` and `ops::attach_file` and answers with the messages of §9; `O`
