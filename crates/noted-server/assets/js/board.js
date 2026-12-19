@@ -113,13 +113,6 @@
     } catch { /* Storage is optional. */ }
   }, true);
 
-  // A refused form is drawn with the typed text as its default, so a reset would keep it:
-  // Cancel there follows its link to the clean board, as it does without a script.
-  main.addEventListener('click', event => {
-    const link = event.target instanceof Element && event.target.closest('a[data-cancel]');
-    if (link?.closest('form[data-unsaved]')) event.stopPropagation();
-  }, true);
-
   main.addEventListener('pointerdown', ({target}) => {
     pressedControl = target.closest('a, button, summary, input, select');
   });
