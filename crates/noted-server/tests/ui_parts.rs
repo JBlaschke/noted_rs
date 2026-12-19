@@ -885,13 +885,13 @@ const source = fs.readFileSync(process.env.UI_JS, 'utf8');
 const failures = [];
 const check = (name, ok, detail) => { if (!ok) failures.push(`${name}: ${JSON.stringify(detail)}`); };
 
-const registry = [];
 class Fake {
   constructor(props = {}) {
     Object.assign(this, {nodeType: 1, attrs: {}, is: [], one: {}, all: {}, up: {}, inside: [], hidden: false, textContent: '', events: []}, props);
   }
   getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
   hasAttribute(name) { return name in this.attrs; }
+  setAttribute(name, value) { this.attrs[name] = value; }
   matches(selector) { return this.is.includes(selector); }
   closest(selector) { return selector in this.up ? this.up[selector] : (this.matches(selector) ? this : null); }
   querySelector(selector) { return this.one[selector] ?? null; }
@@ -900,32 +900,46 @@ class Fake {
   addEventListener() {}
   dispatchEvent(event) { this.events.push(event.type); return true; }
   focus() {}
+  click() { this.clicked = true; }
 }
-const doc = {all: {}, one: {}};
-const document = {
-  addEventListener(type, fn, capture) { registry.push({type, fn, capture: capture === true}); },
-  querySelectorAll(selector) { return doc.all[selector] ?? []; },
-  querySelector(selector) { return doc.one[selector] ?? null; },
-  activeElement: null,
-};
-const window = {noted: {holdsDraft: node => node.draft === true}};
-class MutationObserver { observe() {} takeRecords() { return []; } disconnect() {} }
-new Function('document', 'window', 'HTMLElement', 'MutationObserver', source)(document, window, Fake, MutationObserver);
 
-function fire(type, target, extra = {}) {
-  const event = {
-    type, target, defaultPrevented: false, stopped: false, isTrusted: true, button: 0,
-    preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...extra,
+// A fresh script on a fresh document; `setup` fills the document before the script runs.
+function load(setup = () => {}) {
+  const registry = [];
+  const observers = [];
+  const doc = {all: {}, one: {}};
+  const document = {
+    addEventListener(type, fn, capture) { registry.push({type, fn, capture: capture === true}); },
+    querySelectorAll(selector) { return doc.all[selector] ?? []; },
+    querySelector(selector) { return doc.one[selector] ?? null; },
+    createElement(tag) { return new Fake({tagName: tag.toUpperCase()}); },
+    activeElement: null,
   };
-  for (const l of registry.filter(l => l.type === type && l.capture)) l.fn(event);
-  if (!event.stopped) for (const l of registry.filter(l => l.type === type && !l.capture)) l.fn(event);
-  return event;
+  const window = {noted: {holdsDraft: node => node.draft === true}};
+  class MutationObserver {
+    constructor(fn) { observers.push(fn); }
+    observe() {}
+    takeRecords() { return []; }
+    disconnect() {}
+  }
+  setup(doc);
+  new Function('document', 'window', 'HTMLElement', 'MutationObserver', source)(document, window, Fake, MutationObserver);
+  const fire = (type, target, extra = {}) => {
+    const event = {
+      type, target, defaultPrevented: false, stopped: false, isTrusted: true, button: 0,
+      preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...extra,
+    };
+    for (const l of registry.filter(l => l.type === type && l.capture)) l.fn(event);
+    if (!event.stopped) for (const l of registry.filter(l => l.type === type && !l.capture)) l.fn(event);
+    return event;
+  };
+  return {doc, fire, observers};
 }
 
 // An `Into` picker: unnamed boxes that fill the field `tags` of the form around the pop-over.
 function into(fieldValue, offered, type = 'checkbox') {
   const field = new Fake({tagName: 'INPUT', name: 'tags', value: fieldValue});
-  const form = new Fake({elements: [field], is: ['form']});
+  const form = new Fake({elements: [field], is: ['form'], draft: false, reset() { this.resets = (this.resets || 0) + 1; }});
   const pick = new Fake({attrs: {'data-pick': 'tags'}, up: {form}});
   const boxes = offered.map(value => new Fake({
     tagName: 'INPUT', type, value, checked: false, is: ['input[type=checkbox], input[type=radio]'], up: {'[data-pick]': pick},
@@ -939,32 +953,39 @@ function into(fieldValue, offered, type = 'checkbox') {
   const pop = new Fake({open: true, is: ['[data-pop]'], all: {'[data-pick]': [pick], 'input, select, textarea': boxes}});
   pop.inside = [pick, ...boxes];
   pick.up['[data-pop]'] = pop;
-  doc.all['[data-pop][open]'] = [pop];
-  const tick = (value, on = true) => {
-    const box = boxes.find(box => box.value === value);
+  const cancel = new Fake({is: ['a[data-cancel]'], up: {form, '[data-pop]': pop}});
+  cancel.up['a[data-cancel]'] = cancel;
+  pop.inside.push(cancel);
+  form.all['a[data-cancel]'] = [cancel];
+  return {field, form, pick, pop, boxes, cancel, ticked: () => boxes.filter(box => box.checked).map(box => box.value)};
+}
+function ticker(ui, fire) {
+  return (value, on = true) => {
+    const box = ui.boxes.find(box => box.value === value);
     box.checked = on;
     fire('change', box);
   };
-  return {field, form, pick, pop, boxes, tick, ticked: () => boxes.filter(box => box.checked).map(box => box.value)};
 }
-const open = ui => fire('toggle', ui.pop);
+function opened(fieldValue, offered, type) {
+  const ui = into(fieldValue, offered, type);
+  const env = load(doc => { doc.all['[data-pop][open]'] = [ui.pop]; });
+  env.fire('toggle', ui.pop);
+  return {...ui, ...env, tick: ticker(ui, env.fire)};
+}
 
 {
-  const ui = into('done, ops', ['done', 'hpc', 'ops']);
-  open(ui);
+  const ui = opened('done, ops', ['done', 'hpc', 'ops']);
   check('opening sets the boxes from the words of the field', ui.ticked().join() === 'done,ops', ui.ticked());
   ui.tick('hpc');
   check('a tick keeps a word that was typed (T2)', ui.field.value === 'done, ops, hpc', ui.field.value);
 }
 {
-  const ui = into('done hpc', ['done', 'hpc', 'ops']);
-  open(ui);
+  const ui = opened('done hpc', ['done', 'hpc', 'ops']);
   ui.tick('done', false);
   check('an untick removes the word of a space-separated field (T6)', ui.field.value === 'hpc', ui.field.value);
 }
 {
-  const ui = into('done,ops   extra', ['done', 'hpc', 'ops']);
-  open(ui);
+  const ui = opened('done,ops   extra', ['done', 'hpc', 'ops']);
   ui.tick('hpc');
   const added = ui.field.value;
   ui.tick('hpc', false);
@@ -973,27 +994,23 @@ const open = ui => fire('toggle', ui.pop);
   check('commas and runs of white space split words', added === 'done, ops, extra, hpc' && back === 'done, ops, extra' && ui.field.value === 'ops, extra', [added, back, ui.field.value]);
 }
 {
-  const ui = into('done,  ops', ['done', 'hpc', 'ops']);
-  open(ui);
+  const ui = opened('done,  ops', ['done', 'hpc', 'ops']);
   ui.tick('done');
   check('a tick of a word that is there leaves the text and sends nothing', ui.field.value === 'done,  ops' && ui.field.events.length === 0, [ui.field.value, ui.field.events]);
   ui.tick('hpc', false);
   check('an untick of a word that is not there does the same', ui.field.value === 'done,  ops' && ui.field.events.length === 0, [ui.field.value, ui.field.events]);
 }
 {
-  const ui = into('ops ops done', ['done', 'hpc', 'ops']);
-  open(ui);
+  const ui = opened('ops ops done', ['done', 'hpc', 'ops']);
   ui.tick('ops', false);
   check('an untick removes every repeat, the server does not deduplicate', ui.field.value === 'done', ui.field.value);
 }
 {
-  const ui = into('done\u00a0ops\u3000hpc', ['done', 'hpc', 'ops']);
-  open(ui);
+  const ui = opened('done\u00a0ops\u3000hpc', ['done', 'hpc', 'ops']);
   check('white space is the server\'s: no-break and ideographic spaces split', ui.ticked().join() === 'done,hpc,ops', ui.ticked());
 }
 {
-  const ui = into('weird done', ['done', 'hpc', 'ops'], 'radio');
-  open(ui);
+  const ui = opened('weird done', ['done', 'hpc', 'ops'], 'radio');
   check('a single choice shows the first offered word', ui.ticked().join() === 'done', ui.ticked());
   ui.boxes.find(box => box.value === 'done').checked = false;
   ui.tick('hpc');
@@ -1003,13 +1020,33 @@ const open = ui => fire('toggle', ui.pop);
   const ui = into('', ['a', 'b']);
   const select = new Fake({tagName: 'SELECT', name: 'tags', value: ''});
   ui.form.elements[0] = select;
-  open(ui);
-  ui.tick('b');
+  const env = load(doc => { doc.all['[data-pop][open]'] = [ui.pop]; });
+  env.fire('toggle', ui.pop);
+  ticker(ui, env.fire)('b');
   check('a select field keeps its handling', select.value === 'b' && select.events.join() === 'change', [select.value, select.events]);
+}
+
+// A toast whose children a script replaced gets its close button back (R131-6).
+{
+  const text = () => new Fake({nodeType: 3, textContent: 'Moved'});
+  class Toast extends Fake {
+    append(...nodes) { this.childNodes.push(...nodes); }
+    replaceChildren(...nodes) { this.childNodes = nodes; }
+    contains(node) { return node === this || this.childNodes.includes(node); }
+  }
+  const toast = new Toast({is: ['[data-toast]'], childNodes: [text()]});
+  toast.up['[data-toast]'] = toast;
+  const env = load(doc => { doc.all['[data-toast]'] = [toast]; });
+  const close = toast.childNodes.find(node => node.tagName === 'BUTTON');
+  check('a toast with text gets a close button', !!close, toast.childNodes.length);
+  toast.replaceChildren(text());
+  env.observers.forEach(observe => observe([{target: toast}]));
+  check('the close button is back after a script replaced the children', toast.childNodes.includes(close), toast.childNodes.length);
 }
 
 if (failures.length) { console.log(failures.join('\n')); process.exit(1); }
 console.log('model ok');
+process.exit(0);
 "####;
 
 #[test]

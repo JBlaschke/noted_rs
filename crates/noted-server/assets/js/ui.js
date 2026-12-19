@@ -196,6 +196,9 @@
       toast.setAttribute('data-toast', 'timed');
       toast.append(close);
       watcher.takeRecords();
+    } else if (!toast.contains(state.close)) {
+      toast.append(state.close);
+      watcher.takeRecords();
     }
     state.hover = toast.matches(':hover');
     state.focus = toast.matches(':focus-within');
