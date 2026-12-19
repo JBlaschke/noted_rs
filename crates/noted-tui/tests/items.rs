@@ -532,6 +532,60 @@ fn the_preview_scrolls_as_far_as_it_is_drawn() {
     }
 }
 
+fn shifted(state: &mut State, store: &Store, code: KeyCode) -> Vec<Effect> {
+    drive(
+        state,
+        store,
+        [Msg::Key(KeyEvent::new(code, KeyModifiers::SHIFT))],
+    )
+}
+
+#[test]
+fn shift_escape_and_shift_enter_mean_what_escape_and_enter_mean() {
+    // The keymap reads Shift-Esc as Esc; the view has to as well, or the key that leaves the
+    // line falls through to the global Back and leaves the view.
+    let (mut state, store, _dir) = fixture("store-v12", 160, 45);
+    keys(&mut state, &store, "3");
+    assert_eq!(state.view, ViewId::Board);
+    keys(&mut state, &store, "/sl");
+    assert_eq!(
+        (state.view, state.items.focus()),
+        (ViewId::Items, Focus::Filter)
+    );
+    shifted(&mut state, &store, KeyCode::Esc);
+    assert_eq!(
+        (state.view, state.items.focus()),
+        (ViewId::Items, Focus::List)
+    );
+    assert_eq!(words(&state), "sl");
+
+    // In the list a filter that is not the default is cleared first, as Esc does.
+    shifted(&mut state, &store, KeyCode::Esc);
+    assert_eq!(state.view, ViewId::Items);
+    assert!(state.items.filter().is_default());
+    // With the default filter it goes back, as Esc does.
+    shifted(&mut state, &store, KeyCode::Esc);
+    assert_eq!(state.view, ViewId::Board);
+
+    // On the preview it returns to the list.
+    keys(&mut state, &store, "2\t");
+    assert_eq!(state.items.focus(), Focus::Preview);
+    shifted(&mut state, &store, KeyCode::Esc);
+    assert_eq!(
+        (state.view, state.items.focus()),
+        (ViewId::Items, Focus::List)
+    );
+
+    // Shift-Enter in the line applies it, as Enter does.
+    keys(&mut state, &store, "/kind:todo  state:open");
+    shifted(&mut state, &store, KeyCode::Enter);
+    assert_eq!(
+        (state.view, state.items.focus()),
+        (ViewId::Items, Focus::List)
+    );
+    assert_eq!(state.items.line(), "kind:todo state:open");
+}
+
 #[test]
 fn state_kind_sort_and_clear_keys_change_one_word_each() {
     let (mut state, store, _dir) = fixture("store-v12", 160, 45);

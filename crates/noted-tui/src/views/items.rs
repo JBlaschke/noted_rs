@@ -674,7 +674,7 @@ fn key_pressed(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
     if state.items.focus == Focus::Filter {
         return filter_key(state, key);
     }
-    if key.code == KeyCode::Esc && key.modifiers.is_empty() {
+    if key.code == KeyCode::Esc && is_plain(key) {
         if state.items.focus == Focus::Preview {
             state.items.focus = Focus::List;
             return Some(vec![]);
@@ -713,7 +713,7 @@ fn filter_key(state: &mut State, key: KeyEvent) -> Option<Vec<Effect>> {
         return Some(if changed { retype(state) } else { vec![] });
     }
     match key.code {
-        KeyCode::Enter | KeyCode::Esc if key.modifiers.is_empty() => {
+        KeyCode::Enter | KeyCode::Esc if is_plain(key) => {
             state.items.focus = Focus::List;
             let filter = state.items.filter.clone();
             Some(refilter(state, filter, true))
