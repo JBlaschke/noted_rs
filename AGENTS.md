@@ -235,7 +235,8 @@ only what is committed is kept. Intermediate commits need not pass the gates; th
     `POST /workflows/{slug}/preview`) and the four 302 redirects `/tree`, `/tree/{id}`, `/todos`,
     `/search`; the actions `change`, `move` and `rename` of `POST /board/columns` (with the field
     `new` of `change`), the fields
-    `label`, `was`, `new` of `POST /items/{id}/labels` and `stage_key`, `needs_present`, `need` of
+    `label`, `was`, `new` of `POST /items/{id}/labels`, `clear` of `POST /items/{id}`
+    (`ItemForm::clear`, the Clear button of the Due pop-over) and `stage_key`, `needs_present`, `need` of
     `POST /workflows/{slug}`; `ItemFilter`, `ItemRows`, `Index::items` and `limits::MAX_ITEM_ROWS`
     (`noted-core`, `index/items.rs`); the modules `pages/{dag,items,item_edit}.rs` and
     `views/items.rs`; the files `css/{items,workflows}.css` and `js/{ui,items,dag}.js` with their
