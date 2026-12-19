@@ -1209,7 +1209,7 @@ impl Run<'_> {
                     });
                 }
                 for resource in Item::parse(&bytes).map_err(|e| doc_error(p, e))?.resources {
-                    if let Some(blob) = resource.archive {
+                    for blob in [resource.archive, resource.file].into_iter().flatten() {
                         blobs.insert(blob, p);
                     }
                 }
