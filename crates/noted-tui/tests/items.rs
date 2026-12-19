@@ -387,6 +387,38 @@ fn the_focus_leaves_a_preview_that_is_no_longer_drawn() {
 }
 
 #[test]
+fn the_command_section_in_the_line_offers_no_back() {
+    // Esc in the line leaves the line and keeps the filter; "back" would be a lie, and Help
+    // does not list it there either.
+    for (width, height) in [(160, 45), (80, 24)] {
+        let (mut state, store, _dir) = fixture("store-v12", width, height);
+        keys(&mut state, &store, "/");
+        let offered = available(&state);
+        assert!(!offered.is_empty());
+        assert!(
+            offered
+                .iter()
+                .all(|(b, key)| b.action != Action::Back && *key != "Esc"),
+            "{width}x{height}: {:?}",
+            offered
+                .iter()
+                .map(|(b, k)| (b.action, *k))
+                .collect::<Vec<_>>()
+        );
+        // The same line, the same choices: every one that is listed does what it names.
+        keys(&mut state, &store, "x\x1b");
+        assert_eq!(state.items.focus(), Focus::List);
+        assert_eq!(state.view, ViewId::Items);
+        // Outside the line the list's Esc is back (or clear), and the section lists it.
+        assert!(
+            available(&state)
+                .iter()
+                .any(|(b, _)| b.action == Action::Back)
+        );
+    }
+}
+
+#[test]
 fn state_kind_sort_and_clear_keys_change_one_word_each() {
     let (mut state, store, _dir) = fixture("store-v12", 160, 45);
     assert!(state.items.filter().is_default());
