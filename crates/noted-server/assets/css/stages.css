@@ -9,14 +9,14 @@
 .stage-row fieldset { min-width: 0; border: 1px solid var(--line); }
 .stage-row fieldset label { display: flex; }
 .stage-row > details { margin-block: .5rem; }
-.stage-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: var(--s3); align-items: start; margin-top: var(--s2); }
-.stage-option { display: grid; gap: var(--s2); align-content: start; min-width: 0; margin: 0; padding: var(--s3);
+.stage-options { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-start; margin-top: var(--s2); }
+.stage-option { display: grid; flex: 1 1 15rem; max-width: 24rem; gap: var(--s2); align-content: start; min-width: 0; margin: 0; padding: var(--s3);
   border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
 .stage-option label { display: grid; gap: var(--s1); min-width: 0; }
 .stage-option :is(select, input:not([type=checkbox], [type=radio])) { width: 100%; }
 .stage-option button { justify-self: start; }
 .stage-option fieldset { display: grid; gap: var(--s1); max-height: 10rem; overflow: auto; }
-.stage-order { grid-auto-flow: column; grid-auto-columns: max-content; justify-content: start; align-items: center; }
+.stage-option.stage-order { flex: 1 1 100%; max-width: none; padding: 0; border: 0; background: none; grid-auto-flow: column; grid-auto-columns: max-content; justify-content: start; align-items: center; }
 .stage-add { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s2); margin-top: var(--s3); }
 .stage-add label { display: grid; gap: var(--s1); flex: 1 1 14rem; }
 .tracker-hint { margin: .6rem 0 .25rem; }
