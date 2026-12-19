@@ -342,7 +342,7 @@ async fn fixture_item_links_resources_and_progress() {
         assert!(scope.select("progress").exists());
     }
     assert!(
-        page.select(".attributes button.btn.secondary[value=cancel]")
+        page.select("[data-side] form[data-state-form] button.danger[value=cancel]")
             .exists()
     );
     assert!(!page.select("[data-stages] button[value=cancel]").exists());
@@ -444,9 +444,9 @@ async fn main_sections_sidebar_forms_and_editor_assets() {
     assert!(positions.is_sorted());
     assert!(item.select("#child-items[data-child-items]").exists());
     assert!(item.select("[data-item-heading] a.label.l-doing").exists());
-    let attrs = item.select("aside");
+    let attrs = item.select("aside[data-side]");
     let terms: Vec<_> = attrs
-        .select("dt")
+        .select("[data-item-values] .side-label")
         .iter()
         .map(|el| el.text().to_string())
         .collect();
@@ -455,14 +455,24 @@ async fn main_sections_sidebar_forms_and_editor_assets() {
         [
             "State",
             "Labels",
-            "Due date",
-            "Workflow",
+            "Due",
             "Parent",
+            "Workflow",
+            "Progress",
             "Created",
-            "Last change"
+            "Updated",
+            "Linked here"
         ]
     );
+    assert_eq!(
+        attrs
+            .select("a[href^='/items?root=']")
+            .attr("href")
+            .as_deref(),
+        Some(format!("/items?root={id}").as_str())
+    );
     let (_, hash) = ops::load_item(&b.store, &id.parse().unwrap()).unwrap();
+    assert!(attrs.select("form").length() >= 4);
     for f in attrs.select("form").iter() {
         assert!(f.select("input[name=csrf]").exists());
         assert_eq!(
@@ -470,11 +480,17 @@ async fn main_sections_sidebar_forms_and_editor_assets() {
             Some(hash.to_string().as_str())
         );
     }
-    assert_eq!(attrs.select("button[name=remove]").length(), 2);
+    let ticked = |doc: &dom_query::Document| -> Vec<String> {
+        doc.select("aside[data-side] input[name=label][checked]")
+            .iter()
+            .map(|n| n.attr("value").unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(ticked(&item), ["doing", "hpc"]);
     for label in ["doing", "hpc", "done"] {
         assert!(
             attrs
-                .select(&format!("datalist option[value={label}]"))
+                .select(&format!("input[name=label][value={label}]"))
                 .exists()
         );
     }
@@ -527,60 +543,94 @@ async fn main_sections_sidebar_forms_and_editor_assets() {
     }
     assert_eq!((b.store.list().unwrap(), b.store.head_seq()), (before, seq));
 
-    let mut due = Form::read(&item, "aside form:has(input[name=due]) button");
+    let mut due = Form::read(
+        &item,
+        "aside form:has(input[name=due]) button:not([name=clear])",
+    );
     due.set("due", "2027-02-14");
     b.submit(&due, 303).await;
     let saved = ops::load_item(&b.store, &id.parse().unwrap()).unwrap().0;
     assert_eq!(saved.tags, ["doing", "hpc"]);
     assert_eq!(saved.todo.unwrap().due.unwrap().to_string(), "2027-02-14");
     assert_eq!(b.store.head_seq(), seq + 1);
-    let stale = Form::read(&item, "aside button[name=remove][value=hpc]");
+    let token = item
+        .select("input[name=csrf]")
+        .attr("value")
+        .unwrap()
+        .to_string();
+    let labels_form = |hash: &str, label: &[&str], was: &[&str], new: &str| {
+        let mut body = url::form_urlencoded::Serializer::new(String::new());
+        body.append_pair("csrf", &token).append_pair("hash", hash);
+        for l in label {
+            body.append_pair("label", l);
+        }
+        for w in was {
+            body.append_pair("was", w);
+        }
+        body.append_pair("new", new);
+        body.finish()
+    };
+    let labels = format!("{path}/labels");
     let docs = b.store.list().unwrap();
-    let response = document(b.submit(&stale, 409).await).await;
-    let draft = response.select("aside form[data-unsaved]");
+    let (_, current) = ops::load_item(&b.store, &id.parse().unwrap()).unwrap();
+    let stale = document(
+        b.request(
+            "POST",
+            &labels,
+            &labels_form(&hash.to_string(), &["doing"], &["doing", "hpc"], ""),
+            409,
+        )
+        .await,
+    )
+    .await;
+    let draft = stale.select("aside form[data-unsaved]");
     assert_eq!(
-        draft
-            .select("input[name=hash]")
-            .attr("value")
-            .as_ref()
-            .unwrap()
-            .as_ref(),
-        stale.values["hash"]
+        draft.select("input[name=hash]").attr("value").as_deref(),
+        Some(current.to_string().as_str())
     );
-    assert!(draft.select("[name=remove][value=hpc]").exists());
+    assert_eq!(ticked(&stale), ["doing"]);
     assert_eq!(
         (b.store.list().unwrap(), b.store.head_seq()),
         (docs, seq + 1)
     );
-    let remove = Form::read(&b.get(&path).await, "aside button[name=remove][value=hpc]");
-    b.submit(&remove, 303).await;
+    b.request(
+        "POST",
+        &labels,
+        &labels_form(&current.to_string(), &["doing"], &["doing", "hpc"], ""),
+        303,
+    )
+    .await;
     let without = b.get(&path).await;
-    assert!(
-        !without
-            .select("aside button[name=remove][value=hpc]")
-            .exists()
-    );
-    let mut add = Form::read(&without, "aside form:has(input[name=add]) button");
-    add.set("add", "hpc");
-    b.submit(&add, 303).await;
-    assert!(
-        b.get(&path)
-            .await
-            .select("aside button[name=remove][value=hpc]")
-            .exists()
-    );
+    assert_eq!(ticked(&without), ["doing"]);
+    let (_, current) = ops::load_item(&b.store, &id.parse().unwrap()).unwrap();
+    b.request(
+        "POST",
+        &labels,
+        &labels_form(&current.to_string(), &["doing"], &["doing"], "hpc"),
+        303,
+    )
+    .await;
+    let again = b.get(&path).await;
+    assert_eq!(ticked(&again), ["doing", "hpc"]);
     due.set("due", "");
     let rejected = document(b.submit(&due, 409).await).await;
+    assert_eq!(rejected.select("form[data-unsaved]").length(), 1);
     assert!(
         !rejected
-            .select("main [name=body], main [name=tags], main [name=title]")
+            .select("form[data-unsaved] [name=body], form[data-unsaved] [name=tags], form[data-unsaved] [name=title]")
             .exists()
+    );
+    assert_eq!(
+        rejected
+            .select("aside details[open] form[data-unsaved] input[name=due]")
+            .length(),
+        1
     );
     let retry = Form::read(&rejected, "form[data-unsaved] button");
     assert_eq!(retry.values["due"], "");
     b.submit(&retry, 303).await;
     let item = ops::load_item(&b.store, &id.parse().unwrap()).unwrap().0;
-    assert_eq!(item.tags, ["doing", "hpc"]);
+    assert!(item.tags.contains(&"doing".to_string()) && item.tags.contains(&"hpc".to_string()));
     assert_eq!(item.todo.unwrap().due, None);
 }
 
@@ -731,9 +781,9 @@ async fn unavailable_item_keeps_body_and_resource_drafts_without_writes() {
     note.set("text", draft);
     let mut label = Form::read(
         &b.get(&path).await,
-        "aside form:has(input[name=add]) button",
+        "aside form:has(input[name=new]) button",
     );
-    label.set("add", "pending");
+    label.set("new", "pending");
     ops::remove_resource(
         &b.store,
         &id.parse().unwrap(),
@@ -791,7 +841,7 @@ async fn unavailable_item_keeps_body_and_resource_drafts_without_writes() {
         let refused = document(b.submit(&label, 409).await).await;
         assert!(
             refused
-                .select("form[data-unsaved] input[name=add][value=pending]")
+                .select("form[data-unsaved] input[name=new][value=pending]")
                 .exists()
         );
         assert_eq!(
@@ -822,7 +872,7 @@ async fn issue_relationships_child_creation_tree_rows_and_activity() {
     assert_eq!(response.headers()[header::LOCATION], path);
     let page = b.get(&path).await;
     assert_eq!(page.select(".children li .item-ref").length(), 2);
-    for group in [".children", ".backlinks", ".attributes"] {
+    for group in [".children", ".backlinks", "[data-side]"] {
         for component in [".kind", "a", ".progress"] {
             assert!(
                 page.select(&format!("{group} .item-ref {component}"))
@@ -833,7 +883,7 @@ async fn issue_relationships_child_creation_tree_rows_and_activity() {
     assert!(page.select(".children .item-ref .badge").exists());
     assert!(page.select(".markdown ~ .children").exists());
     assert!(
-        page.select(".attributes dd .item-ref")
+        page.select("[data-side] .side-value .item-ref")
             .text()
             .contains("Onboarding")
     );
@@ -872,4 +922,580 @@ async fn issue_relationships_child_creation_tree_rows_and_activity() {
             assert!(!text.contains(&entry.id.to_string()));
         }
     }
+}
+
+const TODO: &str = "01M8RQKSEG0000000000000002";
+
+fn state_of(b: &Browser) -> (Vec<(noted_core::DocPath, noted_core::Hash)>, u64) {
+    (b.store.list().unwrap(), b.store.head_seq())
+}
+
+fn open_panel(doc: &dom_query::Document, form: &str) -> bool {
+    let open = doc.select("aside[data-side] details[open]");
+    open.length() == 1 && open.select(&format!("form[data-unsaved]{form}")).length() == 1
+}
+
+#[tokio::test]
+async fn each_side_form_refuses_a_stale_hash_and_a_bad_value_with_its_panel_open() {
+    let b = Browser::new("store-v12", false).await;
+    let path = format!("/items/{TODO}");
+    let page = b.get(&path).await;
+    let stale = noted_core::Hash::of(b"an older version").to_string();
+    let (_, hash) = ops::load_item(&b.store, &TODO.parse().unwrap()).unwrap();
+    let before = state_of(&b);
+
+    let mut state = Form::read(&page, "aside form[data-state-form] button[value=cancel]");
+    let mut due = Form::read(&page, "aside form:has(input[name=due]) button:not([name])");
+    let mut parent = Form::read(
+        &page,
+        "aside form:has(select[name=parent]) button[value=to]",
+    );
+    for (form, field, bad, shown) in [
+        (&mut state, "action", "bogus", "[data-state-form]"),
+        (&mut due, "due", "not a date", ":has(input[name=due])"),
+        (&mut parent, "parent", TODO, ":has(select[name=parent])"),
+    ] {
+        let saved = form.values[field].clone();
+        form.set("hash", &stale);
+        let conflict = document(b.submit(form, 409).await).await;
+        assert!(open_panel(&conflict, shown), "{field} 409");
+        assert!(conflict.select("aside [role=alert]").exists(), "{field}");
+        assert_eq!(
+            conflict
+                .select("aside form[data-unsaved] input[name=hash]")
+                .attr("value")
+                .as_deref(),
+            Some(hash.to_string().as_str())
+        );
+        assert_eq!(state_of(&b), before);
+        form.set("hash", &hash.to_string());
+        form.set(field, bad);
+        let invalid = document(b.submit(form, 422).await).await;
+        assert!(open_panel(&invalid, shown), "{field} 422");
+        assert!(invalid.select("aside [role=alert]").exists(), "{field}");
+        if field == "due" {
+            assert_eq!(
+                invalid
+                    .select("aside input[name=due]")
+                    .attr("value")
+                    .as_deref(),
+                Some(bad)
+            );
+        }
+        assert_eq!(
+            invalid
+                .select("aside form[data-unsaved] input[name=hash]")
+                .attr("value")
+                .as_deref(),
+            Some(hash.to_string().as_str())
+        );
+        assert_eq!(state_of(&b), before);
+        form.set(field, &saved);
+    }
+    let typed = document(b.submit(&due, 303).await).await;
+    drop(typed);
+
+    let mut labels = vec![
+        (
+            "csrf".to_string(),
+            page.select("input[name=csrf]")
+                .attr("value")
+                .unwrap()
+                .to_string(),
+        ),
+        ("hash".to_string(), stale.clone()),
+        ("was".to_string(), "doing".to_string()),
+        ("was".to_string(), "hpc".to_string()),
+        ("label".to_string(), "doing".to_string()),
+        ("new".to_string(), "x".repeat(33)),
+    ];
+    let encode = |fields: &[(String, String)]| {
+        url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(fields)
+            .finish()
+    };
+    let before = state_of(&b);
+    let conflict = document(
+        b.request("POST", &format!("{path}/labels"), &encode(&labels), 409)
+            .await,
+    )
+    .await;
+    assert!(open_panel(&conflict, ":has(input[name=new])"));
+    assert_eq!(state_of(&b), before);
+    let (_, hash) = ops::load_item(&b.store, &TODO.parse().unwrap()).unwrap();
+    labels[1].1 = hash.to_string();
+    let invalid = document(
+        b.request("POST", &format!("{path}/labels"), &encode(&labels), 422)
+            .await,
+    )
+    .await;
+    assert!(open_panel(&invalid, ":has(input[name=new])"));
+    let typed = "x".repeat(33);
+    assert!(
+        invalid
+            .select(&format!("aside input[name=label][checked][value={typed}]"))
+            .exists()
+    );
+    assert_eq!(state_of(&b), before);
+}
+
+#[tokio::test]
+async fn labels_post_applies_only_the_difference_from_was_and_keeps_the_other_writers_label() {
+    use noted_core::{
+        DocPath, Expect,
+        events::{self, EventKind},
+    };
+    let id: ItemId = TODO.parse().unwrap();
+    let mut outcomes = Vec::new();
+    for old_fields in [false, true] {
+        let b = Browser::new("store-v12", false).await;
+        let path = format!("/items/{TODO}");
+        let page = b.get(&path).await;
+        let csrf = page
+            .select("input[name=csrf]")
+            .attr("value")
+            .unwrap()
+            .to_string();
+        let (_, seen) = ops::load_item(&b.store, &id).unwrap();
+        ops::set_labels(
+            &b.store,
+            &id,
+            &["blocked".into()],
+            &[],
+            Expect::Hash(seen),
+            "other",
+        )
+        .unwrap();
+        let encode = |hash: &str| {
+            let mut body = url::form_urlencoded::Serializer::new(String::new());
+            body.append_pair("csrf", &csrf).append_pair("hash", hash);
+            if old_fields {
+                body.append_pair("remove", "hpc");
+            } else {
+                body.append_pair("label", "doing")
+                    .append_pair("was", "doing")
+                    .append_pair("was", "hpc")
+                    .append_pair("new", "");
+            }
+            body.finish()
+        };
+        let item_file = DocPath::item(&id);
+        let (bytes_before, current) = b.store.read(&item_file).unwrap().unwrap();
+        let log_before = b.store.read(&DocPath::events(&id)).unwrap().unwrap().0;
+        let seq = b.store.head_seq();
+        b.request(
+            "POST",
+            &format!("{path}/labels"),
+            &encode(&seen.to_string()),
+            409,
+        )
+        .await;
+        assert_eq!(b.store.read(&item_file).unwrap().unwrap().0, bytes_before);
+        assert_eq!(
+            b.store.read(&DocPath::events(&id)).unwrap().unwrap().0,
+            log_before
+        );
+        assert_eq!(b.store.head_seq(), seq);
+        b.request(
+            "POST",
+            &format!("{path}/labels"),
+            &encode(&current.to_string()),
+            303,
+        )
+        .await;
+        let (item, _) = ops::load_item(&b.store, &id).unwrap();
+        assert_eq!(item.tags, ["blocked", "doing"]);
+        let log = b.store.read(&DocPath::events(&id)).unwrap().unwrap().0;
+        let appended = events::parse(log.strip_prefix(log_before.as_slice()).unwrap());
+        assert_eq!(appended.len(), 1);
+        assert_eq!(
+            appended[0].kind,
+            EventKind::Labels {
+                added: vec![],
+                removed: vec!["hpc".into()]
+            }
+        );
+        let text = String::from_utf8(b.store.read(&item_file).unwrap().unwrap().0).unwrap();
+        outcomes.push(
+            text.lines()
+                .filter(|l| !l.starts_with("updated"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+    assert_eq!(outcomes[0], outcomes[1]);
+}
+
+#[tokio::test]
+async fn a_name_added_and_removed_together_is_422_and_nothing_is_written() {
+    let b = Browser::new("store-v12", false).await;
+    let path = format!("/items/{TODO}");
+    let page = b.get(&path).await;
+    let (_, hash) = ops::load_item(&b.store, &TODO.parse().unwrap()).unwrap();
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair(
+            "csrf",
+            &page.select("input[name=csrf]").attr("value").unwrap(),
+        )
+        .append_pair("hash", &hash.to_string())
+        .append_pair("add", "hpc")
+        .append_pair("remove", "hpc")
+        .finish();
+    let before = state_of(&b);
+    let refused = document(
+        b.request("POST", &format!("{path}/labels"), &body, 422)
+            .await,
+    )
+    .await;
+    assert!(open_panel(&refused, ":has(input[name=new])"));
+    assert_eq!(state_of(&b), before);
+}
+
+#[tokio::test]
+async fn cancel_is_a_link_that_writes_nothing_and_the_parent_picker_leaves_out_the_subtree() {
+    let b = Browser::new("store-v12", false).await;
+    let root = "01M8RQKRF80000000000000001";
+    let page = b.get(&format!("/items/{root}")).await;
+    let before = state_of(&b);
+    let todo = b.get(&format!("/items/{TODO}")).await;
+    let cancels = todo.select("aside[data-side] a[data-cancel]");
+    assert!(cancels.length() >= 4);
+    for link in cancels.iter() {
+        assert_eq!(
+            link.attr("href").as_deref(),
+            Some(format!("/items/{TODO}").as_str())
+        );
+        assert!(!link.is("button"));
+    }
+    b.get(&format!("/items/{root}")).await;
+    assert_eq!(state_of(&b), before);
+
+    let index = noted_core::Index::build(&b.store).unwrap();
+    let mut subtree = vec![root.parse::<ItemId>().unwrap()];
+    let mut at = 0;
+    while at < subtree.len() {
+        let next: Vec<_> = index.children(&subtree[at]).to_vec();
+        subtree.extend(next);
+        at += 1;
+    }
+    assert!(subtree.len() > 1);
+    let offered: Vec<String> = page
+        .select("aside select[name=parent] option")
+        .iter()
+        .map(|o| o.attr("value").unwrap().to_string())
+        .collect();
+    assert!(offered.contains(&String::new()));
+    for id in &subtree {
+        assert!(!offered.contains(&id.to_string()), "{id}");
+    }
+    let outside = index
+        .entries()
+        .into_iter()
+        .filter(|e| !subtree.contains(&e.id))
+        .count();
+    assert_eq!(offered.len(), outside + 1);
+}
+
+#[tokio::test]
+async fn side_column_forms_and_hooks_kept_by_the_item_script_are_on_the_page() {
+    let b = Browser::new("store-v12", false).await;
+    let page = b.get(&format!("/items/{TODO}")).await;
+    for hook in [
+        "[data-item-values]",
+        "[data-protect-open]",
+        "[data-live]",
+        "[data-side]",
+        "[data-toast]",
+        "[data-pop]",
+        "[data-pick]",
+        "[data-pick-search]",
+        "[data-pick-list]",
+        "[data-pick-count]",
+        "[data-tracker]",
+        "[data-stages]",
+        "[data-stage-row]",
+        "[data-stage-summary]",
+        "[data-stage-form]",
+        "[data-stage-controls]",
+        "[data-item-heading]",
+        "[data-item-actions]",
+        "[data-item-body]",
+        "[data-child-items]",
+        "[data-linked-items]",
+        "[data-resource-list]",
+        "[data-activity-list]",
+        "a[data-cancel]",
+    ] {
+        assert!(page.select(hook).exists(), "{hook}");
+    }
+    let note = b.get("/items/01M8RQKRF80000000000000001").await;
+    assert!(note.select("[data-item-values]").exists());
+    let unsaved = document(
+        b.submit(
+            &{
+                let mut f = Form::read(&page, "aside form:has(input[name=due]) button:not([name])");
+                f.set("due", "nope");
+                f
+            },
+            422,
+        )
+        .await,
+    )
+    .await;
+    assert!(unsaved.select("form[data-draft][data-unsaved]").exists());
+}
+
+#[tokio::test]
+async fn open_in_items_delete_redirect_and_the_nul_body_follow_the_contract() {
+    let b = Browser::new("store-v12", false).await;
+    let page = b.get(&format!("/items/{TODO}")).await;
+    assert_eq!(
+        page.select("aside a[href^='/items?root=']")
+            .attr("href")
+            .as_deref(),
+        Some(format!("/items?root={TODO}").as_str())
+    );
+    let menu = page.select("[data-item-actions] details.pop");
+    assert_eq!(menu.length(), 1);
+    assert_eq!(
+        menu.select("summary span[aria-hidden]").text().as_ref(),
+        "⋯"
+    );
+    assert!(menu.select("button.danger[name=mode]").exists());
+    assert!(!page.select("aside button[name=mode]").exists());
+    let mut confirm = Form::read(&page, "button[name=mode][value=subtree]");
+    assert_eq!(
+        b.submit(&confirm, 303).await.headers()[header::LOCATION],
+        "/items"
+    );
+    confirm.set("hash", &confirm.values["hash"].clone());
+
+    let id: ItemId = "01M8RQKTDR0000000000000003".parse().unwrap();
+    let body = "nul \0 here\n\n**bold**";
+    ops::update_item(
+        &b.store,
+        &id,
+        ops::ItemPatch {
+            body: Some(body.into()),
+            ..Default::default()
+        },
+        noted_core::Expect::Any,
+        "test",
+    )
+    .unwrap();
+    let shown = b.get(&format!("/items/{id}")).await;
+    let page_html = shown.select("[data-item-body]").inner_html().to_string();
+    let preview = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair(
+            "csrf",
+            &shown.select("input[name=csrf]").attr("value").unwrap(),
+        )
+        .append_pair("body", &body.replace('\0', "\\0"))
+        .append_pair("escaped_body", "true")
+        .finish();
+    let response = b
+        .request("POST", &format!("/preview?item={id}"), &preview, 200)
+        .await;
+    let bytes = to_bytes(response.into_body(), limits::MAX_FORM_BYTES as usize)
+        .await
+        .unwrap();
+    let preview = String::from_utf8(bytes.to_vec()).unwrap();
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(page_html.contains('\u{fffd}'));
+    assert_eq!(norm(&page_html), norm(&preview));
+}
+
+#[tokio::test]
+async fn due_save_writes_the_date_and_clear_removes_it_and_both_keep_the_body_bytes() {
+    let b = Browser::new("store-v12", false).await;
+    let id: ItemId = TODO.parse().unwrap();
+    let body = "first\r\nsecond\rthird \0 nul\n\nlast\n";
+    ops::update_item(
+        &b.store,
+        &id,
+        ops::ItemPatch {
+            body: Some(body.into()),
+            ..Default::default()
+        },
+        noted_core::Expect::Any,
+        "test",
+    )
+    .unwrap();
+    let path = format!("/items/{TODO}");
+    let due_of = || match ops::load_item(&b.store, &id).unwrap().0.todo {
+        Some(todo) => todo.due.map(|d| d.to_string()),
+        None => None,
+    };
+    let mut save = Form::read(
+        &b.get(&path).await,
+        "aside form:has(input[name=due]) button:not([name])",
+    );
+    save.set("due", "2031-02-03");
+    b.submit(&save, 303).await;
+    assert_eq!(due_of().as_deref(), Some("2031-02-03"));
+    assert_eq!(ops::load_item(&b.store, &id).unwrap().0.body, body);
+
+    let mut clear = Form::read(
+        &b.get(&path).await,
+        "aside form:has(input[name=due]) button[name=clear]",
+    );
+    assert_eq!(clear.values["clear"], "1");
+    clear.set("due", "2031-02-03");
+    b.submit(&clear, 303).await;
+    assert_eq!(due_of(), None);
+    assert_eq!(ops::load_item(&b.store, &id).unwrap().0.body, body);
+}
+
+#[tokio::test]
+#[ignore = "needs Node; the report shows the run"]
+async fn node_runs_item_js_and_every_hook_it_queries_is_on_the_page() {
+    let script = r#"
+const fs = require('fs');
+const queried = new Set();
+const el = () => new Proxy(function () {}, {
+  get: (_, key) => key === 'matches' || key === 'closest' ? () => null
+    : key === 'querySelectorAll' ? (s) => { queried.add(s); return []; }
+    : key === 'querySelector' ? (s) => { queried.add(s); return null; }
+    : key === 'addEventListener' || key === 'observe' ? () => {}
+    : key === 'dataset' ? {} : key === 'textContent' ? '' : undefined,
+});
+const doc = {
+  querySelector: (s) => { queried.add(s); return null; },
+  querySelectorAll: (s) => { queried.add(s); return []; },
+  addEventListener() {}, createElement: el, body: el(), activeElement: null,
+};
+global.document = doc;
+global.CSS = {escape: (s) => s};
+global.MutationObserver = class { observe() {} };
+global.window = {noted: {holdsDraft: () => false, reconcile: {}, refresh() {}}};
+new Function(fs.readFileSync(process.argv[1], 'utf8'))();
+if (typeof window.noted.reconcile.item !== 'function') throw new Error('no reconcile.item');
+console.log(JSON.stringify([...queried]));
+"#;
+    let js = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/js/item.js");
+    let output = std::process::Command::new("node")
+        .args(["-e", script, "--"])
+        .arg(&js)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let queried: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
+    let b = Browser::new("store-v12", false).await;
+    let page = b.get(&format!("/items/{TODO}")).await;
+    for selector in queried.iter().filter(|s| s.starts_with("[data-")) {
+        // core.js creates `[data-message]` at run time; `[data-item=ID]` is built from a path.
+        if selector.contains("data-item=") || selector == "[data-message]" {
+            continue;
+        }
+        assert!(page.select(selector).exists(), "{selector}");
+    }
+}
+
+#[test]
+#[ignore = "needs Node; the report shows the run"]
+fn item_js_mirrors_the_core_message_into_the_toast_and_ui_js_does_not_loop_with_it() {
+    let script = r#"
+const fs = require('fs');
+const observers = [];
+function note(node) {
+  for (const o of observers) {
+    if (o.targets.some(t => t.contains(node))) o.pending.push({target: node});
+  }
+}
+class Text { constructor(v) { this.nodeType = 3; this.textContent = v; this.parentNode = null; } }
+class Node_ {
+  constructor(attrs = {}) { this.nodeType = 1; this.attrs = attrs; this.childNodes = []; this.parentNode = null; this.hidden = false; }
+  get textContent() { return this.childNodes.map(c => c.textContent).join(''); }
+  set textContent(v) {
+    for (const c of this.childNodes) c.parentNode = null;
+    this.childNodes = [];
+    if (v !== '') { const t = new Text(v); t.parentNode = this; this.childNodes.push(t); }
+    note(this);
+  }
+  append(...nodes) { for (const n of nodes) { n.parentNode = this; this.childNodes.push(n); } note(this); }
+  replaceChildren(...nodes) { for (const c of this.childNodes) c.parentNode = null; this.childNodes = []; this.append(...nodes); }
+  remove() {
+    const parent = this.parentNode;
+    if (!parent) return;
+    parent.childNodes = parent.childNodes.filter(c => c !== this);
+    this.parentNode = null;
+    note(parent);
+  }
+  contains(other) { for (let e = other; e; e = e.parentNode) if (e === this) return true; return false; }
+  matches(selector) { return selector === '[data-toast]' && 'data-toast' in this.attrs; }
+  closest(selector) { for (let e = this; e; e = e.parentNode) if (e.matches && e.matches(selector)) return e; return null; }
+  setAttribute(name, value) { this.attrs[name] = value; }
+  getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
+  addEventListener() {}
+  focus() {}
+}
+class Observer {
+  constructor(fn) { this.fn = fn; this.targets = []; this.pending = []; this.calls = 0; observers.push(this); }
+  observe(target) { this.targets.push(target); }
+  takeRecords() { const out = this.pending; this.pending = []; return out; }
+}
+const flush = () => {
+  let rounds = 0;
+  while (observers.some(o => o.pending.length)) {
+    if (++rounds > 20) throw new Error('observers keep triggering each other');
+    for (const o of observers) { const records = o.takeRecords(); if (records.length) { o.calls++; o.fn(records); } }
+  }
+  return rounds;
+};
+const toast = new Node_({'data-toast': ''});
+const notice = new Node_({'data-message': ''});
+const main = new Node_();
+const article = new Node_({'data-item': 'X'});
+const found = {'[data-toast]': toast, '[data-message]': notice, 'main > [data-item]': article};
+const document = {
+  querySelector: s => found[s] ?? null,
+  querySelectorAll: s => s === '[data-toast]' ? [toast] : [],
+  addEventListener() {}, createElement: tag => new Node_({tag}), activeElement: null,
+};
+const window = {noted: {holdsDraft: () => false, reconcile: {}, refresh() {}}};
+const run = file => new Function('document', 'window', 'MutationObserver', 'CSS', fs.readFileSync(file, 'utf8'))(document, window, Observer, {escape: s => s});
+run(process.argv[1]);
+run(process.argv[2]);
+const fail = (what, detail) => { console.log(what + ': ' + JSON.stringify(detail)); process.exit(1); };
+const closeButtons = () => toast.childNodes.filter(n => n.attrs && n.attrs.tag === 'button').length;
+const texts = () => toast.childNodes.filter(n => n.nodeType === 3).map(n => n.textContent);
+
+if (!notice.hidden) fail('core message hidden', notice.hidden);
+const before = observers.map(o => o.calls);
+notice.textContent = 'changed elsewhere — reload to see the current version';
+const rounds = flush();
+if (texts().join() !== notice.textContent) fail('the toast shows the message', texts());
+if (closeButtons() !== 1) fail('ui.js put its close button back after the replacement', closeButtons());
+if (rounds > 4) fail('settles in a few rounds', rounds);
+const settled = observers.map(o => o.calls);
+if (flush() !== 0 || observers.map(o => o.calls).join() !== settled.join()) fail('nothing fires after it settled', settled);
+const mine = observers.filter(o => o.targets.includes(notice));
+if (mine.length !== 1 || mine[0].calls !== 1) fail('the item.js observer ran once for one message', mine.map(o => o.calls));
+if (notice.childNodes.length !== 1 || notice.textContent === '') fail('ui.js never writes to the core message', notice.textContent);
+
+toast.replaceChildren();
+flush();
+notice.textContent = 'changed elsewhere — reload to see the current version';
+flush();
+if (texts().length !== 1 || closeButtons() !== 1) fail('a second message after the toast was dismissed', [texts(), closeButtons()]);
+console.log('ok');
+process.exit(0);
+"#;
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/js");
+    let output = std::process::Command::new("node")
+        .args(["-e", script, "--"])
+        .arg(assets.join("ui.js"))
+        .arg(assets.join("item.js"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

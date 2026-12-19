@@ -65,7 +65,11 @@ async fn native_forms_key_history_to_the_version_they_submit() {
         check_page_forms(&b.get(path).await);
     }
     for (path, submitter, keep_stale) in [
-        (item.to_owned(), "button[name=remove]", true),
+        (
+            item.to_owned(),
+            "aside form:has(input[name=new]) button",
+            false,
+        ),
         (
             format!("{item}/edit"),
             "button[type=submit]:not([name])",

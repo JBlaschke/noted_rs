@@ -59,6 +59,9 @@ pub struct ItemForm {
     /// Todos: the due date `YYYY-MM-DD`, or empty.
     #[serde(default)]
     pub due: String,
+    /// The Due form's Clear button: the due date is removed whatever `due` holds.
+    #[serde(default)]
+    pub clear: Option<String>,
     /// The Markdown body.
     #[serde(default)]
     pub body: String,
@@ -264,13 +267,17 @@ pub(super) fn due_form(
     issue: Option<&Issue>,
 ) -> Html {
     html! {
-        form method="post" action={"/items/" (id)} data-unsaved[issue.is_some()] {
+        form method="post" action={"/items/" (id)} data-draft[issue.is_some()] data-unsaved[issue.is_some()] {
             (layout::csrf_field(user)) (layout::version_field(version, None))
             input type="hidden" name="intent" value="due";
+            @if let Some(issue) = issue { p.errors role="alert" { (&issue.1) } }
             label { "Due date" input type="date" name="due" value=(due); }
             @if !due.is_empty() && parse_due(due).is_err() { p.errors { "Submitted date: " (due) } }
-            button { @if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) { "Apply to current version" } @else { "Save" } }
-            a.btn.secondary href={"/items/" (id)} { "Cancel" }
+            (layout::button_row(vec![
+                html! { button { @if issue.is_some_and(|i| i.0 == StatusCode::CONFLICT) { "Apply to current version" } @else { "Save" } } },
+                html! { button.secondary name="clear" value="1" { "Clear" } },
+                html! { a.btn.secondary data-cancel href={"/items/" (id)} { "Cancel" } },
+            ]))
         }
     }
 }
@@ -366,7 +373,7 @@ fn patch(form: &ItemForm, item: &Item) -> Result<ops::ItemPatch, Issue> {
         if item.todo.is_none() {
             return Err(Issue::invalid("only a todo has a due date"));
         }
-        let date = if form.due.is_empty() {
+        let date = if form.due.is_empty() || form.clear.is_some() {
             None
         } else {
             Some(parse_due(&form.due)?)
@@ -432,24 +439,26 @@ fn save_edit(
     };
     let (item, hash) = load(s, id)?;
     if form.intent == "due" {
-        let version = if issue.0 == StatusCode::CONFLICT {
-            hash.to_string()
-        } else {
-            form.hash.clone().unwrap_or_default()
+        let draft = super::item::Draft {
+            status: issue.0,
+            reason: issue.1,
+            hash: form.hash.clone(),
+            typed: super::item::Typed::Due(if form.clear.is_some() {
+                String::new()
+            } else {
+                form.due.clone()
+            }),
         };
-        return Ok(page(
-            false,
-            layout::Tab::Items,
-            &item.title,
+        return super::item::item_response(
+            s,
+            index,
             user,
             dashboard,
-            issue.0,
-            html! {
-                p.errors role="alert" { (&issue.1) }
-                @if issue.0 == StatusCode::CONFLICT { (current_version(&item, html! {})) }
-                (due_form(user,id,&version,&form.due,Some(&issue)))
-            },
-        ));
+            id,
+            &Default::default(),
+            draft.status,
+            Some(&draft),
+        );
     }
     Ok(page(
         true,

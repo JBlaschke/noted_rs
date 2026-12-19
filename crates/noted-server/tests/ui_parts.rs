@@ -438,9 +438,8 @@ fn read_css(name: &str) -> String {
 
 /// Queries of v1.2 in files that a later package rewrites (WP-134 `board.css`, WP-135 `item.css`,
 /// WP-138 `tree.css`); each of them takes its lines out of this list.
-const V12_QUERIES: [(&str, &str); 4] = [
+const V12_QUERIES: [(&str, &str); 3] = [
     ("board", "(min-width: 768px)"),
-    ("item", "(max-width: 899px) and (pointer: coarse)"),
     ("tree", "(max-width: 767.98px)"),
     ("tree", "(min-width: 768px)"),
 ];
@@ -749,7 +748,7 @@ fn compact_part() -> String {
 /// The hash of the rules outside every `@media` block of the stylesheets, in `app.css` order.
 /// WP-131's report gives it and WP-143 checks it again: a package that changes the compact
 /// layout says so and updates this line.
-const COMPACT_HASH: &str = "a57c819c441b398b70770896b6408422f5d427e091d00c8f31991f62fb5ea04e";
+const COMPACT_HASH: &str = "a4051ff47c25be17439177bf6d7cdf1626d0e53fad59ff7205e546832641b0d7";
 
 #[test]
 fn the_compact_part_of_the_stylesheets_has_the_hash_that_was_reported() {
