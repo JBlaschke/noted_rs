@@ -881,7 +881,7 @@ fn rows(
     }
     push("header", None, line.style(theme.dim()));
     if let Some(todo) = &item.todo {
-        use crate::widgets::graph::{draw_graph, relation};
+        use crate::widgets::graph::{draw_graph_in, relation};
         use noted_core::graph::{self, Node};
         let links = graph::tracker_links(index, &item.id);
         let selected = state.item.target();
@@ -905,6 +905,7 @@ fn rows(
             _ => None,
         };
         let content_width = width.saturating_sub(2);
+        let curved = state.shared.class() != crate::app::SizeClass::Compact;
         if todo.stages.is_empty() && links.parent.is_none() && links.child_count == 0 {
             push(
                 "Stages",
@@ -928,8 +929,15 @@ fn rows(
             {
                 let mut graph_drawn = false;
                 if (!layout.edges.is_empty() || !layout.link_edges.is_empty())
-                    && let Some(lines) =
-                        draw_graph(todo, &links, &layout, selected_node, theme, content_width)
+                    && let Some(lines) = draw_graph_in(
+                        todo,
+                        &links,
+                        &layout,
+                        selected_node,
+                        theme,
+                        content_width,
+                        curved,
+                    )
                 {
                     for line in lines {
                         push("Stages", None, line);

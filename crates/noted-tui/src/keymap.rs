@@ -231,7 +231,18 @@ pub const BINDINGS: &[Binding] = &[
         Scope::Views(LIST),
         "add a note after this one",
     ),
-    bind("a", Action::AddStage, Scope::Views(STAGES), "add a stage"),
+    bind(
+        "a",
+        Action::AddStage,
+        Scope::Views(&[ViewId::Workflows]),
+        "add a stage",
+    ),
+    bind(
+        "a",
+        Action::AddStage,
+        Scope::Views(ITEM),
+        "add a stage, or a link in Resources",
+    ),
     bind(
         "A",
         Action::AddChild,
@@ -272,8 +283,14 @@ pub const BINDINGS: &[Binding] = &[
     bind(
         "r",
         Action::Rename,
-        Scope::Views(STAGES),
+        Scope::Views(&[ViewId::Workflows]),
         "rename the selected stage",
+    ),
+    bind(
+        "r",
+        Action::Rename,
+        Scope::Views(ITEM),
+        "rename the selected stage, or edit the selected link",
     ),
     bind("e", Action::Edit, Scope::Views(ITEMS), "edit body"),
     bind(
@@ -339,8 +356,14 @@ pub const BINDINGS: &[Binding] = &[
     bind(
         "d",
         Action::Delete,
-        Scope::Views(STAGES),
+        Scope::Views(&[ViewId::Workflows]),
         "delete the selected stage (asks first)",
+    ),
+    bind(
+        "d",
+        Action::Delete,
+        Scope::Views(ITEM),
+        "delete the selected stage or resource (asks first)",
     ),
     bind(
         "o",

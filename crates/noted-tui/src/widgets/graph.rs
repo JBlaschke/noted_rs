@@ -31,6 +31,26 @@ pub fn draw_graph(
     theme: &Theme,
     width: u16,
 ) -> Option<Vec<Line<'static>>> {
+    draw_graph_in(todo, links, layout, selected, theme, width, false)
+}
+
+/// The width of the gap between two layers: three cells, four with the curved rule.
+const fn gap_width(curved: bool) -> usize {
+    if curved { 4 } else { 3 }
+}
+
+/// [`draw_graph`] with the choice of rule: the curved one (§10.3 "Connectors") leaves the
+/// right of a node with a bar, turns in the second cell of the gap (`─╮`) and enters the
+/// next node by a bar and the arrow (`╰─▶`); the v1.2 one has a gap of three cells.
+pub(crate) fn draw_graph_in(
+    todo: &Todo,
+    links: &TrackerLinks<'_>,
+    layout: &Layout,
+    selected: Option<Node>,
+    theme: &Theme,
+    width: u16,
+    curved: bool,
+) -> Option<Vec<Line<'static>>> {
     let mut columns = Vec::new();
     for layer in &layout.layers {
         let mut column = Vec::new();
@@ -58,7 +78,8 @@ pub fn draw_graph(
         .iter()
         .map(|c| c.iter().map(Line::width).max().unwrap_or(0))
         .collect();
-    let required = widths.iter().sum::<usize>() + columns.len().saturating_sub(1) * 3;
+    let required =
+        widths.iter().sum::<usize>() + columns.len().saturating_sub(1) * gap_width(curved);
     // Only abbreviate stage names. Links keep their full destination and progress.
     let stage_columns: Vec<_> = layout
         .layers
@@ -153,21 +174,26 @@ pub fn draw_graph(
                 (_, _, true, false) => '┴',
                 _ => '┼',
             };
-            line.push_span(Span::styled(
+            let into_bend = matches!(layout.layers[i + 1].get(row), Some(Node::Bend(_)));
+            let end = if right && into_bend {
+                bar
+            } else if right {
+                if theme.ascii { '>' } else { '▶' }
+            } else {
+                ' '
+            };
+            let cells = if curved {
                 format!(
-                    "{}{}{}",
+                    "{}{}{}{}",
                     if left { bar } else { ' ' },
                     joint,
-                    if right && matches!(layout.layers[i + 1].get(row), Some(Node::Bend(_))) {
-                        bar
-                    } else if right {
-                        if theme.ascii { '>' } else { '▶' }
-                    } else {
-                        ' '
-                    }
-                ),
-                theme.dim(),
-            ));
+                    if right { bar } else { ' ' },
+                    end
+                )
+            } else {
+                format!("{}{}{}", if left { bar } else { ' ' }, joint, end)
+            };
+            line.push_span(Span::styled(cells, theme.dim()));
         }
         lines.push(line);
     }
