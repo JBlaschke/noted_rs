@@ -1282,6 +1282,21 @@ async fn open_in_items_delete_redirect_and_the_nul_body_follow_the_contract() {
         "⋯"
     );
     assert!(menu.select("button.danger[name=mode]").exists());
+    let ask = menu.select("div.pop-panel > details.delete-ask:not([open])");
+    assert_eq!(
+        ask.length(),
+        1,
+        "the panel offers a Delete… entry that is shut"
+    );
+    assert_eq!(
+        ask.select("details.delete-ask > summary").text().as_ref(),
+        "Delete…"
+    );
+    assert!(ask.select("p").text().contains("This cannot be undone"));
+    assert!(
+        ask.select("form[action$='/delete'] button.danger[name=mode]")
+            .exists()
+    );
     assert!(!page.select("aside button[name=mode]").exists());
     let mut confirm = Form::read(&page, "button[name=mode][value=subtree]");
     assert_eq!(
@@ -1754,4 +1769,29 @@ async fn a_labels_post_that_asks_for_no_change_is_303_and_writes_nothing() {
     b.request("POST", &path, &body(&hash.to_string(), "extra"), 303)
         .await;
     assert_ne!(state_of(&b), before, "a new label is still written");
+}
+
+#[tokio::test]
+async fn a_due_row_without_a_date_says_no_due_date() {
+    let b = Browser::new("store-v12", false).await;
+    let index = noted_core::Index::build(&b.store).unwrap();
+    let mut seen = [false];
+    for entry in index.entries() {
+        let (item, _) = ops::load_item(&b.store, &entry.id).unwrap();
+        let Some(todo) = item.todo else { continue };
+        let page = b.get(&format!("/items/{}", entry.id)).await;
+        let row = page
+            .select("aside .side-row")
+            .iter()
+            .find(|r| r.select(".side-label").text().as_ref() == "Due")
+            .expect("a todo has a Due row");
+        let value = row.select(".side-value").text();
+        if todo.due.is_none() {
+            assert_eq!(value.trim(), "No due date", "{}", entry.id);
+            seen[0] = true;
+        } else {
+            assert_ne!(value.trim(), "No due date", "{}", entry.id);
+        }
+    }
+    assert!(seen[0], "the fixture has a todo without a date");
 }

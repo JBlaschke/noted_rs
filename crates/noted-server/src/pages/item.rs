@@ -529,6 +529,15 @@ fn cancel_link(id: ItemId, text: &str) -> Html {
 
 fn delete_panel(index: &Index, item: &Item, hash: Hash, user: &SignedIn) -> Html {
     html! {
+        details.delete-ask {
+            summary { "Delete…" }
+            (delete_question(index, item, hash, user))
+        }
+    }
+}
+
+fn delete_question(index: &Index, item: &Item, hash: Hash, user: &SignedIn) -> Html {
+    html! {
         p { "Delete this item? This cannot be undone." }
         @for (name, mode, caption) in [("subtree", DeleteMode::Subtree, "Delete subtree"), ("reparent", DeleteMode::Reparent, "Delete and reparent children")] {
             @let ids = affected(index, item.id, mode);
@@ -727,7 +736,7 @@ fn due_row(
     );
     layout::side_row(
         "Due",
-        html! { @if todo.due.is_some() { (layout::due_date(todo.due, layout::today())) } @else { "None" } },
+        html! { @if todo.due.is_some() { (layout::due_date(todo.due, layout::today())) } @else { "No due date" } },
         Some(layout::pop(
             pencil("Change due date"),
             panel,
