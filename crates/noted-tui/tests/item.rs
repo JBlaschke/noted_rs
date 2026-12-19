@@ -624,7 +624,9 @@ fn last_parent_selection_keeps_its_wrapped_progress_in_the_viewport() {
         ],
     );
     let before = (documents(&store), journal(&dir));
-    keys(&mut state, &store, "G");
+    // `G` now ends in the Resources panel, which is always drawn and holds the last row; one
+    // `S-Tab` goes back to the Parent row, the last of the Stages panel.
+    keys(&mut state, &store, "G\u{b}");
     let frame = render_to_string(&state, 40, 12);
     assert!(
         frame.contains("› Parent:") && frame.contains("in progress 1/3"),

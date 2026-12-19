@@ -90,6 +90,8 @@ expression: "frames.join(\"\\n\\n\")"
  │          <: move the column left                                 │
  │          >: move the column right                                │
  │          N: add a column                                         │
+ │          f: change which label the column is                     │
+ │          r: rename the column's label (asks first)               │
  │          D: remove the column                                    │
  │          C: change the column label colour                       │
  │          I: set up the board                                     │
@@ -116,8 +118,6 @@ expression: "frames.join(\"\\n\\n\")"
  │          ?: help                                                 │
  │   : Ctrl-P: commands                                             │
  │          q: quit                                                 │
- │                                                                  │
- │                                                                  │
  │                                                                  │
  │                                                                  │
  │                                                                  │
@@ -205,20 +205,20 @@ expression: "frames.join(\"\\n\\n\")"
  │     g Home: first row                                            │
  │      G End: last row                                             │
  │      Enter: open                                                 │
- │          a: add a stage                                          │
+ │          a: add a stage, or a link in Resources                  │
  │          A: add a note below this one                            │
  │          t: add a todo (asks for a workflow)                     │
  │          T: add a todo below this one                            │
  │          c: cancel or reopen the todo                            │
  │          n: choose stage needs                                   │
- │          r: rename the selected stage                            │
+ │          r: rename the selected stage, or edit the selected link │
  │          e: edit body                                            │
  │          E: edit in $EDITOR                                      │
  │      Space: mark the selected stage done                         │
  │          s: choose a stage status                                │
  │          J: move the selected stage down                         │
  │          K: move the selected stage up                           │
- │          d: delete the selected stage (asks first)               │
+ │          d: delete the selected stage or resource (asks first)   │
  │          o: open a resource or link                              │
  │          y: copy a noted: link                                   │
  │        Tab: next panel, tab or section                           │

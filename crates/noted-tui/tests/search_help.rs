@@ -257,6 +257,9 @@ fn generated_help_snapshots_cover_every_binding() {
         if origin == ViewId::Item {
             let todo = state.shared.index.resolve("01M9SY6DNV").unwrap();
             drive(&mut state, &store, [Msg::OpenItem(todo)]);
+            // The first stage is done and Help no longer lists `Space` there (UI3-1): the
+            // second one is the stage that the key applies to.
+            keys(&mut state, &store, [KeyCode::Char('j')]);
         } else {
             drive(&mut state, &store, [Msg::Go(origin)]);
         }
