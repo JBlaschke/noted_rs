@@ -59,7 +59,7 @@
 
   if (!pane) return;
 
-  const skip = 'a[href], button, input, select, textarea, label, form, details > :not(summary), [data-pop]';
+  const skip = 'a[href], button, input, select, textarea, label, form, [data-pop]';
   let shown = null;
   let asked = 0;
 
