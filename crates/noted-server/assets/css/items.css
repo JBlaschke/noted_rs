@@ -37,7 +37,7 @@
   .items-peek:not([hidden]) { display: block; position: sticky; inset-block-start: calc(var(--header-h) + var(--s3)); max-height: calc(100vh - var(--header-h) - 2 * var(--s3)); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); padding: var(--s3); }
   .items-list .tree-row { grid-template-columns: minmax(0, 1fr) 7rem 9.5rem minmax(9rem, 18rem); }
   .items-list .item-labels { grid-column: 4; grid-row: 1; }
-  .items-list .items-flat .tree-row { grid-template-columns: minmax(0, 1fr) 12rem 7rem 9.5rem minmax(9rem, 16rem) minmax(9rem, 14rem); }
+  .items-list .items-flat .tree-row { grid-template-columns: minmax(0, 1fr) 9rem 6.5rem 7.5rem minmax(8rem, 12rem) minmax(8.5rem, 11rem); }
   .items-flat .item-labels { grid-column: 5; }
   .items-flat .item-next { grid-column: 6; }
   .items-layout:has(> .items-peek:not([hidden])) .items-list .tree-row { grid-template-columns: minmax(0, 1fr) 7rem 6rem minmax(6rem, 11rem); column-gap: .5rem; }
