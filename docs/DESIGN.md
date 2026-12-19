@@ -3845,7 +3845,10 @@ pub enum Effect { ..,
 ```
 
 `path` is the text that was typed, untouched: `update` never reads the file system or the
-environment. The worker expands a leading `~` or `~/` with the home directory (`directories`),
+environment. The worker expands a leading `~` or `~/` with the value of the environment variable
+`HOME` (`std::env::var_os`); when it is unset or empty the `~` stays as typed and the answer is
+`no such file: PATH`. No dependency is added for it (`directories` is a dependency of
+`noted-core`, not of `noted-tui`, and a lift of §3 is not made for one path). It
 resolves a relative path against the process's directory, strips one pair of matching quotes
 and the backslash before a space (a path dropped on the terminal arrives that way), and
 answers a failure as a message (`no such file: PATH`, `PATH is a directory`, `PATH is larger
@@ -8284,7 +8287,8 @@ a script run under Node, no npm) or Chromium (the opt-in suite, `#[ignore]`).
   * **WP-148, the TUI** (`noted-tui/tests/files.rs`, new, with its snapshots `item_files_*`): `f` prompts for a path and then a title and
     sends `AttachFile` with the typed path **unchanged** and the item's hash as drawn (the case uses
     a path that does not exist: `update` never reads the file system); the worker, given a
-    temporary directory as home, expands `~` and `~/x`, a relative path, one pair of quotes and
+    temporary directory as `HOME`, expands `~` and `~/x` (with `HOME` unset the answer is `no such
+    file`), a relative path, one pair of quotes and
     `\ ` before a space; it answers a missing file, a directory, an empty file and a file over 64 MiB with the
     messages of §9 and the prompt stays open with what was typed; a stale hash answers "changed
     meanwhile; the file is stored, press f again" and `f` with the same path attaches the same
