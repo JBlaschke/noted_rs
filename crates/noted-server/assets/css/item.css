@@ -44,3 +44,19 @@
 .resource-actions form { margin: 0; }
 .resources .markdown { margin-block: .75rem; }
 .resource-meta { color: var(--muted); margin: .2rem 0 .5rem; }
+
+@media (min-width: 900px) {
+  .resource-head { justify-content: start; align-items: baseline; }
+  .resource-kind { flex: none; min-width: 3.5rem; color: var(--muted); font-size: 13px; }
+  .resource-name { font-weight: 600; }
+  .resource-meta { margin: .1rem 0 0; }
+  .resources .markdown { margin-block: .5rem 0; margin-inline-start: 3.5rem; }
+  .resource-actions { position: relative; justify-content: start; margin: .6rem 0 0 3.5rem; }
+  .resource-actions .pop { position: static; }
+  .resource-actions .pop > summary { border: 1px solid var(--line); background: var(--card); min-height: 28px; font-size: 13px; }
+  .resource-actions .pop > summary:hover, .resource-actions .pop[open] > summary { background: var(--hover); }
+  .resource-actions .pop-panel { inset-inline: 0 auto; width: min(100%, 360px); min-width: 0; }
+  .resource-hint { color: var(--muted); font-size: 13px; }
+  .resource-empty { color: var(--muted); }
+  .resource-add { margin-top: var(--s3); }
+}
