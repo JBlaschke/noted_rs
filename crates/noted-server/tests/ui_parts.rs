@@ -663,6 +663,75 @@ fn text_on_the_hover_and_selected_tints_reads_at_4_5_to_1_in_both_themes() {
     }
 }
 
+/// The declarations of the rule with exactly this selector in a flat block, as (name, value).
+fn declarations(block: &str, selector: &str) -> Option<Vec<(String, String)>> {
+    let mut found: Option<Vec<(String, String)>> = None;
+    for rule in block.split('}') {
+        let Some((head, body)) = rule.split_once('{') else {
+            continue;
+        };
+        let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
+        if head.split(',').any(|part| part.trim() == selector) {
+            let mut list = found.take().unwrap_or_default();
+            list.extend(body.split(';').filter_map(|declaration| {
+                let (name, value) = declaration.split_once(':')?;
+                Some((name.trim().to_string(), value.trim().to_string()))
+            }));
+            found = Some(list);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_pop_over_in_the_side_column_is_drawn_in_the_flow_and_an_open_edit_cell_spans_the_row() {
+    let css = read_css("base");
+    let (_, queries) = split_media(&css);
+    let (_, desktop) = queries
+        .iter()
+        .find(|(condition, _)| condition == "(min-width: 900px)")
+        .expect("the 900 px block");
+    let has = |selector: &str, name: &str, value: &str| {
+        declarations(desktop, selector)
+            .unwrap_or_else(|| panic!("no rule for {selector}"))
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .is_some_and(|(_, v)| v == value)
+    };
+    for (name, value) in [
+        ("position", "static"),
+        ("width", "auto"),
+        ("max-width", "none"),
+        ("max-height", "none"),
+        ("overflow", "visible"),
+    ] {
+        assert!(
+            has("[data-side] .pop-panel", name, value),
+            "[data-side] .pop-panel needs {name}: {value}, or the column's own scroll clips it"
+        );
+    }
+    assert!(
+        has("[data-side]", "overflow", "auto") && has("[data-side]", "position", "sticky"),
+        "the column scrolls by itself, so a panel in the flow is reached by scrolling it"
+    );
+    assert!(
+        has(".side-edit:has(> .pop[open])", "grid-column", "1 / -1"),
+        "an open pencil cell spans the row, or its panel is as wide as the pencil"
+    );
+    assert!(
+        has(".pick .pick-option:not([hidden])", "display", "flex"),
+        "a list inside `.attributes form` keeps its rows, whatever `.attributes form label` says"
+    );
+    let side = declarations(desktop, "[data-side] .pop-panel").unwrap();
+    assert!(
+        !side
+            .iter()
+            .any(|(name, value)| name == "position" && value == "absolute"),
+        "no floating panel in the side column"
+    );
+}
+
 fn compact_part() -> String {
     STYLESHEETS
         .iter()
