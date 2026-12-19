@@ -18,7 +18,7 @@ use crate::{
     app::{Message, OpRequest, SizeClass, TextTarget},
     keymap::{self, Action},
     widgets::{
-        graph::draw_graph_in,
+        graph::draw_graph_with,
         markdown,
         panel::{NARROW, Panel},
         prompt::{Answer, Prompt, PromptKind},
@@ -722,7 +722,11 @@ fn draw_wide(state: &State, frame: &mut Frame, area: Rect) {
         .loaded
         .as_ref()
         .map_or(0, |(wf, _)| wf.stages.len().saturating_sub(1));
-    let graph_height = (area.height * 40 / 100)
+    let wanted_graph = graph_lines(state, right.width.saturating_sub(2)).map_or(0, |(lines, _)| {
+        u16::try_from(lines.len() + 2).unwrap_or(u16::MAX)
+    });
+    let graph_height = wanted_graph
+        .min(area.height * 40 / 100)
         .max(6)
         .min(area.height.saturating_sub(8));
     let rest = area.height - graph_height;
@@ -742,6 +746,30 @@ fn draw_wide(state: &State, frame: &mut Frame, area: Rect) {
     draw_description(state, frame, inner);
 }
 
+/// The graph's lines and the row of the selected stage, when the template can be laid out.
+fn graph_lines(state: &State, width: u16) -> Option<(Vec<Line<'static>>, usize)> {
+    let w = &state.workflows;
+    let (wf, _) = w.loaded.as_ref()?;
+    let (todo, layout) = drawn(wf)?;
+    let links = TrackerLinks {
+        parent: None,
+        children: vec![],
+        child_count: 0,
+    };
+    let lines = draw_graph_with(
+        &todo,
+        &links,
+        &layout,
+        Some(Node::Stage(w.stage)),
+        &state.shared.theme,
+        width,
+        true,
+        8,
+    )?;
+    let row = layout.position(w.stage).map_or(0, |(_, row)| row);
+    Some((lines, row))
+}
+
 fn draw_graph(state: &State, frame: &mut Frame, inner: Rect) {
     let w = &state.workflows;
     let theme = &state.shared.theme;
@@ -749,26 +777,7 @@ fn draw_graph(state: &State, frame: &mut Frame, inner: Rect) {
         draw_unloaded(state, frame, inner);
         return;
     };
-    let height = usize::from(inner.height);
-    let drawn = drawn(wf).and_then(|(todo, layout)| {
-        let links = TrackerLinks {
-            parent: None,
-            children: vec![],
-            child_count: 0,
-        };
-        let lines = draw_graph_in(
-            &todo,
-            &links,
-            &layout,
-            Some(Node::Stage(w.stage)),
-            theme,
-            inner.width,
-            true,
-        )?;
-        let row = layout.position(w.stage).map_or(0, |(_, row)| row);
-        Some((lines, row))
-    });
-    let (lines, row) = drawn.unwrap_or_else(|| {
+    let (lines, row) = graph_lines(state, inner.width).unwrap_or_else(|| {
         let lines = wf
             .stages
             .iter()
@@ -784,7 +793,7 @@ fn draw_graph(state: &State, frame: &mut Frame, inner: Rect) {
             .collect();
         (lines, w.stage)
     });
-    let first = (row + 1).saturating_sub(height);
+    let first = (row + 1).saturating_sub(usize::from(inner.height));
     frame.render_widget(
         Paragraph::new(lines.into_iter().skip(first).collect::<Vec<_>>()),
         inner,

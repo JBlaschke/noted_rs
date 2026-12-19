@@ -646,3 +646,294 @@ fn last_stage_details_fit_in_the_narrow_viewport() {
         assert!(selected.contains(word), "{frame}");
     }
 }
+
+fn resize(state: &mut State, width: u16, height: u16) {
+    app::update(state, Msg::Resize { width, height });
+}
+
+fn keys(state: &mut State, spellings: &[&str]) {
+    for k in spellings {
+        key(state, k);
+    }
+}
+
+fn first_line_panels(frame: &str, corner: char) -> Vec<usize> {
+    let top = frame.lines().next().unwrap();
+    top.char_indices()
+        .filter(|(_, c)| *c == corner)
+        .map(|(i, _)| top[..i].chars().count())
+        .collect()
+}
+
+#[test]
+fn wide_frames_have_three_columns_and_every_look_obeys_the_theme() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    enter(&mut s, &store, SLUG);
+    // The second stage, its Options focused: a ticked prerequisite and an unticked one.
+    keys(&mut s, &["Down", "Tab", "Tab"]);
+    for (w, h, second) in [(120, 40, 29), (160, 45, 29), (200, 50, 29)] {
+        resize(&mut s, w, h);
+        s.shared.theme.ascii = false;
+        s.shared.theme.no_color = false;
+        let colour = app::render_to_string(&s, w, h);
+        let colour_styles = app::render_styled(&s, w, h);
+        let third = if w == 200 { 79 } else { 69 };
+        assert_eq!(first_line_panels(&colour, '╭'), [1, second, third], "{w}");
+        for text in [
+            "Workflows",
+            "Stages",
+            "Graph",
+            "Options",
+            "Description",
+            "[x] 1. Request Okta PAM OPA",
+            "[ ] 3. Send welcome mail",
+            "Name   Provision Slurm account",
+        ] {
+            assert!(colour.contains(text), "{text}\n{colour}");
+        }
+        insta::assert_snapshot!(format!("wide_{w}x{h}_colour"), colour);
+
+        s.shared.theme.ascii = true;
+        let ascii = app::render_to_string(&s, w, h);
+        assert!(ascii.is_ascii(), "{ascii}");
+        insta::assert_snapshot!(format!("wide_{w}x{h}_ascii"), ascii);
+
+        s.shared.theme.ascii = false;
+        s.shared.theme.no_color = true;
+        let mono = app::render_to_string(&s, w, h);
+        let mono_styles = app::render_styled(&s, w, h);
+        assert_eq!(mono, colour, "NO_COLOR changes no character");
+        assert!(mono_styles.lines().all(|l| l.contains(" Reset/Reset ")));
+        for styles in [&colour_styles, &mono_styles] {
+            assert!(!styles.contains("REVERSED"));
+        }
+    }
+}
+
+#[test]
+fn wide_graph_follows_the_selection_and_enter_focuses_options() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    enter(&mut s, &store, SLUG);
+    resize(&mut s, 160, 45);
+    let name = |s: &State| {
+        let frame = app::render_to_string(s, 160, 45);
+        frame
+            .lines()
+            .find_map(|l| l.split("Name   ").nth(1))
+            .map(|n| n.split('│').next().unwrap().trim().to_string())
+            .unwrap()
+    };
+    assert_eq!(name(&s), "Request Okta PAM OPA");
+    // Tab visits Workflows, Stages, Graph, Options and back to Workflows.
+    let order = |s: &mut State, spelling: &str| {
+        let mut seen = vec![];
+        for _ in 0..4 {
+            key(s, spelling);
+            let frame = app::render_to_string(s, 160, 45);
+            let top = frame.lines().next().unwrap().to_string();
+            seen.push(top);
+        }
+        seen
+    };
+    let forward = order(&mut s.clone(), "Tab");
+    assert_eq!(forward.len(), 4);
+    keys(&mut s, &["Tab"]);
+    // In Graph `l` goes to the next layer, `h` to the previous one.
+    assert!(workflows::offers(&s, Action::Expand) && !workflows::offers(&s, Action::Collapse));
+    keys(&mut s, &["l"]);
+    assert_eq!(name(&s), "Provision Slurm account");
+    keys(&mut s, &["Right"]);
+    assert_eq!(name(&s), "Send welcome mail");
+    assert!(!workflows::offers(&s, Action::Expand));
+    keys(&mut s, &["h"]);
+    assert_eq!(name(&s), "Provision Slurm account");
+    // The stage list shows the same selection, and Enter in Graph focuses Options.
+    assert!(!workflows::offers(&s, Action::Tick));
+    assert!(key(&mut s, "Enter").is_empty());
+    assert!(workflows::offers(&s, Action::Tick));
+    assert!(!workflows::offers(&s, Action::Expand));
+    // Tab goes on to Workflows; S-Tab walks back to Options.
+    keys(&mut s, &["Tab"]);
+    assert!(!workflows::offers(&s, Action::Tick));
+    keys(&mut s, &["S-Tab"]);
+    assert!(workflows::offers(&s, Action::Tick));
+    keys(&mut s, &["S-Tab"]);
+    assert!(workflows::offers(&s, Action::Expand) || workflows::offers(&s, Action::Collapse));
+    keys(&mut s, &["S-Tab"]);
+    assert!(workflows::offers(&s, Action::AddStage) && !workflows::offers(&s, Action::Tick));
+    assert_eq!(name(&s), "Provision Slurm account");
+}
+
+#[test]
+fn space_writes_one_set_needs_with_the_drawn_hash_and_the_graph_follows() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    let hash = enter(&mut s, &store, SLUG);
+    resize(&mut s, 120, 40);
+    // Slurm needs Okta: Options lists Okta first, ticked.
+    keys(&mut s, &["Down", "Tab", "Tab"]);
+    assert!(app::render_to_string(&s, 120, 40).contains("[x] 1. Request Okta PAM OPA"));
+    let untick = key(&mut s, "Space");
+    let edit = WorkflowEdit::SetNeeds {
+        stage: slurm(),
+        needs: vec![],
+    };
+    check_request(&untick, SLUG, hash, &edit);
+    let path = DocPath::workflow(SLUG).unwrap();
+    let read = perform(&mut s, &store, &untick, &[path.clone()], false);
+    let hash = loaded(&mut s, &store, read, SLUG);
+    let frame = app::render_to_string(&s, 120, 40);
+    assert!(frame.contains("[ ] 1. Request Okta PAM OPA"), "{frame}");
+    // Three edges before, the one from Okta to the mail now.
+    assert_eq!(
+        frame.matches('▶').count(),
+        1,
+        "the graph is redrawn from the answer\n{frame}"
+    );
+    let tick = key(&mut s, "Space");
+    let edit = WorkflowEdit::SetNeeds {
+        stage: slurm(),
+        needs: vec![StageKey::Id("okta".into())],
+    };
+    check_request(&tick, SLUG, hash, &edit);
+    let read = perform(&mut s, &store, &tick, &[path], false);
+    loaded(&mut s, &store, read, SLUG);
+    assert!(app::render_to_string(&s, 120, 40).contains("[x] 1. Request Okta PAM OPA"));
+}
+
+#[test]
+fn a_stale_tick_writes_nothing_says_so_and_shows_the_new_checklist() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    let hash = enter(&mut s, &store, SLUG);
+    resize(&mut s, 120, 40);
+    keys(&mut s, &["Down", "Tab", "Tab"]);
+    let tick = key(&mut s, "Space");
+    // A peer moves a stage after the view drew the file.
+    peer_move(&store, SLUG, hash);
+    let edit = WorkflowEdit::SetNeeds {
+        stage: slurm(),
+        needs: vec![],
+    };
+    check_request(&tick, SLUG, hash, &edit);
+    // Exactly the paths written: none.
+    let read = perform(&mut s, &store, &tick, &[], true);
+    let message = s.shared.message.clone().expect("the refusal is said");
+    assert!(message.error, "{message:?}");
+    assert!(
+        message.text.contains("changed") || message.text.contains("stale"),
+        "{message:?}"
+    );
+    loaded(&mut s, &store, read, SLUG);
+    let (file, _) = ops::load_workflow(&store, SLUG).unwrap().unwrap();
+    // The peer's order, with Slurm still needing Okta, is what the view now shows.
+    let slurm_row = file
+        .stages
+        .iter()
+        .position(|d| d.id.as_deref() == Some("slurm"))
+        .unwrap();
+    assert!(file.stages[slurm_row].needs.contains(&"okta".to_string()));
+}
+
+#[test]
+fn a_tick_that_closes_a_cycle_is_refused_before_a_request_and_names_the_stages() {
+    let (mut s, store, _d) = common::fixture("store-v12");
+    enter(&mut s, &store, SLUG);
+    resize(&mut s, 120, 40);
+    // Okta needing Slurm would close okta → slurm → okta.
+    keys(&mut s, &["Tab", "Tab"]);
+    let before = store.preview_snapshot().unwrap();
+    let effects = key(&mut s, "Space");
+    assert!(effects.is_empty(), "{effects:?}");
+    let message = s.shared.message.clone().unwrap();
+    assert!(message.error);
+    assert!(
+        message.text.contains("Request Okta PAM OPA")
+            && message.text.contains("Provision Slurm account")
+            && message.text.contains("cycle")
+            && message.text.contains("nothing written"),
+        "{message:?}"
+    );
+    let after = store.preview_snapshot().unwrap();
+    assert_eq!(before.head, after.head);
+    assert_eq!(before.docs, after.docs);
+    // The checklist is as it was.
+    assert!(app::render_to_string(&s, 120, 40).contains("[ ] 2. Provision Slurm account"));
+}
+
+#[test]
+fn offers_is_exactly_what_a_key_does() {
+    type Build = Box<dyn Fn() -> (State, Store)>;
+    let scene = |size: (u16, u16), script: &'static [&'static str]| -> Build {
+        Box::new(move || {
+            let (mut s, store, dir) = common::fixture("store-v12");
+            // The store must outlive the scene's draws.
+            std::mem::forget(dir);
+            enter(&mut s, &store, SLUG);
+            resize(&mut s, size.0, size.1);
+            keys(&mut s, script);
+            (s, store)
+        })
+    };
+    let scenes: Vec<(&str, Build)> = vec![
+        ("workflows", scene((120, 40), &["Tab", "Tab", "Tab"])),
+        ("stages, first", scene((120, 40), &[])),
+        ("stages, middle", scene((120, 40), &["Down"])),
+        ("stages, last", scene((120, 40), &["Down", "Down"])),
+        ("graph, first", scene((160, 45), &["Tab"])),
+        ("graph, middle", scene((160, 45), &["Tab", "l"])),
+        ("graph, last", scene((160, 45), &["Tab", "l", "l"])),
+        ("options, first", scene((120, 40), &["Tab", "Tab"])),
+        ("options, last", scene((120, 40), &["Tab", "Tab", "j", "j"])),
+        (
+            "options, middle stage",
+            scene((120, 40), &["Down", "Tab", "Tab"]),
+        ),
+        ("compact stages", scene((80, 24), &[])),
+        ("compact workflows", scene((80, 24), &["Tab"])),
+    ];
+    let mut tried = 0;
+    let mut problems = vec![];
+    for (name, build) in &scenes {
+        let (shown, _store) = build();
+        let offered = app::available(&shown);
+        for binding in keymap::BINDINGS {
+            let Scope::Views(views) = binding.scope else {
+                continue;
+            };
+            if !views.contains(&VIEW) {
+                continue;
+            }
+            let listed = offered
+                .iter()
+                .any(|b| (b.action, b.keys) == (binding.action, binding.keys));
+            for k in binding.keys.split(' ') {
+                let Some(event) = keymap::press(k) else {
+                    continue;
+                };
+                let (mut fresh, _store) = build();
+                let (w, h) = (fresh.shared.size.0, fresh.shared.size.1);
+                let before = (
+                    app::render_to_string(&fresh, w, h),
+                    format!("{:?}", fresh.shared.message),
+                    fresh.prompt.is_some(),
+                );
+                let effects = app::update(&mut fresh, Msg::Key(event));
+                let after = (
+                    app::render_to_string(&fresh, w, h),
+                    format!("{:?}", fresh.shared.message),
+                    fresh.prompt.is_some(),
+                );
+                let changed = after != before || !effects.is_empty();
+                tried += 1;
+                let label = format!("{name}: {k} ({:?})", binding.action);
+                if !listed && changed {
+                    problems.push(format!("{label} is not offered but acts"));
+                }
+                if listed && !changed {
+                    problems.push(format!("{label} is offered but does nothing"));
+                }
+            }
+        }
+    }
+    assert!(tried > 100, "{tried}");
+    assert!(problems.is_empty(), "{problems:#?}");
+}
